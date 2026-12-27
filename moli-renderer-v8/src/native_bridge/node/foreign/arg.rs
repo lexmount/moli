@@ -8,8 +8,7 @@ use super::pairing::{
 };
 use crate::{
     native_bridge::document::{
-        DetachedLiveDelegate, define_detached_native_handle, detached_native_handle_for_runtime,
-        is_attr_node_value,
+        define_detached_native_handle, detached_native_handle_for_runtime, is_attr_node_value,
     },
     util::get_private_value,
 };
@@ -38,7 +37,7 @@ pub(in crate::native_bridge) fn live_delegate_arg_handle(
     let object = v8::Global::new(scope, object);
     let object = v8::Local::new(scope, object);
     let object = node_backing_object(object)?;
-    let delegate = DetachedLiveDelegate::get_object(scope, object)?;
+    let delegate = super::live_delegate(scope, object)?;
     let (delegate_runtime_ptr, handle) =
         node_runtime_and_handle_from_object(scope, delegate).ok()?;
     (delegate_runtime_ptr == runtime_ptr).then_some(handle)
@@ -132,7 +131,7 @@ fn resolve_node_argument<'s>(
     let Some(object) = node_backing_object(object) else {
         return NodeArgumentResolution::Invalid;
     };
-    if let Ok((object_runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, object) {
+    if let Ok((object_runtime_ptr, handle)) = live_node_from_target(scope, object) {
         if object_runtime_ptr == runtime_ptr {
             return NodeArgumentResolution::SameRuntimeNative(handle);
         }

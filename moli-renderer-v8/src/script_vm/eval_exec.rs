@@ -1336,6 +1336,12 @@ impl ScriptVm {
         self.queue_declarative_web_mcp();
         self.settle_retired_history_traversals();
         self.drain_pending_style_invalidations_for_turn_exit(boundary);
+        if self._context_host.borrow().has_pending_node_publication() {
+            self.renderer_document_isolate
+                .with_renderer_document_isolate_mut(|_| {
+                    self._context_host.borrow_mut().publish_node_edges();
+                });
+        }
         let runtime_continuation_is_ready =
             self.runtime_script_work_should_signal_immediate_progress();
         if runtime_continuation_is_ready {

@@ -70,6 +70,12 @@ pub(crate) fn wrapped_handle_value<'s>(
             .native_bridge_mut()
             .wrap_handle(scope, runtime_ptr, handle)?
     };
+    // Both a direct foreign alias and the owner document's association
+    // are installed through the same key. Until it exists there is no
+    // detached owner to resolve and no second ID or wrapper lookup.
+    if !crate::dom_parser::ForeignNodeKey::exists(scope) {
+        return Some(live.into());
+    }
     if let Some(foreign) = get_private_object(scope, live, DOM_PARSER_FOREIGN_NODE_SLOT) {
         return Some(foreign.into());
     }

@@ -4,8 +4,8 @@ use super::ReflectorId;
 
 /// Stores realm-local wrapper values keyed by store-wide reflector IDs.
 ///
-/// Reflector IDs are allocated monotonically by `BridgeIdentityStore`, while a
-/// V8 context only caches the wrappers materialized in that context. Most
+/// Node and non-node reflectors occupy distinct ID ranges. A V8 context
+/// only caches the wrappers materialized in that context. Most
 /// contexts therefore observe contiguous ID runs, but a late-created or
 /// isolated context can start at a large ID or skip a wide range. The first
 /// observed ID becomes `dense_base`, so it never creates empty slots below
@@ -67,6 +67,17 @@ impl<V> DenseReflectorMap<V> {
         self.dense_base = None;
         self.dense.clear();
         self.sparse.clear();
+    }
+
+    // Truncating the dense suffix and removing sparse entries drops their
+    // handles but retains the largest batch's backing allocations.
+    pub(super) fn release_unused_capacity(&mut self) {
+        if self.dense.capacity() > 1024 && self.dense.len() < self.dense.capacity() / 4 {
+            self.dense.shrink_to_fit();
+        }
+        if self.sparse.capacity() > 1024 && self.sparse.len() < self.sparse.capacity() / 4 {
+            self.sparse.shrink_to_fit();
+        }
     }
 
     pub(super) fn retain(&mut self, mut keep: impl FnMut(ReflectorId, &mut V) -> bool) {

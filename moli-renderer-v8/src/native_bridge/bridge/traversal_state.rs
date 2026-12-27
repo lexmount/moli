@@ -13,9 +13,10 @@ impl NativeDomBridge {
         root: DomHandle,
         what_to_show: u32,
         filter: Option<TraversalFilter>,
+        wrapper: v8::Weak<v8::Object>,
     ) -> u32 {
         self.traversal
-            .register_node_iterator(root, what_to_show, filter)
+            .register_node_iterator(root, what_to_show, filter, Some(wrapper))
     }
 
     pub(in crate::native_bridge) fn register_tree_walker(
@@ -23,9 +24,10 @@ impl NativeDomBridge {
         root: DomHandle,
         what_to_show: u32,
         filter: Option<TraversalFilter>,
+        wrapper: v8::Weak<v8::Object>,
     ) -> u32 {
         self.traversal
-            .register_tree_walker(root, what_to_show, filter)
+            .register_tree_walker(root, what_to_show, filter, Some(wrapper))
     }
 
     pub(in crate::native_bridge) fn node_iterator_snapshot(

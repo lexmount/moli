@@ -139,7 +139,12 @@ impl NativeDomBridge {
             assert!(wrapper.set_internal_field(super::super::WRAPPER_HOST_FIELD, owner.into()));
         }
         if identity == BridgeWrapperIdentity::Canonical {
-            self.identity.cache_wrapper(scope, reflector_id, wrapper);
+            // The default-world cache spans multiple realms. An Oilpan edge
+            // from a retained child Document would outlive its retired realm.
+            let host = unsafe { &*host_ptr };
+            let main_realm = Some(scope.get_current_context()) == host.page_default_context(scope);
+            self.identity
+                .cache_wrapper(scope, reflector_id, wrapper, main_realm);
         }
         Some(wrapper)
     }
@@ -226,11 +231,13 @@ impl NativeDomBridge {
         handle: DomHandle,
         descriptor: ComputedStyleDescriptor,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        self.materialize_bridge_wrapper(
+        let wrapper = self.materialize_bridge_wrapper(
             scope,
             runtime_ptr,
             BridgeHandle::ComputedStyle(handle, std::rc::Rc::new(descriptor)),
             BridgeWrapperIdentity::NewObject,
-        )
+        )?;
+        self.identity.bind_computed_style(scope, handle, wrapper);
+        Some(wrapper)
     }
 }

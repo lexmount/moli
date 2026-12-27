@@ -1,5 +1,5 @@
 use std::{
-    cell::{RefCell, RefMut},
+    cell::RefCell,
     collections::HashMap,
     hash::{Hash, Hasher},
     num::NonZeroU64,
@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use indexmap::IndexSet;
+use indexmap::{IndexMap, IndexSet};
 use moli_selector::GetComputedStylePseudoElement;
 
 use super::super::document_runtime::DomHandle;
@@ -17,26 +17,41 @@ use super::element::{
     form_named_image_matches,
 };
 use super::{PageScriptHost, RuntimeObservableContextToken};
-use child_cursor::ChildCursor;
+use crate::util::RealmObjectHandle;
 use dense_reflector_map::DenseReflectorMap;
 
-mod child_cursor;
 mod dense_reflector_map;
+mod oilpan;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct ReflectorId(u64);
 
 impl ReflectorId {
+    // The low range holds non-node descriptors. A Node already has a
+    // unique 32-bit ID. Its separate range is exact in a V8 Number and
+    // needs no BridgeHandle hash entry or reverse index.
+    const NODE_BASE: u64 = 1 << 32;
+
+    fn node(id: DomHandle) -> Self {
+        Self(Self::NODE_BASE + u64::from(id.encoded()))
+    }
+
+    pub(super) fn is_node(self) -> bool {
+        self.0 > Self::NODE_BASE
+    }
+
+    fn node_id(self) -> Option<DomHandle> {
+        let encoded = u32::try_from(self.0.checked_sub(Self::NODE_BASE)?).ok()?;
+        Some(DomHandle::new(encoded.checked_sub(1)? as usize))
+    }
+
     pub(super) fn from_raw(raw: u64) -> Self {
         Self(raw)
     }
 
     fn from_index(index: usize) -> Self {
-        let raw = u64::try_from(index)
-            .ok()
-            .and_then(|index| index.checked_add(1))
-            .expect("reflector id overflow");
-        Self(raw)
+        let index = u32::try_from(index).expect("reflector id overflow");
+        Self(u64::from(index) + 1)
     }
 
     fn index(self) -> Option<usize> {
@@ -164,7 +179,7 @@ impl LiveCollectionQueryKind {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct LiveCollectionDescriptor {
     pub(super) collection_kind: CollectionKind,
     pub(super) query_kind: LiveCollectionQueryKind,
@@ -175,30 +190,21 @@ pub(super) struct LiveCollectionDescriptor {
     pub(super) resolution_cache: LiveCollectionResolutionCache,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct LiveCollectionResolutionCache(
-    RefCell<Option<LiveCollectionResolutionCacheEntry>>,
+    Rc<RefCell<Option<LiveCollectionResolutionCacheEntry>>>,
 );
 
 #[derive(Debug)]
 struct LiveCollectionResolutionCacheEntry {
     query_version: u64,
-    result: LiveCollectionResolution,
+    items: LiveCollectionItems,
 }
 
-#[derive(Clone, Debug)]
-enum LiveCollectionResolution {
-    Children(ChildCursor),
-    Snapshot(Rc<[DomHandle]>),
-}
-
-impl LiveCollectionResolution {
-    fn item(&mut self, host: &PageScriptHost, index: u32) -> Option<DomHandle> {
-        match self {
-            Self::Children(cursor) => cursor.item(host.dom_host(), index),
-            Self::Snapshot(handles) => handles.get(index as usize).copied(),
-        }
-    }
+#[derive(Debug)]
+enum LiveCollectionItems {
+    One(usize, Option<DomHandle>),
+    All(Rc<[DomHandle]>),
 }
 
 impl PartialEq for LiveCollectionDescriptor {
@@ -226,61 +232,70 @@ impl Hash for LiveCollectionDescriptor {
 }
 
 impl LiveCollectionDescriptor {
-    pub(super) fn item(&self, host: &PageScriptHost, index: u32) -> Option<DomHandle> {
-        self.resolve(host).item(host, index)
-    }
-
-    pub(super) fn len(&self, host: &PageScriptHost) -> usize {
-        match &mut *self.resolve(host) {
-            LiveCollectionResolution::Children(cursor) => cursor.len(host.dom_host()),
-            LiveCollectionResolution::Snapshot(handles) => handles.len(),
-        }
-    }
-
-    pub(super) fn iter<'a>(
+    /// A single indexed child read should only walk to that child. Repeated
+    /// access to the same index (including a miss) needs no further walk.
+    /// A second distinct index or a length query promotes to a full snapshot
+    /// so iterating a long collection stays linear.
+    pub(super) fn item(
         &self,
-        host: &'a PageScriptHost,
-    ) -> impl Iterator<Item = DomHandle> + 'a {
-        // Named lookups walk independently of the last indexed read.
-        let mut members = self.resolve(host).clone();
-        (0..).map_while(move |index| members.item(host, index))
-    }
-
-    /// Inspector serialization needs stable membership across calls into V8.
-    /// Never retain that temporary list in a child collection.
-    pub(super) fn snapshot(&self, host: &PageScriptHost) -> Rc<[DomHandle]> {
-        match &*self.resolve(host) {
-            LiveCollectionResolution::Children(cursor) => cursor.iter(host.dom_host()).collect(),
-            LiveCollectionResolution::Snapshot(handles) => handles.clone(),
+        scope: &mut v8::PinScope<'_, '_>,
+        object: v8::Local<'_, v8::Object>,
+        host: &PageScriptHost,
+        index: usize,
+    ) -> Option<DomHandle> {
+        if matches!(
+            self.query_kind,
+            LiveCollectionQueryKind::Children | LiveCollectionQueryKind::ChildNodes
+        ) {
+            let query_version = host.dom_host().query_version();
+            let mut cache = self.resolution_cache.0.borrow_mut();
+            match cache
+                .as_ref()
+                .filter(|entry| entry.query_version == query_version)
+                .map(|entry| &entry.items)
+            {
+                Some(LiveCollectionItems::All(handles)) => return handles.get(index).copied(),
+                Some(LiveCollectionItems::One(previous, handle)) if index == *previous => {
+                    return *handle;
+                }
+                Some(LiveCollectionItems::One(..)) => {}
+                None => {
+                    let handle = self.child_at(scope, object, host, index);
+                    *cache = Some(LiveCollectionResolutionCacheEntry {
+                        query_version,
+                        items: LiveCollectionItems::One(index, handle),
+                    });
+                    return handle;
+                }
+            }
         }
+        self.resolve(host).get(index).copied()
     }
 
-    fn resolve(&self, host: &PageScriptHost) -> RefMut<'_, LiveCollectionResolution> {
+    pub(super) fn resolve(&self, host: &PageScriptHost) -> Rc<[DomHandle]> {
         let query_version = host.dom_host().query_version();
-        let mut cache = self.resolution_cache.0.borrow_mut();
-        cache.take_if(|entry| entry.query_version != query_version);
-        RefMut::map(cache, |slot| {
-            let entry = slot.get_or_insert_with(|| LiveCollectionResolutionCacheEntry {
-                query_version,
-                result: self.resolve_uncached(host),
-            });
-            &mut entry.result
-        })
-    }
-
-    fn resolve_uncached(&self, host: &PageScriptHost) -> LiveCollectionResolution {
-        use LiveCollectionQueryKind::{ChildNodes, Children};
-        match self.query_kind {
-            Children | ChildNodes => LiveCollectionResolution::Children(ChildCursor::new(
-                self.root,
-                self.query_kind == Children,
-            )),
-            _ => LiveCollectionResolution::Snapshot(self.collect_handles(host).into()),
+        if let Some(entry) = self.resolution_cache.0.borrow().as_ref()
+            && entry.query_version == query_version
+            && let LiveCollectionItems::All(handles) = &entry.items
+        {
+            return handles.clone();
         }
-    }
-
-    fn collect_handles(&self, host: &PageScriptHost) -> Vec<DomHandle> {
-        if self.query_kind == LiveCollectionQueryKind::TagName {
+        let handles = if matches!(
+            self.query_kind,
+            LiveCollectionQueryKind::Children | LiveCollectionQueryKind::ChildNodes
+        ) {
+            // The descriptor already caches by DOM version. Avoid a second
+            // vector and a per-child ID lookup in the host's query cache.
+            let elements_only = self.query_kind == LiveCollectionQueryKind::Children;
+            host.dom_host()
+                .dom()
+                .node_ref(self.root)
+                .into_iter()
+                .flat_map(|root| root.children())
+                .filter(|child| !elements_only || child.value().is_element())
+                .map(|child| child.id())
+                .collect()
+        } else if self.query_kind == LiveCollectionQueryKind::TagName {
             let query = self.query.as_deref().unwrap_or("*");
             match self.tag_name_html_document {
                 // HTML tag-name collections are often resolved repeatedly through
@@ -335,30 +350,96 @@ impl LiveCollectionDescriptor {
                     self.include_root,
                 )
                 .unwrap_or_default()
-        }
+        };
+        let handles = Rc::<[DomHandle]>::from(handles);
+        *self.resolution_cache.0.borrow_mut() = Some(LiveCollectionResolutionCacheEntry {
+            query_version,
+            items: LiveCollectionItems::All(handles.clone()),
+        });
+        handles
     }
+}
+
+// Cached wrappers already have a weak entry in their world's cache.
+// Fresh named results and untraced wrappers need their own
+// observers, since several wrappers can share a single native query.
+#[derive(Debug)]
+struct CollectionObserver {
+    id: u32,
+    wrapper: v8::Weak<v8::Object>,
+    traced: bool,
 }
 
 #[derive(Debug, Default)]
 struct LiveCollectionStore {
-    // Append-only. Identical live queries share a stable, one-based ID even
-    // when a named getter must return a new wrapper on every access.
-    descriptors: IndexSet<Rc<LiveCollectionDescriptor>>,
+    descriptors: IndexMap<LiveCollectionDescriptor, u32>,
+    positions: Vec<usize>,
+    available: Vec<u32>,
+    observers: Vec<CollectionObserver>,
 }
 
 impl LiveCollectionStore {
     fn register(&mut self, descriptor: LiveCollectionDescriptor) -> u32 {
-        // Borrow for lookups. Repeated children/childNodes reads need no allocation.
-        let index = self
-            .descriptors
-            .get_index_of(&descriptor)
-            .unwrap_or_else(|| self.descriptors.insert_full(Rc::new(descriptor)).0);
-        u32::try_from(index + 1).expect("live collection id overflow")
+        let position = self.descriptors.len();
+        *self.descriptors.entry(descriptor).or_insert_with(|| {
+            if let Some(id) = self.available.pop() {
+                self.positions[id as usize - 1] = position;
+                id
+            } else {
+                self.positions.push(position);
+                u32::try_from(self.positions.len()).expect("live collection id overflow")
+            }
+        })
     }
 
-    fn descriptor(&self, collection_id: u32) -> Option<&Rc<LiveCollectionDescriptor>> {
-        self.descriptors
-            .get_index(collection_id.checked_sub(1)? as usize)
+    fn descriptor(&self, id: u32) -> Option<&LiveCollectionDescriptor> {
+        let position = *self.positions.get(id.checked_sub(1)? as usize)?;
+        let (descriptor, current) = self.descriptors.get_index(position)?;
+        (*current == id).then_some(descriptor)
+    }
+
+    fn extend_untraced_roots(&self, roots: &mut std::collections::HashSet<DomHandle>) {
+        for observer in &self.observers {
+            if !observer.traced
+                && !observer.wrapper.is_empty()
+                && let Some(descriptor) = self.descriptor(observer.id)
+            {
+                roots.insert(descriptor.root);
+            }
+        }
+    }
+
+    fn reap(
+        &mut self,
+        cache: &mut BridgeContextWrapperCache,
+        mut observed: std::collections::HashSet<u32>,
+    ) {
+        cache
+            .live_collection_wrappers
+            .retain(|_, entry| !entry.collected());
+        self.observers.retain(|view| !view.wrapper.is_empty());
+        if cache.live_collection_wrappers.len() == self.descriptors.len() {
+            return;
+        }
+
+        // Preserve an ID until the last wrapper in *any* realm disappears.
+        // Compaction only changes its position in the dense query table.
+        observed.extend(self.observers.iter().map(|view| view.id));
+        let mut position = 0;
+        self.descriptors.retain(|descriptor, id| {
+            if cache.live_collection_wrappers.contains_key(descriptor) || observed.contains(id) {
+                self.positions[*id as usize - 1] = position;
+                position += 1;
+                true
+            } else {
+                self.available.push(*id);
+                false
+            }
+        });
+        if self.descriptors.len() * 4 < self.descriptors.capacity() {
+            self.descriptors.shrink_to_fit();
+            cache.live_collection_wrappers.shrink_to_fit();
+        }
     }
 }
 
@@ -366,6 +447,7 @@ impl LiveCollectionStore {
 pub(in crate::native_bridge) struct StaticHandleCollectionStore {
     next_id: u32,
     handles: HashMap<u32, Arc<[DomHandle]>>,
+    untraced: std::collections::HashSet<u32>,
 }
 
 impl Default for StaticHandleCollectionStore {
@@ -373,17 +455,25 @@ impl Default for StaticHandleCollectionStore {
         Self {
             next_id: 1,
             handles: HashMap::new(),
+            untraced: Default::default(),
         }
     }
 }
 
 impl StaticHandleCollectionStore {
-    pub(in crate::native_bridge) fn register(&mut self, handles: Arc<[DomHandle]>) -> u32 {
+    pub(in crate::native_bridge) fn register(
+        &mut self,
+        handles: Arc<[DomHandle]>,
+        traced: bool,
+    ) -> u32 {
         let collection_id = self.next_id;
         self.next_id = self
             .next_id
             .checked_add(1)
             .expect("static handle collection id overflow");
+        if !traced {
+            self.untraced.insert(collection_id);
+        }
         let replaced = self.handles.insert(collection_id, handles);
         assert!(
             replaced.is_none(),
@@ -393,7 +483,12 @@ impl StaticHandleCollectionStore {
     }
 
     pub(in crate::native_bridge) fn remove(&mut self, collection_id: u32) {
+        self.untraced.remove(&collection_id);
         self.handles.remove(&collection_id);
+    }
+
+    fn untraced_lists(&self) -> impl Iterator<Item = &Arc<[DomHandle]>> {
+        self.untraced.iter().filter_map(|id| self.handles.get(id))
     }
 
     pub(in crate::native_bridge) fn handles(
@@ -404,29 +499,10 @@ impl StaticHandleCollectionStore {
     }
 }
 
-// A registered query has one allocation for the lifetime of its bridge.
-// Use that identity in realm caches. Numeric collection IDs are host-local.
-#[derive(Debug)]
-struct LiveCollectionKey(Rc<LiveCollectionDescriptor>);
-
-impl PartialEq for LiveCollectionKey {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Eq for LiveCollectionKey {}
-
-impl Hash for LiveCollectionKey {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        std::ptr::hash(Rc::as_ptr(&self.0), state);
-    }
-}
-
 #[derive(Debug, Default)]
 struct BridgeContextWrapperCache {
     wrappers: DenseReflectorMap<BridgeCachedWrapper>,
-    live_collection_wrappers: HashMap<LiveCollectionKey, BridgeCachedWrapper>,
+    live_collection_wrappers: HashMap<LiveCollectionDescriptor, BridgeCachedWrapper>,
 }
 
 #[derive(Debug)]
@@ -458,24 +534,35 @@ pub(crate) fn contexts_share_wrapper_world(
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum WrapperLifetime {
+    #[default]
+    Realm,
+    Detachable,
+}
+
 #[derive(Debug)]
 struct BridgeCachedWrapper {
-    wrapper: crate::util::RealmObjectHandle,
+    wrapper: RealmObjectHandle<WrapperLifetime>,
     creation_realm: Option<NonZeroU64>,
 }
 
 impl BridgeCachedWrapper {
-    fn new(scope: &mut v8::PinScope<'_, '_>, wrapper: v8::Local<'_, v8::Object>) -> Self {
-        use crate::util::RealmObjectHandle;
-
+    fn new(
+        scope: &mut v8::PinScope<'_, '_>,
+        wrapper: v8::Local<'_, v8::Object>,
+        traced: bool,
+    ) -> Self {
         let context = scope.get_current_context();
         // Teardown already retained the wrappers that existed at that point.
         // New wrappers should be reusable while JS holds them, without growing
         // the retired realm's root set on every lookup.
-        let wrapper = if crate::util::page_context_is_detached_document(context) {
+        let wrapper = if traced {
+            RealmObjectHandle::Traced(v8::Weak::new(scope, wrapper), WrapperLifetime::Detachable)
+        } else if crate::util::page_context_is_detached_document(context) {
             RealmObjectHandle::weak(scope, wrapper)
         } else {
-            RealmObjectHandle::Strong(v8::Global::new(scope, wrapper))
+            RealmObjectHandle::Strong(v8::Global::new(scope, wrapper), WrapperLifetime::Realm)
         };
         Self {
             wrapper,
@@ -486,11 +573,31 @@ impl BridgeCachedWrapper {
                 .and_then(|token| NonZeroU64::new(token.as_u64())),
         }
     }
+
+    fn is_detachable(&self) -> bool {
+        matches!(
+            self.wrapper,
+            RealmObjectHandle::Strong(_, WrapperLifetime::Detachable)
+                | RealmObjectHandle::Traced(_, WrapperLifetime::Detachable)
+        )
+    }
+
+    fn collected(&self) -> bool {
+        matches!(&self.wrapper, RealmObjectHandle::Traced(weak, _) if weak.is_empty())
+    }
+
+    fn restore_root(&mut self, isolate: &mut v8::Isolate) {
+        if let RealmObjectHandle::Traced(weak, lifetime) = &self.wrapper
+            && let Some(root) = weak.to_global(isolate)
+        {
+            self.wrapper = RealmObjectHandle::Strong(root, *lifetime);
+        }
+    }
 }
 
 #[derive(Debug)]
 struct BridgeContextWindowWrapper {
-    wrapper: RefCell<crate::util::RealmObjectHandle>,
+    wrapper: RefCell<RealmObjectHandle>,
 }
 
 fn context_window_wrapper<'s>(
@@ -509,7 +616,7 @@ fn set_context_window_wrapper(
     let _ = scope
         .get_current_context()
         .set_slot(Rc::new(BridgeContextWindowWrapper {
-            wrapper: RefCell::new(crate::util::RealmObjectHandle::new(scope, wrapper)),
+            wrapper: RefCell::new(RealmObjectHandle::new(scope, wrapper)),
         }));
 }
 
@@ -542,6 +649,21 @@ impl BridgeContextWrapperCacheRetainForTest {
             .wrappers
             .values()
             .filter(|entry| entry.wrapper.is_strong())
+            .count()
+    }
+
+    pub(crate) fn live_wrapper_entry_count_for_realm(
+        &self,
+        realm_token: RuntimeObservableContextToken,
+    ) -> usize {
+        self.cache
+            .borrow()
+            .wrappers
+            .values()
+            .filter(|entry| {
+                !entry.collected()
+                    && entry.creation_realm.map(NonZeroU64::get) == Some(realm_token.as_u64())
+            })
             .count()
     }
 
@@ -592,6 +714,31 @@ pub(crate) fn clear_context_wrapper_cache_for_teardown(
         .map(|token| token.as_u64());
     if let Some(cache) = context.get_slot::<RefCell<BridgeContextWrapperCache>>() {
         let mut entries = cache.borrow_mut();
+        // Recover the entire retiring realm before clearing any edge.
+        // Transferring a root into JS can itself allocate and trigger GC.
+        for entry in entries.wrappers.values_mut() {
+            if entry.is_detachable()
+                && (all_entries || entry.creation_realm.map(NonZeroU64::get) == realm)
+            {
+                entry.restore_root(scope);
+            }
+        }
+        if crate::native_bridge::isolated_window_world_for_context(context).is_some()
+            && let Some(token) = realm.and_then(NonZeroU64::new)
+            && let Some(host) = crate::util::context_host_ptr_from_context_slot(context)
+        {
+            for entry in entries.live_collection_wrappers.values_mut() {
+                if entry.creation_realm == Some(token) && entry.is_detachable() {
+                    entry.restore_root(scope);
+                }
+            }
+            // Keep wrapper identity in the retiring realm for JS that still
+            // holds it, without making the native tree root the realm.
+            unsafe { &mut *host }
+                .native_bridge_mut()
+                .identity
+                .retire_isolated_views(token, &mut entries);
+        }
         for entry in entries.wrappers.values_mut() {
             if all_entries || entry.creation_realm.map(NonZeroU64::get) == realm {
                 entry.wrapper.retain_in_realm(scope);
@@ -618,6 +765,12 @@ pub(crate) fn clear_context_wrapper_cache_for_teardown(
 
 #[derive(Debug, Default)]
 pub(super) struct BridgeIdentityStore {
+    oilpan: Option<Box<oilpan::Graph>>,
+    singleton_lists: Vec<(DomHandle, v8::Weak<v8::Object>)>,
+    external_nodes: std::collections::HashSet<DomHandle>,
+    // Registration stays local to the owning host. A numeric field from
+    // another API object cannot manufacture a reflector for an unseen ID.
+    node_reflectors: Vec<u64>,
     reflector_handles: IndexSet<BridgeHandle>,
     live_collections: LiveCollectionStore,
     static_handle_collections: Rc<RefCell<StaticHandleCollectionStore>>,
@@ -680,20 +833,70 @@ impl BridgeIdentityStore {
     /// Return the stable ID and whether this handle is new to the entire bridge.
     /// Existing reflectors can still be uncached in the current world.
     pub(super) fn intern_reflector(&mut self, handle: &BridgeHandle) -> (ReflectorId, bool) {
+        if let BridgeHandle::Node(id) = *handle {
+            let word = id.index() / 64;
+            if word >= self.node_reflectors.len() {
+                self.node_reflectors.resize(word + 1, 0);
+            }
+            let mask = 1 << (id.index() % 64);
+            let slot = &mut self.node_reflectors[word];
+            let inserted = *slot & mask == 0;
+            *slot |= mask;
+            return (ReflectorId::node(id), inserted);
+        }
         let (index, inserted) = self.reflector_handles.insert_full(handle.clone());
         (ReflectorId::from_index(index), inserted)
     }
 
+    pub(super) fn retire_node_reflectors(&mut self, dead: &moli_dom::native::oilpan::RetiredNodes) {
+        dead.clear_bits(&mut self.node_reflectors);
+    }
+
     pub(super) fn existing_reflector_id(&self, handle: &BridgeHandle) -> Option<ReflectorId> {
+        if let BridgeHandle::Node(id) = *handle {
+            let word = self.node_reflectors.get(id.index() / 64)?;
+            return (word & (1 << (id.index() % 64)) != 0).then(|| ReflectorId::node(id));
+        }
         self.reflector_handles
             .get_index_of(handle)
             .map(ReflectorId::from_index)
     }
 
     pub(super) fn bridge_handle(&self, reflector_id: ReflectorId) -> Option<BridgeHandle> {
+        if reflector_id.is_node() {
+            let handle = BridgeHandle::Node(reflector_id.node_id()?);
+            self.existing_reflector_id(&handle)?;
+            return Some(handle);
+        }
         self.reflector_handles
             .get_index(reflector_id.index()?)
             .cloned()
+    }
+
+    // Numeric receivers and cached views may escape to native code during
+    // a script turn. Keep their owner pinned until native roots are published.
+    pub(in crate::native_bridge) fn retain_node_wrapper(&self, id: ReflectorId) {
+        if let Some(graph) = &self.oilpan
+            && let Some(
+                BridgeHandle::Node(node)
+                | BridgeHandle::ClassList(node, _)
+                | BridgeHandle::Dataset(node),
+            ) = self.bridge_handle(id)
+        {
+            graph.pin_member(node);
+        }
+    }
+
+    // Snapshots without a traced JS owner can expose a numeric handle
+    // before the node has a wrapper. Register the ID and keep the node alive.
+    pub(in crate::native_bridge) fn retain_snapshot_nodes(&mut self, handles: &[DomHandle]) {
+        self.external_nodes.extend(handles.iter().copied());
+        for &node in handles {
+            if let Some(graph) = &self.oilpan {
+                graph.pin_member(node);
+            }
+            self.intern_reflector(&BridgeHandle::Node(node));
+        }
     }
 
     pub(super) fn cached_wrapper<'s>(
@@ -704,6 +907,7 @@ impl BridgeIdentityStore {
         if matches!(self.bridge_handle(reflector_id), Some(BridgeHandle::Window)) {
             return context_window_wrapper(scope);
         }
+        self.retain_node_wrapper(reflector_id);
         context_wrapper_cache(scope)
             .borrow()
             .wrappers
@@ -717,6 +921,7 @@ impl BridgeIdentityStore {
         scope: &mut v8::PinScope<'s, '_>,
         reflector_id: ReflectorId,
     ) -> Vec<v8::Local<'s, v8::Object>> {
+        self.retain_node_wrapper(reflector_id);
         let isolated_caches = self
             .isolated_world_wrapper_caches
             .iter()
@@ -739,57 +944,129 @@ impl BridgeIdentityStore {
         scope: &mut v8::PinScope<'_, '_>,
         reflector_id: ReflectorId,
         wrapper: v8::Local<'_, v8::Object>,
+        main_realm: bool,
     ) {
         if matches!(self.bridge_handle(reflector_id), Some(BridgeHandle::Window)) {
             set_context_window_wrapper(scope, wrapper);
             return;
         }
-        context_wrapper_cache(scope)
-            .borrow_mut()
-            .wrappers
-            .insert(reflector_id, BridgeCachedWrapper::new(scope, wrapper));
+        let cache = context_wrapper_cache(scope);
+        // Set up the traced edge before publishing the weak cache entry.
+        // A foreign DOM must not trace a new wrapper into a retired realm.
+        let traced = if let Some(graph) = &self.oilpan
+            && let Some(handle) = self.bridge_handle(reflector_id)
+        {
+            if main_realm
+                && Rc::ptr_eq(&cache, &self.default_world_wrapper_cache)
+                && !crate::util::page_context_is_detached_document(scope.get_current_context())
+            {
+                graph.bind(self, scope, handle, wrapper)
+            } else if self.is_active_isolated_cache(scope.get_current_context(), &cache)
+                && graph.bind_isolated_wrapper(scope, &handle, wrapper)
+            {
+                true
+            } else {
+                graph.bind_in_other_realm(scope, handle, wrapper);
+                false
+            }
+        } else {
+            false
+        };
+        let entry = BridgeCachedWrapper::new(scope, wrapper, traced);
+        cache.borrow_mut().wrappers.insert(reflector_id, entry);
     }
 
-    pub(super) fn register_live_collection(&mut self, descriptor: LiveCollectionDescriptor) -> u32 {
-        self.live_collections.register(descriptor)
+    pub(super) fn register_live_collection(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        descriptor: LiveCollectionDescriptor,
+        wrapper: v8::Local<'_, v8::Object>,
+        cached: bool,
+        main_realm: bool,
+    ) -> u32 {
+        let cache = context_wrapper_cache(scope);
+        let traced = self.oilpan.as_ref().is_some_and(|graph| {
+            graph.pin_member(descriptor.root);
+            let context = scope.get_current_context();
+            if main_realm
+                && Rc::ptr_eq(&cache, &self.default_world_wrapper_cache)
+                && !crate::util::page_context_is_detached_document(context)
+            {
+                graph.bind_node_view(scope, descriptor.root, wrapper, cached)
+            } else if self.is_active_isolated_cache(context, &cache) {
+                if cached {
+                    graph.bind_isolated_view(scope, descriptor.root, wrapper)
+                } else {
+                    graph.bind_node_view(scope, descriptor.root, wrapper, false)
+                }
+            } else {
+                false
+            }
+        });
+        let id = self.live_collections.register(descriptor.clone());
+        if !traced || !cached {
+            self.live_collections.observers.push(CollectionObserver {
+                id,
+                wrapper: v8::Weak::new(scope, wrapper),
+                traced,
+            });
+        }
+        if cached {
+            let entry = BridgeCachedWrapper::new(scope, wrapper, traced);
+            cache
+                .borrow_mut()
+                .live_collection_wrappers
+                .insert(descriptor, entry);
+        }
+        id
+    }
+
+    fn reap_live_collections(&mut self) {
+        // An isolated world can be the only remaining user of a query.
+        // Reap its weak cache before compacting the shared descriptor table.
+        let mut observed = std::collections::HashSet::new();
+        if let Some(worlds) = &self.isolated_world_wrapper_caches {
+            for cache in worlds.values().filter_map(Weak::upgrade) {
+                let mut cache = cache.borrow_mut();
+                cache.wrappers.retain(|_, entry| !entry.collected());
+                cache.wrappers.release_unused_capacity();
+                cache.live_collection_wrappers.retain(|descriptor, entry| {
+                    if entry.collected() {
+                        return false;
+                    }
+                    if let Some(id) = self.live_collections.descriptors.get(descriptor) {
+                        observed.insert(*id);
+                    }
+                    true
+                });
+                if cache.live_collection_wrappers.len() * 4
+                    < cache.live_collection_wrappers.capacity()
+                {
+                    cache.live_collection_wrappers.shrink_to_fit();
+                }
+            }
+        }
+        self.live_collections
+            .reap(&mut self.default_world_wrapper_cache.borrow_mut(), observed);
     }
 
     pub(super) fn live_collection_descriptor(
         &self,
         collection_id: u32,
-    ) -> Option<&Rc<LiveCollectionDescriptor>> {
+    ) -> Option<&LiveCollectionDescriptor> {
         self.live_collections.descriptor(collection_id)
     }
 
     pub(super) fn cached_live_collection_wrapper<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
-        collection_id: u32,
+        descriptor: &LiveCollectionDescriptor,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        let key = LiveCollectionKey(self.live_collection_descriptor(collection_id)?.clone());
         context_wrapper_cache(scope)
             .borrow()
             .live_collection_wrappers
-            .get(&key)
+            .get(descriptor)
             .and_then(|entry| entry.wrapper.to_local(scope))
-    }
-
-    pub(super) fn cache_live_collection_wrapper(
-        &self,
-        scope: &mut v8::PinScope<'_, '_>,
-        collection_id: u32,
-        wrapper: v8::Local<'_, v8::Object>,
-    ) {
-        let descriptor = self
-            .live_collection_descriptor(collection_id)
-            .expect("registered live collection");
-        context_wrapper_cache(scope)
-            .borrow_mut()
-            .live_collection_wrappers
-            .insert(
-                LiveCollectionKey(descriptor.clone()),
-                BridgeCachedWrapper::new(scope, wrapper),
-            );
     }
 
     pub(super) fn retire_default_world_wrappers_for_realm(
@@ -812,6 +1089,13 @@ impl BridgeIdentityStore {
     ) -> Rc<RefCell<StaticHandleCollectionStore>> {
         self.static_handle_collections.clone()
     }
+}
+
+/// Scheduled document maintenance can run between two inspector requests.
+#[derive(Clone, Copy)]
+pub(crate) enum DomGcTrigger {
+    Explicit,
+    Scheduled,
 }
 
 #[cfg(test)]
@@ -843,21 +1127,9 @@ mod tests {
         assert_ne!(store.register(group(1, "other")), first);
         assert_eq!(store.register(group(1, "pair")), first);
         assert_eq!(store.descriptors.len(), 3);
-        assert_eq!(
-            store.descriptor(first).map(Rc::as_ref),
-            Some(&group(1, "pair"))
-        );
+        assert_eq!(store.descriptor(first), Some(&group(1, "pair")));
         assert!(store.descriptor(0).is_none());
         assert!(store.descriptor(4).is_none());
-
-        let mut other = LiveCollectionStore::default();
-        let other_id = other.register(group(1, "pair"));
-        assert_eq!(first, other_id);
-        let key = |store: &LiveCollectionStore| {
-            super::LiveCollectionKey(store.descriptor(first).unwrap().clone())
-        };
-        assert_eq!(key(&store), key(&store));
-        assert_ne!(key(&store), key(&other));
     }
 
     #[test]
@@ -871,9 +1143,10 @@ mod tests {
             let context = v8::Context::new(scope, Default::default());
             let scope = &mut v8::ContextScope::new(scope, context);
             let wrapper = v8::Object::new(scope);
-            let id = store
-                .borrow_mut()
-                .register([super::DomHandle::new(0), super::DomHandle::new(1)].into());
+            let id = store.borrow_mut().register(
+                [super::DomHandle::new(0), super::DomHandle::new(1)].into(),
+                false,
+            );
             let finalizer_store = store.clone();
             let finalizer = v8::Weak::with_guaranteed_finalizer(
                 scope,
@@ -907,6 +1180,49 @@ mod tests {
     fn cached_wrapper_entry_bounds_the_handle_and_realm_metadata() {
         #[cfg(target_pointer_width = "64")]
         assert_eq!(size_of::<BridgeCachedWrapper>(), 32);
+    }
+
+    #[test]
+    fn untraced_snapshots_reserve_numeric_ids_before_wrapper_creation() {
+        let mut store = BridgeIdentityStore::default();
+        let nodes = [super::DomHandle::new(1), super::DomHandle::new(256)];
+        store.retain_snapshot_nodes(&nodes);
+        store.retain_snapshot_nodes(&nodes[1..]);
+        assert_eq!(store.external_nodes.len(), nodes.len());
+        for node in nodes {
+            assert!(store.external_nodes.contains(&node));
+            let id = ReflectorId::node(node);
+            let handle = BridgeHandle::Node(node);
+            assert_eq!(store.intern_reflector(&handle), (id, false));
+            assert_eq!(store.bridge_handle(id), Some(handle));
+        }
+    }
+
+    #[test]
+    fn node_reflectors_are_lazy_host_local_and_disjoint_from_views() {
+        use super::DomHandle;
+        let mut store = BridgeIdentityStore::default();
+        let second = BridgeIdentityStore::default();
+        for index in [0, 1, 63, 64, 255, 256, 4096] {
+            let node = DomHandle::new(index);
+            let handle = BridgeHandle::Node(node);
+            assert!(store.existing_reflector_id(&handle).is_none());
+            let (id, inserted) = store.intern_reflector(&handle);
+            assert!(inserted);
+            assert_eq!(id.raw() as f64 as u64, id.raw());
+            assert_eq!(store.intern_reflector(&handle), (id, false));
+            assert_eq!(store.bridge_handle(id), Some(handle));
+            assert_eq!(second.bridge_handle(id), None);
+            let view = BridgeHandle::Dataset(node);
+            let (view_id, _) = store.intern_reflector(&view);
+            assert!(!view_id.is_node());
+            assert_eq!(store.bridge_handle(view_id), Some(view));
+            store
+                .retire_node_reflectors(&moli_dom::native::oilpan::RetiredNodes::from_ids(&[node]));
+            assert_eq!(store.bridge_handle(id), None);
+        }
+        assert_eq!(store.reflector_handles.len(), 7);
+        assert_eq!(store.bridge_handle(ReflectorId::from_raw(u64::MAX)), None);
     }
 
     #[test]

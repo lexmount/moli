@@ -113,7 +113,17 @@ pub(crate) fn notify_native_dom_mutation(
     dom_host: &DomHost,
     effects: &DomMutationEffects,
 ) -> MutationNotificationTimings {
-    let host = unsafe { &mut *host_ptr };
+    // Style and resource invalidation are synchronous and cannot enter JS.
+    // Keep V8-backed notifications outside this reference scope.
+    unsafe { &mut *host_ptr }
+        .with_native_mutation_nodes(|host| notify_style_and_resources(host, dom_host, effects))
+}
+
+fn notify_style_and_resources(
+    host: &mut PageScriptHost,
+    dom_host: &DomHost,
+    effects: &DomMutationEffects,
+) -> MutationNotificationTimings {
     // Even moveBefore can replace the layout box while the request survives.
     host.discard_removed_image_displays(dom_host, effects);
     host.note_focus_state_changes(effects.style().focus_state_changes());

@@ -61,5 +61,11 @@ pub(in crate::native_bridge) fn bridge_handle_from_object(
         .native_bridge()
         .bridge_handle(reflector_id)
         .with_context(|| format!("no bridge identity for reflector id {}", reflector_id.raw()))?;
+    if matches!(handle, BridgeHandle::Node(_)) {
+        unsafe { &*runtime_ptr }
+            .native_bridge()
+            .identity
+            .retain_node_wrapper(reflector_id);
+    }
     Ok((runtime_ptr, handle))
 }

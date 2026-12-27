@@ -54,7 +54,8 @@ pub(crate) use history_queue::{
 use identity::{BridgeHandle, BridgeIdentityStore, DomTokenListKind, ReflectorId};
 use identity::{CollectionKind, LiveCollectionDescriptor, LiveCollectionQueryKind};
 pub(crate) use identity::{
-    ComputedStyleDescriptor, ComputedStyleTargetKey, clear_context_wrapper_cache_for_teardown,
+    ComputedStyleDescriptor, ComputedStyleTargetKey, DomGcTrigger,
+    clear_context_wrapper_cache_for_teardown,
 };
 
 pub(crate) use active_child_window::{
@@ -97,7 +98,7 @@ pub(crate) use bridge::wrapped_handle_value;
 pub(super) use bridge::*;
 
 // Native wrappers with an explicit host reserve field zero for Web IDL
-// and field one for the reflector or collection descriptor.
+// and field one for the reflector, descriptor or primary query marker.
 pub(crate) const WRAPPER_HOST_FIELD: usize = 2;
 pub(super) use context_host::*;
 pub(crate) use document::install_document_template_bindings;

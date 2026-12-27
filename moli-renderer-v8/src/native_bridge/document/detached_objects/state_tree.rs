@@ -9,7 +9,6 @@ use crate::{
         set_private_value,
     },
 };
-use moli_v8_util::CachedPrivateSlot;
 use smallvec::SmallVec;
 
 pub(in crate::native_bridge::document) fn detached_is_node<'s>(
@@ -1050,6 +1049,11 @@ pub(in crate::native_bridge::document) fn pair_detached_native_handle_with_wrapp
     }
     let wrapper = {
         let runtime = unsafe { &mut *runtime_ptr };
+        // A detached proxy is a second route to the same native handle.
+        runtime
+            .native_bridge_mut()
+            .identity
+            .retain_snapshot_nodes(&[handle]);
         runtime
             .native_bridge_mut()
             .wrap_handle(scope, runtime_ptr, handle)
@@ -1057,7 +1061,7 @@ pub(in crate::native_bridge::document) fn pair_detached_native_handle_with_wrapp
     let Some(wrapper) = wrapper else {
         return;
     };
-    set_private_value(scope, wrapper, DOM_PARSER_FOREIGN_NODE_SLOT, node.into());
+    crate::dom_parser::ForeignNodeKey::set(scope, wrapper, node.into());
 }
 
 pub(in crate::native_bridge::document) fn detached_tree_root_object<'s>(
@@ -1124,6 +1128,11 @@ pub(crate) fn detached_record_native_tree_mutations(
     dom_host: &DomHost,
     effects: &DomMutationEffects,
 ) {
+    // Both a paired document and any of its foreign wrappers install the
+    // isolate key. Until then there is no detached query version to update.
+    if !crate::dom_parser::ForeignNodeKey::exists(scope) {
+        return;
+    }
     // Native-backed detached nodes can use the ordinary Node mutation path.
     // Keep their document-local query version in sync there too. These facts
     // are available even when no MutationObserver has enabled record capture.
@@ -1169,7 +1178,7 @@ pub(in crate::native_bridge::document) fn detached_live_delegate_object<'s>(
     node: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let node = node_backing_object(node)?;
-    DetachedLiveDelegate::get_object(scope, node)
+    crate::native_bridge::node::live_delegate(scope, node)
 }
 
 pub(in crate::native_bridge::document) fn detached_state_kind<'s>(

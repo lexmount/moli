@@ -1,0 +1,1232 @@
+//! One object per live node. The DOM and GC read the same six Member
+//! fields. The index supplies weak ID lookup and temporary construction
+//! roots. No node payload or parallel tree is stored in the index.
+mod access;
+mod collections;
+mod eligibility;
+mod static_lists;
+mod worlds;
+use super::*;
+use crate::native_bridge::EventCallbackId;
+use crate::util::private_key;
+use eligibility::ordinary;
+use moli_dom::native::oilpan::{
+    LINKS, Link, NodeHeap, Owner, PageMask as Mask, RetiredNodes, page_members as members,
+};
+use moli_dom::native::{Node, NodeRef};
+use parking_lot::Mutex;
+use std::cell::UnsafeCell;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+use v8::cppgc::{self, GarbageCollected, Member, Persistent, UnsafePtr, WeakMember};
+
+const NODE_TAG: u16 = 3;
+const PAGE: usize = 256;
+type TracedObject = v8::TracedReference<v8::Object>;
+
+// Keep identity and tree links adjacent so following an edge need not
+// load the element payload or the JS wrapper.
+#[repr(C)]
+struct HeapNode {
+    id: DomHandle,
+    edges: Mutex<NodeEdges>,
+    // Only the owning live store can borrow the payload. GC traces the
+    // links separately, never reading the Rust data during an edit.
+    payload: UnsafeCell<Node>,
+}
+
+// Tracing can run off the isolate thread. Share a single lock for the
+// barriered updates and the marker. Never hold it across a GC allocation.
+#[repr(C)]
+struct NodeEdges {
+    tree: [Member<HeapNode>; LINKS.len()],
+    wrapper: TracedObject,
+    listeners: Member<Listener>,
+    views: Member<collections::CachedView>,
+}
+
+// SAFETY: All outgoing edges are visited. The visitor never enters the DOM,
+// a Rust callback registry, or the JS execution context.
+unsafe impl GarbageCollected for HeapNode {
+    fn trace(&self, visitor: &mut cppgc::Visitor) {
+        let edges = self.edges.lock();
+        for edge in &edges.tree {
+            visitor.trace(edge);
+        }
+        visitor.trace(&edges.wrapper);
+        visitor.trace(&edges.listeners);
+        visitor.trace(&edges.views);
+    }
+    fn get_name(&self) -> &'static std::ffi::CStr {
+        c"MoliDOMNode"
+    }
+}
+
+struct Listener {
+    id: EventCallbackId,
+    callback: TracedObject,
+    next: Mutex<Member<Self>>,
+}
+
+// SAFETY: Both outgoing edges are always traced. The ID is a scalar.
+unsafe impl GarbageCollected for Listener {
+    fn trace(&self, visitor: &mut cppgc::Visitor) {
+        visitor.trace(&self.callback);
+        visitor.trace(&*self.next.lock());
+    }
+    fn get_name(&self) -> &'static std::ffi::CStr {
+        c"MoliDOMListener"
+    }
+}
+
+struct Slot {
+    weak: WeakMember<HeapNode>,
+    pin: Member<HeapNode>,
+}
+
+// The allocation hook has an entered heap but no exclusive Isolate borrow.
+// No allocation or JS entry while holding the page lock.
+struct IndexPage(parking_lot::Mutex<[Slot; PAGE]>);
+
+// SAFETY: The slots have fixed addresses in the managed page. The persistent
+// page root keeps weak slots valid until all its IDs have been retired.
+unsafe impl GarbageCollected for IndexPage {
+    fn trace(&self, visitor: &mut cppgc::Visitor) {
+        for slot in self.0.lock().iter() {
+            visitor.trace(&slot.weak);
+            visitor.trace(&slot.pin);
+        }
+    }
+    fn get_name(&self) -> &'static std::ffi::CStr {
+        c"MoliDOMIndexPage"
+    }
+}
+
+struct Block {
+    root: Persistent<IndexPage>,
+    live: Mask,
+    detached: Mask,
+    temporary: Mask,
+}
+
+impl Block {
+    fn new(heap: &cppgc::Heap) -> Self {
+        let page = IndexPage(parking_lot::Mutex::new(std::array::from_fn(|_| Slot {
+            weak: WeakMember::empty(),
+            pin: Member::empty(),
+        })));
+        // SAFETY: The stack pointer goes directly into an owning handle.
+        let root = Persistent::new(&unsafe { cppgc::make_garbage_collected(heap, page) });
+        Self {
+            root,
+            live: [0; 4],
+            detached: [0; 4],
+            temporary: [0; 4],
+        }
+    }
+
+    fn page(&self) -> &IndexPage {
+        self.root.get().unwrap()
+    }
+}
+
+fn bit(id: DomHandle) -> (usize, u64) {
+    (id.index() % PAGE / 64, 1 << (id.index() % 64))
+}
+
+#[derive(Default)]
+struct Arena {
+    heap: *const cppgc::Heap,
+    importing: bool,
+    initial: Vec<(DomHandle, [Option<DomHandle>; 6])>,
+    blocks: Vec<Option<Box<Block>>>,
+    // Allocations and initial import visit IDs in increasing order. Keep
+    // only populated blocks on the sweep path, regardless of older gaps.
+    active_pages: Vec<usize>,
+    pins: Vec<DomHandle>,
+    immediate: usize,
+    allocated: usize,
+    retired: usize,
+    observed_gc: Option<u64>,
+    observed_dead: Option<Arc<RetiredNodes>>,
+    bound: usize,
+}
+
+impl HeapNode {
+    /// Read a strong slot on the sole mutator. Only the tracer can run
+    /// concurrently with this read. It takes the write/trace lock but
+    /// reads strong slots by shared reference. Keep weak slots separate:
+    /// cppgc can clear them.
+    ///
+    /// # Safety
+    /// On the owner thread, with no edge write in progress. The caller
+    /// must finish reading the slot before reentry or any write.
+    #[inline]
+    unsafe fn edge(&self, link: Link) -> &Member<Self> {
+        // SAFETY: Writers and tracing still take the mutex. There is only
+        // one writer, on this thread, and neither reader changes the slot.
+        unsafe { &(*self.edges.data_ptr()).tree[link as usize] }
+    }
+
+    fn has_edge(&self, link: Link) -> bool {
+        // SAFETY: called by the owner while publishing construction pins.
+        unsafe { UnsafePtr::new(self.edge(link)).is_some() }
+    }
+
+    fn links(&self) -> [Option<DomHandle>; 6] {
+        let edges = self.edges.lock();
+        // SAFETY: each field is traced, and the caller holds the source live.
+        std::array::from_fn(|i| unsafe { edges.tree[i].get().map(|target| target.id) })
+    }
+}
+
+impl Block {
+    fn cleared_detached(&self) -> Mask {
+        let mut cleared = Mask::default();
+        if self.detached != Mask::default() {
+            let slots = self.page().0.lock();
+            // Stay in page coordinates while checking weak slots. Only
+            // consumers that need individual IDs expand the bit mask.
+            for (word, mut pending) in self.detached.into_iter().enumerate() {
+                while pending != 0 {
+                    let bit = pending.trailing_zeros() as usize;
+                    // SAFETY: All weak members are traced by the rooted page.
+                    if unsafe { slots[word * 64 + bit].weak.get() }.is_none() {
+                        cleared[word] |= 1 << bit;
+                    }
+                    pending &= pending - 1;
+                }
+            }
+        }
+        cleared
+    }
+
+    // Read-only inspection of weak slots must never promote them. In
+    // particular the inspector may schedule collection after the page has
+    // already published its metrics. No managed allocation or JS reentry
+    // while visiting. Neither reference can outlive the visitor.
+    fn inspect(&self, mut visit: impl FnMut(&HeapNode, &Node)) {
+        let slots = self.page().0.lock();
+        for id in members(0, self.live) {
+            // SAFETY: the page traces each weak slot. The visit is synchronous
+            // with no safepoint, and GC never reads the payload.
+            unsafe {
+                if let Some(node) = slots[id.index()].weak.get() {
+                    visit(node, &*node.payload.get());
+                }
+            }
+        }
+    }
+}
+
+impl Arena {
+    fn allocate(
+        &mut self,
+        key: u64,
+        mut node: Node,
+        document: Option<&(DomHandle, UnsafePtr<HeapNode>)>,
+    ) -> UnsafePtr<HeapNode> {
+        // SAFETY: only the registered document owner enters this method,
+        // from installation until the page releases its graph before teardown.
+        let heap = unsafe { &*self.heap };
+        let id = node.id();
+        // SAFETY: this node belongs to this registered page until teardown.
+        let mut links = node.enter_heap(unsafe { Owner::new(key, &API) });
+        let index = id.index() / PAGE;
+        if self.blocks.len() <= index {
+            self.blocks.resize_with(index + 1, || None);
+        }
+        let block = self.blocks[index].get_or_insert_with(|| {
+            debug_assert!(self.active_pages.last().is_none_or(|&page| page < index));
+            self.active_pages.push(index);
+            Box::new(Block::new(heap))
+        });
+        let (word, mask) = bit(id);
+        assert_eq!(block.live[word] & mask, 0);
+        let record = HeapNode {
+            id,
+            payload: UnsafeCell::new(node),
+            edges: Mutex::new(NodeEdges {
+                tree: std::array::from_fn(|_| Member::empty()),
+                wrapper: TracedObject::empty(),
+                listeners: Member::empty(),
+                views: Member::empty(),
+            }),
+        };
+        // SAFETY: A stack pointer until both barriered slots are set. The
+        // construction pin survives until the first publication of this ID.
+        let record = unsafe { cppgc::make_garbage_collected(heap, record) };
+        {
+            let slot = &mut block.page().0.lock()[id.index() % PAGE];
+            slot.pin.set(&record);
+            slot.weak.set(&record);
+        }
+        block.live[word] |= mask;
+        block.temporary[word] |= mask;
+        self.allocated += 1;
+        self.pins.push(id);
+        if self.importing {
+            // Parser IDs may point forward. Keep everything pinned for the
+            // two-pass import and discard the input links immediately after.
+            self.initial.push((id, links));
+        } else {
+            self.immediate += 1;
+            // The staging document stays rooted throughout a synchronous
+            // fragment parse. Inert template documents can differ, so use
+            // the ordinary path for them and all other incoming edges.
+            let owner = &mut links[Link::Document as usize];
+            if let Some((id, document)) = document
+                && *owner == Some(*id)
+            {
+                // SAFETY: both stack handles have live roots. Publish the
+                // edge in its final location with the cppgc write barrier.
+                unsafe { record.as_ref() }.edges.lock().tree[Link::Document as usize].set(document);
+                *owner = None;
+            }
+            self.initialize(&record, links);
+        }
+        record
+    }
+
+    fn initialize(&self, record: &UnsafePtr<HeapNode>, links: [Option<DomHandle>; 6]) {
+        for (link, target) in LINKS.into_iter().zip(links) {
+            if target.is_some() {
+                self.write(record, link, target);
+            }
+        }
+    }
+
+    fn write(&self, ptr: &UnsafePtr<HeapNode>, link: Link, target: Option<DomHandle>) {
+        let target = target.and_then(|id| self.lookup(id));
+        // SAFETY: both pointers are on the owner stack, with no GC entry
+        // between lookup and the barriered store. Trace takes the same lock.
+        let mut edges = unsafe { ptr.as_ref() }.edges.lock();
+        let slot = &mut edges.tree[link as usize];
+        if let Some(target) = target {
+            slot.set(&target);
+        } else {
+            slot.set(&std::ptr::null_mut());
+        }
+    }
+
+    #[inline]
+    fn lookup(&self, id: DomHandle) -> Option<UnsafePtr<HeapNode>> {
+        let block = self.blocks.get(id.index() / PAGE)?.as_ref()?;
+        let (word, mask) = bit(id);
+        if block.temporary[word] & mask != 0 {
+            // A construction/edit root already owns this node. Only the
+            // document thread writes pins, under exclusive arena access.
+            // Concurrent tracing shares this strong slot read-only. Do not
+            // extend this to weak slots, which the collector can clear.
+            let slots = block.page().0.data_ptr();
+            // SAFETY: The rooted page is stable for this arena borrow. No
+            // safepoint, slot write or re-entry until the stack copy is made.
+            return unsafe { UnsafePtr::new(&(*slots)[id.index() % PAGE].pin) };
+        }
+        // SAFETY: Always used on the owner stack. A cleared weak slot is None.
+        unsafe { UnsafePtr::new(&block.page().0.lock()[id.index() % PAGE].weak) }
+    }
+
+    // Only detached, published records need to be re-rooted. Construction
+    // pins and the document's connected tree already cover the whole borrow.
+    #[inline]
+    fn resolve(&mut self, id: DomHandle) -> Option<UnsafePtr<HeapNode>> {
+        let block = self.blocks.get(id.index() / PAGE)?.as_ref()?;
+        let (word, mask) = bit(id);
+        if block.detached[word] & mask != 0 && block.temporary[word] & mask == 0 {
+            self.pin(id);
+        }
+        self.lookup(id)
+    }
+
+    fn pin(&mut self, id: DomHandle) {
+        self.protect(id, false);
+    }
+
+    fn protect(&mut self, id: DomHandle, changing: bool) {
+        let Some(Some(block)) = self.blocks.get_mut(id.index() / PAGE) else {
+            return;
+        };
+        let (word, mask) = bit(id);
+        if block.live[word] & mask == 0
+            || block.temporary[word] & mask != 0
+            || (!changing && block.detached[word] & mask == 0)
+        {
+            return;
+        }
+        {
+            let slot = &mut block.page().0.lock()[id.index() % PAGE];
+            // A weak ID can still be present between GC and the next reap.
+            // SAFETY: the root page is locked, no GC entry before pinning.
+            let Some(record) = (unsafe { UnsafePtr::new(&slot.weak) }) else {
+                return;
+            };
+            slot.pin.set(&record);
+        }
+        block.temporary[word] |= mask;
+        self.pins.push(id);
+    }
+
+    // Construction and edit pins already point to the records. Resolve
+    // consecutive IDs from the same page under one lock. Nothing in this
+    // loop may enter JS, allocate on the heap or resolve an ID via the DOM.
+    fn release_pins(&mut self, pins: &[DomHandle], host: &PageScriptHost) {
+        let document = host.dom_host().document_handle();
+        for run in pins.chunk_by(|a, b| a.index() / PAGE == b.index() / PAGE) {
+            let Some(Some(block)) = self.blocks.get_mut(run[0].index() / PAGE) else {
+                continue;
+            };
+            let mut slots = block.root.get().unwrap().0.lock();
+            for &id in run {
+                let (word, mask) = bit(id);
+                if block.temporary[word] & mask == 0 {
+                    continue;
+                }
+                let slot = &mut slots[id.index() % PAGE];
+                // SAFETY: the rooted page traces the pin. The owner has
+                // exclusive access to the DOM, with no mutation during
+                // inspection. End all borrows before clearing the pin.
+                let Some(record) = (unsafe { slot.pin.get() }) else {
+                    continue;
+                };
+                let node = unsafe { &*record.payload.get() };
+                let keep = if node.is_connected() {
+                    block.detached[word] &= !mask;
+                    !record.has_edge(Link::Parent)
+                } else {
+                    block.detached[word] |= mask;
+                    !ordinary(node)
+                        || node.owner_document() != Some(document)
+                        || host.oilpan_detached_owner(id)
+                };
+                block.temporary[word] &= !mask;
+                if !keep {
+                    slot.pin.set(&std::ptr::null_mut());
+                }
+            }
+        }
+    }
+
+    fn discard(&mut self, id: DomHandle) {
+        let Some(Some(block)) = self.blocks.get_mut(id.index() / PAGE) else {
+            return;
+        };
+        let (word, mask) = bit(id);
+        if block.live[word] & mask == 0 {
+            return;
+        }
+        if self
+            .observed_dead
+            .as_ref()
+            .is_some_and(|dead| dead.contains(id))
+        {
+            self.observed_gc = None;
+            self.observed_dead = None;
+        }
+        block.live[word] &= !mask;
+        block.detached[word] &= !mask;
+        block.temporary[word] &= !mask;
+        self.retired += 1;
+        let slot = &mut block.page().0.lock()[id.index() % PAGE];
+        slot.pin.set(&std::ptr::null_mut());
+        slot.weak.set(&std::ptr::null_mut());
+    }
+
+    // Observe weak clearing without pinning anything or retiring host state.
+    // Only GC can clear published weak members. Explicit removal updates
+    // this cache in discard, and publication can only move live records.
+    fn pending_clears(&mut self) -> Option<Arc<RetiredNodes>> {
+        let epoch = GC_EPOCH.get();
+        if self.observed_gc != Some(epoch) {
+            let mut dead = RetiredNodes::default();
+            for &index in &self.active_pages {
+                let block = self.blocks[index].as_ref().expect("active index page");
+                dead.push_page(index, block.cleared_detached());
+            }
+            if dead.is_empty() {
+                self.observed_dead = None;
+            } else if self.observed_dead.as_deref() != Some(&dead) {
+                self.observed_dead = Some(Arc::new(dead));
+            }
+            self.observed_gc = Some(epoch);
+        }
+        self.observed_dead.clone()
+    }
+
+    fn take_dead(&mut self) -> RetiredNodes {
+        // Actual retirement always checks the slots independently.
+        self.observed_gc = Some(GC_EPOCH.get());
+        self.observed_dead = None;
+        let mut dead = RetiredNodes::default();
+        self.active_pages.retain(|&index| {
+            let entry = &mut self.blocks[index];
+            let block = entry.as_mut().expect("active index page");
+            let cleared = block.cleared_detached();
+            if cleared != Mask::default() {
+                for (word, &mask) in cleared.iter().enumerate() {
+                    debug_assert_eq!(block.temporary[word] & mask, 0);
+                    block.live[word] &= !mask;
+                    block.detached[word] &= !mask;
+                }
+                dead.push_page(index, cleared);
+            }
+            // Explicit discard can also empty a page. Drop the persistent
+            // root and its active index together, even without weak deaths.
+            if block.live == Mask::default() {
+                *entry = None;
+                return false;
+            }
+            true
+        });
+        self.retired += dead.len();
+        dead
+    }
+}
+
+#[cfg(test)]
+impl PageScriptHost {
+    pub(crate) fn pin_oilpan_node_for_test(&self, id: DomHandle) -> impl Drop + use<> {
+        let graph = self.bridge.identity.oilpan.as_ref().unwrap();
+        let node = graph.arena.borrow().lookup(id).unwrap();
+        Persistent::new(&node)
+    }
+
+    pub(crate) fn oilpan_index_len_for_test(&self) -> usize {
+        let graph = self.bridge.identity.oilpan.as_ref().unwrap();
+        let arena = graph.arena.borrow();
+        arena.allocated - arena.retired
+    }
+
+    pub(crate) fn oilpan_active_pages_for_test(&self) -> Vec<usize> {
+        let graph = self.bridge.identity.oilpan.as_ref().unwrap();
+        graph.arena.borrow().active_pages.clone()
+    }
+}
+
+// No V8 handles in Send/Sync DOM snapshots. A live key resolves only
+// on the owner thread, and stops resolving before the heap is disposed.
+#[derive(Default)]
+struct OwnerRegistry {
+    pages: HashMap<u64, Weak<RefCell<Arena>>>,
+    // Repeated ID reads outside an edit usually belong to the same page.
+    // Cache only a weak arena, never an address on the managed heap.
+    recent: Option<(u64, Weak<RefCell<Arena>>)>,
+}
+
+thread_local! {
+    static ARENAS: RefCell<OwnerRegistry> = RefCell::default();
+    static GC_EPOCH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+struct ObservesNodeClearing;
+
+// A GC can interrupt an edit with the arena already borrowed. Never touch
+// an owner or allocate here. Other isolates on this thread can only cause
+// a redundant observation on demand. No pointer survives isolate reuse.
+extern "C" fn observed_gc(
+    _isolate: v8::UnsafeRawIsolatePtr,
+    _kind: v8::GCType,
+    _flags: v8::GCCallbackFlags,
+    _data: *mut std::ffi::c_void,
+) {
+    let _ = GC_EPOCH.try_with(|epoch| epoch.set(epoch.get().wrapping_add(1)));
+}
+
+fn owner_arena(key: u64) -> Rc<RefCell<Arena>> {
+    ARENAS
+        .with_borrow_mut(|registry| {
+            if let Some((cached, arena)) = &registry.recent
+                && *cached == key
+            {
+                return arena.upgrade();
+            }
+            let arena = registry.pages.get(&key)?;
+            registry.recent = Some((key, arena.clone()));
+            arena.upgrade()
+        })
+        .expect("live DOM access outside its owning page thread")
+}
+
+fn with_arena<T>(key: u64, op: impl FnOnce(&mut Arena) -> T) -> T {
+    op(&mut owner_arena(key).borrow_mut())
+}
+
+static API: NodeHeap = NodeHeap {
+    lookup: |key, id| {
+        let Some(ptr) = access::lookup(key, id) else {
+            return std::ptr::null_mut();
+        };
+        // SAFETY: The incoming tree edge or detached pin covers the DOM borrow.
+        unsafe { ptr.as_ref().payload.get() }
+    },
+    insert: access::insert,
+    append_new: access::append_new,
+    has_page: |key, page| {
+        with_arena(key, |arena| {
+            arena.blocks.get(page).is_some_and(Option::is_some)
+        })
+    },
+    pending_clears: |key| with_arena(key, Arena::pending_clears),
+    copy_page: |key, page, emit| {
+        with_arena(key, |arena| {
+            if let Some(Some(block)) = arena.blocks.get(page) {
+                block.inspect(|record, node| emit(node.snapshot_with_links(record.links())));
+            }
+        })
+    },
+    inspect_elements: |key, visit| {
+        with_arena(key, |arena| {
+            for &page in &arena.active_pages {
+                let block = arena.blocks[page].as_ref().expect("active index page");
+                block.inspect(|_, node| {
+                    if let Some(element) = node.as_element() {
+                        visit(node.id(), element);
+                    }
+                });
+            }
+        });
+    },
+    links: |key, id| {
+        with_arena(key, |arena| {
+            let ptr = arena.lookup(id).expect("snapshot of live node");
+            // SAFETY: the caller holds a reference to the live node.
+            unsafe { ptr.as_ref().links() }
+        })
+    },
+    read: |key, id, link| {
+        let ptr = access::lookup(key, id)?;
+        // SAFETY: Read a traced edge on the owner stack without a safepoint.
+        unsafe { ptr.as_ref().edge(link).get().map(|n| n.id) }
+    },
+    write: |key, id, link, target| {
+        with_arena(key, |arena| {
+            if matches!(link, Link::Parent | Link::Document) {
+                arena.protect(id, true);
+            }
+            if let Some(ptr) = arena.lookup(id) {
+                arena.write(&ptr, link, target);
+            }
+        })
+    },
+    changed_scope: |key, id| access::protect(key, id),
+    discard: access::discard,
+    resolve: |key, id| {
+        let ptr = access::lookup(key, id)?;
+        // SAFETY: the store only dereferences this within its shared borrow.
+        Some(unsafe { ptr.as_ref() } as *const dyn moli_dom::native::oilpan::TracedNode)
+    },
+    splice: access::splice,
+    try_append: access::try_append,
+    edit: access::edit,
+};
+
+pub(super) struct Graph {
+    key: u64,
+    arena: Rc<RefCell<Arena>>,
+    roots: Vec<Persistent<HeapNode>>,
+    fallback: RefCell<Vec<(DomHandle, v8::Weak<v8::Object>)>>,
+    removed: Vec<(DomHandle, EventCallbackId)>,
+}
+
+impl std::fmt::Debug for Graph {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Graph")
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for Graph {
+    fn drop(&mut self) {
+        let _ = ARENAS.try_with(|all| {
+            let mut registry = all.borrow_mut();
+            registry.pages.remove(&self.key);
+            if registry
+                .recent
+                .as_ref()
+                .is_some_and(|(key, _)| *key == self.key)
+            {
+                registry.recent = None;
+            }
+        });
+    }
+}
+
+impl Graph {
+    pub(super) fn pin_member(&self, id: DomHandle) {
+        self.arena.borrow_mut().pin(id);
+    }
+
+    // A wrapper in a child or isolated realm still needs its source.
+    // That realm manages the wrapper's lifetime. An edge back from the
+    // document would keep a retired realm alive.
+    pub(super) fn bind_in_other_realm(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        handle: BridgeHandle,
+        wrapper: v8::Local<'_, v8::Object>,
+    ) {
+        match handle {
+            BridgeHandle::Node(id) => {
+                let Some(ptr) = self.arena.borrow_mut().resolve(id) else {
+                    return;
+                };
+                if wrapper.is_api_wrapper() {
+                    // SAFETY: This new Node shares the page heap. Its JS
+                    // wrapper traces the node, independently of the canonical
+                    // main-world wrapper stored on the record.
+                    unsafe { v8::Object::wrap::<NODE_TAG, HeapNode>(scope, wrapper, &ptr) }
+                } else {
+                    self.observe_untraced(scope, id, wrapper);
+                }
+            }
+            BridgeHandle::ClassList(id, _)
+            | BridgeHandle::Dataset(id)
+            | BridgeHandle::Style(id)
+            | BridgeHandle::ComputedStyle(id, _) => {
+                self.bind_view_source(scope, id, wrapper);
+            }
+            BridgeHandle::Window => {}
+        }
+    }
+
+    fn bind_view_source(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        id: DomHandle,
+        wrapper: v8::Local<'_, v8::Object>,
+    ) {
+        self.pin_member(id);
+        if !self.bind_node_view(scope, id, wrapper, false) {
+            self.observe_untraced(scope, id, wrapper);
+        }
+    }
+
+    // A template without a cppgc slot needs a native root only as long
+    // as its JS object survives. Never renew the root merely by ID.
+    fn observe_untraced(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        id: DomHandle,
+        wrapper: v8::Local<'_, v8::Object>,
+    ) {
+        self.pin_member(id);
+        self.fallback
+            .borrow_mut()
+            .push((id, v8::Weak::new(scope, wrapper)));
+    }
+
+    pub(super) fn bind(
+        &self,
+        identity: &BridgeIdentityStore,
+        scope: &mut v8::PinScope<'_, '_>,
+        handle: BridgeHandle,
+        wrapper: v8::Local<'_, v8::Object>,
+    ) -> bool {
+        match handle {
+            BridgeHandle::Node(id) if wrapper.is_api_wrapper() => {
+                let Some(ptr) = self.arena.borrow_mut().resolve(id) else {
+                    return false;
+                };
+                let reference = TracedObject::new(scope, wrapper);
+                // SAFETY: The canonical wrapper and the record have the same
+                // heap. A pin or a connected tree protects the record here.
+                unsafe {
+                    ptr.as_ref().edges.lock().wrapper = reference;
+                    v8::Object::wrap::<NODE_TAG, HeapNode>(scope, wrapper, &ptr);
+                }
+                self.arena.borrow_mut().bound += 1;
+                true
+            }
+            BridgeHandle::ClassList(id, _)
+            | BridgeHandle::Dataset(id)
+            | BridgeHandle::Style(id) => {
+                self.pin_member(id);
+                if self.bind_node_view(scope, id, wrapper, true) {
+                    return true;
+                }
+                // Some interface templates do not have an API wrapper slot.
+                // These views can still be linked to the canonical JS owner.
+                let name = match handle {
+                    BridgeHandle::ClassList(_, kind) => match kind {
+                        DomTokenListKind::Class => "moli.dom.classList",
+                        DomTokenListKind::Part => "moli.dom.part",
+                        DomTokenListKind::Rel => "moli.dom.relList",
+                        DomTokenListKind::HtmlFor => "moli.dom.htmlFor",
+                        DomTokenListKind::Sizes => "moli.dom.sizes",
+                        DomTokenListKind::Controls => "moli.dom.controlsList",
+                        DomTokenListKind::Sandbox => "moli.dom.sandbox",
+                    },
+                    BridgeHandle::Dataset(_) => "moli.dom.dataset",
+                    BridgeHandle::Style(_) => "moli.dom.style",
+                    _ => unreachable!(),
+                };
+                if identity.link_view(scope, id, wrapper, name).is_some() {
+                    return true;
+                }
+                self.observe_untraced(scope, id, wrapper);
+                false
+            }
+            BridgeHandle::ComputedStyle(id, _) | BridgeHandle::Node(id) => {
+                self.observe_untraced(scope, id, wrapper);
+                false
+            }
+            BridgeHandle::Window => false,
+        }
+    }
+
+    fn unlink(&mut self) {
+        let arena = self.arena.borrow();
+        for (id, removed) in self.removed.drain(..) {
+            let Some(ptr) = arena.lookup(id) else {
+                continue;
+            };
+            // SAFETY: No allocations or JS entry during the list splice.
+            unsafe {
+                let node = ptr.as_ref();
+                let mut previous: Option<UnsafePtr<Listener>> = None;
+                let mut current = UnsafePtr::new(&node.edges.lock().listeners);
+                while let Some(link) = current {
+                    let next = UnsafePtr::new(&*link.as_ref().next.lock());
+                    if link.as_ref().id == removed {
+                        let splice = |edge: &mut Member<Listener>| match next {
+                            Some(ref target) => edge.set(target),
+                            None => edge.set(&std::ptr::null_mut()),
+                        };
+                        if let Some(previous) = previous {
+                            splice(&mut previous.as_ref().next.lock());
+                        } else {
+                            splice(&mut node.edges.lock().listeners);
+                        }
+                        break;
+                    }
+                    previous = Some(link);
+                    current = next;
+                }
+            }
+        }
+    }
+
+    // Publish the native owners before dropping construction roots. This
+    // visits dirty slots only. Scanning the weak index is a separate GC job.
+    fn publish(&mut self, host: &mut PageScriptHost) -> usize {
+        self.unlink();
+        let mut roots = host.oilpan_roots();
+        self.fallback.get_mut().retain(|(id, wrapper)| {
+            if wrapper.is_empty() {
+                return false;
+            }
+            roots.insert(*id);
+            true
+        });
+        let mut pins = {
+            let mut arena = self.arena.borrow_mut();
+            self.roots = roots
+                .into_iter()
+                .filter_map(|id| arena.lookup(id).map(|p| Persistent::new(&p)))
+                .collect();
+            std::mem::take(&mut arena.pins)
+        };
+        let writes = pins.len();
+        let mut arena = self.arena.borrow_mut();
+        arena.release_pins(&pins, host);
+        pins.clear();
+        if arena.pins.is_empty() && pins.capacity() <= 8192 {
+            arena.pins = pins;
+        }
+        writes
+    }
+
+    fn reap(&mut self, host: &mut PageScriptHost) -> usize {
+        host.bridge.identity.reap_live_collections();
+        let dead = self.arena.borrow_mut().take_dead();
+        if dead.is_empty() {
+            return 0;
+        }
+        let identity = &host.bridge.identity;
+        let mut cache = identity.default_world_wrapper_cache.borrow_mut();
+        cache.wrappers.retain(|_, entry| !entry.collected());
+        cache.wrappers.release_unused_capacity();
+        drop(cache);
+        host.retire_oilpan_listeners(&dead);
+        host.dom_host_mut().reap_oilpan_nodes(&dead);
+        host.clear_retired_node_caches(&dead);
+        dead.len()
+    }
+
+    // A conservative stack root can keep the native tree alive after the
+    // last Persistent goes away. Once JS owns the retired realm's wrappers
+    // and the DOM has a complete snapshot, the old tree must no longer
+    // retain the realm through wrappers, listeners or cached views.
+    fn detach_js_edges(&self) {
+        let arena = self.arena.borrow();
+        for &page in &arena.active_pages {
+            let block = arena.blocks[page].as_ref().expect("active index page");
+            block.inspect(|record, _| {
+                let mut edges = record.edges.lock();
+                edges.wrapper = TracedObject::empty();
+                edges.listeners.set(&std::ptr::null_mut());
+                edges.views.set(&std::ptr::null_mut());
+            });
+        }
+    }
+}
+
+impl BridgeIdentityStore {
+    // getComputedStyle creates a fresh object. It needs a single edge to
+    // its source, without retaining every style ever read from that node.
+    pub(in crate::native_bridge) fn bind_computed_style(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        id: DomHandle,
+        style: v8::Local<'_, v8::Object>,
+    ) {
+        if let Some(graph) = &self.oilpan {
+            graph.bind_view_source(scope, id, style);
+        }
+    }
+
+    fn link_view(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        id: DomHandle,
+        view: v8::Local<'_, v8::Object>,
+        name: &str,
+    ) -> Option<()> {
+        let node = self.existing_reflector_id(&BridgeHandle::Node(id))?;
+        let owner = self.cached_wrapper(scope, node)?;
+        let back = private_key(scope, "moli.dom.owner")?;
+        let key = private_key(scope, name)?;
+        view.set_private(scope, back, owner.into())?.then_some(())?;
+        owner.set_private(scope, key, view.into())?.then_some(())
+    }
+
+    pub(in crate::native_bridge) fn trace_listener(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        id: DomHandle,
+        callback: v8::Local<'_, v8::Object>,
+        key: EventCallbackId,
+    ) -> bool {
+        let Some(graph) = &self.oilpan else {
+            return false;
+        };
+        graph.pin_member(id);
+        let Some(node) = graph.arena.borrow().lookup(id) else {
+            return false;
+        };
+        // SAFETY: The node is reachable through the connected tree or a pin.
+        // Publish the stack-only new link immediately to its traced owner.
+        unsafe {
+            let edges = &node.as_ref().edges;
+            let link = Listener {
+                id: key,
+                callback: TracedObject::new(scope, callback),
+                next: Mutex::new(Member::new(&edges.lock().listeners)),
+            };
+            let ptr = cppgc::make_garbage_collected(scope.get_cpp_heap().unwrap(), link);
+            edges.lock().listeners.set(&ptr);
+        }
+        true
+    }
+
+    pub(in crate::native_bridge) fn remove_listener_link(
+        &mut self,
+        node: DomHandle,
+        key: EventCallbackId,
+    ) {
+        if let Some(graph) = &mut self.oilpan {
+            graph.removed.push((node, key));
+        }
+    }
+
+    pub(in crate::native_bridge) fn register_singleton_list(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        list: v8::Local<'_, v8::Object>,
+        node: DomHandle,
+    ) {
+        let Some(graph) = &self.oilpan else {
+            self.retain_snapshot_nodes(&[node]);
+            return;
+        };
+        self.singleton_lists
+            .push((node, v8::Weak::new(scope, list)));
+        graph.pin_member(node);
+    }
+}
+
+// Keep the frame on the stack during collection small. cppgc conservatively
+// scans native stack slots, including unused spill space from a previous
+// script turn. Only the graph and scalar counters cross this boundary.
+struct PendingCollection {
+    graph: Box<Graph>,
+    writes: usize,
+    delayed: usize,
+    started: Instant,
+    before: Instant,
+}
+
+impl PendingCollection {
+    #[inline(never)]
+    fn prepare(host: &RefCell<PageScriptHost>, isolate: &mut v8::Isolate) -> Option<Self> {
+        let started = Instant::now();
+        let mut owner = host.borrow_mut();
+        if !owner.can_collect_detached_elements() {
+            return None;
+        }
+        owner.install_oilpan(isolate);
+        // Without a cppgc heap, ordinary DOM storage and its strong
+        // wrapper cache stay in place. The V8 collection still runs.
+        let mut graph = owner.bridge.identity.oilpan.take()?;
+        let delayed = graph.reap(&mut owner);
+        let writes = graph.publish(&mut owner);
+        Some(Self {
+            graph,
+            writes,
+            delayed,
+            started,
+            before: Instant::now(),
+        })
+    }
+
+    #[inline(never)]
+    fn finish(self, host: &RefCell<PageScriptHost>, trigger: DomGcTrigger) {
+        let after = Instant::now();
+        let Self {
+            mut graph,
+            writes,
+            delayed,
+            started,
+            before,
+        } = self;
+        let mut owner = host.borrow_mut();
+        let dead = delayed + graph.reap(&mut owner);
+        if std::env::var_os("MOLI_DOM_GC_STATS").is_some() {
+            let elapsed = after.elapsed().as_micros();
+            let prefix = match trigger {
+                DomGcTrigger::Explicit => "DOM",
+                DomGcTrigger::Scheduled => "DOM_MAINTENANCE",
+            };
+            let mut arena = graph.arena.borrow_mut();
+            eprintln!(
+                "{prefix}_GC,{},{},{},{},{},{},{},{}",
+                owner.dom_host().dom().len(),
+                arena.allocated - arena.retired,
+                std::mem::take(&mut arena.bound),
+                dead,
+                arena.retired,
+                (before - started).as_micros(),
+                (after - before).as_micros(),
+                elapsed
+            );
+            eprintln!(
+                "{prefix}_ALLOC,{},{},{},{}",
+                arena.immediate,
+                arena.allocated,
+                writes,
+                arena.active_pages.len()
+            );
+        }
+        owner.bridge.identity.oilpan = Some(graph);
+    }
+}
+
+impl PageScriptHost {
+    /// Read directly from a canonical wrapper while its V8 local roots the
+    /// node. A proxy, foreign realm or unbound wrapper can still use the
+    /// validated DOM handle. No Rust borrow crosses a JS call or mutation.
+    pub(in crate::native_bridge) fn read_receiver_node<R>(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        receiver: v8::Local<'_, v8::Object>,
+        id: DomHandle,
+        read: impl FnOnce(NodeRef<'_>) -> R,
+    ) -> Option<R> {
+        self.with_receiver(scope, receiver, id, |node, _, _| read(node))
+    }
+
+    /// Local handles may escape a walk. Neither the native target nor
+    /// its Member slot may cross allocation of a missing JS wrapper.
+    pub(in crate::native_bridge) fn read_related_node<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        receiver: v8::Local<'_, v8::Object>,
+        id: DomHandle,
+        select: impl for<'n> FnOnce(NodeRef<'n>) -> Option<Option<NodeRef<'n>>>,
+    ) -> Option<crate::native_bridge::node::RelatedNode<'s>> {
+        use crate::native_bridge::node::RelatedNode;
+        self.with_receiver(scope, receiver, id, |root, scope, canonical| {
+            let Some(target) = select(root)? else {
+                return Some(RelatedNode::Null);
+            };
+            // Only canonical wrappers in the same live realm can use the
+            // reverse edge. Adopted nodes and DOMParser facades require the
+            // normal pairing logic. No JS call while the edge lock is held.
+            if canonical
+                && !crate::dom_parser::ForeignNodeKey::exists(scope)
+                && let Some(record) = target.traced::<HeapNode>()
+                && target
+                    .owner_document()
+                    .is_some_and(|doc| doc.id() == self.dom_host().document_handle())
+            {
+                let wrapper = record.edges.lock().wrapper.get(scope);
+                if let Some(wrapper) = wrapper
+                    && let Some(context) = receiver.get_creation_context(scope)
+                    && wrapper.get_creation_context(scope) == Some(context)
+                    && !crate::util::page_context_is_detached_document(context)
+                {
+                    return Some(RelatedNode::Wrapper(wrapper));
+                }
+            }
+            Some(RelatedNode::Handle(target.id()))
+        })
+        .flatten()
+    }
+
+    pub(in crate::native_bridge) fn with_receiver<'s, R>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        receiver: v8::Local<'_, v8::Object>,
+        id: DomHandle,
+        read: impl FnOnce(NodeRef<'_>, &v8::PinScope<'s, '_>, bool) -> R,
+    ) -> Option<R> {
+        let identity = &self.bridge.identity;
+        if identity.oilpan.is_some()
+            && let Some(key) = identity.existing_reflector_id(&BridgeHandle::Node(id))
+            && let Some(entry) = identity
+                .default_world_wrapper_cache
+                .borrow()
+                .wrappers
+                .get(&key)
+            && let RealmObjectHandle::Traced(weak, WrapperLifetime::Detachable) = &entry.wrapper
+            && *weak == receiver
+        {
+            // SAFETY: Graph::bind installs NODE_TAG on this exact cached
+            // Node wrapper. Checking its identity also excludes collections
+            // and legacy detached links, which use different cppgc tags.
+            // The pointer stays on the stack and the result cannot borrow it.
+            if let Some(ptr) = unsafe { v8::Object::unwrap::<NODE_TAG, HeapNode>(scope, receiver) }
+            {
+                let node = unsafe { ptr.as_ref() };
+                debug_assert_eq!(node.id, id);
+                return Some(read(NodeRef::from_traced(node), scope, true));
+            }
+        }
+        self.dom_host()
+            .dom()
+            .node_ref(id)
+            .map(|root| read(root, scope, false))
+    }
+
+    pub(crate) fn install_oilpan(&mut self, isolate: &mut v8::Isolate) {
+        if self.bridge.identity.oilpan.is_some() {
+            return;
+        }
+        let Some(heap) = isolate.get_cpp_heap() else {
+            return;
+        };
+        let heap = std::ptr::from_ref(heap);
+        if isolate.get_slot::<ObservesNodeClearing>().is_none() {
+            isolate.set_slot(ObservesNodeClearing);
+            isolate.add_gc_epilogue_callback(
+                observed_gc,
+                std::ptr::null_mut(),
+                v8::GCType::kGCTypeScavenge
+                    | v8::GCType::kGCTypeMinorMarkSweep
+                    | v8::GCType::kGCTypeMarkSweepCompact
+                    | v8::GCType::kGCTypeProcessWeakCallbacks,
+            );
+        }
+        static KEY: AtomicU64 = AtomicU64::new(1);
+        let key = KEY.fetch_add(1, Ordering::Relaxed);
+        let arena = Rc::new(RefCell::new(Arena {
+            heap,
+            importing: true,
+            ..Default::default()
+        }));
+        ARENAS.with_borrow_mut(|all| all.pages.insert(key, Rc::downgrade(&arena)));
+        // SAFETY: the live page owns this graph until it exports ordinary
+        // Rust values on teardown. Initial pins cover forward references.
+        unsafe { self.dom_host_mut().enter_node_heap(Owner::new(key, &API)) };
+        {
+            let mut arena = arena.borrow_mut();
+            arena.importing = false;
+            for (id, links) in std::mem::take(&mut arena.initial) {
+                let record = arena.lookup(id).expect("pinned imported node");
+                arena.initialize(&record, links);
+            }
+        }
+        self.bridge.identity.oilpan = Some(Box::new(Graph {
+            key,
+            arena,
+            roots: Vec::new(),
+            fallback: RefCell::default(),
+            removed: Vec::new(),
+        }));
+    }
+
+    fn oilpan_roots(&mut self) -> HashSet<DomHandle> {
+        self.refresh_oilpan_ranges();
+        let mut roots = self.detached_node_roots();
+        let identity = &mut self.bridge.identity;
+        roots.extend(identity.external_nodes.iter().copied());
+        identity.singleton_lists.retain(|(id, list)| {
+            if list.is_empty() {
+                return false;
+            }
+            roots.insert(*id);
+            true
+        });
+        for handles in identity.static_handle_collections.borrow().untraced_lists() {
+            roots.extend(handles.iter().copied());
+        }
+        identity.live_collections.extend_untraced_roots(&mut roots);
+        roots
+    }
+
+    pub(crate) fn has_pending_node_publication(&self) -> bool {
+        self.bridge.identity.oilpan.as_ref().is_some_and(|graph| {
+            (!graph.removed.is_empty() || !graph.arena.borrow().pins.is_empty())
+                && self.can_collect_detached_elements()
+        })
+    }
+
+    // End the synchronous edit at the outer script turn. A V8 collection
+    // between turns can now see which trees are no longer owned, even on a
+    // busy page that hasn't reached the next memory-pressure sample.
+    pub(crate) fn publish_node_edges(&mut self) {
+        if let Some(mut graph) = self.bridge.identity.oilpan.take() {
+            graph.publish(self);
+            self.bridge.identity.oilpan = Some(graph);
+        }
+    }
+
+    pub(crate) fn collect_detached_elements<R>(
+        host: &RefCell<Self>,
+        isolate: &mut v8::Isolate,
+        trigger: DomGcTrigger,
+        collect: impl FnOnce(&mut v8::Isolate) -> R,
+    ) -> R {
+        host.borrow_mut()
+            .bridge
+            .traversal
+            .prune_collected_wrappers();
+        let pending = PendingCollection::prepare(host, isolate);
+        let result = collect(isolate);
+        if let Some(pending) = pending {
+            pending.finish(host, trigger);
+        }
+        result
+    }
+
+    pub(in crate::native_bridge) fn release_oilpan_graph(&mut self) {
+        if let Some(mut graph) = self.bridge.identity.oilpan.take() {
+            graph.reap(self);
+            self.dom_host_mut().leave_node_heap();
+            // The snapshot has now issued IDs for all surviving descendants.
+            graph.detach_js_edges();
+        }
+    }
+}

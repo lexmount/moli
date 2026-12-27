@@ -16,6 +16,7 @@ struct NodeIteratorState {
     root: DomHandle,
     what_to_show: u32,
     filter: Option<TraversalFilter>,
+    wrapper: Option<v8::Weak<v8::Object>>,
     reference: NodeIteratorPosition,
     candidate: Option<NodeIteratorPosition>,
 }
@@ -53,6 +54,7 @@ struct TreeWalkerState {
     root: DomHandle,
     what_to_show: u32,
     filter: Option<TraversalFilter>,
+    wrapper: Option<v8::Weak<v8::Object>>,
     current_node: DomHandle,
     active: bool,
 }
@@ -72,6 +74,33 @@ pub(in crate::native_bridge) struct TreeWalkerSnapshot {
 }
 
 impl TraversalStore {
+    /// Only the wrapper owns the traversal state. Its filter is traced by
+    /// that same wrapper. Drop stale IDs before publishing the next set of
+    /// DOM roots, while preserving in-flight filters even on reentrant GC.
+    /// Rust-only state machine tests register without a wrapper.
+    pub(in crate::native_bridge) fn prune_collected_wrappers(&mut self) {
+        self.node_iterators.retain(|_, state| {
+            state.candidate.is_some()
+                || state.wrapper.as_ref().is_none_or(|owner| !owner.is_empty())
+        });
+        self.tree_walkers.retain(|_, state| {
+            state.active || state.wrapper.as_ref().is_none_or(|owner| !owner.is_empty())
+        });
+    }
+
+    pub(in crate::native_bridge) fn extend_detached_node_roots(
+        &self,
+        roots: &mut std::collections::HashSet<DomHandle>,
+    ) {
+        for state in self.node_iterators.values() {
+            roots.extend([state.root, state.reference.node]);
+            roots.extend(state.candidate.map(|candidate| candidate.node));
+        }
+        for state in self.tree_walkers.values() {
+            roots.extend([state.root, state.current_node]);
+        }
+    }
+
     fn next_id(&mut self) -> u32 {
         self.next_id = self
             .next_id
@@ -89,6 +118,7 @@ impl TraversalStore {
         root: DomHandle,
         what_to_show: u32,
         filter: Option<TraversalFilter>,
+        wrapper: Option<v8::Weak<v8::Object>>,
     ) -> u32 {
         let id = self.next_id();
         self.node_iterators.insert(
@@ -97,6 +127,7 @@ impl TraversalStore {
                 root,
                 what_to_show,
                 filter,
+                wrapper,
                 reference: NodeIteratorPosition {
                     node: root,
                     pointer_before: true,
@@ -112,6 +143,7 @@ impl TraversalStore {
         root: DomHandle,
         what_to_show: u32,
         filter: Option<TraversalFilter>,
+        wrapper: Option<v8::Weak<v8::Object>>,
     ) -> u32 {
         let id = self.next_id();
         self.tree_walkers.insert(
@@ -120,6 +152,7 @@ impl TraversalStore {
                 root,
                 what_to_show,
                 filter,
+                wrapper,
                 current_node: root,
                 active: false,
             },
@@ -272,9 +305,9 @@ mod tests {
     #[test]
     fn next_id_is_strictly_monotonic_starting_at_one() {
         let mut store = TraversalStore::default();
-        let id1 = store.register_node_iterator(handle(0), 0xFFFF_FFFF, None);
-        let id2 = store.register_node_iterator(handle(0), 0xFFFF_FFFF, None);
-        let id3 = store.register_tree_walker(handle(0), 0xFFFF_FFFF, None);
+        let id1 = store.register_node_iterator(handle(0), 0xFFFF_FFFF, None, None);
+        let id2 = store.register_node_iterator(handle(0), 0xFFFF_FFFF, None, None);
+        let id3 = store.register_tree_walker(handle(0), 0xFFFF_FFFF, None, None);
         assert_eq!(id1, 1);
         assert_eq!(id2, 2);
         assert_eq!(id3, 3);
@@ -287,7 +320,7 @@ mod tests {
         // enforces it by returning false on any try_begin that sees an
         // already-active state, until end() flips it back.
         let mut store = TraversalStore::default();
-        let id = store.register_node_iterator(handle(7), 0, None);
+        let id = store.register_node_iterator(handle(7), 0, None, None);
 
         // Initial state is inactive — first begin claims the lock.
         assert!(store.node_iterator_try_begin(id));
@@ -305,7 +338,7 @@ mod tests {
         let mut store = TraversalStore::default();
         assert!(store.node_iterators_is_empty());
 
-        store.register_node_iterator(handle(0), 0, None);
+        store.register_node_iterator(handle(0), 0, None, None);
 
         assert!(!store.node_iterators_is_empty());
     }
@@ -314,7 +347,7 @@ mod tests {
     fn tree_walker_try_begin_is_mutually_exclusive_until_end() {
         // Same active-flag invariant on the TreeWalker side.
         let mut store = TraversalStore::default();
-        let id = store.register_tree_walker(handle(11), 0, None);
+        let id = store.register_tree_walker(handle(11), 0, None, None);
 
         assert!(store.tree_walker_try_begin(id));
         assert!(!store.tree_walker_try_begin(id));
@@ -327,8 +360,8 @@ mod tests {
         // Two distinct iterators are independent — beginning one must not
         // block the other. The store keys the flag by id.
         let mut store = TraversalStore::default();
-        let a = store.register_node_iterator(handle(1), 0, None);
-        let b = store.register_node_iterator(handle(2), 0, None);
+        let a = store.register_node_iterator(handle(1), 0, None, None);
+        let b = store.register_node_iterator(handle(2), 0, None, None);
         assert!(store.node_iterator_try_begin(a));
         assert!(store.node_iterator_try_begin(b));
         store.node_iterator_end(a, false);
@@ -356,15 +389,15 @@ mod tests {
             next_id: u32::MAX - 1,
             ..Default::default()
         };
-        let id1 = store.register_node_iterator(handle(0), 0, None);
+        let id1 = store.register_node_iterator(handle(0), 0, None, None);
         assert_eq!(id1, u32::MAX);
-        let _ = store.register_node_iterator(handle(0), 0, None);
+        let _ = store.register_node_iterator(handle(0), 0, None, None);
     }
 
     #[test]
     fn node_iterator_end_commits_only_an_accepted_candidate() {
         let mut store = TraversalStore::default();
-        let id = store.register_node_iterator(handle(0), 0, None);
+        let id = store.register_node_iterator(handle(0), 0, None, None);
         let reference = store.node_iterators[&id].reference;
         let candidate = NodeIteratorPosition {
             node: handle(1),
@@ -386,10 +419,10 @@ mod tests {
     #[test]
     fn node_iterator_pre_remove_steps_apply_dom_spec_cases() {
         let mut store = TraversalStore::default();
-        let untouched_root = store.register_node_iterator(handle(2), 0, None);
-        let pointer_after = store.register_node_iterator(handle(0), 0, None);
-        let pointer_before_with_next = store.register_node_iterator(handle(0), 0, None);
-        let pointer_before_without_next = store.register_node_iterator(handle(0), 0, None);
+        let untouched_root = store.register_node_iterator(handle(2), 0, None, None);
+        let pointer_after = store.register_node_iterator(handle(0), 0, None, None);
+        let pointer_before_with_next = store.register_node_iterator(handle(0), 0, None, None);
+        let pointer_before_without_next = store.register_node_iterator(handle(0), 0, None, None);
 
         for (id, pointer_before) in [
             (untouched_root, false),

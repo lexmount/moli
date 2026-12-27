@@ -74,25 +74,27 @@ pub(crate) struct MainDefaultWindowContext;
 /// realm instead keeps those objects in its own V8-traced graph, so retaining
 /// a Document preserves wrapper identity without a Rust -> V8 -> Rust cycle.
 #[derive(Debug)]
-pub(crate) enum RealmObjectHandle {
-    Strong(v8::Global<v8::Object>),
-    Traced(v8::Weak<v8::Object>),
+pub(crate) enum RealmObjectHandle<Tag = ()> {
+    // Keep small cache tags alongside the discriminant. A separate field
+    // outside this enum would cost another word per wrapper.
+    Strong(v8::Global<v8::Object>, Tag),
+    Traced(v8::Weak<v8::Object>, Tag),
 }
 
-impl RealmObjectHandle {
+impl<Tag: Default> RealmObjectHandle<Tag> {
     /// Completed native state keeps identity without rooting the object's JS graph.
     pub(crate) fn weak(
         scope: &mut v8::PinScope<'_, '_>,
         object: v8::Local<'_, v8::Object>,
     ) -> Self {
-        Self::Traced(v8::Weak::new(scope, object))
+        Self::Traced(v8::Weak::new(scope, object), Tag::default())
     }
 
     pub(crate) fn new(scope: &mut v8::PinScope<'_, '_>, object: v8::Local<'_, v8::Object>) -> Self {
         if page_context_is_detached_document(scope.get_current_context()) {
             Self::traced(scope, object)
         } else {
-            Self::Strong(v8::Global::new(scope, object))
+            Self::Strong(v8::Global::new(scope, object), Tag::default())
         }
     }
 
@@ -111,7 +113,7 @@ impl RealmObjectHandle {
                 roots
             });
         roots.set_index(scope, roots.length(), object.into());
-        Self::Traced(v8::Weak::new(scope, object))
+        Self::Traced(v8::Weak::new(scope, object), Tag::default())
     }
 
     pub(crate) fn to_local<'s>(
@@ -119,20 +121,20 @@ impl RealmObjectHandle {
         scope: &mut v8::PinScope<'s, '_>,
     ) -> Option<v8::Local<'s, v8::Object>> {
         match self {
-            Self::Strong(object) => Some(v8::Local::new(scope, object)),
-            Self::Traced(object) => object.to_local(scope),
+            Self::Strong(object, _) => Some(v8::Local::new(scope, object)),
+            Self::Traced(object, _) => object.to_local(scope),
         }
     }
 
     pub(crate) fn retain_in_realm(&mut self, scope: &mut v8::PinScope<'_, '_>) {
-        if let Self::Strong(object) = self {
+        if let Self::Strong(object, _) = self {
             let object = v8::Local::new(scope, &*object);
             *self = Self::traced(scope, object);
         }
     }
 
     pub(crate) fn is_strong(&self) -> bool {
-        matches!(self, Self::Strong(_))
+        matches!(self, Self::Strong(..))
     }
 }
 

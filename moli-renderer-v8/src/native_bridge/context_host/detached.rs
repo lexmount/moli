@@ -1,0 +1,112 @@
+use super::user_interaction_tasks::PendingUserInteractionTaskPayload;
+use super::*;
+use moli_dom::native::oilpan::RetiredNodes;
+
+// A large detached tree can die without ever requesting layout. Scan a
+// small cache once. For a few deaths on a large page, remove just those IDs.
+fn remove_retired<V>(cache: &mut HashMap<DomHandle, V>, dead: &RetiredNodes) {
+    if cache.is_empty() {
+        return;
+    }
+    if cache.capacity() <= dead.len() {
+        cache.retain(|&node, _| !dead.contains(node));
+    } else {
+        for node in dead.ids() {
+            cache.remove(&node);
+        }
+    }
+    if cache.capacity() > 1024 && cache.len() < cache.capacity() / 4 {
+        cache.shrink_to_fit();
+    }
+}
+
+impl PageScriptHost {
+    pub(in crate::native_bridge) fn refresh_oilpan_ranges(&mut self) {
+        self.range_record_registry.drain_finalized_live_records();
+    }
+
+    // Called on an already disconnected node while its index page is
+    // locked. Inspect host metadata only. Hover matching requires a
+    // connected node, so there is no hover root here.
+    pub(in crate::native_bridge) fn oilpan_detached_owner(&self, node: DomHandle) -> bool {
+        self.custom_element_registry_associations
+            .contains_key(&node)
+            || self.dom_host().shadow_root_handle(node).is_some()
+    }
+
+    pub(in crate::native_bridge) fn can_collect_detached_elements(&self) -> bool {
+        self.context_host_lifecycle.get() == crate::util::ContextHostLifecycle::Active
+            && !self.has_unfinished_root_document_parser_stream()
+    }
+
+    // Sources that can acquire a handle indirectly, without taking the leaf
+    // as a JS receiver or argument (e.g. a mutation's previous sibling).
+    pub(in crate::native_bridge) fn detached_node_roots(&self) -> HashSet<DomHandle> {
+        let mut roots = HashSet::new();
+        self.range_record_registry
+            .extend_detached_node_roots(&mut roots);
+        self.value_ranges.extend_detached_node_roots(&mut roots);
+        self.selection_record_registry
+            .extend_detached_node_roots(&mut roots);
+        self.animation_service
+            .extend_detached_node_roots(&mut roots);
+        roots.extend(self.rendering.rendering_events.borrow().node_roots());
+        self.bridge.traversal.extend_detached_node_roots(&mut roots);
+        self.observers.extend_detached_node_roots(&mut roots);
+        self.backend_node_registry
+            .borrow()
+            .extend_detached_node_roots(&mut roots);
+        self.extend_pointer_capture_node_roots(&mut roots);
+        // These owners are temporary. Rebuild their roots each turn so
+        // completing a task releases its nodes without another tree edit.
+        roots.extend(self.dom_host().active_element_raw());
+        roots.extend(self.synthetic_clicks_in_progress.iter().copied());
+        roots.extend(self.pending_slotchange_slots.iter().copied());
+        roots.extend(self.deferred_slotchange_slots.iter().copied());
+        roots.extend(
+            self.element_toggle_events
+                .iter()
+                .flat_map(|task| task.payload().node_roots()),
+        );
+        roots.extend(self.constructing_form_data_forms.iter().copied());
+        roots.extend(self.active_form_submission_forms.iter().copied());
+        roots.extend(self.pending_form_submission_child_targets.keys().copied());
+        if let Some(commit) = &self.pending_text_control_change_commit {
+            roots.insert(commit.handle);
+        }
+        if let Some((submitter, _, _)) = self.active_image_submitter_coordinate {
+            roots.insert(submitter);
+        }
+        roots.extend(
+            self.user_interaction_tasks
+                .iter()
+                .filter_map(|task| match task.payload() {
+                    PendingUserInteractionTaskPayload::EventTarget(node) => Some(*node),
+                    _ => None,
+                }),
+        );
+        for (&popover, &target) in &self.popover_focus_restore_targets {
+            roots.insert(popover);
+            roots.extend(target);
+        }
+        #[cfg(feature = "devtools")]
+        roots.extend(self.mouse_input.presses.values().copied());
+        roots
+    }
+
+    pub(in crate::native_bridge) fn clear_retired_node_caches(&mut self, dead: &RetiredNodes) {
+        // Past names are only observable while the item still belongs to
+        // its form. Forget stale IDs without turning this cache into a root.
+        if !self.form_past_named_items.is_empty() {
+            self.form_past_named_items
+                .retain(|(form, _), item| !dead.contains(*form) && !dead.contains(*item));
+        }
+        self.bridge.identity.retire_node_reflectors(dead);
+        remove_retired(&mut self.character_data_utf16_overrides, dead);
+        remove_retired(self.layout_rect_cache.get_mut(), dead);
+        remove_retired(self.layout_flow_top_cache.get_mut(), dead);
+        remove_retired(self.layout_mock_rendered_element_cache.get_mut(), dead);
+        remove_retired(self.layout_preceding_flow_count_cache.get_mut(), dead);
+        remove_retired(self.layout_flow_prefix_cursor_cache.get_mut(), dead);
+    }
+}

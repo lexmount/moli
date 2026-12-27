@@ -6044,6 +6044,7 @@ dependencies = [
  "precomputed-hash",
  "read-fonts 0.41.0",
  "rusqlite",
+ "scoped-tls",
  "selectors",
  "serde",
  "serde_json",

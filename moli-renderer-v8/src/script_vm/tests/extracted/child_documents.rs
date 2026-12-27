@@ -3041,6 +3041,8 @@ async fn child_default_bridge_ref_is_released_on_child_context_teardown() {
   const root = document.documentElement || document.appendChild(document.createElement("html"));
   const body = document.body || root.appendChild(document.createElement("body"));
   const frame = document.createElement("iframe");
+  body.identityMarker = 37;
+  globalThis.topBodyRef = new WeakRef(body);
   frame.id = "bridge-ref-child";
   body.appendChild(frame);
   return typeof frame.contentWindow.Function;
@@ -3099,8 +3101,10 @@ async fn child_default_bridge_ref_is_released_on_child_context_teardown() {
             )
         })
         .expect("top default context token should be readable");
+    // The active top tree now traces its wrappers through Oilpan. Its cache
+    // entries are weak even when the wrappers themselves must remain live.
     let top_wrapper_count =
-        retained_child_cache.strong_wrapper_entry_count_for_realm(top_realm_token);
+        retained_child_cache.live_wrapper_entry_count_for_realm(top_realm_token);
     assert!(
         top_wrapper_count >= 1,
         "the shared default-world cache should contain live top-context wrappers"
@@ -3137,7 +3141,7 @@ async fn child_default_bridge_ref_is_released_on_child_context_teardown() {
         "destroying a child default context must retire its strong wrapper entries"
     );
     assert!(
-        retained_child_cache.strong_wrapper_entry_count_for_realm(top_realm_token)
+        retained_child_cache.live_wrapper_entry_count_for_realm(top_realm_token)
             >= top_wrapper_count,
         "destroying a child context must preserve wrappers owned by the live top realm"
     );
@@ -3145,6 +3149,13 @@ async fn child_default_bridge_ref_is_released_on_child_context_teardown() {
         vm._context_host.borrow().bridge_ref_count_for_test(),
         initial_bridge_ref_count,
         "child context teardown must drop its PageScriptHostBridgeRef instead of retaining it until ScriptVm drop"
+    );
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(
+        vm.eval("document.body === topBodyRef.deref() && document.body.identityMarker === 37")
+            .unwrap(),
+        "true",
+        "the live top Document must preserve its wrapper and expando across GC"
     );
 }
 #[tokio::test]

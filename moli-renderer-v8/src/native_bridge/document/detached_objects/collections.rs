@@ -238,6 +238,13 @@ pub(in crate::native_bridge::document) fn build_detached_native_node_list<'s>(
             .enumerator(detached_native_node_list_indexed_enumerator),
     );
     let wrapper = object_template.new_instance(scope)?;
+    if let Some(host) = crate::util::context_host_ptr_from_context_slot(scope.get_current_context())
+    {
+        unsafe { &mut *host }
+            .native_bridge_mut()
+            .identity
+            .retain_snapshot_nodes(handles);
+    }
     let length = handles.len();
     let handle_values = handles
         .iter()

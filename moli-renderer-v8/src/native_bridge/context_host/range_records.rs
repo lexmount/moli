@@ -85,6 +85,11 @@ pub(super) struct RangeRecordRegistry {
 }
 
 impl RangeRecordRegistry {
+    pub(super) fn extend_detached_node_roots(&self, roots: &mut HashSet<DomHandle>) {
+        roots.extend(self.by_boundary_container.keys().copied());
+        roots.extend(self.by_boundary_child_before.keys().copied());
+    }
+
     pub(super) fn new() -> Self {
         Self {
             lifetime_token: next_range_record_lifetime_token(),
@@ -253,7 +258,7 @@ impl RangeRecordRegistry {
         self.remove_record(id);
     }
 
-    fn drain_finalized_live_records(&mut self) {
+    pub(super) fn drain_finalized_live_records(&mut self) {
         let lifetime_token = self.lifetime_token;
         let mut finalized = Vec::new();
         FINALIZED_RANGE_RECORDS.with(|records| {

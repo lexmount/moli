@@ -61,7 +61,7 @@ pub(super) struct DetachedLiveDelegate;
 impl moli_v8_util::CachedPrivateSlot for DetachedLiveDelegate {
     const NAME: &'static str = DETACHED_LIVE_DELEGATE_SLOT;
 
-    // Only set_detached_live_delegate writes this slot, using Self::set
+    // Only set_detached_live_delegate writes this slot, using Self::key
     // on a live page. Until the first write, no node in this isolate can
     // have a delegate. Later lookups still see replacements and clearing.
     #[inline]

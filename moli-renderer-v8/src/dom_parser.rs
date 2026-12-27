@@ -18,6 +18,35 @@ use super::{
 };
 
 pub(crate) const DOM_PARSER_FOREIGN_NODE_SLOT: &str = "__moliDomParserForeignNode";
+
+// The first pairing in an isolate makes foreign identity resolution
+// necessary for later wrapper returns in any of its realms. Keep only
+// the private key here. V8 owns the actual object-to-object edges.
+pub(crate) struct ForeignNodeKey(v8::Global<v8::Private>);
+
+impl ForeignNodeKey {
+    pub(crate) fn set(
+        scope: &mut v8::PinScope<'_, '_>,
+        wrapper: v8::Local<'_, v8::Object>,
+        foreign: v8::Local<'_, v8::Value>,
+    ) {
+        let key = if let Some(key) = scope.get_slot::<Self>() {
+            v8::Local::new(scope, &key.0)
+        } else {
+            let Some(key) = crate::util::private_key(scope, DOM_PARSER_FOREIGN_NODE_SLOT) else {
+                return;
+            };
+            let cached = Self(v8::Global::new(scope, key));
+            scope.set_slot(cached);
+            key
+        };
+        let _ = wrapper.set_private(scope, key, foreign);
+    }
+
+    pub(crate) fn exists(scope: &v8::PinScope<'_, '_>) -> bool {
+        scope.get_slot::<Self>().is_some()
+    }
+}
 use moli_webapi::dom_parser_values::{DOM_PARSER_CONSTRUCTION_REALM_SLOT, DomParserSupportedType};
 const HTML_NAMESPACE: &str = "http://www.w3.org/1999/xhtml";
 const PARSER_ERROR_STYLE: &str = "display: block; white-space: pre; border: 2px solid #c77; padding: 0 1em 0 1em; margin: 1em; background-color: #fdd; color: black";

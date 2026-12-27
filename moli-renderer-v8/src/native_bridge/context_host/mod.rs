@@ -1,5 +1,6 @@
 use super::{bridge::NativeDomBridge, history_queue::HistoryQueueState};
 use crate::SharedWebStorageStore;
+mod detached;
 mod session_history;
 use crate::{
     network::context::DocumentResourceLoaderRegistry,
@@ -1531,6 +1532,7 @@ impl PageScriptHost {
             return;
         }
         self.page_context_resources_closed = true;
+        self.release_oilpan_graph();
         #[cfg(all(
             feature = "media-ext",
             any(target_os = "linux", target_os = "macos"),

@@ -3,7 +3,6 @@ use crate::native_bridge::named_access::{
     LegacyNamedAccessKind, document_all_named_item_handles, html_element_name_attribute_is_exposed,
 };
 use indexmap::IndexSet;
-use std::rc::Rc;
 
 pub(in crate::native_bridge::collections) fn callback_arg_live_collection_kind(
     scope: &mut v8::PinScope<'_, '_>,
@@ -34,7 +33,7 @@ pub(in crate::native_bridge::collections) fn callback_arg_live_collection_kind(
 pub(in crate::native_bridge::collections) fn live_collection_descriptor_from_object(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
-) -> std::result::Result<(*mut PageScriptHost, Rc<LiveCollectionDescriptor>), String> {
+) -> std::result::Result<(*mut PageScriptHost, LiveCollectionDescriptor), String> {
     let runtime_ptr = wrapper_runtime_ptr(scope, object)?;
     let collection_id = object_collection_id(scope, object)?;
     let descriptor = unsafe { &mut *runtime_ptr }
@@ -112,10 +111,10 @@ pub(super) fn live_collection_has_named_properties(descriptor: &LiveCollectionDe
 
 pub(super) fn matching_items<'a>(
     host: &'a PageScriptHost,
-    descriptor: &'a LiveCollectionDescriptor,
+    handles: &'a [DomHandle],
     key: &'a str,
 ) -> impl Iterator<Item = DomHandle> + 'a {
-    descriptor.iter(host).filter(move |handle| {
+    handles.iter().copied().filter(move |handle| {
         #[cfg(test)]
         NAMED_ITEM_INSPECTIONS.set(NAMED_ITEM_INSPECTIONS.get() + 1);
         host.dom_host()
@@ -143,7 +142,8 @@ pub(super) fn named_item_value<'s>(
         }
     } else {
         let host = unsafe { &*runtime_ptr };
-        let mut matches = matching_items(host, descriptor, &key);
+        let handles = descriptor.resolve(host);
+        let mut matches = matching_items(host, &handles, &key);
         let first = matches.next()?;
         if interface == CollectionKind::FormControlsCollection && matches.next().is_some() {
             None
@@ -186,7 +186,7 @@ pub(in crate::native_bridge::collections) fn named_item_property_names(
     }
 
     let mut names = IndexSet::new();
-    for handle in descriptor.iter(host) {
+    for handle in descriptor.resolve(host).iter().copied() {
         let Some(element) = host.dom_host().node(handle).and_then(Node::as_element) else {
             continue;
         };
