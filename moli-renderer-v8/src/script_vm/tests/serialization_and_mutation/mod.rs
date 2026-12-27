@@ -41,3 +41,8 @@ fn xml_serializer_nodes() {
 fn html_serialization() {
     check_serialization_and_mutation(include_str!("html_serialization.js"), 1080);
 }
+
+#[test]
+fn document_type_copies() {
+    check_serialization_and_mutation(include_str!("document_type_copies.js"), 840);
+}
