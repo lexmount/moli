@@ -49,6 +49,14 @@
       assert(reads === 0);
       dimensions(source, 3, 2);
     });
+    check('message serialization failure does not detach', () => {
+      const source = make(),
+        buffer = new owner.ArrayBuffer(1);
+      expectError('DataCloneError', () => clone({ source, bad: () => {} }, [buffer, source]));
+      assert(buffer.byteLength === 1);
+      dimensions(source, 3, 2);
+      assert(getContext.call(source, '2d') !== null);
+    });
     return checks;
   };
   const child = document.getElementById('child').contentWindow;
