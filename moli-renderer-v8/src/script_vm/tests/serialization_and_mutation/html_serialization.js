@@ -31,6 +31,18 @@
             check(prefix+`/borrowed-${calleeName}-outer`,()=>outerGetter.call(element),outer);
             check(prefix+`/borrowed-${calleeName}-getHTML`,()=>callee.Element.prototype.getHTML.call(element),inner);
           }
+          for(const [ns,method] of [[false,doc.createElement],[true,doc.createElementNS]]) {
+            const name=`${prefix}/${ns?'ns':'html'}`;
+            const options={is:{toString(){return value;}}};
+            const button=ns?method.call(doc,htmlNS,'button',options):method.call(doc,'button',options);
+            const expected=`<button is="${attribute(value)}"></button>`;
+            check(name+'/is',()=>button.outerHTML,expected);
+            check(name+'/attribute',()=>button.getAttribute('is'),null);
+            button.setAttribute('is','content-'+value);
+            check(name+'/content-is',()=>button.outerHTML,`<button is="${attribute('content-'+value)}"></button>`);
+            button.removeAttribute('is');
+            check(name+'/removed-content-is',()=>button.outerHTML,expected);
+          }
         }
       }
     }
