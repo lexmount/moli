@@ -362,6 +362,25 @@ fn intrinsic_dom_string_map_materializes_without_reading_the_public_binding() {
     );
     reset_lazy_getter_calls();
 
+    for _ in 0..2 {
+        let moli_v8_util::WebApiIntrinsicLookup::Managed(Some(instance)) =
+            moli_v8_util::lookup_web_api_intrinsic(
+                scope,
+                "DOMStringMap",
+                moli_v8_util::WebApiIntrinsicKind::Instance,
+            )
+        else {
+            panic!("expected a native dataset instance");
+        };
+        assert!(
+            instance
+                .get_prototype(scope)
+                .unwrap()
+                .strict_equals(prototype.into())
+        );
+    }
+    assert_eq!(registry.materialization_count(id), 1);
+
     let intrinsic = crate::util::global_constructor_prototype(scope, "DOMStringMap")
         .expect("the shared helper must materialize the trusted dataset prototype");
 
@@ -417,6 +436,7 @@ fn materialization_cycle_keeps_intrinsic_objects_unpublished() {
         .expect_err("a reentrant lookup must report a cycle");
 
     assert!(error.to_string().contains("materialization cycle"));
+    assert!(super::intrinsic_instance_template(scope, "Crypto").is_err());
     assert!(realm.constructor(scope, id).is_none());
     assert!(realm.prototype(scope, id).is_none());
     assert!(realm.public_interface(scope, id).is_none());
@@ -596,6 +616,7 @@ fn failed_intrinsic_finalization_does_not_expose_registered_objects() {
     assert!(realm.prototype(scope, id).is_none());
     assert!(realm.public_interface(scope, id).is_none());
     assert!(super::ensure_intrinsic_interface_constructor(scope, "Crypto").is_err());
+    assert!(super::intrinsic_instance_template(scope, "Crypto").is_err());
     assert!(super::ensure_intrinsic_interface_prototype(scope, "Crypto").is_err());
     assert!(
         super::materialize::materialized_intrinsic_interface_prototype(scope, "Crypto").is_none()
