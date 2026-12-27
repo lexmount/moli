@@ -129,6 +129,15 @@
       units(Node.prototype.cloneNode.call(unicode).value), unicode.isEqualNode(unicode.cloneNode())]);
     const v = doc.createElement('div'); v.setAttribute('data-value', '\ud801\udc00');
     check(context + '/native-utf16-distinct', false, () => unicode.isEqualNode(v.getAttributeNode('data-value')));
+    let reads = 0;
+    const left = attribute(doc, 'urn:attribute', 'x:key', 'same'), right = attribute(doc, 'urn:attribute', 'y:key', 'same');
+    for (const node of [left, right]) for (const key of ['nodeType', 'namespaceURI', 'localName', 'value', 'ownerElement'])
+      Object.defineProperty(node, key, {configurable: true, get() { reads++; throw new Error('public property'); }});
+    check(context + '/private-equality', [true, 0], () => [Node.prototype.isEqualNode.call(left, right), reads]);
+    check(context + '/native-proxy-node', [true, true], () => {
+      const select = doc.createElement('select');
+      return [Node.prototype.contains.call(select, select), Node.prototype.isSameNode.call(select, select)];
+    });
   }
   const failed = rows.find(row => !row.pass);
   if (failed) throw new Error(JSON.stringify(failed));
