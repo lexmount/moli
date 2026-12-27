@@ -206,3 +206,8 @@ fn attribute_argument_order() {
 fn script_insertion_owners() {
     check_cases(include_str!("script_insertion_owners.js"), 168);
 }
+
+#[test]
+fn media_handler_accessors() {
+    check_cases(include_str!("media_handler_accessors.js"), 4);
+}
