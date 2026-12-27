@@ -86,6 +86,19 @@
         });
       }
     }
+    for (let index = 0; index < values.length; ++index) record(`${realm}/constructor/${index}`, () => {
+      const value = values[index], order = [];
+      const node = new other.Option({toString() { order.push('text'); return value; }},
+        {toString() { order.push('value'); return value; }}, true, false);
+      const textOnly = new g.Option(value), omitted = new g.Option(undefined, undefined);
+      return {order: order.join() === 'text,value', owner: node.ownerDocument === other.document,
+        prototype: Object.getPrototypeOf(node) === other.HTMLOptionElement.prototype,
+        rawText: node.textContent === value, text: node.text === normalize(value),
+        value: node.value === value && node.getAttribute('value') === value,
+        defaults: node.defaultSelected === true && node.selected === false,
+        omittedValue: !textOnly.hasAttribute('value') && textOnly.value === normalize(value),
+        omittedArguments: omitted.textContent === '' && !omitted.hasAttribute('value')};
+    });
   }
   globalThis.__uiEventResults = {rows, errors, values: values.length,
     passed: errors.length === 0 && rows.every(row => Object.values(row.checks).every(value => value === true))};
