@@ -2222,3 +2222,5 @@ mod encoded_video_chunk;
 
 #[path = "fetch_behaviors/cache_timing.rs"]
 mod cache_timing;
+#[path = "fetch_behaviors/document_encoding.rs"]
+mod document_encoding;
