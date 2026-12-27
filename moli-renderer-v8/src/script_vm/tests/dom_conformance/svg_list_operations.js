@@ -205,6 +205,24 @@
             write(a, 9);
             return copy !== a && base.length === 3 && base[0] === a && value(base[2]) === 10;
           },
+          'readonly/list': () => {
+            const { anim } = setup();
+            return (
+              throws(() => anim.clear(), realm.DOMException, 'NoModificationAllowedError') &&
+              anim.length === 2
+            );
+          },
+          'readonly/item': () => {
+            const { anim } = setup();
+            return (
+              throws(() => write(anim[0], 9), realm.DOMException, 'NoModificationAllowedError') &&
+              value(anim[0]) === 10
+            );
+          },
+          'readonly/argument-before-state': () => {
+            const { anim } = setup();
+            return throws(() => anim.appendItem({}), realm.TypeError);
+          },
         };
         for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
       }
