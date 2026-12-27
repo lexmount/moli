@@ -1098,7 +1098,7 @@ pub(in crate::native_bridge::document) fn pair_detached_native_handle_with_wrapp
     let Some(wrapper) = wrapper else {
         return;
     };
-    set_private_value(scope, wrapper, DOM_PARSER_FOREIGN_NODE_SLOT, node.into());
+    crate::dom_parser::ForeignNodeKey::set(scope, wrapper, node.into());
 }
 
 pub(in crate::native_bridge::document) fn detached_tree_root_object<'s>(
@@ -1165,6 +1165,11 @@ pub(crate) fn detached_record_native_tree_mutations(
     dom_host: &DomHost,
     effects: &DomMutationEffects,
 ) {
+    // Both a paired document and any of its foreign wrappers install the
+    // isolate key. Until then there is no detached query version to update.
+    if !crate::dom_parser::ForeignNodeKey::exists(scope) {
+        return;
+    }
     // Native-backed detached nodes can use the ordinary Node mutation path.
     // Keep their document-local query version in sync there too. These facts
     // are available even when no MutationObserver has enabled record capture.

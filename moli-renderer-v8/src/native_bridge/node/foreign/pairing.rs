@@ -3,7 +3,7 @@ use super::FOREIGN_IDENTITY_LIVE_HANDLE_SLOT;
 use super::js_values::{js_child_node_objects, js_node_type};
 use crate::{
     dom::native::NodeType,
-    dom_parser::{DOM_PARSER_FOREIGN_NODE_SLOT, map_live_value_to_foreign},
+    dom_parser::{ForeignNodeKey, map_live_value_to_foreign},
     native_bridge::document::{DETACHED_LIVE_DELEGATE_SLOT, canonical_detached_node_object},
     util::set_private_value,
 };
@@ -145,6 +145,19 @@ fn sync_foreign_node_core_from_live_delegate(
     }
 }
 
+// This private key only exists after the first foreign backing is paired.
+// Store the symbol on the isolate so all realms (including retained ones)
+// agree on forwarding. A delegate never becomes an isolate root.
+struct LiveDelegateKey(v8::Global<v8::Private>);
+
+pub(in crate::native_bridge) fn live_delegate<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    backing: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let key = v8::Local::new(scope, &scope.get_slot::<LiveDelegateKey>()?.0);
+    v8::Local::<v8::Object>::try_from(backing.get_private(scope, key)?).ok()
+}
+
 fn set_detached_live_delegate(
     scope: &mut v8::PinScope<'_, '_>,
     foreign: v8::Local<'_, v8::Object>,
@@ -160,8 +173,15 @@ fn set_detached_live_delegate(
     } else {
         live_wrapper.into()
     };
-    set_private_value(scope, foreign, DETACHED_LIVE_DELEGATE_SLOT, delegate);
-    Some(())
+    let key = if let Some(key) = scope.get_slot::<LiveDelegateKey>() {
+        v8::Local::new(scope, &key.0)
+    } else {
+        let key = crate::util::private_key(scope, DETACHED_LIVE_DELEGATE_SLOT)?;
+        let cached = LiveDelegateKey(v8::Global::new(scope, key));
+        scope.set_slot(cached);
+        key
+    };
+    foreign.set_private(scope, key, delegate)?.then_some(())
 }
 
 fn set_live_wrapper_foreign_wrapper(
@@ -169,12 +189,7 @@ fn set_live_wrapper_foreign_wrapper(
     live_wrapper: v8::Local<'_, v8::Object>,
     foreign: v8::Local<'_, v8::Object>,
 ) -> Option<()> {
-    set_private_value(
-        scope,
-        live_wrapper,
-        DOM_PARSER_FOREIGN_NODE_SLOT,
-        foreign.into(),
-    );
+    ForeignNodeKey::set(scope, live_wrapper, foreign.into());
     Some(())
 }
 
@@ -218,7 +233,16 @@ mod tests {
         moli_webapi_declare::register_web_api_proxy(scope, alias).unwrap();
         let delegate = v8::Object::new(scope);
 
+        assert!(live_delegate(scope, backing).is_none());
+        assert!(scope.get_slot::<LiveDelegateKey>().is_none());
         set_detached_live_delegate(scope, alias.into(), delegate).unwrap();
+        assert_eq!(live_delegate(scope, backing), Some(delegate));
+        // Borrowing a binding from another realm must not hide the delegate.
+        {
+            let other = v8::Context::new(scope, Default::default());
+            let scope = &mut v8::ContextScope::new(scope, other);
+            assert_eq!(live_delegate(scope, backing), Some(delegate));
+        }
         assert_eq!(
             crate::util::get_private_object(scope, backing, DETACHED_LIVE_DELEGATE_SLOT),
             Some(delegate)
@@ -229,6 +253,7 @@ mod tests {
         );
 
         set_detached_live_delegate(scope, alias.into(), backing).unwrap();
+        assert!(live_delegate(scope, backing).is_none());
         assert!(
             crate::util::get_private_object(scope, backing, DETACHED_LIVE_DELEGATE_SLOT).is_none(),
             "returning to the original backing must neither keep the old delegate nor delegate to itself"

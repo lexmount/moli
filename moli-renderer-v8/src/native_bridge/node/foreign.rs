@@ -4,6 +4,7 @@ mod detach;
 mod js_values;
 mod pairing;
 pub(super) use self::arg::inserting_node_argument;
+pub(in crate::native_bridge) use self::pairing::live_delegate;
 
 pub(super) const FOREIGN_IDENTITY_LIVE_HANDLE_SLOT: &str = "__moliForeignIdentityLiveHandle";
 

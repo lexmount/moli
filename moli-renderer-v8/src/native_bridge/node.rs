@@ -500,7 +500,11 @@ fn parent_node_children_getter_function<'s>(
         rv.set_null();
         return;
     };
-    if !require_parent_node_receiver(scope, unsafe { &*runtime_ptr }, handle, "children", false) {
+    if unsafe { &*runtime_ptr }.read_receiver_node(scope, args.this(), handle, |node| {
+        node.value().can_have_children()
+    }) != Some(true)
+    {
+        throw_incompatible_getter_receiver(scope, "ParentNode", "children");
         rv.set_null();
         return;
     }
@@ -508,16 +512,12 @@ fn parent_node_children_getter_function<'s>(
         rv.set_null();
         return;
     };
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let collection = super::collections::build_live_collection_for_node(
-        scope,
-        runtime_ptr,
-        handle,
-        CollectionKind::HtmlCollection,
-        LiveCollectionQueryKind::Children,
-        None,
-        false,
-    );
+    let collection = if scope.get_current_context() == context {
+        super::collections::build_live_html_children_collection_for_node(scope, runtime_ptr, handle)
+    } else {
+        let scope = &mut v8::ContextScope::new(scope, context);
+        super::collections::build_live_html_children_collection_for_node(scope, runtime_ptr, handle)
+    };
     rv.set(collection.into());
 }
 
@@ -720,9 +720,7 @@ fn live_node_from_target<'s>(
     object: v8::Local<'s, v8::Object>,
     access: NodeAccess,
 ) -> anyhow::Result<(*mut PageScriptHost, DomHandle)> {
-    if let Some(delegate) =
-        crate::util::get_private_object(scope, object, super::document::DETACHED_LIVE_DELEGATE_SLOT)
-    {
+    if let Some(delegate) = foreign::live_delegate(scope, object) {
         return node_runtime_and_handle_from_object(scope, delegate);
     }
     let (runtime_ptr, handle) = super::helpers::resolve_bridge_handle(scope, object, access)
