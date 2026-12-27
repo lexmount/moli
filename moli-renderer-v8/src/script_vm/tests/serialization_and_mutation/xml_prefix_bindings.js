@@ -45,6 +45,25 @@
       root.setAttributeNS('urn:a', 'p:v', v);
       return [root, '<root xmlns:p="urn:declared" xmlns:ns1="urn:a" ns1:v="' + e + '"/>'];
     }],
+    ['ancestor-alternative', (doc, v, e) => {
+      const root = doc.createElementNS(null, 'root');
+      root.setAttributeNS(xmlns, 'xmlns:p', 'urn:a');
+      root.setAttributeNS(xmlns, 'xmlns:q', 'urn:a');
+      const child = doc.createElementNS(null, 'child');
+      child.setAttributeNS(xmlns, 'xmlns:q', 'urn:b');
+      child.setAttributeNS('urn:a', 'v', v);
+      root.appendChild(child);
+      return [root, '<root xmlns:p="urn:a" xmlns:q="urn:a"><child xmlns:q="urn:b" p:v="' + e + '"/></root>'];
+    }],
+    ['ancestor-all-shadowed', (doc, v, e) => {
+      const root = doc.createElementNS(null, 'root');
+      root.setAttributeNS(xmlns, 'xmlns:p', 'urn:a');
+      const child = doc.createElementNS(null, 'child');
+      child.setAttributeNS(xmlns, 'xmlns:p', 'urn:b');
+      child.setAttributeNS('urn:a', 'v', v);
+      root.appendChild(child);
+      return [root, '<root xmlns:p="urn:a"><child xmlns:p="urn:b" xmlns:ns1="urn:a" ns1:v="' + e + '"/></root>'];
+    }],
   ];
   const frame = document.createElement('iframe');
   document.body.appendChild(frame);
