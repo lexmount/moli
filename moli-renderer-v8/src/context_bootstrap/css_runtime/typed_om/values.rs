@@ -7,7 +7,7 @@ use moli_webapi_declare::WebApiInstance;
 use std::borrow::Cow;
 use style::moli_declaration_block::SpecifiedInput;
 use style::servo_arc::Arc;
-use style::typed_om::{NumericValue, TypedValue};
+use style::typed_om::TypedValue;
 use style_traits::ToCss;
 
 pub(super) use moli_webapi::css_values::{
@@ -36,7 +36,27 @@ impl<'s> StyleValueFactory<'s> {
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         value: f64,
-        unit: impl Into<Cow<'static, str>>,
+        unit: impl AsRef<str> + Into<Cow<'static, str>>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        self.bind_unit(scope, value, unit, Into::into)
+    }
+
+    // Expressions borrow their names from a graph. Copy only on a cache miss.
+    pub(super) fn borrowed_unit(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        value: f64,
+        unit: &str,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        self.bind_unit(scope, value, unit, |name| Cow::Owned(name.into()))
+    }
+
+    fn bind_unit<N: AsRef<str>>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        value: f64,
+        name: N,
+        retain: impl FnOnce(N) -> Cow<'static, str>,
     ) -> Option<v8::Local<'s, v8::Object>> {
         let (template, slots) = match self.binding {
             Some(binding) => binding,
@@ -50,10 +70,10 @@ impl<'s> StyleValueFactory<'s> {
             )),
         };
         let object = template.new_instance(scope)?;
-        let unit = unit.into();
         let string = match &self.last_unit {
-            Some((name, string)) if *name == unit => *string,
+            Some((cached, string)) if cached.as_ref() == name.as_ref() => *string,
             _ => {
+                let unit = retain(name);
                 let string = match &unit {
                     Cow::Borrowed(name) => crate::util::v8str(scope, name),
                     Cow::Owned(name) => crate::util::v8_string(scope, name)?,
@@ -73,10 +93,10 @@ impl<'s> StyleValueFactory<'s> {
     ) -> Option<v8::Local<'s, v8::Object>> {
         let value = match item {
             StyleMapValue::Specified(SpecifiedInput::Math(nodes)) => {
-                return math::from_expression(scope, &nodes, true);
+                return self.expression(scope, &nodes, true);
             }
             StyleMapValue::Specified(SpecifiedInput::Transform(ops)) => {
-                return transforms::from_specified(scope, &ops);
+                return transforms::from_specified(scope, &ops, self);
             }
             StyleMapValue::Specified(SpecifiedInput::Unit(unit)) => {
                 let calc = unit.is_calculation();
@@ -88,7 +108,7 @@ impl<'s> StyleValueFactory<'s> {
                 };
             }
             StyleMapValue::SpecifiedCalculation(value) => {
-                return math::from_calculation(scope, &value);
+                return self.numeric(scope, value, true);
             }
             StyleMapValue::Typed(value) => value,
             StyleMapValue::Opaque(value) => {
@@ -102,14 +122,9 @@ impl<'s> StyleValueFactory<'s> {
         // Exhaustive so a new Stylo representation must choose a Web API binding.
         Some(match value {
             TypedValue::Keyword(keyword) => keyword_value(scope, keyword.0),
-            TypedValue::Numeric(NumericValue::Unit(unit)) => self.unit(
-                scope,
-                f64::from(unit.value),
-                unit.css_unit_name().to_owned(),
-            )?,
-            TypedValue::Numeric(value) => math::from_native(scope, &value)?,
+            TypedValue::Numeric(value) => self.numeric(scope, value, false)?,
             TypedValue::Unparsed(segments) => unparsed::from_native(scope, segments),
-            TypedValue::Transform(value) => transforms::from_native(scope, &value)?,
+            TypedValue::Transform(value) => transforms::from_native(scope, &value, self)?,
             TypedValue::Image(image) => StyleSnapshot::Image(Arc::new(image)).bind(scope)?,
         })
     }

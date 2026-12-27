@@ -93,6 +93,18 @@
     equal(CSSStyleValue.prototype.toString.call(foreign), 'calc(5px + 8px)', 'cross realm native stringifier');
     check(CSSNumericValue.prototype.type.call(foreign) instanceof Object, 'dictionary belongs to callee realm');
     check(!(CSSNumericValue.prototype.type.call(foreign) instanceof w.Object), 'dictionary does not use receiver realm');
+    const map = w.document.createElement('div').attributeStyleMap;
+    const shared = CSS.px(2);
+    map.set('width', new CSSMathSum(shared, CSS.px(2), CSS.percent(30), shared));
+    const read = () => StylePropertyMapReadOnly.prototype.getAll.call(map, 'width')[0].values;
+    const [first, second, percent, again] = read();
+    check(first instanceof w.CSSUnitValue && second instanceof w.CSSUnitValue, 'borrowed read allocates in the map realm');
+    equal(percent.unit, 'percent', 'different unit after adjacent lengths');
+    equal(first, again, 'shared graph operand retains its identity');
+    first.value = 7;
+    equal(second.value, 2, 'equal adjacent operands remain independent');
+    equal(shared.value, 2, 'source operand is detached');
+    equal(read()[0].value, 2, 'each graph read creates fresh operands');
     const proxy = Proxy.revocable(sum, {}); proxy.revoke();
     for (const bad of [{}, Object.create(sum), Object.create(CSSMathSum.prototype), new Proxy(sum, {}), proxy.proxy]) {
         throws(() => getValues.call(bad));

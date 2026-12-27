@@ -11,7 +11,7 @@ pub(super) fn bind<'s>(
             ColorChannel::Number(x) => values.unit(scope, *x, "number")?,
             ColorChannel::Percent(x) => values.unit(scope, *x, "percent")?,
             ColorChannel::Angle(x, unit) => values.unit(scope, *x, unit.as_str())?,
-            ColorChannel::Math(nodes) => math::from_expression(scope, nodes, true)?,
+            ColorChannel::Math(nodes) => values.expression(scope, nodes, true)?,
         };
         Some(object.into())
     };
