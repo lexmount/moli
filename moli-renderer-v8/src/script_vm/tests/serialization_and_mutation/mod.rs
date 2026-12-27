@@ -49,5 +49,5 @@ fn document_type_copies() {
 
 #[test]
 fn mutation_snapshots() {
-    check_serialization_and_mutation(include_str!("mutation_snapshots.js"), 420);
+    check_serialization_and_mutation(include_str!("mutation_snapshots.js"), 560);
 }
