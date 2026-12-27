@@ -608,6 +608,29 @@ fn detached_subtree_restores_canonical_wrappers_before_world_installation() {
 }
 
 #[test]
+fn oilpan_end_of_turn_releases_construction_roots_before_owner_maintenance() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+            const owner = document.createElement('section');
+            owner.innerHTML = '<output>ok</output><li>old</li>';
+            globalThis.oldRef = new WeakRef(owner.children[1]);
+            globalThis.kept = owner.firstChild;
+            owner.lastChild.remove();
+        })()"#,
+    )
+    .unwrap();
+    // Deliberately bypass the host's explicit collection and pressure hooks.
+    vm.renderer_document_isolate
+        .with_renderer_document_isolate_mut(|isolate| isolate.low_memory_notification());
+    assert_eq!(
+        vm.eval("!oldRef.deref() && kept.parentNode.textContent === 'ok'")
+            .unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn oilpan_isolated_world_keeps_its_own_nodes_without_pinning_unrelated_trees() {
     let mut vm = detached_vm();
     let initial = live_nodes(&vm);

@@ -929,6 +929,23 @@ impl PageScriptHost {
         roots
     }
 
+    pub(crate) fn has_pending_node_publication(&self) -> bool {
+        self.bridge.identity.oilpan.as_ref().is_some_and(|graph| {
+            (!graph.removed.is_empty() || !graph.arena.borrow().pins.is_empty())
+                && self.can_collect_detached_elements()
+        })
+    }
+
+    // End the synchronous edit at the outer script turn. A V8 collection
+    // between turns can now see which trees are no longer owned, even on a
+    // busy page that hasn't reached the next memory-pressure sample.
+    pub(crate) fn publish_node_edges(&mut self) {
+        if let Some(mut graph) = self.bridge.identity.oilpan.take() {
+            graph.publish(self);
+            self.bridge.identity.oilpan = Some(graph);
+        }
+    }
+
     pub(super) fn collect_oilpan_nodes<R>(
         host: &RefCell<Self>,
         isolate: &mut v8::Isolate,
