@@ -1441,11 +1441,41 @@ fn discarded_root_pseudo_cannot_cache_lengths_using_the_old_root_font_size() {
 }
 
 #[test]
+fn font_relative_units_follow_the_first_available_face_and_normal_line_height() {
+    let mut vm = new_parsed_test_vm(
+        "https://font-units.test/",
+        r#"<!doctype html>
+        <html style="font: 20px Ahem">
+        <body style="font: 15px 'Moli Missing Face', Ahem">
+          <code style="font-size: 1lh"></code>
+          <code style="font-size: 1ex"></code>
+          <code style="font-size: 1ch"></code>
+          <code style="font-size: 1cap"></code>
+          <code style="font-size: 1rlh"></code>
+          <code style="font-size: 1rex"></code>
+          <code style="font-size: 1rch"></code>
+        </body></html>"#,
+    );
+    let read = r#"[...document.querySelectorAll('code')].map(e => getComputedStyle(e).fontSize).join('|')"#;
+    assert_eq!(vm.eval(read).unwrap(), "15px|12px|15px|12px|20px|16px|20px");
+    vm.eval(
+        "document.documentElement.style.lineHeight = '31px'; document.body.style.lineHeight = '2'",
+    )
+    .unwrap();
+    assert_eq!(vm.eval(read).unwrap(), "30px|12px|15px|12px|31px|16px|20px");
+    vm.eval(
+        "document.documentElement.style.font = '25px Ahem'; document.body.style.font = '10px Ahem'",
+    )
+    .unwrap();
+    assert_eq!(vm.eval(read).unwrap(), "10px|8px|10px|8px|25px|20px|25px");
+}
+
+#[test]
 fn root_relative_units_follow_the_document_root_line_height_and_font() {
     let url = "https://root-relative-units.test/";
     let markup = r#"<!doctype html>
     <style>
-      html { font: 20px/1.5 Ahem; }
+      html { font: 20px/1.5 Ahem; padding-left: 2ch; }
       html::before { content: ""; }
       html::before, .probe {
         display: block;
@@ -1470,7 +1500,11 @@ fn root_relative_units_follow_the_document_root_line_height_and_font() {
 
     vm.eval("document.documentElement.style.fontFamily = 'monospace'")
         .unwrap();
-    assert_eq!(vm.eval(measure).unwrap(), "20px|80px|20px|80px");
+    let ch = vm
+        .eval("getComputedStyle(document.documentElement).paddingLeft")
+        .unwrap();
+    assert_ne!(ch, "40px");
+    assert_eq!(vm.eval(measure).unwrap(), format!("{ch}|80px|{ch}|80px"));
     vm.eval("document.documentElement.style.lineHeight = 'normal'")
         .unwrap();
     assert_eq!(

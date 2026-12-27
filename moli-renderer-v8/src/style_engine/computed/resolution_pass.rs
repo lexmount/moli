@@ -892,7 +892,7 @@ mod tests {
 
         let engine = MoliStyleEngine::new();
         let source = StyloStylesheetSource::new(
-            r#"html { font: 20px/30px monospace; }
+            r#"html { font: 20px/30px monospace; width: 2ch; }
                html::before { content: ""; font: 7px/9px monospace; width: 2rch; height: 2rlh; }"#
                 .into(),
             url.clone(),
@@ -903,7 +903,7 @@ mod tests {
         engine.ensure_retained_style_system_for_document(&host, document, key, &inputs);
         let world = engine.world_for_document(document);
 
-        for (replacement, width) in [(None, "20px"), (Some("font-family: Ahem"), "40px")] {
+        for replacement in [None, Some("font-family: Ahem")] {
             if let Some(replacement) = replacement {
                 assert!(host.set_attribute(html, "style", replacement));
                 populate_inline_style_attribute_for_resolution(
@@ -941,7 +941,19 @@ mod tests {
                             None => resolver.resolve_style_with_default_parents(),
                         };
                         let before = styles.pseudos.get(&PseudoElement::Before).unwrap();
+                        // The system monospace advance varies by platform. The
+                        // pseudo must see the root's current ch, even on recascade.
+                        let width = styles
+                            .primary
+                            .style
+                            .style()
+                            .get_position()
+                            .width
+                            .to_css_string();
                         assert_eq!(before.get_position().width.to_css_string(), width);
+                        if replacement.is_some() {
+                            assert_eq!(width, "40px");
+                        }
                         assert_eq!(before.get_position().height.to_css_string(), "60px");
 
                         let child_hint = root.finish_restyle(

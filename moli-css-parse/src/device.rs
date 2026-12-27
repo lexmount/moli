@@ -1,5 +1,6 @@
 //! Shared browser font defaults and Stylo devices.
 
+use crate::font_metrics::FontMetricCache;
 use euclid::{Scale, Size2D};
 use style::{
     context::QuirksMode,
@@ -11,10 +12,7 @@ use style::{
     servo::media_features::PointerCapabilities,
     servo_arc::Arc,
     values::{
-        computed::{
-            CSSPixelLength, Context, Length,
-            font::{GenericFontFamily, SingleFontFamily},
-        },
+        computed::{CSSPixelLength, Context, Length, font::GenericFontFamily},
         specified::font::{FONT_MEDIUM_PX, QueryFontMetricsFlags},
     },
 };
@@ -79,6 +77,7 @@ const FIXED_MEDIUM_PX: f32 = 13.0;
 struct BrowserFontMetrics {
     medium: Length,
     fixed: Length,
+    faces: FontMetricCache,
 }
 
 impl BrowserFontMetrics {
@@ -87,6 +86,7 @@ impl BrowserFontMetrics {
         Self {
             medium: Length::new((FONT_MEDIUM_PX * text_scale).round()),
             fixed: Length::new((FIXED_MEDIUM_PX * text_scale).round()),
+            faces: FontMetricCache::default(),
         }
     }
 
@@ -104,18 +104,12 @@ impl BrowserFontMetrics {
 impl FontMetricsProvider for BrowserFontMetrics {
     fn query_font_metrics(
         &self,
-        _vertical: bool,
+        vertical: bool,
         font: &Font,
         base_size: CSSPixelLength,
         _flags: QueryFontMetricsFlags,
     ) -> FontMetrics {
-        let mut metrics = FontMetrics::default();
-        if let Some(SingleFontFamily::FamilyName(name)) = font.font_family.families.iter().next()
-            && AsRef::<str>::as_ref(&name.name).eq_ignore_ascii_case("Ahem")
-        {
-            metrics.zero_advance_measure = Some(base_size);
-        }
-        metrics
+        self.faces.query(font, base_size, vertical)
     }
 
     fn base_size_for_generic(&self, generic: GenericFontFamily) -> Length {

@@ -6,11 +6,11 @@
 
 use std::{borrow::Cow, sync::Arc};
 
+use moli_css_parse::{font_attributes, generic_font_family};
 use parley::setting::Tag;
 use parley::{
-    FontFamily, FontFamilyName, FontFeature, FontFeatures, FontStyle, FontVariation,
-    FontVariations, FontWeight, FontWidth, GenericFamily, LineHeight, OverflowWrap, TextStyle,
-    TextWrapMode, WordBreak,
+    FontFamily, FontFamilyName, FontFeature, FontFeatures, FontVariation, FontVariations,
+    LineHeight, OverflowWrap, TextStyle, TextWrapMode, WordBreak,
 };
 use style::{
     computed_values::{
@@ -20,8 +20,7 @@ use style::{
     properties::ComputedValues,
     values::{
         computed::font::{
-            FontFeatureSettings, FontStyle as StyloFontStyle, FontSynthesis, FontVariationSettings,
-            FontWidth as StyloFontWidth, GenericFontFamily, SingleFontFamily,
+            FontFeatureSettings, FontSynthesis, FontVariationSettings, SingleFontFamily,
         },
         computed::{
             Length, OverflowWrap as StyloOverflowWrap, TextDecorationLine,
@@ -142,6 +141,7 @@ fn text_style_in_units(
         .resolve(Length::new(computed_font_size))
         .px();
 
+    let attributes = font_attributes(font);
     let families = font
         .font_family
         .families
@@ -228,9 +228,9 @@ fn text_style_in_units(
         },
         font_family: FontFamily::List(Cow::Owned(families)),
         font_size,
-        font_width: font_width(font.font_width),
-        font_style: font_style(font.font_style),
-        font_weight: FontWeight::new(font.font_weight.value()),
+        font_width: attributes.width,
+        font_style: attributes.style,
+        font_weight: attributes.weight,
         font_variations: FontVariations::List(Cow::Owned(variations)),
         font_features: FontFeatures::List(Cow::Owned(features)),
         locale: None,
@@ -278,48 +278,17 @@ fn font_family_name(family: &SingleFontFamily) -> FontFamilyName<'static> {
             let name: &str = name.name.as_ref();
             #[cfg(target_vendor = "apple")]
             if name == "-apple-system" {
-                return FontFamilyName::Generic(GenericFamily::SystemUi);
+                return FontFamilyName::Generic(parley::GenericFamily::SystemUi);
             }
             #[cfg(target_os = "macos")]
             if name == "BlinkMacSystemFont" {
-                return FontFamilyName::Generic(GenericFamily::SystemUi);
+                return FontFamilyName::Generic(parley::GenericFamily::SystemUi);
             }
             FontFamilyName::Named(Cow::Owned(name.to_owned()))
         }
         SingleFontFamily::Generic(generic) => {
             FontFamilyName::Generic(generic_font_family(*generic))
         }
-    }
-}
-
-fn generic_font_family(family: GenericFontFamily) -> GenericFamily {
-    match family {
-        GenericFontFamily::None | GenericFontFamily::SansSerif => GenericFamily::SansSerif,
-        GenericFontFamily::Serif => GenericFamily::Serif,
-        GenericFontFamily::Monospace => GenericFamily::Monospace,
-        GenericFontFamily::Cursive => GenericFamily::Cursive,
-        GenericFontFamily::Fantasy => GenericFamily::Fantasy,
-        GenericFontFamily::SystemUi => GenericFamily::SystemUi,
-        GenericFontFamily::GenericFangsong
-        | GenericFontFamily::GenericKai
-        | GenericFontFamily::GenericKhmerMul
-        | GenericFontFamily::GenericNastaliq
-        | GenericFontFamily::WebkitGenericFangsong
-        | GenericFontFamily::WebkitGenericKai
-        | GenericFontFamily::WebkitGenericKhmerMul
-        | GenericFontFamily::WebkitGenericNastaliq => GenericFamily::Cursive,
-    }
-}
-
-fn font_width(stretch: StyloFontWidth) -> FontWidth {
-    FontWidth::from_percentage(stretch.0.to_float())
-}
-
-fn font_style(style: StyloFontStyle) -> FontStyle {
-    match style {
-        StyloFontStyle::NORMAL => FontStyle::Normal,
-        StyloFontStyle::ITALIC => FontStyle::Italic,
-        value => FontStyle::Oblique(Some(value.oblique_degrees())),
     }
 }
 

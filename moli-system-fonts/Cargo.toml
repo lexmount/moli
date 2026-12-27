@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 license = "(MIT OR Apache-2.0) AND BSD-3-Clause"
 
+[dependencies]
+skrifa = "0.44.0"
+
 [target.'cfg(not(target_env = "ohos"))'.dependencies]
 fontique = "=0.11.0"
 
