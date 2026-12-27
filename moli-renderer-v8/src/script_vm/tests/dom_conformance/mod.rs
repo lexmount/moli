@@ -146,3 +146,8 @@ fn canvas_context_stack() {
 fn image_bitmap_clone_errors() {
     check_cases(include_str!("image_bitmap_clone_errors.js"), 28);
 }
+
+#[test]
+fn offscreen_canvas_clone_errors() {
+    check_cases(include_str!("offscreen_canvas_clone_errors.js"), 8);
+}
