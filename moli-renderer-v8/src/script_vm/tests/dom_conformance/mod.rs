@@ -51,3 +51,8 @@ fn svg_element_receivers() {
 fn document_node_realms() {
     check_cases(include_str!("document_node_realms.js"), 816);
 }
+
+#[test]
+fn attribute_nodes() {
+    check_cases(include_str!("attribute_nodes.js"), 60);
+}

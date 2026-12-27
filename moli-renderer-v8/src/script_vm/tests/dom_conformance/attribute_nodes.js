@@ -1,0 +1,42 @@
+(() => {
+  const other = document.getElementById('child').contentWindow;
+  const documents = [['main', document, Attr], ['iframe', other.document, other.Attr],
+    ['windowless', document.implementation.createHTMLDocument(''), Attr],
+    ['xml', document.implementation.createDocument('urn:root', 'root'), Attr]];
+  const rows = [];
+  function check(name, expected, run) {
+    let actual;
+    try { actual = run(); } catch (error) { actual = {error: error.name}; }
+    rows.push({name, expected, actual, pass: JSON.stringify(actual) === JSON.stringify(expected)});
+  }
+  function attribute(doc, namespace, name, value) {
+    const node = doc.createAttributeNS(namespace, name); node.value = value; return node;
+  }
+  for (const [context, doc, AttrConstructor] of documents) {
+    const a = attribute(doc, 'urn:attribute', 'p:key', 'value');
+    const b = attribute(doc, 'urn:attribute', 'q:key', 'value');
+    for (const [surface, api, ErrorConstructor] of [['own', a, context === 'iframe' ? other.TypeError : TypeError],
+      ['top', Node.prototype, TypeError], ['iframe', other.Node.prototype, other.TypeError]]) {
+      const prefix = context + '/' + surface;
+      check(prefix + '/contains', [true, false, false], () =>
+        [api.contains.call(a, a), api.contains.call(a, b), api.contains.call(a, null)]);
+      check(prefix + '/identity', [true, false, false], () =>
+        [api.isSameNode.call(a, a), api.isSameNode.call(a, b), api.isSameNode.call(a, null)]);
+      check(prefix + '/equality', [true, true, false, false, false, false], () => [
+        api.isEqualNode.call(a, a), api.isEqualNode.call(a, b),
+        api.isEqualNode.call(a, attribute(doc, 'urn:other', 'p:key', 'value')),
+        api.isEqualNode.call(a, attribute(doc, 'urn:attribute', 'p:other', 'value')),
+        api.isEqualNode.call(a, attribute(doc, 'urn:attribute', 'p:key', 'other')),
+        api.isEqualNode.call(a, null)]);
+      check(prefix + '/self-position', 0, () => api.compareDocumentPosition.call(a, a));
+      check(prefix + '/disconnected', true, () => {
+        const ab = api.compareDocumentPosition.call(a, b), ba = api.compareDocumentPosition.call(b, a);
+        return (ab & 33) === 33 && (ba & 33) === 33 && ((ab & 6) === ((ba & 6) ^ 6))
+          && api.compareDocumentPosition.call(a, b) === ab;
+      });
+    }
+  }
+  const failed = rows.find(row => !row.pass);
+  if (failed) throw new Error(JSON.stringify(failed));
+  return rows.length;
+})()
