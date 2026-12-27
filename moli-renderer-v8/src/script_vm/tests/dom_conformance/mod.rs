@@ -106,3 +106,8 @@ fn attribute_mutation_snapshots() {
 fn canvas_patterns() {
     check_cases(include_str!("canvas_patterns.js"), 288);
 }
+
+#[test]
+fn canvas_gradients() {
+    check_cases(include_str!("canvas_gradients.js"), 64);
+}
