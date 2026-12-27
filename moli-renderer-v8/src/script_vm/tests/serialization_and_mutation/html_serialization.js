@@ -43,6 +43,12 @@
             button.removeAttribute('is');
             check(name+'/removed-content-is',()=>button.outerHTML,expected);
           }
+          for(const tag of ['script','style','textarea','noscript']) {
+            const raw=doc.createElement(tag); raw.appendChild(doc.createTextNode(value));
+            const expected=(tag==='script'||tag==='style'||(tag==='noscript'&&docName==='live'))?value:text(value);
+            check(prefix+`/raw-${tag}-inner`,()=>raw.innerHTML,expected);
+            check(prefix+`/raw-${tag}-getHTML`,()=>raw.getHTML(),expected);
+          }
         }
       }
     }
