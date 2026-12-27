@@ -95,6 +95,18 @@
             record(`${ownerName}/${docName}/${index}/${calleeName}/ordinary-prefix`, () => new callee.XMLSerializer().serializeToString(ordinaryPrefix), `<root xmlns:p="${escaped}" xmlns:ns1="urn:attribute" ns1:v="text"/>`, callee);
           }
         }
+        const rejected = {name: 'NamespaceError', code: 14, realm: true};
+        record(`${ownerName}/${docName}/reject-null-namespace-set`, () => doc.createElementNS(null, 'root').setAttributeNS(null, 'xmlns', 'value'), rejected, owner);
+        record(`${ownerName}/${docName}/reject-null-namespace-create`, () => doc.createAttributeNS(null, 'xmlns'), rejected, owner);
+        const control = doc.createElementNS(null, 'root');
+        control.setAttributeNS(xmlnsNS, 'xmlns', 'urn:discarded');
+        for (const [calleeName, callee] of realms) {
+          record(`${ownerName}/${docName}/${calleeName}/actual-declaration`, () => new callee.XMLSerializer().serializeToString(control), '<root/>', callee);
+          if (isXml) {
+            const outer = Object.getOwnPropertyDescriptor(callee.Element.prototype, 'outerHTML').get;
+            record(`${ownerName}/${docName}/${calleeName}/actual-declaration-outer`, () => outer.call(control), '<root/>', callee);
+          }
+        }
       }
     }
     globalThis.__uiEventResults = {complete: true, total: checks.length, passed: checks.filter(row => row.passed).length, checks};
