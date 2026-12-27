@@ -95,6 +95,32 @@
             true,
             owner,
           );
+          const clone = node.cloneNode(true);
+          record(
+            `${name}/clone-serialize`,
+            () => new owner.XMLSerializer().serializeToString(clone),
+            `<root xmlns="${escaped}"/>`,
+            owner,
+          );
+          record(
+            `${name}/clone-value`,
+            () => clone.getAttributeNodeNS(null, 'xmlns').value,
+            value,
+            owner,
+          );
+          const imported = docs[2][1].importNode(node, true);
+          record(
+            `${name}/import-serialize`,
+            () => new owner.XMLSerializer().serializeToString(imported),
+            `<root xmlns="${escaped}"/>`,
+            owner,
+          );
+          record(
+            `${name}/import-value`,
+            () => imported.getAttributeNodeNS(null, 'xmlns').value,
+            value,
+            owner,
+          );
         }
       }
     }
