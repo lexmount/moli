@@ -15,6 +15,11 @@
         const serializer=new owner.XMLSerializer();
         for(const [index,value] of values.entries()) {
           const prefix=`${ownerName}/${docName}/${index}`;
+          // XML markup getters require well-formed XML. XMLSerializer preserves NUL.
+          const checkMarkup=(name,action,expected,realm=owner)=>check(name,()=>{
+            try { return action(); }
+            catch(error) { return [error.name,error.code,error instanceof realm.DOMException]; }
+          },value==='\0'?['InvalidStateError',11,true]:expected);
           const element=doc.createElementNS('urn:payload','p:root');
           element.setAttribute('v',value);
           element.setAttributeNS(xmlnsNS,'xmlns:a','urn:attribute');
@@ -38,6 +43,16 @@
             const method=callee.XMLSerializer.prototype.serializeToString, receiver=new callee.XMLSerializer();
             check(prefix+`/borrowed-${calleeName}`,()=>method.call(receiver,element),outer);
             check(prefix+`/borrowed-${calleeName}-attr`,()=>method.call(receiver,attr),attribute(value));
+            if (isXML && !value.includes("\0")) {
+              const innerGetter=Object.getOwnPropertyDescriptor(callee.Element.prototype,'innerHTML').get;
+              const outerGetter=Object.getOwnPropertyDescriptor(callee.Element.prototype,'outerHTML').get;
+              checkMarkup(prefix+`/borrowed-${calleeName}-inner`,()=>innerGetter.call(element),inner,callee);
+              checkMarkup(prefix+`/borrowed-${calleeName}-outer`,()=>outerGetter.call(element),outer,callee);
+            }
+          }
+          if (isXML && !value.includes("\0")) {
+            checkMarkup(prefix+'/inner',()=>element.innerHTML,inner);
+            checkMarkup(prefix+'/outer',()=>element.outerHTML,outer);
           }
           element.removeAttributeNode(attr);
           check(prefix+'/removed-attr',()=>serializer.serializeToString(attr),attribute(value));
@@ -47,6 +62,13 @@
             check(prefix+`/${kind}`,()=>serializer.serializeToString(node),expected);
             const fragment=doc.createDocumentFragment(); fragment.appendChild(node);
             check(prefix+`/${kind}-fragment`,()=>serializer.serializeToString(fragment),expected);
+            if (isXML && (kind === 'cdata' || !value.includes('\0'))) {
+              const parent=doc.createElementNS(null,'parent'); parent.appendChild(node.cloneNode(true));
+              // CDATA serialization copies the data verbatim.
+              const checkNodeMarkup=kind==='cdata'?check:checkMarkup;
+              checkNodeMarkup(prefix+`/${kind}-inner`,()=>parent.innerHTML,expected);
+              checkNodeMarkup(prefix+`/${kind}-outer`,()=>parent.outerHTML,`<parent>${expected}</parent>`);
+            }
           }
         }
       }
