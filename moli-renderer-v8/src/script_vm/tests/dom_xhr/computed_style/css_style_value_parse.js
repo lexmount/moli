@@ -137,7 +137,12 @@
   equal(Object.getPrototypeOf(foreign), other.CSSUnparsedValue.prototype, 'callee realm return value');
   equal(Object.getPrototypeOf(foreign[0]), other.CSSVariableReferenceValue.prototype, 'callee realm reference');
   equal(Object.getPrototypeOf(foreign[0].fallback), other.CSSUnparsedValue.prototype, 'callee realm fallback');
-  equal(Object.getPrototypeOf(other.CSSStyleValue.parseAll('width', '1px')), other.Array.prototype, 'callee realm array');
+  const foreignDurations = other.CSSStyleValue.parseAll('transition-duration', '1s, 2ms');
+  equal(Object.getPrototypeOf(foreignDurations), other.Array.prototype, 'callee realm array');
+  equal(Object.getPrototypeOf(foreignDurations[1]), other.CSSUnitValue.prototype, 'callee realm list item');
+  const readUnit = Object.getOwnPropertyDescriptor(CSSUnitValue.prototype, 'unit').get;
+  equal(readUnit.call(foreignDurations[0]), 's', 'first cross-realm unit brand');
+  equal(readUnit.call(foreignDurations[1]), 'ms', 'second cross-realm unit brand');
   throws(() => foreignParse('width', 'invalid'), other.TypeError, 'callee realm parse error');
   throws(() => foreignParse('width', Symbol()), other.TypeError, 'callee realm conversion error');
   equal(CSSStyleValue.prototype.toString.call(foreign), 'var(--cross, 1px)', 'cross-realm brand');

@@ -1,9 +1,10 @@
 use super::*;
+use crate::context_bootstrap::exposed_interfaces::intrinsic_instance_template;
 use crate::native_bridge::element::StyleMapValue;
 use crate::native_value::StyleSnapshot;
 use crate::web_api_interfaces;
 use moli_webapi::css_values::UnitValueSlots;
-use moli_webapi_declare::WebApiInstance;
+use moli_webapi_declare::{WebApiInstance, WebApiObjectTemplate};
 use std::borrow::Cow;
 use style::moli_declaration_block::SpecifiedInput;
 use style::servo_arc::Arc;
@@ -27,7 +28,7 @@ pub(super) fn bind<'s>(
 /// remain independently mutable, even for identical adjacent values.
 #[derive(Default)]
 pub(super) struct StyleValueFactory<'s> {
-    binding: Option<(v8::Local<'s, v8::ObjectTemplate>, UnitValueSlots<'s>)>,
+    binding: Option<(WebApiObjectTemplate, UnitValueSlots<'s>)>,
 }
 
 impl<'s> StyleValueFactory<'s> {
@@ -60,19 +61,20 @@ impl<'s> StyleValueFactory<'s> {
         value: f64,
         name: v8::Local<'s, v8::String>,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        let (template, slots) = match self.binding {
+        // A fresh unit has no previous interface identity to validate.
+        let (template, slots) = match &self.binding {
             Some(binding) => binding,
-            None => *self.binding.insert((
-                crate::context_bootstrap::exposed_interfaces::intrinsic_instance_template(
-                    scope,
-                    web_api_interfaces::CSSUnitValue::DESCRIPTOR.name(),
-                )
-                .ok()?,
-                UnitValueSlots::new(scope),
-            )),
+            None => {
+                let descriptor = web_api_interfaces::CSSUnitValue::DESCRIPTOR;
+                let template = intrinsic_instance_template(scope, descriptor.name()).ok()?;
+                self.binding.insert((
+                    WebApiObjectTemplate::new(v8::Global::new(scope, template), descriptor),
+                    UnitValueSlots::new(scope),
+                ))
+            }
         };
-        let object = template.new_instance(scope)?;
-        Some(slots.initialize(scope, object, value, name))
+        let object = template.new_instance(scope).ok()?;
+        Some(slots.write(scope, object, value, name))
     }
 
     pub(super) fn bind(
