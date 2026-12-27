@@ -22,6 +22,12 @@ pub(super) struct WorkerModuleScript {
 }
 
 impl WorkerModuleMap {
+    pub(super) fn evaluated_entry(&self, key: &WorkerModuleKey) -> Option<usize> {
+        let entry = self.loaded_entry(key)?;
+        let record = self.script(entry).creation.as_ref().ok()?;
+        record.evaluation_fulfilled.then_some(entry)
+    }
+
     pub(super) fn loaded_entry(&self, key: &WorkerModuleKey) -> Option<usize> {
         match self.entries.get(key)? {
             WorkerModuleMapEntry::Loaded(entry) => Some(*entry),
