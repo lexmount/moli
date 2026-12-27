@@ -78,6 +78,28 @@ pub(crate) fn parsed_color<'s>(
     })
 }
 
+/// Keep the native source available for retries until the JS components
+/// have been installed. Existing declaration snapshots own their own Arc.
+pub(crate) fn materialize_parsed_color<'s, R>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    install: impl FnOnce(&mut v8::PinScope<'s, '_>, &TypedColor) -> Option<R>,
+) -> Option<R> {
+    let source = parsed_color(scope, instance)?;
+    let result = install(scope, &source)?;
+    // SAFETY: parsed_color verified this exact wrapper and ended its cppgc
+    // borrow. Clear the same tag with an empty pointer through V8's write
+    // barrier so the source can be collected while the wrapper stays live.
+    unsafe {
+        v8::Object::wrap::<NATIVE_VALUE_TAG, NativeValue>(
+            scope,
+            instance.target(),
+            &cppgc::Member::<NativeValue>::empty(),
+        );
+    }
+    Some(result)
+}
+
 pub(crate) fn new_xpath_expression<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     expression: Expression,

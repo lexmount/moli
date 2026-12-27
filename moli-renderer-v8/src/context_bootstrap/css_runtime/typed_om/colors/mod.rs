@@ -116,22 +116,11 @@ macro_rules! color_interfaces {
             }
         }
 
-        fn materialize<'s>(
-            scope: &mut v8::PinScope<'s, '_>,
-            instance: WebApiInstance<'s>,
-        ) -> Option<v8::Local<'s, v8::Array>> {
-            let parsed = crate::native_value::parsed_color(scope, instance)?;
-            let channels = match &*parsed {
-                $(TypedColor::$function(channels) => channels,)+
-                TypedColor::Color(..) => return None,
-            };
-            let object = instance.target();
-            let realm = object.get_creation_context(scope)?;
-            let scope = &mut v8::ContextScope::new(scope, realm);
-            let values = channels::bind(scope, channels)?;
-            let array = v8::Array::new_with_elements(scope, &values);
-            set_private_value(scope, object, ITEMS_SLOT, array.into());
-            Some(array)
+        fn parsed_channels(parsed: &TypedColor) -> Option<&[ColorChannel; 4]> {
+            match parsed {
+                $(TypedColor::$function(channels) => Some(channels),)+
+                TypedColor::Color(..) => None,
+            }
         }
     };
 }
@@ -140,7 +129,20 @@ fn components<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
 ) -> Option<v8::Local<'s, v8::Array>> {
-    indexed::items(scope, instance.target()).or_else(|| materialize(scope, instance))
+    let object = instance.target();
+    if let Some(array) = indexed::items(scope, object) {
+        return Some(array);
+    }
+    crate::native_value::materialize_parsed_color(scope, instance, |scope, parsed| {
+        let realm = object.get_creation_context(scope)?;
+        let scope = &mut v8::ContextScope::new(scope, realm);
+        let values = channels::bind(scope, parsed_channels(parsed)?)?;
+        let array = v8::Array::new_with_elements(scope, &values);
+        let key = moli_v8_util::private_key(scope, ITEMS_SLOT)?;
+        object
+            .set_private(scope, key, array.into())?
+            .then_some(array)
+    })
 }
 
 color_interfaces! {
