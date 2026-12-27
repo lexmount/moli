@@ -46,3 +46,8 @@ fn token_list_operations() {
 fn svg_element_receivers() {
     check_cases(include_str!("svg_element_receivers.js"), 10638);
 }
+
+#[test]
+fn document_node_realms() {
+    check_cases(include_str!("document_node_realms.js"), 200);
+}
