@@ -43,7 +43,11 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'s, '_>,
         handle: DomHandle,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        self.refresh_child_browsing_context(scope, handle);
+        // Child navigables belong to insertion/parser lifecycle. A read must
+        // not create an unprocessed sibling during another frame's load event.
+        if !self.child_browsing_contexts.contains_key(&handle) {
+            return None;
+        }
         if !self.frame_owner_can_access_content_document(handle) {
             return None;
         }
@@ -93,10 +97,10 @@ impl PageScriptHost {
         Option<v8::Local<'s, v8::Object>>,
         Vec<FrameDocumentClassicScriptSchedulerWork>,
     ) {
-        let mut ready_work = self
-            .refresh_child_browsing_context(scope, handle)
-            .into_iter()
-            .collect::<Vec<_>>();
+        if !self.child_browsing_contexts.contains_key(&handle) {
+            return (None, Vec::new());
+        }
+        let mut ready_work = Vec::new();
         let current_context = scope.get_current_context();
         // Refresh can commit a new Document while native synchronization still
         // runs in the outgoing child Context. A frame handle survives that
