@@ -19,6 +19,11 @@
     ['clipPath', 'SVGClipPathElement', [['clipPathUnits', 'SVGAnimatedEnumeration']]],
     ['a', 'SVGAElement', [['relList', 'DOMTokenList']]],
   ];
+  const methods = [
+    'getNumberOfChars', 'getComputedTextLength', 'getSubStringLength',
+    'getStartPositionOfChar', 'getEndPositionOfChar', 'getExtentOfChar',
+    'getRotationOfChar', 'getCharNumAtPosition', 'selectSubString',
+  ];
   const ns = 'http://www.w3.org/2000/svg';
   const child = document.querySelector('iframe').contentWindow;
   const invoke = (fn, receiver, args = []) => Reflect.apply(fn, receiver, args);
@@ -118,6 +123,35 @@
               let conversions = 0;
               return throwsTypeError(foreignSetter, {}, foreignRealm, [{toString() { conversions++; return ''; }}]) &&
                 conversions === 0;
+            });
+          }
+        }
+      }
+      for (const tag of ['text', 'tspan', 'textPath']) {
+        const real = doc.createElementNS(ns, tag), proto = realm.SVGTextContentElement.prototype;
+        for (const member of methods) {
+          const prefix = world + '/' + kind + '/' + tag + '/method/' + member;
+          const method = proto[member], foreign = foreignRealm.SVGTextContentElement.prototype[member];
+          check(prefix + '/declaring-prototype', () => typeof method === 'function' && Object.hasOwn(proto, member));
+          check(prefix + '/callee-function-realm', () => Object.getPrototypeOf(method) === realm.Function.prototype);
+          const invalid = invalidReceivers(realm, doc, real, proto);
+          for (const [label, receiver] of invalid.values) {
+            check(prefix + '/receiver-before-conversion/' + label, () => {
+              let conversions = 0;
+              const value = {valueOf() { conversions++; throw 42; }, get x() { conversions++; throw 42; }};
+              return throwsTypeError(method, receiver, realm, [value, value]) &&
+                conversions === 0 && invalid.traps() === 0;
+            });
+          }
+          check(prefix + '/foreign-error-realm', () => throwsTypeError(foreign, {}, foreignRealm, [0, 0]));
+          if (member === 'getNumberOfChars') {
+            check(prefix + '/valid-cross-realm', () => typeof invoke(foreign, real) === 'number');
+          } else if (member !== 'getComputedTextLength') {
+            check(prefix + '/genuine-conversion-exception', () => {
+              const sentinel = {}; let caught, conversions = 0;
+              const value = {valueOf() { conversions++; throw sentinel; }, get x() { conversions++; throw sentinel; }};
+              try { invoke(method, real, [value, value]); } catch (error) { caught = error; }
+              return caught === sentinel && conversions === 1;
             });
           }
         }
