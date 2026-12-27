@@ -17,13 +17,14 @@
           owner.document.implementation.createDocument(null, 'r') : flavor === 'new' ?
           new owner.Document() : new owner.DOMParser().parseFromString('<r/>', 'application/xml');
         const prefix = `${ci}/${oi}/${flavor}`;
-        const kinds = ['Text'];
+        const kinds = ['Text', 'Comment'];
         for (const kind of kinds) {
           const ctor = owner[kind], proto = ctor.prototype;
           const make = () => {
             const methods = callee.Document.prototype, data = '\ud800a\udfff';
             switch (kind) {
               case 'Text': return methods.createTextNode.call(doc, data);
+              case 'Comment': return methods.createComment.call(doc, data);
             }
           };
           check(`${prefix}/${kind}/prototype`, () => Object.getPrototypeOf(make()) === proto);
