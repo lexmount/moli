@@ -49,6 +49,7 @@ impl<'s> webidl::WebIdlConverter<'s> for CanvasImageSource<'s> {
     }
 }
 
+pub const CANVAS_ORIGIN_CLEAN_SLOT: &str = "__moliCanvasOriginClean";
 pub const CANVAS_BACKING_STORE_SLOT: &str = "__moliCanvasBackingStore";
 pub const OFFSCREEN_CANVAS_WIDTH_SLOT: &str = "__moliOffscreenCanvasWidth";
 pub const OFFSCREEN_CANVAS_HEIGHT_SLOT: &str = "__moliOffscreenCanvasHeight";

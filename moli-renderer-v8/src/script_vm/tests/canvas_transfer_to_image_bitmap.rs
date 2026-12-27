@@ -224,3 +224,39 @@ fn bitmap_dimensions_and_close_share_the_registered_native_target() {
     "###).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn transfer_keeps_origin_state_on_the_bitmap_and_clears_the_source() {
+    let mut vm = new_storage_test_vm("https://canvas-transfer-to-image-bitmap.test/");
+    vm.eval("globalThis.source = new OffscreenCanvas(1, 1); source.getContext('2d');")
+        .unwrap();
+    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
+        let source = scope
+            .get_current_context()
+            .global(scope)
+            .get(scope, crate::util::v8str(scope, "source").into())
+            .unwrap()
+            .try_cast::<v8::Object>()
+            .unwrap();
+        crate::context_bootstrap::taint_canvas_for_capture_test(scope, source);
+        Ok(())
+    })
+    .unwrap();
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const bitmap = source.transferToImageBitmap();
+          const dest = new OffscreenCanvas(1, 1).getContext('2d');
+          dest.drawImage(bitmap, 0, 0);
+          const alpha = source.getContext('2d').getImageData(0, 0, 1, 1).data[3];
+          try { dest.getImageData(0, 0, 1, 1); }
+          catch (error) { return alpha + ':' + error.name; }
+          return 'unexpected readback';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "0:SecurityError");
+}

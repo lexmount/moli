@@ -13,8 +13,7 @@ use moli_canvas::{
     byte_len as canvas_byte_len, encode_data_url, encode_jpeg_data_url, encode_jpeg_rgba8,
 };
 
-use moli_webapi::canvas_context_values::CANVAS_BACKING_STORE_SLOT;
-const CANVAS_ORIGIN_CLEAN_SLOT: &str = "__moliCanvasOriginClean";
+use moli_webapi::canvas_context_values::{CANVAS_BACKING_STORE_SLOT, CANVAS_ORIGIN_CLEAN_SLOT};
 const CANVAS_OWNER_SLOT: &str = "__moliCanvasOwner";
 const CANVAS_HAS_CONTEXT_SLOT: &str = "__moliCanvasHasContext";
 const CANVAS_2D_CONTEXT_SLOT: &str = "__moliCanvas2DContext";
@@ -137,14 +136,7 @@ pub(crate) fn reset_canvas_like_backing_store<'s>(
     };
     set_private_value(scope, canvas, CANVAS_BACKING_STORE_SLOT, bytes.into());
     if let Some(storage) = CanvasPixels::from_view(scope, bytes, width, height) {
-        crate::context_bootstrap::media_streams::note_canvas_write(
-            scope,
-            canvas,
-            storage.width,
-            storage.height,
-            || Some(storage.pixels_copy()),
-        );
-        replace_html_canvas_pixels(scope, canvas, storage);
+        publish_canvas_write(scope, canvas, storage);
     }
 }
 
@@ -285,6 +277,15 @@ where
     if !origin_clean {
         set_canvas_like_origin_clean(scope, canvas, false);
     }
+    publish_canvas_write(scope, canvas, storage);
+    true
+}
+
+fn publish_canvas_write<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    canvas: v8::Local<'s, v8::Object>,
+    storage: CanvasPixels,
+) {
     // Capture may only sample after the taint state of this write is known.
     crate::context_bootstrap::media_streams::note_canvas_write(
         scope,
@@ -294,7 +295,6 @@ where
         || Some(storage.pixels_copy()),
     );
     replace_html_canvas_pixels(scope, canvas, storage);
-    true
 }
 
 /// Private, fixed-size canvas storage. Only immutable snapshots leave the
@@ -407,6 +407,37 @@ pub(super) fn canvas_like_pixels<'s>(
     }
     let view = ensure_canvas_like_backing_store(scope, canvas)?;
     CanvasPixels::from_view(scope, view, width, height)
+}
+
+/// Move the private, fixed-size 2D buffer into the bitmap. Install a fresh
+/// store without resetting the drawing context or its state.
+pub(super) fn transfer_offscreen_2d_bitmap<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    canvas: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let pixels = canvas_like_pixels(scope, canvas)?;
+    if pixels.len() == 0 {
+        return None;
+    }
+    let replacement = new_uint8_clamped_array_from_bytes(scope, vec![0; pixels.len()])?;
+    let cleared = CanvasPixels::from_view(scope, replacement, pixels.width, pixels.height)?;
+    let buffer = v8::ArrayBuffer::with_backing_store(scope, &pixels.backing);
+    let bitmap = moli_webapi::image_bitmap::build_image_bitmap_from_rgba(
+        scope,
+        pixels.width,
+        pixels.height,
+        buffer,
+    )?;
+    if !canvas_like_origin_clean(scope, canvas) {
+        set_canvas_like_origin_clean(scope, bitmap, false);
+    }
+    let key = moli_v8_util::private_key(scope, CANVAS_BACKING_STORE_SLOT)?;
+    if canvas.set_private(scope, key, replacement.into()) != Some(true) {
+        return None;
+    }
+    set_canvas_like_origin_clean(scope, canvas, true);
+    publish_canvas_write(scope, canvas, cleared);
+    Some(bitmap)
 }
 
 fn ensure_canvas_like_backing_store<'s>(

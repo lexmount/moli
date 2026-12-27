@@ -1,9 +1,7 @@
 use super::backing_store::{
     attach_canvas_like_context_object, canvas_like_dimensions, canvas_like_has_context,
-    canvas_like_origin_clean, reset_canvas_like_backing_store, set_canvas_like_origin_clean,
-    with_canvas_like_pixels_mut,
+    canvas_like_origin_clean, reset_canvas_like_backing_store, transfer_offscreen_2d_bitmap,
 };
-use super::image_bitmap::build_image_bitmap_object;
 use super::*;
 use crate::context_bootstrap::{
     simple_event_target_handler_getter_callback, simple_event_target_handler_setter_callback,
@@ -289,9 +287,6 @@ pub(crate) fn offscreen_canvas_convert_to_blob_callback<'s>(
 /// `OffscreenCanvas.prototype.transferToImageBitmap()`: hands the current bitmap to a new
 /// `ImageBitmap` and leaves the canvas with a transparent-black bitmap of the same size. The
 /// rendering context and its state (transform, styles, ...) are kept, as the HTML Standard asks.
-///
-/// Moli's `ImageBitmap` carries only its dimensions today (see `createImageBitmap`), so the
-/// returned object does too.
 pub(crate) fn offscreen_canvas_transfer_to_image_bitmap_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -343,16 +338,7 @@ pub(crate) fn offscreen_canvas_transfer_to_image_bitmap_callback<'s>(
         }
         return;
     }
-    let bitmap = match canvas_like_dimensions(scope, canvas) {
-        Some((width, height)) if width > 0 && height > 0 => {
-            build_image_bitmap_object(scope, width, height)
-        }
-        _ => None,
-    };
-    if let Some(bitmap) = bitmap
-        && with_canvas_like_pixels_mut(scope, canvas, true, |bytes, _width, _height| bytes.fill(0))
-    {
-        set_canvas_like_origin_clean(scope, canvas, true);
+    if let Some(bitmap) = transfer_offscreen_2d_bitmap(scope, canvas) {
         rv.set(bitmap.into());
         return;
     }

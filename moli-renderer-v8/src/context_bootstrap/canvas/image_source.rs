@@ -57,7 +57,7 @@ pub(super) fn image_source_snapshot<'s>(
             throw_dom_exception_value(scope, "The ImageBitmap is detached.", "InvalidStateError");
             return None;
         };
-        (pixels, true)
+        (pixels, canvas_like_origin_clean(scope, source.target()))
     } else if source.implements(scope, web_api_interfaces::HTMLCanvasElement::DESCRIPTOR)
         || source.implements(scope, web_api_interfaces::OffscreenCanvas::DESCRIPTOR)
     {

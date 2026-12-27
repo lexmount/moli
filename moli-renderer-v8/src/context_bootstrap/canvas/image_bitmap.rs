@@ -1,4 +1,6 @@
-use super::backing_store::canvas_like_pixels_copy;
+use super::backing_store::{
+    canvas_like_origin_clean, canvas_like_pixels_copy, set_canvas_like_origin_clean,
+};
 use crate::{
     context_bootstrap::new_dom_exception_value,
     native_bridge::CanvasImageSize,
@@ -17,6 +19,7 @@ pub(crate) struct BitmapTaskResult {
     height: u32,
     pixels: Vec<u8>,
     premultiplied: bool,
+    origin_clean: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -286,7 +289,18 @@ fn parse_bitmap_arguments<'s>(
         context(options_index as usize + 1),
     )?
     .unwrap_or_default();
-    Ok((source, BitmapParameters { crop, options }))
+    let origin_clean = !matches!(
+        source.kind,
+        BitmapSourceKind::Canvas | BitmapSourceKind::ImageBitmap
+    ) || canvas_like_origin_clean(scope, source.instance.target());
+    Ok((
+        source,
+        BitmapParameters {
+            crop,
+            options,
+            origin_clean,
+        },
+    ))
 }
 
 pub(crate) fn settle_bitmap_task_result<'s>(
@@ -296,6 +310,9 @@ pub(crate) fn settle_bitmap_task_result<'s>(
 ) {
     let bitmap = result.ok().and_then(|result| {
         let bitmap = build_image_bitmap_object(scope, result.width, result.height)?;
+        if !result.origin_clean {
+            set_canvas_like_origin_clean(scope, bitmap, false);
+        }
         let pixels =
             super::super::image_data::new_uint8_clamped_array_from_bytes(scope, result.pixels)?;
         set_private_value(scope, bitmap, IMAGE_BITMAP_PIXELS_SLOT, pixels.into());
