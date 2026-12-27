@@ -446,6 +446,21 @@ pub enum NavigationRequestLoadPolicy {
 }
 
 impl NavigationRequestLoadPolicy {
+    pub(crate) fn trigger(self) -> moli_fetch::NavigationTrigger {
+        use moli_fetch::{
+            BrowserNavigationRequestKind::{Navigate, Reload},
+            NavigationTrigger,
+        };
+        match self {
+            Self::DocumentInitiated | Self::DocumentHistoryTraversal => {
+                NavigationTrigger::document(Navigate)
+            }
+            Self::DocumentInitiatedReload => NavigationTrigger::document(Reload),
+            Self::BrowserInitiated => NavigationTrigger::browser(Navigate),
+            Self::Reload => NavigationTrigger::browser(Reload),
+        }
+    }
+
     pub(crate) fn uses_browser_destination(self) -> bool {
         matches!(
             self,

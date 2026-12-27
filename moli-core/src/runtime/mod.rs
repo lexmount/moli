@@ -288,12 +288,7 @@ impl Browser {
         } else {
             request
         };
-        let request = request.with_request_mode(moli_fetch::RequestMode::Navigate);
-        if request.request_origin().is_none() {
-            request.with_request_origin(moli_url::WebOrigin::Opaque)
-        } else {
-            request
-        }
+        request.into_client_navigation()
     }
 
     /// Returns a client for subresource requests in this browser's network session.

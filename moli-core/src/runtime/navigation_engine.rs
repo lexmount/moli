@@ -13,8 +13,8 @@ use crate::renderer::{ExternalRawDocumentBodyStream, JsRuntime, PageVmInitStage}
 use anyhow::{Context, Result, anyhow};
 use moli_cookie_jar::SharedBrowserCookieStore;
 use moli_fetch::{
-    FetchCancelHandle, FetchConfig, NavigationTrigger, NetworkFetchResult, Request,
-    ensure_http_status_success,
+    BrowserNavigationRequestKind, FetchCancelHandle, FetchConfig, NavigationTrigger,
+    NetworkFetchResult, Request, ensure_http_status_success,
 };
 use moli_page_types::{LayoutConfiguration, LayoutPolicy, OptionalResourceFetchMask};
 use moli_renderer_v8::{
@@ -1207,11 +1207,11 @@ impl NavigationEngine {
         self.ensure_cookie_store(storage.cookie_store)
     }
 
-    async fn fetch_navigation_response_async(
-        &mut self,
-        cookie_store: SharedBrowserCookieStore,
+    // Embedder entry points receive a browser-selected URL. Protocol callers
+    // already have a prepared request, including its trigger and redirect history.
+    fn browser_navigation_request(
         initiator_url: Option<&Url>,
-        navigation: NavigationTrigger,
+        kind: BrowserNavigationRequestKind,
         infer_referrer_from_initiator: bool,
         request_metadata: Option<moli_fetch::SubresourceRequestMetadata>,
         request_origin: Option<moli_url::WebOrigin>,
@@ -1220,7 +1220,7 @@ impl NavigationEngine {
         body: Option<bytes::Bytes>,
         request_headers: moli_fetch::RequestHeaders,
         auth: Option<SubresourceAuthCredentials>,
-    ) -> Result<NetworkFetchResult<NavigationResponse>> {
+    ) -> Result<Request> {
         let mut request = Request::new_browser_bytes(
             method,
             raw_url,
@@ -1230,26 +1230,57 @@ impl NavigationEngine {
                 initiator_url.map_or(moli_url::WebOrigin::Opaque, moli_url::WebOrigin::from_url)
             }),
         )
-        .map(|request| {
-            let request = request
-                .with_request_mode(moli_fetch::RequestMode::Navigate)
-                .with_top_level_navigation_cookie_context();
-            let mut request = request.with_navigation_trigger(navigation);
-            if !infer_referrer_from_initiator {
-                request = request.without_inferred_referrer();
-            }
-            if let Some(metadata) = request_metadata {
-                request = request.with_subresource_request_metadata(metadata);
-            }
-            if let Some(initiator_url) = initiator_url {
-                request.with_initiator_url(initiator_url)
-            } else {
-                request
-            }
-        })
-        .context("failed to build request")?;
+        .context("failed to build request")?
+        .with_top_level_navigation(NavigationTrigger::browser(kind));
+        if !infer_referrer_from_initiator {
+            request = request.without_inferred_referrer();
+        }
+        if let Some(metadata) = request_metadata {
+            request = request.with_subresource_request_metadata(metadata);
+        }
+        if let Some(initiator_url) = initiator_url {
+            request = request.with_initiator_url(initiator_url);
+        }
         request.set_auth(auth.map(Into::into));
-        self.fetch_config.bind_additional_cookie_scope(&request);
+        Ok(request)
+    }
+
+    pub async fn fetch_navigation_response_with_storage_async(
+        &mut self,
+        storage: NavigationResourceStorageHandles,
+        initiator_url: Option<&Url>,
+        kind: BrowserNavigationRequestKind,
+        infer_referrer_from_initiator: bool,
+        request_metadata: Option<moli_fetch::SubresourceRequestMetadata>,
+        request_origin: Option<moli_url::WebOrigin>,
+        method: &str,
+        raw_url: &str,
+        body: Option<String>,
+        request_headers: moli_fetch::RequestHeaders,
+        auth: Option<SubresourceAuthCredentials>,
+    ) -> Result<NetworkFetchResult<NavigationResponse>> {
+        let request = Self::browser_navigation_request(
+            initiator_url,
+            kind,
+            infer_referrer_from_initiator,
+            request_metadata,
+            request_origin,
+            method,
+            raw_url,
+            body.map(bytes::Bytes::from),
+            request_headers,
+            auth,
+        )?;
+        self.fetch_prepared_navigation_response_async(storage, request)
+            .await
+    }
+
+    pub async fn fetch_prepared_navigation_response_async(
+        &mut self,
+        storage: NavigationResourceStorageHandles,
+        request: Request,
+    ) -> Result<NetworkFetchResult<NavigationResponse>> {
+        let cookie_store = storage.into_cookie_store();
         let navigation_loader = self.navigation_resource_loader(
             cookie_store,
             request.url.clone(),
@@ -1269,107 +1300,11 @@ impl NavigationEngine {
         ))
     }
 
-    pub async fn fetch_navigation_response_with_storage_async(
-        &mut self,
-        storage: NavigationResourceStorageHandles,
-        initiator_url: Option<&Url>,
-        navigation: impl Into<NavigationTrigger>,
-        infer_referrer_from_initiator: bool,
-        request_metadata: Option<moli_fetch::SubresourceRequestMetadata>,
-        request_origin: Option<moli_url::WebOrigin>,
-        method: &str,
-        raw_url: &str,
-        body: Option<String>,
-        request_headers: moli_fetch::RequestHeaders,
-        auth: Option<SubresourceAuthCredentials>,
-    ) -> Result<NetworkFetchResult<NavigationResponse>> {
-        let cookie_store = storage.into_cookie_store();
-        self.fetch_navigation_response_async(
-            cookie_store,
-            initiator_url,
-            navigation.into(),
-            infer_referrer_from_initiator,
-            request_metadata,
-            request_origin,
-            method,
-            raw_url,
-            body.map(bytes::Bytes::from),
-            request_headers,
-            auth,
-        )
-        .await
-    }
-
-    async fn fetch_navigation_streaming_raw_response_async(
-        &mut self,
-        cookie_store: SharedBrowserCookieStore,
-        initiator_url: Option<&Url>,
-        navigation: NavigationTrigger,
-        infer_referrer_from_initiator: bool,
-        request_metadata: Option<moli_fetch::SubresourceRequestMetadata>,
-        request_origin: Option<moli_url::WebOrigin>,
-        local_file_access: moli_fetch::LocalFileNavigationAccess,
-        method: &str,
-        raw_url: &str,
-        body: Option<bytes::Bytes>,
-        body_text: Option<std::sync::Arc<str>>,
-        request_headers: moli_fetch::RequestHeaders,
-        auth: Option<SubresourceAuthCredentials>,
-        cancel_handle: FetchCancelHandle,
-    ) -> Result<NavigationStreamingRawResponse> {
-        let mut request = Request::new_browser_bytes(
-            method,
-            raw_url,
-            body,
-            request_headers,
-            request_origin.unwrap_or_else(|| {
-                initiator_url.map_or(moli_url::WebOrigin::Opaque, moli_url::WebOrigin::from_url)
-            }),
-        )
-        .map(|request| {
-            let request = request
-                .with_body_text(body_text)
-                .with_request_mode(moli_fetch::RequestMode::Navigate)
-                .with_top_level_navigation_cookie_context();
-            let mut request = request.with_navigation_trigger(navigation);
-            if !infer_referrer_from_initiator {
-                request = request.without_inferred_referrer();
-            }
-            if let Some(metadata) = request_metadata {
-                request = request.with_subresource_request_metadata(metadata);
-            }
-            if let Some(initiator_url) = initiator_url {
-                request.with_initiator_url(initiator_url)
-            } else {
-                request
-            }
-        })
-        .context("failed to build request")?;
-        if request.url.scheme() == "file" {
-            request = request.with_local_file_navigation_access(local_file_access);
-        }
-        request.set_auth(auth.map(Into::into));
-        self.fetch_config.bind_additional_cookie_scope(&request);
-        let navigation_loader =
-            self.navigation_resource_loader(cookie_store, request.url.clone(), cancel_handle)?;
-        let resource = moli_renderer_v8::network::navigation::NavigationInterception::new(
-            navigation_loader.clone(),
-            request,
-        )
-        .fetch_main_resource(&self.browser_context_runtime())
-        .await?;
-        let final_url = resource.fetch_result.response().final_url.clone();
-        Ok(NavigationStreamingRawResponse {
-            resource,
-            document_fetch_context_seed: navigation_loader.commit(final_url)?,
-        })
-    }
-
     pub async fn fetch_navigation_streaming_raw_response_with_storage_async(
         &mut self,
         storage: NavigationResourceStorageHandles,
         initiator_url: Option<&Url>,
-        navigation: impl Into<NavigationTrigger>,
+        kind: BrowserNavigationRequestKind,
         infer_referrer_from_initiator: bool,
         request_metadata: Option<moli_fetch::SubresourceRequestMetadata>,
         request_origin: Option<moli_url::WebOrigin>,
@@ -1379,11 +1314,10 @@ impl NavigationEngine {
         request_headers: moli_fetch::RequestHeaders,
         auth: Option<SubresourceAuthCredentials>,
     ) -> Result<NavigationStreamingRawResponse> {
-        let cookie_store = storage.into_cookie_store();
-        self.fetch_navigation_streaming_raw_response_async(
-            cookie_store,
+        self.fetch_navigation_streaming_raw_response_bytes_with_storage_async(
+            storage,
             initiator_url,
-            navigation.into(),
+            kind,
             infer_referrer_from_initiator,
             request_metadata,
             request_origin,
@@ -1404,7 +1338,7 @@ impl NavigationEngine {
         &mut self,
         storage: NavigationResourceStorageHandles,
         initiator_url: Option<&Url>,
-        navigation: impl Into<NavigationTrigger>,
+        kind: BrowserNavigationRequestKind,
         infer_referrer_from_initiator: bool,
         request_metadata: Option<moli_fetch::SubresourceRequestMetadata>,
         request_origin: Option<moli_url::WebOrigin>,
@@ -1417,24 +1351,46 @@ impl NavigationEngine {
         auth: Option<SubresourceAuthCredentials>,
         cancel_handle: FetchCancelHandle,
     ) -> Result<NavigationStreamingRawResponse> {
-        let cookie_store = storage.into_cookie_store();
-        self.fetch_navigation_streaming_raw_response_async(
-            cookie_store,
+        let mut request = Self::browser_navigation_request(
             initiator_url,
-            navigation.into(),
+            kind,
             infer_referrer_from_initiator,
             request_metadata,
             request_origin,
-            local_file_access,
             method,
             raw_url,
             body,
-            body_text,
             request_headers,
             auth,
-            cancel_handle,
+        )?
+        .with_body_text(body_text);
+        if request.url.scheme() == "file" {
+            request = request.with_local_file_navigation_access(local_file_access);
+        }
+        self.fetch_prepared_navigation_stream_async(storage, request, cancel_handle)
+            .await
+    }
+
+    pub async fn fetch_prepared_navigation_stream_async(
+        &mut self,
+        storage: NavigationResourceStorageHandles,
+        request: Request,
+        cancel_handle: FetchCancelHandle,
+    ) -> Result<NavigationStreamingRawResponse> {
+        let cookie_store = storage.into_cookie_store();
+        let navigation_loader =
+            self.navigation_resource_loader(cookie_store, request.url.clone(), cancel_handle)?;
+        let resource = moli_renderer_v8::network::navigation::NavigationInterception::new(
+            navigation_loader.clone(),
+            request,
         )
-        .await
+        .fetch_main_resource(&self.browser_context_runtime())
+        .await?;
+        let final_url = resource.fetch_result.response().final_url.clone();
+        Ok(NavigationStreamingRawResponse {
+            resource,
+            document_fetch_context_seed: navigation_loader.commit(final_url)?,
+        })
     }
 
     pub fn ensure_navigation_response_status(

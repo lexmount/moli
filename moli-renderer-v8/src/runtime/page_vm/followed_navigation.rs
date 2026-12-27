@@ -644,15 +644,12 @@ fn build_followed_location_navigation_request(
     browser_navigation_kind: BrowserNavigationRequestKind,
 ) -> Result<Request> {
     Request::new_bytes(request_method, url.as_str(), request_body, request_headers).map(|request| {
-        let request = request
-            .with_request_mode(moli_fetch::RequestMode::Navigate)
-            .with_top_level_navigation_cookie_context()
-            .with_navigation_trigger(match source {
-                FollowedNavigationSource::BrowserUi => {
-                    moli_fetch::NavigationTrigger::Browser(browser_navigation_kind)
-                }
-                _ => moli_fetch::NavigationTrigger::Document(browser_navigation_kind),
-            });
+        let request = request.with_top_level_navigation(match source {
+            FollowedNavigationSource::BrowserUi => {
+                moli_fetch::NavigationTrigger::browser(browser_navigation_kind)
+            }
+            _ => moli_fetch::NavigationTrigger::document(browser_navigation_kind),
+        });
         match source {
             FollowedNavigationSource::Captured(initiator) => initiator
                 .authorize_file_navigation(request)

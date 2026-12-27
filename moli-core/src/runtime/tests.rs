@@ -2348,6 +2348,32 @@ async fn navigation_engine_service_worker_multipart_redirect_preserves_protocol_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn browser_fetch_sends_configured_cookies_on_the_first_navigation() -> Result<()> {
+    let (base_url, requests, server) = spawn_main_resource_service_worker_server().await?;
+    let mut config = AppConfig::default();
+    config
+        .fetch_mut()
+        .set_additional_cookies(Some("session=literal".into()));
+    config.fetch_mut().set_http_no_proxy(Some("*".into()));
+    let browser = Browser::new(config)?;
+    let _page = browser
+        .fetch(&format!("{base_url}/app/controlled.html"))
+        .await?;
+    server.abort();
+    let requests = requests.lock().await;
+    let request = requests
+        .iter()
+        .find(|request| request_path(request).as_deref() == Some("/app/controlled.html"))
+        .context("missing initial navigation")?;
+    assert!(request_has_header_value(
+        request,
+        "Cookie",
+        "session=literal"
+    ));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn navigation_engine_cookie_scope_is_bound_before_service_worker_interception() -> Result<()>
 {
     let (base_url, requests, server) = spawn_main_resource_service_worker_server().await?;

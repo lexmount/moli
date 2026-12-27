@@ -1491,7 +1491,7 @@ mod tests {
             .fetch(
                 Request::get(&format!("http://{addr}/"))?
                     .with_request_origin(moli_url::WebOrigin::Opaque)
-                    .with_navigation_trigger(moli_fetch::NavigationTrigger::Browser(
+                    .with_top_level_navigation(moli_fetch::NavigationTrigger::browser(
                         moli_fetch::BrowserNavigationRequestKind::Navigate,
                     )),
             )

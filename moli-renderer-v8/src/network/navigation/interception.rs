@@ -78,6 +78,10 @@ impl Drop for CancelOnDrop {
 
 impl NavigationInterception {
     pub fn new(loader: NavigationResourceLoader, request: Request) -> Self {
+        // Bind the selected URL before a redirect or service worker can replace it.
+        loader
+            .request_client()
+            .bind_additional_cookie_scope(&request);
         Self {
             navigation_url: request.url.clone(),
             loader,

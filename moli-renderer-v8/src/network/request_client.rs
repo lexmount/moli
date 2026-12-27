@@ -1378,6 +1378,12 @@ impl ResourceRequestClient {
         self.page_network_policy.set_cache_disabled(disabled);
     }
 
+    pub(super) fn bind_additional_cookie_scope(&self, request: &Request) {
+        self.resource_runtime
+            .client()
+            .bind_additional_cookie_scope(request);
+    }
+
     pub(crate) fn prepare_service_worker_request(&self, request: &mut Request) {
         // Controlled fetch reconstructs requests without the full network-policy
         // opt-in. Apply headers before defaults, while allowing offline workers

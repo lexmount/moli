@@ -420,7 +420,7 @@ fn configured_literal_cookie_scope_is_pinned_and_shared_by_config_clones() {
     let page = Request::get("https://app.test/start")
         .unwrap()
         .with_request_origin(moli_url::WebOrigin::Opaque)
-        .with_navigation_trigger(crate::NavigationTrigger::Browser(
+        .with_top_level_navigation(crate::NavigationTrigger::browser(
             BrowserNavigationRequestKind::Navigate,
         ));
     let document = Request::get("https://tracker.test/first")
@@ -432,12 +432,15 @@ fn configured_literal_cookie_scope_is_pinned_and_shared_by_config_clones() {
         document.clone(),
         document
             .clone()
-            .with_navigation_trigger(crate::NavigationTrigger::Document(
+            .with_top_level_navigation(crate::NavigationTrigger::document(
                 BrowserNavigationRequestKind::Navigate,
             )),
-        document.with_navigation_trigger(crate::NavigationTrigger::Document(
-            BrowserNavigationRequestKind::Reload,
-        )),
+        document
+            .with_top_level_navigation(crate::NavigationTrigger::document(
+                BrowserNavigationRequestKind::Navigate,
+            ))
+            .with_browser_navigation_kind(BrowserNavigationRequestKind::Reload)
+            .into_client_navigation(),
         automatic("https://tracker.test/early-fetch"),
         Request::get("https://tracker.test/iframe")
             .unwrap()

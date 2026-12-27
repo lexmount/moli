@@ -41,6 +41,11 @@ pub struct FetchClient {
 }
 
 impl FetchClientHandle {
+    /// Pin configured cookies even if this navigation is served without a network request.
+    pub fn bind_additional_cookie_scope(&self, request: &Request) {
+        self.config.bind_additional_cookie_scope(request);
+    }
+
     /// Prepare resource-dependent request headers before interception or
     /// network admission, after the caller has selected the resource kind.
     pub fn prepare_request(&self, request: &mut Request) {

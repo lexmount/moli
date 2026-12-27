@@ -1088,13 +1088,13 @@ mod tests {
         let secure = url("https://initial.test/path");
 
         for trigger in [
-            NavigationTrigger::Browser(Navigate),
-            NavigationTrigger::Document(Navigate),
+            NavigationTrigger::browser(Navigate),
+            NavigationTrigger::document(Navigate),
         ] {
             let request = start
                 .clone()
                 .with_request_origin(moli_url::WebOrigin::Opaque)
-                .with_navigation_trigger(trigger);
+                .with_top_level_navigation(trigger);
             let cookie = |request: &Request, target: &Url| {
                 let headers = outgoing_request_headers_for_url(
                     &config,
