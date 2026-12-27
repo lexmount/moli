@@ -567,6 +567,7 @@ enum PendingImageDecodeRequestState {
     PendingMicrotask,
     PendingLoad,
     Decoding(ImageLoadEventId),
+    SettlementQueued,
 }
 
 struct PendingImageDecodeRequest {
