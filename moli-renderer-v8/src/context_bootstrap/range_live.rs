@@ -75,16 +75,6 @@ pub(super) fn update_live_ranges_for_detached_character_data_reset<'s>(
     );
 }
 
-pub(super) fn update_live_ranges_for_child_insertion(
-    _scope: &mut v8::PinScope<'_, '_>,
-    _parent: DomHandle,
-    _index: u32,
-    _inserted_child: DomHandle,
-) {
-    // Native RangeBoundaryPoint lazily repairs child-list insertion offsets
-    // from its child-before anchor when the offset is read.
-}
-
 pub(super) fn update_live_ranges_for_child_removal(
     scope: &mut v8::PinScope<'_, '_>,
     host_ptr: *mut PageScriptHost,
@@ -108,7 +98,7 @@ pub(super) fn update_live_ranges_for_detached_child_insertion<'s>(
     _parent: v8::Local<'s, v8::Object>,
     _index: u32,
 ) {
-    // See update_live_ranges_for_child_insertion.
+    // The child-before anchor repairs insertion offsets lazily.
 }
 
 pub(super) fn update_live_ranges_for_text_split(

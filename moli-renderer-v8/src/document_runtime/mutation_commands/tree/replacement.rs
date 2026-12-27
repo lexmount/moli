@@ -1,6 +1,5 @@
 use super::{
     insertion_plan::{TreeInsertionPlan, TreeInsertionPlanOptions},
-    live_ranges::apply_live_ranges_child_insertion,
     policy::{TreeMutationSourceProfile, TreeNoncePolicy, TreeReactionDispatchPolicy},
     removal::TreeRemovalPlan,
 };
@@ -57,7 +56,7 @@ impl DocumentRuntime {
             let live_range_plan = if unsafe { &mut *host_ptr }.live_ranges_is_empty() {
                 None
             } else {
-                self.live_range_replace_plan(parent, &insertion_roots, old_child)
+                Some(self.live_range_pre_insert_plan(&insertion_roots, None, Some(old_child)))
             };
             let effects =
                 self.replace_child_with_self_effects_in_structural_scope(parent, old_child);
@@ -68,12 +67,6 @@ impl DocumentRuntime {
             }
             if let Some(plan) = live_range_plan.as_ref() {
                 self.apply_live_range_pre_insert_plan(scope, host_ptr, plan);
-                apply_live_ranges_child_insertion(
-                    scope,
-                    parent,
-                    plan.insertion_index,
-                    &insertion_roots,
-                );
             }
             return true;
         }
@@ -89,7 +82,8 @@ impl DocumentRuntime {
             host_ptr,
             TreeInsertionPlanOptions::replacement(
                 old_child,
-                fragment_children.is_some() && !self.dom_host.is_shadow_root(new_child),
+                (fragment_children.is_some() && !self.dom_host.is_shadow_root(new_child))
+                    .then_some(new_child),
             ),
         );
         let inserted_was_connected = insertion_plan.was_lifecycle_connected_before_insert();

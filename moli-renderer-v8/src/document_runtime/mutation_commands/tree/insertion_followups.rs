@@ -1,7 +1,6 @@
 use super::super::AttributeChangedReactionPolicy;
 use super::{
     insertion_plan::TreeInsertionPlan,
-    live_ranges::apply_live_ranges_child_insertion,
     policy::{TreeMutationSideEffectSource, TreeMutationSourceProfile, TreeReactionDispatchPolicy},
 };
 use crate::{
@@ -48,12 +47,6 @@ impl DocumentRuntime {
         self.reset_non_dirty_textarea_selection_after_child_list_change(insertion_plan.parent);
         if let Some(live_range_plan) = insertion_plan.live_range_plan.as_ref() {
             self.apply_live_range_pre_insert_plan(scope, host_ptr, live_range_plan);
-            apply_live_ranges_child_insertion(
-                scope,
-                insertion_plan.parent,
-                live_range_plan.insertion_index,
-                insertion_plan.insertion_roots,
-            );
         }
     }
 

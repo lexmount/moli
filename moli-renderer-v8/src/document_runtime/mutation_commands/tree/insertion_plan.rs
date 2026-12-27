@@ -16,7 +16,7 @@ pub(super) struct TreeInsertionPlan<'a> {
     pub(super) lifecycle_connected_roots_before_insert: Vec<DomHandle>,
     pub(super) adoption: TreeAdoptionPlan,
     pub(super) focus_reset_handle_before_insert: Option<DomHandle>,
-    pub(super) live_range_plan: Option<LiveRangePreInsertPlan>,
+    pub(super) live_range_plan: Option<LiveRangePreInsertPlan<'a>>,
     pub(super) node_iterator_plan: Vec<NodeIteratorRemovalPlan>,
     pub(super) subtree_plan: InsertionSubtreePlan,
     pub(super) image_relevant_mutation_plan: ImageRelevantMutationPlan,
@@ -38,7 +38,7 @@ pub(super) enum TreeInsertionSelectednessPolicy {
 
 pub(super) struct TreeInsertionPlanOptions {
     live_range_mode: TreeInsertionLiveRangeMode,
-    inserting_fragment_children: bool,
+    fragment: Option<DomHandle>,
     selectedness_policy: TreeInsertionSelectednessPolicy,
 }
 
@@ -66,20 +66,20 @@ impl TreeInsertionSelectednessPolicy {
 impl TreeInsertionPlanOptions {
     pub(super) fn insert(
         reference_child: Option<DomHandle>,
-        inserting_fragment_children: bool,
+        fragment: Option<DomHandle>,
         selectedness_policy: TreeInsertionSelectednessPolicy,
     ) -> Self {
         Self {
             live_range_mode: TreeInsertionLiveRangeMode::Insert { reference_child },
-            inserting_fragment_children,
+            fragment,
             selectedness_policy,
         }
     }
 
-    pub(super) fn replacement(old_child: DomHandle, inserting_fragment_children: bool) -> Self {
+    pub(super) fn replacement(old_child: DomHandle, fragment: Option<DomHandle>) -> Self {
         Self {
             live_range_mode: TreeInsertionLiveRangeMode::Replace { old_child },
-            inserting_fragment_children,
+            fragment,
             selectedness_policy: TreeInsertionSelectednessPolicy::CaptureAndRestore,
         }
     }
@@ -96,14 +96,11 @@ impl DocumentRuntime {
         let live_range_plan = if unsafe { &mut *host_ptr }.live_ranges_is_empty() {
             None
         } else {
-            match options.live_range_mode {
-                TreeInsertionLiveRangeMode::Insert { reference_child } => {
-                    Some(self.live_range_pre_insert_plan(parent, insertion_roots, reference_child))
-                }
-                TreeInsertionLiveRangeMode::Replace { old_child } => {
-                    self.live_range_replace_plan(parent, insertion_roots, old_child)
-                }
-            }
+            let replaced = match options.live_range_mode {
+                TreeInsertionLiveRangeMode::Insert { .. } => None,
+                TreeInsertionLiveRangeMode::Replace { old_child } => Some(old_child),
+            };
+            Some(self.live_range_pre_insert_plan(insertion_roots, options.fragment, replaced))
         };
         let reference_child = options.live_range_mode.reference_child();
         let node_iterator_plan = if unsafe { &*host_ptr }.node_iterators_is_empty() {
@@ -126,11 +123,17 @@ impl DocumentRuntime {
             && subtree_plan.may_have_options)
             .then(|| self.option_selectedness_before_insert(insertion_roots));
         let adoption = self.tree_adoption_plan_before_insert(host_ptr, insertion_roots, parent);
-        let lifecycle_connected_roots_before_insert: Vec<DomHandle> = insertion_roots
-            .iter()
-            .copied()
-            .filter(|handle| self.is_custom_element_lifecycle_connected(*handle))
-            .collect();
+        // A DocumentFragment outside the shadow tree is a disconnected root.
+        // Its children all share that state before the splice.
+        let lifecycle_connected_roots_before_insert = if options.fragment.is_some() {
+            Vec::new()
+        } else {
+            insertion_roots
+                .iter()
+                .copied()
+                .filter(|handle| self.is_custom_element_lifecycle_connected(*handle))
+                .collect()
+        };
         let focus_reset_handle_before_insert = self.focus_reset_handle_before_tree_change(
             insertion_roots,
             &lifecycle_connected_roots_before_insert,
@@ -138,7 +141,7 @@ impl DocumentRuntime {
         TreeInsertionPlan {
             parent,
             insertion_roots,
-            inserting_fragment_children: options.inserting_fragment_children,
+            inserting_fragment_children: options.fragment.is_some(),
             lifecycle_connected_roots_before_insert,
             adoption,
             focus_reset_handle_before_insert,
