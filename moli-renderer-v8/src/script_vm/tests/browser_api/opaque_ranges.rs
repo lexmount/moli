@@ -102,6 +102,34 @@ fn opaque_range_disconnects_on_removal_adoption_and_input_type_changes() {
 }
 
 #[test]
+fn opaque_range_removal_disconnects_only_controls_in_the_shadow_including_subtree() {
+    let mut vm = new_parsed_test_vm(
+        "https://value-range.test/",
+        "<!doctype html><div><input value=abc></div><input value=def>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const host = document.querySelector("div");
+            const outside = host.nextSibling;
+            const root = host.attachShadow({mode: "closed"});
+            root.innerHTML = "<textarea>abc</textarea><slot></slot>";
+            const ranges = [host.firstChild, root.firstChild, outside]
+                .map(control => control.createValueRange(1, 3));
+            document.body.moveBefore(host, null);
+            const offsets = () => ranges.map(range => range.endOffset).join(",");
+            const moved = offsets();
+            host.remove();
+            return moved + "|" + offsets();
+        })()
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "3,3,3|0,0,3");
+}
+
+#[test]
 fn opaque_range_is_current_during_input_and_independent_of_control_selection() {
     let mut vm = new_parsed_test_vm(
         "https://value-range.test/",
