@@ -2,6 +2,7 @@ use super::super::init::EventInit;
 use super::{event_backing, reinitialize_event_object};
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::v8_string;
+use moli_webapi_declare::WebApiInstance;
 use moli_webidl as webidl;
 use webidl::WebIdlDictionarySerialize;
 
@@ -16,9 +17,16 @@ impl MessageEventSource {
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
     ) -> bool {
-        web_api_interfaces::Window::is_instance(scope, object)
-            || web_api_interfaces::MessagePort::is_instance(scope, object)
-            || web_api_interfaces::ServiceWorker::is_instance(scope, object)
+        WebApiInstance::resolve_any(
+            scope,
+            object,
+            &[
+                web_api_interfaces::Window::DESCRIPTOR,
+                web_api_interfaces::MessagePort::DESCRIPTOR,
+                web_api_interfaces::ServiceWorker::DESCRIPTOR,
+            ],
+        )
+        .is_some()
     }
 }
 
