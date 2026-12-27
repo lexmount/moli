@@ -254,6 +254,21 @@
         near(pixel(context), operation === 'plus-darker' ? [0, 0, 0, 255] : [255, 255, 0, 255]);
       });
     }
+    const noops = [
+      c => call(c, 'fillRect', 0, 0, 0, 1),
+      c => call(c, 'strokeRect', NaN, 0, 1, 1),
+      c => call(c, 'fill'),
+      c => call(c, 'stroke'),
+    ];
+    noops.forEach((run, index) =>
+      check('empty geometry does not compose ' + index, () => {
+        const [, context] = make();
+        upload(context, [255, 0, 0, 255]);
+        context.globalCompositeOperation = 'copy';
+        run(context);
+        near(pixel(context), [255, 0, 0, 255]);
+      }),
+    );
     return rows;
   };
   const child = document.getElementById('child').contentWindow;
