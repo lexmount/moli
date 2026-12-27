@@ -15,6 +15,7 @@ struct IdbObjectStoreDeleteIndexArgs {
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_object_store_delete_index_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -22,7 +23,7 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_object_store_delete_index_ca
         return;
     };
     let index_name = moli_indexeddb::IndexedDbName::from_utf16(parsed.index_name.0);
-    let store = args.this();
+    let store = instance.target();
     let (transaction, database, handle, metadata) =
         match object_store_versionchange_common(scope, store) {
             Ok(values) => values,
