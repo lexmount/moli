@@ -349,6 +349,15 @@ struct WindowPostRuntimeAccessorsDeclaration {
     #[webapi(accessor_property, getter = window_performance_getter)]
     performance: (),
 
+    #[webapi(
+        accessor_property,
+        getter = window_viewport_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "viewport"),
+        access_policy = require_same_origin_window_receiver
+    )]
+    viewport: (),
+
     #[webapi(accessor_property, getter = window_visual_viewport_getter)]
     visual_viewport: (),
 
