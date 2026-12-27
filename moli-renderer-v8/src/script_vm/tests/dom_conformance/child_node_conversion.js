@@ -81,6 +81,18 @@
             if (method === "replaceWith") record(records[0], parent, [], [target], left, right);
           } finally { observer.disconnect(); }
         });
+        run(label + "/single fragment", create, owner => {
+          const {parent, left, target, right} = setup(owner, kind), input = owner.createDocumentFragment();
+          const x = input.appendChild(owner.createElement("x")), y = input.appendChild(owner.createElement("y"));
+          const observer = observe(parent, input);
+          try {
+            invoke(target, method, borrowed, input);
+            const records = observer.takeRecords(); check(records.length === 2, "single fragment removal is batched");
+            record(records[0], input, [], [x, y], null, null);
+            record(records[1], parent, [x, y], method === "replaceWith" ? [target] : [],
+              method === "after" ? target : left, method === "before" ? target : right);
+          } finally { observer.disconnect(); }
+        });
       }
     }
   }
