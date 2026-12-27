@@ -112,6 +112,23 @@
       ['negative source and destination', [2, 2, -2, -2, 2, 2, -2, -2]],
     ])
       check(name, () => palette([1, 0, 0, 1, 0, 0], args));
+    check('source clipping proportionally clips transformed destination', () => {
+      const [, ctx] = make();
+      call(ctx, 'translate', 1, 1);
+      call(ctx, 'drawImage', source(), -1, 0, 3, 2, 0, 0, 6, 4);
+      near(pixel(ctx, 1, 1), [0, 0, 0, 0]);
+      near(pixel(ctx, 3, 1), colors[0]);
+      near(pixel(ctx, 5, 1), colors[1]);
+      near(pixel(ctx, 3, 3), colors[2]);
+      near(pixel(ctx, 5, 3), colors[3]);
+    });
+    check('tiny nonzero source width is retained when scaled up', () => {
+      const [, ctx] = make();
+      call(ctx, 'drawImage', source(), 0.5, 0, 1e-200, 2, 0, 0, 4, 4);
+      near(pixel(ctx, 0, 0), colors[0]);
+      near(pixel(ctx, 3, 0), colors[0]);
+      near(pixel(ctx, 0, 3), colors[2]);
+    });
     return rows;
   };
   const other = document.getElementById('child').contentWindow;
