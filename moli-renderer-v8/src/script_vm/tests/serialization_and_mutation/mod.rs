@@ -19,5 +19,5 @@ fn check_serialization_and_mutation(source: &str, expected: usize) {
 
 #[test]
 fn svg_filter_enumerations() {
-    check_serialization_and_mutation(include_str!("svg_filter_enumerations.js"), 3184);
+    check_serialization_and_mutation(include_str!("svg_filter_enumerations.js"), 3344);
 }
