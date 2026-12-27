@@ -171,6 +171,22 @@ fn shadow_including_descendant_or_self(
 }
 
 impl SelectionRecordRegistry {
+    pub(super) fn extend_detached_node_roots(&self, roots: &mut HashSet<DomHandle>) {
+        for record in self.records.values() {
+            // Composed boundaries are offset snapshots without a cached child.
+            for point in [record.composed_start, record.composed_end]
+                .into_iter()
+                .flatten()
+            {
+                roots.insert(point.container);
+            }
+            for point in [record.anchor, record.focus].into_iter().flatten() {
+                roots.insert(point.container());
+                roots.extend(point.child_before());
+            }
+        }
+    }
+
     pub(super) fn linked_range_boundaries(
         &self,
         dom: &DomHost,

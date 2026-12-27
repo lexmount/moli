@@ -1,5 +1,6 @@
 use super::{bridge::NativeDomBridge, history_queue::HistoryQueueState};
 use crate::SharedWebStorageStore;
+mod detached;
 mod session_history;
 use crate::{
     network::context::DocumentResourceLoaderRegistry,

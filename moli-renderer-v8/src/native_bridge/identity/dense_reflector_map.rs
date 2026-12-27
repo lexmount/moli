@@ -47,6 +47,22 @@ impl<V> DenseReflectorMap<V> {
             .or_else(|| self.sparse.get(id))
     }
 
+    pub(super) fn get_mut(&mut self, id: &ReflectorId) -> Option<&mut V> {
+        if let Some(index) = self.dense_index(*id)
+            && self.dense[index].is_some()
+        {
+            return self.dense[index].as_mut();
+        }
+        self.sparse.get_mut(id)
+    }
+
+    pub(super) fn remove(&mut self, id: ReflectorId) {
+        if let Some(index) = self.dense_index(id) {
+            self.dense[index] = None;
+        }
+        self.sparse.remove(&id);
+    }
+
     pub(super) fn insert(&mut self, id: ReflectorId, value: V) -> Option<V> {
         let raw = id.raw();
         let base = self.dense_base.get_or_insert(raw);
