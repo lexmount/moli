@@ -33,6 +33,27 @@
       call(ctx, 'reset');
       check('shared reset across 2D context interfaces', ctx.globalAlpha === 1);
     }
+    if (kind === 'offscreen') {
+      const [canvas, ctx] = make();
+      ctx.lineWidth = 2;
+      ctx.fillStyle = '#00ff00';
+      call(ctx, 'translate', 4, 0);
+      call(ctx, 'save');
+      ctx.lineWidth = 3;
+      ctx.fillStyle = '#ff0000';
+      call(ctx, 'resetTransform');
+      call(ctx, 'fillRect', 0, 0, 8, 8);
+      const bitmap = canvas.transferToImageBitmap();
+      call(ctx, 'restore');
+      check(
+        'transfer preserves drawing stack',
+        get(ctx, 'lineWidth') === 2 && get(ctx, 'fillStyle') === '#00ff00' && matrix(ctx)[4] === 4,
+      );
+      check('restore cannot resurrect transferred pixels', equal(pixel(ctx, 1, 1), [0, 0, 0, 0]));
+      call(ctx, 'fillRect', 0, 0, 4, 4);
+      check('restored state paints replacement bitmap', equal(pixel(ctx, 5, 1), [0, 255, 0, 255]));
+      bitmap.close();
+    }
     return checks;
   };
   const child = document.getElementById('child').contentWindow;
