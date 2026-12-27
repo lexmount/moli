@@ -52,6 +52,11 @@
           check(label + '/adopt', [adopted.adoptNode(source) === source, source.ownerDocument === adopted, fields(source)], [true, true, expected]);
           adopted.insertBefore(source, adopted.documentElement);
           check(label + '/adopt-connected', [fields(adopted.doctype), serialize(adopted)], [expected, markup(input) + '<root/>']);
+          for (const key of ['name', 'nodeName', 'publicId', 'systemId']) Object.defineProperty(node, key, {get() {throw new Error('author getter: ' + key);}, configurable: true});
+          observe(label + '/native-fields', () => {
+            const cleanClone = callee.Node.prototype.cloneNode.call(node, false);
+            return [serialize(node), fields(cleanClone), cleanClone.isEqualNode(node)];
+          }, [markup(input), expected, true]);
         }
       }
     }

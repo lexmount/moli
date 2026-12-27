@@ -44,5 +44,5 @@ fn html_serialization() {
 
 #[test]
 fn document_type_copies() {
-    check_serialization_and_mutation(include_str!("document_type_copies.js"), 1512);
+    check_serialization_and_mutation(include_str!("document_type_copies.js"), 1680);
 }
