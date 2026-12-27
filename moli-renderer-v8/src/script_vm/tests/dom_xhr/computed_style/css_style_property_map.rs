@@ -480,3 +480,29 @@ fn css_style_property_maps_invalidate_border_image_repeat_keyword_writes() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn css_style_property_maps_track_vertical_align_longhand_changes() {
+    let mut vm = new_parsed_test_vm("https://style-map.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.body.appendChild(document.createElement("div"));
+  const map = el.attributeStyleMap;
+  const name = "vertical-align";
+  const n = 1.00000000001;
+  map.set(name, CSS.px(n));
+  if (map.get(name).value !== n) return "specified precision";
+  map.set(name, CSS.percent(25));
+  if (el.computedStyleMap().get(name).unit !== "percent") return "computed percentage";
+  el.style.baselineShift = "super";
+  if (map.get(name).value !== "super") return "longhand mutation";
+  map.set(name, "middle 3px");
+  return String(map.get(name)) === "middle 3px" && !(map.get(name) instanceof CSSUnitValue);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
