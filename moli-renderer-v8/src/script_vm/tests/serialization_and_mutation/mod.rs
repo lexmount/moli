@@ -36,3 +36,8 @@ fn xml_namespace_attributes() {
 fn xml_serializer_nodes() {
     check_serialization_and_mutation(include_str!("xml_serializer_nodes.js"), 1172);
 }
+
+#[test]
+fn html_serialization() {
+    check_serialization_and_mutation(include_str!("html_serialization.js"), 90);
+}
