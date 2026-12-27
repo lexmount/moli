@@ -91,6 +91,28 @@
   assert(parsed.alpha.unit === 'percent' && parsed.alpha.value === 25, 'normalized alpha');
   const turn = CSSColorValue.parse('hsl(.25turn 50% 40%)').h;
   assert(turn.unit === 'turn' && turn.value === .25, 'angle unit');
+  for (const [text, key] of [
+    ['hsl(calc(10 + 20) 50% 40%)', 'h'],
+    ['rgb(10% 0 1 / calc(.1 + .2))', 'alpha'],
+    ['lab(50% calc(5% + 5%) 0)', 'a'],
+    ['lch(15 calc(11 + 4) 90)', 'c'],
+    ['color(display-p3 calc(.1 + .2) 0 0)', 0],
+  ]) {
+    const color = CSSColorValue.parse(text);
+    const target = key === 0 ? color.channels : color;
+    const component = target[key];
+    target[key] = component;
+    assert(target[key] === component && component instanceof CSSMathValue, 'valid channel type ' + text);
+    element.style.color = text;
+    const expected = element.style.color;
+    element.style.color = '';
+    element.attributeStyleMap.set('color', color);
+    assert(element.style.color === expected && expected !== '', 'channel conversion ' + text);
+  }
+  const convertedHue = CSSColorValue.parse('hsl(calc(10 + 20) 50% 40%)');
+  convertedHue.h.values[0].values[0].value = 40;
+  element.attributeStyleMap.set('color', convertedHue);
+  assert(element.style.color === 'rgb(153, 153, 51)', 'converted hue retains live operands');
   const missingRgb = CSSColorValue.parse('rgb(none 0% 0%)');
   assert(missingRgb.r.value === 'none' && missingRgb.alpha.value === 100, 'omitted alpha');
   throws('SyntaxError', () => CSSColorValue.parse('rgb(10%, 0, 0)'));
