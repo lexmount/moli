@@ -42,6 +42,16 @@
               return [fields(clone), node.isEqualNode(clone), clone !== node, clone.ownerDocument === doc];
             }, [expected, true, true, true]);
           }
+          const destination = owner.document.implementation.createDocument(null, 'root');
+          const imported = destination.importNode(node, true);
+          check(label + '/import', [fields(imported), imported.ownerDocument === destination, imported.isEqualNode(node)], [expected, true, true]);
+          destination.insertBefore(imported, destination.documentElement);
+          check(label + '/connected', [fields(destination.doctype), serialize(destination)], [expected, markup(input) + '<root/>']);
+          const adopted = owner.document.implementation.createDocument(null, 'root');
+          const source = destination.doctype;
+          check(label + '/adopt', [adopted.adoptNode(source) === source, source.ownerDocument === adopted, fields(source)], [true, true, expected]);
+          adopted.insertBefore(source, adopted.documentElement);
+          check(label + '/adopt-connected', [fields(adopted.doctype), serialize(adopted)], [expected, markup(input) + '<root/>']);
         }
       }
     }
