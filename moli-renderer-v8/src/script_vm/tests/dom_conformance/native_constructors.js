@@ -15,33 +15,54 @@
     ['RTCIceCandidate', () => [{ candidate: '', sdpMid: '0' }], 'RTCIceCandidate'],
     ['RTCSessionDescription', () => [{ type: 'offer', sdp: '' }], 'RTCSessionDescription'],
     ['RTCError', () => [{ errorDetail: 'sdp-syntax-error' }, 'reason'], 'RTCError'],
+    ['RTCDataChannelEvent', w => ['x', { channel: channels.get(w) }], 'RTCDataChannelEvent'],
+    [
+      'RTCErrorEvent',
+      w => ['x', { error: new w.RTCError({ errorDetail: 'sdp-syntax-error' }) }],
+      'RTCErrorEvent',
+    ],
+    ['RTCPeerConnectionIceEvent', () => ['x', { candidate: null }], 'RTCPeerConnectionIceEvent'],
+    [
+      'RTCPeerConnectionIceErrorEvent',
+      () => ['x', { errorCode: 701 }],
+      'RTCPeerConnectionIceErrorEvent',
+    ],
   ];
-  for (const w of [window, other]) {
-    const realm = w === window ? 'main' : 'child';
-    for (const [name, args, defaultName] of definitions) {
-      try {
-        const C = w[name],
-          defaults = w[defaultName].prototype;
-        check(
-          `${realm}/${name}/metadata`,
-          typeof C === 'function' && C.name === name && C.prototype === defaults,
-        );
-        check(
-          `${realm}/${name}/native-source`,
-          Function.prototype.toString.call(C) === `function ${name}() { [native code] }`,
-        );
-        class Derived extends C {}
-        const derived = new Derived(...args(w));
-        check(
-          `${realm}/${name}/subclass`,
-          Object.getPrototypeOf(derived) === Derived.prototype &&
-            derived instanceof Derived &&
-            derived instanceof C,
-        );
-      } catch (error) {
-        check(`${realm}/${name}/setup`, false, String(error));
+  const connections = [];
+  const channels = new Map();
+  try {
+    for (const w of [window, other]) {
+      const realm = w === window ? 'main' : 'child';
+      const peer = new w.RTCPeerConnection();
+      connections.push(peer);
+      channels.set(w, peer.createDataChannel('constructor-test'));
+      for (const [name, args, defaultName] of definitions) {
+        try {
+          const C = w[name],
+            defaults = w[defaultName].prototype;
+          check(
+            `${realm}/${name}/metadata`,
+            typeof C === 'function' && C.name === name && C.prototype === defaults,
+          );
+          check(
+            `${realm}/${name}/native-source`,
+            Function.prototype.toString.call(C) === `function ${name}() { [native code] }`,
+          );
+          class Derived extends C {}
+          const derived = new Derived(...args(w));
+          check(
+            `${realm}/${name}/subclass`,
+            Object.getPrototypeOf(derived) === Derived.prototype &&
+              derived instanceof Derived &&
+              derived instanceof C,
+          );
+        } catch (error) {
+          check(`${realm}/${name}/setup`, false, String(error));
+        }
       }
     }
+  } finally {
+    for (const connection of connections) connection.close();
   }
   const failed = rows.find(row => !row.ok);
   if (failed) throw new Error(JSON.stringify(failed));
