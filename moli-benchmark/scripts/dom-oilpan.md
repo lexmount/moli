@@ -157,13 +157,19 @@ uv run python scripts/dom-oilpan/report.py results/components --reference ref
 uv run python scripts/dom-oilpan/turns.py \
   --moli candidate ../target/release/moli --chromium /path/to/chromium \
   --out results/turns --trials 3 --batches 80
+uv run python scripts/dom-oilpan/retention.py \
+  --moli candidate ../target/release/moli --chromium /path/to/chromium \
+  --out results/retention --trials 5 --batches 8 32 80
+uv run python scripts/dom-oilpan/retention.py \
+  --moli candidate ../target/release/moli --native-stats \
+  --out results/maintenance --trials 3 --batches 8 32 80
 uv run python scripts/dom-oilpan/run.py \
   --moli candidate ../target/release/moli --chromium /path/to/chromium \
   --cases fieldBatch fieldSplit --profile 48 --trials 1 --out results/profiles
 uv run python scripts/dom-oilpan/report.py results/profiles
 ```
 
-The 61 cases cover six groups.
+The 120 cases cover ten groups. Select a subset with `--groups` or `--cases`.
 
 * `field` runs the four-job replay and a separate instrumented version.
   The latter splits parsing, prefix check, row query, conversion to an
@@ -193,6 +199,21 @@ The 61 cases cover six groups.
   repeats the queries and builds another tree. Each case runs once in a
   fresh process per trial. Repeating a cold query during warmup would
   measure an existing index instead.
+* `wrappers` compares first access with a JS reference already held.
+  Each sample uses twelve fresh 400-row trees. Move the query, collection
+  getter or length check into setup to see how much work remains in the
+  timed read. A browser can materialize list items before the first read.
+* `strings` varies UTF-16 length and content across ASCII, Latin-1, CJK
+  and non-BMP text. It checks a rotating code unit on each read. Controls
+  include a plain JS property, Text.data and textContent on a parent.
+* `events` compares construction and dispatch on standalone EventTargets
+  and detached DOM nodes. It varies depth, event reuse, listener type,
+  capture and bubbling. Phase order is checked before timing.
+* `transfer` moves 3,200 rows per sample, in fragments of 50, 400, 1,600
+  or 3,200 siblings. Each row has one text node. Compare no Range, one
+  unrelated Range and a Range on the first text node of each source.
+  Preparation is untimed. The timed operation checks the transfer and
+  any affected boundary points.
 
 A launch runs one case. For repeatable cases the defaults are two warmups
 and seven timed samples in one JS call. Small, repeatable cases increase
@@ -210,9 +231,221 @@ reports an empty request, time inside JS, total round trip and two explicit
 collections at the end. The difference between wall and JS times includes
 transport and scheduling. Neither replay measures Field's other page tasks.
 
+`retention.py` runs the four-job batch in separate script turns. In
+`drop` mode it discards the roots immediately. In `hold` mode it holds
+all roots across the first explicit collection, checks their child counts,
+then releases them. Both modes record five individual
+`HeapProfiler.collectGarbage` round trips. The last four expose delayed
+maintenance. These requests include protocol costs and synchronous work.
+Measure natural pauses separately. The raw JSONL includes the held root
+count for each trial.
+
+Run the `--native-stats` variant separately with a Moli build that emits
+`DOM_GC` and `DOM_ALLOC`. It enables `MOLI_DOM_GC_STATS` for the
+benchmark process and checks that the live and retired counts sum to
+the total allocation count. In `native.csv`, `pre_us` covers delayed
+retirement and root publication, `dispatch_us` times inspector dispatch
+and `post_us` includes the second retirement pass. The inspector may
+finish asynchronously. Compare these fields with the full round trip in
+`wall_ms`. The three intervals only cover work inside the host callback.
+
 A profile launch samples V8 at a requested 250 µs interval in a separate
 process. It includes setup in the profiled loop. The report counts the
 sampled leaf frame names and includes idle and GC samples. V8 can charge
 native work to the calling JS frame. For native attribution, use a
 symbolized renderer profile of the same operation. Exclude instrumented
 builds and profiling runs from the timing results.
+
+## Results after component profiling
+
+The following run compares Rust sources at `f99d8760f2` with the previous
+reference version `3a39160313` and the original cppgc version `3a881187cc`.
+The release binaries were built from the measured source trees before
+splitting the commits. To repeat the build from the workspace root, use
+
+```sh
+cargo --config 'profile.release.package.moli-renderer-v8.codegen-units=24' \
+  --config 'profile.release.package.moli-protocol.codegen-units=16' \
+  build --locked --release -p moli
+```
+
+### Field and component times
+
+| Build | Jobs/s | Batch P95, ms | DOM, ms |
+| --- | ---: | ---: | ---: |
+| Original C | 104.08 | 46.37 | 238.80 |
+| Previous C | 156.65 | 32.09 | 163.05 |
+| Current C | 182.31 | 27.34 | 140.77 |
+| Rust storage comparison | 159.01 | 32.98 | 153.34 |
+| Chromium | 586.42 | 15.48 | 24.71 |
+
+These are fresh five-launch medians using the Field setup above. The
+previous reference version was rerun alongside the candidate. The
+component cases below ran in separate processes with the default
+three-launch configuration. A ratio above one means Moli took longer.
+
+| Operation, ns per unit | Previous | Current | Chromium | Current / Chromium |
+| --- | ---: | ---: | ---: | ---: |
+| createElement | 3,051.76 | 2,539.06 | 77.31 | 32.84× |
+| innerNested | 912.5 | 800 | 71.88 | 11.13× |
+| queryAllRows | 150,000 | 70,000 | 3,437.5 | 20.36× |
+| childrenGetter | 260.42 | 119.79 | 15.62 | 7.67× |
+| childrenIndex | 281.25 | 86.81 | 16.2 | 5.36× |
+| nodeType | 193.28 | 115.97 | 5.42 | 21.38× |
+| nextSibling | 282.8 | 209.55 | 8.54 | 24.52× |
+| leafTextContent | 357.06 | 250.24 | 20.34 | 12.30× |
+| getAttributeHit | 457.76 | 344.85 | 23.4 | 14.74× |
+| setAttributeChange | 3,271.48 | 2,929.69 | 75.46 | 38.82× |
+| reparent | 4,638.67 | 3,857.42 | 81.38 | 47.40× |
+| dispatchEvent | 4,833.98 | 4,541.02 | 83.01 | 54.71× |
+
+For four 400-row trees the unsplit replay took 16.9 ms in the previous
+version, 14.3 ms in the current one and 2.8 ms in Chromium. In the
+separate split replay, building the trees took 6.8 vs 1.8 ms and
+first reads of both columns took 5.3 vs 0.7 ms. Querying and converting
+the lists to arrays took 1.3 vs 0.1 ms. These are phase medians from a
+different run. The biggest absolute gaps were creation and first reads.
+
+After 80 separate CDP batches the two forced collections together took
+104.34 ms in the current build and 10.08 ms in Chromium. These include
+protocol and synchronous maintenance and were measured outside the
+batch timer. Natural collection pauses require a separate measurement.
+
+### First access, text, events and regressions
+
+The two component runs used identical executable hashes, CPU sets and
+sampling settings. Across 120 cases and 1,080 independent launches the
+candidate median was lower in 105 cases, equal in five and higher in ten.
+These counts include controls and overlapping operations. Compare Field
+separately to assess aggregate throughput.
+
+| Operation | Previous ns | Current ns | Chromium ns | Current lookups per unit |
+| --- | ---: | ---: | ---: | ---: |
+| Query and read a fresh row | 1,250.0 | 895.8 | 62.5 | 2.005 |
+| Query and read a held row | 479.2 | 333.3 | 41.7 | 0.005 |
+| First children[1] | 2,291.7 | 2,062.5 | 270.8 | 3 |
+| Held child, existing collection and length | 312.5 | 104.2 | 20.8 | 0 |
+| Text node, 7 ASCII units | 354.0 | 256.3 | 24.4 | 0 |
+| Event path of depth 32, no listeners | 7,421.9 | 7,031.3 | 390.6 | 172 |
+
+For the ten higher medians we repeated both Moli builds eight times,
+with eleven timed samples and a 10 ms target for repeatable operations.
+Static iteration rose 11.2%, whole-tree textContent 6.8% and the long
+CJK test 7.3%. Both snapshot conversions rose from 0.5 to 0.6 ms.
+To check timer granularity, we increased the number of 400-row
+snapshots from 12 to 48 in `wrappers.js`. Five launches reproduced
+2.0 vs 2.4 ms for both variants. Three standalone EventTarget cases
+had overlapping ranges. The nested fragment and same-attribute write
+had lower medians on retest.
+
+A separate five-launch cold index test showed the first 16 absent name
+queries rising from 0.1 to 0.5 ms. Including repeated queries and the next
+tree build, time changed from 14.1 to 13.5 ms. Compare first-use and
+subsequent costs together when changing the index policy.
+
+### Native samples and collection boundaries
+
+We recorded 15 Linux perf profiles on Moli processes separately from the
+timings. We requested 997 Hz, user-mode cycles and DWARF call chains with
+8,192-byte stacks. The percentages below weight samples by period within
+a thread group. A single stack can appear in several categories.
+
+* The Field replay produced 1,623 render-thread samples. Stacks including
+  html5ever or DocumentSink accounted for 23.7% of sampled cycles,
+  PartitionRoot for 19.1%, wrapper construction or access for 12.3% and
+  Arena::lookup for 0.44%. On V8 workers, 51.0% included cppgc frames.
+* In the dedicated nodeType replay, 68.4% included a receiver, interface,
+  context or bridge resolution frame. In the short text replay 57.8%
+  included PartitionRoot. These operations had zero incremental lookups.
+* A short capture of two requested collections after an 80-batch replay
+  had 142 render-thread samples. Graph::reap occurred on 81.3% of
+  sampled cycles. This is an inclusive estimate for this workload only.
+
+A separate five-launch test held 320 roots across the first collection
+then released them. The table gives medians in milliseconds per request.
+
+| Engine | Held | First after release | Second | Third | Fourth |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Current | 296.86 | 110.54 | 86.70 | 2.09 | 1.54 |
+| Chromium | 208.57 | 29.85 | 2.16 | 1.75 | 1.45 |
+
+The separate three-launch native counter run attributed 640,960
+retirements to the second request after release. Median maintenance
+before inspector dispatch took 73.67 ms. The live count fell to five
+nodes in one block. The native storage length remained 641,285 because
+allocation IDs still advance for every node. Live objects, index length
+and resident bytes measure different things.
+
+### What the counter builds found
+
+A separate diagnostic build counted calls to `Arena::lookup` on the
+same operations. The original four-job replay went from 548,584 calls
+in the original version to 102,201 and then 44,377. Of the last 44,377
+calls, 44,171 used a temporary strong pin and 206 used a weak slot,
+including 97 in an empty control. A new document edge could use the
+staging document directly for 8,008 nodes.
+
+A fragment parse keeps its document and the latest occupants of 16
+stack slots inside a synchronous scope. Newly allocated nodes enter
+those slots before the first append. The fallback resolves an older
+node through the owner. Parsing ends the scope before upgrades or
+other script entry. The general parser handles still contain IDs.
+
+The following breakdown uses debugger breakpoints at the out-of-line
+lookup entry on a single 400-row tree. It excludes application startup.
+Each row covers the whole phase, including first-time wrapper creation.
+
+| Phase | Previous | Current |
+| --- | ---: | ---: |
+| Create the container and set innerHTML | 18,107 | 7,049 |
+| Subset of build below try_append | 4,004 | 171 |
+| First querySelectorAll for 400 rows | 1,602 | 802 |
+| First read of the left column | 1,600 | 800 |
+| First read via children of the right column | 2,400 | 1,200 |
+| Read both columns again | 1,200 | 0 |
+
+A separate repeated query on a tree with existing wrappers dropped
+from 802 to 2 incremental lookups per query. The main-world cache checks
+the context and the owner document. Cross-world wrappers, paired
+documents and missing entries take the general path. A cached children
+read dropped from one Rust allocation to zero in a 24-read probe.
+
+Three costs remain visible even after eliminating many index calls.
+
+* `nodeType` has no incremental arena lookup. Sampling still shows V8
+  template checks, context access, receiver validation and bridge
+  handle resolution.
+* Reading a text node holding `sku-100` still led to one Rust allocation
+  followed by one reallocation per read for the UTF-16 buffer. The same
+  result held for its parent element.
+* Moving a span between two detached parents still took 33 incremental
+  arena lookups and 21 Rust allocation calls per move. Dispatching a
+  reused Event without a listener took 12 lookups, including four in
+  execution-context resolution and five in propagation path construction.
+
+The allocation probe counted the render thread's Rust allocation,
+zeroed allocation and reallocation entries between two markers.
+The empty marker interval had no allocations. V8, cppgc and other
+native allocations are outside those counts.
+
+### Live Ranges and fragment shape
+
+An unrelated live Range exposed a quadratic walk. Each child transferred
+out of a fragment previously walked its old preceding siblings to compute
+an index. The previous sibling was also an invalid boundary anchor once
+it had moved to the destination. A complete fragment now drains from
+the front, so each removal has index zero and no preceding sibling.
+Insertions use the existing child-before anchor to recover offsets.
+
+For a prepared fragment with one empty list and 3,200 sibling rows,
+tree-edge reads during insertion fell from 5,512,065 to 380,858. The
+source and destination boundary checks matched Chromium in 30 cases
+covering append, insert and replace on connected and detached targets.
+Ordinary Field does not create this Range.
+
+In an isolated timing of the same 3,200-row insertion, the median
+went from 31.00 ms before this group of changes to 4.80 ms afterwards.
+Chromium took 0.30 ms. Each sample transferred one prepared fragment.
+The measurement used three launches and the `insertFlat` case with
+`rows = 3200` and `batches = 1` in `shape.js`. This comparison
+also includes the traversal and connectivity changes in that group.
