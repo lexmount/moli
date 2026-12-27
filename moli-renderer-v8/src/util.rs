@@ -785,6 +785,10 @@ pub(crate) fn with_cached_node_wrapper_realm<'s>(
     let Some(wrapper) = host.native_bridge().cached_handle_wrapper(scope, handle) else {
         return;
     };
+    // DOMParser and DOMImplementation can expose a separate object paired
+    // with the native wrapper. Its realm owns the observable CSSOM caches.
+    let wrapper = crate::dom_parser::dom_parser_foreign_wrapper_for_live_object(scope, wrapper)
+        .unwrap_or(wrapper);
     let Some(context) = wrapper.get_creation_context(scope) else {
         return;
     };

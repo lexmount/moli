@@ -70,7 +70,6 @@ pub(in crate::native_bridge) use self::shadow_dom::{
     detached_attach_shadow_method_callback, detached_shadow_root_active_element_value,
     detached_shadow_root_selection_value,
 };
-pub(crate) use self::state_tree::detached_is_connected as detached_node_is_connected;
 pub(crate) use self::state_tree::{
     DetachedNativeAttributeSnapshot, read_detached_native_attribute,
     read_detached_native_attribute_names, read_detached_native_attribute_snapshot,

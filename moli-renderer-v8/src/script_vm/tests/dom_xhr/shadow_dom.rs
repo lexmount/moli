@@ -778,6 +778,107 @@ fn created_html_document_activates_inserted_inline_stylesheet() {
 }
 
 #[test]
+fn windowless_style_sheet_list_tracks_insertion_replacement_and_removal() {
+    let mut vm = new_storage_test_vm("https://windowless-sheets.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const check = (ok, stage) => { if (!ok) throw new Error(stage); };
+  for (const doc of [document.implementation.createHTMLDocument(''),
+                     new DOMParser().parseFromString('<body>', 'text/html')]) {
+    const list = doc.styleSheets;
+    const style = doc.createElement('style');
+    style.textContent = 'p { color: red }';
+    doc.head.append(style);
+    check(list.length === 1 && list[0] === style.sheet, 'insertion');
+    const first = list[0];
+    check(first.ownerNode === style && first.cssRules[0].style.color === 'red', 'owner');
+    style.textContent = 'p { color: blue }';
+    const second = list.item(0);
+    check(first.ownerNode === null && first !== second, 'old sheet');
+    check(second === style.sheet && second.cssRules[0].style.color === 'blue', 'replacement');
+    style.remove();
+    check(list.length === 0 && !list[0] && list.item(0) === null, 'removal');
+    check(second.ownerNode === null && style.sheet === null, 'removed owner');
+    doc.body.append(style);
+    check(doc.styleSheets === list && list[0] === style.sheet && list[0] !== second, 'reinsertion');
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn windowless_style_sheet_uses_the_current_tree_after_adoption() {
+    let mut vm = new_storage_html_test_vm("https://windowless-sheets.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = document.implementation.createHTMLDocument('');
+  const other = document.implementation.createHTMLDocument('');
+  const style = document.createElement('style');
+  style.textContent = 'p { color: blue }';
+  doc.head.append(style);
+  const first = style.sheet;
+  if (!first || first.ownerNode !== style) throw new Error('initial sheet');
+  const list = doc.styleSheets;
+  if (list[0] !== first) throw new Error('initial list');
+  const secondList = other.styleSheets;
+  other.head.append(style);
+  if (list.length || first.ownerNode || secondList[0] !== style.sheet ||
+      !style.sheet || style.sheet.ownerNode !== style) throw new Error('adoption');
+  const liveList = document.styleSheets;
+  const imported = doc.createElement('style');
+  imported.textContent = 'p { color: red }';
+  doc.head.append(imported);
+  const previous = imported.sheet;
+  document.head.append(imported);
+  if (list.length || previous.ownerNode || liveList[0] !== imported.sheet ||
+      imported.sheet.ownerNode !== imported) throw new Error('adoption into page');
+  doc.head.append(imported);
+  if (liveList.length || list[0] !== imported.sheet) throw new Error('return to document');
+  return 'ok';
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn windowless_style_sheet_follows_shadow_host_connection() {
+    let mut vm = new_storage_test_vm("https://windowless-sheets.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = document.implementation.createHTMLDocument('');
+  const host = doc.createElement('div');
+  const shadow = host.attachShadow({mode: 'open'});
+  const style = doc.createElement('style');
+  style.textContent = 'p { color: green }';
+  shadow.append(style);
+  if (style.sheet) throw new Error('detached shadow tree');
+  doc.body.append(host);
+  const sheet = style.sheet;
+  if (!sheet || sheet.ownerNode !== style || doc.styleSheets.length !== 0)
+    throw new Error('connected shadow tree');
+  host.remove();
+  if (style.sheet || sheet.ownerNode) throw new Error('removed shadow tree');
+  return 'ok';
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn html_slot_element_assigned_node_methods_surface_current_assignments() {
     let mut vm = new_storage_test_vm("https://html-slot-assignment-surface.test/");
 

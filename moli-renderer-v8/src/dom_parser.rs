@@ -492,7 +492,7 @@ fn build_detached_document_from_dom_host_with_content_type<'s>(
     )
 }
 
-fn dom_parser_foreign_wrapper_for_live_object<'s>(
+pub(crate) fn dom_parser_foreign_wrapper_for_live_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {

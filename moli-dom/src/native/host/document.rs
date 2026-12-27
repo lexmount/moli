@@ -2048,9 +2048,11 @@ impl DomHost {
         stylesheet_owners
             .into_iter()
             .map(|owner| {
+                // A shadow host can join a windowless Document without
+                // entering the active frame tree.
                 DomStylesheetOwnerChange::tree_connection_changed(
                     owner,
-                    self.is_connected(owner),
+                    self.is_connected_to_document(owner),
                     self.dom.stylesheet_candidate_tree_scope_for_node(owner),
                 )
             })
