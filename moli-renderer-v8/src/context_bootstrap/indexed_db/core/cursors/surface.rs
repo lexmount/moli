@@ -3,11 +3,8 @@ use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiObject;
 
 #[derive(WebApiObject)]
-#[webapi(
-    prototype = "Object",
-    interface = web_api_interfaces::IDBCursor,
-)]
-struct IdbCursorObjectDeclaration<'scope> {
+#[webapi(fragment)]
+struct CursorFields<'scope> {
     #[webapi(slot = SOURCE)]
     source: v8::Local<'scope, v8::Object>,
 
@@ -73,23 +70,15 @@ fn create_cursor_object_in_current_context<'s>(
     direction: CursorDirection,
     key_only: bool,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let cursor = IdbCursorObjectDeclaration::new(source, request)
-        .bind(scope)
-        .ok()?;
-    let prototype = if key_only {
-        global_constructor_prototype(scope, "IDBCursor")?
-    } else {
-        global_constructor_prototype(scope, "IDBCursorWithValue")?
-    };
-    cursor
-        .set_prototype(scope, prototype.into())?
-        .then_some(())?;
     let interface = if key_only {
-        "IDBCursor"
+        web_api_interfaces::IDBCursor::DESCRIPTOR
     } else {
-        "IDBCursorWithValue"
+        web_api_interfaces::IDBCursorWithValue::DESCRIPTOR
     };
-    web_api_interfaces::initialize(scope, cursor, interface).ok()?;
+    let cursor = interface.new_instance(scope).ok()?;
+    CursorFields::new(source, request)
+        .initialize(scope, cursor)
+        .ok()?;
     let storage_scope = indexed_db_typed_storage_scope(scope, request);
     let owner = indexed_db_typed_execution_owner(scope, request)
         .expect("IDBCursor should inherit typed owner from request");

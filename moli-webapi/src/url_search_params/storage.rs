@@ -91,21 +91,17 @@ pub(super) fn set_url_search_params_pairs<'s>(
     set_private_value(scope, object, URL_SEARCH_PARAMS_PAIRS_SLOT, next.into());
 }
 
-pub(super) fn url_search_params_is_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> bool {
-    web_api_interfaces::URLSearchParams::is_instance(scope, object)
-}
-
 pub fn url_search_params_request_body<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
 ) -> Option<String> {
-    if !url_search_params_is_object(scope, object) {
+    if !instance.implements(scope, web_api_interfaces::URLSearchParams::DESCRIPTOR) {
         return None;
     }
-    Some(serialize_search_params_pairs(&url_search_params_pairs(scope, object)).unwrap_or_default())
+    Some(
+        serialize_search_params_pairs(&url_search_params_pairs(scope, instance.target()))
+            .unwrap_or_default(),
+    )
 }
 
 fn new_string_pairs_array<'s>(

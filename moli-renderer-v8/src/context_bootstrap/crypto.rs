@@ -39,6 +39,5 @@ pub(crate) fn crypto_key_object_from_clone_payload<'s>(
     if !super::exposed_interfaces::is_realm_interface_exposed(scope, "CryptoKey") {
         return None;
     }
-    super::ensure_intrinsic_interface_constructor(scope, "CryptoKey").ok()?;
     keys::crypto_key_object_from_clone_payload(scope, payload)
 }

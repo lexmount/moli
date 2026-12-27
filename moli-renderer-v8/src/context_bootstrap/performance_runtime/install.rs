@@ -43,7 +43,7 @@ struct PerformanceObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::Performance)]
+#[webapi(interface = web_api_interfaces::Performance, require_prototype)]
 struct WorkerPerformanceObjectDeclaration {
     #[webapi(slot = PERFORMANCE_LAST_ENTRY_ID_SLOT)]
     last_entry_id: f64,
@@ -161,7 +161,6 @@ pub(in crate::context_bootstrap) fn install_worker_performance_runtime_state<'s>
         global,
         WORKER_PERFORMANCE_OBSERVER_SUPPORTED_ENTRY_TYPES,
     )?;
-    super::super::exposed_interfaces::ensure_intrinsic_interface_constructor(scope, "Performance")?;
 
     let realm_clock = HighResolutionClock::new(monotonic_epoch_millis(), cross_origin_isolated);
     clock::bind(scope, global, realm_clock);

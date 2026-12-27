@@ -159,6 +159,15 @@
           exception(() => source.disconnect(a, 1), 'InvalidAccessError', w);
           exception(() => source.disconnect(b, 1), 'InvalidAccessError', w);
           source.disconnect(a); source.disconnect(b, 2, 0);
+          const converted = [];
+          const proxy = new w.Proxy(a, {get(target, key) {
+            if (key === Symbol.toPrimitive) return () => { converted.push('proxy'); return 0; };
+            return Reflect.get(target, key);
+          }});
+          a.valueOf = () => { throw new Error('native destination coerced'); };
+          source.connect(a, 0, 0); source.disconnect(proxy);
+          exception(() => source.disconnect(a), 'InvalidAccessError', w);
+          assert(converted.join() === 'proxy', 'only the author proxy selects a numeric output');
           source.disconnect(1); source.disconnect();
           assert(thrown(() => source.disconnect({valueOf() { return 0; }}, 0)) instanceof w.TypeError, 'two-argument overload requires interface');
         });

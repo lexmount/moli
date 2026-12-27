@@ -57,8 +57,15 @@ fn convert<'s>(
         }
         Kind::Perspective => {
             if let Ok(object) = v8::Local::<v8::Object>::try_from(value)
-                && (web_api_interfaces::CSSNumericValue::is_instance(scope, object)
-                    || web_api_interfaces::CSSKeywordValue::is_instance(scope, object))
+                && moli_webapi_declare::WebApiInstance::resolve_any(
+                    scope,
+                    object,
+                    &[
+                        web_api_interfaces::CSSNumericValue::DESCRIPTOR,
+                        web_api_interfaces::CSSKeywordValue::DESCRIPTOR,
+                    ],
+                )
+                .is_some()
             {
                 return Ok(object);
             }

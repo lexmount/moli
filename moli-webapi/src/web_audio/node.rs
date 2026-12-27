@@ -1,6 +1,7 @@
 //! Shared AudioNode bindings and native channel metadata for the partial backend.
 
 use super::*;
+use moli_webapi_declare::WebApiInstance;
 
 const INPUT_COUNT: &str = "__moliAudioNodeInputCount";
 const OUTPUT_COUNT: &str = "__moliAudioNodeOutputCount";
@@ -100,10 +101,19 @@ fn set_port_counts<'s>(
 }
 
 pub fn initialize<'s>(scope: &mut v8::PinScope<'s, '_>, node: v8::Local<'s, v8::Object>) {
-    let source = web_api_interfaces::AudioScheduledSourceNode::is_instance(scope, node)
-        || web_api_interfaces::MediaElementAudioSourceNode::is_instance(scope, node);
-    let destination = web_api_interfaces::AudioDestinationNode::is_instance(scope, node);
-    let clamped = has_stereo_channel_limit(scope, node);
+    let instance = WebApiInstance::from_object(scope, node);
+    let source = instance.is_some_and(|i| {
+        i.implements(
+            scope,
+            web_api_interfaces::AudioScheduledSourceNode::DESCRIPTOR,
+        ) || i.implements(
+            scope,
+            web_api_interfaces::MediaElementAudioSourceNode::DESCRIPTOR,
+        )
+    });
+    let destination = instance
+        .is_some_and(|i| i.implements(scope, web_api_interfaces::AudioDestinationNode::DESCRIPTOR));
+    let clamped = instance.is_some_and(|i| has_stereo_channel_limit(scope, i));
     // The existing terminal destination backend has no output port. Capturing
     // its output, as proposed by Web Audio 1.1, needs a separate backend change.
     set_port_counts(scope, node, u32::from(!source), u32::from(!destination));
@@ -181,12 +191,12 @@ pub(super) fn render_channels<'s>(
 
 fn fixed_channel_count<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
+    instance: WebApiInstance<'s>,
 ) -> Option<u32> {
-    if web_api_interfaces::ChannelMergerNode::is_instance(scope, node) {
+    if instance.implements(scope, web_api_interfaces::ChannelMergerNode::DESCRIPTOR) {
         Some(1)
-    } else if web_api_interfaces::ChannelSplitterNode::is_instance(scope, node) {
-        Some(output_count(scope, node))
+    } else if instance.implements(scope, web_api_interfaces::ChannelSplitterNode::DESCRIPTOR) {
+        Some(output_count(scope, instance.target()))
     } else {
         None
     }
@@ -194,7 +204,7 @@ fn fixed_channel_count<'s>(
 
 fn context_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    instance: WebApiInstance<'s>,
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -205,7 +215,7 @@ fn context_getter<'s>(
 
 fn metadata_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -217,22 +227,22 @@ fn metadata_getter<'s>(
 
 fn offline_destination_channel_count<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
+    instance: WebApiInstance<'s>,
 ) -> Option<f64> {
-    if !web_api_interfaces::AudioDestinationNode::is_instance(scope, node) {
+    if !instance.implements(scope, web_api_interfaces::AudioDestinationNode::DESCRIPTOR) {
         return None;
     }
-    let context = graph::node_context(scope, node)?;
+    let context = graph::node_context(scope, instance.target())?;
     web_audio_number_slot(scope, context, OFFLINE_AUDIO_CHANNEL_COUNT_SLOT)
 }
 
 fn channel_count_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    instance: WebApiInstance<'s>,
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(count) = offline_destination_channel_count(scope, instance.target())
+    if let Some(count) = offline_destination_channel_count(scope, instance)
         .or_else(|| web_audio_number_slot(scope, instance.target(), CHANNEL_COUNT))
     {
         rv.set(v8::Number::new(scope, count).into());
@@ -241,12 +251,12 @@ fn channel_count_getter<'s>(
 
 fn max_channel_count_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    instance: WebApiInstance<'s>,
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     // The partial realtime backend currently advertises two channels.
-    let count = offline_destination_channel_count(scope, instance.target()).unwrap_or(2.0);
+    let count = offline_destination_channel_count(scope, instance).unwrap_or(2.0);
     rv.set(v8::Number::new(scope, count).into());
 }
 
@@ -259,32 +269,34 @@ struct ChannelCountArgs {
 
 fn channel_count_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<ChannelCountArgs>(scope, &args) else {
         return;
     };
-    set_channel_count(scope, instance.target(), parsed.value);
+    set_channel_count(scope, instance, parsed.value);
 }
 
 fn has_stereo_channel_limit<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
+    instance: WebApiInstance<'s>,
 ) -> bool {
-    web_api_interfaces::DynamicsCompressorNode::is_instance(scope, node)
-        || web_api_interfaces::StereoPannerNode::is_instance(scope, node)
-        || web_api_interfaces::PannerNode::is_instance(scope, node)
-        || web_api_interfaces::ConvolverNode::is_instance(scope, node)
+    instance.implements(
+        scope,
+        web_api_interfaces::DynamicsCompressorNode::DESCRIPTOR,
+    ) || instance.implements(scope, web_api_interfaces::StereoPannerNode::DESCRIPTOR)
+        || instance.implements(scope, web_api_interfaces::PannerNode::DESCRIPTOR)
+        || instance.implements(scope, web_api_interfaces::ConvolverNode::DESCRIPTOR)
 }
 
 fn set_channel_count<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
+    instance: WebApiInstance<'s>,
     value: u32,
 ) -> bool {
-    if let Some(count) = fixed_channel_count(scope, node) {
+    if let Some(count) = fixed_channel_count(scope, instance) {
         if value != count {
             throw_dom_exception(
                 scope,
@@ -295,7 +307,7 @@ fn set_channel_count<'s>(
         }
         return value == count;
     }
-    if let Some(count) = offline_destination_channel_count(scope, node) {
+    if let Some(count) = offline_destination_channel_count(scope, instance) {
         if f64::from(value) != count {
             throw_dom_exception(
                 scope,
@@ -315,7 +327,8 @@ fn set_channel_count<'s>(
         );
         return false;
     }
-    if web_api_interfaces::AudioDestinationNode::is_instance(scope, node) && value > 2 {
+    if instance.implements(scope, web_api_interfaces::AudioDestinationNode::DESCRIPTOR) && value > 2
+    {
         throw_dom_exception(
             scope,
             "IndexSizeError",
@@ -324,7 +337,8 @@ fn set_channel_count<'s>(
         );
         return false;
     }
-    if value > format::MAX_CHANNEL_COUNT || (has_stereo_channel_limit(scope, node) && value > 2) {
+    if value > format::MAX_CHANNEL_COUNT || (has_stereo_channel_limit(scope, instance) && value > 2)
+    {
         throw_dom_exception(
             scope,
             "NotSupportedError",
@@ -333,7 +347,7 @@ fn set_channel_count<'s>(
         );
         return false;
     }
-    set_web_audio_number_slot(scope, node, CHANNEL_COUNT, f64::from(value));
+    set_web_audio_number_slot(scope, instance.target(), CHANNEL_COUNT, f64::from(value));
     true
 }
 
@@ -357,7 +371,7 @@ struct ChannelModeArgs {
 
 fn channel_mode_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -369,16 +383,16 @@ fn channel_mode_setter<'s>(
     let Some(value) = <ChannelCountMode as webidl::WebIdlEnum>::parse_token(&parsed.value) else {
         return;
     };
-    set_channel_mode(scope, instance.target(), value);
+    set_channel_mode(scope, instance, value);
 }
 
 fn set_channel_mode<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
+    instance: WebApiInstance<'s>,
     value: ChannelCountMode,
 ) -> bool {
-    if (fixed_channel_count(scope, node).is_some()
-        || offline_destination_channel_count(scope, node).is_some())
+    if (fixed_channel_count(scope, instance).is_some()
+        || offline_destination_channel_count(scope, instance).is_some())
         && !matches!(value, ChannelCountMode::Explicit)
     {
         throw_dom_exception(
@@ -389,7 +403,7 @@ fn set_channel_mode<'s>(
         );
         return false;
     }
-    if has_stereo_channel_limit(scope, node) && matches!(value, ChannelCountMode::Max) {
+    if has_stereo_channel_limit(scope, instance) && matches!(value, ChannelCountMode::Max) {
         throw_dom_exception(
             scope,
             "NotSupportedError",
@@ -403,7 +417,12 @@ fn set_channel_mode<'s>(
         ChannelCountMode::ClampedMax => "clamped-max",
         ChannelCountMode::Explicit => "explicit",
     };
-    set_private_value(scope, node, CHANNEL_MODE, v8str(scope, value).into());
+    set_private_value(
+        scope,
+        instance.target(),
+        CHANNEL_MODE,
+        v8str(scope, value).into(),
+    );
     true
 }
 
@@ -422,15 +441,20 @@ impl AudioNodeOptions {
         scope: &mut v8::PinScope<'s, '_>,
         node: v8::Local<'s, v8::Object>,
     ) -> bool {
-        if let Some(count) = self.channel_count
-            && !set_channel_count(scope, node, count)
-        {
-            return false;
-        }
-        if let Some(mode) = self.channel_count_mode
-            && !set_channel_mode(scope, node, mode)
-        {
-            return false;
+        if self.channel_count.is_some() || self.channel_count_mode.is_some() {
+            let Some(instance) = WebApiInstance::from_object(scope, node) else {
+                return false;
+            };
+            if let Some(count) = self.channel_count
+                && !set_channel_count(scope, instance, count)
+            {
+                return false;
+            }
+            if let Some(mode) = self.channel_count_mode
+                && !set_channel_mode(scope, instance, mode)
+            {
+                return false;
+            }
         }
         if let Some(interpretation) = self.channel_interpretation
             && !set_interpretation(scope, node, interpretation)
@@ -450,7 +474,7 @@ struct InterpretationArgs {
 
 fn interpretation_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
