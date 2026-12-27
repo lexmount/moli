@@ -437,16 +437,29 @@ impl NativeDom {
         connected: bool,
         in_document_tree: bool,
     ) -> NativeNodeId {
-        let node_id = NativeNodeId::new(self.nodes.len());
         let mut flags = NodeFlags::new(in_document_tree);
         flags.set_connected(connected);
+        self.create_node_with_flags(data, owner_document, flags)
+    }
+
+    fn create_node_with_flags(
+        &mut self,
+        data: NodeData,
+        owner_document: Option<NativeNodeId>,
+        flags: NodeFlags,
+    ) -> NativeNodeId {
+        let node_id = NativeNodeId::new(self.nodes.len());
         self.nodes
             .push(Node::new(node_id, None, owner_document, flags, data));
         node_id
     }
 
     pub fn create_element(&mut self, local_name: &str) -> NativeNodeId {
-        self.allocate_element_for_document(self.document_node_id, Element::new_html(local_name))
+        self.allocate_element_for_document(
+            self.document_node_id,
+            Element::new_html(local_name),
+            false,
+        )
     }
 
     pub fn create_element_ns(
@@ -470,21 +483,20 @@ impl NativeDom {
             prefix.map(str::to_owned),
             Vec::new(),
         );
-        self.allocate_element_for_document(self.document_node_id, element)
+        self.allocate_element_for_document(self.document_node_id, element, false)
     }
 
     fn allocate_element_for_document(
         &mut self,
         document_handle: NativeNodeId,
         element: Element,
+        parser_created: bool,
     ) -> NativeNodeId {
         let is_template = element.is_html_element("template");
-        let handle = self.create_node(
-            NodeData::Element(element),
-            Some(document_handle),
-            false,
-            false,
-        );
+        let mut flags = NodeFlags::new(false);
+        flags.set_parser_created(parser_created);
+        let handle =
+            self.create_node_with_flags(NodeData::Element(element), Some(document_handle), flags);
         if is_template {
             let fragment =
                 self.create_template_contents_fragment_for_document(document_handle, Some(handle));
@@ -1703,6 +1715,38 @@ mod tests {
                 .unwrap()
                 .checked()
         );
+    }
+
+    #[test]
+    fn fragment_insertion_preserves_parser_owners_and_normalizes_nested_radios() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let form = host.create_element("form");
+        let radio = |host: &mut DomHost| {
+            let input = host.create_element("input");
+            host.set_attribute(input, "type", "radio");
+            host.set_attribute(input, "name", "choice");
+            host.set_checked_state(input, true);
+            input
+        };
+        let previous = radio(&mut host);
+        host.append_child(form, previous);
+        let fragment = host.create_document_fragment();
+        let group = host.create_element("div");
+        let incoming = radio(&mut host);
+        host.append_child(group, incoming);
+        host.append_child(fragment, group);
+
+        // An owner in a different fragment root moves with its control.
+        let parser_form = host.create_element("form");
+        let external = host.create_element("input");
+        host.append_child(fragment, parser_form);
+        host.append_child(fragment, external);
+        assert!(host.associate_parser_form_owner(external, parser_form));
+        assert!(host.append_child(form, fragment));
+        assert_eq!(host.form_control_owner(external), Some(parser_form));
+        assert_eq!(host.form_control_owner(incoming), Some(form));
+        assert!(host.node(incoming).unwrap().as_element().unwrap().checked());
+        assert!(!host.node(previous).unwrap().as_element().unwrap().checked());
     }
 
     #[test]

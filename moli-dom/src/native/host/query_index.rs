@@ -202,20 +202,10 @@ impl ElementQueryScope {
 
 impl DomHost {
     pub fn script_handles_in_light_subtree(&self, root: DomHandle) -> Vec<DomHandle> {
-        if self.node(root).is_none() {
-            return Vec::new();
-        }
-        let mut handles = Vec::new();
-        let mut stack = vec![root];
-        while let Some(handle) = stack.pop() {
-            if self.node(handle).is_some_and(Node::is_script_element) {
-                handles.push(handle);
-            }
-            let mut children = self.child_handles(handle).collect::<Vec<_>>();
-            children.reverse();
-            stack.extend(children);
-        }
-        handles
+        self.dom
+            .light_subtree_handles(root, true)
+            .filter(|&handle| self.is_script_element(handle))
+            .collect()
     }
 
     pub fn html_elements_by_local_name_in_document_tree_order(

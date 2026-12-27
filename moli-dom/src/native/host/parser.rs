@@ -96,12 +96,6 @@ impl DomHost {
         )
     }
 
-    pub(in crate::native) fn begin_parsing_children(&mut self, node: DomHandle) -> bool {
-        self.node_mut(node)
-            .and_then(|node| node.data_mut().as_element_mut())
-            .is_some_and(Element::begin_parsing_children)
-    }
-
     pub fn parser_template_contents_handle(&self, node_id: DomHandle) -> Option<DomHandle> {
         self.node(node_id)
             .and_then(Node::as_element)

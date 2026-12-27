@@ -45,9 +45,10 @@ impl ParserConstruction {
         name: html5ever::QualName,
     ) -> NativeNodeId {
         assert_eq!(self.state.get(), ConstructionState::Parsing);
-        let node =
-            host.allocate_element_for_document(document, super::Element::parser_token(name), true);
-        if host.begin_parsing_children(node) {
+        let mut element = super::Element::parser_token(name);
+        let pending = element.begin_parsing_children();
+        let node = host.allocate_element_for_document(document, element, true);
+        if pending {
             assert!(self.pending.borrow_mut().insert(node));
         }
         node
@@ -124,6 +125,25 @@ mod tests {
         );
         assert!(host.node(style).unwrap().flags().parser_created());
         assert!(!host.is_style_element_parsing_children(style));
+    }
+
+    #[test]
+    fn ordinary_tokens_are_initialized_before_entering_the_arena() {
+        let mut host = host();
+        let construction = ParserConstruction::default();
+        let document = host.document_handle();
+        let access = crate::native::serialization_probe::DomAccessScope::begin();
+        let id = construction.create_element(
+            &mut host,
+            document,
+            "span".into(),
+            "http://www.w3.org/1999/xhtml".into(),
+            None,
+        );
+        assert_eq!(access.finish().mutable_node_accesses, 0);
+        assert!(host.node(id).unwrap().flags().parser_created());
+        assert!(!construction.is_pending(id));
+        construction.finish();
     }
 
     #[test]
