@@ -662,6 +662,17 @@ fn draw_image_reads_resized_source_after_all_coordinate_conversions() {
               }
               try { ctx.drawImage({}, x, 0); return 'source'; }
               catch (e) { if (!(e instanceof TypeError) || calls !== 3) return 'brand'; }
+              const offscreen = new OffscreenCanvas(1, 1);
+              offscreen.getContext('2d');
+              const bitmap = offscreen.transferToImageBitmap();
+              for (const invalid of [new Proxy(bitmap, {}), Object.create(ImageBitmap.prototype)]) {
+                try { ctx.drawImage(invalid, x, 0); return 'false source'; }
+                catch (e) { if (!(e instanceof TypeError) || calls !== 3) return 'source check'; }
+              }
+              try {
+                ctx.drawImage(bitmap, {valueOf() { bitmap.close(); return 0; }}, 0);
+                return 'stale bitmap';
+              } catch (e) { if (e.name !== 'InvalidStateError') return 'closed bitmap'; }
               const sentinel = {};
               try { ctx.drawImage(source, {valueOf() {throw sentinel;}}, x); return 'swallowed'; }
               catch (e) { if (e !== sentinel || calls !== 3) return 'error'; }

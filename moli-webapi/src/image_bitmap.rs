@@ -2,7 +2,7 @@ use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{
     callback_data_index_value, callback_data_item, get_private_value, set_private_value,
 };
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 pub const IMAGE_BITMAP_WIDTH_SLOT: &str = "__moliImageBitmapWidth";
 pub const IMAGE_BITMAP_HEIGHT_SLOT: &str = "__moliImageBitmapHeight";
 pub const IMAGE_BITMAP_PIXELS_SLOT: &str = "__moliImageBitmapPixels";
@@ -74,9 +74,12 @@ pub fn build_image_bitmap_from_rgba<'s>(
 /// Clone the dimensions and immutable backing store of an open bitmap.
 pub fn snapshot_image_bitmap<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    source: v8::Local<'s, v8::Object>,
+    source: WebApiInstance<'s>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let source = moli_webapi_declare::web_api_object_target(scope, source)?;
+    if !source.implements(scope, web_api_interfaces::ImageBitmap::DESCRIPTOR) {
+        return None;
+    }
+    let source = source.target();
     let width = get_private_value(scope, source, IMAGE_BITMAP_WIDTH_SLOT)?.uint32_value(scope)?;
     let height = get_private_value(scope, source, IMAGE_BITMAP_HEIGHT_SLOT)?.uint32_value(scope)?;
     if width == 0 || height == 0 {
@@ -93,11 +96,12 @@ pub fn snapshot_image_bitmap<'s>(
 
 pub fn image_bitmap_pixels_copy<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    bitmap: v8::Local<'s, v8::Object>,
+    bitmap: WebApiInstance<'s>,
 ) -> Option<(Vec<u8>, u32, u32)> {
-    let bitmap = web_api_interfaces::ImageBitmap::DESCRIPTOR
-        .resolve_instance(scope, bitmap)?
-        .target();
+    if !bitmap.implements(scope, web_api_interfaces::ImageBitmap::DESCRIPTOR) {
+        return None;
+    }
+    let bitmap = bitmap.target();
     let width = get_private_value(scope, bitmap, IMAGE_BITMAP_WIDTH_SLOT)?.uint32_value(scope)?;
     let height = get_private_value(scope, bitmap, IMAGE_BITMAP_HEIGHT_SLOT)?.uint32_value(scope)?;
     let view = v8::Local::<v8::Uint8ClampedArray>::try_from(get_private_value(
@@ -126,7 +130,7 @@ pub fn image_bitmap_pixels_copy<'s>(
 
 fn image_bitmap_dimension_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -147,7 +151,7 @@ fn image_bitmap_dimension_getter<'s>(
 
 fn image_bitmap_close_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    instance: WebApiInstance<'s>,
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {

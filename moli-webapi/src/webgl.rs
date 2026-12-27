@@ -8,7 +8,7 @@ use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, WebApiValue};
 use moli_webidl as webidl;
 
 mod texture_upload;
-pub use texture_upload::is_tex_image_source;
+pub use texture_upload::tex_image_source;
 
 const WEBGL_SUPPORTED_EXTENSIONS: &[&str] = &[
     "ANGLE_instanced_arrays",
@@ -1533,8 +1533,15 @@ fn is_webgl_context<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> bool {
-    web_api_interfaces::WebGLRenderingContext::is_instance(scope, receiver)
-        || web_api_interfaces::WebGL2RenderingContext::is_instance(scope, receiver)
+    moli_webapi_declare::WebApiInstance::resolve_any(
+        scope,
+        receiver,
+        &[
+            web_api_interfaces::WebGLRenderingContext::DESCRIPTOR,
+            web_api_interfaces::WebGL2RenderingContext::DESCRIPTOR,
+        ],
+    )
+    .is_some()
 }
 
 #[derive(WebApiFunctionTemplate)]

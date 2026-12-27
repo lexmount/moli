@@ -423,14 +423,17 @@ pub fn blob_data_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<BlobData> {
-    let instance = web_api_interfaces::Blob::DESCRIPTOR.resolve_instance(scope, object)?;
+    let instance = WebApiInstance::from_object(scope, object)?;
     blob_data_from_instance(scope, instance)
 }
 
-fn blob_data_from_instance<'s>(
+pub fn blob_data_from_instance<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
 ) -> Option<BlobData> {
+    if !instance.implements(scope, web_api_interfaces::Blob::DESCRIPTOR) {
+        return None;
+    }
     (runtime(scope)?.data)(blob_id_from_instance(scope, instance)?)
 }
 

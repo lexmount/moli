@@ -6,11 +6,12 @@ use crate::{
 };
 use moli_image::RgbaImage;
 use moli_webapi::image_bitmap::image_bitmap_pixels_copy;
+use moli_webapi_declare::WebApiInstance;
 use std::sync::Arc;
 
 pub(in crate::context_bootstrap) fn image_source_pixels<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    source: v8::Local<'s, v8::Object>,
+    source: WebApiInstance<'s>,
     size: CanvasImageSize,
 ) -> Option<(Vec<u8>, u32, u32)> {
     let (image, origin_clean) = image_source_snapshot(scope, source, size)?;
@@ -32,35 +33,37 @@ pub(in crate::context_bootstrap) fn image_source_pixels<'s>(
 
 pub(super) fn image_source_snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    source: v8::Local<'s, v8::Object>,
+    source: WebApiInstance<'s>,
     size: CanvasImageSize,
 ) -> Option<(moli_image::PixelLease, bool)> {
     // Decoded images are immutable and can be shared. Mutable canvas and
     // media sources need an owned snapshot at the time of this call.
-    if web_api_interfaces::HTMLImageElement::is_instance(scope, source)
-        || web_api_interfaces::SVGImageElement::is_instance(scope, source)
+    if source.implements(scope, web_api_interfaces::HTMLImageElement::DESCRIPTOR)
+        || source.implements(scope, web_api_interfaces::SVGImageElement::DESCRIPTOR)
     {
         let realm = scope.get_current_context();
-        let (image, _, origin_clean) = image_element_pixels(scope, source, realm, size)?;
+        let (image, _, origin_clean) = image_element_pixels(scope, source.target(), realm, size)?;
         return Some((image, origin_clean));
     }
-    let (pixels, origin_clean) = if web_api_interfaces::VideoFrame::is_instance(scope, source) {
+    let (pixels, origin_clean) = if source
+        .implements(scope, web_api_interfaces::VideoFrame::DESCRIPTOR)
+    {
         (
             moli_webapi::video_frame::rendered_pixels(scope, source)?,
             true,
         )
-    } else if web_api_interfaces::ImageBitmap::is_instance(scope, source) {
+    } else if source.implements(scope, web_api_interfaces::ImageBitmap::DESCRIPTOR) {
         let Some(pixels) = image_bitmap_pixels_copy(scope, source) else {
             throw_dom_exception_value(scope, "The ImageBitmap is detached.", "InvalidStateError");
             return None;
         };
         (pixels, true)
-    } else if web_api_interfaces::HTMLCanvasElement::is_instance(scope, source)
-        || web_api_interfaces::OffscreenCanvas::is_instance(scope, source)
+    } else if source.implements(scope, web_api_interfaces::HTMLCanvasElement::DESCRIPTOR)
+        || source.implements(scope, web_api_interfaces::OffscreenCanvas::DESCRIPTOR)
     {
         (
-            canvas_like_pixels_copy(scope, source)?,
-            canvas_like_origin_clean(scope, source),
+            canvas_like_pixels_copy(scope, source.target())?,
+            canvas_like_origin_clean(scope, source.target()),
         )
     } else {
         // Video elements still need a native pixel producer.

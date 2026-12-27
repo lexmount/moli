@@ -36,13 +36,15 @@ pub(super) fn convert<'s>(
     let webgl2 = state.cfg.get().version == 2;
     let mut skip_uniform = false;
     let extended = args.length() >= 9;
-    if matches!(m.op, TexImage2D | TexSubImage2D)
-        && !extended
-        && (args.length() != m.params.len() as i32
-            || !moli_webapi::webgl::is_tex_image_source(scope, args.get(args.length() - 1)))
-    {
-        throw_type_error(scope, "No matching texture upload overload");
-        return None;
+    let mut image_source = None;
+    if matches!(m.op, TexImage2D | TexSubImage2D) && !extended {
+        if args.length() == m.params.len() as i32 {
+            image_source = moli_webapi::webgl::tex_image_source(scope, args.get(args.length() - 1));
+        }
+        if image_source.is_none() {
+            throw_type_error(scope, "No matching texture upload overload");
+            return None;
+        }
     }
     let params = match m.op {
         TexImage2D if extended => &[Uint, Int, Int, Int, Int, Int, Uint, Uint, Bytes][..],
@@ -175,9 +177,8 @@ pub(super) fn convert<'s>(
                         throw_type_error(scope, "Expected an ArrayBufferView for texture upload");
                         return None;
                     }
-                    if !v.is_null_or_undefined()
-                        && !moli_webapi::webgl::is_tex_image_source(scope, v)
-                    {
+                    image_source = moli_webapi::webgl::tex_image_source(scope, v);
+                    if !v.is_null_or_undefined() && image_source.is_none() {
                         let offset = v.number_value(scope)?;
                         if offset < 0. {
                             return invalid(INVALID_VALUE);
@@ -215,13 +216,16 @@ pub(super) fn convert<'s>(
                     continue;
                 }
                 if texture && !v.is_array_buffer_view() {
-                    let Ok(obj) = v.try_cast::<v8::Object>() else {
+                    let Some(source) = image_source else {
                         throw_type_error(scope, "Expected a texture image source");
                         return None;
                     };
-                    let (data, w, h) = if let Some((w, h)) =
-                        moli_webapi::image_data::image_data_dimensions_from_object(scope, obj)
+                    let obj = source.target();
+                    let (data, w, h) = if source
+                        .implements(scope, web_api_interfaces::ImageData::DESCRIPTOR)
                     {
+                        let (w, h) =
+                            moli_webapi::image_data::image_data_dimensions_from_object(scope, obj)?;
                         (
                             moli_webapi::image_data::image_data_bytes_from_object(scope, obj)?,
                             w,
@@ -230,7 +234,7 @@ pub(super) fn convert<'s>(
                     } else {
                         super::super::image_source::image_source_pixels(
                             scope,
-                            obj,
+                            source,
                             CanvasImageSize::NaturalPixels,
                         )?
                     };
@@ -251,7 +255,8 @@ pub(super) fn convert<'s>(
                     c.source = Source::Image {
                         width: w,
                         height: h,
-                        is_bitmap: web_api_interfaces::ImageBitmap::is_instance(scope, obj),
+                        is_bitmap: source
+                            .implements(scope, web_api_interfaces::ImageBitmap::DESCRIPTOR),
                     };
                     continue;
                 }

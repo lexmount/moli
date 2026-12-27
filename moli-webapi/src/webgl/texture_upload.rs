@@ -1,6 +1,7 @@
 //! Convert the texture upload overloads at the WebIDL boundary.
 
 use super::{is_webgl2_context, web_api_interfaces};
+use moli_webapi_declare::WebApiInstance;
 use moli_webidl as webidl;
 
 const TEX_IMAGE_2D: &str = "WebGLRenderingContext.texImage2D";
@@ -48,7 +49,7 @@ fn validate_image_source_upload<'s>(
     args: &v8::FunctionCallbackArguments<'s>,
 ) -> Result<(), webidl::WebIdlError> {
     // The short overload takes one of the native image interfaces.
-    if !is_tex_image_source(scope, args.get(5)) {
+    if tex_image_source(scope, args.get(5)).is_none() {
         return Err(webidl::WebIdlError::cannot_convert(
             webidl::Context::argument(TEX_IMAGE_2D, 6),
             "TexImageSource",
@@ -80,7 +81,7 @@ fn validate_sized_upload<'s>(
     } else if !source.is_null_or_undefined() {
         if source.is_array_buffer_view() || !webgl2 {
             validate_pixels(scope, source, context)?;
-        } else if !is_tex_image_source(scope, source) {
+        } else if tex_image_source(scope, source).is_none() {
             // WebGL 2 also accepts a numeric pixel unpack buffer offset.
             webidl::convert::<webidl::LongLong>(scope, source, context)?;
         }
@@ -123,22 +124,22 @@ fn validate_pixels<'s>(
     Ok(())
 }
 
-pub fn is_tex_image_source<'s>(
+pub fn tex_image_source<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: v8::Local<'s, v8::Value>,
-) -> bool {
-    let Ok(source) = v8::Local::<v8::Object>::try_from(source) else {
-        return false;
-    };
-    [
-        web_api_interfaces::ImageData::DESCRIPTOR,
-        web_api_interfaces::HTMLImageElement::DESCRIPTOR,
-        web_api_interfaces::HTMLCanvasElement::DESCRIPTOR,
-        web_api_interfaces::HTMLVideoElement::DESCRIPTOR,
-        web_api_interfaces::OffscreenCanvas::DESCRIPTOR,
-        web_api_interfaces::ImageBitmap::DESCRIPTOR,
-        web_api_interfaces::VideoFrame::DESCRIPTOR,
-    ]
-    .iter()
-    .any(|interface| interface.is_instance(scope, source))
+) -> Option<WebApiInstance<'s>> {
+    let source = v8::Local::<v8::Object>::try_from(source).ok()?;
+    WebApiInstance::resolve_any(
+        scope,
+        source,
+        &[
+            web_api_interfaces::ImageData::DESCRIPTOR,
+            web_api_interfaces::HTMLImageElement::DESCRIPTOR,
+            web_api_interfaces::HTMLCanvasElement::DESCRIPTOR,
+            web_api_interfaces::HTMLVideoElement::DESCRIPTOR,
+            web_api_interfaces::OffscreenCanvas::DESCRIPTOR,
+            web_api_interfaces::ImageBitmap::DESCRIPTOR,
+            web_api_interfaces::VideoFrame::DESCRIPTOR,
+        ],
+    )
 }

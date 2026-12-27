@@ -223,18 +223,23 @@ fn external_pixels<'s>(
     size: t::Extent3d,
 ) -> Option<Vec<u8>> {
     let obj = member(scope, source, "source")?;
-    let (bytes, width, height) = if crate::web_api_interfaces::ImageData::is_instance(scope, obj) {
-        let img = moli_webapi::image_data::image_data_clone_payload_from_object(scope, obj)?;
-        (img.bytes, img.width, img.height)
-    } else {
-        // Reuse CanvasImageSource snapshots, including origin-clean and
-        // detached image checks, before crossing the device timeline.
-        crate::context_bootstrap::canvas::image_source_pixels(
-            scope,
-            obj,
-            crate::native_bridge::CanvasImageSize::NaturalPixels,
-        )?
-    };
+    let instance = moli_webapi_declare::WebApiInstance::from_object(scope, obj)?;
+    let (bytes, width, height) =
+        if instance.implements(scope, crate::web_api_interfaces::ImageData::DESCRIPTOR) {
+            let img = moli_webapi::image_data::image_data_clone_payload_from_object(
+                scope,
+                instance.target(),
+            )?;
+            (img.bytes, img.width, img.height)
+        } else {
+            // Reuse CanvasImageSource snapshots, including origin-clean and
+            // detached image checks, before crossing the device timeline.
+            crate::context_bootstrap::canvas::image_source_pixels(
+                scope,
+                instance,
+                crate::native_bridge::CanvasImageSize::NaturalPixels,
+            )?
+        };
     let [x, y] = origin(scope, source)?;
     if size.depth_or_array_layers > 1
         || x.checked_add(size.width).is_none_or(|end| end > width)

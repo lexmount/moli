@@ -7,31 +7,45 @@ use crate::event_target::SIMPLE_EVENT_TARGET_LISTENERS_SLOT;
 use crate::image_data::new_uint8_clamped_array_from_bytes;
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{set_private_value, throw_type_error};
-use moli_webapi_declare::{WebApiInterfaceDescriptor, WebApiObject, WebApiObjectDeclaration};
+use moli_webapi_declare::{
+    WebApiInstance, WebApiInterfaceDescriptor, WebApiObject, WebApiObjectDeclaration,
+};
 use moli_webidl as webidl;
 use std::str::FromStr;
 
-/// Shared Web IDL source union for VideoFrame and canvas drawing APIs.
-pub struct CanvasImageSource;
+/// Resolve the source during Web IDL conversion. Keep its identity only,
+/// since subsequent argument conversions may change or close its pixels.
+pub struct CanvasImageSource<'s>(pub WebApiInstance<'s>);
 
-impl CanvasImageSource {
-    pub const NAME: &'static str = "CanvasImageSource";
+impl<'s> webidl::WebIdlConverter<'s> for CanvasImageSource<'s> {
+    type Options = ();
 
-    pub fn is_instance<'s>(
+    fn convert(
         scope: &mut v8::PinScope<'s, '_>,
-        source: v8::Local<'s, v8::Object>,
-    ) -> bool {
-        [
-            web_api_interfaces::HTMLImageElement::DESCRIPTOR,
-            web_api_interfaces::SVGImageElement::DESCRIPTOR,
-            web_api_interfaces::HTMLVideoElement::DESCRIPTOR,
-            web_api_interfaces::HTMLCanvasElement::DESCRIPTOR,
-            web_api_interfaces::OffscreenCanvas::DESCRIPTOR,
-            web_api_interfaces::ImageBitmap::DESCRIPTOR,
-            web_api_interfaces::VideoFrame::DESCRIPTOR,
-        ]
-        .iter()
-        .any(|interface| interface.is_instance(scope, source))
+        value: v8::Local<'s, v8::Value>,
+        context: webidl::Context,
+        _: &(),
+    ) -> Result<Self, webidl::WebIdlError> {
+        let source = v8::Local::<v8::Object>::try_from(value)
+            .ok()
+            .and_then(|object| {
+                WebApiInstance::resolve_any(
+                    scope,
+                    object,
+                    &[
+                        web_api_interfaces::HTMLImageElement::DESCRIPTOR,
+                        web_api_interfaces::SVGImageElement::DESCRIPTOR,
+                        web_api_interfaces::HTMLVideoElement::DESCRIPTOR,
+                        web_api_interfaces::HTMLCanvasElement::DESCRIPTOR,
+                        web_api_interfaces::OffscreenCanvas::DESCRIPTOR,
+                        web_api_interfaces::ImageBitmap::DESCRIPTOR,
+                        web_api_interfaces::VideoFrame::DESCRIPTOR,
+                    ],
+                )
+            });
+        source
+            .map(Self)
+            .ok_or_else(|| webidl::WebIdlError::cannot_convert(context, "CanvasImageSource"))
     }
 }
 
