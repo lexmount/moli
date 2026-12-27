@@ -11,3 +11,8 @@ fn check_cases(script: &str, expected: usize) {
 fn node_replacement() {
     check_cases(include_str!("node_replacement.js"), 6336);
 }
+
+#[test]
+fn child_node_conversion() {
+    check_cases(include_str!("child_node_conversion.js"), 120);
+}
