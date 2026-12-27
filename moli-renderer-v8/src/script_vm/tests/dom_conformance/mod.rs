@@ -191,3 +191,8 @@ fn canvas_compositing() {
 fn canvas_clip_state() {
     check_cases(include_str!("canvas_clip_state.js"), 56);
 }
+
+#[test]
+fn draw_image_arguments() {
+    check_cases(include_str!("draw_image_arguments.js"), 24);
+}
