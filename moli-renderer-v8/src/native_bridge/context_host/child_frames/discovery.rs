@@ -16,6 +16,18 @@ enum ChildFrameOwnerElementKind {
 }
 
 impl ChildFrameOwnerElementKind {
+    fn from_node(node: &Node) -> Option<Self> {
+        let element = node.as_element()?;
+        let kind = match element.local_name() {
+            "iframe" => Self::Iframe,
+            "frame" => Self::Frame,
+            "embed" => Self::Embed,
+            "object" => Self::Object,
+            _ => return None,
+        };
+        (element.namespace() == "http://www.w3.org/1999/xhtml").then_some(kind)
+    }
+
     fn navigation_attribute(self) -> &'static str {
         match self {
             Self::Iframe | Self::Frame | Self::Embed => "src",
@@ -59,15 +71,7 @@ impl PageScriptHost {
         &self,
         handle: DomHandle,
     ) -> Option<ChildFrameOwnerElementKind> {
-        let element = self.dom_host().node(handle)?.as_element()?;
-        let kind = match element.local_name() {
-            "iframe" => ChildFrameOwnerElementKind::Iframe,
-            "frame" => ChildFrameOwnerElementKind::Frame,
-            "embed" => ChildFrameOwnerElementKind::Embed,
-            "object" => ChildFrameOwnerElementKind::Object,
-            _ => return None,
-        };
-        (element.namespace() == "http://www.w3.org/1999/xhtml").then_some(kind)
+        ChildFrameOwnerElementKind::from_node(self.dom_host().node(handle)?)
     }
 
     pub(crate) fn frame_owner_attribute_requires_child_refresh(
@@ -290,17 +294,15 @@ impl PageScriptHost {
             );
             return;
         }
-        if self.is_child_browsing_context_host_handle(root) {
-            out.push(root);
-        }
-        // Disconnected hosts no longer use the connected-tree candidate index.
-        // Their shadow trees still contain browsing contexts to unload and retire.
-        if let Some(shadow_root) = self.dom_host().shadow_root_handle(root) {
-            self.collect_child_browsing_context_host_handles(shadow_root, out);
-        }
-        for child in self.dom_host().child_handles(root) {
-            self.collect_child_browsing_context_host_handles(child, out);
-        }
+        // Detached hosts have left the connected candidate index. Include
+        // shadow descendants in document order without re-resolving each ID.
+        out.extend(
+            self.dom_host()
+                .shadow_including_subtree_refs(root)
+                .filter_map(|node| {
+                    ChildFrameOwnerElementKind::from_node(node.value()).map(|_| node.id())
+                }),
+        );
     }
 
     pub(in crate::native_bridge::context_host) fn next_child_browsing_context_frame_id(
