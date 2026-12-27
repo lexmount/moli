@@ -176,3 +176,8 @@ fn html_markup_getters() {
 fn ordinary_xmlns() {
     check_cases(include_str!("ordinary_xmlns.js"), 3760);
 }
+
+#[test]
+fn input_value_modes() {
+    check_cases(include_str!("input_value_modes.js"), 60);
+}
