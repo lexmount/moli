@@ -4,7 +4,7 @@ use crate::native_bridge::document::XHTML_NS;
 use crate::native_bridge::element::{
     StyleObservation, observable_sources_with_fragments, selection_text_style,
 };
-use crate::style_engine::ComputedDisplayKind;
+use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
 use crate::util::string_from_utf16_units_lossy;
 use std::{cmp::Ordering, collections::HashSet};
 use style::values::computed::UserSelect;
@@ -106,15 +106,11 @@ pub(super) fn range_selection_string_contents_for_boundaries(
     // When both endpoints are in one text node, traversal starts below the
     // element that supplies white-space and user-select.
     let parent = runtime.dom_host().flat_tree_parent(root);
-    let preserve_spaces = runtime
-        .dom_host()
-        .node(root)
-        .is_some_and(|n| n.as_text().is_some())
-        && parent
-            .and_then(|p| selection_text_style(&mut styles, p))
-            .is_some_and(|style| style.preserve_spaces);
+    let white_space = parent
+        .and_then(|p| selection_text_style(&mut styles, p))
+        .map(|style| style.white_space);
     let root_state = SelectionTextState {
-        preserve_spaces,
+        white_space,
         suppressed_by_user_select: !styles.allows_text_selection(parent, UserSelect::Auto),
         active_modal_dialog: selection_text_active_modal_dialog(runtime, document),
         ..Default::default()
@@ -228,7 +224,8 @@ struct SelectionTextState {
     active_modal_dialog: Option<DomHandle>,
     suppressed_by_user_select: bool,
     in_visible_script_or_style: bool,
-    preserve_spaces: bool,
+    white_space: Option<ComputedWhiteSpaceCollapseKind>,
+    run_start: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -293,7 +290,8 @@ fn append_selection_rendered_text(
             };
             let mut next_state = state;
             let mut trailing_breaks = 0;
-            let text_start = out.text.len();
+            let mut independent_run = false;
+            let start = out.text.len();
             if let Some(element) = node.as_element() {
                 let Some(style) = selection_text_style(&mut out.styles, handle) else {
                     return Some(());
@@ -314,7 +312,7 @@ fn append_selection_rendered_text(
                 let is_script_or_style =
                     element.is_html_element("script") || element.is_inline_style_element();
                 next_state.in_visible_script_or_style = is_script_or_style;
-                next_state.preserve_spaces = style.preserve_spaces;
+                next_state.white_space = Some(style.white_space);
                 if style.user_select == UserSelect::None
                     && !state.suppressed_by_user_select
                     && out.text.ends_with(' ')
@@ -326,11 +324,21 @@ fn append_selection_rendered_text(
                     UserSelect::Text | UserSelect::All => false,
                     _ => state.suppressed_by_user_select,
                 };
+                // An atomic inline box collapses its own edge whitespace.
+                // A button's label does too, even when flex or grid makes
+                // the button a block. Don't insert a break before the label.
+                independent_run = style.display == ComputedDisplayKind::InlineAtomic
+                    || (element.is_html_element("button")
+                        && style.display != ComputedDisplayKind::Contents);
+                if independent_run {
+                    next_state.run_start = start;
+                }
                 if matches!(
                     style.display,
                     ComputedDisplayKind::Block | ComputedDisplayKind::ListItem
                 ) {
-                    if !out.text.is_empty()
+                    if !independent_run
+                        && !out.text.is_empty()
                         && point_order_handles(scope, handle, 0, bounds.end, bounds.end_offset)?
                             != Ordering::Greater
                     {
@@ -343,21 +351,52 @@ fn append_selection_rendered_text(
             for child in child_handles_between_offsets(scope, handle, 0, length)? {
                 append_selection_rendered_text(scope, runtime, child, bounds, next_state, out)?;
             }
-            if trailing_breaks != 0 && !out.text.is_empty() {
+            // Ending inside the last text node and ending after its block
+            // select the same characters, but only the latter crosses the break.
+            if (trailing_breaks != 0 || independent_run) && !out.text.is_empty() {
                 let end =
                     point_order_handles(scope, handle, length, bounds.end, bounds.end_offset)?;
-                // Reaching the end of a block collapses trailing spaces.
-                // Only crossing the boundary also selects its line break.
-                if end != Ordering::Greater && out.text.len() > text_start {
+                if end != Ordering::Greater && out.text.len() > start {
                     out.trim_collapsible_tail();
                 }
-                if end == Ordering::Less {
+                if end == Ordering::Less
+                    && trailing_breaks != 0
+                    && (!independent_run
+                        || out.text.len() > start
+                        || (length != 0
+                            && button_label_has_block_boundary(runtime, handle, &mut out.styles)))
+                {
                     out.require_breaks(trailing_breaks);
                 }
             }
         }
     }
     Some(())
+}
+
+// A block button with no selected label text can still end a line in a
+// block container. Within an inline, collapsed text alone doesn't create
+// that boundary, but a child box does.
+fn button_label_has_block_boundary(
+    runtime: &crate::native_bridge::PageScriptHost,
+    handle: DomHandle,
+    styles: &mut StyleObservation<'_>,
+) -> bool {
+    let parent = selection_text_flat_tree_parent(runtime, handle)
+        .and_then(|parent| selection_text_style(styles, parent).map(|style| style.display));
+    if matches!(
+        parent,
+        Some(ComputedDisplayKind::Block | ComputedDisplayKind::ListItem)
+    ) {
+        return true;
+    }
+    let dom = runtime.dom_host();
+    dom.child_handles(handle).any(|child| {
+        dom.node(child).is_some_and(|node| node.is_element())
+            && selection_text_style(styles, child)
+                .map(|style| style.display)
+                .is_some_and(|display| display != ComputedDisplayKind::Contents)
+    })
 }
 
 fn append_selected_character_data(
@@ -380,7 +419,15 @@ fn append_selected_character_data(
     if !rendered && !data.trim_ascii().is_empty() {
         return Some(());
     }
-    let preserve_spaces = !state.in_visible_script_or_style && state.preserve_spaces;
+    let white_space = state
+        .white_space
+        .filter(|_| !state.in_visible_script_or_style);
+    let preserve_spaces = matches!(
+        white_space,
+        Some(
+            ComputedWhiteSpaceCollapseKind::Preserve | ComputedWhiteSpaceCollapseKind::BreakSpaces
+        )
+    );
     if data.is_empty() {
         // A text source after the end may consist only of collapsed indentation.
         // It cannot make a break visible at the end of the document.
@@ -396,20 +443,30 @@ fn append_selected_character_data(
         }
         return Some(());
     }
-    if !preserve_spaces
-        && (out.text.is_empty() || out.pending_breaks != 0)
-        && data.bytes().all(|byte| byte.is_ascii_whitespace())
+    let data = if !preserve_spaces && (out.text.len() == state.run_start || out.pending_breaks != 0)
     {
+        data.trim_ascii_start()
+    } else {
+        &data
+    };
+    if data.is_empty() {
         return Some(());
     }
     out.flush_breaks();
-    out.collapsible_tail = !preserve_spaces;
+    let before = out.text.len();
     if state.in_visible_script_or_style {
-        append_collapsed_trimmed_text(&mut out.text, &data);
+        append_collapsed_trimmed_text(&mut out.text, data);
     } else if preserve_spaces {
-        out.text.push_str(&data);
+        out.text.push_str(data);
     } else {
-        append_rendered_text_node(&mut out.text, &data);
+        append_rendered_text_node(
+            &mut out.text,
+            data,
+            white_space == Some(ComputedWhiteSpaceCollapseKind::PreserveBreaks),
+        );
+    }
+    if out.text.len() > before {
+        out.collapsible_tail = !preserve_spaces;
     }
     Some(())
 }
@@ -538,10 +595,10 @@ fn append_collapsed_trimmed_text(out: &mut String, text: &str) {
     }
 }
 
-fn append_rendered_text_node(out: &mut String, text: &str) {
+fn append_rendered_text_node(out: &mut String, text: &str, preserve_breaks: bool) {
     // Non-breaking spaces are text, including at the edges of a run.
     if text.trim_ascii().is_empty() {
-        if text.contains('\n') {
+        if preserve_breaks && text.contains('\n') {
             append_newline_collapsed(out);
         } else if !out.ends_with([' ', '\n']) {
             out.push(' ');
