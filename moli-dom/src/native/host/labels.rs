@@ -33,7 +33,8 @@ impl DomHost {
             });
         }
 
-        // A shadow host contributes its reference target as a single candidate.
+        // Resolve each candidate first, then visit its DOM children in tree order.
+        // A shadow host can still have labelable light DOM descendants.
         let mut pending = self.child_ids_reversed(label).collect::<Vec<_>>();
         while let Some(candidate) = pending.pop() {
             if let Some(control) = resolve(candidate) {
@@ -42,9 +43,7 @@ impl DomHost {
                     reflected: control,
                 });
             }
-            if self.shadow_root_handle(candidate).is_none() {
-                pending.extend(self.child_ids_reversed(candidate));
-            }
+            pending.extend(self.child_ids_reversed(candidate));
         }
         None
     }

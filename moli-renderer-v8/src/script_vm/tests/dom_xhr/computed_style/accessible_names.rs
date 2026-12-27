@@ -101,6 +101,37 @@ fn native_labels_follow_shadow_targets_in_shadow_including_tree_order() {
 }
 
 #[test]
+fn implicit_labels_follow_light_dom_children_of_shadow_hosts() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.test/implicit-slotted-label.html",
+        r#"<!doctype html>
+        <label id=caption>Choose<x-control id=host><input id=field></x-control><input id=next></label>"#,
+    );
+    vm.eval(
+        r#"
+        const root = document.getElementById('host').attachShadow({mode: 'open'});
+        root.innerHTML = '<input id="inner"><slot></slot>';
+        const label = document.getElementById('caption');
+        const field = document.getElementById('field');
+        const labels = field.labels;
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("label.control === field && labels[0] === label")
+            .unwrap(),
+        "true"
+    );
+    check_name(&vm, "inner", "");
+    check_name(&vm, "field", "Choose");
+    check_name(&vm, "next", "");
+
+    vm.eval("field.remove()").unwrap();
+    assert_eq!(vm.eval("labels.length").unwrap(), "0");
+    check_name(&vm, "next", "Choose");
+}
+
+#[test]
 fn implicit_labels_use_the_first_labelable_shadow_target() {
     let mut vm = new_parsed_test_vm(
         "https://example.test/implicit-shadow-label.html",
