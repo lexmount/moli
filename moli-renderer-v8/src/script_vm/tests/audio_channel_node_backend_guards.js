@@ -11,6 +11,50 @@
     values.forEach((value, channel) => source.buffer.getChannelData(channel).fill(value));
     return source;
   };
+  await check('destination forwards its mix and retains the rendered output', async () => {
+    const context = new OfflineAudioContext(2, 256, 8000);
+    const source = bufferSource(context, [0.25, -0.25]);
+    const bias = new ConstantSourceNode(context, {offset: 0.125});
+    source.connect(context.destination);
+    bias.connect(context.destination);
+    const splitter = context.createChannelSplitter(2);
+    context.destination.connect(splitter);
+    const analysers = [0, 1].map(channel => {
+      const analyser = new AnalyserNode(context, {fftSize: 32});
+      splitter.connect(analyser, channel);
+      return analyser;
+    });
+    source.start();
+    bias.start();
+    const rendered = await context.startRendering();
+    for (const [channel, expected] of [0.375, -0.125].entries()) {
+      const data = new Float32Array(32);
+      analysers[channel].getFloatTimeDomainData(data);
+      assert(data.every(sample => sample === expected), 'captured channel ' + channel);
+      assert(rendered.getChannelData(channel).every(sample => sample === expected), 'rendered channel ' + channel);
+    }
+  });
+  await check('realtime destination captures the configured mono mix', async () => {
+    const context = new AudioContext();
+    try {
+      await context.suspend();
+      const left = new ConstantSourceNode(context, {offset: 0.5});
+      const stereo = context.createChannelMerger(2);
+      left.connect(stereo, 0, 0);
+      context.destination.channelCount = 1;
+      stereo.connect(context.destination);
+      const splitter = context.createChannelSplitter(2);
+      const tap = context.createScriptProcessor(256, 1, 0);
+      context.destination.connect(splitter).connect(tap, 0);
+      const captured = new Promise(resolve => {
+        tap.onaudioprocess = event => resolve(event.inputBuffer.getChannelData(0).slice());
+      });
+      left.start();
+      await context.resume();
+      const samples = await captured;
+      assert(samples.length === 256 && samples.every(value => value === 0.25), 'stereo downmix before splitting');
+    } finally { await context.close(); }
+  });
   for (const factory of ['createChannelMerger', 'createChannelSplitter']) {
     for (const automaticPull of [false, true]) {
       await check(factory + '/active input/' + automaticPull, async () => {

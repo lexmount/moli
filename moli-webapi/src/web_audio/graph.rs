@@ -1006,7 +1006,11 @@ fn snapshot_graph<'s>(
         }
         graph.push(dsp::Node {
             inputs,
-            channels: node::render_channels(scope, node, is_destination.then_some(channels)),
+            channels: node::render_channels(
+                scope,
+                node,
+                (is_destination && !realtime).then_some(channels),
+            ),
             processor,
         });
     }
