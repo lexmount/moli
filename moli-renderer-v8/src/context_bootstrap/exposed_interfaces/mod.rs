@@ -20,6 +20,7 @@ pub(crate) use install::{
     materialized_interface_names, ready_interface_template_names, realm_interface_is_materialized,
     storage_interface_materialization_count,
 };
+pub(in crate::context_bootstrap) use materialize::intrinsic_instance_template;
 pub(crate) use materialize::{
     NodeInterface, ensure_intrinsic_interface_constructor, ensure_intrinsic_interface_prototype,
 };

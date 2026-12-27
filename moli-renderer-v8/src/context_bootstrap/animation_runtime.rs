@@ -718,7 +718,7 @@ fn effect_timing_snapshot<'s>(
         };
         EffectTimingSnapshot::new(
             timing.delay.seconds() * 1000.0,
-            timing.direction.clone(),
+            timing.direction.as_str().to_owned(),
             duration,
             effect.easing.css_text().into_owned(),
             timing.end_delay.seconds() * 1000.0,
@@ -927,7 +927,7 @@ fn effect_pseudo<'s>(
             return None;
         }
     };
-    match crate::style_engine::animation_pseudo_element(&selector) {
+    match moli_selector::parse_pseudo_element_selector(&selector) {
         Some(pseudo) => Some(Some(pseudo)),
         None => {
             let error =

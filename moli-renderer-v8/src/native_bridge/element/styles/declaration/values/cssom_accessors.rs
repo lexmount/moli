@@ -15,46 +15,12 @@ pub(in crate::native_bridge::element::styles) fn style_property_priority(
     }
 }
 
-pub(super) fn canonical_computed_cssom_query_property_name(property: &str) -> Option<String> {
-    if property.starts_with("--") {
-        return moli_css_parse::is_cssom_custom_property_name(property)
-            .then(|| property.to_owned());
-    }
-    let property = canonical_style_property_name(property);
-    let property = if property == "-webkit-transform" {
-        "transform".to_owned()
-    } else {
-        property
-    };
-    computed_property_is_queryable(&property).then_some(property)
-}
-
 pub(in crate::native_bridge::element::styles) fn style_css_text_for_computed(
     runtime: &PageScriptHost,
     handle: DomHandle,
 ) -> String {
     let _ = (runtime, handle);
     String::new()
-}
-
-pub(in crate::native_bridge::element::styles) fn style_property_names_with_context(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    mode: StyleMode,
-    context: StyleComputationContext,
-) -> Vec<String> {
-    if mode == StyleMode::Computed {
-        return super::super::super::computed_names::computed_property_names(
-            runtime, handle, context,
-        );
-    }
-    runtime
-        .element_inline_style_declaration_state(handle)
-        .map_or_else(Vec::new, |state| {
-            (0..state.block.len())
-                .filter_map(|index| state.block.item(index))
-                .collect()
-        })
 }
 
 pub(in crate::native_bridge::element::styles) fn style_property_count_with_context(

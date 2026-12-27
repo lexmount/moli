@@ -1254,7 +1254,7 @@ fn detached_simple_structural_accessors_use_owner_prototypes() {
   }
   method(HTMLDialogElement.prototype, "show", 0);
   method(HTMLDialogElement.prototype, "showModal", 0);
-  method(HTMLDialogElement.prototype, "close", 1);
+  method(HTMLDialogElement.prototype, "close", 0);
 
   const detachedDoc = document.implementation.createHTMLDocument("");
   for (const [doc, label] of [[document, "live"], [detachedDoc, "detached"]]) {

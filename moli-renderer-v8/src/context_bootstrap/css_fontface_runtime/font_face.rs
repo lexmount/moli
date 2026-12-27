@@ -15,7 +15,7 @@ struct FontFaceObjectDeclaration<'s> {
     #[webapi(slot = FONT_FACE_FAMILY_SLOT)]
     family: String,
     #[webapi(slot = FONT_FACE_SOURCE_SLOT)]
-    source: String,
+    source: Option<String>,
     #[webapi(slot = FONT_FACE_VARIANT_SLOT)]
     variant: String,
     #[webapi(slot = FONT_FACE_LOADED_SLOT)]
@@ -237,9 +237,22 @@ fn font_face_readonly_attribute_getter_callback<'s>(
         }
         return;
     }
-    let value = get_private_value(scope, instance.target(), slot)
-        .unwrap_or_else(|| v8::undefined(scope).into());
-    rv.set(value);
+    // Script faces retain the exact constructor input. Stylesheet faces own
+    // the parsed descriptor and only need CSS text when source is read.
+    if let Some(source) =
+        get_private_value(scope, instance.target(), slot).filter(|value| value.is_string())
+    {
+        rv.set(source);
+        return;
+    }
+    use style_traits::ToCss;
+    let source = super::state::with_descriptors(scope, instance.target(), |descriptors| {
+        descriptors.native.src.as_ref().map(ToCss::to_css_string)
+    })
+    .flatten();
+    if let Some(value) = source.and_then(|text| v8_string(scope, &text)) {
+        rv.set(value.into());
+    }
 }
 
 fn font_face_attribute_setter_callback<'s>(
@@ -311,7 +324,8 @@ pub(crate) fn font_face_matches_descriptor<'s>(
     descriptor: &crate::style_engine::StylesheetFontFaceDescriptor,
 ) -> bool {
     super::state::with_descriptors(scope, face, |current| {
-        std::sync::Arc::ptr_eq(&current.native, descriptor) || &current.native == descriptor
+        std::sync::Arc::ptr_eq(&current.native, descriptor)
+            || crate::font_loading::same_font_face_descriptors(&current.native, descriptor)
     })
     .unwrap_or(false)
 }
@@ -323,15 +337,13 @@ pub(crate) fn new_stylesheet_font_face<'s>(
     descriptors: std::sync::Arc<style::font_face::Descriptors>,
     load: Option<crate::font_loading::FontFaceLoad>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    use style_traits::ToCss;
     let family = descriptors.font_family.as_ref()?.name.to_string();
     let sources = descriptors.src.as_ref()?;
-    let source = sources.to_css_string();
     let load = load.unwrap_or_else(|| {
         let face = moli_layout::WebFontFace::new(&family).with_font_face_descriptors(&descriptors);
         super::loading::new_resource(face, crate::style_engine::native_font_sources(sources))
     });
-    let object = FontFaceObjectDeclaration::new(family, source, "normal".into(), None)
+    let object = FontFaceObjectDeclaration::new(family, None, "normal".into(), None)
         .bind(scope)
         .ok()?;
     let request_context = crate::network_host::capture_font_face_request_context(scope);
@@ -363,9 +375,8 @@ pub(in crate::context_bootstrap) fn font_face_constructor_callback<'s>(
     let this = args.this();
     let (source, sources, binary) = match parsed.source {
         FontFaceConstructorSource::Css(source) => {
-            let sources = moli_css_parse::parse_font_face_sources(&source).map(|sources| {
-                crate::network_host::resolve_font_face_sources(scope, request_context, sources)
-            });
+            let sources =
+                crate::network_host::resolve_font_face_sources(scope, request_context, &source);
             (source, sources, None)
         }
         FontFaceConstructorSource::Binary(value) => {
@@ -392,7 +403,7 @@ pub(in crate::context_bootstrap) fn font_face_constructor_callback<'s>(
     let descriptor =
         moli_layout::WebFontFace::new(moli_css_parse::unquote_css_string(&parsed.family))
             .with_font_face_descriptors(&descriptors.native);
-    FontFaceObjectDeclaration::new(parsed.family, source, variant, None)
+    FontFaceObjectDeclaration::new(parsed.family, Some(source), variant, None)
         .initialize(scope, this)
         .expect("FontFace declaration should initialize object");
     let valid_sources = sources.is_some();

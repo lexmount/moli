@@ -2760,6 +2760,78 @@ async fn focused_display_none_blur_listener_sees_updated_focus_state() {
     assert_eq!(sync_state, "none|true|true");
     assert_eq!(blur_state, "block,true,true|block");
 }
+
+#[tokio::test]
+async fn focused_element_blurs_after_it_becomes_inert() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let url = url::Url::parse("https://dynamic-inert-focus-fixup.test/").unwrap();
+    let mut vm = PageVmTaskExecutorTestHarness::new(url, &loader);
+
+    let direct_sync_state = vm
+        .eval(
+            r#"
+(() => {
+  const html = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || html.appendChild(document.createElement('body'));
+  const wrapper = document.createElement('div');
+  const input = document.createElement('input');
+  wrapper.appendChild(input);
+  body.appendChild(wrapper);
+  globalThis.__dynamicInertFocus = { wrapper, input, blurCount: 0 };
+  input.addEventListener('blur', () => globalThis.__dynamicInertFocus.blurCount++);
+  input.focus();
+  input.inert = true;
+  return [document.activeElement === input, globalThis.__dynamicInertFocus.blurCount].join('|');
+})()
+"#,
+        )
+        .expect("direct inert focus setup should evaluate");
+
+    assert!(
+        vm.run_selected_task_executor_turn(PageSelectedTaskTestSelector::UserInteraction, &loader)
+            .await
+            .expect("direct inert focus-fixup task should run")
+    );
+    let direct_async_state = vm
+        .eval(
+            r#"
+[document.activeElement === document.body, globalThis.__dynamicInertFocus.blurCount].join('|')
+"#,
+        )
+        .expect("direct inert focus-fixup result should evaluate");
+
+    let ancestor_sync_state = vm
+        .eval(
+            r#"
+(() => {
+  const { wrapper, input } = globalThis.__dynamicInertFocus;
+  input.inert = false;
+  input.focus();
+  wrapper.setAttribute('inert', '');
+  return [document.activeElement === input, globalThis.__dynamicInertFocus.blurCount].join('|');
+})()
+"#,
+        )
+        .expect("ancestor inert focus setup should evaluate");
+
+    assert!(
+        vm.run_selected_task_executor_turn(PageSelectedTaskTestSelector::UserInteraction, &loader)
+            .await
+            .expect("ancestor inert focus-fixup task should run")
+    );
+    let ancestor_async_state = vm
+        .eval(
+            r#"
+[document.activeElement === document.body, globalThis.__dynamicInertFocus.blurCount].join('|')
+"#,
+        )
+        .expect("ancestor inert focus-fixup result should evaluate");
+
+    assert_eq!(direct_sync_state, "true|0");
+    assert_eq!(direct_async_state, "true|1");
+    assert_eq!(ancestor_sync_state, "true|1");
+    assert_eq!(ancestor_async_state, "true|2");
+}
 #[test]
 fn scroll_container_focusability_tracks_current_layout() {
     let mut vm = new_storage_test_vm("https://scroll-focusability.test/");
@@ -4644,6 +4716,39 @@ fn child_document_snapshots_expose_declarative_shadow_roots() {
         "true|srcdoc|true||true|write|true||true|NoOpen|true|true|parser"
     );
 }
+
+#[test]
+fn template_shadow_root_reference_target_reflects_a_nullable_dom_string() {
+    let mut vm = new_storage_html_test_vm("https://template-reference-target.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const template = document.createElement('template');
+  const name = 'shadowrootreferencetarget';
+  template.setAttributeNS('urn:other', name, 'foreign');
+  if (template.shadowRootReferenceTarget !== null) return 'absent';
+  template.setAttributeNS(null, name, 'initial');
+  if (template.shadowRootReferenceTarget !== 'initial') return 'from attribute';
+  for (const value of ['', 'a&"雪']) {
+    template.shadowRootReferenceTarget = value;
+    if (template.getAttributeNS(null, name) !== value ||
+        template.shadowRootReferenceTarget !== value) return 'round trip';
+  }
+  for (const value of [null, undefined]) {
+    template.shadowRootReferenceTarget = 'target';
+    template.shadowRootReferenceTarget = value;
+    if (template.hasAttributeNS(null, name) ||
+        template.shadowRootReferenceTarget !== null) return 'removal';
+  }
+  return template.getAttributeNS('urn:other', name);
+})()
+"#,
+        )
+        .expect("template reference target should reflect only the unqualified attribute");
+    assert_eq!(result, "foreign");
+}
+
 #[test]
 fn declarative_shadow_root_reference_target_reflects_template_attribute() {
     let mut vm = new_streamed_parser_test_vm(
@@ -4980,6 +5085,58 @@ fn form_elements_include_face_and_shadow_reference_targets_in_tree_order() {
         "custom-button,owned-input,custom-button-in-shadow;reset-button,nested-input,button-in-shadow;reset-button,new-button-in-shadow,nested-input"
     );
 }
+
+#[test]
+fn button_invoker_properties_reflect_the_host_even_when_its_reference_target_is_missing() {
+    let mut vm = new_parsed_test_vm(
+        "https://shadow-invoker-reflection.test/",
+        "<!doctype html><body></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.createElement('div');
+  host.id = 'host';
+  host.popover = 'auto';
+  const root = host.attachShadow({ mode: 'closed', referenceTarget: 'missing' });
+  const target = document.createElement('div');
+  target.id = 'target';
+  target.popover = 'auto';
+  root.append(target);
+  document.body.append(host);
+  const button = document.createElement('button');
+  document.body.append(button);
+
+  for (const [source, attr, prop] of [
+    [button, 'commandfor', 'commandForElement'],
+    [button, 'interestfor', 'interestForElement'],
+    [button, 'popovertarget', 'popoverTargetElement'],
+  ]) {
+    source.setAttribute(attr, host.id);
+    if (source[prop] !== host) return prop + ' via ID';
+    source[prop] = host;
+    if (source[prop] !== host) return prop + ' via setter';
+    host.remove();
+    if (source[prop] !== null) return prop + ' outside scope';
+    document.body.append(host);
+    if (source[prop] !== host) return prop + ' after reinsertion';
+  }
+
+  button.commandForElement = null;
+  button.click();
+  if (host.matches(':popover-open') || target.matches(':popover-open')) return 'invalid action';
+  root.referenceTarget = 'target';
+  button.click();
+  if (!target.matches(':popover-open') || button.popoverTargetElement !== host) return 'valid action';
+  return 'ok';
+})()
+"#,
+        )
+        .expect("invoker reflection and activation should resolve references separately");
+    assert_eq!(result, "ok");
+}
+
 #[test]
 fn command_events_follow_reference_target_source_path() {
     let mut vm = new_streamed_parser_test_vm(
@@ -5394,7 +5551,7 @@ fn interest_for_element_focus_popover_respects_reference_target_states() {
         )
         .expect("interestForElement focus popover should respect referenceTarget state");
 
-    assert_eq!(result, "false|1|1");
+    assert_eq!(result, "true|1|1");
 }
 #[test]
 fn tab_key_default_action_follows_shadow_slot_focus_order() {
@@ -6138,7 +6295,7 @@ fn command_for_element_popover_respects_reference_target_states() {
         )
         .expect("commandForElement popover should respect referenceTarget state");
 
-    assert_eq!(result, "true|popover|false||1|1");
+    assert_eq!(result, "true|popover|true||1|1");
 }
 #[test]
 fn popover_commands_share_cancelable_activation_steps() {

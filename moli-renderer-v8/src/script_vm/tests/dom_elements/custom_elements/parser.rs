@@ -440,6 +440,11 @@ fn child_parser_inline_close_waits_for_script_to_return() {
         result,
         r#"{"log":["loading:false","tail"],"state":"complete","tail":true}"#
     );
+    vm.drain_pending_child_frame_work_for_test();
+    assert_eq!(
+        vm.eval("frames[0].document.readyState").unwrap(),
+        "complete"
+    );
 }
 
 #[tokio::test]
@@ -458,14 +463,15 @@ async fn child_parser_nested_close_dispatches_readiness_once() {
       d.open();
       globalThis.readiness = [d.readyState];
       d.addEventListener('readystatechange', () => readiness.push(d.readyState));
-      class Close extends w.HTMLElement { connectedCallback() { d.close(); } }
+      d.addEventListener('DOMContentLoaded', () => readiness.push('dcl:' + d.readyState));
+      class Close extends w.HTMLElement { connectedCallback() { d.close(); readiness.push("inner:" + d.readyState); } }
       w.customElements.define('x-close', Close);
-      frame.onload = () => { childParserLoaded = true; };
+      frame.onload = () => { readiness.push('load:' + d.readyState); childParserLoaded = true; };
       d.write('<!doctype html><body><x-close></x-close><p>tail</p>');
       JSON.stringify(readiness);
     "#,
     )
-    .map(|result| assert_eq!(result, r#"["loading","interactive","complete"]"#))
+    .map(|result| assert_eq!(result, r#"["loading","inner:loading","interactive","dcl:interactive","complete","load:complete"]"#))
     .unwrap();
     advance_page_task_executor_until_eval_equals(
         &mut vm,
@@ -477,7 +483,7 @@ async fn child_parser_nested_close_dispatches_readiness_once() {
     .await;
     assert_eq!(
         vm.eval("JSON.stringify(readiness)").unwrap(),
-        r#"["loading","interactive","complete"]"#
+        r#"["loading","inner:loading","interactive","dcl:interactive","complete","load:complete"]"#
     );
 }
 
@@ -510,6 +516,11 @@ fn child_parser_connected_close_finishes_after_outer_insertion() {
         serde_json::json!({
             "log": ["connected", "after-close", "tail"], "tail": true, "state": "complete"
         })
+    );
+    vm.drain_pending_child_frame_work_for_test();
+    assert_eq!(
+        vm.eval("frames[0].document.readyState").unwrap(),
+        "complete"
     );
 }
 

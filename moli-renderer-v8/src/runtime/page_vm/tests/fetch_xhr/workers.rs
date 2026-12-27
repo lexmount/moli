@@ -233,7 +233,7 @@ async fn worker_url_fetch_failure_dispatches_error_event() {
             .expect("worker script failure server should finish");
         assert_eq!(
             error_event,
-            r#"["error",true,true,false,false,false,true,false]"#
+            r#"["error",true,true,false,true,false,true,false]"#
         );
     })
     .await;

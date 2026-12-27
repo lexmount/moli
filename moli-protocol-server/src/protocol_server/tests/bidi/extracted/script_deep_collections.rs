@@ -12,8 +12,12 @@ async fn websocket_bidi_serializes_trusted_collection_members_without_a_count_ca
             const staticList = document.querySelectorAll('img');
             const liveCollection = document.images;
             Object.defineProperty(staticList, 0, {enumerable: true, get() { throw Error('public index'); }});
+            const observer = new MutationObserver(() => {});
+            observer.observe(document.body, {childList: true});
             document.body.insertAdjacentHTML('beforeend', '<img id="second">');
-            return [staticList, liveCollection, new Proxy(staticList, {})];
+            const [record] = observer.takeRecords();
+            observer.disconnect();
+            return [staticList, liveCollection, new Proxy(staticList, {}), record.addedNodes, record.removedNodes];
         })()"#,
     })).await;
     assert_eq!(result["type"], "success", "{result}");
@@ -29,6 +33,15 @@ async fn websocket_bidi_serializes_trusted_collection_members_without_a_count_ca
     );
     assert_eq!(values[1]["value"][1]["value"]["attributes"]["id"], "second");
     assert_eq!(values[2], json!({"type": "proxy"}));
+    assert_eq!(values[3]["type"], "nodelist");
+    assert_eq!(values[3]["value"].as_array().unwrap().len(), 1);
+    assert_eq!(values[3]["value"][0]["value"]["attributes"]["id"], "second");
+    assert_eq!(
+        values[3]["value"][0]["sharedId"],
+        values[1]["value"][1]["sharedId"]
+    );
+    assert_eq!(values[4]["type"], "nodelist");
+    assert_eq!(values[4]["value"], json!([]));
 
     let shallow = send_bidi_command(
         &mut socket,

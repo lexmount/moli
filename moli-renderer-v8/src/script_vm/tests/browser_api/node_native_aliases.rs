@@ -1078,6 +1078,49 @@ fn registered_image_data_wrappers_expose_the_same_mutable_pixel_view() {
 }
 
 #[test]
+fn typed_om_scalar_setters_and_serialization_use_the_same_target() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [new CSSUnitValue(2, 'px'), new CSSKeywordValue('auto')];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const write = (type, key, value, receiver = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).set.call(receiver, value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  const serialize = CSSStyleValue.prototype.toString;
+  assertAlias(read(CSSUnitValue, 'unit') === 'px', 'unit');
+  write(CSSUnitValue, 'value', 3.5);
+  assertAlias(target.value === 3.5 && serialize.call(alias) === '3.5px', 'number');
+  reject(() => write(CSSUnitValue, 'value', Infinity));
+  assertAlias(read(CSSUnitValue, 'value') === 3.5, 'preserve number');
+  const key = nodeAliases[1];
+  write(CSSKeywordValue, 'value', 'none', key);
+  assertAlias(nodeAliasTargets[1].value === 'none' && serialize.call(key) === 'none', 'keyword');
+  reject(() => write(CSSKeywordValue, 'value', '', key));
+  assertAlias(read(CSSKeywordValue, 'value', key) === 'none', 'preserve keyword');
+  reject(() => read(CSSKeywordValue, 'value', alias));
+  reject(() => serialize.call(revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn native_node_alias_results_use_the_canonical_receivers_realm() {
     let mut vm = native_node_alias_test_vm(
         r#"

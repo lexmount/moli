@@ -32,7 +32,7 @@ macro_rules! components {
         #[derive(Clone, Copy, PartialEq, Eq)]
         pub(in crate::context_bootstrap) enum Kind { $($kind,)+ }
 
-        class_templates!(CssTransform, $($spec: $kind, $interface, $object, $prototype, $length);+);
+        class_templates!(stored CssTransform, $($spec: $kind, $interface, $object, $prototype, $length);+);
         $(
             #[derive(WebApiObject)]
             #[webapi(interface = web_api_interfaces::$interface)]

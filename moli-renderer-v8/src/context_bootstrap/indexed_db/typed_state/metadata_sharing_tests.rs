@@ -98,41 +98,39 @@ pub(crate) fn indexed_db_metadata_sharing_probe_for_test<'s>(
             probe.map(&snapshot.stores);
         }
     }
-    for table in indexed_db_handle_tables(scope, database) {
-        let indexes = {
-            let table = table.borrow();
-            for state in table
-                .object_stores
-                .values()
-                .filter_map(std::rc::Weak::upgrade)
-            {
-                let store = state.borrow();
-                if store.database.to_local(scope) == Some(database) {
-                    probe.store_handles += 1;
-                    probe.store_states.push(Rc::downgrade(&state));
-                    probe.store(&store.metadata);
-                }
+    let indexes = {
+        let table = owner.borrow();
+        for state in table
+            .object_stores
+            .values()
+            .filter_map(std::rc::Weak::upgrade)
+        {
+            let store = state.borrow();
+            if store.database.to_local(scope) == Some(database) {
+                probe.store_handles += 1;
+                probe.store_states.push(Rc::downgrade(&state));
+                probe.store(&store.metadata);
             }
-            table
-                .indexes
-                .values()
-                .filter_map(|index| {
-                    let state = index.upgrade()?;
-                    let index = state.borrow();
-                    Some((
-                        index.object_store.to_local(scope)?,
-                        index.info.clone(),
-                        Rc::downgrade(&state),
-                    ))
-                })
-                .collect::<Vec<_>>()
-        };
-        for (store, info, state) in indexes {
-            if indexed_db_object_store_database(scope, store) == Some(database) {
-                probe.index_handles += 1;
-                probe.index_states.push(state);
-                probe.index(&info);
-            }
+        }
+        table
+            .indexes
+            .values()
+            .filter_map(|index| {
+                let state = index.upgrade()?;
+                let index = state.borrow();
+                Some((
+                    index.object_store.to_local(scope)?,
+                    index.metadata.info.clone(),
+                    Rc::downgrade(&state),
+                ))
+            })
+            .collect::<Vec<_>>()
+    };
+    for (store, info, state) in indexes {
+        if indexed_db_object_store_database(scope, store) == Some(database) {
+            probe.index_handles += 1;
+            probe.index_states.push(state);
+            probe.index(&info);
         }
     }
     Some(probe)

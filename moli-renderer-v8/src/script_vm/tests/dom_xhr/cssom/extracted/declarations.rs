@@ -3464,6 +3464,43 @@ fn inline_cssom_uses_the_null_namespace_style_attribute() {
 }
 
 #[test]
+fn borrowed_style_reads_check_receivers_before_property_conversion() {
+    let mut vm = new_storage_html_test_vm("https://borrowed-style-reads.test/");
+    let result = vm.eval(r#"
+        (() => {
+          const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+          for (const [owner, caller] of [[window, child], [child, window]]) {
+            const node = owner.document.createElement('div');
+            const style = node.style;
+            style.cssText = 'padding: 1px 2px 3px 4px; margin: 1px 3px';
+            const get = Object.getPrototypeOf(caller.document.createElement('div').style).getPropertyValue;
+            if (get.call(style, 'padding-left') !== '4px' || style.paddingLeft !== '4px' ||
+                get.call(style, 'margin') !== '1px 3px' || style.length !== 8) return 'inline';
+            const sheet = new owner.CSSStyleSheet();
+            sheet.replaceSync('div { padding-left: 8px }');
+            if (get.call(sheet.cssRules[0].style, 'padding-left') !== '8px') return 'rule';
+            const detached = owner.document.implementation.createHTMLDocument('').createElement('div');
+            detached.style.width = '22%';
+            if (get.call(detached.style, 'width') !== '22%') return 'detached';
+            let count = 0;
+            const key = {toString() { ++count; style.paddingLeft = '9px'; return 'padding-left'; }};
+            for (const bad of [Object.create(Object.getPrototypeOf(style)), node]) {
+              try {
+                get.call(bad, key);
+                return 'accepted';
+              } catch (e) {
+                if (!(e instanceof caller.TypeError) || count !== 0) return 'brand';
+              }
+            }
+            if (get.call(style, key) !== '9px' || count !== 1) return 'conversion';
+          }
+          return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn borrowed_rule_style_getters_keep_the_parent_rule_realm() {
     let mut vm = new_storage_html_test_vm(
         "https://borrowed-rule-style-getters-keep-the-parent-rule-realm.test/",

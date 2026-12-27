@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use style::{
     font_face::FontFaceRule,
     servo_arc::Arc as ServoArc,
@@ -80,7 +80,7 @@ pub(super) struct ActiveWebFontResource {
     /// effective `@font-face` rules. Keeping a strong reference here pins that
     /// allocation until this `ActiveStylesheet` snapshot is reconciled, so a
     /// removed rule cannot release and recycle its address into a false match.
-    /// The rule contents are not read through this field.
+    /// Text source reconciliation reads the immutable rule under its sheet lock.
     rule: ServoArc<Locked<FontFaceRule>>,
     resource: StylesheetLoadBlockingResource,
 }
@@ -131,6 +131,49 @@ impl ActiveStylesheet {
 
     pub(super) fn import_urls(&self) -> &[url::Url] {
         self.import_urls.as_ref()
+    }
+
+    /// Reparsed text gets new rule allocations. Within the same owner, match
+    /// declared values independently of source locations or unrelated edits.
+    /// Consume equal declarations in order so duplicates keep separate slots.
+    fn reuse_text_font_slots(&mut self, previous: &Self) {
+        if self.web_font_resources.is_empty()
+            || previous.web_font_resources.is_empty()
+            || self.source.live_stylesheet_id().is_some()
+            || previous.source.live_stylesheet_id().is_some()
+            || self.source.source_id() != previous.source.source_id()
+        {
+            return;
+        }
+        let mut candidates: HashMap<_, Vec<_>> = HashMap::new();
+        for entry in previous.web_font_resources.iter().rev() {
+            let font = entry.resource.web_font().expect("font resource");
+            candidates
+                .entry(font.resource_key())
+                .or_default()
+                .push(entry);
+        }
+        let old_guard = previous.stylesheet.0.shared_lock.read();
+        let guard = self.stylesheet.0.shared_lock.read();
+        for entry in Arc::make_mut(&mut self.web_font_resources) {
+            let font = entry.resource.web_font().expect("font resource");
+            let Some(bucket) = candidates.get_mut(font.resource_key()) else {
+                continue;
+            };
+            let rule = entry.rule.read_with(&guard);
+            if let Some(index) = bucket.iter().rposition(|candidate| {
+                let old = candidate.rule.read_with(&old_guard);
+                old.descriptor_importance == rule.descriptor_importance
+                    && crate::font_loading::same_font_face_descriptors(
+                        &old.descriptors,
+                        &rule.descriptors,
+                    )
+            }) {
+                entry
+                    .resource
+                    .inherit_registration_slot(&bucket.remove(index).resource);
+            }
+        }
     }
 }
 
@@ -263,7 +306,8 @@ impl ActiveStylesheetCollection {
                         Arc::clone(&previous_entry.import_urls),
                     );
                 }
-                let next_entry = install(source);
+                let mut next_entry = install(source);
+                next_entry.reuse_text_font_slots(&previous_entry);
                 if previous_entry.stylesheet() == next_entry.stylesheet() {
                     in_place_updates.push(ActiveStylesheetInPlaceUpdate {
                         stylesheet: next_entry.stylesheet().clone(),
@@ -306,6 +350,13 @@ fn has_same_installation(previous: &StyloStylesheetSource, next: &StyloStyleshee
     match (previous.adopted_client_id(), next.adopted_client_id()) {
         (Some(previous), Some(next)) => previous == next,
         (Some(_), None) | (None, Some(_)) => false,
+        (None, None)
+            if previous.live_stylesheet_id().is_none()
+                && next.live_stylesheet_id().is_none()
+                && (previous.source_id().is_some() || next.source_id().is_some()) =>
+        {
+            previous.source_id() == next.source_id()
+        }
         (None, None) => previous.has_same_installation_identity(next),
     }
 }

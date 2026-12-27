@@ -2290,6 +2290,7 @@ mod cache_interfaces;
 
 mod dom_token_list_native_receivers;
 
+mod canvas_2d_operations;
 mod canvas_arguments;
 mod canvas_fill_rect;
 mod canvas_paths;
@@ -2324,13 +2325,25 @@ mod document_location_materialization;
 mod document_svg_root;
 mod reporting_observer;
 
+mod svg_hyperlinks;
 mod svg_length_native_receivers;
 
 mod gamepad_interfaces;
 
 mod document_create_event;
+mod dom_conformance;
 mod dom_elements;
 mod dom_exception_proxy_identity;
+mod dom_lifetime;
+mod dom_token_list_values;
+mod encrypted_media_handlers;
+mod input_value_modes;
+mod media_constructor_prototypes;
+mod option_select_values;
+mod svg_href_reflection;
+mod svg_marker_orient;
+mod svg_text_value_lists;
+mod window_handler_ownership;
 
 mod exception_utf16_arguments;
 
@@ -2427,6 +2440,7 @@ mod offline_audio_float;
 mod periodic_wave_interfaces;
 mod post_parse;
 
+mod popup_root_window;
 mod promise_jobs;
 mod queue_microtask;
 
@@ -2559,6 +2573,8 @@ mod streams_sync_protocol;
 mod performance_user_timing;
 
 mod rtc_encoded_frames;
+mod serialization_and_mutation;
+mod wpt_api;
 mod xml_serializer_receivers;
 
 mod hyperlink_audit_owner;
@@ -2574,3 +2590,5 @@ mod svg_legacy_rectangle_contracts;
 mod indexed_db_prototype_handlers;
 
 mod beacon_receiver_owner;
+
+mod child_history_committed_url;

@@ -79,19 +79,9 @@ impl fmt::Display for ObserverMargin {
     }
 }
 
-pub fn normalize_root_margin(value: &str) -> Option<String> {
-    ObserverMargin::parse(value).map(|margin| margin.to_string())
-}
-
-pub fn root_margin_components(value: &str, root_width: f64) -> [f64; 4] {
-    ObserverMargin::parse(value)
-        .unwrap_or_default()
-        .resolve(root_width)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{ObserverMargin, normalize_root_margin, root_margin_components};
+    use super::ObserverMargin;
 
     #[test]
     fn one_parsed_margin_resolves_against_each_clip_width() {
@@ -105,42 +95,57 @@ mod tests {
     fn parser_uses_cssparser_tokens() {
         for value in ["", " \r\n\t\u{c}", "/**/", "/* unclosed", " /**/ \n /**/ "] {
             assert_eq!(
-                normalize_root_margin(value).as_deref(),
-                Some("0px 0px 0px 0px"),
-                "{value:?}",
+                ObserverMargin::parse(value),
+                Some(ObserverMargin::default()),
+                "{value:?}"
             );
         }
-        assert_eq!(
-            normalize_root_margin("10px /*comment*/ 5% 0px -2.5px").as_deref(),
-            Some("10px 5% 0px -2.5px")
-        );
-        assert_eq!(
-            normalize_root_margin("\n1PX\t2px").as_deref(),
-            Some("1px 2px 1px 2px")
-        );
+        for (value, expected) in [
+            ("10px /*comment*/ 5% 0px -2.5px", "10px 5% 0px -2.5px"),
+            ("\n1PX\t2px", "1px 2px 1px 2px"),
+        ] {
+            assert_eq!(ObserverMargin::parse(value).unwrap().to_string(), expected);
+        }
     }
 
     #[test]
     fn parser_rejects_non_margin_tokens() {
         for value in [
-            "0", "+0", "-0", "0.0", "0e0", "1e-50", "1px 0", "0% 0 1px", "\u{a0}", "\u{2003}",
-            "\u{b}", "\u{85}", "\u{2028}", "\u{2029}", "()", "[]", "{}", ")", "]", "}",
+            "0",
+            "+0",
+            "-0",
+            "0.0",
+            "0e0",
+            "1e-50",
+            "1px 0",
+            "0% 0 1px",
+            "\u{a0}",
+            "\u{2003}",
+            "\u{b}",
+            "\u{85}",
+            "\u{2028}",
+            "\u{2029}",
+            "()",
+            "[]",
+            "{}",
+            ")",
+            "]",
+            "}",
+            "calc(1px)",
+            "1px, 2px",
+            "1em",
+            "1px 2px 3px 4px 5px",
         ] {
-            assert_eq!(normalize_root_margin(value), None, "{value:?}");
+            assert!(ObserverMargin::parse(value).is_none(), "{value:?}");
         }
-        assert_eq!(normalize_root_margin("calc(1px)").as_deref(), None);
-        assert_eq!(normalize_root_margin("1px, 2px").as_deref(), None);
-        assert_eq!(normalize_root_margin("1em").as_deref(), None);
-        assert_eq!(
-            normalize_root_margin("1px 2px 3px 4px 5px").as_deref(),
-            None
-        );
     }
 
     #[test]
     fn components_resolve_percentages_against_root_width() {
         assert_eq!(
-            root_margin_components("10px 5% 0px -2.5px", 200.0),
+            ObserverMargin::parse("10px 5% 0px -2.5px")
+                .unwrap()
+                .resolve(200.0),
             [10.0, 10.0, 0.0, -2.5]
         );
     }

@@ -1,13 +1,11 @@
-use crate::content_security_policy::ContentSecurityPolicy;
-
 use moli_owner_queue::{OwnerReadyTaskRoute, OwnerReadyTaskSource};
 
 use crate::{
     native_bridge::WindowExecutionContextIdentity,
     resource_ready::{ReadyPageTask, RendererPageTaskReadyMetadata},
     runtime::{PageOwnerTurnOutcome, RendererDocumentToken},
-    types::{DedicatedWorkerId, SubresourcePolicyContext},
-    worker::{WorkerErrorPhase, WorkerErrorReport, WorkerScriptKind, WorkerScriptSource},
+    types::DedicatedWorkerId,
+    worker::{LoadedWorkerScript, WorkerErrorPhase, WorkerErrorReport},
 };
 
 use super::{RendererOwnerWakeSender, RendererOwnerWakeSource, RendererPageTaskReadySignal};
@@ -72,18 +70,8 @@ pub(crate) enum RendererDedicatedWorkerMessageEvent {
 #[derive(Debug)]
 pub(crate) enum RendererDedicatedWorkerClientEvent {
     ScriptLoaded {
-        script_url: String,
-        script_source: WorkerScriptSource,
-        network_response: Box<crate::protocol_types::NavigationResponse>,
-        script_kind: WorkerScriptKind,
+        script: Box<LoadedWorkerScript>,
         secure_context: bool,
-        response_referrer_policy: Option<String>,
-        network_partition_key: Option<String>,
-        policy_context: SubresourcePolicyContext,
-        content_security_policies: Vec<ContentSecurityPolicy>,
-        content_security_report_only_policies: Vec<ContentSecurityPolicy>,
-        content_security_reporting_endpoints:
-            crate::content_security_policy::ContentSecurityPolicyReportingEndpoints,
     },
     ScriptLoadFailed {
         script_url: String,

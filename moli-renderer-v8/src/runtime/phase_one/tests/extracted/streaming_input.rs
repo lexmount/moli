@@ -30,6 +30,30 @@ fn buffered_html_preload_scan_collects_future_external_scripts_without_importmap
 }
 
 #[test]
+fn preload_scan_ignores_module_and_importmap_keywords_with_surrounding_spaces() {
+    let url = Url::parse("https://example.test/").unwrap();
+    let urls = collect_preloadable_external_script_urls_from_html(
+        &url,
+        r#"
+            <script type=" module" src="/ignored.mjs"></script>
+            <script type="importmap ">{}</script>
+            <script type="Module" src="/early.mjs"></script>
+            <script type="ImportMap">{}</script>
+            <script type="module" src="/late.mjs"></script>
+            <script type=" text/javascript " src="/classic.js"></script>
+        "#,
+    );
+
+    assert_eq!(
+        urls,
+        [
+            url.join("early.mjs").unwrap(),
+            url.join("classic.js").unwrap()
+        ]
+    );
+}
+
+#[test]
 fn incremental_html_preload_scanner_handles_split_script_tag_boundaries() {
     let final_url = Url::parse("https://example.test/docs/page.html").expect("test url");
     let mut scanner = IncrementalHtmlPreloadScanner::new(final_url);
@@ -157,7 +181,7 @@ fn incremental_html_preload_scanner_reports_split_meta_once_and_keeps_collecting
     assert!(finished.script_requests.is_empty());
 }
 #[test]
-fn incremental_html_preload_scanner_ignores_empty_script_src() {
+fn incremental_html_preload_scanner_distinguishes_empty_and_whitespace_script_src() {
     let final_url = Url::parse("https://example.test/docs/page.html").expect("test url");
     let mut scanner = IncrementalHtmlPreloadScanner::new(final_url);
 
@@ -166,10 +190,11 @@ fn incremental_html_preload_scanner_ignores_empty_script_src() {
             .scan_script_chunk("<script src=\"\"></script>")
             .is_empty()
     );
-    assert!(
-        scanner
-            .scan_script_chunk("<script src=\"  \"></script>")
-            .is_empty()
+    assert_eq!(
+        preload_request_urls(
+            scanner.scan_script_chunk("<base href=app.js><script src=\"  \"></script>")
+        ),
+        vec![Url::parse("https://example.test/docs/app.js").unwrap()]
     );
     assert!(scanner.finish_script_scan().is_empty());
 }

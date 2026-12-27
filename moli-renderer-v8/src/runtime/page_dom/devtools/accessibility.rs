@@ -67,8 +67,14 @@ impl PageVm {
     pub(crate) fn accessibility_child_node_payloads_for_node(
         &mut self,
         reference: RendererDomNodeReference,
+        list_marker: bool,
     ) -> Option<RendererAccessibilityPayloadsForObjectId> {
-        self.accessibility_payloads_for_node(reference, AccessibilityRequest::Children)
+        let request = if list_marker {
+            AccessibilityRequest::ListMarkerChildren
+        } else {
+            AccessibilityRequest::Children
+        };
+        self.accessibility_payloads_for_node(reference, request)
     }
 
     pub(crate) fn accessibility_partial_tree_payloads_for_node(

@@ -47,6 +47,10 @@ impl Sha256Context {
     pub fn finish(self) -> [u8; 32] {
         digest_array(self.context.finish())
     }
+
+    pub fn finish_hex(self) -> String {
+        crate::hex_lower(&self.finish())
+    }
 }
 
 impl Default for Sha256Context {
@@ -138,5 +142,10 @@ mod tests {
         context.update(b"a");
         context.update(b"bc");
         assert_eq!(context.finish(), sha256_digest(b"abc"));
+
+        let mut context = Sha256Context::new();
+        context.update(b"ab");
+        context.update(b"c");
+        assert_eq!(context.finish_hex(), sha256_hex(b"abc"));
     }
 }

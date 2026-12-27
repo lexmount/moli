@@ -68,6 +68,15 @@ impl DocumentRuntime {
         self.dom_host.style_viewport()
     }
 
+    /// The parser can run without a Window. Once a Window is installed its
+    /// style world owns the snapshot lifetime, including document.open().
+    pub(crate) fn bind_main_document_media(
+        &mut self,
+        media: Rc<crate::style_engine::media_list::DocumentMedia>,
+    ) {
+        self.dom_host.media = media.into();
+    }
+
     pub(crate) fn stylesheet_media_matches(&self, media: &str) -> bool {
         crate::stylesheet_blocking::StylesheetBlockingReadView::media_query_matches(
             &self.dom_host,

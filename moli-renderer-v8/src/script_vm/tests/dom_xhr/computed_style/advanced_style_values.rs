@@ -75,6 +75,30 @@ fn computed_style_blockifies_legacy_webkit_box_items_until_clamped() {
 }
 
 #[test]
+fn text_size_adjust_computes_before_inheritance() {
+    let mut vm = new_parsed_test_vm(
+        "https://text-size-adjust-computed.test/",
+        r#"<!doctype html>
+        <style>#target { text-size-adjust: calc(10% * sibling-index()); }</style>
+        <section><aside></aside><div id="target"><span id="child"></span></div></section>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+              const target = document.getElementById('target');
+              const child = document.getElementById('child');
+              const read = () => [getComputedStyle(target).textSizeAdjust, getComputedStyle(child).textSizeAdjust];
+              const initial = read();
+              target.before(document.createElement('aside'));
+              return JSON.stringify([initial, read()]);
+            })()"#,
+        )
+        .expect("text-size-adjust computed styles should be readable");
+
+    assert_eq!(result, r#"[["20%","20%"],["30%","30%"]]"#);
+}
+
+#[test]
 fn computed_style_serializes_text_decoration_longhands() {
     let mut vm = new_parsed_test_vm(
         "https://css-text-decoration-computed.test/",
@@ -181,6 +205,42 @@ fn computed_style_serializes_text_decoration_longhands() {
     assert_eq!(
         result,
         "true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|underline from-font rgb(255, 0, 0)|dotted rgba(10, 20, 30, 0.4)|none|from-font|underline from-font rgb(255, 0, 0)|underline|underline overline|underline overline|10px|all|all|start end|wavy|wavy|40px|40px|under right|under right|spelling-error|spelling-error|all|wavy|under right"
+    );
+}
+
+#[test]
+fn computed_decoration_paints_preserve_explicit_inheritance() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-paint.test/",
+        r#"<!doctype html><style>.override { text-decoration-fill: blue !important }</style>
+        <div id="parent"><div id="child"><span></span></div></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        const container = document.querySelector('#parent');
+        const child = container.firstElementChild;
+        const leaf = child.firstElementChild;
+        container.style.cssText = 'text-decoration-fill:red; text-decoration-stroke:lime';
+        const read = el => {
+            const s = getComputedStyle(el);
+            return [s.textDecorationFill, s.textDecorationStroke].join('|');
+        };
+        const values = [read(child)];
+        child.style.cssText = leaf.style.cssText =
+            'text-decoration-fill:inherit; text-decoration-stroke:inherit';
+        values.push(read(child), read(leaf));
+        child.className = 'override';
+        values.push(read(child), read(leaf));
+        child.style.textDecorationStroke = 'unset';
+        values.push(read(leaf));
+        values.join(';')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "match-text|match-text;red|lime;red|lime;rgb(0, 0, 255)|lime;rgb(0, 0, 255)|lime;rgb(0, 0, 255)|match-text"
     );
 }
 
@@ -858,6 +918,36 @@ fn computed_style_serializes_animation_timing_function_css_easing_math() {
         format!(
             "cubic-bezier(0, 0.35, 1, 0)|steps(1, start)|steps(2, jump-none)|{linear}|{linear}"
         )
+    );
+}
+
+#[test]
+fn random_percentage_bounds_are_resolved_against_the_current_container() {
+    let mut vm = new_parsed_test_vm(
+        "https://random-percentage.test/",
+        r#"<!doctype html><div id="host"><div id="probe"></div></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    let actual = vm
+        .eval(
+            r#"(() => {
+                const host = document.getElementById('host');
+                const probe = document.getElementById('probe');
+                probe.style.width = 'random(fixed .5, 50%, 75px)';
+                probe.style.opacity = 'random(fixed .25, 20%, 100%)';
+                const widths = ['200px', '100px', '200px'].map(width => {
+                    host.style.width = width;
+                    return probe.getBoundingClientRect().width;
+                });
+                return JSON.stringify([probe.style.width, widths, getComputedStyle(probe).opacity,
+                    CSS.supports('width', 'random(fixed .5, 1s, 100%)')]);
+            })()"#,
+        )
+        .unwrap();
+    // The lower bound exceeds 75px only in the wider container.
+    assert_eq!(
+        actual,
+        r#"["random(fixed 0.5, 50%, 75px)",[100,62.5,100],"0.4",false]"#
     );
 }
 
@@ -1798,6 +1888,41 @@ fn computed_custom_functions_resolve_shadow_scoped_container_queries() {
 }
 
 #[test]
+fn unmeasured_container_changes_refresh_functions_rules_and_units() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-unmeasured-container.test/",
+        r#"<!doctype html><style>
+        #container { container-type: size; width: 50px; height: 20px; }
+        @function --answer() {
+            result: fallback;
+            @container (width = 100px) { result: equal; }
+            @container (110px <= width <= 140px) { result: range; }
+            @container (height > 20px) { result: high; }
+        }
+        #target { --actual: --answer(); --query: small; margin-left: 5cqw; }
+        @container (width >= 100px) { #target { --query: large; } }
+        </style><div id=container><section><div id=target></div></section></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+    let result = vm.eval(r#"(() => {
+        const style = getComputedStyle(target);
+        const read = () => [style.getPropertyValue('--actual'), style.getPropertyValue('--query'), style.marginLeft].join('/');
+        const readings = [read()];
+        for (const width of [100, 120, 150]) {
+            container.style.width = width + 'px';
+            readings.push(read());
+        }
+        container.style.height = '40px';
+        readings.push(read());
+        return readings.join('|');
+    })()"#).unwrap();
+    assert_eq!(
+        result,
+        "fallback/small/2.5px|equal/large/5px|range/large/6px|fallback/large/7.5px|high/large/7.5px"
+    );
+}
+
+#[test]
 fn computed_custom_functions_match_native_container_ranges_and_cascade_changes() {
     let mut vm = new_parsed_test_vm(
         "https://custom-function-container.test/",
@@ -1909,7 +2034,7 @@ fn custom_function_scope_lookup_preserves_the_retained_style_world() {
 }
 
 #[test]
-fn raw_custom_function_scanner_respects_owner_media_changes() {
+fn custom_function_respects_owner_media_changes() {
     let mut vm = new_parsed_test_vm(
         "https://custom-function-owner-media.test/",
         r#"<!doctype html>
@@ -1954,7 +2079,7 @@ fn raw_custom_function_scanner_respects_owner_media_changes() {
 }
 
 #[test]
-fn raw_custom_function_scanner_filters_shadow_owner_media() {
+fn custom_function_filters_shadow_owner_media() {
     let mut vm = new_parsed_test_vm(
         "https://shadow-custom-function-owner-media.test/",
         "<!doctype html><body></body>",
@@ -2138,4 +2263,71 @@ fn relative_colors_preserve_none_when_origin_and_inheritance_change() {
         )
         .unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn nested_custom_functions_use_the_defining_tree_and_the_elements_variables() {
+    let mut vm = new_parsed_test_vm(
+        "https://function-trees.test/",
+        r#"<!doctype html><div id=host></div>"#,
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const outer = host.attachShadow({mode: 'open'});
+          outer.innerHTML = `<style>
+            @function --a() { result: 24px; }
+            @function --b() { result: --a(); }
+            @function --c() { result: var(--local); }
+          </style><section></section>`;
+          const inner = outer.querySelector('section').attachShadow({mode:'open'});
+          inner.innerHTML = `<style>
+            @function --a() { result: --b(); }
+            @function --d() { result: inner; }
+            div { --sample: --b() --a() --c(); --local: --d(); width: --b(); }
+          </style><div></div>`;
+          const target = inner.querySelector("div");
+          const computed = getComputedStyle(target);
+          return [computed.getPropertyValue('--sample'), String(target.computedStyleMap().get('--sample')), computed.width].join('|');
+        })()
+    "#).unwrap();
+    assert_eq!(result, "24px 24px inner|24px 24px inner|24px");
+}
+
+#[test]
+fn custom_function_rules_follow_native_cascade_and_live_cssom_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://function-rules.test/",
+        r#"<!doctype html><style id=owner>
+          @layer base, override;
+          @layer override { @function --answer() { result: override; } }
+          @layer base { @function --answer() { result: base; } }
+          @media print { @function --answer() { result: print; } }
+          @function --loop() { result: --loop(); }
+          @function --missing() {}
+          #target {
+            --value: var(--fallback, --answer());
+            --recursive: --loop();
+            --empty: --missing();
+            --valid: var(--recursive, safe) var(--empty, fallback);
+          }
+        </style><div id=target></div>"#,
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const sheet = owner.sheet;
+          const style = getComputedStyle(target);
+          const map = target.computedStyleMap();
+          const read = () => [style.getPropertyValue('--value'), String(map.get('--value'))].join('/');
+          const values = [read(), style.getPropertyValue('--valid')];
+          const index = sheet.insertRule('@function --answer() { result: new; }', sheet.cssRules.length);
+          values.push(sheet.cssRules[index].cssText, read());
+          sheet.deleteRule(index);
+          values.push(read());
+          return values.join('|');
+        })()
+    "#).unwrap();
+    assert_eq!(
+        result,
+        "override/override|safe fallback|@function --answer() { result: new; }|new/new|override/override"
+    );
 }

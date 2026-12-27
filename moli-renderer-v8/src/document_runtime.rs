@@ -852,6 +852,7 @@ pub(crate) struct ParserScriptStartPosition {
 #[derive(Debug)]
 struct LiveRuntimeDomHost {
     dom_host: DomHost,
+    media: std::cell::OnceCell<Rc<crate::style_engine::media_list::DocumentMedia>>,
     emulated_media: crate::protocol_types::EmulatedMediaOverrides,
     configured_viewport_surface: Option<crate::protocol_types::ViewportSurface>,
     viewport_surface: std::cell::Cell<Option<crate::protocol_types::ViewportSurface>>,
@@ -877,6 +878,7 @@ impl LiveRuntimeDomHost {
     fn from_dom_host(dom_host: DomHost) -> Self {
         Self {
             dom_host,
+            media: Default::default(),
             emulated_media: Default::default(),
             configured_viewport_surface: None,
             viewport_surface: std::cell::Cell::new(None),
@@ -1337,6 +1339,9 @@ impl super::planning::ParserPlanningReadView for LiveRuntimeDomHost {
 
 impl super::stylesheet_blocking::StylesheetBlockingReadView for LiveRuntimeDomHost {
     fn media_query_matches(&self, media: &str) -> bool {
+        if media.is_empty() {
+            return true;
+        }
         let host = self.borrow();
         let handle = host.document_handle();
         let document = host
@@ -1346,13 +1351,10 @@ impl super::stylesheet_blocking::StylesheetBlockingReadView for LiveRuntimeDomHo
         let environment =
             crate::style_engine::StyloStyleEnvironment::from_emulated_media(&self.emulated_media)
                 .for_document(host, Some(handle));
-        crate::style_engine::media_list::evaluate_media_query_list_with_context(
-            media,
-            environment,
-            self.style_viewport(),
-            document.base_url(),
-            document.quirks_mode(),
-        )
+        let state = self.media.get_or_init(Rc::default);
+        let device = state.device(self.style_viewport(), environment, document.quirks_mode());
+        let queries = state.media_attribute(media, document.base_url(), device.quirks_mode());
+        moli_css_parse::media_list_matches(&queries, &device)
     }
     fn stylesheet_element(
         &self,
@@ -1528,7 +1530,18 @@ mod tests {
             .expect("a nonmatching stylesheet must still have a load operation")
             .is_blocking()
         };
+        assert!(runtime.stylesheet_media_matches(""));
+        assert!(runtime.dom_host.media.get().is_none());
+        let engine = crate::style_engine::MoliStyleEngine::new();
+        let media = engine.document_media(runtime.dom_host.document_handle());
+        runtime.bind_main_document_media(media.clone());
         assert!(blocks(&runtime));
+        let first = media.current_device_for_test().unwrap();
+        assert!(runtime.stylesheet_media_matches("screen"));
+        assert!(std::rc::Rc::ptr_eq(
+            &first,
+            &media.current_device_for_test().unwrap()
+        ));
         runtime.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
             inner_width: 320,
             inner_height: 200,
@@ -1536,6 +1549,10 @@ mod tests {
             ..Default::default()
         }));
         assert!(!blocks(&runtime));
+        assert!(!std::rc::Rc::ptr_eq(
+            &first,
+            &media.current_device_for_test().unwrap()
+        ));
         runtime.dom_host.set_attribute(
             link,
             "media",

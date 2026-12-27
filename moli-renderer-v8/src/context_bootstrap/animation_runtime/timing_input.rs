@@ -1,6 +1,6 @@
 use super::throw_type_error;
 use crate::{animation_model::Easing, webidl};
-use moli_animation::{CssTime, EffectDuration, FillMode};
+use moli_animation::{CssTime, EffectDuration, FillMode, PlaybackDirection};
 
 #[derive(Default, webidl::WebIdlDictionary)]
 #[webidl(prefix = "OptionalEffectTiming")]
@@ -22,7 +22,7 @@ struct TimingOptions {
 
 pub(super) struct TimingPatch {
     pub(super) delay: Option<CssTime>,
-    pub(super) direction: Option<String>,
+    pub(super) direction: Option<PlaybackDirection>,
     pub(super) duration: Option<EffectDuration>,
     pub(super) easing: Option<Easing>,
     pub(super) end_delay: Option<CssTime>,
@@ -129,12 +129,18 @@ fn validate_options(
         throw_type_error(scope, "Iteration values must be non-negative");
         return None;
     }
-    if options.direction.as_ref().is_some_and(|v| {
-        !matches!(
-            v.as_str(),
-            "normal" | "reverse" | "alternate" | "alternate-reverse"
-        )
-    }) || options.fill.as_ref().is_some_and(|v| {
+    let direction = match options.direction.as_deref() {
+        None => None,
+        Some("normal") => Some(PlaybackDirection::Normal),
+        Some("reverse") => Some(PlaybackDirection::Reverse),
+        Some("alternate") => Some(PlaybackDirection::Alternate),
+        Some("alternate-reverse") => Some(PlaybackDirection::AlternateReverse),
+        Some(_) => {
+            throw_type_error(scope, "Invalid effect timing keyword");
+            return None;
+        }
+    };
+    if options.fill.as_ref().is_some_and(|v| {
         !matches!(
             v.as_str(),
             "none" | "auto" | "backwards" | "forwards" | "both"
@@ -147,7 +153,7 @@ fn validate_options(
         |milliseconds| CssTime::from_seconds(milliseconds / 1000.0).unwrap_or_default();
     Some(TimingPatch {
         delay: options.delay.map(to_css_time),
-        direction: options.direction,
+        direction,
         duration: options.duration.map(|duration| duration.0),
         easing,
         end_delay: options.end_delay.map(to_css_time),
