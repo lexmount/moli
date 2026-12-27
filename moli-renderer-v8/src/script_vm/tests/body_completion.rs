@@ -150,3 +150,37 @@ async fn body_completion_tasks_reach_popups_opened_by_child_windows() {
     assert_eq!(result["total"], 12, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
 }
+
+#[tokio::test]
+async fn connected_prefetch_events_follow_request_completion() {
+    let server = super::body_completion_http::body_network_server().await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = new_storage_page_task_executor_test_vm_with_loader(
+        &format!("{}/document.html", server.origin),
+        &loader,
+    );
+    page.eval(
+        r#"
+        const events = [];
+        for (const [name, href] of [
+          ['empty', ''], ['invalid', 'http://['],
+          ['404', '/missing?status=404'], ['500', '/failure?status=500']
+        ]) {
+          const link = document.createElement('link');
+          link.rel = 'prefetch';
+          link.href = href;
+          link.onload = link.onerror = e => events.push(name + ':' + e.type);
+          document.head.appendChild(link);
+        }
+        "#,
+    )
+    .expect("append prefetch links");
+    advance_page_task_executor_until_eval_equals(
+        &mut page,
+        &loader,
+        "events.sort().join('|')",
+        "404:load|500:load",
+        "only valid prefetch URLs should produce events",
+    )
+    .await;
+}
