@@ -64,6 +64,14 @@ impl PageScriptHost {
             .accept_current_main_link_event_owner(owner, element)
     }
 
+    pub(crate) fn connected_style_document_realm(
+        &self,
+        owner: FrameDocumentTaskOwner,
+    ) -> Option<crate::frame_owner_model::FrameRealmId> {
+        self.frame_owner_store
+            .current_materialized_realm_id_for_document_task_owner(owner)
+    }
+
     pub(crate) fn style_load_event_is_current(
         &self,
         binding: DocumentStyleLoadEventBinding,

@@ -2118,6 +2118,31 @@ impl ScriptVm {
         &mut self,
         ready: crate::document_runtime::ReadyConnectedStyleLoad,
     ) -> bool {
+        if let Some(owner) = ready.windowless_style_creator()
+            && Some(owner)
+                != self
+                    ._context_host
+                    .borrow()
+                    .current_main_document_task_owner()
+        {
+            let realm = self
+                ._context_host
+                .borrow()
+                .connected_style_document_realm(owner);
+            let Some(realm) = realm else {
+                return false;
+            };
+            return self
+                .with_frame_realm_document_scope(realm, |scope, host_ptr, document_runtime| {
+                    Ok(document_runtime.dispatch_pending_style_load(scope, host_ptr, ready))
+                })
+                .unwrap_or_else(|error| {
+                    self.record_runtime_warning(format_args!(
+                        "child style handler dispatch failed: {error}"
+                    ));
+                    false
+                });
+        }
         if self.current_main_world().is_none() {
             let host_ptr = (*self._context_host).as_ptr();
             if ready

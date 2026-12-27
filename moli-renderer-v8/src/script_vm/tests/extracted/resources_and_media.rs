@@ -332,6 +332,100 @@ async fn ownerless_stylesheet_terminal_installs_for_a_late_link_client() {
         "load"
     );
 }
+
+#[test]
+fn windowless_style_events_follow_processing_without_delaying_the_creator() {
+    let mut vm = new_parsed_test_vm(
+        "https://style-events.test/",
+        "<!doctype html><head></head><body></body>",
+    );
+    let creator = vm.current_main_document_task_owner().unwrap();
+    vm.eval(
+        r#"
+        const doc = document.implementation.createHTMLDocument();
+        const events = [];
+        function observe(node, name) {
+            node.onload = node.onerror = e => events.push(name + ':' + e.type);
+        }
+        const style = doc.createElement('style');
+        observe(style, 'style');
+        style.textContent = 'p { color: red }';
+        const container = doc.createElement('div');
+        container.append(style);
+        const link = doc.createElement('link');
+        observe(link, 'link');
+        link.rel = 'stylesheet';
+        link.href = 'data:text/css,p{}';
+        doc.head.append(link);
+        "#,
+    )
+    .unwrap();
+    assert!(!vm.apply_next_connected_style_event_body_for_test());
+    vm.eval(
+        r#"
+        doc.body.append(container);
+        const observer = new MutationObserver(() => {});
+        observer.observe(style, {childList: true});
+        style.textContent = '@import "/sheet.css";';
+        style.textContent = '@import "https://style-events.test/sheet.css";';
+        const records = observer.takeRecords();
+        style.remove();
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("events.length").unwrap(), "0");
+    // Each replacement produces a single childList record, even though
+    // removing the old text and inserting the new text both update the sheet.
+    assert_eq!(
+        vm.eval("records.map(r => r.removedNodes.length + '/' + r.addedNodes.length).join(',')")
+            .unwrap(),
+        "1/1,1/1"
+    );
+    assert_eq!(
+        vm.current_main_document_has_style_load_event_delay(creator),
+        Some(false)
+    );
+    for expected in [
+        "style:load",  // Initial connection.
+        "style:load",  // Remove the original text.
+        "style:load",  // Insert the relative import.
+        "style:load",  // Remove the relative import.
+        "style:error", // Insert the absolute import.
+    ] {
+        assert!(vm.apply_next_connected_style_event_body_for_test());
+        assert_eq!(vm.eval("events.shift()").unwrap(), expected);
+    }
+    assert!(!vm.apply_next_connected_style_event_body_for_test());
+}
+
+#[test]
+fn windowless_style_events_use_the_owner_documents_creator() {
+    let mut vm = new_parsed_test_vm(
+        "https://style-events.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    vm.eval(
+        r#"
+        const child = document.querySelector('iframe').contentWindow;
+        const doc = child.document.implementation.createHTMLDocument();
+        const style = document.createElement('style');
+        const events = [];
+        style.onload = e => events.push([e.target === style, e instanceof child.Event]);
+        style.type = 'text/plain';
+        doc.head.append(style);
+        "#,
+    )
+    .unwrap();
+    materialize_single_child_default_realm_for_test(&mut vm, "windowless style creator");
+    assert!(!vm.apply_next_connected_style_event_body_for_test());
+    vm.eval("style.removeAttribute('type')").unwrap();
+    assert!(vm.apply_next_connected_style_event_body_for_test());
+    assert_eq!(vm.eval("JSON.stringify(events)").unwrap(), "[[true,true]]");
+    vm.eval("document.querySelector('iframe').remove(); style.textContent = 'body {}';")
+        .unwrap();
+    assert!(!vm.apply_next_connected_style_event_body_for_test());
+}
+
 #[test]
 fn connected_stylesheet_plan_commits_its_lease_before_same_turn_apply() {
     let mut vm = new_parsed_test_vm(

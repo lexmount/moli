@@ -1,6 +1,8 @@
 use std::sync::{Arc, OnceLock};
 
-use crate::frame_owner_model::{DocumentLinkEventOwner, DocumentStyleLoadEventBinding};
+use crate::frame_owner_model::{
+    DocumentLinkEventOwner, DocumentStyleLoadEventBinding, FrameDocumentTaskOwner,
+};
 use crate::module_runtime::{NativeModulepreloadFetchStart, NativeModulepreloadLinkClient};
 use crate::style_engine::OwnerStyleSheetSource;
 use crate::stylesheet_blocking::{
@@ -37,6 +39,10 @@ pub(crate) struct ReadyConnectedStyleLoad {
 #[derive(Debug, Clone)]
 pub(in crate::document_runtime) enum ReadyConnectedStyleLoadOperation {
     Connected(Arc<ConnectedLoadOperation>),
+    WindowlessStyle {
+        element: DomHandle,
+        creator: FrameDocumentTaskOwner,
+    },
     StylesheetLink(Arc<StylesheetLinkClient>),
     NativeModulepreload(Arc<NativeModulepreloadLinkClient>),
 }
@@ -70,6 +76,17 @@ impl ReadyConnectedStyleLoad {
         }
     }
 
+    pub(super) fn for_windowless_style(
+        element: DomHandle,
+        creator: FrameDocumentTaskOwner,
+        successful: bool,
+    ) -> Self {
+        Self {
+            successful,
+            operation: ReadyConnectedStyleLoadOperation::WindowlessStyle { element, creator },
+        }
+    }
+
     pub(in crate::document_runtime) fn for_stylesheet_link(
         load: Arc<StylesheetLinkClient>,
         successful: bool,
@@ -90,9 +107,17 @@ impl ReadyConnectedStyleLoad {
         }
     }
 
+    pub(crate) fn windowless_style_creator(&self) -> Option<FrameDocumentTaskOwner> {
+        match &self.operation {
+            ReadyConnectedStyleLoadOperation::WindowlessStyle { creator, .. } => Some(*creator),
+            _ => None,
+        }
+    }
+
     pub(crate) fn owner(&self) -> DomHandle {
         match &self.operation {
             ReadyConnectedStyleLoadOperation::Connected(operation) => operation.owner,
+            ReadyConnectedStyleLoadOperation::WindowlessStyle { element, .. } => *element,
             ReadyConnectedStyleLoadOperation::StylesheetLink(load) => load.owner(),
             ReadyConnectedStyleLoadOperation::NativeModulepreload(client) => client.owner(),
         }
@@ -108,13 +133,17 @@ impl ReadyConnectedStyleLoad {
                 operation.load_event_binding()
             }
             ReadyConnectedStyleLoadOperation::StylesheetLink(load) => load.load_event_binding(),
-            ReadyConnectedStyleLoadOperation::NativeModulepreload(_) => None,
+            ReadyConnectedStyleLoadOperation::WindowlessStyle { .. }
+            | ReadyConnectedStyleLoadOperation::NativeModulepreload(_) => None,
         }
     }
 
     pub(crate) fn element_kind(&self) -> ConnectedStyleEventElementKind {
         match &self.operation {
             ReadyConnectedStyleLoadOperation::Connected(operation) => operation.element_kind(),
+            ReadyConnectedStyleLoadOperation::WindowlessStyle { .. } => {
+                ConnectedStyleEventElementKind::Style
+            }
             ReadyConnectedStyleLoadOperation::StylesheetLink(_)
             | ReadyConnectedStyleLoadOperation::NativeModulepreload(_) => {
                 ConnectedStyleEventElementKind::Link
