@@ -72,6 +72,42 @@
       fill(p);
       return pixel(20, 20) === 255 && pixel(60, 60) === 0;
     });
+    check('roundRect reentrant dictionary conversion precedes path transform', () => {
+      clear();
+      const order = [];
+      cp.roundRect.call(ctx, 0, 0, 40, 40, {
+        get [Symbol.iterator]() {
+          order.push('iterator');
+        },
+        get w() {
+          order.push('w');
+          return 1;
+        },
+        get x() {
+          order.push('x');
+          ctx.rect(5, 5, 5, 5);
+          ctx.translate(50, 0);
+          return 20;
+        },
+        get y() {
+          order.push('y');
+          return 20;
+        },
+        get z() {
+          order.push('z');
+          return 0;
+        },
+      });
+      ctx.resetTransform();
+      ctx.fill();
+      return (
+        order.join() === 'iterator,w,x,y,z' &&
+        pixel(6, 6) === 255 &&
+        pixel(20, 20) === 0 &&
+        pixel(51, 1) === 0 &&
+        pixel(70, 20) === 255
+      );
+    });
     return checks;
   };
   const child = document.getElementById('child').contentWindow;
