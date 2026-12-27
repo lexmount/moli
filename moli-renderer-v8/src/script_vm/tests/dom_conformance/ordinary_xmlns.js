@@ -150,6 +150,28 @@
             node => {},
             `<p:root xmlns:p="urn:element" xmlns="${escaped}"/>`,
           ],
+          [
+            'nested-reset',
+            null,
+            'root',
+            node => {
+              const parent = doc.createElementNS('urn:element', 'parent');
+              parent.appendChild(node);
+              return parent;
+            },
+            `<parent xmlns="urn:element"><root xmlns="" xmlns="${escaped}"/></parent>`,
+          ],
+          [
+            'nested-same',
+            'urn:element',
+            'root',
+            node => {
+              const parent = doc.createElementNS('urn:element', 'parent');
+              parent.appendChild(node);
+              return parent;
+            },
+            `<parent xmlns="urn:element"><root xmlns="${escaped}"/></parent>`,
+          ],
         ];
         for (const [scenario, ns, qualifiedName, setup, expected] of scenarios) {
           const node = doc.createElementNS(ns, qualifiedName);
