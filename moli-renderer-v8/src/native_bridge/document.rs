@@ -217,9 +217,9 @@ pub(in crate::native_bridge::document) use detached_objects::*;
 pub(crate) use detached_objects::{
     DetachedDocumentBuildContext, build_detached_cdata_section_object,
     build_detached_document_object_from_dom_host_with_content_type, build_inert_document,
-    detached_node_is_connected, detached_record_native_tree_mutations,
-    read_detached_native_attribute, read_detached_native_attribute_names,
-    read_detached_native_attribute_snapshot, read_detached_native_has_attribute,
+    detached_record_native_tree_mutations, read_detached_native_attribute,
+    read_detached_native_attribute_names, read_detached_native_attribute_snapshot,
+    read_detached_native_has_attribute,
     remove_detached_native_attribute_ns_appending_to_current_reaction_queue,
     write_detached_native_attribute_appending_to_current_reaction_queue,
     write_detached_native_attribute_ns_appending_to_current_reaction_queue,

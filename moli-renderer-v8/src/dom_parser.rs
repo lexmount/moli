@@ -453,7 +453,7 @@ pub(crate) fn browsing_context_document_uses_xml_parser(
     path.ends_with(".xml") || path.ends_with(".xhtml") || path.ends_with(".svg")
 }
 
-struct ForeignNodeSlot;
+pub(crate) struct ForeignNodeSlot;
 
 impl CachedPrivateSlot for ForeignNodeSlot {
     const NAME: &'static str = "__moliDomParserForeignNode";
