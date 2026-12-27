@@ -172,6 +172,23 @@
     Array.from(decodedContext.getImageData(0, 0, 1, 1).data).join() === '0,0,0,255',
   );
   jpegBitmap.close();
+  for (const quality of [
+    0,
+    1,
+    NaN,
+    Infinity,
+    '0.2',
+    {
+      valueOf() {
+        throw new Error('quality converted');
+      },
+    },
+  ]) {
+    check(
+      'JPEG quality accepts IDL any without coercion',
+      (await exportCanvas(jpegCanvas, 'image/jpeg', quality)).type === 'image/jpeg',
+    );
+  }
   const failed = rows.find((row) => !row.passed);
   if (failed) throw new Error(JSON.stringify(failed));
   return rows.length;
