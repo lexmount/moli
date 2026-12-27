@@ -88,6 +88,20 @@
               Object.getPrototypeOf(nested) === prototype,
             { reads },
           );
+          const sentinel = {};
+          const throwing = new Proxy(w.Function(), {
+            get(target, key, receiver) {
+              if (key === 'prototype') throw sentinel;
+              return Reflect.get(target, key, receiver);
+            },
+          });
+          let thrown;
+          try {
+            Reflect.construct(C, args(w), throwing);
+          } catch (error) {
+            thrown = error;
+          }
+          check(`${realm}/${name}/prototype-exception`, thrown === sentinel);
         } catch (error) {
           check(`${realm}/${name}/setup`, false, String(error));
         }
