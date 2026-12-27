@@ -90,6 +90,7 @@ pub(super) struct BitmapOptions {
 pub(super) struct BitmapParameters {
     pub(super) crop: Option<[i32; 4]>,
     pub(super) options: BitmapOptions,
+    pub(super) origin_clean: bool,
 }
 
 impl BitmapParameters {
@@ -186,6 +187,7 @@ impl BitmapParameters {
             height: output_height,
             pixels,
             premultiplied,
+            origin_clean: self.origin_clean,
         })
     }
 }

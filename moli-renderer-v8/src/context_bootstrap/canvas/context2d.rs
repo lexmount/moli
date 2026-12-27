@@ -1952,7 +1952,7 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
                 width,
                 height,
                 (f64::from(width), f64::from(height)),
-                true,
+                canvas_like_origin_clean(scope, source),
             )
         } else {
             let Some(storage) = canvas_like_pixels(scope, source) else {

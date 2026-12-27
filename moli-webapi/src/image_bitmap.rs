@@ -86,7 +86,11 @@ pub fn snapshot_image_bitmap<'s>(
         return None;
     }
     let bitmap = build_image_bitmap_object(scope, width, height)?;
-    for slot in [IMAGE_BITMAP_PIXELS_SLOT, IMAGE_BITMAP_PREMULTIPLIED_SLOT] {
+    for slot in [
+        IMAGE_BITMAP_PIXELS_SLOT,
+        IMAGE_BITMAP_PREMULTIPLIED_SLOT,
+        crate::canvas_context_values::CANVAS_ORIGIN_CLEAN_SLOT,
+    ] {
         if let Some(value) = get_private_value(scope, source, slot) {
             set_private_value(scope, bitmap, slot, value);
         }

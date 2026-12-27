@@ -663,8 +663,14 @@ fn draw_image_reads_resized_source_after_all_coordinate_conversions() {
               try { ctx.drawImage({}, x, 0); return 'source'; }
               catch (e) { if (!(e instanceof TypeError) || calls !== 3) return 'brand'; }
               const offscreen = new OffscreenCanvas(1, 1);
-              offscreen.getContext('2d');
+              const off = offscreen.getContext('2d');
+              off.fillStyle = 'red';
+              off.fillRect(0, 0, 1, 1);
               const bitmap = offscreen.transferToImageBitmap();
+              off.fillStyle = 'green';
+              off.fillRect(0, 0, 1, 1);
+              ctx.drawImage(bitmap, 0, 0);
+              if (ctx.getImageData(0, 0, 1, 1).data[0] !== 255) return 'lost bitmap pixels';
               for (const invalid of [new Proxy(bitmap, {}), Object.create(ImageBitmap.prototype)]) {
                 try { ctx.drawImage(invalid, x, 0); return 'false source'; }
                 catch (e) { if (!(e instanceof TypeError) || calls !== 3) return 'source check'; }
