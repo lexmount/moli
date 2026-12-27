@@ -238,6 +238,29 @@
           );
         }
       }
+      const rejected = { name: 'NamespaceError', code: 14, realm: true };
+      record(
+        `${ownerName}/${docName}/reject-null-namespace-set`,
+        () => doc.createElementNS(null, 'root').setAttributeNS(null, 'xmlns', 'value'),
+        rejected,
+        owner,
+      );
+      record(
+        `${ownerName}/${docName}/reject-null-namespace-create`,
+        () => doc.createAttributeNS(null, 'xmlns'),
+        rejected,
+        owner,
+      );
+      const control = doc.createElementNS(null, 'root');
+      control.setAttributeNS(xmlnsNS, 'xmlns', 'urn:discarded');
+      for (const [calleeName, callee] of realms) {
+        record(
+          `${ownerName}/${docName}/${calleeName}/actual-declaration`,
+          () => new callee.XMLSerializer().serializeToString(control),
+          '<root/>',
+          callee,
+        );
+      }
     }
   }
   frame.remove();
