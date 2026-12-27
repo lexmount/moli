@@ -280,17 +280,25 @@ async fn markdown_preserves_inactive_panel_slots_without_hidden_siblings() {
             document.body.innerHTML = `<main>
               <x-panel role="tabpanel"><p>Business details<span hidden>Draft</span></p></x-panel>
               <x-other><p>Private widget</p></x-other>
+              <x-find role="tabpanel"><p>Result</p></x-find>
+              <x-mixed role="tabpanel">
+                <nav>Hidden links</nav><div><p>Body</p><span role="menu">Tools</span></div>
+              </x-mixed>
+              <x-visible role="tabpanel"><nav>Public links</nav></x-visible>
               <x-hidden role="tabpanel" style="display:none"><p>Summary</p></x-hidden>
               <x-actions role="tabpanel">
                 <p>Article</p><span slot="links">Menu</span><span slot="tools">Options</span>
               </x-actions>
             </main>`;
+            document.querySelector("x-find").attachShadow({mode:"open"}).innerHTML =
+              '<section hidden="until-found"><p>Title</p><slot></slot></section>';
+            document.querySelector("x-visible").attachShadow({mode:"open"}).innerHTML = '<slot></slot>';
             document.querySelector("x-hidden").attachShadow({mode:"open"}).innerHTML =
               '<p>Heading</p><slot></slot><slot name="empty"><p>Note</p></slot>';
             document.querySelector("x-actions").attachShadow({mode:"open"}).innerHTML =
               '<slot></slot><nav hidden><slot name="links"></slot></nav>' +
               '<dialog hidden><slot name="tools"></slot></dialog>';
-            for (const el of document.querySelectorAll("x-panel,x-other")) {
+            for (const el of document.querySelectorAll("x-panel,x-other,x-mixed")) {
               el.attachShadow({mode:"open"}).innerHTML =
                 '<div style="display:none"><aside>Unrelated</aside><slot></slot></div>';
             }
@@ -301,7 +309,7 @@ async fn markdown_preserves_inactive_panel_slots_without_hidden_siblings() {
         assert_eq!(
             output.split_whitespace().collect::<Vec<_>>(),
             [
-                "Business", "details", "Heading", "Summary", "Note", "Article"
+                "Business", "details", "Title", "Result", "Body", "Public", "links", "Heading", "Summary", "Note", "Article"
             ]
         );
     })

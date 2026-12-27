@@ -114,7 +114,7 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
             .iter()
             .filter_map(|id| targets.get(id).copied())
             .collect();
-        let mut slot_hosts = HashMap::new();
+        let mut panel_slots = HashSet::new();
         for &(node, _) in styles {
             let panel =
                 Dom::attribute(dom, node, "role").is_some_and(|role| has_role(role, "tabpanel"));
@@ -131,10 +131,8 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                     if let Some(slot) = dom.parent_node(child)
                         && slot != node
                         && matches!(dom.node_kind(slot), NodeKind::Element("slot"))
-                        && content_context(dom, slot)
                     {
-                        disclosure_roots.insert(slot);
-                        slot_hosts.insert(slot, node);
+                        panel_slots.insert(slot);
                     }
                 }
             }
@@ -145,14 +143,15 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                 (values.display == Some(Display::None) || values.hides_contents).then_some(*node)
             })
             .collect();
+        panel_slots.retain(|&slot| !hidden_nodes.contains(&slot) && content_context(dom, slot));
         let mut disclosure_paths = HashSet::new();
-        for &target in &disclosure_roots {
+        for &target in disclosure_roots.iter().chain(&panel_slots) {
             let mut chain = Vec::new();
             let mut current = dom.parent_node(target);
             while let Some(node) = current {
-                // The panel has its own disclosure path. Marking it as a
-                // wrapper for a slot would suppress the panel's other content.
-                if slot_hosts.get(&target) == Some(&node) {
+                // Existing disclosure roots retain all their content, not
+                // just the branch leading to the assigned slot.
+                if panel_slots.contains(&target) && disclosure_roots.contains(&node) {
                     break;
                 }
                 chain.push(node);
@@ -162,6 +161,7 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                 disclosure_paths.extend(chain.into_iter().take(last_hidden + 1));
             }
         }
+        let mut restored_content = HashSet::new();
         let mut visibility_modes = HashMap::new();
         let mut source_regions = HashSet::new();
         let mut hidden_contents = HashSet::new();
@@ -217,7 +217,17 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                     self.override_attribute(node, "checked", element.checked().then(String::new));
                 }
             }
-            let disclosure_root = disclosure_roots.contains(&node);
+            let parent_is_disclosure_path = dom
+                .parent_node(node)
+                .is_some_and(|parent| disclosure_paths.contains(&parent));
+            let restored_slot = parent_is_disclosure_path && panel_slots.contains(&node);
+            let restored_child = dom
+                .parent_node(node)
+                .is_some_and(|p| restored_content.contains(&p));
+            if restored_slot || restored_child {
+                restored_content.insert(node);
+            }
+            let disclosure_root = restored_slot || disclosure_roots.contains(&node);
             let disclosure_path = disclosure_paths.contains(&node);
             let hides_contents =
                 values.hides_contents && !in_source && !disclosure_root && !disclosure_path;
@@ -227,9 +237,6 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                 hidden_contents.insert(node);
                 self.invisible.insert(node);
             }
-            let parent_is_disclosure_path = dom
-                .parent_node(node)
-                .is_some_and(|parent| disclosure_paths.contains(&parent));
             if disclosure_path {
                 self.invisible.insert(node);
             }
@@ -266,6 +273,7 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                     NodeKind::Element("tr" | "thead" | "tbody" | "tfoot")
                 );
             if collapsed_table_part
+                || (restored_child && is_control_context(dom, node))
                 || (values.display == Some(Display::None)
                     && !in_source
                     && !disclosure_root
@@ -423,25 +431,28 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
     }
 }
 
+fn is_control_context(dom: &impl MarkdownSource, node: NativeNodeId) -> bool {
+    matches!(
+        Dom::node_kind(dom, node),
+        NodeKind::Element("nav" | "header" | "footer" | "dialog")
+    ) || Dom::attribute(dom, node, "popover").is_some()
+        || Dom::attribute(dom, node, "role").is_some_and(|role| {
+            [
+                "navigation",
+                "banner",
+                "contentinfo",
+                "menu",
+                "dialog",
+                "alertdialog",
+            ]
+            .iter()
+            .any(|excluded| has_role(role, excluded))
+        })
+}
+
 fn content_context(dom: &impl MarkdownSource, mut node: NativeNodeId) -> bool {
     loop {
-        if matches!(
-            Dom::node_kind(dom, node),
-            NodeKind::Element("nav" | "header" | "footer" | "dialog")
-        ) || Dom::attribute(dom, node, "popover").is_some()
-            || Dom::attribute(dom, node, "role").is_some_and(|role| {
-                [
-                    "navigation",
-                    "banner",
-                    "contentinfo",
-                    "menu",
-                    "dialog",
-                    "alertdialog",
-                ]
-                .iter()
-                .any(|excluded| has_role(role, excluded))
-            })
-        {
+        if is_control_context(dom, node) {
             return false;
         }
         let Some(parent) = dom.parent_node(node) else {
