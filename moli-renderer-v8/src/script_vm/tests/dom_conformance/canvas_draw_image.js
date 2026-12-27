@@ -105,6 +105,13 @@
         [9, [0, 0, 2, 2, 0, 0, 2, 2]],
       ])
         check(name + ' ' + overload + ' arguments', () => palette(matrix, args));
+    for (const [name, args] of [
+      ['negative destination width', [2, 0, -2, 2]],
+      ['negative destination height', [0, 2, 2, -2]],
+      ['negative source width', [2, 0, -2, 2, 0, 0, 2, 2]],
+      ['negative source and destination', [2, 2, -2, -2, 2, 2, -2, -2]],
+    ])
+      check(name, () => palette([1, 0, 0, 1, 0, 0], args));
     return rows;
   };
   const other = document.getElementById('child').contentWindow;
