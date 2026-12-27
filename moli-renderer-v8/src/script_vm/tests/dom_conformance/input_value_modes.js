@@ -23,6 +23,7 @@
     'month',
     'week',
     'time',
+    'file',
   ];
   const mode = type =>
     type === 'file'
