@@ -516,9 +516,8 @@ impl DomHost {
             {
                 self.update_document_target_from_url(document);
             }
-            let mut effects =
-                self.tree_insertion_effects(parent, child, &inserted_fragment_children);
-            self.tool_form_tree_change(parent, &inserted_roots, false, &mut tool_forms);
+            let mut effects = self.tree_insertion_effects(parent, inserted_roots);
+            self.tool_form_tree_change(parent, inserted_roots, false, &mut tool_forms);
             effects.tool_forms = tool_forms;
             effects.extend_stylesheet_candidate_changes(candidate_changes);
             effects.extend_stylesheet_owner_changes(shadow_stylesheet_owner_changes);
@@ -970,17 +969,19 @@ impl DomHost {
         connected_only: bool,
         out: &mut Vec<DomHandle>,
     ) {
-        let mut stack = vec![root];
-        while let Some(handle) = stack.pop() {
-            let Some(node) = self.node(handle) else {
-                continue;
-            };
-            if node.is_script_element() && (!connected_only || node.flags().connected()) {
-                out.push(handle);
-            }
-            stack.extend(self.child_handles_reversed(handle));
-            if let Some(shadow_root) = self.shadow_root_handle(handle) {
-                stack.push(shadow_root);
+        let mut nodes = self.shadow_including_subtree_refs(root);
+        let Some(first) = nodes.next() else {
+            return;
+        };
+        // Shadow-including descendants of a disconnected root cannot be
+        // connected. The root may have moved since the effect was queued.
+        if connected_only && !first.value().is_connected() {
+            return;
+        }
+        for node in std::iter::once(first).chain(nodes) {
+            if node.value().is_script_element() && (!connected_only || node.value().is_connected())
+            {
+                out.push(node.id());
             }
         }
     }
@@ -989,24 +990,23 @@ impl DomHost {
         self.dom.clone()
     }
 
-    pub(super) fn tree_insertion_effects(
+    fn tree_insertion_effects(
         &self,
         parent: DomHandle,
-        child: DomHandle,
-        inserted_fragment_children: &[DomHandle],
+        inserted_roots: &[DomHandle],
     ) -> DomMutationEffects {
         let mut effects = DomMutationEffects::changed();
-        let roots = if self.node(child).is_some_and(Node::is_document_fragment) {
-            inserted_fragment_children
-        } else {
-            std::slice::from_ref(&child)
-        };
-        for &root in roots {
-            effects.mark_connected_root(root);
-            if self.is_script_element(root) {
-                effects.mark_script_prepare_trigger(root, ScriptPrepareTriggerKind::Connected);
-            } else if self.is_connected(root) && self.subtree_can_contain_connected_scripts(root) {
-                effects.mark_connected_script_root(root);
+        for root in self.dom.root_refs(inserted_roots) {
+            effects.mark_connected_root(root.id());
+            if root.value().is_script_element() {
+                effects.mark_script_prepare_trigger(root.id(), ScriptPrepareTriggerKind::Connected);
+            } else if root.value().is_connected()
+                && (root.first_child().is_some()
+                    || self
+                        .shadow_root_handle(root.id())
+                        .is_some_and(|shadow| self.dom.first_child(shadow).is_some()))
+            {
+                effects.mark_connected_script_root(root.id());
             }
         }
         if self.is_script_element(parent) {
@@ -1032,24 +1032,15 @@ impl DomHost {
         {
             return false;
         }
-        self.dom.light_subtree_handles(child, true).all(|handle| {
-            self.node(handle).is_some_and(|node| {
-                node.is_text()
-                    || node.as_element().is_some_and(|element| {
-                        (element.is_html_element("div") || element.is_html_element("span"))
-                            && element.custom_element_is_name().is_none()
-                            && !element.popover_open()
-                            && self.shadow_root_handle(handle).is_none()
-                    })
-            })
+        self.dom.light_subtree_nodes(child, true).all(|node| {
+            node.is_text()
+                || node.as_element().is_some_and(|element| {
+                    (element.is_html_element("div") || element.is_html_element("span"))
+                        && element.custom_element_is_name().is_none()
+                        && !element.popover_open()
+                        && self.shadow_root_handle(node.id()).is_none()
+                })
         })
-    }
-
-    fn subtree_can_contain_connected_scripts(&self, root: DomHandle) -> bool {
-        self.dom.first_child(root).is_some()
-            || self
-                .shadow_root_handle(root)
-                .is_some_and(|shadow_root| self.dom.first_child(shadow_root).is_some())
     }
 
     pub(super) fn node_update_effects(&self, _handle: DomHandle) -> DomMutationEffects {
