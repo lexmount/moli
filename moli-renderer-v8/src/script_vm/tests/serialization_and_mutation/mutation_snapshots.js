@@ -52,6 +52,13 @@
           check(`${label}/record metadata`, () => records.length === values.length && records.every(r =>
             r.type === 'attributes' && r.target === e && r.attributeName === 'data-value' &&
             r.attributeNamespace === namespace && r.addedNodes.length === 0 && r.removedNodes.length === 0));
+          e.removeAttributeNS(namespace, 'data-value');
+          const removed = observer.takeRecords();
+          check(`${label}/removal snapshot`, () => removed.length === 1 && removed[0].oldValue === values.at(-1));
+          e.setAttributeNS(namespace, qualifiedName, 'later');
+          const added = observer.takeRecords();
+          check(`${label}/addition snapshot`, () => added.length === 1 && added[0].oldValue === null);
+          check(`${label}/previous records remain frozen`, () => equal(records.map(r => r.oldValue), ['before', ...values.slice(0, -1)]));
           observer.disconnect();
         }
       }
