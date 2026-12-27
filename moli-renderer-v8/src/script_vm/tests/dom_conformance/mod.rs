@@ -76,3 +76,8 @@ fn text_content_records() {
 fn text_control_values() {
     check_cases(include_str!("text_control_values.js"), 2664);
 }
+
+#[test]
+fn element_method_realms() {
+    check_cases(include_str!("element_method_realms.js"), 600);
+}
