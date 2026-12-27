@@ -54,6 +54,12 @@
     equal(String(clamp), 'clamp(2px, 3px, 4px)', 'clamp serialization');
     const mixed = new CSSMathSum(CSS.px(1), CSS.percent(2));
     type(mixed, {length: 1, percentHint: 'length'});
+    const area = new CSSMathProduct(CSS.px(2), CSS.em(3));
+    type(area, {length: 2});
+    type(new CSSMathInvert(area), {length: -2});
+    type(new CSSMathProduct(area, new CSSMathInvert(CSS.px(1))), {length: 1});
+    type(new CSSMathSum(CSS.percent(10), CSS.percent(20)), {percent: 1});
+    type(CSSColorValue.parse('rgb(calc(5 + 10) 20 30)').r, {});
     type(new CSSMathInvert(mixed), {length: -1, percentHint: 'length'});
     type(new CSSMathProduct(CSS.px(1), CSS.s(2)), {length: 1, time: 1});
     type(new CSSMathProduct(CSS.px(1), new CSSMathInvert(CSS.em(1))), {});
