@@ -82,6 +82,42 @@
   const sheet = new CSSStyleSheet();
   sheet.replaceSync('div {}');
   const rule = sheet.cssRules[0];
+  const parsed = CSSColorValue.parse('rgb(10% 127.49999 calc(20 + 10) / .25)');
+  assert(parsed.r.unit === 'percent' && parsed.r.value === 10, 'percentage channel');
+  assert(parsed.g.unit === 'number' && parsed.g.value === 127.49999, 'fractional channel');
+  const sum = parsed.b;
+  assert(sum instanceof CSSMathSum && sum.values.length === 2 &&
+         sum.values[0].value === 20 && sum.values[1].value === 10, 'authored operands');
+  assert(parsed.alpha.unit === 'percent' && parsed.alpha.value === 25, 'normalized alpha');
+  const turn = CSSColorValue.parse('hsl(.25turn 50% 40%)').h;
+  assert(turn.unit === 'turn' && turn.value === .25, 'angle unit');
+  const missingRgb = CSSColorValue.parse('rgb(none 0% 0%)');
+  assert(missingRgb.r.value === 'none' && missingRgb.alpha.value === 100, 'omitted alpha');
+  throws('SyntaxError', () => CSSColorValue.parse('rgb(10%, 0, 0)'));
+  throws('SyntaxError', () => CSSColorValue.parse('rgb(10% 0 0) red'));
+  const source = 'rgb(127.49999 0 0)';
+  const fractional = CSSColorValue.parse(source);
+  fractional.r.value += .4;
+  document.body.append(element);
+  for (const [map, style] of [[element.attributeStyleMap, element.style], [rule.styleMap, rule.style]]) {
+    parsed.g.value = 127.49999;
+    sum.values[0].value = 20;
+    map.set('color', parsed);
+    parsed.g.value += .4;
+    sum.values[0].value = 25;
+    assert(style.color === 'rgba(26, 127, 30, 0.25)', 'a write snapshots every channel');
+    map.set('color', parsed);
+    assert(style.color === 'rgba(26, 128, 35, 0.25)', 'a later write sees edits to math leaves');
+    map.set('color', fractional);
+    assert(style.color === 'rgb(128, 0, 0)', 'edits start from the parsed double');
+    style.color = source;
+    assert(style.color === 'rgb(127, 0, 0)', 'CSSOM still resolves RGB channels');
+    assert(map.get('color').constructor === CSSStyleValue, 'ordinary property read');
+  }
+  assert(CSSStyleValue.parse('color', source).constructor === CSSStyleValue &&
+         element.computedStyleMap().get('color').constructor === CSSStyleValue,
+         'only the color parser exposes mutable channels');
+
   const red = CSS.number(127.49999);
   const exact = new CSSRGB(red, 0, 0);
   assert(String(exact).startsWith('rgb(127.5 '), 'public serialization rounds the component');
