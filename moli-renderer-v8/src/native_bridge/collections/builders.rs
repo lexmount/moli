@@ -320,7 +320,13 @@ pub(crate) fn build_static_handle_node_list_wrapper<'s>(
     let length = handles.map_or(0, |nodes| nodes.len());
     let payload = match handles.filter(|nodes| !nodes.is_empty()) {
         None => 0,
-        Some(nodes) if length == 1 => nodes[0].index_u32(),
+        Some(nodes) if length == 1 => {
+            unsafe { &*runtime_ptr }
+                .native_bridge()
+                .identity
+                .retain_snapshot_nodes(scope, nodes);
+            nodes[0].index_u32()
+        }
         Some(nodes) => {
             let store = unsafe { &mut *runtime_ptr }
                 .native_bridge_mut()

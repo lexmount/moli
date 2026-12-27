@@ -443,6 +443,42 @@ impl DomHost {
         }
     }
 
+    /// Structural half of the owner's liveness check. A detached leaf can
+    /// still have external owners, which the caller must check separately.
+    pub fn is_detached_element_leaf(&self, handle: DomHandle) -> bool {
+        let Some(node) = self.node(handle) else {
+            return false;
+        };
+        node.owner_document() == Some(self.document_handle())
+            && !node.is_connected()
+            && node.parent_node().is_none()
+            && !node.has_child_nodes()
+            && self.shadow_root_handle(handle).is_none()
+            && self.active_element_raw() != Some(handle)
+            && !self.element_matches_hover(handle)
+            && node.as_element().is_some_and(|element| {
+                element.namespace() == "http://www.w3.org/1999/xhtml"
+                    && element.custom_element_state()
+                        == crate::native::CustomElementState::Uncustomized
+                    && element.attributes().is_empty()
+                    && matches!(
+                        element.local_name(),
+                        "b" | "div" | "i" | "p" | "section" | "span"
+                    )
+            })
+    }
+
+    /// Only the document owner can prove the wrappers and native handles
+    /// unreachable. Reuse private retirement to preserve snapshots and IDs.
+    pub fn retire_detached_element_leaves(&mut self, handles: &[DomHandle]) {
+        assert!(
+            handles
+                .iter()
+                .all(|&node| self.is_detached_element_leaf(node))
+        );
+        self.retire_private_nodes(handles);
+    }
+
     /// Releases an unexposed subtree's live indexes before retiring its arena
     /// records. COW snapshots retain their own view of the old records.
     pub(super) fn retire_private_nodes(&mut self, retired: &[DomHandle]) {

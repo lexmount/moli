@@ -199,6 +199,51 @@ async fn heap_profiler_collect_garbage_succeeds_on_loaded_page() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn heap_profiler_collect_garbage_releases_unowned_detached_leaves() {
+    let mut ctx = TestContext::new();
+    with_loaded_document_async(&mut ctx, "<!doctype html><body></body>").await;
+    ctx.process_async(json!({
+        "id": 206_815,
+        "method": "Runtime.evaluate",
+        "params": {
+            "expression": r#"(() => {
+                const leaf = document.createElement('b');
+                leaf.data = {};
+                document.body.appendChild(leaf);
+                leaf.remove();
+                globalThis.probes = [new WeakRef(leaf), new WeakRef(leaf.data)];
+                return document.body.childElementCount;
+            })()"#,
+            "returnByValue": true
+        }
+    }))
+    .await;
+    assert_eq!(
+        take_response_by_id(&mut ctx, 206_815)["result"]["result"]["value"],
+        0
+    );
+    ctx.process_async(json!({"id": 206_816, "method": "HeapProfiler.collectGarbage"}))
+        .await;
+    assert_eq!(
+        wait_for_response_by_id_async(&mut ctx, None, 206_816).await["result"],
+        json!({})
+    );
+    ctx.process_async(json!({
+        "id": 206_817,
+        "method": "Runtime.evaluate",
+        "params": {
+            "expression": "probes.every(ref => ref.deref() === undefined)",
+            "returnByValue": true
+        }
+    }))
+    .await;
+    assert_eq!(
+        take_response_by_id(&mut ctx, 206_817)["result"]["result"]["value"],
+        true
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn heap_profiler_agent_commands_dispatch_through_v8_on_loaded_page() {
     let mut ctx = TestContext::new();
     with_loaded_document_async(
