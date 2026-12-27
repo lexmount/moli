@@ -553,3 +553,24 @@ fn css_style_property_maps_retain_filter_urls_in_mixed_lists() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn css_style_property_maps_keep_composite_text_indent_opaque() {
+    let mut vm = new_parsed_test_vm("https://style-map.test/", "<!doctype html><body>");
+    let result = vm.eval(r#"
+(() => {
+  const el = document.body.appendChild(document.createElement("div"));
+  const dest = document.createElement("div");
+  const map = el.attributeStyleMap;
+  el.style.textIndent = "each-line 5em hanging";
+  const value = map.get("text-indent");
+  if (value.constructor !== CSSStyleValue || String(value) !== "5em hanging each-line") return "specified";
+  dest.attributeStyleMap.set("text-indent", value);
+  if (dest.style.textIndent !== el.style.textIndent) return "writeback";
+  if (el.computedStyleMap().get("text-indent").constructor !== CSSStyleValue) return "computed";
+  map.set("text-indent", CSS.px(5));
+  return map.get("text-indent").value === 5;
+})()
+"#).unwrap();
+    assert_eq!(result, "true");
+}
