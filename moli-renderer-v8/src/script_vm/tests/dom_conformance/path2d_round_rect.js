@@ -1,0 +1,81 @@
+(() => {
+  const run = function path2dContract(owner, callee, kind, tag) {
+    const checks = [];
+    const check = (name, run) => {
+      try {
+        checks.push({ name: 'path2d/' + tag + '/' + name, passed: run() === true });
+      } catch (error) {
+        checks.push({ name: 'path2d/' + tag + '/' + name, passed: false, error: String(error) });
+      }
+    };
+    const P = owner.Path2D,
+      proto = callee.Path2D.prototype;
+    const canvas =
+      kind === 'element' ? owner.document.createElement('canvas') : new owner.OffscreenCanvas(96, 96);
+    canvas.width = canvas.height = 96;
+    const ctx = canvas.getContext('2d');
+    const cp =
+      callee[kind === 'element' ? 'CanvasRenderingContext2D' : 'OffscreenCanvasRenderingContext2D']
+        .prototype;
+    const typeError = (fn) => {
+      try {
+        fn();
+      } catch (e) {
+        return e instanceof callee.TypeError;
+      }
+      return false;
+    };
+    const rect = () => {
+      const p = new P();
+      p.rect(10, 10, 20, 20);
+      return p;
+    };
+    const clear = () => {
+      ctx.resetTransform();
+      ctx.clearRect(0, 0, 96, 96);
+      ctx.beginPath();
+      ctx.fillStyle = '#00f';
+      ctx.strokeStyle = '#00f';
+      ctx.lineWidth = 4;
+      ctx.setLineDash([]);
+    };
+    const pixel = (x, y) => ctx.getImageData(x, y, 1, 1).data[3];
+    const fill = (p, rule = 'nonzero') => cp.fill.call(ctx, p, rule);
+    check('roundRect default radius', () => {
+      const p = new P();
+      proto.roundRect.call(p, 10, 10, 40, 40);
+      clear();
+      fill(p);
+      return pixel(10, 10) === 255 && pixel(50, 50) === 0;
+    });
+    check('roundRect reflected corners and winding', () => {
+      const p = new P();
+      proto.roundRect.call(p, 70, 10, -60, 60, [30, 0, 0, 0]);
+      p.rect(30, 30, 20, 20);
+      clear();
+      fill(p);
+      return pixel(68, 11) === 0 && pixel(11, 11) === 255 && pixel(40, 40) === 0;
+    });
+    return checks;
+  };
+  const child = document.getElementById('child').contentWindow;
+  const checks = [];
+  for (const [owner, callee] of [
+    [window, window],
+    [child, child],
+    [window, child],
+    [child, window],
+  ]) {
+    for (const kind of ['element', 'offscreen']) {
+      const label = [
+        owner === window ? 'main' : 'frame',
+        callee === window ? 'main' : 'frame',
+        kind,
+      ].join('/');
+      checks.push(...run(owner, callee, kind, label));
+    }
+  }
+  const failed = checks.find((row) => !row.passed);
+  if (failed) throw new Error(JSON.stringify(failed));
+  return checks.length;
+})();
