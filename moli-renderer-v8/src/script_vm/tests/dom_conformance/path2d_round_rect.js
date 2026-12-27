@@ -108,6 +108,47 @@
         pixel(70, 20) === 255
       );
     });
+    check('roundRect iterable before dictionary', () => {
+      let reads = 0;
+      const p = new P();
+      proto.roundRect.call(p, 10, 10, 60, 60, {
+        get [Symbol.iterator]() {
+          reads++;
+          return function* () {
+            yield { x: 30, y: 30 };
+            yield 0;
+          };
+        },
+        get x() {
+          throw Error('unexpected point conversion');
+        },
+      });
+      clear();
+      fill(p);
+      return reads === 1 && pixel(12, 12) === 0 && pixel(67, 12) === 255 && pixel(67, 67) === 0;
+    });
+    check('roundRect sequence conversion precedes length validation', () => {
+      const sentinel = {},
+        p = rect();
+      try {
+        proto.roundRect.call(p, 40, 40, 40, 40, [
+          1,
+          2,
+          3,
+          4,
+          {
+            get z() {
+              throw sentinel;
+            },
+          },
+        ]);
+      } catch (e) {
+        clear();
+        fill(p);
+        return e === sentinel && pixel(20, 20) === 255 && pixel(60, 60) === 0;
+      }
+      return false;
+    });
     return checks;
   };
   const child = document.getElementById('child').contentWindow;
