@@ -46,7 +46,7 @@ impl PageScriptHost {
     }
 
     pub(in crate::native_bridge) fn can_release_element(&self, node: DomHandle) -> bool {
-        self.dom_host().is_detached_element_leaf(node)
+        self.dom_host().is_detached_element_candidate(node)
             && !self.events.contains_target(EventTargetHandle::Node(node))
             && !self
                 .custom_element_registry_associations
@@ -58,6 +58,15 @@ impl PageScriptHost {
             return;
         }
         self.dom_host_mut().retire_detached_element_leaves(nodes);
+        self.clear_retired_element_layout(nodes);
+    }
+
+    pub(in crate::native_bridge) fn retire_detached_subtree(&mut self, nodes: &[DomHandle]) {
+        self.dom_host_mut().retire_detached_element_subtree(nodes);
+        self.clear_retired_element_layout(nodes);
+    }
+
+    fn clear_retired_element_layout(&mut self, nodes: &[DomHandle]) {
         for node in nodes {
             self.layout_rect_cache.get_mut().remove(node);
             self.layout_flow_top_cache.get_mut().remove(node);

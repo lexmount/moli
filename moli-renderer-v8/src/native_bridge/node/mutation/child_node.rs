@@ -12,7 +12,7 @@ pub(in crate::native_bridge) fn node_remove_callback(
 ) {
     let receiver = v8::Local::new(scope, args.this());
     let Some((runtime_ptr, handle)) = node_backing_object(scope, receiver)
-        .and_then(|object| node_from_target_with_access(scope, object, NodeAccess::TreeEdit).ok())
+        .and_then(|object| node_from_target_with_access(scope, object, NodeAccess::Tree).ok())
     else {
         throw_incompatible_method_receiver(scope, "ChildNode", "remove");
         return;

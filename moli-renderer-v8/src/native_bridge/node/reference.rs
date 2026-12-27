@@ -14,15 +14,16 @@ impl TreeNodeReference {
         object: v8::Local<'s, v8::Object>,
     ) -> Option<Self> {
         let instance = web_api_interfaces::Node::DESCRIPTOR.resolve_instance(scope, object)?;
-        Self::from_instance(scope, instance)
+        Self::from_instance(scope, instance, NodeAccess::General)
     }
 
     fn from_instance<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         instance: WebApiInstance<'s>,
+        access: NodeAccess,
     ) -> Option<Self> {
         let (runtime_ptr, handle) =
-            node_runtime_and_handle_from_target_or_detached(scope, instance.target()).ok()?;
+            node_from_target_with_access(scope, instance.target(), access).ok()?;
         Some(Self {
             runtime_ptr,
             handle,
@@ -58,19 +59,20 @@ impl<'s> NativeNodeReference<'s> {
         object: v8::Local<'s, v8::Object>,
     ) -> Option<Self> {
         let instance = web_api_interfaces::Node::DESCRIPTOR.resolve_instance(scope, object)?;
-        Self::from_instance(scope, instance)
+        Self::from_instance(scope, instance, NodeAccess::General)
     }
 
     fn from_instance(
         scope: &mut v8::PinScope<'s, '_>,
         instance: WebApiInstance<'s>,
+        access: NodeAccess,
     ) -> Option<Self> {
         if instance.ty().name() == web_api_interfaces::Attr::NAME {
             return AttrReference::from_instance(scope, instance).map(Self::Attr);
         }
         Some(Self::Tree {
             object: instance.target(),
-            node: TreeNodeReference::from_instance(scope, instance)?,
+            node: TreeNodeReference::from_instance(scope, instance, access)?,
         })
     }
 
@@ -88,7 +90,18 @@ impl<'s> NativeNodeReference<'s> {
         instance: WebApiInstance<'s>,
         method: &str,
     ) -> Option<Self> {
-        let node = Self::from_instance(scope, instance);
+        let node = Self::from_instance(scope, instance, NodeAccess::General);
+        Self::require_receiver(scope, node, method)
+    }
+
+    // These calls only navigate or change tree links. A group must be
+    // pinned before the call and may be reconsidered at the next owner turn.
+    pub(super) fn tree_receiver(
+        scope: &mut v8::PinScope<'s, '_>,
+        instance: WebApiInstance<'s>,
+        method: &str,
+    ) -> Option<Self> {
+        let node = Self::from_instance(scope, instance, NodeAccess::Tree);
         Self::require_receiver(scope, node, method)
     }
 

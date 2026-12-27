@@ -388,6 +388,7 @@ enum WrapperLifetime {
     #[default]
     Realm,
     Detachable,
+    Linked,
 }
 
 #[derive(Debug)]
@@ -524,10 +525,19 @@ pub(crate) fn clear_context_wrapper_cache_for_teardown(
         .map(|token| token.as_u64());
     if let Some(cache) = context.get_slot::<RefCell<BridgeContextWrapperCache>>() {
         let mut entries = cache.borrow_mut();
+        // Recover the entire retiring realm before clearing any edge.
+        // Transferring a root into JS can itself allocate and trigger GC.
+        for entry in entries.wrappers.values_mut() {
+            if entry.is_detachable()
+                && (all_entries || entry.creation_realm.map(NonZeroU64::get) == realm)
+            {
+                entry.restore_root(scope);
+            }
+        }
         for entry in entries.wrappers.values_mut() {
             if all_entries || entry.creation_realm.map(NonZeroU64::get) == realm {
                 if entry.is_detachable() {
-                    entry.restore_root(scope);
+                    entry.clear_link(scope);
                     entry.set_lifetime(WrapperLifetime::Realm);
                 }
                 entry.wrapper.retain_in_realm(scope);
@@ -640,7 +650,7 @@ impl BridgeIdentityStore {
         if matches!(self.bridge_handle(reflector_id), Some(BridgeHandle::Window)) {
             return context_window_wrapper(scope);
         }
-        self.retain_node_wrapper(scope, reflector_id, false);
+        self.retain_node_wrapper(scope, reflector_id, true);
         context_wrapper_cache(scope)
             .borrow()
             .wrappers
