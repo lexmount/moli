@@ -16,8 +16,8 @@ impl<'s> WebIdlConverter<'s> for DomString {
         context: Context,
         options: &Self::Options,
     ) -> Result<Self, WebIdlError> {
-        DomString16::convert(scope, value, context, options)
-            .map(|value| Self(String::from_utf16_lossy(&value.0)))
+        let text = string_value(scope, value, context, options, "DOMString")?;
+        Ok(Self(text.to_rust_string_lossy(scope)))
     }
 }
 
@@ -30,23 +30,13 @@ impl<'s> WebIdlConverter<'s> for DomString16 {
         context: Context,
         options: &Self::Options,
     ) -> Result<Self, WebIdlError> {
-        if value.is_null() && options.treat_null_as_empty_string {
-            return Ok(Self(Vec::new()));
-        }
-        if value.is_symbol() {
-            return Err(WebIdlError::new(
-                context,
-                WebIdlErrorKind::CannotConvert("DOMString"),
-            ));
-        }
-        string_value_utf16(scope, value, context, "DOMString").map(Self)
+        let text = string_value(scope, value, context, options, "DOMString")?;
+        let mut buffer = vec![0; text.length()];
+        text.write_v2(scope, 0, &mut buffer, v8::WriteFlags::empty());
+        Ok(Self(buffer))
     }
 }
 
-// String conversion first captures V8's UTF-16 result so `DOMString`,
-// `USVString`, and `ByteString` can apply their different WebIDL post-processing
-// rules. This keeps getter/toString side effects in one V8-facing helper while
-// making the scalar-value and byte restrictions explicit in Rust.
 impl<'s> WebIdlConverter<'s> for UsvString {
     type Options = StringOptions;
 
@@ -56,17 +46,8 @@ impl<'s> WebIdlConverter<'s> for UsvString {
         context: Context,
         options: &Self::Options,
     ) -> Result<Self, WebIdlError> {
-        if value.is_null() && options.treat_null_as_empty_string {
-            return Ok(Self(String::new()));
-        }
-        if value.is_symbol() {
-            return Err(WebIdlError::new(
-                context,
-                WebIdlErrorKind::CannotConvert("USVString"),
-            ));
-        }
-        string_value_utf16(scope, value, context, "USVString")
-            .map(|value| Self(scalar_value_string_from_utf16(&value)))
+        let text = string_value(scope, value, context, options, "USVString")?;
+        Ok(Self(text.to_rust_string_lossy(scope)))
     }
 }
 
@@ -1234,20 +1215,31 @@ pub fn timer_milliseconds_arg<'s>(
     value.max(0) as u32
 }
 
-fn string_value_utf16<'s>(
+// Only ToString can run author code. Keep the V8 string until the caller
+// chooses between raw UTF-16 code units and a scalar Rust string.
+fn string_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
     context: Context,
+    options: &StringOptions,
     kind: &'static str,
-) -> Result<Vec<u16>, WebIdlError> {
+) -> Result<v8::Local<'s, v8::String>, WebIdlError> {
+    if let Ok(text) = v8::Local::<v8::String>::try_from(value) {
+        return Ok(text);
+    }
+    if options.treat_null_as_empty_string && value.is_null() {
+        return Ok(v8::String::empty(scope));
+    }
+    if value.is_symbol() {
+        return Err(WebIdlError::new(
+            context,
+            WebIdlErrorKind::CannotConvert(kind),
+        ));
+    }
     let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
     let mut scope = try_catch.init();
     match value.to_string(&scope) {
-        Some(value) => {
-            let mut buffer = vec![0; value.length()];
-            value.write_v2(&scope, 0, &mut buffer, v8::WriteFlags::empty());
-            Ok(buffer)
-        }
+        Some(text) => Ok(text),
         None if scope.has_caught() => {
             let _ = scope.rethrow();
             Err(WebIdlError::pending_exception(context))
@@ -1257,35 +1249,6 @@ fn string_value_utf16<'s>(
             WebIdlErrorKind::CannotConvert(kind),
         )),
     }
-}
-
-fn scalar_value_string_from_utf16(units: &[u16]) -> String {
-    let mut output = String::with_capacity(units.len());
-    let mut index = 0;
-    while index < units.len() {
-        let unit = units[index];
-        if (0xD800..=0xDBFF).contains(&unit) {
-            if let Some(&trail) = units.get(index + 1)
-                && (0xDC00..=0xDFFF).contains(&trail)
-            {
-                let high = u32::from(unit) - 0xD800;
-                let low = u32::from(trail) - 0xDC00;
-                let scalar = 0x10000 + ((high << 10) | low);
-                if let Some(ch) = char::from_u32(scalar) {
-                    output.push(ch);
-                }
-                index += 2;
-                continue;
-            }
-            output.push('\u{FFFD}');
-        } else if (0xDC00..=0xDFFF).contains(&unit) {
-            output.push('\u{FFFD}');
-        } else if let Some(ch) = char::from_u32(u32::from(unit)) {
-            output.push(ch);
-        }
-        index += 1;
-    }
-    output
 }
 
 fn number_value<'s>(
@@ -1577,8 +1540,7 @@ fn long(value: f64) -> i32 {
 mod tests {
     use super::{
         clamped_unsigned_short, enforce_range_long, enforce_range_unsigned_long,
-        enforce_range_unsigned_long_long, long, scalar_value_string_from_utf16, unsigned_long,
-        unsigned_long_long, unsigned_short,
+        enforce_range_unsigned_long_long, long, unsigned_long, unsigned_long_long, unsigned_short,
     };
     use crate::{Context, WebIdlCallbackFunction, WebIdlCallbackInterface, WebIdlConverter};
 
@@ -1710,20 +1672,6 @@ mod tests {
         assert_eq!(
             enforce_range_long(2_147_483_647.9, context).unwrap(),
             i32::MAX
-        );
-    }
-
-    #[test]
-    fn scalar_value_string_replaces_lone_surrogates() {
-        assert_eq!(
-            scalar_value_string_from_utf16(&[0xD83E, 0xDD95]),
-            "\u{1F995}"
-        );
-        assert_eq!(scalar_value_string_from_utf16(&[0xD800]), "\u{FFFD}");
-        assert_eq!(scalar_value_string_from_utf16(&[0xDC00]), "\u{FFFD}");
-        assert_eq!(
-            scalar_value_string_from_utf16(&[b'a' as u16, 0xD800, b'b' as u16, 0xDC00]),
-            "a\u{FFFD}b\u{FFFD}"
         );
     }
 
