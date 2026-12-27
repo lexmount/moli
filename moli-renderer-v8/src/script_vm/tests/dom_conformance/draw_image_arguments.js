@@ -67,6 +67,31 @@
               'conversion order',
             );
           });
+        for (const count of [4, 6, 7, 8])
+          run(label + ' rejects unsupported arity ' + count + ' before conversion', () => {
+            let conversions = 0;
+            const coordinate = {
+              valueOf() {
+                conversions++;
+                return 0;
+              },
+            };
+            const error = errorFrom(() =>
+              draw.call(context, image, ...Array(count - 1).fill(coordinate)),
+            );
+            assert(
+              error instanceof callee.TypeError && conversions === 0,
+              'overload resolution before conversion',
+            );
+          });
+        for (const count of [0, 1, 2])
+          run(label + ' requires minimum arguments ' + count, () => {
+            const args = [image, 0].slice(0, count);
+            assert(
+              errorFrom(() => draw.call(context, ...args)) instanceof callee.TypeError,
+              'callee TypeError',
+            );
+          });
       }
   }
   const failure = checks.find(c => !c.passed);
