@@ -141,3 +141,8 @@ fn path2d_round_rect() {
 fn canvas_context_stack() {
     check_cases(include_str!("canvas_context_stack.js"), 36);
 }
+
+#[test]
+fn image_bitmap_clone_errors() {
+    check_cases(include_str!("image_bitmap_clone_errors.js"), 4);
+}
