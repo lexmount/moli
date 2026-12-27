@@ -3300,6 +3300,7 @@ globalThis.__nonInitialBlankReloadFrame = frame;
     vm.exec(
         r#"
 __nonInitialBlankReloadFrame.src = 'about:blank';
+__nonInitialBlankReloadFrame.removeAttribute('srcdoc');
 "#,
         None,
     )
@@ -4138,4 +4139,28 @@ child.location.href = 'external-app:open';
     .await;
     assert_eq!(vm.eval("child.location.pathname").unwrap(), "/next");
     assert_eq!(server.finish_targets().await, vec!["/child", "/next"]);
+}
+
+#[test]
+fn nested_initial_about_blank_iframe_dispatches_load_without_navigation() {
+    let mut vm = new_storage_html_test_vm("https://nested-initial-blank.test/");
+    let result = vm
+        .eval(
+            r##"
+(() => {
+    const outer = document.createElement("iframe");
+    (document.body || document.documentElement).appendChild(outer);
+    const doc = outer.contentDocument;
+    const frame = doc.createElement("iframe");
+    const events = [];
+    frame.addEventListener("load", () => events.push(frame.contentDocument.readyState));
+    doc.body.appendChild(frame);
+    return JSON.stringify([events, frame.contentDocument.URL, frame.contentWindow.navigation.activation]);
+})()
+"##,
+        )
+        .expect("nested initial iframe loads should dispatch");
+    assert_eq!(result, r##"[["complete"],"about:blank",null]"##);
+    assert!(!vm.has_pending_child_navigation_commit_for_test());
+    assert!(!vm.has_ready_child_frame_semantic_turn_for_test(ChildFrameSemanticTurnKind::HostLoad));
 }

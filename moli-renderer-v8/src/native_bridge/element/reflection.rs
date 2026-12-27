@@ -1474,7 +1474,6 @@ fn mutate_reflected_attribute(
                 runtime_ptr,
                 handle,
                 name,
-                value.is_none(),
             );
         }
     });
