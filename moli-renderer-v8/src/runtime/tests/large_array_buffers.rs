@@ -7,6 +7,8 @@ fn check_large_array_buffer_probe(reply: RendererPageReply) {
     assert_eq!(
         result,
         serde_json::json!({
+            "blobCopies": ["RangeError", "RangeError", "RangeError", 4],
+            "detachedSize": 0,
             "length": 2_u64.pow(31) + 17,
             "zeroed": true,
             "first": 63,
