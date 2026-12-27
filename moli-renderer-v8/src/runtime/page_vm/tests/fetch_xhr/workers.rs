@@ -990,6 +990,20 @@ async fn cached_dynamic_import_completes_in_the_current_microtask_checkpoint() {
                     URL.revokeObjectURL(asyncURL);
                     return [cold, warm, parallel, first === again && first === sibling, waited, a === b && b === c, c.value, resumed];
                 }
+                async function runWorker(type) {
+                    const source = '(' + probe.toString() + ')().then(postMessage.bind(self), e => postMessage(String(e)))';
+                    const url = URL.createObjectURL(new Blob([source], {type:'text/javascript'}));
+                    const worker = new Worker(url, {type});
+                    try {
+                        return await new Promise((resolve, reject) => {
+                            worker.onmessage = event => resolve(event.data);
+                            worker.onerror = event => reject(event.message);
+                        });
+                    } finally {
+                        worker.terminate();
+                        URL.revokeObjectURL(url);
+                    }
+                }
                 async function runChild() {
                     const frame = document.createElement('iframe');
                     frame.srcdoc = '<body>ready';
@@ -999,7 +1013,7 @@ async fn cached_dynamic_import_completes_in_the_current_microtask_checkpoint() {
                     });
                     return frame.contentWindow.eval('(' + probe.toString() + ')()');
                 }
-                Promise.all([probe(), runChild()]).then(
+                Promise.all([probe(), runChild(), runWorker('classic'), runWorker('module')]).then(
                     results => globalThis.cachedImportResults = JSON.stringify(results),
                     error => globalThis.cachedImportResults = String(error)
                 );
@@ -1007,11 +1021,11 @@ async fn cached_dynamic_import_completes_in_the_current_microtask_checkpoint() {
             drive_websocket_until_done(
                 &mut page_vm,
                 "String(globalThis.cachedImportResults !== undefined)",
-                "cached imports in both windows should settle",
+                "cached imports in both windows and workers should settle",
             ).await?;
             page_vm.vm_mut().eval("globalThis.cachedImportResults")
         }).await.expect("cached import results");
         let expected = serde_json::json!([32, 3, 3, true, true, true, 42, 3]);
-        assert_eq!(result, serde_json::json!([expected, expected]).to_string());
+        assert_eq!(result, serde_json::json!([expected, expected, expected, expected]).to_string());
     }).await;
 }
