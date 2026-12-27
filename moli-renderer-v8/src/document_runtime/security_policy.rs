@@ -344,8 +344,9 @@ impl DocumentRuntime {
                 stylesheet_owners.push(owner);
             }
         }
+        let mut stack = Vec::new();
         for &root in connected_roots {
-            let mut stack = vec![root];
+            stack.push(root);
             while let Some(handle) = stack.pop() {
                 if self.dom_host.node(handle).is_some_and(Node::is_element) {
                     if !checked_attributes.contains(&handle)
@@ -1894,8 +1895,9 @@ impl DocumentRuntime {
     }
 
     pub(crate) fn process_connected_meta_content_security_policies(&self, roots: &[DomHandle]) {
+        let mut stack = Vec::new();
         for &root in roots {
-            let mut stack = vec![root];
+            stack.push(root);
             while let Some(handle) = stack.pop() {
                 if self.dom_host.is_html_element_named(handle, "meta")
                     && let Some(document) = self.dom_host.owner_document_handle(handle)

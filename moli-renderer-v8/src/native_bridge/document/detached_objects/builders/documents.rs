@@ -170,10 +170,10 @@ fn import_detached_document_children_from_host_with_reaction_policy<'s>(
         let imported = unsafe { &mut *runtime_ptr }
             .dom_host_mut()
             .import_foreign_node_with_shadow_roots(document_handle, parsed, child, true)?;
-        crate::native_bridge::element::queue_parser_details_toggle_events_in_subtree(
+        crate::native_bridge::element::queue_parser_details_toggle_events_in_subtrees(
             scope,
             runtime_ptr,
-            imported,
+            &[imported],
         );
         let inserted = if append_to_current_reaction_queue {
             unsafe { &mut *runtime_ptr }
