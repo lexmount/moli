@@ -129,6 +129,19 @@
         near(pixel(context), reset === 'restore' ? [255, 0, 0, 128] : [0, 255, 0, 128]);
       });
     }
+    check('public operator getter cannot replace native state', () => {
+      const [, context] = make();
+      upload(context, [255, 0, 0, 255]);
+      context.globalCompositeOperation = 'copy';
+      context.globalAlpha = 0;
+      Object.defineProperty(context, 'globalCompositeOperation', {
+        get() {
+          throw Error('public getter');
+        },
+      });
+      call(context, 'fillRect', 0, 0, 1, 1);
+      near(pixel(context), [0, 0, 0, 0]);
+    });
     return rows;
   };
   const child = document.getElementById('child').contentWindow;
