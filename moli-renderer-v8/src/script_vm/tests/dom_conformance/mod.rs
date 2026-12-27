@@ -9,5 +9,5 @@ fn check_cases(script: &str, expected: usize) {
 
 #[test]
 fn node_replacement() {
-    check_cases(include_str!("node_replacement.js"), 288);
+    check_cases(include_str!("node_replacement.js"), 672);
 }
