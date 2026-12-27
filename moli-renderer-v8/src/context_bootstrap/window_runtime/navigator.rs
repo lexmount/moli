@@ -55,6 +55,7 @@ pub(in crate::context_bootstrap) use legacy_storage_quota::{
 
 const VIBRATION_PATTERN_LENGTH_MAX: usize = 99;
 const VIBRATION_DURATION_MS_MAX: u32 = 10_000;
+const STORAGE_BUCKET_LOCKS_OBJECT_SLOT: &str = "__moliStorageBucketLocksObject";
 const STORAGE_BUCKET_CACHES_OBJECT_SLOT: &str = "__moliStorageBucketCachesObject";
 const GLOBAL_CACHE_STORAGE_SLOT: &str = "__moliGlobalCacheStorage";
 #[derive(WebApiObject)]
@@ -799,6 +800,36 @@ pub(in crate::context_bootstrap) fn storage_bucket_indexed_db_getter_callback<'s
         .map(Into::into)
         .unwrap_or_else(|| v8::undefined(scope).into());
     rv.set(value);
+}
+
+pub(in crate::context_bootstrap) fn storage_bucket_locks_getter_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let bucket = instance.target();
+    if let Some(locks) = get_private_value(scope, bucket, STORAGE_BUCKET_LOCKS_OBJECT_SLOT) {
+        rv.set(locks);
+        return;
+    }
+    let Some(handle) = storage_bucket_handle(scope, bucket) else {
+        return;
+    };
+    // A borrowed getter must register the client on the bucket's event loop.
+    let Some(context) = bucket.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let manager = crate::context_bootstrap::web_locks::build_manager(scope, Some(handle))
+        .expect("StorageBucket must have a LockManager prototype");
+    set_private_value(
+        scope,
+        bucket,
+        STORAGE_BUCKET_LOCKS_OBJECT_SLOT,
+        manager.into(),
+    );
+    rv.set(manager.into());
 }
 
 pub(in crate::context_bootstrap) fn storage_bucket_caches_getter_callback<'s>(

@@ -66,6 +66,7 @@ use super::super::{
     window_runtime::storage_bucket_expires_callback,
     window_runtime::storage_bucket_get_directory_callback,
     window_runtime::storage_bucket_indexed_db_getter_callback,
+    window_runtime::storage_bucket_locks_getter_callback,
     window_runtime::storage_bucket_manager_delete_callback,
     window_runtime::storage_bucket_manager_keys_callback,
     window_runtime::storage_bucket_manager_open_callback,
@@ -319,6 +320,9 @@ struct StorageBucketTemplateAccessorsDeclaration {
         getter = storage_bucket_indexed_db_getter_callback
     )]
     indexed_db: (),
+
+    #[webapi(accessor_property, resolved_getter = storage_bucket_locks_getter_callback)]
+    locks: (),
 
     #[webapi(accessor_property, getter = storage_bucket_caches_getter_callback)]
     caches: (),

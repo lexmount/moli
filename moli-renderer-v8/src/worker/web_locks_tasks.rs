@@ -1,9 +1,9 @@
 //! Worker-owned Web Locks clients and their native completion route.
 
 use super::WorkerMessage;
-use crate::context_bootstrap::web_locks::WebLocksState;
-use moli_storage_service::{SharedStorageService, StorageBucketLocator, WebLockEvent};
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+use crate::context_bootstrap::web_locks::{WebLocksRegistration, WebLocksState, WebLocksStorage};
+use moli_storage_service::WebLockEvent;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use tokio::sync::mpsc;
 
 struct Client {
@@ -59,8 +59,8 @@ impl WorkerWebLocksTasks {
     pub(crate) fn register(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
-        storage: Option<(SharedStorageService, StorageBucketLocator)>,
-    ) -> u64 {
+        storage: Option<WebLocksStorage>,
+    ) -> WebLocksRegistration {
         let exposed_id = super::global_scope::get_worker_state(scope)
             .and_then(|state| {
                 let state = state.borrow();
@@ -83,23 +83,25 @@ impl WorkerWebLocksTasks {
             .expect("worker Web Locks manager id overflow");
         let id = clients.next_id;
         let wake_tx = self.wake_tx.clone();
-        let client = storage.map(|(service, bucket)| {
-            service.web_locks().connect(
-                bucket,
-                exposed_id,
-                Arc::new(move |event| {
-                    let _ = wake_tx.send(WorkerMessage::RunWebLocksTask(id, event));
-                }),
-            )
+        let state = WebLocksState::connect(storage, exposed_id, move |event| {
+            let _ = wake_tx.send(WorkerMessage::RunWebLocksTask(id, event));
         });
         clients.clients.insert(
             id,
             Client {
                 context: v8::Global::new(scope, scope.get_current_context()),
-                state: Rc::new(RefCell::new(WebLocksState::new(client))),
+                state,
             },
         );
-        id
+        let registry = Rc::downgrade(&self.clients);
+        WebLocksRegistration {
+            id,
+            unregister: Box::new(move || {
+                if let Some(registry) = registry.upgrade() {
+                    registry.borrow_mut().clients.remove(&id);
+                }
+            }),
+        }
     }
 
     pub(super) fn dispatch(&self, scope: &mut v8::PinScope<'_, '_>, id: u64, event: WebLockEvent) {

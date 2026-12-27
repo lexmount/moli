@@ -12,8 +12,8 @@ use crate::{
 };
 use anyhow::Result;
 use moli_storage_service::{
-    StorageBucketLocator, WebLockClient, WebLockEvent, WebLockMode, WebLockRequestId,
-    WebLockRequestKind, WebLockSnapshot,
+    SharedStorageService, StorageBucketIdentity, StorageBucketLocator, WebLockClient, WebLockEvent,
+    WebLockEventSink, WebLockMode, WebLockRequestId, WebLockRequestKind, WebLockSnapshot,
 };
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
@@ -127,25 +127,55 @@ pub(crate) fn install<'s>(
 }
 
 pub(crate) fn build<'s>(scope: &mut v8::PinScope<'s, '_>) -> Result<v8::Local<'s, v8::Object>> {
-    let service = super::storage_buckets::current_storage_bucket_service(scope);
-    let id = if let Some(queue) = crate::worker::web_locks_tasks::queue(scope) {
-        let storage = crate::worker::worker_storage_key(scope)
-            .map(|key| key.serialized_storage_key())
-            .filter(|key| moli_storage_service::storage_bucket_origin_allows_storage(key))
-            .and_then(|storage_key| {
-                service.map(|service| (service, StorageBucketLocator::Default { storage_key }))
-            });
+    build_manager(scope, None)
+}
+
+pub(crate) struct WebLocksStorage {
+    service: SharedStorageService,
+    key: String,
+    bucket: Option<StorageBucketIdentity>,
+}
+
+pub(crate) struct WebLocksRegistration {
+    pub(crate) id: u64,
+    pub(crate) unregister: Box<dyn FnOnce()>,
+}
+
+pub(super) fn build_manager<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    bucket: Option<StorageBucketIdentity>,
+) -> Result<v8::Local<'s, v8::Object>> {
+    let prototype = super::ensure_intrinsic_interface_prototype(scope, "LockManager")?;
+    let storage = super::storage_buckets::current_storage_bucket_storage_key(scope)
+        .filter(|key| moli_storage_service::storage_bucket_origin_allows_storage(key))
+        .zip(super::storage_buckets::current_storage_bucket_service(
+            scope,
+        ))
+        .map(|(key, service)| WebLocksStorage {
+            service,
+            key,
+            bucket,
+        });
+    let registration = if let Some(queue) = crate::worker::web_locks_tasks::queue(scope) {
         Some(queue.register(scope, storage))
     } else {
         context_host_ptr_from_global_bridge(scope)
-            .and_then(|host| unsafe { &mut *host }.register_web_locks_client(scope, service))
-    }
-    .unwrap_or(0);
-    let prototype = super::ensure_intrinsic_interface_prototype(scope, "LockManager")?;
+            .and_then(|host| unsafe { &mut *host }.register_web_locks_client(scope, storage))
+    };
+    let id = registration
+        .as_ref()
+        .map_or(0, |registration| registration.id);
     let id = v8::BigInt::new_from_u64(scope, id);
-    LockManagerObject::new(prototype, id)
-        .bind(scope)
-        .map_err(Into::into)
+    let manager = LockManagerObject::new(prototype, id).bind(scope)?;
+    if let Some(registration) = registration {
+        // Pending operations keep the manager alive until their callbacks settle.
+        crate::v8_finalizer::track_context_owned_v8_finalizer(
+            scope,
+            manager,
+            registration.unregister,
+        );
+    }
+    Ok(manager)
 }
 
 fn manager_state<'s>(
@@ -181,6 +211,20 @@ fn available_state<'s>(
         );
         return None;
     };
+    if state
+        .borrow()
+        .bucket
+        .as_ref()
+        .is_some_and(|(service, bucket)| !service.bucket_identity_is_live(bucket))
+    {
+        throw_dom_exception(
+            scope,
+            "InvalidStateError",
+            11,
+            "The storage bucket is no longer available.",
+        );
+        return None;
+    }
     if state.borrow().client.is_none() {
         throw_dom_exception(
             scope,
@@ -352,18 +396,43 @@ fn mode<'s>(
     }
 }
 
+#[derive(Default)]
 pub(crate) struct WebLocksState {
+    bucket: Option<(SharedStorageService, StorageBucketIdentity)>,
     client: Option<WebLockClient>,
     pending: HashMap<u64, Pending>,
 }
 
 impl WebLocksState {
-    pub(crate) fn new(client: Option<WebLockClient>) -> Self {
-        Self {
-            client,
-            pending: HashMap::new(),
+    pub(crate) fn connect(
+        storage: Option<WebLocksStorage>,
+        exposed_id: String,
+        sink: impl WebLockEventSink,
+    ) -> Rc<RefCell<Self>> {
+        let mut state = Self::default();
+        if let Some(WebLocksStorage {
+            service,
+            key,
+            bucket,
+        }) = storage
+        {
+            let locator = match bucket {
+                Some(bucket) => {
+                    let locator = bucket.locator();
+                    state.bucket = Some((service.clone(), bucket));
+                    locator
+                }
+                None => StorageBucketLocator::default_bucket(key),
+            };
+            state.client = Some(service.web_locks().connect(
+                locator,
+                exposed_id,
+                std::sync::Arc::new(sink),
+            ));
         }
+        Rc::new(RefCell::new(state))
     }
+
     pub(crate) fn has_pending(&self) -> bool {
         !self.pending.is_empty()
     }
@@ -372,6 +441,7 @@ impl WebLocksState {
         // cannot leave a signal -> algorithm -> retired Context root.
         self.pending.clear();
         self.client.take();
+        self.bucket.take();
     }
 }
 

@@ -71,6 +71,21 @@ async fn web_locks_borrowed_navigator_getter_keeps_the_child_owner_and_retires_i
           document.body.append(frame);
           const other = frame.contentWindow;
           const manager = getter.call(other.navigator);
+          const bucket = await other.navigator.storageBuckets.open('child');
+          const bucketGetter = Object.getOwnPropertyDescriptor(StorageBucket.prototype, 'locks').get;
+          const childLocks = bucketGetter.call(bucket);
+          check(childLocks === bucket.locks && childLocks instanceof other.LockManager,
+                'borrowed bucket getter uses the child realm');
+          const parentBucket = await navigator.storageBuckets.open('child');
+          const bucketEntered = new Promise(resolve => {
+            childLocks.request('bucket-owner', () => {
+              resolve();
+              return new Promise(() => {});
+            });
+          });
+          await bucketEntered;
+          check((await parentBucket.locks.query()).held[0].name === 'bucket-owner',
+                'parent and child share the named bucket');
           check(manager === other.navigator.locks, 'borrowed getter SameObject');
           let started;
           const entered = new Promise(resolve => { started = resolve; });
@@ -84,6 +99,8 @@ async fn web_locks_borrowed_navigator_getter_keeps_the_child_owner_and_retires_i
                 'same-origin child shares the storage bucket');
           frame.remove();
           const after = await navigator.locks.query();
+          check((await parentBucket.locks.query()).held.length === 0,
+                'removing child releases its named bucket lock');
           check(after.held.length === 0 && after.pending.length === 0,
                 'removing child releases its held lock');
           const error = await LockManager.prototype.query.call(manager).then(

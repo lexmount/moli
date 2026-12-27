@@ -79,5 +79,24 @@
   surrogateGate.resolve(); await surrogate;
   const final = await manager.query();
   assert(final.held.length === 0 && final.pending.length === 0, 'final empty state');
+  const inbox = await navigator.storageBuckets.open('inbox');
+  const reopened = await navigator.storageBuckets.open('inbox');
+  const drafts = await navigator.storageBuckets.open('drafts');
+  const locks = inbox.locks;
+  assert(locks instanceof LockManager && locks === inbox.locks, 'stable bucket manager');
+  const tryAcquire = m => m.request('mail', {ifAvailable: true}, lock => lock !== null);
+  await locks.request('mail', async () => {
+    assert(!await tryAcquire(reopened.locks), 'reopened bucket shares the lock');
+    assert((await reopened.locks.query()).held[0].name === 'mail', 'shared snapshot');
+    assert(await tryAcquire(drafts.locks), 'another named bucket has independent locks');
+    assert(await tryAcquire(manager), 'default bucket has independent locks');
+  });
+  await navigator.storageBuckets.delete('inbox');
+  const recreated = await navigator.storageBuckets.open('inbox');
+  await rejection(locks.query(), 'InvalidStateError');
+  await rejection(tryAcquire(reopened.locks), 'InvalidStateError');
+  assert(await tryAcquire(recreated.locks), 'recreated bucket has a new lock manager');
+  await navigator.storageBuckets.delete('inbox');
+  await navigator.storageBuckets.delete('drafts');
   return 'complete';
 })

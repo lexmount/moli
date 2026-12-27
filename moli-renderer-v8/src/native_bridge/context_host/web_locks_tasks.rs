@@ -1,7 +1,8 @@
 use super::*;
-use crate::context_bootstrap::web_locks::WebLocksState;
-use moli_storage_service::{SharedStorageService, StorageBucketLocator};
-use std::sync::Arc;
+use crate::context_bootstrap::web_locks::{WebLocksRegistration, WebLocksState, WebLocksStorage};
+
+pub(super) type WindowWebLocksClients =
+    Rc<RefCell<HashMap<crate::page_task_queue::RendererPageWebLocksTaskId, WindowWebLocksClient>>>;
 
 #[derive(Clone)]
 pub(crate) struct WindowWebLocksClient {
@@ -14,18 +15,9 @@ impl PageScriptHost {
     pub(crate) fn register_web_locks_client(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
-        service: Option<SharedStorageService>,
-    ) -> Option<u64> {
+        storage: Option<WebLocksStorage>,
+    ) -> Option<WebLocksRegistration> {
         let execution_context = self.current_runtime_window_execution_context_identity(scope)?;
-        let storage = self
-            .storage_context_for_window_execution_context_identity(execution_context)?
-            .storage_key()
-            .serialized_storage_key();
-        let storage = moli_storage_service::storage_bucket_origin_allows_storage(&storage)
-            .then_some(storage)
-            .and_then(|storage_key| {
-                service.map(|service| (service, StorageBucketLocator::Default { storage_key }))
-            });
         let task_id = self.next_web_locks_task_id;
         self.next_web_locks_task_id = task_id
             .checked_next()
@@ -40,23 +32,16 @@ impl PageScriptHost {
             .service_worker_runtime_if_initialized()
             .and_then(|runtime| runtime.client_exposed_id(client_id))
             .unwrap_or_else(|| crate::runtime::service_worker_exposed_client_id(client_id));
-        let client = storage.map(|(service, bucket)| {
-            service.web_locks().connect(
-                bucket,
-                exposed_id,
-                Arc::new(move |event| {
-                    let _ = producer.send(event);
-                }),
-            )
+        let state = WebLocksState::connect(storage, exposed_id, move |event| {
+            let _ = producer.send(event);
         });
-        let state = Rc::new(RefCell::new(WebLocksState::new(client)));
         let relevant_context = WindowExecutionContextBinding::new(
             execution_context.owner(),
             execution_context.dispatch_scope(),
             execution_context.realm_token(),
             v8::Global::new(scope, scope.get_current_context()),
         );
-        let replaced = self.web_locks_clients.insert(
+        let replaced = self.web_locks_clients.borrow_mut().insert(
             task_id,
             WindowWebLocksClient {
                 execution_context,
@@ -68,14 +53,23 @@ impl PageScriptHost {
             replaced.is_none(),
             "Web Locks manager IDs must never be reused"
         );
-        Some(task_id.task_id())
+        let clients = Rc::downgrade(&self.web_locks_clients);
+        Some(WebLocksRegistration {
+            id: task_id.task_id(),
+            unregister: Box::new(move || {
+                if let Some(clients) = clients.upgrade() {
+                    clients.borrow_mut().remove(&task_id);
+                }
+            }),
+        })
     }
 
     pub(crate) fn current_pending_web_locks_task_execution_context(
         &self,
         task: crate::page_task_queue::RendererPageWebLocksTaskId,
     ) -> Option<WindowExecutionContextIdentity> {
-        let client = self.web_locks_clients.get(&task)?;
+        let clients = self.web_locks_clients.borrow();
+        let client = clients.get(&task)?;
         self.window_execution_context_identity_is_current(client.execution_context)
             .then_some(client.execution_context)
     }
@@ -85,7 +79,8 @@ impl PageScriptHost {
         execution_context: WindowExecutionContextIdentity,
         task: crate::page_task_queue::RendererPageWebLocksTaskId,
     ) -> Option<WindowWebLocksClient> {
-        let client = self.web_locks_clients.get(&task)?;
+        let clients = self.web_locks_clients.borrow();
+        let client = clients.get(&task)?;
         (client.execution_context == execution_context).then(|| client.clone())
     }
 
@@ -100,7 +95,7 @@ impl PageScriptHost {
         &mut self,
         owner: WindowExecutionContextOwner,
     ) {
-        self.web_locks_clients.retain(|_, client| {
+        self.web_locks_clients.borrow_mut().retain(|_, client| {
             if client.relevant_context.owner() != owner {
                 return true;
             }
@@ -110,7 +105,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn retire_web_locks_context_token(&mut self, token: RuntimeObservableContextToken) {
-        self.web_locks_clients.retain(|_, client| {
+        self.web_locks_clients.borrow_mut().retain(|_, client| {
             if client.relevant_context.realm_token() != token {
                 return true;
             }
@@ -121,6 +116,7 @@ impl PageScriptHost {
 
     pub(crate) fn has_pending_web_locks_tasks(&self) -> bool {
         self.web_locks_clients
+            .borrow()
             .values()
             .any(|client| client.state.borrow().has_pending())
     }

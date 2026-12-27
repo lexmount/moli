@@ -634,7 +634,7 @@ impl PageScriptHost {
             pending_font_face_loads: HashMap::new(),
             next_bitmap_task_id: crate::page_task_queue::RendererPageBitmapTaskId::first(),
             next_web_locks_task_id: crate::page_task_queue::RendererPageWebLocksTaskId::first(),
-            web_locks_clients: HashMap::new(),
+            web_locks_clients: Default::default(),
             next_webcrypto_task_id: crate::page_task_queue::RendererPageWebCryptoTaskId::first(),
             #[cfg(feature = "audio-ext")]
             window_audio: HashMap::new(),

@@ -215,7 +215,7 @@ impl PageScriptHost {
 
         self.retire_v8_execution_state_for_context_teardown();
         self.pending_bitmap_tasks.clear();
-        self.web_locks_clients.clear();
+        self.web_locks_clients.borrow_mut().clear();
         drop(std::mem::take(&mut self.canvas_blob_serialization_tasks));
 
         // A detached Document realm may keep this host and its native DOM
