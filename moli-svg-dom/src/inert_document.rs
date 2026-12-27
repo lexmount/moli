@@ -631,6 +631,37 @@ mod tests {
     }
 
     #[test]
+    fn image_document_paints_the_cascaded_svg_filter_reference() {
+        let parsed = image(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="50">
+                <filter id="fx" filterUnits="userSpaceOnUse" x="0" y="0" width="80" height="50">
+                    <feOffset dx="40"/>
+                </filter>
+                <style>#override { filter: url(#fx); }</style>
+                <g fill="red">
+                    <rect width="10" height="10" filter="url(#fx)" style="filter:url(#fx)"/>
+                    <rect width="10" height="10" y="10" style="filter:url(#fx)"/>
+                    <rect width="10" height="10" y="20" id="override" filter="url(#missing)"/>
+                    <rect width="10" height="10" y="30" filter="url(#fx)" style="filter:none"/>
+                    <rect width="10" height="10" y="40" style="filter:url(other.svg#fx)"/>
+                </g>
+            </svg>"##,
+        );
+        let scene = parsed.layout(LayoutSize::new(80.0, 50.0)).unwrap();
+        let rendered = pixels(&scene);
+        for (y, painted, empty) in [
+            (5, 45, 5),
+            (15, 45, 5),
+            (25, 45, 5),
+            (35, 5, 45),
+            (45, 5, 45),
+        ] {
+            assert_eq!(at(&rendered, painted, y), [255, 0, 0, 255], "y={y}");
+            assert_eq!(at(&rendered, empty, y), [0; 4], "y={y}");
+        }
+    }
+
+    #[test]
     fn image_document_filters_can_move_intermediate_ink_outside_the_viewport_and_back() {
         for (source_x, away, primitive_region, returns) in [
             (20, 150, "", true),

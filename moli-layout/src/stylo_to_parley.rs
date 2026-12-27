@@ -410,9 +410,16 @@ fn font_features(font: &style::properties::style_structs::Font) -> Vec<FontFeatu
             }
         }
     }
-    if font.font_variant_caps == Caps::SmallCaps {
-        output.push(feature(b"smcp", 1));
-    }
+    let caps: &[&[u8; 4]] = match font.font_variant_caps {
+        Caps::Normal => &[],
+        Caps::SmallCaps => &[b"smcp"],
+        Caps::AllSmallCaps => &[b"smcp", b"c2sc"],
+        Caps::PetiteCaps => &[b"pcap"],
+        Caps::AllPetiteCaps => &[b"pcap", b"c2pc"],
+        Caps::Unicase => &[b"unic"],
+        Caps::TitlingCaps => &[b"titl"],
+    };
+    output.extend(caps.iter().map(|tag| feature(tag, 1)));
     match font.font_variant_position {
         Position::Normal => {}
         Position::Sub => output.push(feature(b"subs", 1)),
