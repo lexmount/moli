@@ -40,6 +40,13 @@
     }
     check(`${realmName} array intrinsic identity retained`, () => ['entries','keys','values','forEach'].every(name => proto[name] === realm.Array.prototype[name]) && proto[realm.Symbol.iterator] === realm.Array.prototype.values);
   }
+  for (const [calleeName, callee, owner] of [['top',globalThis,child], ['child',child,globalThis]]) {
+    const el = owner.document.createElement('div'), list = el.classList, proto = callee.DOMTokenList.prototype;
+    check(`${calleeName} invalid token DOMException belongs to callee`, () => {
+      let error; try { proto.add.call(list, 'has space'); } catch (caught) { error = caught; }
+      return error instanceof callee.DOMException && !(error instanceof owner.DOMException) && error.name === 'InvalidCharacterError';
+    });
+  }
   const failed = checks.find(row => !row.passed);
   if (failed) throw new Error(JSON.stringify(failed));
   return checks.length;
