@@ -129,5 +129,5 @@ fn css_numeric_factory_callback<'s>(
         return;
     };
     let unit = v8::Local::<v8::String>::try_from(args.data()).expect("CSS numeric factory unit");
-    rv.set(bind_unit_value(scope, parsed.value, unit).into());
+    rv.set(bind_unit_value(scope, None, parsed.value, unit).into());
 }

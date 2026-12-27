@@ -30,6 +30,7 @@ mod builders;
 mod inspector_members;
 mod iteration;
 mod live_handlers;
+pub(crate) mod observable_array;
 mod options_collection;
 mod radio_node_list;
 mod shared;

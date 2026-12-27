@@ -240,6 +240,8 @@ fn native_input<'s>(
             unparsed::snapshot(scope, object)?
         } else if instance.implements(scope, web_api_interfaces::CSSMathValue::DESCRIPTOR) {
             TypedInput::Math(math::snapshot(scope, object)?)
+        } else if instance.implements(scope, web_api_interfaces::CSSColorValue::DESCRIPTOR) {
+            TypedInput::Color(Box::new(colors::snapshot(scope, instance)?))
         } else if instance.implements(scope, web_api_interfaces::CSSTransformValue::DESCRIPTOR) {
             TypedInput::Transform(transforms::snapshot(scope, object)?)
         } else {
