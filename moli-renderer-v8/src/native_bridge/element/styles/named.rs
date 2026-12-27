@@ -24,7 +24,7 @@ pub(crate) fn live_style_named_property_value<'s>(
         return Some(String::new());
     };
     let runtime = unsafe { &*runtime_ptr };
-    if !style_property_exists(runtime, handle, mode, property) {
+    if !style_property_exists(runtime, handle, property) {
         return Some(String::new());
     }
     read_live_style_property(
@@ -44,11 +44,11 @@ pub(crate) fn set_live_style_named_property_value<'s>(
     property: &str,
     value: v8::Local<'s, v8::Value>,
 ) {
-    let Ok((runtime_ptr, handle, mode)) = style_runtime_and_handle_from_object(scope, style) else {
+    let Ok((runtime_ptr, handle, _)) = style_runtime_and_handle_from_object(scope, style) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
-    if !style_property_exists(unsafe { &*runtime_ptr }, handle, mode, property) {
+    if !style_property_exists(unsafe { &*runtime_ptr }, handle, property) {
         return;
     }
     let Some(value) = css_style_declaration_property_value(scope, value) else {

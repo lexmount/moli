@@ -8,7 +8,8 @@ use super::{
     model::{
         LayoutBoxGeometry, LayoutBoxModel, LayoutCoordinateSpaceId, LayoutFragmentBoxModel,
         LayoutFragmentId, LayoutFragmentKind, LayoutOutputBoxId, LayoutPoint, LayoutQuad,
-        LayoutRect, LayoutResolvedGridTracks, LayoutSize, LayoutTransform2D, LayoutUsedSize,
+        LayoutRect, LayoutResolvedGridTracks, LayoutSize, LayoutTransform2D, LayoutUsedInsets,
+        LayoutUsedSize,
     },
     query::{
         EventRelativePosition, LayoutElementMetrics, LayoutNodeOutput, LayoutResizeObserverMetrics,
@@ -228,6 +229,43 @@ where
     pub fn used_size_for_source(&self, source: N) -> Option<LayoutUsedSize> {
         let (_, layout_box) = self.principal_box_for_source(source)?;
         layout_box.used_size()
+    }
+
+    /// Published absolute/fixed offsets, with both automatic and specified
+    /// edges from the same layout. Never consult viewport-space client rects.
+    pub fn used_insets_for_source(&self, source: N) -> Option<LayoutUsedInsets> {
+        let (_, item) = self.principal_box_for_source(source)?;
+        item.positioned_insets
+    }
+
+    /// Percentage basis for in-flow offsets. Relative positioning uses the
+    /// formatting parent's content box; sticky uses its nearest scroll container.
+    pub fn in_flow_inset_basis_for_source(&self, source: N) -> Option<LayoutSize> {
+        let (tree, item) = self.principal_box_for_source(source)?;
+        let containing = match item.position {
+            LayoutPosition::Relative => {
+                // A non-replaced inline has no sizing box for relative offsets.
+                // Sticky percentages depend on the scroller even for inlines.
+                item.css_sizing?;
+                item.layout_parent
+            }
+            LayoutPosition::Sticky => {
+                std::iter::successors(item.parent, |id| tree.boxes[id.index()].parent)
+                    .find(|id| tree.boxes[id.index()].scroll_extent.is_scroll_container)
+                    .filter(|&id| id != tree.root_box)
+            }
+            _ => return None,
+        };
+        let size = if let Some(id) = containing {
+            let content = tree.boxes[id.index()].content_box;
+            LayoutSize::new(content.width, content.height)
+        } else {
+            LayoutSize::new(
+                tree.viewport.css_width as f32,
+                tree.viewport.css_height as f32,
+            )
+        };
+        Some(CssomAbsoluteZoom::new(item.effective_zoom).size(size))
     }
 
     /// Physical margins from the same untransformed layout as the used size.
@@ -1188,6 +1226,7 @@ mod tests {
                 hit_source: Some(1),
                 pseudo: None,
                 css_sizing: None,
+                positioned_insets: None,
                 is_event_layer: false,
                 svg_layout: None,
                 resolved_grid_tracks: None,

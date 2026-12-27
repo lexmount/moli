@@ -3,7 +3,7 @@ pub(super) use crate::domains::native::NodeReferenceParams;
 pub(super) use chromiumoxide_cdp::cdp::browser_protocol::accessibility::{
     GetChildAxNodesParams as ChildAxNodesParams, GetFullAxTreeParams,
 };
-use moli_core::page::Page;
+use moli_core::page::{AccessibilityNodeId, Page};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -61,10 +61,18 @@ pub(super) fn top_frame_id_for_session(
         .map(|(frame_id, _, _, _)| frame_id)
 }
 
-pub(super) fn parse_ax_backend_node_id(id: &str) -> Option<u32> {
-    let backend_id = id.strip_prefix("AX-")?.parse::<u32>().ok()?;
-    if backend_id == 0 {
-        return None;
-    }
-    Some(backend_id)
+pub(super) fn child_target(id: &str) -> Option<(u32, super::AccessibilityNodeOperation)> {
+    // Older Moli clients may still supply a prefixed DOM ID.
+    let id = match id.strip_prefix("AX-") {
+        Some(legacy) => AccessibilityNodeId::Dom(legacy.parse().ok()?),
+        None => AccessibilityNodeId::from_protocol_id(id)?,
+    };
+    let (owner, list_marker) = match id {
+        AccessibilityNodeId::Dom(owner) => (owner, false),
+        AccessibilityNodeId::ListMarker(owner) => (owner, true),
+    };
+    Some((
+        owner.get(),
+        super::AccessibilityNodeOperation::Children { list_marker },
+    ))
 }

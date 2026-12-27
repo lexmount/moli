@@ -3,8 +3,7 @@ use anyhow::{Result, anyhow};
 use crate::{
     document_runtime::DomHandle,
     frame_owner_model::{
-        FrameDocumentScriptElementEvent, FrameDocumentScriptElementEventKind,
-        FrameDocumentTaskOwner, FrameRealmId,
+        FrameDocumentScriptElementEvent, FrameDocumentTaskOwner, FrameRealmId, ScriptEventKind,
     },
 };
 
@@ -41,7 +40,7 @@ impl<'vm> ChildDocumentEventOwner<'vm> {
         owner: FrameDocumentTaskOwner,
         realm_id: FrameRealmId,
         script_handle: DomHandle,
-        kind: FrameDocumentScriptElementEventKind,
+        kind: ScriptEventKind,
     ) -> Result<()> {
         let snapshot = self
             .vm

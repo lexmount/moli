@@ -23,11 +23,13 @@ mod construction;
 mod content;
 mod geometry;
 mod install;
+mod opaque;
+pub(crate) use opaque::create_value_range_callback;
 mod template;
 
 pub(super) use boundaries::set_range_boundary_checked;
 pub(super) use install::install_range_template_bindings;
 pub(super) use template::{
-    build_abstract_range_template, build_range_constructor_template,
+    build_abstract_range_template, build_opaque_range_template, build_range_constructor_template,
     build_static_range_constructor_template,
 };

@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     fmt::Debug,
     hash::Hash,
@@ -286,6 +286,9 @@ pub struct LayoutBox<N> {
     /// is contained by a flattened inline box. `layout_parent` remains a real
     /// numeric-tree node; this field retains the semantic containing block.
     pub(crate) positioned_containing_block: Option<LayoutBoxId>,
+    /// Accepted absolute/fixed positioning area in the numeric owner's space.
+    /// Taffy's input callback borrows the tree immutably while resolving it.
+    pub(crate) positioning_area: Cell<Option<taffy::OofPositioningArea>>,
     pub(crate) style: ResolvedLayoutStyle,
     pub(crate) text: Option<Arc<str>>,
     pub(crate) text_selection: Option<crate::LayoutTextSelection>,
@@ -2148,6 +2151,7 @@ where
             layout_parent: None,
             layout_children: Vec::new(),
             positioned_containing_block: None,
+            positioning_area: Cell::new(None),
             style,
             text,
             text_selection: None,

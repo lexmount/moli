@@ -532,6 +532,76 @@ fn registered_custom_keyframes_interpolate_substituted_variables() {
 }
 
 #[test]
+fn registered_keyframes_resolve_substituted_keywords_and_invalid_values_before_interpolation() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><style>
+              @property --inherited { syntax: "<number>"; inherits: true; initial-value: 6; }
+              @property --local { syntax: "<number>"; inherits: false; initial-value: 4; }
+              body { --inherited: 12; --local: 8; }
+              #box { --inherited: 90; --local: 90; --bad: 4px; }
+            </style><div id=box data-value=16></div>"#,
+            r#"
+            const results = [];
+            for (const start of [
+                'var(--missing)', 'var(--bad)', 'var(--missing, initial)',
+                'var(--missing, inherit)', 'var(--missing, unset)',
+                'var(--missing, inherit 4)', 'var(--missing, calc(4 + 4))',
+                'attr(data-value number, 40)'
+            ]) {
+                const animation = box.animate({
+                    '--inherited': [start, '20'], '--local': [start, '20']
+                }, 1000);
+                animation.pause();
+                animation.currentTime = 500;
+                const style = getComputedStyle(box);
+                results.push([style.getPropertyValue('--inherited'), style.getPropertyValue('--local')]);
+                animation.cancel();
+            }
+            JSON.stringify(results);
+            "#,
+        ),
+        r#"[["16","12"],["16","12"],["13","12"],["16","14"],["16","12"],["16","12"],["14","14"],["18","18"]]"#,
+    );
+}
+
+#[test]
+fn registered_keyframes_keep_attr_taint_when_referenced_by_an_image() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><style>
+              @property --label { syntax: "<string>"; inherits: false; initial-value: "clean.png"; }
+              #box { background-image: image-set(var(--label) 1x); }
+            </style><div id=box data-label="label.png"></div>"#,
+            r#"
+            // Only the origin changes when the animation is committed and
+            // when the same string is written back as a literal.
+            box.style.setProperty('--label', '"label.png"');
+            const animation = box.animate({'--label': ['"clean.png"', 'attr(data-label)']}, 1000);
+            animation.pause();
+            const read = () => {
+                const style = getComputedStyle(box);
+                return [style.getPropertyValue('--label'), style.backgroundImage === 'none'];
+            };
+            const samples = [250, 750, 250, 750].map(time => {
+                animation.currentTime = time;
+                return read();
+            });
+            animation.commitStyles();
+            animation.cancel();
+            samples.push(read());
+            box.style.setProperty('--label', '"label.png"');
+            samples.push(read());
+            box.style.setProperty('--label', '"clean.png"');
+            samples.push(read());
+            JSON.stringify(samples);
+            "#,
+        ),
+        r#"[["\"clean.png\"",false],["\"label.png\"",true],["\"clean.png\"",false],["\"label.png\"",true],["\"label.png\"",true],["\"label.png\"",false],["\"clean.png\"",false]]"#,
+    );
+}
+
+#[test]
 fn registered_custom_keyframes_use_the_composited_value_of_an_animated_variable() {
     assert_eq!(
         sample(

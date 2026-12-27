@@ -1,6 +1,8 @@
 use super::{ConstructorKind, ConstructorSpec};
 use crate::context_bootstrap::bridge_descriptor::node_bridge_descriptors;
-use crate::context_bootstrap::css_runtime::{math as css_math, transforms as css_transforms};
+use crate::context_bootstrap::css_runtime::{
+    colors as css_colors, math as css_math, transforms as css_transforms,
+};
 use crate::web_api_interfaces;
 use std::collections::HashSet;
 
@@ -300,6 +302,21 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
     ConstructorSpec {
         interface: web_api_interfaces::CSSStyleValue::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSColorValue::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    css_colors::RGB,
+    css_colors::HSL,
+    css_colors::HWB,
+    css_colors::LAB,
+    css_colors::LCH,
+    css_colors::OKLAB,
+    css_colors::OKLCH,
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSColor::DESCRIPTOR,
+        kind: ConstructorKind::CssColor,
     },
     ConstructorSpec {
         interface: web_api_interfaces::CSSKeywordValue::DESCRIPTOR,
@@ -794,6 +811,10 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
     },
     ConstructorSpec {
         interface: web_api_interfaces::CryptoKey::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::Viewport::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
@@ -1818,6 +1839,10 @@ const CONSTRUCTOR_SPECS_AFTER_STREAMS: &[ConstructorSpec] = &[
     ConstructorSpec {
         interface: web_api_interfaces::Range::DESCRIPTOR,
         kind: ConstructorKind::Range,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::OpaqueRange::DESCRIPTOR,
+        kind: ConstructorKind::OpaqueRange,
     },
     ConstructorSpec {
         interface: web_api_interfaces::StaticRange::DESCRIPTOR,

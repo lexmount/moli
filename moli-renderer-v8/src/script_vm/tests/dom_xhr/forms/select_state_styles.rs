@@ -341,6 +341,27 @@ fn autofill_commits_user_validity_only_when_the_choice_changes() {
 }
 
 #[test]
+fn bulk_removal_preserves_explicit_option_state_and_one_observer_record() {
+    let mut vm = new_parsed_test_vm(
+        "https://bulk-child-removal.test/",
+        "<!doctype html><iframe id=child></iframe>",
+    );
+    let result = vm
+        .eval(include_str!(
+            "../../../../../tests/fixtures/bulk-child-removal.js"
+        ))
+        .expect("bulk child removal matrix should complete");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "1152");
+    assert_eq!(
+        result,
+        "true",
+        "{}",
+        vm.eval("JSON.stringify(__uiEventResults.rows.filter(row => !row.passed))")
+            .unwrap(),
+    );
+}
+
+#[test]
 fn selectedcontent_option_display_is_scoped_and_overridable() {
     let mut vm = new_parsed_test_vm(
         "https://selectedcontent-display.test/",

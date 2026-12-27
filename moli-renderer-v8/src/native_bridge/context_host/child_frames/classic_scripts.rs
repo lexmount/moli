@@ -9,7 +9,7 @@ use crate::{
         ParserOrderedModuleTerminalState, ParserPendingScriptId, ParserPendingScriptKey,
     },
     frame_owner_model::{
-        ChildDocumentAsyncClassicScriptLoadDelay, DocumentId, DocumentLoadDelayTokenId,
+        DocumentId, DocumentLoadDelay, DocumentLoadDelayTokenId,
         FrameClassicDocumentScriptExecutionAction, FrameClassicDocumentScriptExecutionStart,
         FrameDocumentClassicDeferredCompletionApplication,
         FrameDocumentClassicParserResumeApplication,
@@ -52,12 +52,6 @@ enum ChildParserDeferredDelayAction {
     Release(DocumentLoadDelayTokenId),
 }
 
-#[derive(Clone, Copy)]
-enum ChildParserDeferredFollowupMode {
-    Queue,
-    ReturnReadyClassic,
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct ChildClassicScriptLoadCompletionApplication {
     pub(crate) scheduler_work: Option<FrameDocumentClassicScriptSchedulerWork>,
@@ -78,7 +72,7 @@ pub(in crate::native_bridge::context_host) struct PendingChildExternalClassicDoc
     owner_document_id: DocumentId,
     owner_request_id: FrameRequestId,
     script_handle: DomHandle,
-    load_delay: ChildDocumentAsyncClassicScriptLoadDelay,
+    load_delay: DocumentLoadDelay,
     script: PreparedScript,
 }
 
@@ -431,7 +425,7 @@ impl PageScriptHost {
         &mut self,
         child_handle: DomHandle,
         owner: FrameDocumentTaskOwner,
-        load_delay: ChildDocumentAsyncClassicScriptLoadDelay,
+        load_delay: DocumentLoadDelay,
     ) -> bool {
         let Some(token) = load_delay.token() else {
             return false;
@@ -1087,7 +1081,7 @@ impl PageScriptHost {
         true
     }
 
-    pub(crate) fn take_child_parser_deferred_classic_work_if_ready(
+    fn take_child_parser_deferred_classic_work_if_ready(
         &mut self,
         child_handle: DomHandle,
         owner: FrameDocumentTaskOwner,
@@ -1306,10 +1300,43 @@ impl PageScriptHost {
         self.queue_next_child_parser_deferred_script_if_ready(snapshot.owner_handle, owner)
     }
 
+    pub(in crate::native_bridge::context_host) fn take_ready_child_deferred_classic(
+        &mut self,
+        child_handle: DomHandle,
+        owner: FrameDocumentTaskOwner,
+    ) -> Option<FrameDocumentClassicScriptSchedulerWork> {
+        let head = self
+            .frame_parser_deferred_script_order
+            .pending_head(owner.document_owner())?;
+        self.take_child_parser_deferred_classic_work_if_ready(child_handle, owner, head)
+    }
+
     pub(crate) fn complete_child_deferred_classic_script(
         &mut self,
         target: FrameDocumentClassicScriptCompletionTarget,
     ) -> FrameDocumentClassicDeferredCompletionApplication {
+        if !self.release_child_deferred_classic_script(target) {
+            return FrameDocumentClassicDeferredCompletionApplication::new(None, false, false);
+        }
+        let child_handle = target.child_handle();
+        let owner = target.task_owner();
+        if let Some(work) = self.take_ready_child_deferred_classic(child_handle, owner) {
+            return FrameDocumentClassicDeferredCompletionApplication::new(
+                Some(work),
+                false,
+                false,
+            )
+            .with_order_slot_released();
+        }
+        self.queue_child_deferred_followup(child_handle, owner)
+    }
+
+    // The lifecycle driver owns DOMContentLoaded during document.close().
+    // Releasing the last script must not reserve a later task ahead of it.
+    pub(in crate::native_bridge::context_host) fn release_child_deferred_classic_script(
+        &mut self,
+        target: FrameDocumentClassicScriptCompletionTarget,
+    ) -> bool {
         if target.scheduling() != FrameDocumentClassicScriptScheduling::Deferred
             || !self
                 .frame_owner_store
@@ -1320,7 +1347,7 @@ impl PageScriptHost {
                 )
                 .names_current_document_realm()
         {
-            return FrameDocumentClassicDeferredCompletionApplication::new(None, false, false);
+            return false;
         }
         let Some(key) = target.pending_script_key() else {
             tracing::warn!(
@@ -1328,9 +1355,9 @@ impl PageScriptHost {
                 owner = ?target.task_owner(),
                 "child classic defer completion has no preparation-time PendingScript key"
             );
-            return FrameDocumentClassicDeferredCompletionApplication::new(None, false, false);
+            return false;
         };
-        self.complete_child_parser_deferred_order_entry(
+        self.release_child_parser_deferred_order_entry(
             target.child_handle(),
             target.task_owner(),
             FrameParserDeferredScriptOrderEntry::classic(key),
@@ -1339,7 +1366,6 @@ impl PageScriptHost {
                     .load_delay_token()
                     .expect("accepted classic defer must retain its lifecycle delay token"),
             ),
-            ChildParserDeferredFollowupMode::ReturnReadyClassic,
         )
     }
 
@@ -1389,7 +1415,6 @@ impl PageScriptHost {
                     .load_delay_token()
                     .expect("accepted classic defer must retain its lifecycle delay token"),
             ),
-            ChildParserDeferredFollowupMode::Queue,
         )
     }
 
@@ -1420,7 +1445,6 @@ impl PageScriptHost {
                     .load_delay_token()
                     .expect("accepted classic defer must retain its lifecycle delay token"),
             ),
-            ChildParserDeferredFollowupMode::Queue,
         )
     }
 
@@ -1452,7 +1476,6 @@ impl PageScriptHost {
             owner,
             FrameParserDeferredScriptOrderEntry::module(pending_script_id),
             ChildParserDeferredDelayAction::Retain,
-            ChildParserDeferredFollowupMode::Queue,
         )
     }
 
@@ -1480,8 +1503,21 @@ impl PageScriptHost {
         owner: FrameDocumentTaskOwner,
         entry: FrameParserDeferredScriptOrderEntry,
         delay_action: ChildParserDeferredDelayAction,
-        followup_mode: ChildParserDeferredFollowupMode,
     ) -> FrameDocumentClassicDeferredCompletionApplication {
+        if !self.release_child_parser_deferred_order_entry(child_handle, owner, entry, delay_action)
+        {
+            return FrameDocumentClassicDeferredCompletionApplication::new(None, false, false);
+        }
+        self.queue_child_deferred_followup(child_handle, owner)
+    }
+
+    fn release_child_parser_deferred_order_entry(
+        &mut self,
+        child_handle: DomHandle,
+        owner: FrameDocumentTaskOwner,
+        entry: FrameParserDeferredScriptOrderEntry,
+        delay_action: ChildParserDeferredDelayAction,
+    ) -> bool {
         if !self
             .frame_owner_store
             .child_document_task_owner_is_current(child_handle, owner)
@@ -1493,7 +1529,7 @@ impl PageScriptHost {
                 .frame_parser_deferred_script_order
                 .release_in_flight_head(owner.document_owner(), entry)
         {
-            return FrameDocumentClassicDeferredCompletionApplication::new(None, false, false);
+            return false;
         }
         if let ChildParserDeferredDelayAction::Release(load_delay_token) = delay_action {
             if !self
@@ -1517,26 +1553,20 @@ impl PageScriptHost {
                 );
             }
         }
-        let scheduler_work = match followup_mode {
-            ChildParserDeferredFollowupMode::Queue => None,
-            ChildParserDeferredFollowupMode::ReturnReadyClassic => self
-                .frame_parser_deferred_script_order
-                .pending_head(owner.document_owner())
-                .and_then(|head| {
-                    self.take_child_parser_deferred_classic_work_if_ready(child_handle, owner, head)
-                }),
-        };
-        let queued_document_script_ready = scheduler_work.is_none()
-            && self.queue_next_child_parser_deferred_script_if_ready(child_handle, owner);
-        let domcontentloaded_queued = scheduler_work.is_none()
-            && !queued_document_script_ready
+        true
+    }
+
+    fn queue_child_deferred_followup(
+        &mut self,
+        child_handle: DomHandle,
+        owner: FrameDocumentTaskOwner,
+    ) -> FrameDocumentClassicDeferredCompletionApplication {
+        let script_ready =
+            self.queue_next_child_parser_deferred_script_if_ready(child_handle, owner);
+        let domcontentloaded = !script_ready
             && self.queue_child_document_domcontentloaded_if_ready(child_handle, owner);
-        FrameDocumentClassicDeferredCompletionApplication::new(
-            scheduler_work,
-            queued_document_script_ready,
-            domcontentloaded_queued,
-        )
-        .with_order_slot_released()
+        FrameDocumentClassicDeferredCompletionApplication::new(None, script_ready, domcontentloaded)
+            .with_order_slot_released()
     }
 
     pub(crate) fn prepare_child_classic_script_execution(
@@ -1836,7 +1866,6 @@ impl PageScriptHost {
                     .load_delay_token
                     .expect("accepted classic defer must retain its lifecycle delay token"),
             ),
-            ChildParserDeferredFollowupMode::Queue,
         )
     }
 

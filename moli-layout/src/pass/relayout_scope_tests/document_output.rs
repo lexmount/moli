@@ -32,6 +32,10 @@ fn document_resize_patches_geometry_without_a_numeric_boundary() {
             before.text.insert(104, "a b c d e f g h i j k l m n");
         }
         let mut previous = before.cold(&mut services, request);
+        // Each arm owns its own numeric caches, overflow and publication.
+        // Omitting the previous tree forces projection, but keeps the same
+        // retained index policy and the same incremental numeric inputs.
+        let mut full = before.cold(&mut services, request);
         let initial_fragments = previous.fragments.len();
         let mut rewrapped = false;
         for (index, (width, height)) in [(75., 20.), (105., 20.), (30., 25.), (45., 25.)]
@@ -56,6 +60,26 @@ fn document_resize_patches_geometry_without_a_numeric_boundary() {
             assert!(measured.numeric_metrics.relayout_roots.is_empty());
             assert!(measured.numeric_metrics.reused_tree);
             assert!(measured.numeric_metrics.affected_count <= 5);
+            let full_prepared = prepare_layout_pass_reusing(
+                &after,
+                &mut after.styles_since(&before),
+                request,
+                full.take_retained_layout(),
+                Some(&[LayoutSourceChange::ElementStyle(1)]),
+            )
+            .unwrap();
+            let full_measured = measure_prepared_layout_pass(full_prepared, &mut services).unwrap();
+            assert_eq!(
+                measured.numeric_metrics.affected_count,
+                full_measured.numeric_metrics.affected_count
+            );
+            full = finish_measured_layout_pass(
+                full_measured,
+                &after,
+                &mut NoEmbeddedFrames,
+                crate::InlineSvgConsumers::default(),
+            )
+            .unwrap();
             let mut tree = previous.into_tree();
             let pass = finish_measured_screen_layout_pass(
                 measured,
@@ -77,6 +101,10 @@ fn document_resize_patches_geometry_without_a_numeric_boundary() {
                 }
             };
             let cold = after.cold(&mut services, request);
+            assert_eq!(full.boxes, cold.boxes);
+            assert!(full.fragments.iter().eq(cold.fragments.iter()));
+            assert_eq!(full.clip_chain, cold.clip_chain);
+            assert_eq!(full.scrollbar_controls, cold.scrollbar_controls);
             rewrapped |= cold.fragments.len() != initial_fragments;
             // Rewrapping allocates a new fragment run. Compare all fields
             // and registrations under the cold tree's local identifiers.

@@ -7,7 +7,7 @@ mod operations;
 mod reification;
 mod serialization;
 
-pub(super) use graph::read as snapshot;
+pub(super) use graph::{read as snapshot, read_unit};
 pub(super) use reification::{from_calculation, from_expression, from_native};
 pub(super) use serialization::{serialize, serialize_transform_argument};
 use style::typed_om::numeric_type::{ALL_NUMERIC_BASE_TYPES, NUMERIC_BASE_TYPE_COUNT, NumericType};
@@ -33,7 +33,7 @@ use style::typed_om::expression::{MathOperator as Kind, NumericNode as Node, Num
 macro_rules! math_classes {
     ($($spec:ident: $kind:ident, $interface:ident, $object:ident, $prototype:ident,
         { $($name:ident => $getter:ident),+ });+ $(;)?) => {
-        class_templates!(CssMath, $($spec: $kind, $interface, $object, $prototype,
+        class_templates!(stored CssMath, $($spec: $kind, $interface, $object, $prototype,
             Kind::$kind.arity().unwrap_or(0) as i32);+);
         $(
             #[derive(WebApiObject)]

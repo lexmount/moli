@@ -2,7 +2,7 @@
 
 use std::{fmt, sync::OnceLock};
 
-use moli_css_parse::{canonical_style_property_name, ensure_stylo_browser_compat_prefs};
+use moli_css_parse::ensure_stylo_browser_compat_prefs;
 use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use style::{
     context::QuirksMode, moli_declaration_block::style_context, stylesheets::UrlExtraData,
@@ -211,27 +211,6 @@ impl CssInlineStyleDeclarationState {
     pub fn css_text(&self) -> String {
         self.block.css_text()
     }
-}
-
-pub fn mask_compat_property_name(property: &str) -> bool {
-    matches!(
-        canonical_style_property_name(property).as_str(),
-        "mask"
-            | "-webkit-mask"
-            | "-webkit-mask-box-image"
-            | "-webkit-mask-box-image-source"
-            | "-webkit-mask-image"
-            | "-webkit-mask-box-image-outset"
-            | "-webkit-mask-box-image-slice"
-            | "-webkit-mask-box-image-repeat"
-            | "-webkit-mask-box-image-width"
-            | "-webkit-mask-size"
-            | "-webkit-mask-clip"
-            | "-webkit-mask-origin"
-            | "-webkit-mask-composite"
-            | "-webkit-mask-position"
-            | "-webkit-mask-repeat"
-    )
 }
 
 #[cfg(test)]

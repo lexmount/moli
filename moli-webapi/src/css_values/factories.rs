@@ -7,13 +7,13 @@ macro_rules! css_numeric_factories {
         pub(super) const VALID_UNIT_NAMES: &[&str] = &[$($unit),*];
 
         #[derive(Default, WebApiObject)]
-        #[webapi(fragment, enumerable)]
+        #[webapi(plain, enumerable, own_to_string_tag = "CSS", readonly_to_string_tag)]
         struct CssNumericFactoriesDeclaration {
             $(
                 #[webapi(
                     method = $method,
                     callback = css_numeric_factory_callback,
-                    data = v8_string(scope, $unit).expect("CSS numeric unit"),
+                    data = moli_v8_util::v8str(scope, $unit),
                     length = 1
                 )]
                 $field: (),
@@ -102,6 +102,24 @@ pub fn install<'s>(scope: &mut v8::PinScope<'s, '_>, namespace: v8::Local<'s, v8
         .expect("CSS numeric factories should initialize");
 }
 
+// Workers expose the numeric factories as the entire CSS namespace. Window
+// installs the same methods on its document-specific namespace via install().
+pub fn worker_css_namespace_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _: v8::Local<'s, v8::Name>,
+    args: v8::PropertyCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(context) = args.holder().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let css = CssNumericFactoriesDeclaration::default()
+        .bind(scope)
+        .expect("worker CSS namespace should bind");
+    rv.set(css.into());
+}
+
 fn css_numeric_factory_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -110,8 +128,6 @@ fn css_numeric_factory_callback<'s>(
     let Some(parsed) = webidl::parse_args::<CssNumericFactoryArgs>(scope, &args) else {
         return;
     };
-    let unit = v8::Local::<v8::String>::try_from(args.data())
-        .expect("CSS numeric factory unit")
-        .to_rust_string_lossy(scope);
-    rv.set(new_unit_value(scope, parsed.value, unit).into());
+    let unit = v8::Local::<v8::String>::try_from(args.data()).expect("CSS numeric factory unit");
+    rv.set(bind_unit_value(scope, None, parsed.value, unit).into());
 }

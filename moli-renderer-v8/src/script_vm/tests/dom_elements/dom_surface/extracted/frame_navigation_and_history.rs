@@ -3857,6 +3857,8 @@ fn constructed_documents_share_legacy_unforgeable_location_accessors() {
                 }),
                 badGet: throwsName(() => firstDescriptor.get.call({})),
                 badSet: throwsName(() => firstDescriptor.set.call({}, "x")),
+                windowGet: throwsName(() => firstDescriptor.get.call(window)),
+                windowSet: throwsName(() => firstDescriptor.set.call(window, '#wrong')),
               });
             })()
             "#,
@@ -3865,7 +3867,7 @@ fn constructed_documents_share_legacy_unforgeable_location_accessors() {
 
     assert_eq!(
         result,
-        r#"{"firstValue":null,"secondValue":null,"own":true,"getType":"function","setType":"function","getName":"get location","getLength":0,"setName":"set location","setLength":1,"getSame":true,"setSame":true,"enumerable":true,"configurable":false,"assign":"TypeError","badGet":"TypeError","badSet":"TypeError"}"#
+        r#"{"firstValue":null,"secondValue":null,"own":true,"getType":"function","setType":"function","getName":"get location","getLength":0,"setName":"set location","setLength":1,"getSame":true,"setSame":true,"enumerable":true,"configurable":false,"assign":"TypeError","badGet":"TypeError","badSet":"TypeError","windowGet":"TypeError","windowSet":"TypeError"}"#
     );
 }
 

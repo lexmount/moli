@@ -195,6 +195,8 @@ moli_webapi_declare::declare_web_api_catalog! {
     BroadcastChannel: EventTarget;
     ByteLengthQueuingStrategy;
     CDATASection: Text;
+    CSSColor: CSSColorValue;
+    CSSColorValue: CSSStyleValue;
 
     CSSConditionRule: CSSGroupingRule;
     CSSContainerRule: CSSConditionRule;
@@ -206,21 +208,28 @@ moli_webapi_declare::declare_web_api_catalog! {
     CSSFontFeatureValuesRule: CSSRule;
     CSSFontPaletteValuesRule: CSSRule;
     CSSGroupingRule: CSSRule;
+    CSSHSL: CSSColorValue;
+    CSSHWB: CSSColorValue;
     CSSImportRule: CSSRule;
     CSSKeyframeRule: CSSRule;
     CSSKeyframesRule: CSSRule;
     CSSKeywordValue: CSSStyleValue;
+    CSSLab: CSSColorValue;
     CSSLayerBlockRule: CSSGroupingRule;
     CSSLayerStatementRule: CSSRule;
+    CSSLCH: CSSColorValue;
     CSSMarginRule: CSSRule;
     CSSMediaRule: CSSConditionRule;
     CSSCustomMediaRule: CSSRule;
     CSSNamespaceRule: CSSRule;
     CSSNestedDeclarations: CSSRule;
     CSSNumericValue: CSSStyleValue;
+    CSSOKLab: CSSColorValue;
+    CSSOKLCH: CSSColorValue;
     CSSPageDescriptors: CSSStyleDeclaration;
     CSSPageRule: CSSGroupingRule;
     CSSPropertyRule: CSSRule;
+    CSSRGB: CSSColorValue;
     CSSRule;
     CSSRuleList;
     CSSScopeRule: CSSGroupingRule;
@@ -599,6 +608,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     RTCSessionDescription;
 
     RadioNodeList: NodeList;
+    OpaqueRange: AbstractRange;
     Range: AbstractRange;
     ReadableByteStreamController;
     ReadableStream;
@@ -785,6 +795,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     ViewTransition;
     ViewTransitionTypeSet;
     ViewTransitionTypeSetIterator = "ViewTransitionTypeSet Iterator";
+    Viewport;
     VisualViewport: EventTarget;
     WEBGLDebugRendererInfo = "WEBGL_debug_renderer_info";
     WEBGLLoseContext = "WEBGL_lose_context";

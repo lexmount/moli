@@ -324,7 +324,8 @@ pub(crate) fn font_face_matches_descriptor<'s>(
     descriptor: &crate::style_engine::StylesheetFontFaceDescriptor,
 ) -> bool {
     super::state::with_descriptors(scope, face, |current| {
-        std::sync::Arc::ptr_eq(&current.native, descriptor) || &current.native == descriptor
+        std::sync::Arc::ptr_eq(&current.native, descriptor)
+            || crate::font_loading::same_font_face_descriptors(&current.native, descriptor)
     })
     .unwrap_or(false)
 }
@@ -374,9 +375,8 @@ pub(in crate::context_bootstrap) fn font_face_constructor_callback<'s>(
     let this = args.this();
     let (source, sources, binary) = match parsed.source {
         FontFaceConstructorSource::Css(source) => {
-            let sources = moli_css_parse::parse_font_face_sources(&source).map(|sources| {
-                crate::network_host::resolve_font_face_sources(scope, request_context, sources)
-            });
+            let sources =
+                crate::network_host::resolve_font_face_sources(scope, request_context, &source);
             (source, sources, None)
         }
         FontFaceConstructorSource::Binary(value) => {

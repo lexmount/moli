@@ -9,10 +9,10 @@ use std::{
 };
 
 mod mirror;
-pub(super) use mirror::IndexedDbObjectStoreMetadata;
 #[cfg(test)]
 use mirror::IndexedDbObjectStoreMetadataData;
-use mirror::{StoreMap, edit_shared, missing_mirror, store_by_id};
+pub(super) use mirror::{IndexedDbIndexMetadata, IndexedDbObjectStoreMetadata};
+use mirror::{StoreMap, edit_shared, missing_mirror};
 const INDEXED_DB_TYPED_STATE_ID_SLOT: &str = "moli.IndexedDb.typedStateId";
 const INDEXED_DB_TYPED_TASK_ID_SLOT: &str = "moli.IndexedDb.typedTaskId";
 
@@ -24,6 +24,8 @@ mod cursor;
 use collection::*;
 pub(super) use collection::{INDEX_OBJECT_STORE, OBJECT_STORE_DATABASE, OBJECT_STORE_TRANSACTION};
 pub(in crate::context_bootstrap::indexed_db) use cursor::*;
+mod schema_handles;
+pub(super) use schema_handles::SchemaHandleId;
 mod rename;
 pub(super) use rename::*;
 mod upgrade;
@@ -425,7 +427,6 @@ struct IndexedDbDatabaseLifecycleState {
     closed: bool,
     mirror: std::rc::Weak<RefCell<IndexedDbDatabaseMirror>>,
     upgrade_transaction: Option<RealmValueHandle>,
-    handle_tables: Vec<std::rc::Weak<RefCell<IndexedDbRuntimeStateTable>>>,
 }
 
 #[derive(Default)]
@@ -450,7 +451,6 @@ impl IndexedDbDatabaseLifecycleState {
             closed: false,
             mirror: std::rc::Weak::new(),
             upgrade_transaction: None,
-            handle_tables: Vec::new(),
         }
     }
 }
@@ -496,11 +496,8 @@ impl IndexedDbObjectStoreLifecycleState {
 }
 
 struct IndexedDbIndexLifecycleState {
-    schema_id: IndexId,
+    metadata: IndexedDbIndexMetadata,
     object_store: v8::Weak<v8::Object>,
-    info: Rc<IndexInfo>,
-    deleted: bool,
-    created_in_upgrade: bool,
 }
 
 impl IndexedDbIndexLifecycleState {
@@ -508,17 +505,12 @@ impl IndexedDbIndexLifecycleState {
         scope: &mut v8::PinScope<'_, '_>,
         index: v8::Local<'_, v8::Object>,
         object_store: v8::Local<'_, v8::Object>,
-        info: Rc<IndexInfo>,
-        schema_id: IndexId,
-        created_in_upgrade: bool,
+        metadata: IndexedDbIndexMetadata,
     ) -> Self {
         set_private_value(scope, index, INDEX_OBJECT_STORE, object_store.into());
         Self {
-            schema_id,
+            metadata,
             object_store: v8::Weak::new(scope, object_store),
-            info,
-            deleted: false,
-            created_in_upgrade,
         }
     }
 }
@@ -920,7 +912,6 @@ pub(super) fn register_indexed_db_transaction_lifecycle<'s>(
     let table = indexed_db_runtime_state_table_for_object(scope, transaction);
     table.borrow_mut().transactions.insert(id, state);
     track_collectible_wrapper(scope, transaction, id, &table, ());
-    track_indexed_db_handle_table(scope, database, &table);
 }
 
 pub(super) fn indexed_db_transaction_store_names(
@@ -1179,6 +1170,7 @@ pub(super) fn release_indexed_db_transaction_dispatch_refs<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     transaction: v8::Local<'s, v8::Object>,
 ) {
+    schema_handles::release(scope, transaction);
     let Some(id) = indexed_db_typed_state_id(scope, transaction) else {
         return;
     };
@@ -1517,36 +1509,20 @@ pub(super) fn register_indexed_db_object_store_lifecycle<'s>(
         .object_stores
         .insert(id, Rc::downgrade(&state));
     track_collectible_wrapper(scope, store, id, &table, state);
-    track_indexed_db_handle_table(scope, database, &table);
 }
 
 pub(super) fn register_indexed_db_index_lifecycle<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     index: v8::Local<'s, v8::Object>,
     object_store: v8::Local<'s, v8::Object>,
-    info: &IndexInfo,
+    metadata: IndexedDbIndexMetadata,
 ) -> Option<()> {
     let id = indexed_db_typed_state_id(scope, index)?;
-    let metadata = indexed_db_object_store_metadata(scope, object_store)?;
-    let created_in_upgrade = metadata.index_created_in_upgrade(&info.name);
-    let schema_id = metadata.indexes.get(&info.name)?.id;
-    let info = metadata.shared_index(&info.name)?;
-    let database = indexed_db_object_store_database(scope, object_store);
     let table = indexed_db_runtime_state_table_for_object(scope, index);
-    let state = IndexedDbIndexLifecycleState::new(
-        scope,
-        index,
-        object_store,
-        info,
-        schema_id,
-        created_in_upgrade,
-    );
+    let state = IndexedDbIndexLifecycleState::new(scope, index, object_store, metadata);
     let state = Rc::new(RefCell::new(state));
     table.borrow_mut().indexes.insert(id, Rc::downgrade(&state));
     track_collectible_wrapper(scope, index, id, &table, state);
-    if let Some(database) = database {
-        track_indexed_db_handle_table(scope, database, &table);
-    }
     Some(())
 }
 
@@ -1997,12 +1973,6 @@ pub(super) fn promote_indexed_db_sql_schema<'s>(
     if mirror.upgrade_metadata.is_none() {
         return;
     }
-    if let Some(metadata) = &mirror.metadata {
-        for store in metadata.values() {
-            store.created_in_upgrade.set(false);
-            store.created_indexes.borrow_mut().take();
-        }
-    }
     mirror.sql_schema = Some(std::sync::Arc::downgrade(schema));
 }
 
@@ -2018,80 +1988,105 @@ pub(super) fn indexed_db_database_store_metadata<'s>(
 pub(super) fn set_indexed_db_database_store_metadata<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     database: v8::Local<'s, v8::Object>,
-    mut metadata: IndexedDbObjectStoreMetadata,
-) -> Result<(), IndexedDbError> {
+    info: &ObjectStoreInfo,
+    id: StoreId,
+) -> Result<IndexedDbObjectStoreMetadata, IndexedDbError> {
     indexed_db_database_sql_client(scope, database).ok_or_else(missing_mirror)?;
     let mirror = indexed_db_database_mirror(scope, database).ok_or_else(missing_mirror)?;
     let mut mirror = mirror.borrow_mut();
-    metadata.mark_created_in_upgrade(mirror.upgrade_metadata.is_some());
+    let metadata = IndexedDbObjectStoreMetadata::from_info(id, info);
     let current = mirror.metadata.as_ref().ok_or_else(missing_mirror)?;
     let candidate = edit_shared(current, |map| {
-        map.insert(metadata.info.name.clone(), metadata);
+        map.insert(metadata.info.name.clone(), metadata.clone());
     });
     mirror.metadata = Some(candidate);
-    Ok(())
+    Ok(metadata)
 }
 
 pub(super) fn remove_indexed_db_database_store_metadata<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     database: v8::Local<'s, v8::Object>,
+    transaction: v8::Local<'s, v8::Object>,
     store_name: &moli_indexeddb::IndexedDbName,
 ) -> Result<(), IndexedDbError> {
     indexed_db_database_sql_client(scope, database).ok_or_else(missing_mirror)?;
+    let id = {
+        let mirror = indexed_db_database_mirror(scope, database).ok_or_else(missing_mirror)?;
+        let mut mirror = mirror.borrow_mut();
+        let current = mirror.metadata.as_ref().ok_or_else(missing_mirror)?;
+        let id = current.get(store_name).ok_or_else(missing_mirror)?.id;
+        mirror.metadata = Some(edit_shared(current, |map| {
+            map.remove(store_name);
+        }));
+        id
+    };
+    if let Some(store) = SchemaHandleId::Store(id).get(scope, transaction)
+        && let Some(state) = object_store_native_state(scope, store)
+    {
+        let mut state = state.borrow_mut();
+        state.deleted = true;
+        state.metadata = state.metadata.without_indexes();
+    }
+    Ok(())
+}
+
+// The upgrade transaction has one handle per store. Publish a schema edit to
+// the name directory and to that handle while keeping the abort snapshot intact.
+fn update_indexed_db_store_metadata(
+    scope: &mut v8::PinScope<'_, '_>,
+    database: v8::Local<'_, v8::Object>,
+    store: v8::Local<'_, v8::Object>,
+    edit: impl FnOnce(
+        &IndexedDbObjectStoreMetadata,
+    ) -> Result<IndexedDbObjectStoreMetadata, IndexedDbError>,
+) -> Result<(), IndexedDbError> {
+    let state = object_store_native_state(scope, store).ok_or_else(missing_mirror)?;
     let mirror = indexed_db_database_mirror(scope, database).ok_or_else(missing_mirror)?;
+    let mut state = state.borrow_mut();
     let mut mirror = mirror.borrow_mut();
     let current = mirror.metadata.as_ref().ok_or_else(missing_mirror)?;
-    let candidate = edit_shared(current, |map| {
-        map.remove(store_name);
-        if map.is_empty() {
-            *map = BTreeMap::new();
+    let source = current
+        .get(state.name())
+        .filter(|source| source.id == state.metadata.id)
+        .ok_or_else(missing_mirror)?;
+    let updated = edit(source)?;
+    mirror.metadata = Some(edit_shared(current, |map| {
+        if source.info.name != updated.info.name {
+            map.remove(&source.info.name);
         }
-    });
-    mirror.metadata = Some(candidate);
+        map.insert(updated.info.name.clone(), updated.clone());
+    }));
+    state.metadata = updated;
     Ok(())
 }
 
 pub(super) fn set_indexed_db_database_index_metadata<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     database: v8::Local<'s, v8::Object>,
-    store_name: &moli_indexeddb::IndexedDbName,
+    store: v8::Local<'s, v8::Object>,
     info: &IndexInfo,
-    index_id: IndexId,
-) -> Result<(), IndexedDbError> {
+    id: IndexId,
+) -> Result<IndexedDbIndexMetadata, IndexedDbError> {
     indexed_db_database_sql_client(scope, database).ok_or_else(missing_mirror)?;
-    let mirror = indexed_db_database_mirror(scope, database).ok_or_else(missing_mirror)?;
-    let mut mirror = mirror.borrow_mut();
-    let current = mirror.metadata.as_ref().ok_or_else(missing_mirror)?;
-    let store = current
-        .get(store_name)
-        .ok_or_else(missing_mirror)?
-        .with_index(index_id, info);
-    let candidate = edit_shared(current, |map| {
-        *map.get_mut(store_name).expect("store in current candidate") = store;
-    });
-    mirror.metadata = Some(candidate);
-    Ok(())
+    let index = IndexedDbIndexMetadata::new(id, info.clone());
+    update_indexed_db_store_metadata(scope, database, store, |metadata| {
+        Ok(metadata.with_index(index.clone()))
+    })?;
+    Ok(index)
 }
 
 pub(super) fn remove_indexed_db_database_index_metadata<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     database: v8::Local<'s, v8::Object>,
-    store_name: &moli_indexeddb::IndexedDbName,
-    index_name: &moli_indexeddb::IndexedDbName,
+    store: v8::Local<'s, v8::Object>,
+    name: &moli_indexeddb::IndexedDbName,
 ) -> Result<(), IndexedDbError> {
     indexed_db_database_sql_client(scope, database).ok_or_else(missing_mirror)?;
-    let mirror = indexed_db_database_mirror(scope, database).ok_or_else(missing_mirror)?;
-    let mut mirror = mirror.borrow_mut();
-    let current = mirror.metadata.as_ref().ok_or_else(missing_mirror)?;
-    let store = current
-        .get(store_name)
-        .ok_or_else(missing_mirror)?
-        .without_index(index_name);
-    let candidate = edit_shared(current, |map| {
-        *map.get_mut(store_name).expect("store in current candidate") = store;
-    });
-    mirror.metadata = Some(candidate);
-    Ok(())
+    update_indexed_db_store_metadata(scope, database, store, |metadata| {
+        let index = metadata.index_metadata(name).ok_or_else(missing_mirror)?;
+        index.deleted.set(true);
+        Ok(metadata.without_index(name))
+    })
 }
 
 pub(super) fn indexed_db_object_store_metadata<'s>(
@@ -2105,6 +2100,18 @@ pub(super) fn indexed_db_object_store_metadata<'s>(
             .clone(),
     )
 }
+pub(super) fn indexed_db_index_metadata(
+    scope: &mut v8::PinScope<'_, '_>,
+    store: v8::Local<'_, v8::Object>,
+    name: &moli_indexeddb::IndexedDbName,
+) -> Option<IndexedDbIndexMetadata> {
+    object_store_native_state(scope, store)?
+        .borrow()
+        .metadata
+        .index_metadata(name)
+        .cloned()
+}
+
 pub(super) fn indexed_db_object_store_transaction<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     store: v8::Local<'s, v8::Object>,
@@ -2139,7 +2146,7 @@ pub(super) fn indexed_db_index_id(
     scope: &mut v8::PinScope<'_, '_>,
     index: v8::Local<'_, v8::Object>,
 ) -> Option<IndexId> {
-    Some(index_native_state(scope, index)?.borrow().schema_id)
+    Some(index_native_state(scope, index)?.borrow().metadata.id)
 }
 
 pub(super) fn indexed_db_object_store_name(
@@ -2166,17 +2173,12 @@ pub(super) fn indexed_db_index_name(
     scope: &mut v8::PinScope<'_, '_>,
     index: v8::Local<'_, v8::Object>,
 ) -> Option<moli_indexeddb::IndexedDbName> {
-    Some(index_native_state(scope, index)?.borrow().info.name.clone())
-}
-pub(super) fn indexed_db_index_info(
-    scope: &mut v8::PinScope<'_, '_>,
-    index: v8::Local<'_, v8::Object>,
-) -> Option<IndexInfo> {
     Some(
         index_native_state(scope, index)?
             .borrow()
+            .metadata
             .info
-            .as_ref()
+            .name
             .clone(),
     )
 }
@@ -2631,7 +2633,10 @@ mod tests {
             multi_entry: false,
         };
 
-        metadata = metadata.with_index(IndexId::from_raw(1), &index);
+        metadata = metadata.with_index(IndexedDbIndexMetadata::new(
+            IndexId::from_raw(1),
+            index.clone(),
+        ));
 
         assert_eq!(metadata.info().index_names, ["by-tag"]);
         assert_eq!(metadata.index(&"by-tag".into()), Some(&index));

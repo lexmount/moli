@@ -38,7 +38,7 @@ use moli_owner_queue::{OwnerTaskSource, OwnerWakeQueue};
 
 mod script_lanes;
 
-use script_lanes::DynamicScriptLanes;
+use crate::document_script_scheduler::DynamicScriptLanes;
 
 fn enqueue_runtime_script_continuation_once(
     continuation_tx: &Arc<Mutex<Option<MainDocumentRuntimeContinuationSender>>>,
@@ -63,7 +63,7 @@ fn enqueue_runtime_script_continuation_once(
 
 #[derive(Debug)]
 pub(super) struct DynamicScriptOwner {
-    script_lanes: DynamicScriptLanes,
+    script_lanes: DynamicScriptLanes<DynamicScriptEntry>,
     followup_work: OwnerTaskSource<DynamicScriptRunnable>,
     next_id: u64,
     next_ready_order: u64,
@@ -151,11 +151,9 @@ enum DynamicScriptReadyState {
 }
 
 #[derive(Debug)]
-enum DynamicModuleScriptGraphWait {
-    PendingFetch {
-        load_ids: Vec<u64>,
-        joined_clients: Vec<module_tree::SingleModuleClientToken>,
-    },
+struct DynamicModuleScriptGraphWait {
+    load_ids: Vec<u64>,
+    joined_clients: Vec<module_tree::SingleModuleClientToken>,
 }
 
 #[derive(Debug, Clone)]
@@ -290,28 +288,6 @@ impl Default for DynamicScriptOwner {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DynamicScriptQueueKind {
-    InOrder,
-    ImportMapInOrder,
-    ModuleInOrder,
-    Async,
-}
-
-impl DynamicScriptQueueKind {
-    fn for_mode(mode: ScriptMode) -> Self {
-        match mode {
-            ScriptMode::InOrder => Self::InOrder,
-            ScriptMode::ImportMapInOrder => Self::ImportMapInOrder,
-            ScriptMode::ModuleInOrder => Self::ModuleInOrder,
-            ScriptMode::Async => Self::Async,
-            ScriptMode::Normal | ScriptMode::Defer | ScriptMode::ModuleDefer => {
-                unreachable!("runtime scripts must use a dynamic-owner queue mode")
-            }
-        }
-    }
-}
-
 #[derive(Debug)]
 pub(super) enum DynamicScriptRunnable {
     Execute {
@@ -405,45 +381,16 @@ impl DynamicScriptOwner {
             &PreparedScript,
         ) -> Option<MainDocumentScriptLoadDelayLease>,
     ) {
-        for script in batch.in_order {
+        for script in batch
+            .in_order
+            .into_iter()
+            .chain(batch.importmap_in_order)
+            .chain(batch.module_in_order)
+            .chain(batch.async_scripts)
+        {
             let id = self.reserve_script_id();
             let binding = bind_load_delay(id, &script);
-            self.enqueue_inline_script_with_id_for_test(
-                id,
-                DynamicScriptQueueKind::InOrder,
-                script,
-                binding,
-            );
-        }
-        for script in batch.importmap_in_order {
-            let id = self.reserve_script_id();
-            let binding = bind_load_delay(id, &script);
-            self.enqueue_inline_script_with_id_for_test(
-                id,
-                DynamicScriptQueueKind::ImportMapInOrder,
-                script,
-                binding,
-            );
-        }
-        for script in batch.module_in_order {
-            let id = self.reserve_script_id();
-            let binding = bind_load_delay(id, &script);
-            self.enqueue_inline_script_with_id_for_test(
-                id,
-                DynamicScriptQueueKind::ModuleInOrder,
-                script,
-                binding,
-            );
-        }
-        for script in batch.async_scripts {
-            let id = self.reserve_script_id();
-            let binding = bind_load_delay(id, &script);
-            self.enqueue_inline_script_with_id_for_test(
-                id,
-                DynamicScriptQueueKind::Async,
-                script,
-                binding,
-            );
+            self.enqueue_inline_script_with_id_for_test(id, script, binding);
         }
         for failed in batch.failed_scripts {
             let id = self.reserve_script_id();
@@ -466,13 +413,11 @@ impl DynamicScriptOwner {
         let id = self.reserve_script_id();
         match payload {
             RuntimeScriptAdmissionPayload::Script(script) => {
-                let queue_kind = DynamicScriptQueueKind::for_mode(script.mode);
                 self.enqueue_script_with_id(
                     loader,
                     request_origin,
                     task_runner,
                     id,
-                    queue_kind,
                     script,
                     document_character_set,
                     service_worker_context,
@@ -668,7 +613,6 @@ impl DynamicScriptOwner {
             self.refresh_followup_work();
             return;
         }
-        self.remove_entry_by_id(id);
         self.requeue_script_failure_front(id, script.clone(), failure);
         self.refresh_followup_work();
     }
@@ -699,7 +643,7 @@ impl DynamicScriptOwner {
         let script = continuation.script.clone();
         self.note_module_script_graph_suspended(
             id,
-            DynamicModuleScriptGraphWait::PendingFetch {
+            DynamicModuleScriptGraphWait {
                 load_ids,
                 joined_clients,
             },
@@ -713,37 +657,19 @@ impl DynamicScriptOwner {
         id: DynamicScriptOwnerId,
         continuation: Box<ModuleScriptContinuation>,
     ) -> bool {
-        let restored = Self::restore_module_script_graph_pending_continuation_in_queue(
-            &mut self.script_lanes.in_order,
-            id,
-            continuation,
-        )
-        .or_else(|continuation| {
-            Self::restore_module_script_graph_pending_continuation_in_queue(
-                &mut self.script_lanes.importmap_in_order,
-                id,
-                continuation,
-            )
-        })
-        .or_else(|continuation| {
-            Self::restore_module_script_graph_pending_continuation_in_queue(
-                &mut self.script_lanes.module_in_order,
-                id,
-                continuation,
-            )
-        })
-        .or_else(|continuation| {
-            Self::restore_module_script_graph_pending_continuation_in_queue(
-                &mut self.script_lanes.async_scripts,
-                id,
-                continuation,
-            )
-        })
-        .is_ok();
-        if restored {
-            self.refresh_followup_work();
-        }
-        restored
+        let Some(entry) = self.script_lanes.iter_mut().find(|entry| entry.id == id) else {
+            return false;
+        };
+        let DynamicScriptReadyState::SuspendedModuleScriptGraph {
+            continuation: stored,
+            ..
+        } = &mut entry.ready_state
+        else {
+            return false;
+        };
+        *stored = Some(continuation);
+        self.refresh_followup_work();
+        true
     }
 
     fn note_module_script_graph_suspended(
@@ -770,7 +696,7 @@ impl DynamicScriptOwner {
                 else {
                     unreachable!("unexpected dynamic script ready state returned")
                 };
-                self.push_entry_front(DynamicScriptEntry {
+                self.script_lanes.insert(DynamicScriptEntry {
                     id,
                     script,
                     ready_state: DynamicScriptReadyState::SuspendedModuleScriptGraph {
@@ -790,55 +716,12 @@ impl DynamicScriptOwner {
         joined_clients: &[module_tree::SingleModuleClientToken],
         continuation: Box<ModuleScriptContinuation>,
     ) -> Result<(), Box<ModuleScriptContinuation>> {
-        Self::merge_module_script_graph_pending_fetches_in_queue(
-            &mut self.script_lanes.in_order,
-            id,
-            load_ids,
-            joined_clients,
-            continuation,
-        )
-        .or_else(|continuation| {
-            Self::merge_module_script_graph_pending_fetches_in_queue(
-                &mut self.script_lanes.importmap_in_order,
-                id,
-                load_ids,
-                joined_clients,
-                continuation,
-            )
-        })
-        .or_else(|continuation| {
-            Self::merge_module_script_graph_pending_fetches_in_queue(
-                &mut self.script_lanes.module_in_order,
-                id,
-                load_ids,
-                joined_clients,
-                continuation,
-            )
-        })
-        .or_else(|continuation| {
-            Self::merge_module_script_graph_pending_fetches_in_queue(
-                &mut self.script_lanes.async_scripts,
-                id,
-                load_ids,
-                joined_clients,
-                continuation,
-            )
-        })
-    }
-
-    fn merge_module_script_graph_pending_fetches_in_queue(
-        queue: &mut VecDeque<DynamicScriptEntry>,
-        id: DynamicScriptOwnerId,
-        new_load_ids: &[u64],
-        new_joined_clients: &[module_tree::SingleModuleClientToken],
-        continuation: Box<ModuleScriptContinuation>,
-    ) -> Result<(), Box<ModuleScriptContinuation>> {
-        let Some(entry) = queue.iter_mut().find(|entry| entry.id == id) else {
+        let Some(entry) = self.script_lanes.iter_mut().find(|entry| entry.id == id) else {
             return Err(continuation);
         };
         let DynamicScriptReadyState::SuspendedModuleScriptGraph {
             wait:
-                DynamicModuleScriptGraphWait::PendingFetch {
+                DynamicModuleScriptGraphWait {
                     load_ids: stored_load_ids,
                     joined_clients: stored_joined_clients,
                 },
@@ -847,35 +730,16 @@ impl DynamicScriptOwner {
         else {
             return Err(continuation);
         };
-        for load_id in new_load_ids {
+        for load_id in load_ids {
             if !stored_load_ids.contains(load_id) {
                 stored_load_ids.push(*load_id);
             }
         }
-        for client in new_joined_clients {
+        for client in joined_clients {
             if !stored_joined_clients.contains(client) {
                 stored_joined_clients.push(*client);
             }
         }
-        *stored_continuation = Some(continuation);
-        Ok(())
-    }
-
-    fn restore_module_script_graph_pending_continuation_in_queue(
-        queue: &mut VecDeque<DynamicScriptEntry>,
-        id: DynamicScriptOwnerId,
-        continuation: Box<ModuleScriptContinuation>,
-    ) -> Result<(), Box<ModuleScriptContinuation>> {
-        let Some(entry) = queue.iter_mut().find(|entry| entry.id == id) else {
-            return Err(continuation);
-        };
-        let DynamicScriptReadyState::SuspendedModuleScriptGraph {
-            wait: DynamicModuleScriptGraphWait::PendingFetch { .. },
-            continuation: stored_continuation,
-        } = &mut entry.ready_state
-        else {
-            return Err(continuation);
-        };
         *stored_continuation = Some(continuation);
         Ok(())
     }
@@ -905,7 +769,7 @@ impl DynamicScriptOwner {
                     unreachable!("unexpected dynamic script ready state returned")
                 };
                 let script = continuation.script.clone();
-                self.push_entry_front(DynamicScriptEntry {
+                self.script_lanes.insert(DynamicScriptEntry {
                     id,
                     script,
                     ready_state: DynamicScriptReadyState::ReadyModuleScriptGraph {
@@ -949,7 +813,7 @@ impl DynamicScriptOwner {
                         evaluation,
                     },
                 };
-                self.push_entry_front(entry);
+                self.script_lanes.insert(entry);
                 self.refresh_followup_work();
             }
         }
@@ -977,7 +841,7 @@ impl DynamicScriptOwner {
                     unreachable!("unexpected dynamic script ready state returned")
                 };
                 let script = evaluation.script_continuation.script.clone();
-                self.push_entry_front(DynamicScriptEntry {
+                self.script_lanes.insert(DynamicScriptEntry {
                     id,
                     script,
                     ready_state: DynamicScriptReadyState::ReadyModuleScriptEvaluation {
@@ -994,15 +858,7 @@ impl DynamicScriptOwner {
 
     #[cfg(test)]
     pub(super) fn has_pending_module_script_evaluation(&mut self) -> bool {
-        [
-            &self.script_lanes.in_order,
-            &self.script_lanes.importmap_in_order,
-            &self.script_lanes.module_in_order,
-            &self.script_lanes.async_scripts,
-        ]
-        .into_iter()
-        .flat_map(|queue| queue.iter())
-        .any(|entry| {
+        self.script_lanes.iter().any(|entry| {
             matches!(
                 entry.ready_state,
                 DynamicScriptReadyState::SuspendedModuleScriptEvaluation { .. }
@@ -1013,34 +869,20 @@ impl DynamicScriptOwner {
 
     #[cfg(test)]
     pub(super) fn has_pending_module_script_graph(&self) -> bool {
-        [
-            &self.script_lanes.in_order,
-            &self.script_lanes.importmap_in_order,
-            &self.script_lanes.module_in_order,
-            &self.script_lanes.async_scripts,
-        ]
-        .into_iter()
-        .flat_map(|queue| queue.iter())
-        .any(Self::entry_has_pending_module_script_graph_completion)
+        self.script_lanes
+            .iter()
+            .any(Self::entry_has_pending_module_script_graph_completion)
     }
 
     pub(super) fn module_script_owner_id_for_pending_fetch(
         &self,
         load_id: u64,
     ) -> Option<DynamicScriptOwnerId> {
-        [
-            &self.script_lanes.in_order,
-            &self.script_lanes.importmap_in_order,
-            &self.script_lanes.module_in_order,
-            &self.script_lanes.async_scripts,
-        ]
-        .into_iter()
-        .flat_map(|queue| queue.iter())
-        .find_map(|entry| {
+        self.script_lanes.iter().find_map(|entry| {
             matches!(
                 &entry.ready_state,
                 DynamicScriptReadyState::SuspendedModuleScriptGraph {
-                    wait: DynamicModuleScriptGraphWait::PendingFetch { load_ids, .. },
+                    wait: DynamicModuleScriptGraphWait { load_ids, .. },
                     continuation: Some(_),
                 } if load_ids.contains(&load_id)
             )
@@ -1072,93 +914,58 @@ impl DynamicScriptOwner {
         &mut self,
         load_id: u64,
     ) -> Option<ModuleScriptContinuation> {
-        let result = Self::take_module_script_graph_pending_fetch_in_queue(
-            &mut self.script_lanes.in_order,
-            load_id,
-        )
-        .or_else(|| {
-            Self::take_module_script_graph_pending_fetch_in_queue(
-                &mut self.script_lanes.importmap_in_order,
-                load_id,
-            )
-        })
-        .or_else(|| {
-            Self::take_module_script_graph_pending_fetch_in_queue(
-                &mut self.script_lanes.module_in_order,
-                load_id,
-            )
-        })
-        .or_else(|| {
-            Self::take_module_script_graph_pending_fetch_in_queue(
-                &mut self.script_lanes.async_scripts,
-                load_id,
-            )
-        });
-        if result.is_some() {
-            self.refresh_followup_work();
-        }
-        result.map(|boxed| *boxed)
+        self.take_pending_module_wait(load_id, |wait| &mut wait.load_ids)
     }
 
     pub(super) fn take_module_script_graph_pending_joined_client(
         &mut self,
         client: module_tree::SingleModuleClientToken,
     ) -> Option<ModuleScriptContinuation> {
-        let result = Self::take_module_script_graph_pending_joined_client_in_queue(
-            &mut self.script_lanes.in_order,
-            client,
-        )
-        .or_else(|| {
-            Self::take_module_script_graph_pending_joined_client_in_queue(
-                &mut self.script_lanes.importmap_in_order,
-                client,
-            )
-        })
-        .or_else(|| {
-            Self::take_module_script_graph_pending_joined_client_in_queue(
-                &mut self.script_lanes.module_in_order,
-                client,
-            )
-        })
-        .or_else(|| {
-            Self::take_module_script_graph_pending_joined_client_in_queue(
-                &mut self.script_lanes.async_scripts,
-                client,
-            )
-        });
-        if result.is_some() {
-            self.refresh_followup_work();
+        self.take_pending_module_wait(client, |wait| &mut wait.joined_clients)
+    }
+
+    fn take_pending_module_wait<K: Eq>(
+        &mut self,
+        key: K,
+        select: impl Fn(&mut DynamicModuleScriptGraphWait) -> &mut Vec<K>,
+    ) -> Option<ModuleScriptContinuation> {
+        let (id, continuation, finished) = self.script_lanes.iter_mut().find_map(|entry| {
+            let DynamicScriptReadyState::SuspendedModuleScriptGraph { wait, continuation } =
+                &mut entry.ready_state
+            else {
+                return None;
+            };
+            let keys = select(wait);
+            let index = keys.iter().position(|candidate| *candidate == key)?;
+            let continuation = continuation.take()?;
+            keys.remove(index);
+            let finished = wait.load_ids.is_empty() && wait.joined_clients.is_empty();
+            Some((entry.id, continuation, finished))
+        })?;
+        if finished {
+            self.remove_entry_by_id(id);
         }
-        result.map(|boxed| *boxed)
+        self.refresh_followup_work();
+        Some(*continuation)
     }
 
     pub(super) fn clear_module_script_graph_pending_waits(
         &mut self,
         id: DynamicScriptOwnerId,
     ) -> (Vec<u64>, Vec<module_tree::SingleModuleClientToken>) {
-        let waits = Self::clear_module_script_graph_pending_waits_in_queue(
-            &mut self.script_lanes.in_order,
-            id,
-        )
-        .or_else(|| {
-            Self::clear_module_script_graph_pending_waits_in_queue(
-                &mut self.script_lanes.importmap_in_order,
-                id,
-            )
-        })
-        .or_else(|| {
-            Self::clear_module_script_graph_pending_waits_in_queue(
-                &mut self.script_lanes.module_in_order,
-                id,
-            )
-        })
-        .or_else(|| {
-            Self::clear_module_script_graph_pending_waits_in_queue(
-                &mut self.script_lanes.async_scripts,
-                id,
-            )
-        })
-        .unwrap_or_default();
+        let Some(DynamicScriptReadyState::SuspendedModuleScriptGraph { wait, continuation }) = self
+            .script_lanes
+            .iter_mut()
+            .find(|entry| entry.id == id)
+            .map(|entry| &mut entry.ready_state)
+        else {
+            return Default::default();
+        };
+        *continuation = None;
+        let waits = (
+            std::mem::take(&mut wait.load_ids),
+            std::mem::take(&mut wait.joined_clients),
+        );
         if !waits.0.is_empty() || !waits.1.is_empty() {
             self.refresh_followup_work();
         }
@@ -1228,7 +1035,7 @@ impl DynamicScriptOwner {
                 source_network_result,
             },
         };
-        self.push_entry_front(entry);
+        self.script_lanes.insert(entry);
     }
 
     pub(super) fn requeue_module_script_graph_ready_front(
@@ -1245,7 +1052,7 @@ impl DynamicScriptOwner {
                 continuation,
             },
         };
-        self.push_entry_front(entry);
+        self.script_lanes.insert(entry);
     }
 
     pub(super) fn requeue_module_script_evaluation_ready_front(
@@ -1262,7 +1069,7 @@ impl DynamicScriptOwner {
                 evaluation,
             },
         };
-        self.push_entry_front(entry);
+        self.script_lanes.insert(entry);
     }
 
     #[cfg(test)]
@@ -1315,7 +1122,7 @@ impl DynamicScriptOwner {
             script,
             ready_state: DynamicScriptReadyState::Failed { failure, order: 0 },
         };
-        self.push_entry_front(entry);
+        self.script_lanes.insert(entry);
     }
 
     #[cfg(test)]
@@ -1328,21 +1135,7 @@ impl DynamicScriptOwner {
             script,
             ready_state: DynamicScriptReadyState::Loading,
         };
-        match entry.script.mode {
-            super::types::ScriptMode::InOrder => self.script_lanes.in_order.push_back(entry),
-            super::types::ScriptMode::ImportMapInOrder => {
-                self.script_lanes.importmap_in_order.push_back(entry)
-            }
-            super::types::ScriptMode::ModuleInOrder => {
-                self.script_lanes.module_in_order.push_back(entry)
-            }
-            super::types::ScriptMode::Async => self.script_lanes.async_scripts.push_back(entry),
-            super::types::ScriptMode::Normal
-            | super::types::ScriptMode::Defer
-            | super::types::ScriptMode::ModuleDefer => {
-                unreachable!("test helper only supports dynamic-owner script modes")
-            }
-        }
+        self.script_lanes.insert(entry);
     }
 
     /// Seed one already-ready runtime script with the same exact lifecycle
@@ -1359,18 +1152,11 @@ impl DynamicScriptOwner {
         load_delay_binding: MainDocumentScriptLoadDelayLease,
     ) {
         let id = self.reserve_script_id();
-        let queue_kind = DynamicScriptQueueKind::for_mode(script.mode);
         let ready_state = DynamicScriptReadyState::Ready {
             order: self.next_ready_order(),
             source_network_result: None,
         };
-        self.insert_script_with_ready_state(
-            id,
-            queue_kind,
-            script,
-            ready_state,
-            Some(load_delay_binding),
-        );
+        self.insert_script_with_ready_state(id, script, ready_state, Some(load_delay_binding));
         self.refresh_followup_work();
     }
 
@@ -1390,24 +1176,8 @@ impl DynamicScriptOwner {
         self.promote_ready_work();
 
         self.script_lanes
-            .in_order
             .iter()
             .all(|entry| predicate(&entry.script))
-            && self
-                .script_lanes
-                .importmap_in_order
-                .iter()
-                .all(|entry| predicate(&entry.script))
-            && self
-                .script_lanes
-                .module_in_order
-                .iter()
-                .all(|entry| predicate(&entry.script))
-            && self
-                .script_lanes
-                .async_scripts
-                .iter()
-                .all(|entry| predicate(&entry.script))
             && self.followup_work.with_tasks_mut(|tasks| {
                 tasks.iter().all(|task| match task {
                     DynamicScriptRunnable::Execute { script, .. }
@@ -1429,24 +1199,8 @@ impl DynamicScriptOwner {
         self.promote_ready_work();
 
         self.script_lanes
-            .in_order
             .iter()
             .any(|entry| predicate(&entry.script))
-            || self
-                .script_lanes
-                .importmap_in_order
-                .iter()
-                .any(|entry| predicate(&entry.script))
-            || self
-                .script_lanes
-                .module_in_order
-                .iter()
-                .any(|entry| predicate(&entry.script))
-            || self
-                .script_lanes
-                .async_scripts
-                .iter()
-                .any(|entry| predicate(&entry.script))
             || self.followup_work.with_tasks_mut(|tasks| {
                 tasks.iter().any(|task| match task {
                     DynamicScriptRunnable::Execute { script, .. }
@@ -1467,7 +1221,6 @@ impl DynamicScriptOwner {
         request_origin: moli_url::WebOrigin,
         task_runner: RendererResourceTaskRunner,
         id: DynamicScriptOwnerId,
-        queue_kind: DynamicScriptQueueKind,
         script: PreparedScript,
         document_character_set: Option<&str>,
         service_worker_context: Option<&crate::network::ResourceServiceWorkerContext>,
@@ -1515,20 +1268,13 @@ impl DynamicScriptOwner {
             },
         };
 
-        self.insert_script_with_ready_state(
-            id,
-            queue_kind,
-            script,
-            ready_state,
-            load_delay_binding,
-        );
+        self.insert_script_with_ready_state(id, script, ready_state, load_delay_binding);
     }
 
     #[cfg(test)]
     fn enqueue_inline_script_with_id_for_test(
         &mut self,
         id: DynamicScriptOwnerId,
-        queue_kind: DynamicScriptQueueKind,
         script: PreparedScript,
         load_delay_binding: Option<MainDocumentScriptLoadDelayLease>,
     ) {
@@ -1541,19 +1287,12 @@ impl DynamicScriptOwner {
             order: self.next_ready_order(),
             source_network_result: None,
         };
-        self.insert_script_with_ready_state(
-            id,
-            queue_kind,
-            script,
-            ready_state,
-            load_delay_binding,
-        );
+        self.insert_script_with_ready_state(id, script, ready_state, load_delay_binding);
     }
 
     fn insert_script_with_ready_state(
         &mut self,
         id: DynamicScriptOwnerId,
-        queue_kind: DynamicScriptQueueKind,
         script: PreparedScript,
         ready_state: DynamicScriptReadyState,
         load_delay_binding: Option<MainDocumentScriptLoadDelayLease>,
@@ -1571,16 +1310,7 @@ impl DynamicScriptOwner {
             script,
             ready_state,
         };
-        match queue_kind {
-            DynamicScriptQueueKind::InOrder => self.script_lanes.in_order.push_back(entry),
-            DynamicScriptQueueKind::ImportMapInOrder => {
-                self.script_lanes.importmap_in_order.push_back(entry)
-            }
-            DynamicScriptQueueKind::ModuleInOrder => {
-                self.script_lanes.module_in_order.push_back(entry)
-            }
-            DynamicScriptQueueKind::Async => self.script_lanes.async_scripts.push_back(entry),
-        }
+        self.script_lanes.insert(entry);
     }
 
     fn enqueue_failed_script_with_binding(
@@ -1652,29 +1382,7 @@ impl DynamicScriptOwner {
                 order: self.next_ready_order(),
             },
         };
-        match entry.script.mode {
-            super::types::ScriptMode::InOrder => self.script_lanes.in_order.push_back(entry),
-            super::types::ScriptMode::ImportMapInOrder => {
-                self.script_lanes.importmap_in_order.push_back(entry)
-            }
-            super::types::ScriptMode::ModuleInOrder => {
-                // A claimed graph can fail before it suspends. Restore its
-                // insertion position instead of appending behind later modules.
-                let index = self
-                    .script_lanes
-                    .module_in_order
-                    .iter()
-                    .position(|later| later.script.position > entry.script.position)
-                    .unwrap_or(self.script_lanes.module_in_order.len());
-                self.script_lanes.module_in_order.insert(index, entry);
-            }
-            super::types::ScriptMode::Async => self.script_lanes.async_scripts.push_back(entry),
-            super::types::ScriptMode::Normal
-            | super::types::ScriptMode::Defer
-            | super::types::ScriptMode::ModuleDefer => {
-                unreachable!("failed dynamic scripts must stay on dynamic owner lanes")
-            }
-        }
+        self.script_lanes.insert(entry);
     }
 
     fn note_script_failed_in_queue_or_enqueue(
@@ -1712,10 +1420,8 @@ impl DynamicScriptOwner {
         script: &PreparedScript,
         stage: crate::module_runtime::ModuleLoadStage,
     ) -> DynamicScriptFailureKind {
-        if !matches!(
-            script.mode,
-            super::types::ScriptMode::Async | super::types::ScriptMode::ModuleInOrder
-        ) || script.kind != ScriptKind::Module
+        if !matches!(script.mode, ScriptMode::Async | ScriptMode::ModuleInOrder)
+            || script.kind != ScriptKind::Module
         {
             return DynamicScriptFailureKind::Immediate;
         }
@@ -1761,174 +1467,20 @@ impl DynamicScriptOwner {
             .store(false, Ordering::Release);
     }
 
-    fn push_entry_front(&mut self, entry: DynamicScriptEntry) {
-        match entry.script.mode {
-            super::types::ScriptMode::InOrder => self.script_lanes.in_order.push_front(entry),
-            super::types::ScriptMode::ImportMapInOrder => {
-                self.script_lanes.importmap_in_order.push_front(entry)
-            }
-            super::types::ScriptMode::ModuleInOrder => {
-                self.script_lanes.module_in_order.push_front(entry)
-            }
-            super::types::ScriptMode::Async => self.script_lanes.async_scripts.push_front(entry),
-            super::types::ScriptMode::Normal
-            | super::types::ScriptMode::Defer
-            | super::types::ScriptMode::ModuleDefer => {
-                unreachable!("requeued dynamic scripts must stay on dynamic owner lanes")
-            }
-        }
-    }
-
     fn update_entry_state_by_id(
         &mut self,
         id: DynamicScriptOwnerId,
         ready_state: DynamicScriptReadyState,
     ) -> Result<(), Box<DynamicScriptReadyState>> {
-        let mut ready_state = Some(ready_state);
-        for queue in [
-            &mut self.script_lanes.in_order,
-            &mut self.script_lanes.importmap_in_order,
-            &mut self.script_lanes.module_in_order,
-            &mut self.script_lanes.async_scripts,
-        ] {
-            if let Some(entry) = queue.iter_mut().find(|entry| entry.id == id) {
-                entry.ready_state = ready_state
-                    .take()
-                    .expect("dynamic ready state should be available");
-                return Ok(());
-            }
-        }
-        Err(Box::new(
-            ready_state.expect("dynamic ready state should be available"),
-        ))
+        let Some(entry) = self.script_lanes.iter_mut().find(|entry| entry.id == id) else {
+            return Err(Box::new(ready_state));
+        };
+        entry.ready_state = ready_state;
+        Ok(())
     }
 
     fn remove_entry_by_id(&mut self, id: DynamicScriptOwnerId) -> Option<DynamicScriptEntry> {
-        for queue in [
-            &mut self.script_lanes.in_order,
-            &mut self.script_lanes.importmap_in_order,
-            &mut self.script_lanes.module_in_order,
-            &mut self.script_lanes.async_scripts,
-        ] {
-            if let Some(index) = queue.iter().position(|entry| entry.id == id) {
-                return queue.remove(index);
-            }
-        }
-        None
-    }
-
-    fn take_module_script_graph_pending_fetch_in_queue(
-        queue: &mut VecDeque<DynamicScriptEntry>,
-        load_id: u64,
-    ) -> Option<Box<ModuleScriptContinuation>> {
-        let index = queue.iter().position(|entry| {
-            matches!(
-                &entry.ready_state,
-                DynamicScriptReadyState::SuspendedModuleScriptGraph {
-                    wait: DynamicModuleScriptGraphWait::PendingFetch { load_ids, .. },
-                    continuation,
-                } if continuation.is_some() && load_ids.contains(&load_id)
-            )
-        })?;
-        let (continuation, should_remove) = {
-            let entry = queue
-                .get_mut(index)
-                .expect("matched pending fetch entry should exist");
-            let DynamicScriptReadyState::SuspendedModuleScriptGraph {
-                wait:
-                    DynamicModuleScriptGraphWait::PendingFetch {
-                        load_ids,
-                        joined_clients,
-                    },
-                continuation,
-            } = &mut entry.ready_state
-            else {
-                unreachable!("matched pending fetch state above")
-            };
-            let position = load_ids
-                .iter()
-                .position(|current| *current == load_id)
-                .expect("matched pending fetch load id should exist");
-            load_ids.remove(position);
-            let continuation = continuation
-                .take()
-                .expect("matched pending fetch continuation should exist");
-            (
-                continuation,
-                load_ids.is_empty() && joined_clients.is_empty(),
-            )
-        };
-        if should_remove {
-            let _ = queue.remove(index);
-        };
-        Some(continuation)
-    }
-
-    fn take_module_script_graph_pending_joined_client_in_queue(
-        queue: &mut VecDeque<DynamicScriptEntry>,
-        client: module_tree::SingleModuleClientToken,
-    ) -> Option<Box<ModuleScriptContinuation>> {
-        let index = queue.iter().position(|entry| {
-            matches!(
-                &entry.ready_state,
-                DynamicScriptReadyState::SuspendedModuleScriptGraph {
-                    wait: DynamicModuleScriptGraphWait::PendingFetch { joined_clients, .. },
-                    continuation,
-                } if continuation.is_some() && joined_clients.contains(&client)
-            )
-        })?;
-        let (continuation, should_remove) = {
-            let entry = queue
-                .get_mut(index)
-                .expect("matched pending joined fetch entry should exist");
-            let DynamicScriptReadyState::SuspendedModuleScriptGraph {
-                wait:
-                    DynamicModuleScriptGraphWait::PendingFetch {
-                        load_ids,
-                        joined_clients,
-                    },
-                continuation,
-            } = &mut entry.ready_state
-            else {
-                unreachable!("matched pending joined fetch state above")
-            };
-            let position = joined_clients
-                .iter()
-                .position(|current| *current == client)
-                .expect("matched pending joined fetch client should exist");
-            joined_clients.remove(position);
-            let continuation = continuation
-                .take()
-                .expect("matched pending joined fetch continuation should exist");
-            (
-                continuation,
-                load_ids.is_empty() && joined_clients.is_empty(),
-            )
-        };
-        if should_remove {
-            let _ = queue.remove(index);
-        };
-        Some(continuation)
-    }
-
-    fn clear_module_script_graph_pending_waits_in_queue(
-        queue: &mut VecDeque<DynamicScriptEntry>,
-        id: DynamicScriptOwnerId,
-    ) -> Option<(Vec<u64>, Vec<module_tree::SingleModuleClientToken>)> {
-        let entry = queue.iter_mut().find(|entry| entry.id == id)?;
-        let DynamicScriptReadyState::SuspendedModuleScriptGraph {
-            wait:
-                DynamicModuleScriptGraphWait::PendingFetch {
-                    load_ids,
-                    joined_clients,
-                },
-            continuation,
-        } = &mut entry.ready_state
-        else {
-            return None;
-        };
-        *continuation = None;
-        Some((std::mem::take(load_ids), std::mem::take(joined_clients)))
+        self.script_lanes.remove(|entry| entry.id == id)
     }
 
     fn restore_followup_task_front(&mut self, task: DynamicScriptRunnable) {
@@ -1959,7 +1511,7 @@ impl DynamicScriptOwner {
                     .with_error_constructor(error_constructor);
                 // Repeated eligibility checks must not make an already-ready
                 // failure newer than another terminal in the same fanout.
-                self.push_entry_front(DynamicScriptEntry {
+                self.script_lanes.insert(DynamicScriptEntry {
                     id,
                     script,
                     ready_state: DynamicScriptReadyState::Failed {
@@ -2008,11 +1560,7 @@ impl DynamicScriptOwner {
     ) {
         let Some(entry) = self
             .script_lanes
-            .in_order
             .iter_mut()
-            .chain(&mut self.script_lanes.importmap_in_order)
-            .chain(&mut self.script_lanes.module_in_order)
-            .chain(&mut self.script_lanes.async_scripts)
             .find(|entry| entry.id == completion.id)
         else {
             return;
@@ -2068,31 +1616,7 @@ impl DynamicScriptOwner {
         reaction_id: u64,
         reaction_state: ModuleScriptEvaluationReactionState,
     ) -> Option<ModuleScriptEvaluationUpdate> {
-        for queue in [
-            &mut self.script_lanes.in_order,
-            &mut self.script_lanes.importmap_in_order,
-            &mut self.script_lanes.module_in_order,
-            &mut self.script_lanes.async_scripts,
-        ] {
-            if let Some(update) = Self::mark_module_script_evaluation_reaction_in_queue(
-                queue,
-                reaction_id,
-                reaction_state.clone(),
-                &mut self.next_ready_order,
-            ) {
-                return Some(update);
-            }
-        }
-        None
-    }
-
-    fn mark_module_script_evaluation_reaction_in_queue(
-        queue: &mut VecDeque<DynamicScriptEntry>,
-        reaction_id: u64,
-        reaction_state: ModuleScriptEvaluationReactionState,
-        next_ready_order: &mut u64,
-    ) -> Option<ModuleScriptEvaluationUpdate> {
-        for entry in queue {
+        for entry in self.script_lanes.iter_mut() {
             let matches_reaction = match &entry.ready_state {
                 DynamicScriptReadyState::SuspendedModuleScriptEvaluation { evaluation } => {
                     evaluation.reaction_id == reaction_id
@@ -2114,10 +1638,10 @@ impl DynamicScriptOwner {
                 root_entry: evaluation.root_entry,
             };
             entry.ready_state = DynamicScriptReadyState::ReadyModuleScriptEvaluation {
-                order: *next_ready_order,
+                order: self.next_ready_order,
                 evaluation,
             };
-            *next_ready_order += 1;
+            self.next_ready_order += 1;
             return Some(update);
         }
         None
@@ -2589,7 +2113,7 @@ mod tests {
         );
 
         assert!(
-            owner.script_lanes.module_in_order.iter().all(|entry| {
+            owner.script_lanes.iter().all(|entry| {
                 entry.id != first_id
                     || !matches!(
                         entry.ready_state,
@@ -2964,19 +2488,15 @@ mod tests {
         let later_module = prepared_script(1, ScriptMode::ModuleInOrder);
         owner
             .script_lanes
-            .in_order
-            .push_back(loading_entry(0, 0, ScriptMode::InOrder));
-        owner
-            .script_lanes
-            .module_in_order
-            .push_back(DynamicScriptEntry {
-                id: owner_id(1),
-                script: later_module.clone(),
-                ready_state: DynamicScriptReadyState::Ready {
-                    order: 0,
-                    source_network_result: None,
-                },
-            });
+            .insert(loading_entry(0, 0, ScriptMode::InOrder));
+        owner.script_lanes.insert(DynamicScriptEntry {
+            id: owner_id(1),
+            script: later_module.clone(),
+            ready_state: DynamicScriptReadyState::Ready {
+                order: 0,
+                source_network_result: None,
+            },
+        });
 
         assert!(
             owner.next_runnable_script().is_none(),
@@ -3015,8 +2535,7 @@ mod tests {
         let mut owner = DynamicScriptOwner::default();
         owner
             .script_lanes
-            .async_scripts
-            .push_back(loading_entry(0, 0, ScriptMode::Async));
+            .insert(loading_entry(0, 0, ScriptMode::Async));
 
         assert!(
             owner.next_runnable_script().is_none(),
@@ -3050,12 +2569,10 @@ mod tests {
         let mut owner = DynamicScriptOwner::default();
         owner
             .script_lanes
-            .in_order
-            .push_back(loading_entry(0, 0, ScriptMode::InOrder));
+            .insert(loading_entry(0, 0, ScriptMode::InOrder));
         owner
             .script_lanes
-            .async_scripts
-            .push_back(loading_entry(1, 1, ScriptMode::Async));
+            .insert(loading_entry(1, 1, ScriptMode::Async));
 
         owner.apply_completion(
             load_completion_ok(1, "window.asyncLoaded = true;"),
@@ -3086,22 +2603,17 @@ mod tests {
     #[test]
     fn module_source_load_failure_preserves_order_without_message_pattern() {
         let mut owner = DynamicScriptOwner::default();
-        owner.script_lanes.module_in_order.push_back(loading_entry(
-            0,
-            0,
-            ScriptMode::ModuleInOrder,
-        ));
         owner
             .script_lanes
-            .module_in_order
-            .push_back(DynamicScriptEntry {
-                id: owner_id(1),
-                script: prepared_module_script(1, ScriptMode::ModuleInOrder),
-                ready_state: DynamicScriptReadyState::Ready {
-                    order: 0,
-                    source_network_result: None,
-                },
-            });
+            .insert(loading_entry(0, 0, ScriptMode::ModuleInOrder));
+        owner.script_lanes.insert(DynamicScriptEntry {
+            id: owner_id(1),
+            script: prepared_module_script(1, ScriptMode::ModuleInOrder),
+            ready_state: DynamicScriptReadyState::Ready {
+                order: 0,
+                source_network_result: None,
+            },
+        });
 
         owner.apply_completion(
             load_completion_err(0, "opaque source load failure"),
@@ -3151,8 +2663,7 @@ mod tests {
         let mut owner = DynamicScriptOwner::with_event_sender(events.sender());
         owner
             .script_lanes
-            .async_scripts
-            .push_back(loading_entry(7, 0, ScriptMode::Async));
+            .insert(loading_entry(7, 0, ScriptMode::Async));
         owner.in_flight_loads = 1;
         let tx = owner.owner_event_sender().clone();
         tokio::spawn(async move {
@@ -3207,7 +2718,6 @@ mod tests {
             moli_url::WebOrigin::from_url(&script.initiator_url),
             task_runner,
             owner_id(7),
-            DynamicScriptQueueKind::Async,
             script,
             None,
             None,
@@ -3234,8 +2744,7 @@ mod tests {
         let mut owner = DynamicScriptOwner::default();
         owner
             .script_lanes
-            .async_scripts
-            .push_back(loading_entry(7, 0, ScriptMode::Async));
+            .insert(loading_entry(7, 0, ScriptMode::Async));
 
         let poll = owner.poll_nonblocking();
         assert!(matches!(
@@ -3250,8 +2759,7 @@ mod tests {
         let mut owner = DynamicScriptOwner::with_event_sender(events.sender());
         owner
             .script_lanes
-            .async_scripts
-            .push_back(loading_entry(7, 0, ScriptMode::Async));
+            .insert(loading_entry(7, 0, ScriptMode::Async));
         owner.in_flight_loads = 1;
         owner
             .owner_event_sender()

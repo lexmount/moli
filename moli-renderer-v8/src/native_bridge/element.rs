@@ -661,6 +661,8 @@ use shadow_dom::{
     template_shadow_root_delegates_focus_getter_function,
     template_shadow_root_delegates_focus_setter_function,
     template_shadow_root_mode_getter_function, template_shadow_root_mode_setter_function,
+    template_shadow_root_reference_target_getter_function,
+    template_shadow_root_reference_target_setter_function,
     template_shadow_root_serializable_getter_function,
     template_shadow_root_serializable_setter_function,
     template_shadow_root_slot_assignment_getter_function,
@@ -673,13 +675,14 @@ pub(super) use state_callbacks::{
 };
 pub(crate) use styles::{
     MapValueSelection, StyleMapEntries, StyleMapValue, computed_style_map_entries_from_object,
-    computed_style_map_has_from_object, computed_style_map_values_from_object,
-    computed_style_property_names_from_object, edit_inline_style_declaration,
-    is_live_style_declaration_object, live_style_named_property_value,
-    set_live_style_named_property_value, style_css_text_getter_callback,
-    style_css_text_setter_callback, style_get_property_priority_callback,
-    style_get_property_value_callback, style_item_callback, style_length_getter_callback,
-    style_remove_property_callback, style_set_property_callback, with_inline_style_declarations,
+    computed_style_map_has_from_object, computed_style_map_size_from_object,
+    computed_style_map_values_from_object, computed_style_property_names_from_object,
+    edit_inline_style_declaration, is_live_style_declaration_object,
+    live_style_named_property_value, set_live_style_named_property_value,
+    style_css_text_getter_callback, style_css_text_setter_callback,
+    style_get_property_priority_callback, style_get_property_value_callback, style_item_callback,
+    style_length_getter_callback, style_remove_property_callback, style_set_property_callback,
+    with_inline_style_declarations,
 };
 pub(super) use styles::{
     build_style_wrapper_template, node_style_getter_function, node_style_setter_function,
@@ -2111,13 +2114,9 @@ pub(in crate::native_bridge::element) fn reflected_element_attribute_handle(
             element_by_id_including_disconnected(runtime, owner, &id)?
         }
     };
-    if !element_reference_is_in_valid_scope(runtime, owner, candidate) {
-        return None;
-    }
-    runtime
-        .dom_host()
-        .resolve_reference_target_chain(candidate)
-        .map(|_| candidate)
+    // IDL getters reflect the host even if its shadow target is missing.
+    // Only actions that use the reference follow the target chain.
+    element_reference_is_in_valid_scope(runtime, owner, candidate).then_some(candidate)
 }
 
 pub(in crate::native_bridge::element) fn resolved_reflected_element_attribute_handle(
