@@ -55,6 +55,8 @@
           outer = `<div data-value="${attribute(value)}" p:value="${attribute(value)}">${inner}</div>`;
         check(prefix + '/inner', () => element.innerHTML, inner);
         check(prefix + '/outer', () => element.outerHTML, outer);
+        check(prefix + '/getHTML', () => element.getHTML(), inner);
+        check(prefix + '/clone', () => element.cloneNode(true).outerHTML, outer);
       }
     }
   }
