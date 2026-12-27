@@ -816,6 +816,14 @@ impl RenderSession {
                     let processing = match &mut node.processor {
                         Processor::BufferSource(source) => {
                             let playing = source.begin_quantum(start, quantum_end);
+                            if playing {
+                                // Bus clearing and mixing are already budgeted for the entire
+                                // render. Only playing quanta need sample interpolation.
+                                let work = quantum.saturating_mul(5 * source.channel_count());
+                                remaining_work = remaining_work
+                                    .checked_sub(work)
+                                    .ok_or(RenderError::Capacity)?;
+                            }
                             widths[id].output =
                                 Outputs::Bus(if playing { source.channel_count() } else { 1 });
                             playing
@@ -1270,10 +1278,7 @@ fn prepare(
                     plan.feedback[id],
                 )
             }
-            Processor::BufferSource(source) => {
-                work_per_frame = work_per_frame.saturating_add(5 * output);
-                source.sample_count()
-            }
+            Processor::BufferSource(source) => source.sample_count(),
             Processor::Worklet(worklet) => worklet
                 .storage_samples(node.inputs.len(), input, block_size)
                 .saturating_add(output.saturating_mul(block_size)),
@@ -1926,6 +1931,56 @@ mod tests {
                 .map(|connection| connection.source)
                 .eq([1])
         );
+    }
+
+    #[test]
+    fn buffer_source_interpolation_is_charged_only_for_playing_quanta() {
+        use crate::dsp::{BufferSourceOptions, BufferSourceSchedule};
+
+        let rate = 8192.0;
+        let quantum = 128;
+        let length = 4 * quantum;
+        let render = |samples| {
+            let source = BufferSource::new(
+                vec![vec![1.0; samples]],
+                [Param::constant(1.0, true), Param::constant(0.0, true)],
+                BufferSourceOptions {
+                    has_buffer: true,
+                    schedule: BufferSourceSchedule::new(quantum as f64 / rate, f64::INFINITY, rate),
+                    sample_rate: rate,
+                    context_rate: rate,
+                    offset: 0.0,
+                    duration: f64::INFINITY,
+                    loop_points: None,
+                },
+            );
+            let node = |processor, inputs| Node {
+                processor,
+                inputs,
+                channels: Channels {
+                    count: 1,
+                    mode: ChannelMode::Explicit,
+                    speakers: true,
+                },
+            };
+            let nodes = vec![
+                node(Processor::BufferSource(Box::new(source)), vec![]),
+                node(
+                    Processor::Destination,
+                    vec![InputConnection {
+                        source: 0,
+                        output: 0,
+                        input: 0,
+                    }],
+                ),
+            ];
+            let mut session = RenderSession::new(RenderFrames::new(length, quantum).unwrap(), rate);
+            // Budget for both buses and their connection, plus one quantum of playback.
+            session.remaining_work = 3 * length + 5 * quantum;
+            session.render_until(nodes, 1, length, &[])
+        };
+        assert!(render(quantum).is_ok());
+        assert!(matches!(render(quantum + 1), Err(RenderError::Capacity)));
     }
 
     #[test]
