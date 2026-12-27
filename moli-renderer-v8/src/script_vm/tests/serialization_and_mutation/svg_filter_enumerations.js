@@ -68,6 +68,18 @@
               });
             }
           }
+          for (const [keyword, expected] of keywords) {
+            check(prefix + '/attribute-to-enum/' + keyword, () => {
+              element.setAttribute(property, keyword);
+              return base.get.call(value) === expected && anim.get.call(value) === expected &&
+                getter.call(element) === value;
+            });
+            check(prefix + '/enum-to-attribute/' + keyword, () => {
+              base.set.call(value, expected);
+              return element.getAttribute(property) === keyword && value.baseVal === expected &&
+                value.animVal === expected;
+            });
+          }
         }
       }
     }
