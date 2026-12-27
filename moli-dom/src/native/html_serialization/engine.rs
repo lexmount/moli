@@ -621,7 +621,7 @@ impl<'dom, S: HtmlSerializationSink, const EMBEDDED: bool, const POLICY: bool>
                         .any(|a| a.namespace().is_empty() && a.local_name() == "is")
                 {
                     self.out.push_str(" is=\"");
-                    self.out.attribute_value(name);
+                    self.out.attribute_value(name.as_str_lossy());
                     self.out.push('"');
                 }
                 // Filtering happens before lookup; excluded ancestors never

@@ -540,7 +540,7 @@ struct CloneElementMetadata {
     namespace: Option<String>,
     prefix: Option<String>,
     local_name: String,
-    is_name: Option<String>,
+    is_name: Option<moli_dom::native::DomStringValue>,
 }
 
 fn clone_native_element_metadata<'s>(
@@ -555,7 +555,7 @@ fn clone_native_element_metadata<'s>(
         namespace: (!element.namespace().is_empty()).then(|| element.namespace().to_owned()),
         prefix: element.prefix().map(str::to_owned),
         local_name: element.local_name().to_owned(),
-        is_name: element.custom_element_is_name().map(str::to_owned),
+        is_name: element.custom_element_is_name().cloned(),
     })
 }
 
@@ -842,6 +842,9 @@ pub(in crate::native_bridge::document) fn clone_js_node_like_into_document_objec
             )
             .map(|(association, _)| association);
             let cloned = if let Some(document_kind) = document_kind.as_deref() {
+                let is_units = is_name
+                    .as_ref()
+                    .map(moli_dom::native::DomStringValue::utf16_units);
                 build_detached_element_object(
                     scope,
                     document,
@@ -849,7 +852,7 @@ pub(in crate::native_bridge::document) fn clone_js_node_like_into_document_objec
                     namespace,
                     document_kind,
                     true,
-                    is_name.as_deref(),
+                    is_units.as_deref(),
                     registry_association,
                 )?
             } else if namespace.as_deref() == Some(XHTML_NS)

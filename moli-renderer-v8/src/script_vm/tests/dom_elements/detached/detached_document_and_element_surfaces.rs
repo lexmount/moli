@@ -2137,3 +2137,68 @@ fn detached_button_clones_preserve_custom_element_identity_after_attribute_remov
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn distinct_is_names_do_not_upgrade_as_the_replacement_character() {
+    let mut vm = new_storage_html_test_vm("https://customized-identity.test/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const owner = window;
+              const ownerName = 'main';
+              const check = (name, action, expected) => {
+                const actual = action();
+                if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+                  throw new Error(name + ': ' + JSON.stringify(actual));
+                }
+              };
+              for (const late of [false, true]) {
+                const name = `x-html-unit-${ownerName}-${late}-\uFFFD`,
+                  invalid = name.replace('\uFFFD', '\uD800');
+                let constructed = 0;
+                class Collision extends owner.HTMLButtonElement {
+                  constructor() {
+                    super();
+                    constructed++;
+                  }
+                }
+                const create = () => owner.document.createElement('button', { is: invalid });
+                const early = late ? create() : null;
+                owner.customElements.define(name, Collision, { extends: 'button' });
+                const candidate = early || create();
+                check(
+                  `${ownerName}/collision-${late}-initial`,
+                  () => [constructed, candidate instanceof Collision],
+                  [0, false],
+                );
+                const copied = candidate.cloneNode(true),
+                  imported = owner.document.importNode(candidate, true);
+                check(
+                  `${ownerName}/collision-${late}-copy`,
+                  () => [constructed, copied instanceof Collision, imported instanceof Collision],
+                  [0, false, false],
+                );
+                candidate.setAttribute('is', name);
+                owner.document.body.appendChild(candidate);
+                owner.customElements.upgrade(candidate);
+                check(
+                  `${ownerName}/collision-${late}-attribute`,
+                  () => [constructed, candidate instanceof Collision],
+                  [0, false],
+                );
+                candidate.remove();
+                const valid = owner.document.createElement('button', { is: name });
+                check(
+                  `${ownerName}/collision-${late}-valid`,
+                  () => [constructed, valid instanceof Collision],
+                  [1, true],
+                );
+              }
+              return 'ok';
+            })();
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
