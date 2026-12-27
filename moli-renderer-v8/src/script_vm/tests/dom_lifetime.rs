@@ -94,7 +94,53 @@ fn unread_snapshot_keeps_removed_nodes_across_collection_and_reattachment() {
     );
 }
 
+// RequestGarbageCollectionForTesting requires --expose-gc. Only enable it
+// when a lifetime test initializes V8. If another test in this process has
+// already initialized V8, keep its flags and use the normal pressure hook.
+static PRECISE_GC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+fn collect_at_boundary(vm: &mut ScriptVm) {
+    if PRECISE_GC.get() == Some(&true) {
+        vm.renderer_document_isolate
+            .with_renderer_document_isolate_mut(|isolate| {
+                crate::native_bridge::PageScriptHost::collect_detached_elements(
+                    &vm._context_host,
+                    isolate,
+                    usize::MAX,
+                    |isolate| {
+                        if let Some(heap) = isolate.get_cpp_heap() {
+                            // SAFETY: called only between turns in a standalone VM.
+                            // All scopes and DOM borrows have ended. Native owners
+                            // have been published by collect_detached_elements. No
+                            // live node depends on the stack. A conservative scan
+                            // can retain the last edited node via a stale slot.
+                            unsafe {
+                                heap.collect_garbage_for_testing(
+                                    v8::cppgc::EmbedderStackState::NoHeapPointers,
+                                );
+                            }
+                        }
+                    },
+                );
+            });
+    }
+    // Exercise the normal pressure and weak-cache maintenance path too.
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+}
+
 fn detached_vm() -> StandaloneScriptVmHarness {
+    PRECISE_GC.get_or_init(|| {
+        let mut enabled = false;
+        moli_v8_test_util::ensure_v8_with_flags_and_platform(
+            Some(crate::v8_platform::initialization_flags()),
+            || {
+                v8::V8::set_flags_from_string("--expose-gc");
+                enabled = true;
+                crate::v8_platform::create_platform()
+            },
+        );
+        enabled
+    });
     new_parsed_test_vm("https://detached.test/", "<!doctype html><body></body>")
 }
 
@@ -126,7 +172,7 @@ fn detached_leaf_gc_reclaims_wrappers_payloads_and_native_slots() {
         )
         .unwrap();
         assert_eq!(counts(&vm).1, base.1 + 300);
-        vm.collect_renderer_document_isolate_garbage().unwrap();
+        collect_at_boundary(&mut vm);
         assert_eq!(
             vm.eval("probes.filter(r => r.deref() !== undefined).length")
                 .unwrap(),
@@ -147,7 +193,7 @@ fn detached_leaf_recovers_identity_before_publishing_to_native_owners() {
         other.marker = 42;"#,
     )
     .unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     vm.eval(
         r#"document.body.appendChild(saved);
         globalThis.range = new Range();
@@ -155,7 +201,7 @@ fn detached_leaf_recovers_identity_before_publishing_to_native_owners() {
         saved = other = null;"#,
     )
     .unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(
         vm.eval(
             r#"document.body.firstChild === ref.deref() &&
@@ -178,10 +224,10 @@ fn detached_leaf_gc_reconsiders_children_removed_after_a_collection() {
     })()"#,
     )
     .unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(vm.eval("weak.deref().marker").unwrap(), "7");
     vm.eval("weak.deref().remove()").unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(vm.eval("weak.deref() === undefined").unwrap(), "true");
 }
 
@@ -205,7 +251,7 @@ fn detached_leaf_gc_keeps_unread_singleton_and_subtree_identity() {
     })()"#,
     )
     .unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(
         vm.eval("list[0].x === 73 && child.parentNode.marker === 42")
             .unwrap(),
@@ -282,7 +328,7 @@ fn detached_leaf_gc_preserves_unobserved_member_of_large_static_query() {
     })()"#,
     )
     .unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(
         vm.eval("list.length === 1001 && list[1000].tag === 39")
             .unwrap(),
@@ -325,7 +371,7 @@ fn detached_subtree_keeps_the_whole_tree_until_the_last_wrapper_dies() {
     // directly over the export frame may conservatively find a stale
     // pointer to the last unwrapped fragment.
     assert_eq!(vm.eval("refs.length").unwrap(), "200");
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(live_nodes(&vm), baseline + 4);
     assert_eq!(
         vm.eval(
@@ -341,7 +387,7 @@ fn detached_subtree_keeps_the_whole_tree_until_the_last_wrapper_dies() {
         "true"
     );
     vm.eval("keep = null").unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(vm.eval("refs.every(w => !w.deref())").unwrap(), "true");
     assert_eq!(live_nodes(&vm), baseline);
     assert_eq!(snapshot.nodes().len(), before);
@@ -367,10 +413,10 @@ fn detached_subtree_moves_pin_and_repartition_the_wrappers() {
     })()"#,
     )
     .unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     vm.eval("two.appendChild(child); one = two = null;")
         .unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(
         vm.eval(
             r#"!refs[0].deref() && !refs[1].deref() &&
@@ -381,7 +427,7 @@ fn detached_subtree_moves_pin_and_repartition_the_wrappers() {
     );
     vm.eval("child.remove(); document.body.appendChild(child); child = null;")
         .unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(
         vm.eval("!refs[2].deref() && !refs[3].deref() && document.body.firstChild.tag === 12")
             .unwrap(),
@@ -407,8 +453,8 @@ fn detached_subtree_spans_unwrapped_parser_elements() {
     )
     .unwrap();
     // The static query may need a GC of its own before the owner can proceed.
-    vm.collect_renderer_document_isolate_garbage().unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
+    collect_at_boundary(&mut vm);
     assert_eq!(live_nodes(&vm), baseline + 5);
     assert_eq!(
         vm.eval(
@@ -420,7 +466,7 @@ fn detached_subtree_spans_unwrapped_parser_elements() {
         "true"
     );
     vm.eval("keep = null").unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(live_nodes(&vm), baseline);
 }
 
@@ -439,14 +485,14 @@ fn detached_subtree_recovers_roots_before_native_publication() {
     })()"#,
     )
     .unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     vm.eval(
         r#"globalThis.range = new Range();
         range.setStart(child, 0);
         child = null;"#,
     )
     .unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(
         vm.eval(
             r#"range.startContainer.nextSibling === previous.deref() &&
@@ -472,8 +518,8 @@ fn detached_subtree_preserves_unwrapped_snapshot_member() {
     })()"#,
     )
     .unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
+    collect_at_boundary(&mut vm);
     assert_eq!(
         vm.eval(
             r#"unread[0].previousSibling === left.deref() &&
@@ -528,7 +574,7 @@ fn detached_subtree_traces_past_the_old_size_cap_and_collects_listener_owners() 
     )
     .unwrap();
     let before = live_nodes(&vm);
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(live_nodes(&vm), before - 257 - 3 - 2);
     assert_eq!(
         vm.eval("refs.map(r => !!r.deref()).join()").unwrap(),
@@ -549,24 +595,24 @@ fn detached_subtree_restores_canonical_wrappers_before_world_installation() {
     })()"#,
     )
     .unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     vm.create_isolated_world("detached-tree", false).unwrap();
     vm.eval("document.body.appendChild(root); root = null")
         .unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(vm.eval("document.body.firstChild.firstChild === childRef.deref() && childRef.deref().mark === 68").unwrap(),"true");
 }
 
 #[test]
 fn oilpan_reclaims_unwrapped_parser_rows_and_fragments_without_losing_snapshot_data() {
     let mut vm = detached_vm();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     let baseline = live_nodes(&vm);
     vm.eval(
         r#"document.body.innerHTML = '<section class="a"><span>one</span></section>'.repeat(64)"#,
     )
     .unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(live_nodes(&vm), baseline + 64 * 3);
     let snapshot = vm._context_host.borrow().dom_host().dom().clone();
     let leaf = snapshot
@@ -575,7 +621,7 @@ fn oilpan_reclaims_unwrapped_parser_rows_and_fragments_without_losing_snapshot_d
         .unwrap()
         .id();
     vm.eval("document.body.replaceChildren()").unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(live_nodes(&vm), baseline);
     assert!(vm._context_host.borrow().dom_host().node(leaf).is_none());
     assert_eq!(
@@ -604,14 +650,14 @@ fn oilpan_keeps_the_expando_of_an_unseen_sibling_through_reparenting() {
     })()"#,
     )
     .unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     vm.eval("destination.appendChild(saved); destination = null")
         .unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(vm.eval("!old.deref() && saved.previousSibling.tag === 99 && saved.parentNode.textContent === 'othermoved'").unwrap(),"true");
     vm.eval("document.body.append(saved.parentNode); saved = null")
         .unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(
         vm.eval("document.body.firstChild.firstChild.tag").unwrap(),
         "99"
@@ -635,14 +681,14 @@ fn oilpan_listener_is_live_through_its_owner_and_dies_with_the_cycle() {
     })()"#,
     )
     .unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(
         vm.eval("keep.firstChild.dispatchEvent(new Event('probe')); calls")
             .unwrap(),
         "1"
     );
     vm.eval("keep = null").unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(vm.eval("refs.every(r => !r.deref())").unwrap(), "true");
     assert_eq!(live_nodes(&vm), baseline);
 }
@@ -664,7 +710,7 @@ fn oilpan_listener_removal_unlinks_only_the_removed_callback() {
     })()"#,
     )
     .unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(
         vm.eval("keep.dispatchEvent(new Event('probe')); !ref.deref() && calls === 101")
             .unwrap(),
@@ -699,11 +745,11 @@ fn oilpan_views_and_ranges_follow_their_last_owner() {
         }})()"#
         ))
         .unwrap();
-        vm.collect_renderer_document_isolate_garbage().unwrap();
+        collect_at_boundary(&mut vm);
         assert_eq!(vm.eval(access).unwrap(), "true", "{owner}");
         vm.eval("hold = null").unwrap();
         for _ in 0..3 {
-            vm.collect_renderer_document_isolate_garbage().unwrap();
+            collect_at_boundary(&mut vm);
         }
         assert_eq!(vm.eval("!ref.deref()").unwrap(), "true", "{owner}");
         assert_eq!(live_nodes(&vm), baseline, "{owner}");
@@ -739,7 +785,7 @@ fn oilpan_snapshots_keep_value_links_across_moves_collection_and_owner_drop() {
     .unwrap();
     let next = vm._context_host.borrow().dom_host().dom().clone();
     vm.eval("document.body.replaceChildren()").unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(live_nodes(&vm), baseline);
     // Add exactly two nodes, avoiding the parser's temporary fragment.
     vm.eval(
@@ -871,7 +917,7 @@ fn native_node_refs_keep_splices_and_exported_chunks_consistent() {
         check(host.dom(), right, &[]);
         copy
     };
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(
         vm.eval("kept.parentNode === null && kept.mark === 42 && kept.firstChild.data === 'x'")
             .unwrap(),
@@ -911,7 +957,7 @@ fn native_node_access_survives_reentrant_mutation_and_gc() {
         observer.observe(document.body, {childList: true, subtree: true});
         second.appendChild(a);
     "#).unwrap();
-    vm.collect_renderer_document_isolate_garbage().unwrap();
+    collect_at_boundary(&mut vm);
     assert_eq!(
         vm.eval("moves.join(',')").unwrap(),
         "div/0/1,section/1/0,section/0/1,div/1/0"
