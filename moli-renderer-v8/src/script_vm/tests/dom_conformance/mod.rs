@@ -24,5 +24,5 @@ fn form_owner_changes() {
 
 #[test]
 fn option_values() {
-    check_cases(include_str!("option_values.js"), 90);
+    check_cases(include_str!("option_values.js"), 120);
 }
