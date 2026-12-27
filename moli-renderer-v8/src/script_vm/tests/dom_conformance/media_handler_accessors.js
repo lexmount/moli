@@ -154,6 +154,25 @@
           });
         }
       }
+      for (const tag of ['audio', 'video']) {
+        check(
+          prefix + '/' + tag + '/windowless content is disabled, authored callback works',
+          () => {
+            const media = detached.createElement(tag);
+            media.setAttribute(name, 'throw Error("windowless inline callback")');
+            assert(
+              descriptor.get.call(media) === null && media.dispatchEvent(new Event(type)),
+              'no compilation without scripting',
+            );
+            let count = 0;
+            descriptor.set.call(media, () => {
+              count++;
+            });
+            media.dispatchEvent(new Event(type));
+            assert(count === 1, 'authored callback dispatch');
+          },
+        );
+      }
     }
   }
   const failed = checks.find(row => !row.passed);
