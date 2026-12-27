@@ -1,0 +1,125 @@
+"""Time explicit collection after dropping, retaining and releasing Field roots.
+
+Each mode uses a fresh process. A forced collection includes CDP overhead and
+native maintenance. It cannot be interpreted as a natural GC pause.
+"""
+
+import argparse
+import asyncio
+import csv
+import hashlib
+import json
+import time
+from pathlib import Path
+from statistics import median
+
+from run import page, resolve_engines, source
+
+
+def workload():
+    # Instrument only this probe. Capture the container at the creation site
+    # and keep the checks, markup and reads identical to fieldBatch.
+    field = source("field")
+    creation = "const root = box(markup[i]);"
+    if field.count(creation) != 1:
+        raise ValueError("Field container creation site changed")
+    return field.replace(creation, creation + " if (kept) kept.push(root);")
+
+
+async def sample(engine, js, batches, hold):
+    async with page(*engine) as (command, evaluate):
+        init = "[]" if hold else "null"
+        jobs = await evaluate(
+            f"const kept={init}, probe=({js}).fieldBatch; probe.count"
+        )
+        for _ in range(batches):
+            if await evaluate("probe.run()") != jobs * 400:
+                raise ValueError("bad Field replay")
+        expected = jobs * batches if hold else 0
+        if await evaluate("kept?.length ?? 0") != expected:
+            raise ValueError("unexpected root count")
+
+        async def collect():
+            start = time.perf_counter_ns()
+            await command("HeapProfiler.collectGarbage")
+            return (time.perf_counter_ns() - start) / 1e6
+
+        first = await collect()
+        intact = await evaluate(
+            f"(kept?.length ?? 0) === {expected} && "
+            "(!kept || kept.every(root => root.childElementCount === 401))"
+        )
+        if not intact:
+            raise ValueError("roots or rows lost across GC")
+        await evaluate("if (kept) kept.length=0; void 0")
+        # Collection and retirement can span several inspector dispatches.
+        # Keep each request separate so that delayed work is visible.
+        tail = {f"gc{i}_ms": await collect() for i in range(2, 6)}
+        return dict(
+            roots_created=jobs * batches,
+            held_before_first=expected,
+            gc1_ms=first,
+            **tail,
+        )
+
+
+async def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--moli", nargs=2, action="append", default=[], metavar=("NAME", "BINARY")
+    )
+    parser.add_argument("--chromium", type=Path)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--batches", type=int, nargs="+", default=[8, 32, 80])
+    parser.add_argument("--trials", type=int, default=3)
+    args = parser.parse_args()
+    if min(args.trials, *args.batches) < 1 or len(set(args.batches)) != len(
+        args.batches
+    ):
+        parser.error("supply a positive trial count and distinct positive batch counts")
+    engines, hashes = resolve_engines(args, parser)
+    js = workload()
+    args.out.mkdir(parents=True, exist_ok=True)
+    config = dict(
+        sha256=hashes,
+        workload=hashlib.sha256(js.encode()).hexdigest(),
+        batches=args.batches,
+        trials=args.trials,
+    )
+    (args.out / "config.json").write_text(json.dumps(config, indent=2))
+    samples = {}
+    with (args.out / "raw.jsonl").open("w") as log:
+        for trial in range(args.trials):
+            for i, batches in enumerate(args.batches):
+                for hold in (False, True):
+                    names = list(engines)
+                    shift = (trial + i + hold) % len(names)
+                    for label in names[shift:] + names[:shift]:
+                        values = await sample(engines[label], js, batches, hold)
+                        key = (label, batches, "hold" if hold else "drop")
+                        samples.setdefault(key, []).append(values)
+                        print(
+                            json.dumps(
+                                dict(
+                                    engine=label,
+                                    batches=batches,
+                                    trial=trial + 1,
+                                    **values,
+                                )
+                            ),
+                            file=log,
+                            flush=True,
+                        )
+                        print(trial + 1, *key, round(values["gc1_ms"], 2), flush=True)
+    with (args.out / "retention.csv").open("w", newline="") as dst:
+        writer = csv.writer(dst)
+        columns = list(next(iter(samples.values()))[0])
+        writer.writerow(["engine", "batches", "mode", *columns])
+        for key, values in sorted(samples.items()):
+            writer.writerow(
+                [*key, *[round(median(v[c] for v in values), 5) for c in columns]]
+            )
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
