@@ -129,5 +129,5 @@ fn xml_prefix_bindings() {
 
 #[test]
 fn svg_list_operations() {
-    check_cases(include_str!("svg_list_operations.js"), 210);
+    check_cases(include_str!("svg_list_operations.js"), 336);
 }
