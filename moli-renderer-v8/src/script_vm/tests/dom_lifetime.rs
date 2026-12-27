@@ -269,3 +269,264 @@ fn detached_leaf_gc_preserves_unobserved_member_of_large_static_query() {
         "true"
     );
 }
+
+fn live_nodes(vm: &ScriptVm) -> usize {
+    vm._context_host.borrow().dom_host().dom().nodes().len()
+}
+
+#[test]
+fn detached_subtree_keeps_the_whole_tree_until_the_last_wrapper_dies() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        globalThis.refs = [];
+        for (let i = 0; i < 40; ++i) {
+            const root = document.createElement('div');
+            const parent = document.createElement('section');
+            const leaf = document.createElement('span');
+            const sibling = document.createElement('b');
+            parent.appendChild(leaf);
+            root.append(parent, sibling);
+            root.mark = {i};
+            sibling.mark = 42;
+            for (const n of [root, parent, leaf, sibling, root.mark]) refs.push(new WeakRef(n));
+            if (!i) globalThis.keep = leaf;
+        }
+    })()"#,
+    )
+    .unwrap();
+    let snapshot = vm._context_host.borrow().dom_host().dom().clone();
+    // Variadic append also creates a temporary DocumentFragment. Count
+    // exactly the four elements per tree independently of those records.
+    let before = snapshot.nodes().len();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(live_nodes(&vm), before - 39 * 4);
+    assert_eq!(
+        vm.eval(
+            r#"
+        refs.filter(w => w.deref()).length === 5 &&
+        keep.parentNode === refs[1].deref() &&
+        keep.parentNode.parentNode === refs[0].deref() &&
+        keep.parentNode.nextSibling === refs[3].deref() &&
+        keep.parentNode.nextSibling.mark === 42 &&
+        keep.parentNode.parentNode.mark === refs[4].deref()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    vm.eval("keep = null").unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(vm.eval("refs.every(w => !w.deref())").unwrap(), "true");
+    assert_eq!(live_nodes(&vm), before - 40 * 4);
+    assert_eq!(snapshot.nodes().len(), before);
+}
+
+#[test]
+fn detached_subtree_moves_pin_and_repartition_the_wrappers() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        globalThis.one = document.createElement('div');
+        globalThis.two = document.createElement('p');
+        globalThis.child = document.createElement('i');
+        const b = document.createElement('b');
+        const s = document.createElement('span');
+        one.appendChild(b);
+        one.appendChild(child);
+        two.appendChild(s);
+        child.tag = 12;
+        b.tag = 34;
+        s.tag = 56;
+        globalThis.refs = [one,b,two,s,child].map(x => new WeakRef(x));
+    })()"#,
+    )
+    .unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    vm.eval("two.appendChild(child); one = two = null;")
+        .unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"!refs[0].deref() && !refs[1].deref() &&
+        child.parentNode === refs[2].deref() && child.previousSibling.tag === 56"#
+        )
+        .unwrap(),
+        "true"
+    );
+    vm.eval("child.remove(); document.body.appendChild(child); child = null;")
+        .unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(
+        vm.eval("!refs[2].deref() && !refs[3].deref() && document.body.firstChild.tag === 12")
+            .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn detached_subtree_spans_unwrapped_parser_elements() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        document.body.innerHTML = '<div><p><span></span></p><i></i><b></b></div>'.repeat(10);
+        const nodes = document.body.querySelectorAll('span,b');
+        globalThis.refs = Array.from(nodes, (n, i) => {
+            n.mark = i;
+            return new WeakRef(n);
+        });
+        globalThis.keep = nodes[0];
+        document.body.replaceChildren();
+    })()"#,
+    )
+    .unwrap();
+    let before = live_nodes(&vm);
+    // The static query may need a GC of its own before the owner can proceed.
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(live_nodes(&vm), before - 45);
+    assert_eq!(
+        vm.eval(
+            r#"refs.filter(w => w.deref()).length === 2 &&
+        keep.parentNode.parentNode.lastChild === refs[1].deref() &&
+        keep.parentNode.parentNode.lastChild.mark === 1"#
+        )
+        .unwrap(),
+        "true"
+    );
+    vm.eval("keep = null").unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(live_nodes(&vm), before - 50);
+}
+
+#[test]
+fn detached_subtree_recovers_roots_before_native_publication() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        const root = document.createElement('div');
+        globalThis.child = document.createElement('span');
+        const other = document.createElement('b');
+        other.marker = 27;
+        root.appendChild(child);
+        root.appendChild(other);
+        globalThis.previous = new WeakRef(other);
+    })()"#,
+    )
+    .unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    vm.eval(
+        r#"globalThis.range = new Range();
+        range.setStart(child, 0);
+        child = null;"#,
+    )
+    .unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"range.startContainer.nextSibling === previous.deref() &&
+        previous.deref().marker === 27"#
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn detached_subtree_preserves_unwrapped_snapshot_member() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        document.body.innerHTML = '<div><b></b><i></i><span></span></div>';
+        globalThis.unread = document.body.querySelectorAll('i');
+        const els = document.body.querySelectorAll('b,span');
+        els[0].marker = 11;
+        els[1].marker = 12;
+        globalThis.left = new WeakRef(els[0]);
+        document.body.replaceChildren();
+    })()"#,
+    )
+    .unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"unread[0].previousSibling === left.deref() &&
+        unread[0].previousSibling.marker === 11 && unread[0].nextSibling.marker === 12"#
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn detached_subtree_collection_observes_subsequent_gc_without_explicit_pressure() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        const root = document.createElement('p');
+        const leaf = document.createElement('i');
+        root.appendChild(leaf);
+        globalThis.dead = [new WeakRef(root), new WeakRef(leaf)];
+    })()"#,
+    )
+    .unwrap();
+    let before = live_nodes(&vm);
+    let now = std::time::Instant::now();
+    vm.maintain_renderer_document_isolate_memory_pressure(now);
+    vm.renderer_document_isolate
+        .with_renderer_document_isolate_mut(|isolate| {
+            isolate.low_memory_notification();
+        });
+    assert_eq!(live_nodes(&vm), before);
+    vm.maintain_renderer_document_isolate_memory_pressure(now + std::time::Duration::from_secs(4));
+    assert_eq!(vm.eval("dead.every(r => !r.deref())").unwrap(), "true");
+    assert_eq!(live_nodes(&vm), before - 2);
+}
+
+#[test]
+fn detached_subtree_skips_oversized_or_ineligible_trees_as_a_unit() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        const large = document.createElement('div');
+        for (let i=0; i<256; i++) large.appendChild(document.createElement('b'));
+        const blocked = document.createElement('section');
+        const listener = document.createElement('i');
+        listener.addEventListener('click', () => {});
+        blocked.appendChild(listener);
+        blocked.appendChild(document.createElement('p'));
+        const eligible = document.createElement('section');
+        eligible.appendChild(document.createElement('i'));
+        globalThis.refs = [large, blocked, eligible].map(x => new WeakRef(x));
+    })()"#,
+    )
+    .unwrap();
+    let before = live_nodes(&vm);
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(live_nodes(&vm), before - 2);
+    assert_eq!(
+        vm.eval("refs.map(r => !!r.deref()).join()").unwrap(),
+        "true,true,false"
+    );
+}
+
+#[test]
+fn detached_subtree_restores_canonical_wrappers_before_world_installation() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        globalThis.root = document.createElement('section');
+        const child = document.createElement('i');
+        child.mark = 68;
+        root.appendChild(child);
+        globalThis.childRef = new WeakRef(child);
+    })()"#,
+    )
+    .unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    vm.create_isolated_world("detached-tree", false).unwrap();
+    vm.eval("document.body.appendChild(root); root = null")
+        .unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(vm.eval("document.body.firstChild.firstChild === childRef.deref() && childRef.deref().mark === 68").unwrap(),"true");
+}

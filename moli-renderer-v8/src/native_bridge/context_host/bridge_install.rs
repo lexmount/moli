@@ -78,8 +78,10 @@ impl PageScriptHost {
 
     pub(crate) fn install_isolated_world_wrapper_cache_for_context(
         &mut self,
+        isolate: &mut v8::Isolate,
         context: v8::Local<'_, v8::Context>,
     ) {
+        self.bridge.identity.pin_detached_candidates(isolate);
         self.bridge.install_isolated_world_wrapper_cache(context);
     }
 

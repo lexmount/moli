@@ -58,7 +58,7 @@ struct NodePrototypeReflectionDeclaration {
     #[webapi(
         accessor_property = "nodeValue",
         resolved_getter = node_node_value_getter_function,
-        resolved_setter = node_node_value_setter_function
+        setter = node_node_value_setter_function
     )]
     node_value: (),
     #[webapi(accessor_property = "isConnected", resolved_getter = node_is_connected_getter_function)]
@@ -87,7 +87,7 @@ struct NodePrototypeReflectionDeclaration {
     #[webapi(
         accessor_property,
         resolved_getter = node_text_content_getter_function,
-        resolved_setter = node_text_content_setter_function
+        setter = node_text_content_setter_function
     )]
     text_content: (),
     #[webapi(method, length = 1, resolved_callback = node_append_child_callback)]

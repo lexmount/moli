@@ -38,13 +38,9 @@ fn required_tree_insertion_node_arg(
     if is_attr_node_value(scope, value) {
         return Some(TreeInsertionNodeArgument::Attribute);
     }
-    let Some(handle) = inserting_node_argument(
-        scope,
-        runtime_ptr,
-        document_handle,
-        value,
-        NodeAccess::TreeEdit,
-    ) else {
+    let Some(handle) =
+        inserting_node_argument(scope, runtime_ptr, document_handle, value, NodeAccess::Tree)
+    else {
         throw_type_error(scope, invalid_type_message);
         return None;
     };
@@ -57,8 +53,7 @@ pub(in crate::native_bridge) fn node_append_child_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = NativeNodeReference::resolved_receiver(scope, instance, "appendChild")
-    else {
+    let Some(receiver) = NativeNodeReference::tree_receiver(scope, instance, "appendChild") else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<AppendChildArgs>(scope, &args) else {
@@ -68,7 +63,7 @@ pub(in crate::native_bridge) fn node_append_child_callback<'s>(
         throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
         return;
     };
-    let detached = node_runtime_and_handle_from_object(scope, receiver.object()).is_err();
+    let detached = live_node_from_target(scope, receiver.object(), NodeAccess::Tree).is_err();
     let (runtime_ptr, parent) = (parent.runtime_ptr, parent.handle);
     let document_handle = insertion_document_handle(unsafe { &*runtime_ptr }, parent);
     let Some(child) = required_tree_insertion_node_arg(
@@ -119,8 +114,7 @@ pub(in crate::native_bridge) fn node_insert_before_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = NativeNodeReference::resolved_receiver(scope, instance, "insertBefore")
-    else {
+    let Some(receiver) = NativeNodeReference::tree_receiver(scope, instance, "insertBefore") else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<InsertBeforeArgs>(scope, &args) else {
@@ -130,7 +124,7 @@ pub(in crate::native_bridge) fn node_insert_before_callback<'s>(
         throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
         return;
     };
-    let detached = node_runtime_and_handle_from_object(scope, receiver.object()).is_err();
+    let detached = live_node_from_target(scope, receiver.object(), NodeAccess::Tree).is_err();
     let (runtime_ptr, parent) = (parent.runtime_ptr, parent.handle);
     let document_handle = insertion_document_handle(unsafe { &*runtime_ptr }, parent);
     let Some(child) = required_tree_insertion_node_arg(
@@ -507,8 +501,7 @@ pub(in crate::native_bridge) fn node_remove_child_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = NativeNodeReference::resolved_receiver(scope, instance, "removeChild")
-    else {
+    let Some(receiver) = NativeNodeReference::tree_receiver(scope, instance, "removeChild") else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<RequiredNodeArgs>(scope, &args) else {
@@ -584,8 +577,7 @@ pub(in crate::native_bridge) fn node_replace_child_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = NativeNodeReference::resolved_receiver(scope, instance, "replaceChild")
-    else {
+    let Some(receiver) = NativeNodeReference::tree_receiver(scope, instance, "replaceChild") else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<ReplaceChildArgs>(scope, &args) else {
@@ -595,7 +587,7 @@ pub(in crate::native_bridge) fn node_replace_child_callback<'s>(
         throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
         return;
     };
-    let detached = node_runtime_and_handle_from_object(scope, receiver.object()).is_err();
+    let detached = live_node_from_target(scope, receiver.object(), NodeAccess::Tree).is_err();
     if replace_node_child(
         scope,
         parent.runtime_ptr,

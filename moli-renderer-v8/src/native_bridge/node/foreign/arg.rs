@@ -163,7 +163,7 @@ pub(in crate::native_bridge) fn existing_node_arg(
     runtime_ptr: *mut PageScriptHost,
     value: v8::Local<'_, v8::Value>,
 ) -> ExistingNodeArgument {
-    match resolve_node_argument(scope, runtime_ptr, value, NodeAccess::TreeEdit) {
+    match resolve_node_argument(scope, runtime_ptr, value, NodeAccess::Tree) {
         NodeArgumentResolution::SameRuntimeNative(handle)
         | NodeArgumentResolution::LiveDelegate(handle) => ExistingNodeArgument::Handle(handle),
         NodeArgumentResolution::DetachedSnapshot(object) => {

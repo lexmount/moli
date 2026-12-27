@@ -131,6 +131,14 @@ impl NativeDomBridge {
             return Some(wrapper);
         }
 
+        let parser_node = match handle {
+            BridgeHandle::Node(node)
+                if inserted && identity == BridgeWrapperIdentity::Canonical =>
+            {
+                Some(node)
+            }
+            _ => None,
+        };
         let wrapper = self
             .bindings
             .instantiate_wrapper(scope, host_ptr, handle, reflector_id);
@@ -147,6 +155,19 @@ impl NativeDomBridge {
         }
         if identity == BridgeWrapperIdentity::Canonical {
             self.identity.cache_wrapper(scope, reflector_id, wrapper);
+            if let Some(node) = parser_node {
+                let host = unsafe { &*host_ptr };
+                let dom = host.dom_host();
+                if dom.node(node).is_some_and(|n| {
+                    n.flags().parser_created()
+                        && (n.parent_node().is_some() || n.has_child_nodes())
+                        && n.owner_document() == Some(dom.document_handle())
+                }) && dom.is_plain_element_candidate(node)
+                    && Some(scope.get_current_context()) == host.page_default_context(scope)
+                {
+                    self.identity.track_candidate(reflector_id);
+                }
+            }
         }
         Some(wrapper)
     }
