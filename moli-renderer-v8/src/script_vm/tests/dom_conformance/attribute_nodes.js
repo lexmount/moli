@@ -108,6 +108,18 @@
         data.lookupPrefix('urn:element'), Node.prototype.lookupPrefix.call(data, 'urn:element'),
         other.Node.prototype.lookupPrefix.call(data, 'urn:element')]);
     }
+    let publicCalls = 0;
+    for (const method of ['getAttribute', 'getAttributeNS', 'lookupNamespaceURI', 'lookupPrefix', 'isDefaultNamespace']) {
+      Object.defineProperty(owner, method, {configurable: true, value() { publicCalls++; throw new Error('public method'); }});
+    }
+    Object.defineProperty(owner, 'ownerDocument', {configurable: true, get() { publicCalls++; return {}; }});
+    check(context + '/private-owner', [true, 'one', 'urn:element', 'p', true, 'urn:default', 0], () => [
+      first.ownerDocument === doc, first.value, first.lookupNamespaceURI('p'), first.lookupPrefix('urn:element'),
+      first.isDefaultNamespace('urn:default'), first.lookupNamespaceURI(null), publicCalls]);
+    check(context + '/private-owner-clone', [true, true, 'one', 0], () => {
+      const clone = Node.prototype.cloneNode.call(first);
+      return [clone.ownerDocument === doc, clone instanceof AttrConstructor, clone.value, publicCalls];
+    });
   }
   const failed = rows.find(row => !row.pass);
   if (failed) throw new Error(JSON.stringify(failed));
