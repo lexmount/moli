@@ -791,17 +791,20 @@ impl super::PageScriptHost {
         };
         let loader =
             self.document_resource_loader_for_dispatch_scope(pending.target().dispatch_scope());
-        let decode_enabled = self.layout_policy().uses_real_layout()
+        let renderable = self.layout_policy().uses_real_layout()
             && loader.as_ref().is_some_and(|loader| {
                 loader
                     .request_client()
                     .optional_resource_fetch_enabled(crate::types::SubresourceResourceType::Image)
             });
-        if decode_enabled
-            && self
-                .image_resources
+        let ready = if renderable {
+            self.image_resources
                 .complete_claimed_preload(identity, &descriptor, &encoded)
-        {
+        } else {
+            self.image_resources
+                .try_complete_metadata(identity, &descriptor, &encoded)
+        };
+        if ready {
             let Some(pending) = self.pending_image_load_event_mut(element) else {
                 return ImageResponseCompletion::Ignored;
             };
@@ -810,76 +813,60 @@ impl super::PageScriptHost {
                 followup: super::image_loads::pending_image_load_terminal_followup(pending),
             };
         }
-        if decode_enabled {
-            let Some(inbox) = self
-                .image_resources
-                .mark_decode_queued(identity, descriptor.clone())
-            else {
-                return ImageResponseCompletion::Ignored;
-            };
-            let encoded_len = encoded.payload.len();
-            let submission = loader
-                .map(|loader| loader.task_runner())
-                .ok_or(decode::ImageDecodeQueueError::MissingTaskRunner)
-                .and_then(|runner| {
-                    self.image_resources.decode.submit(
-                        runner,
-                        self.page_image_load_event_sender(),
-                        identity.clone(),
-                        pending.target(),
-                        (descriptor, encoded),
-                        inbox,
-                    )
-                });
-            if submission.is_ok() {
-                let Some(pending) = self.pending_image_load_event_mut(element) else {
-                    return ImageResponseCompletion::Ignored;
-                };
-                pending.network_state = super::PendingImageLoadNetworkState::DecodeQueued(source);
-                tracing::debug!(
-                    image = element.index(),
-                    sequence = sequence.get(),
-                    encoded_bytes = encoded_len,
-                    "queued bounded image resource decode"
-                );
-                // A local response can arrive inside the src setter. Wait for
-                // the image update microtask before exposing those dimensions
-                // to script. Parser and network responses can use them now.
-                if source == super::PendingImageLoadTerminalSource::Local
-                    && pending.request_initiator_type()
-                        == crate::types::SubresourceRequestInitiatorType::Script
-                {
-                    return ImageResponseCompletion::AwaitingImageUpdate;
-                }
-                self.image_resources.publish_layout_size(element, sequence);
-                return ImageResponseCompletion::Accepted { followup: None };
-            }
-            tracing::debug!(
-                image = element.index(),
-                sequence = sequence.get(),
-                error = ?submission.expect_err("checked failed image decode submission"),
-                "image decode queue rejected the resource"
-            );
-            let _ = self.image_resources.fail(identity);
+        let Some(inbox) =
+            self.image_resources
+                .mark_decode_queued(identity, descriptor.clone(), renderable)
+        else {
+            return ImageResponseCompletion::Ignored;
+        };
+        let encoded_len = encoded.payload.len();
+        let submission = loader
+            .map(|loader| loader.task_runner())
+            .ok_or(decode::ImageDecodeQueueError::MissingTaskRunner)
+            .and_then(|runner| {
+                self.image_resources.decode.submit(
+                    runner,
+                    self.page_image_load_event_sender(),
+                    identity.clone(),
+                    pending.target(),
+                    (descriptor, encoded),
+                    inbox,
+                )
+            });
+        if submission.is_ok() {
             let Some(pending) = self.pending_image_load_event_mut(element) else {
                 return ImageResponseCompletion::Ignored;
             };
-            pending.network_state = super::PendingImageLoadNetworkState::Failed(source);
-            return ImageResponseCompletion::Accepted {
-                followup: super::image_loads::pending_image_load_terminal_followup(pending),
-            };
+            pending.network_state = super::PendingImageLoadNetworkState::DecodeQueued(source);
+            tracing::debug!(
+                image = element.index(),
+                sequence = sequence.get(),
+                encoded_bytes = encoded_len,
+                "queued bounded image resource decode"
+            );
+            // A local response can arrive inside the src setter. Wait for
+            // the image update microtask before exposing those dimensions
+            // to script. Parser and network responses can use them now.
+            if source == super::PendingImageLoadTerminalSource::Local
+                && pending.request_initiator_type()
+                    == crate::types::SubresourceRequestInitiatorType::Script
+            {
+                return ImageResponseCompletion::AwaitingImageUpdate;
+            }
+            self.image_resources.publish_layout_size(element, sequence);
+            return ImageResponseCompletion::Accepted { followup: None };
         }
-
-        if !self
-            .image_resources
-            .complete_metadata(identity, descriptor, encoded)
-        {
-            return ImageResponseCompletion::Ignored;
-        }
+        tracing::debug!(
+            image = element.index(),
+            sequence = sequence.get(),
+            error = ?submission.expect_err("checked failed image decode submission"),
+            "image decode queue rejected the resource"
+        );
+        let _ = self.image_resources.fail(identity);
         let Some(pending) = self.pending_image_load_event_mut(element) else {
             return ImageResponseCompletion::Ignored;
         };
-        pending.network_state = super::PendingImageLoadNetworkState::Ready(source);
+        pending.network_state = super::PendingImageLoadNetworkState::Failed(source);
         ImageResponseCompletion::Accepted {
             followup: super::image_loads::pending_image_load_terminal_followup(pending),
         }
