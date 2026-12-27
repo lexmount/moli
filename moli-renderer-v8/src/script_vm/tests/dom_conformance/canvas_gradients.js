@@ -114,6 +114,68 @@
       }
       return false;
     });
+    const revoked = owner.Proxy.revocable(ctx, {});
+    revoked.revoke();
+    for (const [index, receiver] of [
+      {},
+      Object.create(ctx),
+      new owner.Proxy(ctx, {}),
+      revoked.proxy,
+    ].entries()) {
+      for (const method of ['createLinearGradient', 'createRadialGradient', 'createConicGradient']) {
+        check(method + ' receiver before conversion ' + index, () => {
+          let count = 0;
+          return (
+            throws(
+              () =>
+                Reflect.apply(methods[method], receiver, [
+                  {
+                    valueOf() {
+                      count++;
+                      return 0;
+                    },
+                  },
+                  0,
+                  0,
+                  0,
+                  0,
+                  1,
+                ]),
+              'TypeError',
+            ) && count === 0
+          );
+        });
+      }
+    }
+    const real = linear(0, 0, 4, 0),
+      revokedGradient = owner.Proxy.revocable(real, {});
+    revokedGradient.revoke();
+    for (const [index, receiver] of [
+      {},
+      Object.create(real),
+      new owner.Proxy(real, {}),
+      revokedGradient.proxy,
+    ].entries()) {
+      check('addColorStop receiver before conversion ' + index, () => {
+        let count = 0;
+        return (
+          throws(
+            () =>
+              stop(
+                receiver,
+                {
+                  valueOf() {
+                    count++;
+                    return 0;
+                  },
+                },
+                'red',
+              ),
+            'TypeError',
+          ) && count === 0
+        );
+      });
+    }
     return rows;
   };
   const other = document.getElementById('child').contentWindow;
