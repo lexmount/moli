@@ -1,5 +1,24 @@
 use super::*;
 
+pub(super) fn bind<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    channels: &[ColorChannel; 4],
+) -> Option<[v8::Local<'s, v8::Value>; 4]> {
+    let mut values = Components::default();
+    let mut bind = |channel: &ColorChannel| {
+        let object = match channel {
+            ColorChannel::None => values::keyword_value(scope, "none".to_owned()),
+            ColorChannel::Number(x) => values.unit(scope, *x, "number")?,
+            ColorChannel::Percent(x) => values.unit(scope, *x, "percent")?,
+            ColorChannel::Angle(x, unit) => values.unit(scope, *x, unit.as_str())?,
+            ColorChannel::Math(nodes) => math::from_expression(scope, nodes, true)?,
+        };
+        Some(object.into())
+    };
+    let [x, y, z, alpha] = channels;
+    Some([bind(x)?, bind(y)?, bind(z)?, bind(alpha)?])
+}
+
 fn component<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     array: v8::Local<'s, v8::Array>,
@@ -13,7 +32,7 @@ fn component<'s>(
 pub(in crate::context_bootstrap::css_runtime::typed_om) fn snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
-) -> Option<TypedColor<ColorChannel>> {
+) -> Option<TypedColor> {
     let color = instance.target();
     let channels = components(scope, color)?;
     let function = Kind::of(instance);
@@ -46,7 +65,7 @@ fn snapshot_channel<'s>(
     value: v8::Local<'s, v8::Object>,
 ) -> Option<ColorChannel> {
     if let Some(unit) = math::read_unit(scope, value) {
-        return Some(ColorChannel::Unit(unit));
+        return ColorChannel::from_unit(unit);
     }
     if let Some(keyword) = moli_webapi::css_values::css_keyword_value(scope, value) {
         // The same CSSKeywordValue can have been edited since assignment.

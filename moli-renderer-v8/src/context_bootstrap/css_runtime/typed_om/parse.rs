@@ -170,11 +170,13 @@ fn parse_color<'s>(
         return;
     };
     crate::style_engine::ensure_stylo_browser_compat_prefs();
-    let Some(color) = moli_css_parse::parse_specified_color(&css_text) else {
+    let Some(color) =
+        with_detached_style_context(|context| StyleMapValue::parse_color(&css_text, context))
+    else {
         webidl::throw_dom_exception(scope, "SyntaxError", "Invalid CSS color");
         return;
     };
-    if let Some(object) = colors::from_specified(scope, color) {
+    if let Some(object) = values::bind(scope, color, "color") {
         rv.set(object.into());
     }
 }
