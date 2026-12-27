@@ -44,5 +44,5 @@ fn token_list_operations() {
 
 #[test]
 fn svg_element_receivers() {
-    check_cases(include_str!("svg_element_receivers.js"), 4002);
+    check_cases(include_str!("svg_element_receivers.js"), 4698);
 }

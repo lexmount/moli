@@ -13,6 +13,7 @@
     ['pattern', 'SVGPatternElement', [...fields('x y width height', 'SVGAnimatedLength'), ...fields('patternUnits patternContentUnits', 'SVGAnimatedEnumeration'), ['patternTransform', 'SVGAnimatedTransformList']]],
     ['linearGradient', 'SVGGradientElement', [...fields('gradientUnits spreadMethod', 'SVGAnimatedEnumeration'), ['gradientTransform', 'SVGAnimatedTransformList']]],
     ['radialGradient', 'SVGGradientElement', [...fields('gradientUnits spreadMethod', 'SVGAnimatedEnumeration'), ['gradientTransform', 'SVGAnimatedTransformList']]],
+    ['linearGradient', 'SVGLinearGradientElement', fields('x1 y1 x2 y2', 'SVGAnimatedLength')],
   ];
   const ns = 'http://www.w3.org/2000/svg';
   const child = document.querySelector('iframe').contentWindow;
