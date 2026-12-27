@@ -90,6 +90,17 @@
       a.cloneNode.length, a.lookupNamespaceURI.length,
       Object.getOwnPropertyDescriptor(Node.prototype, 'cloneNode').enumerable,
       Object.getOwnPropertyDescriptor(Node.prototype, 'lookupNamespaceURI').enumerable]);
+    const parent = doc.createElement('div');
+    const owner = parent.appendChild(doc.createElementNS('urn:element', 'p:owner'));
+    const descendant = owner.appendChild(doc.createElement('span'));
+    const first = attribute(doc, null, 'first', 'one'), second = attribute(doc, null, 'second', 'two');
+    owner.setAttributeNode(first); owner.setAttributeNode(second);
+    check(context + '/attached-position', [20, 10, 36, 34, 20, 10, 4, 2, false, false], () => [
+      owner.compareDocumentPosition(first), first.compareDocumentPosition(owner), first.compareDocumentPosition(second),
+      second.compareDocumentPosition(first), parent.compareDocumentPosition(first), first.compareDocumentPosition(parent),
+      first.compareDocumentPosition(descendant), descendant.compareDocumentPosition(first), owner.contains(first), first.contains(owner)]);
+    owner.removeAttributeNode(first); owner.setAttributeNode(first);
+    check(context + '/reinsert-position', [34, 36], () => [first.compareDocumentPosition(second), second.compareDocumentPosition(first)]);
   }
   const failed = rows.find(row => !row.pass);
   if (failed) throw new Error(JSON.stringify(failed));
