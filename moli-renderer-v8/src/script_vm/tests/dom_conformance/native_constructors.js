@@ -136,6 +136,27 @@
           { reads, error: String(error) },
         );
       }
+      for (const [name, member, init] of [
+        ['RTCIceCandidate', 'candidate', { sdpMid: '0' }],
+        ['RTCSessionDescription', 'sdp', { type: 'offer' }],
+      ]) {
+        const C = w[name],
+          N = w.Function();
+        const oldPrototype = Object.create(C.prototype),
+          newPrototype = Object.create(C.prototype);
+        N.prototype = oldPrototype;
+        Object.defineProperty(init, member, {
+          get() {
+            N.prototype = newPrototype;
+            return '';
+          },
+        });
+        const value = Reflect.construct(C, [init], N);
+        check(
+          `${realm}/${name}/conversion-keeps-selected-prototype`,
+          Object.getPrototypeOf(value) === oldPrototype && N.prototype === newPrototype,
+        );
+      }
     }
   } finally {
     for (const connection of connections) connection.close();
