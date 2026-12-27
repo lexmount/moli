@@ -16,6 +16,7 @@
     ['linearGradient', 'SVGLinearGradientElement', fields('x1 y1 x2 y2', 'SVGAnimatedLength')],
     ['radialGradient', 'SVGRadialGradientElement', fields('cx cy r fx fy fr', 'SVGAnimatedLength')],
     ['mask', 'SVGMaskElement', [...fields('x y width height', 'SVGAnimatedLength'), ...fields('maskUnits maskContentUnits', 'SVGAnimatedEnumeration')]],
+    ['clipPath', 'SVGClipPathElement', [['clipPathUnits', 'SVGAnimatedEnumeration']]],
   ];
   const ns = 'http://www.w3.org/2000/svg';
   const child = document.querySelector('iframe').contentWindow;
