@@ -675,3 +675,34 @@ fn overflow_clip_margin_style_maps_preserve_box_length_and_pair() {
         .unwrap();
     assert_eq!(result, "-2px");
 }
+
+#[test]
+fn css_style_property_maps_preserve_angle_operands_until_computation() {
+    let mut vm = new_parsed_test_vm("https://typed-angles.test/", "<!doctype html><body>");
+    assert_eq!(
+        vm.eval(
+            r#"
+(() => {
+  const el = document.body.appendChild(document.createElement("div"));
+  const map = el.attributeStyleMap;
+  const property = "offset-rotate";
+  for (const input of [
+    CSS.rad(3.14),
+    new CSSMathSum(CSS.rad(0), CSS.deg(0)),
+    new CSSMathSum(CSS.turn(0.25), CSS.grad(25), CSS.rad(0.5)),
+  ]) {
+    const expected = input.to("deg").value;
+    map.set(property, input);
+    const computed = el.computedStyleMap().get(property);
+    if (computed.unit !== "deg" || !(Math.abs(computed.value - expected) <= 1e-5))
+      throw new Error("wrong computed angle for " + input + ": " + computed.value);
+    if (!map.get(property).equals(input)) throw new Error("lost angle operands for " + input);
+  }
+  return true;
+})()
+"#,
+        )
+        .unwrap(),
+        "true"
+    );
+}
