@@ -32,10 +32,10 @@ impl DomHost {
             ..Default::default()
         };
         let mut forms = Vec::new();
-        for &root in roots {
-            for node in self.dom.light_subtree_nodes(root, true) {
+        for root in self.dom.root_refs(roots) {
+            for node in std::iter::once(root).chain(root.descendants()) {
                 let handle = node.id();
-                let Some(element) = node.as_element() else {
+                let Some(element) = node.value().as_element() else {
                     continue;
                 };
                 if let Some(context) = removal.as_deref_mut() {
@@ -1240,15 +1240,20 @@ impl DomHost {
     }
 
     pub fn set_subtree_script_already_started(&mut self, root: DomHandle, already_started: bool) {
-        // Most fragment roots are leaves. Only scripts need mutable node access.
-        let mut stack = Vec::new();
-        let mut next = Some(root);
-        while let Some(handle) = next {
-            if self.is_script_element(handle) {
-                let _ = self.set_script_already_started(handle, already_started);
-            }
-            stack.extend(self.child_handles_reversed(handle));
-            next = stack.pop();
+        // Only changed scripts need mutable access. Keep the light-tree
+        // borrow separate from COW writes. Script-free fragments allocate
+        // no worklist and resolve their root just once.
+        let scripts: Vec<_> = self
+            .dom
+            .light_subtree_nodes(root, true)
+            .filter_map(|node| {
+                let element = node.as_element()?;
+                (element.is_script_element() && element.script_already_started() != already_started)
+                    .then_some(node.id())
+            })
+            .collect();
+        for script in scripts {
+            let _ = self.set_script_already_started(script, already_started);
         }
     }
 

@@ -2293,23 +2293,31 @@ impl PageScriptHost {
         &self,
         handle: DomHandle,
     ) -> CustomElementRegistryAssociation {
-        if let Some(association) = self.inherited_custom_element_registry_association(handle) {
-            return association;
-        }
-        let Some(document_handle) = self.dom_host().owner_document_handle(handle) else {
+        let dom = self.dom_host();
+        let Some(node) = dom.dom().node_ref(handle) else {
             return CustomElementRegistryAssociation::Null;
         };
-        if let Some(child_handle) =
-            self.child_browsing_context_host_for_document_handle(document_handle)
-        {
-            return CustomElementRegistryAssociation::Registry(CustomElementRegistryKey::Child(
-                child_handle,
-            ));
+        let mut current = Some(node);
+        while let Some(candidate) = current {
+            if candidate.id() != handle
+                && let Some(association) = self.custom_element_registry_association(candidate.id())
+            {
+                return association;
+            }
+            if dom
+                .shadow_root_uses_null_custom_element_registry(candidate.id())
+                .unwrap_or(false)
+            {
+                return CustomElementRegistryAssociation::Null;
+            }
+            current = candidate
+                .parent()
+                .or_else(|| dom.dom().node_ref(dom.shadow_root_host(candidate.id())?));
         }
-        if document_handle == self.dom_host().document_handle() {
-            return CustomElementRegistryAssociation::Registry(CustomElementRegistryKey::Global);
-        }
-        CustomElementRegistryAssociation::Null
+        node.node_document()
+            .map_or(CustomElementRegistryAssociation::Null, |document| {
+                self.default_custom_element_registry_association_for_document(document.id())
+            })
     }
 
     fn normalize_explicit_custom_element_registry_association(
@@ -2354,33 +2362,6 @@ impl PageScriptHost {
             return CustomElementRegistryAssociation::Registry(CustomElementRegistryKey::Global);
         }
         CustomElementRegistryAssociation::Null
-    }
-
-    fn inherited_custom_element_registry_association(
-        &self,
-        handle: DomHandle,
-    ) -> Option<CustomElementRegistryAssociation> {
-        let mut current = Some(handle);
-        while let Some(candidate) = current {
-            if candidate != handle
-                && let Some(association) = self.custom_element_registry_association(candidate)
-            {
-                return Some(association);
-            }
-            if self
-                .dom_host()
-                .shadow_root_uses_null_custom_element_registry(candidate)
-                .unwrap_or(false)
-            {
-                return Some(CustomElementRegistryAssociation::Null);
-            }
-            current = self
-                .dom_host()
-                .node(candidate)
-                .and_then(|node| node.parent_node())
-                .or_else(|| self.dom_host().shadow_root_host(candidate));
-        }
-        None
     }
 
     pub(crate) fn custom_element_registry_value_for_handle<'s>(

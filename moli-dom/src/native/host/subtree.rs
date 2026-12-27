@@ -2,24 +2,28 @@ use super::{DomHandle, DomHost};
 use crate::native::NodeRef;
 
 struct ShadowIncludingSubtree<'a> {
-    host: &'a DomHost,
+    shadows: Option<&'a DomHost>,
     root: DomHandle,
     next: Option<NodeRef<'a>>,
 }
 
 impl<'a> ShadowIncludingSubtree<'a> {
     fn following(&self, mut current: NodeRef<'a>) -> Option<NodeRef<'a>> {
-        if let Some(shadow) = self.host.shadow_root_handle(current.id()) {
-            return self.host.dom().node_ref(shadow);
+        if let Some(host) = self.shadows
+            && let Some(shadow) = host.shadow_root_handle(current.id())
+        {
+            return host.dom().node_ref(shadow);
         }
         if let Some(child) = current.first_child() {
             return Some(child);
         }
         while current.id() != self.root {
-            if let Some(host) = self.host.shadow_root_host(current.id()) {
+            if let Some(tree) = self.shadows
+                && let Some(host) = tree.shadow_root_host(current.id())
+            {
                 // Shadow roots have no ordinary parent/sibling links. Return
                 // to the host once, then continue along its light tree.
-                current = self.host.dom().node_ref(host)?;
+                current = tree.dom().node_ref(host)?;
                 if let Some(child) = current.first_child() {
                     return Some(child);
                 }
@@ -34,13 +38,13 @@ impl<'a> ShadowIncludingSubtree<'a> {
     }
 }
 
-impl Iterator for ShadowIncludingSubtree<'_> {
-    type Item = DomHandle;
+impl<'a> Iterator for ShadowIncludingSubtree<'a> {
+    type Item = NodeRef<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let current = self.next?;
         self.next = self.following(current);
-        Some(current.id())
+        Some(current)
     }
 }
 
@@ -82,8 +86,17 @@ impl DomHost {
         &self,
         root: DomHandle,
     ) -> impl std::iter::FusedIterator<Item = DomHandle> + '_ {
+        self.shadow_including_subtree_refs(root).map(NodeRef::id)
+    }
+
+    /// Borrow nodes in the same preorder, without resolving each ID again.
+    /// The root is included. Shadow trees precede their host's light children.
+    pub fn shadow_including_subtree_refs(
+        &self,
+        root: DomHandle,
+    ) -> impl std::iter::FusedIterator<Item = NodeRef<'_>> + '_ {
         ShadowIncludingSubtree {
-            host: self,
+            shadows: self.has_shadow_roots().then_some(self),
             root,
             next: self.dom().node_ref(root),
         }
@@ -99,6 +112,64 @@ mod tests {
         DomHost::from_dom(NativeDom::new_html(
             url::Url::parse("https://subtree.test/").unwrap(),
         ))
+    }
+
+    #[test]
+    fn fragment_script_state_stays_in_light_tree_and_discovery_visits_shadows_first() {
+        let mut host = host();
+        let root = host.create_element("div");
+        let shadow = host.attach_shadow_root(root, "closed").unwrap();
+        let shadow_script = host.create_element("script");
+        let light_script = host.create_element("script");
+        let fragment = host.create_document_fragment();
+        assert!(host.append_child(shadow, shadow_script));
+        assert!(host.append_child(fragment, light_script));
+        assert!(host.append_child(root, fragment));
+        assert_eq!(
+            host.script_handles_in_subtree(root),
+            [shadow_script, light_script]
+        );
+        assert!(host.connected_script_handles(root).is_empty());
+
+        host.set_subtree_script_already_started(root, true);
+        assert!(host.element(light_script).unwrap().script_already_started());
+        assert!(
+            !host
+                .element(shadow_script)
+                .unwrap()
+                .script_already_started()
+        );
+        assert!(host.append_child(host.document_handle(), root));
+        assert_eq!(
+            host.connected_script_handles(root),
+            [shadow_script, light_script]
+        );
+    }
+
+    #[test]
+    fn detached_fragment_still_registers_styles_in_a_shadow_tree_and_adopts_descendants() {
+        let mut host = host();
+        let root = host.create_element("div");
+        let shadow = host.attach_shadow_root(root, "open").unwrap();
+        let fragment = host.create_document_fragment();
+        let style = host.create_element("style");
+        assert!(host.append_child(fragment, style));
+        assert!(host.append_child(shadow, fragment));
+        assert_eq!(
+            host.stylesheet_candidate_handles_for_tree_scope(shadow)
+                .as_slice(),
+            [style]
+        );
+
+        let other = host.create_detached_html_document();
+        let target = host.create_document_fragment_for_document(other);
+        let row = host.create_element("li");
+        let text = host.create_text_node("item");
+        assert!(host.append_child(row, text));
+        assert!(host.append_child(fragment, row));
+        assert!(host.append_child(target, fragment));
+        assert_eq!(host.owner_document_handle(row), Some(other));
+        assert_eq!(host.owner_document_handle(text), Some(other));
     }
 
     #[test]

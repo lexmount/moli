@@ -9,17 +9,43 @@ const HTML_NAMESPACE_URI: &str = "http://www.w3.org/1999/xhtml";
 type NameMap<V> = hashbrown::HashMap<String, V, RandomState>;
 type NameIndex = NameMap<IndexSet<DomHandle>>;
 
+// A document typically asks about a handful of resource tags. Keep the
+// number of scans and retained negative queries bounded even for arbitrary
+// author-supplied names. Beyond this point build the complete index only
+// when a lookup would require another scan.
+const MAX_SPARSE_NAMES: usize = 12;
+
+#[derive(Debug, Clone, Default)]
+struct ObservedNames {
+    allocation_count: usize,
+    names: NameMap<NameMap<()>>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct ElementQueryIndex {
     #[cfg(test)]
     registration_count: usize,
     qualified_names: OnceCell<NameIndex>,
-    namespace_local_names: OnceCell<NameMap<NameIndex>>,
+    namespace_local_names: NameMap<NameIndex>,
+    observed: ObservedNames,
+    sparse_queries: usize,
+    complete: bool,
 }
 
 impl ElementQueryIndex {
     pub(super) fn has_materialized_index(&self) -> bool {
-        self.qualified_names.get().is_some() || self.namespace_local_names.get().is_some()
+        self.qualified_names.get().is_some()
+            || self.complete
+            || !self.namespace_local_names.is_empty()
+    }
+
+    pub(super) fn records_element(&self, element: &Element) -> bool {
+        self.qualified_names.get().is_some()
+            || self.complete
+            || self
+                .namespace_local_names
+                .get(element.namespace())
+                .is_some_and(|names| names.contains_key(element.local_name()))
     }
 
     pub(super) fn record_materialized(&mut self, handle: DomHandle, element: &Element) {
@@ -30,8 +56,14 @@ impl ElementQueryIndex {
         if let Some(index) = self.qualified_names.get_mut() {
             record_qualified_name(index, handle, element);
         }
-        if let Some(index) = self.namespace_local_names.get_mut() {
-            record_namespace_local_name(index, handle, element);
+        if self.complete {
+            record_namespace_local_name(&mut self.namespace_local_names, handle, element);
+        } else if let Some(handles) = self
+            .namespace_local_names
+            .get_mut(element.namespace())
+            .and_then(|names| names.get_mut(element.local_name()))
+        {
+            handles.insert(handle);
         }
     }
 
@@ -39,8 +71,8 @@ impl ElementQueryIndex {
         if let Some(index) = self.qualified_names.get_mut() {
             forget_name(index, &element.qualified_name_cow(), handle);
         }
-        if let Some(index) = self.namespace_local_names.get_mut()
-            && let EntryRef::Occupied(mut names) = index.entry_ref(element.namespace())
+        if let EntryRef::Occupied(mut names) =
+            self.namespace_local_names.entry_ref(element.namespace())
         {
             forget_name(names.get_mut(), element.local_name(), handle);
             if names.get().is_empty() {
@@ -72,15 +104,71 @@ impl ElementQueryIndex {
     }
 
     fn namespace_local_name_candidates(
-        &self,
+        &mut self,
         dom: &NativeDom,
         namespace: &str,
         local_name: &str,
     ) -> Option<&IndexSet<DomHandle>> {
+        if !self.complete
+            && !self
+                .namespace_local_names
+                .get(namespace)
+                .is_some_and(|names| names.contains_key(local_name))
+        {
+            // NativeDom::len() counts allocations, including retired IDs.
+            // A new element always advances it. Moves and prefix changes
+            // preserve both names, and retirement can only remove names.
+            let refresh = self.observed.allocation_count != dom.len();
+            let needs_scan = refresh
+                || self
+                    .observed
+                    .names
+                    .get(namespace)
+                    .is_some_and(|names| names.contains_key(local_name));
+            if self.sparse_queries == MAX_SPARSE_NAMES {
+                if !needs_scan {
+                    return None;
+                }
+                self.namespace_local_names = build_element_index(dom, record_namespace_local_name);
+                self.observed = ObservedNames::default();
+                self.complete = true;
+            } else {
+                // Include detached nodes, shadow trees and inert documents.
+                // Keep even empty buckets up to the limit so a later
+                // allocation can update an observed query directly.
+                let handles = self
+                    .namespace_local_names
+                    .entry_ref(namespace)
+                    .or_default()
+                    .entry_ref(local_name)
+                    .or_default();
+                if needs_scan {
+                    let mut observed = refresh.then(ObservedNames::default);
+                    dom.inspect_elements(|id, element| {
+                        if let Some(observed) = &mut observed {
+                            observed
+                                .names
+                                .entry_ref(element.namespace())
+                                .or_default()
+                                .entry_ref(element.local_name())
+                                .or_default();
+                        }
+                        if element.namespace() == namespace && element.local_name() == local_name {
+                            handles.insert(id);
+                        }
+                    });
+                    if let Some(mut observed) = observed {
+                        observed.allocation_count = dom.len();
+                        self.observed = observed;
+                    }
+                }
+                self.sparse_queries += 1;
+            }
+        }
         self.namespace_local_names
-            .get_or_init(|| build_element_index(dom, record_namespace_local_name))
             .get(namespace)?
             .get(local_name)
+            .filter(|handles| !handles.is_empty())
     }
 }
 
@@ -199,8 +287,9 @@ impl ElementQueryScope {
 impl DomHost {
     pub fn script_handles_in_light_subtree(&self, root: DomHandle) -> Vec<DomHandle> {
         self.dom
-            .light_subtree_handles(root, true)
-            .filter(|&handle| self.is_script_element(handle))
+            .light_subtree_nodes(root, true)
+            .filter(|node| node.is_script_element())
+            .map(Node::id)
             .collect()
     }
 
@@ -215,6 +304,16 @@ impl DomHost {
         self.elements_by_tag_name_ns(document, Some(HTML_NAMESPACE_URI), local_name, true)
     }
 
+    /// An empty index rules out a matching element in every document,
+    /// detached subtree and shadow tree of this host. A hit says nothing
+    /// about connectivity, order or association with a specific document.
+    pub fn has_html_element_candidates(&self, local_name: &str) -> bool {
+        self.element_query_index
+            .borrow_mut()
+            .namespace_local_name_candidates(&self.dom, HTML_NAMESPACE_URI, local_name)
+            .is_some()
+    }
+
     /// Indexed candidates in a subtree, including descendants of shadow roots.
     /// The result has no tree-order guarantee. Empty tag indexes do not traverse
     /// the subtree, including when the root contains many unrelated elements.
@@ -223,7 +322,7 @@ impl DomHost {
         root: DomHandle,
         local_name: &str,
     ) -> Vec<DomHandle> {
-        let index = self.element_query_index.borrow();
+        let mut index = self.element_query_index.borrow_mut();
         let Some(candidates) =
             index.namespace_local_name_candidates(&self.dom, HTML_NAMESPACE_URI, local_name)
         else {
@@ -267,7 +366,7 @@ impl DomHost {
         names: &[(&str, &str)],
         include: impl Fn(DomHandle) -> bool,
     ) -> Vec<DomHandle> {
-        let index = self.element_query_index.borrow();
+        let mut index = self.element_query_index.borrow_mut();
         let mut handles = Vec::new();
         for &(namespace, name) in names {
             if let Some(candidates) =
@@ -334,18 +433,14 @@ impl DomHost {
         let (root, inclusion) = scope.traversal_root();
         let mut nodes = self
             .dom
-            .light_subtree_handles(root, inclusion == QueryRootInclusion::Inclusive);
+            .light_subtree_nodes(root, inclusion == QueryRootInclusion::Inclusive);
         let mut handles = Vec::new();
         for _ in 0..candidate_count {
-            let Some(handle) = nodes.next() else {
+            let Some(node) = nodes.next() else {
                 return Some(handles);
             };
-            if self
-                .node(handle)
-                .and_then(Node::as_element)
-                .is_some_and(matches)
-            {
-                handles.push(handle);
+            if node.as_element().is_some_and(matches) {
+                handles.push(node.id());
             }
         }
         nodes.next().is_none().then_some(handles)
@@ -357,21 +452,17 @@ impl DomHost {
         candidates: &HashSet<DomHandle>,
     ) -> Vec<DomHandle> {
         let (root, root_inclusion) = scope.traversal_root();
-        let mut stack = Vec::new();
-        if root_inclusion == QueryRootInclusion::Inclusive {
-            stack.push(root);
-        } else {
-            stack.extend(self.child_handles_reversed(root));
-        }
         let mut handles = Vec::with_capacity(candidates.len());
-        while let Some(handle) = stack.pop() {
-            if candidates.contains(&handle) {
-                handles.push(handle);
+        for node in self
+            .dom
+            .light_subtree_nodes(root, root_inclusion == QueryRootInclusion::Inclusive)
+        {
+            if candidates.contains(&node.id()) {
+                handles.push(node.id());
                 if handles.len() == candidates.len() {
                     break;
                 }
             }
-            stack.extend(self.child_handles_reversed(handle));
         }
         handles
     }
@@ -509,7 +600,7 @@ impl DomHost {
             return Vec::new();
         };
         let namespace = namespace.unwrap_or_default();
-        let index = self.element_query_index.borrow();
+        let mut index = self.element_query_index.borrow_mut();
         let candidates = index.namespace_local_name_candidates(&self.dom, namespace, local_name);
         self.element_query_matches_in_tree_order(
             scope,
@@ -549,6 +640,98 @@ mod tests {
         DomHost::from_dom(NativeDom::new_html(
             url::Url::parse("https://example.test/").expect("valid test url"),
         ))
+    }
+
+    #[test]
+    fn namespace_queries_index_only_requested_names_and_bound_misses() {
+        let mut host = test_host();
+        let root = host.create_element("div");
+        let query = |host: &DomHost, name: &str| {
+            host.elements_by_tag_name_ns(root, Some(HTML_NAMESPACE_URI), name, false)
+        };
+        assert!(query(&host, "meta").is_empty());
+        let first = host.create_element("li");
+        let second = host.create_parser_element_without_attributes(
+            "li".into(),
+            HTML_NAMESPACE_URI.into(),
+            None,
+        );
+        assert!(host.append_detached_parser_child(root, second));
+        assert!(host.append_child(root, first));
+        {
+            let index = host.element_query_index.borrow();
+            assert!(!index.records_element(host.element(first).unwrap()));
+            assert!(!index.namespace_local_names[HTML_NAMESPACE_URI].contains_key("li"));
+            assert_eq!(index.sparse_queries, 1);
+        }
+        // The first query must find older nodes, including detached parser
+        // allocations. Repeated insertion repair must never duplicate them.
+        assert_eq!(query(&host, "li"), [second, first]);
+        host.record_inserted_subtree_candidates_in_subtrees(
+            &[root],
+            &mut crate::native::DomMutationEffects::default(),
+        );
+        host.record_inserted_subtree_candidates_in_subtrees(
+            &[root],
+            &mut crate::native::DomMutationEffects::default(),
+        );
+        assert!(host.insert_before(root, first, Some(second)));
+        assert_eq!(query(&host, "li"), [first, second]);
+        let meta = host.create_element("meta");
+        assert!(host.append_child(root, meta));
+        assert_eq!(query(&host, "meta"), [meta]);
+        assert_eq!(host.element_query_index.borrow().sparse_queries, 2);
+
+        for i in 0..MAX_SPARSE_NAMES {
+            assert!(query(&host, &format!("missing-{i}")).is_empty());
+        }
+        let late = host.create_element("output");
+        assert!(host.append_child(root, late));
+        assert_eq!(query(&host, "output"), [late]);
+        assert_eq!(query(&host, "li"), [first, second]);
+        let index = host.element_query_index.borrow();
+        assert!(index.complete);
+        assert!(!index.namespace_local_names[HTML_NAMESPACE_URI].contains_key("missing-0"));
+    }
+
+    #[test]
+    fn absent_namespace_queries_share_a_scan_and_notice_later_allocations() {
+        let mut host = test_host();
+        let root = host.create_element("div");
+        let other = host.create_element_ns(Some("urn:other"), "item").unwrap();
+        assert!(host.append_child(root, other));
+        let query = |host: &DomHost, namespace: &str, name: &str| {
+            host.elements_by_tag_name_ns(root, Some(namespace), name, false)
+        };
+        for i in 0..MAX_SPARSE_NAMES * 2 {
+            assert!(query(&host, &format!("urn:absent-{i}"), "item").is_empty());
+            assert!(query(&host, HTML_NAMESPACE_URI, &format!("absent-{i}")).is_empty());
+        }
+        {
+            let index = host.element_query_index.borrow();
+            assert!(!index.complete);
+            assert_eq!(index.sparse_queries, MAX_SPARSE_NAMES);
+            assert_eq!(index.observed.allocation_count, host.dom().len());
+            assert!(index.observed.names["urn:other"].contains_key("item"));
+            assert!(!index.namespace_local_names.contains_key("urn:absent-20"));
+        }
+        let first = host
+            .create_element_ns(Some("urn:absent-0"), "item")
+            .unwrap();
+        assert!(host.append_child(root, first));
+        assert_eq!(query(&host, "urn:absent-0", "item"), [first]);
+        assert!(!host.element_query_index.borrow().complete);
+
+        // This name was queried after the sparse limit and has no bucket.
+        // Its parser allocation must invalidate the earlier absence proof.
+        let later = host.create_parser_element_without_attributes(
+            "absent-20".into(),
+            HTML_NAMESPACE_URI.into(),
+            None,
+        );
+        assert!(host.append_detached_parser_child(root, later));
+        assert_eq!(query(&host, HTML_NAMESPACE_URI, "absent-20"), [later]);
+        assert_eq!(query(&host, "urn:other", "item"), [other]);
     }
 
     #[test]
@@ -1334,17 +1517,17 @@ mod tests {
         let first = host.create_element_ns(Some("urn:a"), "p:item").unwrap();
         let second = host.create_element_ns(Some("urn:a"), "p:item").unwrap();
         {
-            let index = host.element_query_index.borrow();
+            let mut index = host.element_query_index.borrow_mut();
             assert!(!index.has_materialized_index());
             assert_eq!(index.qualified_names(host.dom())["p:item"].len(), 2);
-            assert!(index.namespace_local_names.get().is_none());
+            assert!(index.namespace_local_names.is_empty());
             let items = index.namespace_local_name_candidates(host.dom(), "urn:a", "item");
             assert_eq!(items.unwrap().len(), 2);
         }
 
         host.retire_private_nodes(&[first]);
         {
-            let index = host.element_query_index.borrow();
+            let mut index = host.element_query_index.borrow_mut();
             assert_eq!(
                 index.qualified_names(host.dom())["p:item"].as_slice(),
                 &[second]
@@ -1356,13 +1539,7 @@ mod tests {
         host.retire_private_nodes(&[second]);
         let index = host.element_query_index.borrow();
         assert!(!index.qualified_names(host.dom()).contains_key("p:item"));
-        assert!(
-            !index
-                .namespace_local_names
-                .get()
-                .unwrap()
-                .contains_key("urn:a")
-        );
+        assert!(!index.namespace_local_names.contains_key("urn:a"));
     }
 
     #[test]

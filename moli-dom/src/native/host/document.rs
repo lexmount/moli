@@ -1723,7 +1723,7 @@ impl DomHost {
     ) -> DomHandle {
         let is_child_browsing_context_host_candidate =
             is_html_frame_owner_candidate(element.local_name(), element.namespace());
-        let needs_index = self.element_query_index.get_mut().has_materialized_index()
+        let needs_index = self.element_query_index.get_mut().records_element(&element)
             || element.is_svg_element("use");
         let node_id =
             self.dom
@@ -1875,52 +1875,55 @@ impl DomHost {
         let mut shadow_hosts = Vec::new();
         // Publishing tool registrations mutates the host. Finish the borrowed walk first.
         let mut forms = Vec::new();
-        // Preserve the existing order (last child first, then template
-        // contents). Keep one pending record inline for short chains.
-        let mut roots = roots.iter().map(|&root| (root, true));
-        let mut stack = Vec::new();
-        let mut next = None;
-        while let Some((handle, record_candidates)) =
-            next.take().or_else(|| stack.pop()).or_else(|| roots.next())
         {
-            let Some(node) = self.node(handle) else {
-                continue;
-            };
-            if !node.can_have_children() {
-                continue;
-            }
-            if let Some(element) = node.as_element() {
-                if record_candidates {
-                    if element.is_html_element("meta") {
-                        effects.record_inserted_meta(handle);
+            // Preserve the existing order (last child first, then template
+            // contents). Keep one pending record inline for short chains.
+            let mut roots = self.dom.root_refs(roots).map(|root| (root, true));
+            let has_shadows = self.has_shadow_roots();
+            let mut stack = Vec::new();
+            let mut next = None;
+            while let Some((cursor, record_candidates)) =
+                next.take().or_else(|| stack.pop()).or_else(|| roots.next())
+            {
+                let node = cursor.value();
+                if !node.can_have_children() {
+                    continue;
+                }
+                let handle = cursor.id();
+                if let Some(element) = node.as_element() {
+                    if record_candidates {
+                        if element.is_html_element("meta") {
+                            effects.record_inserted_meta(handle);
+                        }
+                        if element.is_html_form() {
+                            forms.push(handle);
+                        }
+                        if record_names {
+                            self.record_named_index_element(handle, element);
+                        }
+                        self.record_child_browsing_context_host_candidate_if_needed(
+                            handle,
+                            element.local_name(),
+                            element.namespace(),
+                        );
                     }
-                    if element.is_html_form() {
-                        forms.push(handle);
+                    if has_shadows && self.shadow_root_handle(handle).is_some() {
+                        shadow_hosts.push(handle);
                     }
-                    if record_names {
-                        self.record_named_index_element(handle, element);
+                    if element.template_contents().is_some()
+                        && let Some(contents) = self.dom.template_contents_fragment(handle)
+                    {
+                        next = self
+                            .dom
+                            .node_ref(contents)
+                            .map(|contents| (contents, false));
                     }
-                    self.record_child_browsing_context_host_candidate_if_needed(
-                        handle,
-                        element.local_name(),
-                        element.namespace(),
-                    );
                 }
-                if self.shadow_root_handle(handle).is_some() {
-                    shadow_hosts.push(handle);
+                for child in cursor.children() {
+                    if let Some(pending) = next.replace((child, record_candidates)) {
+                        stack.push(pending);
+                    }
                 }
-                if element.template_contents().is_some()
-                    && let Some(contents) = self.dom.template_contents_fragment(handle)
-                {
-                    next = Some((contents, false));
-                }
-            }
-            let mut child = node.first_child();
-            while let Some(handle) = child {
-                if let Some(pending) = next.replace((handle, record_candidates)) {
-                    stack.push(pending);
-                }
-                child = self.next_sibling(handle);
             }
         }
         for handle in forms {

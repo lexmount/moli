@@ -63,15 +63,18 @@ fn queue_details_toggle_event(
     );
 }
 
+fn is_open_details(node: &crate::dom::native::Node) -> bool {
+    node.as_element()
+        .is_some_and(|element| element.is_html_element("details") && element.has_attribute("open"))
+}
+
 pub(crate) fn queue_parser_details_toggle_event(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
 ) {
     let runtime = unsafe { &*runtime_ptr };
-    if runtime.dom_host().is_html_element_named(handle, "details")
-        && runtime.dom_host().has_attribute(handle, "open")
-    {
+    if runtime.dom_host().node(handle).is_some_and(is_open_details) {
         queue_details_toggle_event(scope, runtime_ptr, handle, true);
     }
 }
@@ -81,14 +84,25 @@ pub(crate) fn queue_parser_details_toggle_events_in_subtrees(
     runtime_ptr: *mut PageScriptHost,
     roots: &[DomHandle],
 ) {
-    let mut stack = Vec::new();
-    for &root in roots {
-        stack.push(root);
-        while let Some(handle) = stack.pop() {
-            queue_parser_details_toggle_event(scope, runtime_ptr, handle);
-            let runtime = unsafe { &*runtime_ptr };
-            stack.extend(runtime.dom_host().child_handles(handle));
+    // Detached parser-created details can also fire toggle. Preserve the
+    // existing last-child-first queue order and end the immutable DOM borrow
+    // before mutating the host's task ledger.
+    let mut pending = smallvec::SmallVec::<[DomHandle; 4]>::new();
+    {
+        let dom = unsafe { &*runtime_ptr }.dom_host().dom();
+        let mut stack = smallvec::SmallVec::<[_; 8]>::new();
+        for root in dom.root_refs(roots) {
+            stack.push(root);
+            while let Some(node) = stack.pop() {
+                if is_open_details(node.value()) {
+                    pending.push(node.id());
+                }
+                stack.extend(node.children());
+            }
         }
+    }
+    for handle in pending {
+        queue_details_toggle_event(scope, runtime_ptr, handle, true);
     }
 }
 

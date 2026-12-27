@@ -136,15 +136,31 @@ impl NativeDom {
         roots: &[NativeNodeId],
         reference: Option<NativeNodeId>,
     ) -> OwnerLifecycleChanges {
-        self.splice_fragment(parent, fragment, roots, reference);
-
-        let target = self.node(parent).expect("validated insertion parent");
+        let parent_ref = self.node_ref(parent).expect("validated insertion parent");
+        let target = parent_ref.value();
         let owner = if target.is_document() {
             Some(parent)
         } else {
             target.owner_document()
         };
         let connected = target.is_connected();
+        // A detached staging tree can move to an unscoped container without
+        // a single metadata write. Verify every light descendant via strong
+        // edges before splicing. A windowless Document or detached shadow
+        // tree still has a scope and must register stylesheet and meta owners.
+        let unchanged = !connected
+            && self
+                .stylesheet_candidate_tree_scope_for_ref(parent_ref)
+                .is_none()
+            && self.light_subtree_nodes(fragment, false).all(|node| {
+                !node.is_connected()
+                    && !node.flags().in_document_tree()
+                    && node.owner_document() == owner
+            });
+        self.splice_fragment(parent, fragment, roots, reference);
+        if unchanged {
+            return OwnerLifecycleChanges::default();
+        }
         self.retarget_subtrees_and_register_stylesheet_candidates(
             roots, owner, connected, connected, false, true,
         )

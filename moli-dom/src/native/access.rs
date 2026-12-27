@@ -78,6 +78,14 @@ impl<'dom> NodeRef<'dom> {
         self.follow(Link::Document)
     }
     #[inline]
+    pub fn node_document(self) -> Option<Self> {
+        if self.value().is_document() {
+            Some(self)
+        } else {
+            self.owner_document()
+        }
+    }
+    #[inline]
     pub fn first_child(self) -> Option<Self> {
         self.follow(Link::First)
     }
@@ -184,6 +192,20 @@ fn next_in_subtree<T: Copy>(
 }
 
 impl NativeDom {
+    /// Roots inserted from a fragment are consecutive siblings both before
+    /// and after the splice. Keep the caller's exact list authoritative for
+    /// independent or nonconsecutive roots.
+    pub fn root_refs<'a>(&'a self, roots: &'a [Id]) -> impl Iterator<Item = NodeRef<'a>> {
+        let mut previous = None;
+        roots.iter().filter_map(move |&id| {
+            previous = previous
+                .and_then(NodeRef::next_sibling)
+                .filter(|node| node.id() == id)
+                .or_else(|| self.node_ref(id));
+            previous
+        })
+    }
+
     #[inline]
     pub(super) fn children_in_order(
         &self,

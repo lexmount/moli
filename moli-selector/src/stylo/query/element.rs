@@ -1,5 +1,3 @@
-use std::{ptr::NonNull, vec};
-
 use crate::CssDirection;
 use app_units::Au;
 use dom::ElementState;
@@ -14,7 +12,7 @@ use style::{
     Atom, LocalName, Namespace,
     context::{QuirksMode, SharedStyleContext},
     data::{ElementDataMut, ElementDataRef},
-    dom::{LayoutIterator, TElement, TNode},
+    dom::{DomChildren, LayoutIterator, TElement, TNode},
     properties::{PropertyDeclarationBlock, longhands::display::computed_value::T as Display},
     selector_parser::{
         AttrValue as SelectorAttrValue, HorizontalDirection, Lang, NonTSPseudoClass, PseudoElement,
@@ -29,7 +27,7 @@ use crate::{
     dom::{
         NodeId,
         custom_elements::is_valid_custom_element_name,
-        native::{CustomElementState, DomHost, Element, Node},
+        native::{CustomElementState, DomHost, Element},
     },
     stylo::{
         StyloElementDataStore,
@@ -47,49 +45,54 @@ impl<'a> QueryElement<'a> {
         style_data: Option<&'a StyloElementDataStore>,
         atom_cache: &'a QueryAtomCache,
     ) -> Self {
-        Self {
+        let position = host
+            .dom()
+            .node_ref(handle)
+            .expect("style element should exist");
+        Self(QueryNode::new(
             host,
-            handle,
+            position,
             shared_lock,
             style_data,
             atom_cache,
-        }
+        ))
+    }
+
+    pub(in crate::stylo) fn position(self) -> crate::dom::native::NodeRef<'a> {
+        self.0.position
     }
 
     pub fn handle(self) -> NodeId {
-        self.handle
+        self.0.handle()
     }
 
     pub(in crate::stylo) fn host(self) -> &'a DomHost {
-        self.host
+        self.0.host
     }
 
     pub(in crate::stylo) fn shared_lock(self) -> &'a SharedRwLock {
-        self.shared_lock
+        self.0.shared_lock
     }
 
     pub(in crate::stylo) fn author_styles_enabled(self) -> bool {
-        self.style_data
+        self.0
+            .style_data
             .is_none_or(StyloElementDataStore::author_styles_enabled)
     }
 
     pub(crate) fn read_quirks_mode(self) -> QuirksMode {
-        self.host
-            .owner_document_handle(self.handle)
-            .and_then(|document| self.host.node(document))
-            .and_then(Node::as_document)
+        self.0
+            .position
+            .owner_document()
+            .and_then(|node| node.value().as_document())
             .map(|document| document.quirks_mode())
             .unwrap_or(QuirksMode::NoQuirks)
     }
 
-    pub(super) fn node(self) -> &'a Node {
-        self.host
-            .node(self.handle)
-            .expect("query element node should exist")
-    }
-
     pub(in crate::stylo) fn element(self) -> &'a Element {
-        self.node()
+        self.0
+            .position
+            .value()
             .as_element()
             .expect("query element should wrap an element node")
     }
@@ -109,7 +112,7 @@ impl<'a> QueryElement<'a> {
 
 impl<'a> TElement for QueryElement<'a> {
     type ConcreteNode = QueryNode<'a>;
-    type TraversalChildrenIterator = vec::IntoIter<QueryNode<'a>>;
+    type TraversalChildrenIterator = DomChildren<QueryNode<'a>>;
 
     fn get_attr(&self, attr: &LocalName, namespace: &Namespace) -> Option<String> {
         let local_name: &str = attr.as_ref();
@@ -128,28 +131,11 @@ impl<'a> TElement for QueryElement<'a> {
     }
 
     fn as_node(&self) -> Self::ConcreteNode {
-        QueryNode {
-            host: self.host,
-            handle: self.handle,
-            shared_lock: self.shared_lock,
-            style_data: self.style_data,
-            atom_cache: self.atom_cache,
-        }
+        self.0
     }
 
     fn traversal_children(&self) -> LayoutIterator<Self::TraversalChildrenIterator> {
-        let children = self
-            .host
-            .child_handles(self.handle)
-            .map(|handle| QueryNode {
-                host: self.host,
-                handle,
-                shared_lock: self.shared_lock,
-                style_data: self.style_data,
-                atom_cache: self.atom_cache,
-            })
-            .collect::<Vec<_>>();
-        LayoutIterator(children.into_iter())
+        LayoutIterator(self.0.dom_children())
     }
 
     fn is_html_element(&self) -> bool {
@@ -165,8 +151,9 @@ impl<'a> TElement for QueryElement<'a> {
     }
 
     fn style_attribute(&self) -> Option<ArcBorrow<'_, Locked<PropertyDeclarationBlock>>> {
-        self.style_data
-            .and_then(|style_data| style_data.borrow_inline_style_for_host(self.host, self.handle))
+        self.0.style_data.and_then(|style_data| {
+            style_data.borrow_inline_style_for_host(self.host(), self.handle())
+        })
     }
 
     fn animation_rule(
@@ -200,7 +187,7 @@ impl<'a> TElement for QueryElement<'a> {
     }
 
     fn id(&self) -> Option<&Atom> {
-        self.element().id().map(|id| self.atom_cache.atom(id))
+        self.element().id().map(|id| self.0.atom_cache.atom(id))
     }
 
     fn each_class<F>(&self, mut callback: F)
@@ -211,7 +198,7 @@ impl<'a> TElement for QueryElement<'a> {
             return;
         };
         for class in classes.split_ascii_whitespace() {
-            callback(self.atom_cache.atom_ident(class));
+            callback(self.0.atom_cache.atom_ident(class));
         }
     }
 
@@ -223,7 +210,7 @@ impl<'a> TElement for QueryElement<'a> {
             return;
         };
         for part in parts.split_ascii_whitespace() {
-            callback(self.atom_cache.atom_ident(part));
+            callback(self.0.atom_cache.atom_ident(part));
         }
     }
 
@@ -236,7 +223,7 @@ impl<'a> TElement for QueryElement<'a> {
         };
         for (_, outer) in exported_part_mappings(exportparts).filter(|(inner, _)| *inner == &**name)
         {
-            callback(self.atom_cache.atom_ident(outer));
+            callback(self.0.atom_cache.atom_ident(outer));
         }
     }
 
@@ -245,7 +232,7 @@ impl<'a> TElement for QueryElement<'a> {
         F: FnMut(&AtomIdent),
     {
         for state in self.element().custom_states() {
-            callback(self.atom_cache.atom_ident(state));
+            callback(self.0.atom_cache.atom_ident(state));
         }
     }
 
@@ -254,7 +241,7 @@ impl<'a> TElement for QueryElement<'a> {
         F: FnMut(&LocalName),
     {
         for attribute in self.element().attributes() {
-            callback(self.atom_cache.local_name(attribute.local_name()));
+            callback(self.0.atom_cache.local_name(attribute.local_name()));
         }
     }
 
@@ -283,30 +270,34 @@ impl<'a> TElement for QueryElement<'a> {
     }
 
     unsafe fn ensure_data(&self) -> ElementDataMut<'_> {
-        self.style_data
+        self.0
+            .style_data
             .expect("style traversal requires StyloDomStyleAdapter")
-            .ensure_for_host(self.host, self.handle)
+            .ensure_for_host(self.host(), self.handle())
     }
 
     unsafe fn clear_data(&self) {
-        if let Some(style_data) = self.style_data {
-            style_data.clear_for_host(self.host, self.handle);
+        if let Some(style_data) = self.0.style_data {
+            style_data.clear_for_host(self.host(), self.handle());
         }
     }
 
     fn has_data(&self) -> bool {
-        self.style_data
-            .is_some_and(|style_data| style_data.has_for_host(self.host, self.handle))
+        self.0
+            .style_data
+            .is_some_and(|style_data| style_data.has_for_host(self.host(), self.handle()))
     }
 
     fn borrow_data(&self) -> Option<ElementDataRef<'_>> {
-        self.style_data
-            .and_then(|style_data| style_data.borrow_for_host(self.host, self.handle))
+        self.0
+            .style_data
+            .and_then(|style_data| style_data.borrow_for_host(self.host(), self.handle()))
     }
 
     fn mutate_data(&self) -> Option<ElementDataMut<'_>> {
-        self.style_data
-            .and_then(|style_data| style_data.mutate_for_host(self.host, self.handle))
+        self.0
+            .style_data
+            .and_then(|style_data| style_data.mutate_for_host(self.host(), self.handle()))
     }
 
     fn skip_item_display_fixup(&self) -> bool {
@@ -330,27 +321,13 @@ impl<'a> TElement for QueryElement<'a> {
     }
 
     fn shadow_root(&self) -> Option<<Self::ConcreteNode as TNode>::ConcreteShadowRoot> {
-        self.host
-            .author_shadow_root_handle(self.handle)
-            .map(|handle| QueryShadowRoot {
-                host: self.host,
-                handle,
-                shared_lock: self.shared_lock,
-                style_data: self.style_data,
-                atom_cache: self.atom_cache,
-            })
+        let root = self.host().author_shadow_root_handle(self.handle())?;
+        self.0.lookup(root).map(QueryShadowRoot)
     }
 
     fn containing_shadow(&self) -> Option<<Self::ConcreteNode as TNode>::ConcreteShadowRoot> {
-        self.host
-            .containing_shadow_root(self.handle)
-            .map(|handle| QueryShadowRoot {
-                host: self.host,
-                handle,
-                shared_lock: self.shared_lock,
-                style_data: self.style_data,
-                atom_cache: self.atom_cache,
-            })
+        let root = self.host().containing_shadow_root(self.handle())?;
+        self.0.lookup(root).map(QueryShadowRoot)
     }
 
     fn lang_attr(&self) -> Option<SelectorAttrValue> {
@@ -378,24 +355,18 @@ impl<'a> TElement for QueryElement<'a> {
                 return lang_matches(lang.as_ref(), value.as_ref());
             }
             current = node.parent_node().or_else(|| {
-                self.host
+                self.host()
                     .shadow_root_host(node.handle())
-                    .map(|handle| QueryNode {
-                        host: self.host,
-                        handle,
-                        shared_lock: self.shared_lock,
-                        style_data: self.style_data,
-                        atom_cache: self.atom_cache,
-                    })
+                    .and_then(|host| node.lookup(host))
             });
         }
-        self.host
-            .document_default_language_for_node(self.handle)
+        self.host()
+            .document_default_language_for_node(self.handle())
             .is_some_and(|lang| lang_matches(&lang, value.as_ref()))
     }
 
     fn is_html_document_body_element(&self) -> bool {
-        self.host.document_body_handle() == Some(self.handle)
+        self.host().document_body_handle() == Some(self.handle())
     }
 
     fn synthesize_presentational_hints_for_legacy_attributes<V>(
@@ -409,13 +380,13 @@ impl<'a> TElement for QueryElement<'a> {
     }
 
     fn local_name(&self) -> &<SelectorImpl as selectors::parser::SelectorImpl>::BorrowedLocalName {
-        self.atom_cache.local_name(self.element().local_name())
+        self.0.atom_cache.local_name(self.element().local_name())
     }
 
     fn namespace(
         &self,
     ) -> &<SelectorImpl as selectors::parser::SelectorImpl>::BorrowedNamespaceUrl {
-        self.atom_cache.namespace(self.element().namespace())
+        self.0.atom_cache.namespace(self.element().namespace())
     }
 
     fn query_container_size(&self, _: &Display) -> Size2D<Option<Au>> {
@@ -435,43 +406,24 @@ impl SelectorsElement for QueryElement<'_> {
     type Impl = SelectorImpl;
 
     fn opaque(&self) -> OpaqueElement {
-        let node = self
-            .host
-            .node(self.handle)
-            .expect("query element should exist");
-        OpaqueElement::from_non_null_ptr(
-            NonNull::new(node as *const Node as *mut ()).expect("node pointers are never null"),
-        )
+        OpaqueElement::from_non_null_ptr(self.0.opaque_ptr())
     }
 
     fn parent_element(&self) -> Option<Self> {
-        let parent = self.node().parent_node()?;
-        self.host.node(parent)?.as_element()?;
-        Some(QueryElement {
-            host: self.host,
-            handle: parent,
-            shared_lock: self.shared_lock,
-            style_data: self.style_data,
-            atom_cache: self.atom_cache,
-        })
+        self.0.parent_node()?.as_element()
     }
 
     fn parent_node_is_shadow_root(&self) -> bool {
-        self.node()
-            .parent_node()
-            .is_some_and(|parent| self.host.is_shadow_root(parent))
+        self.0
+            .position
+            .parent()
+            .is_some_and(|parent| self.host().is_shadow_root(parent.id()))
     }
 
     fn containing_shadow_host(&self) -> Option<Self> {
-        let root = self.host.containing_shadow_root(self.handle)?;
-        let host = self.host.author_shadow_root_host(root)?;
-        Some(QueryElement {
-            host: self.host,
-            handle: host,
-            shared_lock: self.shared_lock,
-            style_data: self.style_data,
-            atom_cache: self.atom_cache,
-        })
+        let root = self.host().containing_shadow_root(self.handle())?;
+        let host = self.host().author_shadow_root_host(root)?;
+        self.0.lookup(host)?.as_element()
     }
 
     fn is_pseudo_element(&self) -> bool {
@@ -479,62 +431,30 @@ impl SelectorsElement for QueryElement<'_> {
     }
 
     fn prev_sibling_element(&self) -> Option<Self> {
-        self.node()
-            .previous_element_sibling(self.host.dom())
-            .map(|handle| QueryElement {
-                host: self.host,
-                handle,
-                shared_lock: self.shared_lock,
-                style_data: self.style_data,
-                atom_cache: self.atom_cache,
-            })
+        Some(Self(self.0.at(self.0.position.previous_element_sibling()?)))
     }
 
     fn next_sibling_element(&self) -> Option<Self> {
-        self.node()
-            .next_element_sibling(self.host.dom())
-            .map(|handle| QueryElement {
-                host: self.host,
-                handle,
-                shared_lock: self.shared_lock,
-                style_data: self.style_data,
-                atom_cache: self.atom_cache,
-            })
+        Some(Self(self.0.at(self.0.position.next_element_sibling()?)))
     }
 
     fn first_element_child(&self) -> Option<Self> {
-        self.node()
-            .first_element_child(self.host.dom())
-            .map(|handle| QueryElement {
-                host: self.host,
-                handle,
-                shared_lock: self.shared_lock,
-                style_data: self.style_data,
-                atom_cache: self.atom_cache,
-            })
+        Some(Self(self.0.at(self.0.position.first_element_child()?)))
     }
 
     fn first_element_child_for_featureless_host_has(&self) -> Option<Self> {
-        let shadow_root = self.host.shadow_root_handle(self.handle)?;
-        self.host
-            .node(shadow_root)?
-            .first_element_child(self.host.dom())
-            .map(|handle| QueryElement {
-                host: self.host,
-                handle,
-                shared_lock: self.shared_lock,
-                style_data: self.style_data,
-                atom_cache: self.atom_cache,
-            })
+        let shadow_root = self.host().shadow_root_handle(self.handle())?;
+        let first = self.0.lookup(shadow_root)?.position.first_element_child()?;
+        Some(Self(self.0.at(first)))
     }
 
     fn is_html_element_in_html_document(&self) -> bool {
         self.is_html_element()
             && self
-                .host
-                .owner_document_handle(self.handle)
-                .and_then(|document| self.host.node(document))
-                .and_then(Node::as_document)
+                .0
+                .position
+                .owner_document()
+                .and_then(|document| document.value().as_document())
                 .is_some_and(|document| document.is_html_document())
     }
 
@@ -590,7 +510,7 @@ impl SelectorsElement for QueryElement<'_> {
         match pc {
             NonTSPseudoClass::Link | NonTSPseudoClass::AnyLink => self.is_link(),
             NonTSPseudoClass::Visited => false,
-            NonTSPseudoClass::Hover => self.host.element_matches_hover(self.handle),
+            NonTSPseudoClass::Hover => self.host().element_matches_hover(self.handle()),
             NonTSPseudoClass::Active
             | NonTSPseudoClass::Fullscreen
             | NonTSPseudoClass::Open
@@ -619,12 +539,14 @@ impl SelectorsElement for QueryElement<'_> {
             NonTSPseudoClass::Heading(levels) => levels.matches_state(self.heading_state()),
             NonTSPseudoClass::Target => self.matches_target_pseudo(),
             NonTSPseudoClass::PopoverOpen => {
-                self.element().popover_open() && self.host.is_connected(self.handle)
+                self.element().popover_open() && self.host().is_connected(self.handle())
             }
             NonTSPseudoClass::Focus | NonTSPseudoClass::FocusVisible => {
-                self.host.element_matches_focus(self.handle)
+                self.host().element_matches_focus(self.handle())
             }
-            NonTSPseudoClass::FocusWithin => self.host.element_matches_focus_within(self.handle),
+            NonTSPseudoClass::FocusWithin => {
+                self.host().element_matches_focus_within(self.handle())
+            }
             NonTSPseudoClass::Defined => self.matches_defined_pseudo(),
             NonTSPseudoClass::Checked => self.matches_checked_pseudo(),
             NonTSPseudoClass::Disabled => self.matches_disabled_pseudo(),
@@ -714,7 +636,7 @@ impl SelectorsElement for QueryElement<'_> {
         name: &<Self::Impl as selectors::parser::SelectorImpl>::Identifier,
     ) -> Option<<Self::Impl as selectors::parser::SelectorImpl>::Identifier> {
         let inner = exported_part_inner_name(self.element().attribute("exportparts")?, name)?;
-        Some(self.atom_cache.atom_ident(inner).clone())
+        Some(self.0.atom_cache.atom_ident(inner).clone())
     }
 
     fn is_part(&self, name: &<Self::Impl as selectors::parser::SelectorImpl>::Identifier) -> bool {
@@ -724,8 +646,8 @@ impl SelectorsElement for QueryElement<'_> {
     }
 
     fn is_empty(&self) -> bool {
-        self.host.child_handles(self.handle).all(|child| {
-            let node = self.host.node(child).expect("child should exist");
+        self.0.position.children().all(|child| {
+            let node = child.value();
             if node.is_element() {
                 return false;
             }
@@ -737,10 +659,10 @@ impl SelectorsElement for QueryElement<'_> {
     }
 
     fn is_root(&self) -> bool {
-        self.node()
-            .parent_node()
-            .and_then(|parent| self.host.node(parent))
-            .is_some_and(Node::is_document)
+        self.0
+            .position
+            .parent()
+            .is_some_and(|parent| parent.value().is_document())
     }
 
     fn add_element_unique_hashes(&self, _: &mut BloomFilter) -> bool {

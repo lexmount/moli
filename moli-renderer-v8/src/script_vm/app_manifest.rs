@@ -12,7 +12,7 @@ use crate::{
         complete_default_app_manifest,
     },
     document_runtime::DocumentSubresourceCspKind,
-    dom::native::{DomHost, DomMutationEffects},
+    dom::native::{DomHost, DomMutationEffects, NodeRef},
     native_bridge::PageScriptHost,
     network::{
         RendererPreparedNetworkResourceLoad,
@@ -178,18 +178,26 @@ impl PageScriptHost {
 fn app_manifest_link_changed(dom_host: &DomHost, effects: &DomMutationEffects) -> bool {
     // Blink invalidates through LinkManifest::Process/OwnerRemoved. In particular,
     // crossorigin does not process the link and therefore preserves the cache.
+    let tree = effects.tree();
+    let dom = dom_host.dom();
     effects
         .style()
         .attribute_mutations()
         .iter()
         .any(|mutation| manifest_link_attribute_changed(dom_host, mutation))
-        || effects
-            .tree()
+        || tree
             .connected_roots()
             .iter()
-            .chain(effects.tree().disconnected_roots())
-            .copied()
-            .any(|root| subtree_contains_manifest_link(dom_host, root))
+            .filter_map(|&id| dom.node_ref(id))
+            // Detached insertions cannot change the document's link. A
+            // removed link is already disconnected when we see the effect.
+            .filter(|root| root.value().is_connected())
+            .chain(
+                tree.disconnected_roots()
+                    .iter()
+                    .filter_map(|&id| dom.node_ref(id)),
+            )
+            .any(subtree_contains_manifest_link)
 }
 
 fn manifest_link_attribute_changed(
@@ -222,21 +230,14 @@ fn manifest_link_attribute_changed(
     }
 }
 
-fn subtree_contains_manifest_link(
-    dom_host: &DomHost,
-    root: crate::document_runtime::DomHandle,
-) -> bool {
-    dom_host
-        .dom()
-        .light_subtree_handles(root, true)
-        .any(|handle| {
-            dom_host
-                .node(handle)
-                .and_then(crate::dom::native::Node::as_element)
-                .filter(|element| element.local_name().eq_ignore_ascii_case("link"))
-                .and_then(|element| element.attribute("rel"))
-                .is_some_and(rel_contains_manifest)
-        })
+fn subtree_contains_manifest_link(root: NodeRef<'_>) -> bool {
+    std::iter::once(root).chain(root.descendants()).any(|node| {
+        node.value()
+            .as_element()
+            .filter(|element| element.local_name().eq_ignore_ascii_case("link"))
+            .and_then(|element| element.attribute("rel"))
+            .is_some_and(rel_contains_manifest)
+    })
 }
 
 fn rel_contains_manifest(value: &str) -> bool {
@@ -282,6 +283,35 @@ mod tests {
 "#,
         )
         .expect("manifest link setup should evaluate");
+    }
+
+    #[test]
+    fn detached_insertions_preserve_the_connected_manifest_link_identity() {
+        let mut vm = new_test_vm();
+        install_manifest_link(&mut vm);
+        let (before, _, _) = vm.app_manifest_link().unwrap();
+        vm.eval(
+            r#"(() => {
+                const link = document.createElement('link');
+                link.rel = 'manifest';
+                link.href = '/other.webmanifest';
+                const section = document.createElement('section');
+                section.appendChild(link);
+                document.createElement('div').appendChild(section);
+            })()"#,
+        )
+        .unwrap();
+        assert_eq!(vm.app_manifest_link().unwrap().0, before);
+        vm.eval(
+            r#"(() => {
+                const link = document.getElementById('app-manifest');
+                const parent = link.parentNode;
+                parent.removeChild(link);
+                parent.appendChild(link);
+            })()"#,
+        )
+        .unwrap();
+        assert_ne!(vm.app_manifest_link().unwrap().0, before);
     }
 
     #[test]

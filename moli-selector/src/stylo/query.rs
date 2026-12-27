@@ -28,15 +28,18 @@ use style::{
 use crate::{
     dom::{
         NodeId,
-        native::{DomHost, Node},
+        native::{DomHost, NodeRef},
     },
     stylo::{StyloElementDataStore, atoms::QueryAtomCache},
 };
 
+/// A query keeps a borrowed cursor in the current light tree. Only the
+/// initial root and associations outside that tree need a handle lookup.
+/// Neither the adapter nor its cursors outlive the read-only query.
 #[derive(Clone, Copy)]
 pub(in crate::stylo) struct QueryNode<'a> {
     host: &'a DomHost,
-    handle: NodeId,
+    position: NodeRef<'a>,
     shared_lock: &'a SharedRwLock,
     style_data: Option<&'a StyloElementDataStore>,
     atom_cache: &'a QueryAtomCache,
@@ -44,13 +47,13 @@ pub(in crate::stylo) struct QueryNode<'a> {
 
 impl fmt::Debug for QueryNode<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "QueryNode({})", self.handle.index())
+        write!(f, "QueryNode({})", self.handle().index())
     }
 }
 
 impl PartialEq for QueryNode<'_> {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self.host, other.host) && self.handle == other.handle
+        std::ptr::eq(self.host, other.host) && self.handle() == other.handle()
     }
 }
 
@@ -58,184 +61,69 @@ impl Eq for QueryNode<'_> {}
 
 impl Hash for QueryNode<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        (self.host as *const DomHost as usize).hash(state);
-        self.handle.hash(state);
+        std::ptr::hash(self.host, state);
+        self.handle().hash(state);
     }
 }
 
 impl<'a> QueryNode<'a> {
     pub(super) fn new(
         host: &'a DomHost,
-        handle: NodeId,
+        position: NodeRef<'a>,
         shared_lock: &'a SharedRwLock,
         style_data: Option<&'a StyloElementDataStore>,
         atom_cache: &'a QueryAtomCache,
     ) -> Self {
         Self {
             host,
-            handle,
+            position,
             shared_lock,
             style_data,
             atom_cache,
         }
     }
 
-    pub(crate) fn node(self) -> Option<&'a Node> {
-        self.host.node(self.handle)
+    #[inline]
+    fn at(self, position: NodeRef<'a>) -> Self {
+        Self { position, ..self }
     }
 
-    pub(crate) fn handle(self) -> NodeId {
-        self.handle
+    fn lookup(self, handle: NodeId) -> Option<Self> {
+        Some(self.at(self.host.dom().node_ref(handle)?))
     }
 
-    pub(crate) fn as_element(self) -> Option<QueryElement<'a>> {
-        self.node()?.as_element()?;
-        Some(QueryElement {
-            host: self.host,
-            handle: self.handle,
-            shared_lock: self.shared_lock,
-            style_data: self.style_data,
-            atom_cache: self.atom_cache,
-        })
+    fn handle(self) -> NodeId {
+        self.position.id()
     }
 
-    pub(crate) fn as_document(self) -> Option<QueryDocument<'a>> {
-        self.node()?.as_document()?;
-        Some(QueryDocument {
-            host: self.host,
-            handle: self.handle,
-            shared_lock: self.shared_lock,
-            style_data: self.style_data,
-            atom_cache: self.atom_cache,
-        })
-    }
-
-    pub(crate) fn as_shadow_root(self) -> Option<QueryShadowRoot<'a>> {
-        self.host
-            .is_shadow_root(self.handle)
-            .then_some(QueryShadowRoot {
-                host: self.host,
-                handle: self.handle,
-                shared_lock: self.shared_lock,
-                style_data: self.style_data,
-                atom_cache: self.atom_cache,
-            })
+    pub(super) fn as_element(self) -> Option<QueryElement<'a>> {
+        self.position
+            .value()
+            .is_element()
+            .then_some(QueryElement(self))
     }
 
     fn opaque_ptr(self) -> NonNull<()> {
-        let node = self.node().expect("query node should exist");
-        let ptr = node as *const Node as *mut ();
-        NonNull::new(ptr).expect("node pointers are never null")
+        NonNull::from(self.position.value()).cast()
     }
 }
 
-#[derive(Clone, Copy)]
-pub(in crate::stylo) struct QueryElement<'a> {
-    host: &'a DomHost,
-    handle: NodeId,
-    shared_lock: &'a SharedRwLock,
-    style_data: Option<&'a StyloElementDataStore>,
-    atom_cache: &'a QueryAtomCache,
-}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::stylo) struct QueryElement<'a>(QueryNode<'a>);
 
-impl fmt::Debug for QueryElement<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "QueryElement({})", self.handle.index())
-    }
-}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::stylo) struct QueryDocument<'a>(QueryNode<'a>);
 
-impl PartialEq for QueryElement<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self.host, other.host) && self.handle == other.handle
-    }
-}
-
-impl Eq for QueryElement<'_> {}
-
-impl Hash for QueryElement<'_> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        (self.host as *const DomHost as usize).hash(state);
-        self.handle.hash(state);
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(in crate::stylo) struct QueryDocument<'a> {
-    host: &'a DomHost,
-    handle: NodeId,
-    shared_lock: &'a SharedRwLock,
-    style_data: Option<&'a StyloElementDataStore>,
-    atom_cache: &'a QueryAtomCache,
-}
-
-impl fmt::Debug for QueryDocument<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "QueryDocument({})", self.handle.index())
-    }
-}
-
-impl PartialEq for QueryDocument<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self.host, other.host) && self.handle == other.handle
-    }
-}
-
-impl Eq for QueryDocument<'_> {}
-
-impl Hash for QueryDocument<'_> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        (self.host as *const DomHost as usize).hash(state);
-        self.handle.hash(state);
-    }
-}
-
-impl QueryDocument<'_> {
-    pub(crate) fn read_quirks_mode(self) -> QuirksMode {
-        self.host
-            .node(self.handle)
-            .and_then(Node::as_document)
-            .map(|document| document.quirks_mode())
-            .unwrap_or(QuirksMode::NoQuirks)
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(in crate::stylo) struct QueryShadowRoot<'a> {
-    host: &'a DomHost,
-    handle: NodeId,
-    shared_lock: &'a SharedRwLock,
-    style_data: Option<&'a StyloElementDataStore>,
-    atom_cache: &'a QueryAtomCache,
-}
-
-impl fmt::Debug for QueryShadowRoot<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "QueryShadowRoot({})", self.handle.index())
-    }
-}
-
-impl PartialEq for QueryShadowRoot<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self.host, other.host) && self.handle == other.handle
-    }
-}
-
-impl Eq for QueryShadowRoot<'_> {}
-
-impl Hash for QueryShadowRoot<'_> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        (self.host as *const DomHost as usize).hash(state);
-        self.handle.hash(state);
-    }
-}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::stylo) struct QueryShadowRoot<'a>(QueryNode<'a>);
 
 impl NodeInfo for QueryNode<'_> {
     fn is_element(&self) -> bool {
-        self.node().is_some_and(Node::is_element)
+        self.position.value().is_element()
     }
 
     fn is_text_node(&self) -> bool {
-        self.node().is_some_and(Node::is_text)
+        self.position.value().is_text()
     }
 }
 
@@ -243,28 +131,28 @@ impl<'a> TDocument for QueryDocument<'a> {
     type ConcreteNode = QueryNode<'a>;
 
     fn as_node(&self) -> Self::ConcreteNode {
-        QueryNode {
-            host: self.host,
-            handle: self.handle,
-            shared_lock: self.shared_lock,
-            style_data: self.style_data,
-            atom_cache: self.atom_cache,
-        }
+        self.0
     }
 
     fn is_html_document(&self) -> bool {
-        self.host
-            .node(self.handle)
-            .and_then(Node::as_document)
+        self.0
+            .position
+            .value()
+            .as_document()
             .is_some_and(|document| document.is_html_document())
     }
 
     fn quirks_mode(&self) -> QuirksMode {
-        QueryDocument::read_quirks_mode(*self)
+        self.0
+            .position
+            .value()
+            .as_document()
+            .map(|document| document.quirks_mode())
+            .unwrap_or(QuirksMode::NoQuirks)
     }
 
     fn shared_lock(&self) -> &SharedRwLock {
-        self.shared_lock
+        self.0.shared_lock
     }
 }
 
@@ -274,72 +162,38 @@ impl<'a> TNode for QueryNode<'a> {
     type ConcreteShadowRoot = QueryShadowRoot<'a>;
 
     fn parent_node(&self) -> Option<Self> {
-        self.node()?.parent_node().map(|handle| QueryNode {
-            host: self.host,
-            handle,
-            shared_lock: self.shared_lock,
-            style_data: self.style_data,
-            atom_cache: self.atom_cache,
-        })
+        Some(self.at(self.position.parent()?))
     }
 
     fn first_child(&self) -> Option<Self> {
-        self.node()?.first_child().map(|handle| QueryNode {
-            host: self.host,
-            handle,
-            shared_lock: self.shared_lock,
-            style_data: self.style_data,
-            atom_cache: self.atom_cache,
-        })
+        Some(self.at(self.position.first_child()?))
     }
 
     fn last_child(&self) -> Option<Self> {
-        self.node()?.last_child().map(|handle| QueryNode {
-            host: self.host,
-            handle,
-            shared_lock: self.shared_lock,
-            style_data: self.style_data,
-            atom_cache: self.atom_cache,
-        })
+        Some(self.at(self.position.last_child()?))
     }
 
     fn prev_sibling(&self) -> Option<Self> {
-        self.node()?.prev_sibling().map(|handle| QueryNode {
-            host: self.host,
-            handle,
-            shared_lock: self.shared_lock,
-            style_data: self.style_data,
-            atom_cache: self.atom_cache,
-        })
+        Some(self.at(self.position.previous_sibling()?))
     }
 
     fn next_sibling(&self) -> Option<Self> {
-        self.node()?.next_sibling().map(|handle| QueryNode {
-            host: self.host,
-            handle,
-            shared_lock: self.shared_lock,
-            style_data: self.style_data,
-            atom_cache: self.atom_cache,
-        })
+        Some(self.at(self.position.next_sibling()?))
     }
 
     fn owner_doc(&self) -> Self::ConcreteDocument {
-        let handle = self
-            .host
-            .owner_document_handle(self.handle)
-            .expect("query nodes must retain an owner document");
-        QueryDocument {
-            host: self.host,
-            handle,
-            shared_lock: self.shared_lock,
-            style_data: self.style_data,
-            atom_cache: self.atom_cache,
+        if let Some(document) = self.as_document() {
+            return document;
         }
+        let document = self
+            .position
+            .owner_document()
+            .expect("query nodes must retain an owner document");
+        QueryDocument(self.at(document))
     }
 
     fn is_in_document(&self) -> bool {
-        self.node()
-            .is_some_and(|node| node.flags().in_document_tree())
+        self.position.value().flags().in_document_tree()
     }
 
     fn traversal_parent(&self) -> Option<Self::ConcreteElement> {
@@ -355,7 +209,7 @@ impl<'a> TNode for QueryNode<'a> {
     }
 
     fn debug_id(self) -> usize {
-        self.handle.index()
+        self.handle().index()
     }
 
     fn as_element(&self) -> Option<Self::ConcreteElement> {
@@ -363,11 +217,16 @@ impl<'a> TNode for QueryNode<'a> {
     }
 
     fn as_document(&self) -> Option<Self::ConcreteDocument> {
-        QueryNode::as_document(*self)
+        self.position
+            .value()
+            .is_document()
+            .then_some(QueryDocument(*self))
     }
 
     fn as_shadow_root(&self) -> Option<Self::ConcreteShadowRoot> {
-        QueryNode::as_shadow_root(*self)
+        self.host
+            .is_shadow_root(self.handle())
+            .then_some(QueryShadowRoot(*self))
     }
 }
 
@@ -375,27 +234,16 @@ impl<'a> TShadowRoot for QueryShadowRoot<'a> {
     type ConcreteNode = QueryNode<'a>;
 
     fn as_node(&self) -> Self::ConcreteNode {
-        QueryNode {
-            host: self.host,
-            handle: self.handle,
-            shared_lock: self.shared_lock,
-            style_data: self.style_data,
-            atom_cache: self.atom_cache,
-        }
+        self.0
     }
 
     fn host(&self) -> <Self::ConcreteNode as TNode>::ConcreteElement {
-        let host_handle = self
+        self.0
             .host
-            .shadow_root_host(self.handle)
-            .expect("shadow root should have host");
-        QueryElement {
-            host: self.host,
-            handle: host_handle,
-            shared_lock: self.shared_lock,
-            style_data: self.style_data,
-            atom_cache: self.atom_cache,
-        }
+            .shadow_root_host(self.0.handle())
+            .and_then(|host| self.0.lookup(host))
+            .and_then(QueryNode::as_element)
+            .expect("shadow root should have host")
     }
 
     fn style_data<'b>(&self) -> Option<&'b style::stylist::CascadeData>
