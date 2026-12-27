@@ -120,6 +120,11 @@
             'convert dy',
           );
         });
+        run(label + ' unloaded image no-op', () => {
+          clear();
+          draw.call(context, new owner.Image(), 0, 0);
+          assert(same(pixel(context), [0, 0, 0, 0]), 'unloaded draws nothing');
+        });
       }
   }
   const failure = checks.find(c => !c.passed);
