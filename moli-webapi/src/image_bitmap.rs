@@ -3,9 +3,10 @@ use moli_v8_util::{
     callback_data_index_value, callback_data_item, get_private_value, set_private_value,
 };
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
-const IMAGE_BITMAP_WIDTH_SLOT: &str = "__moliImageBitmapWidth";
-const IMAGE_BITMAP_HEIGHT_SLOT: &str = "__moliImageBitmapHeight";
-const IMAGE_BITMAP_RGBA_SLOT: &str = "__moliImageBitmapRGBA";
+pub const IMAGE_BITMAP_WIDTH_SLOT: &str = "__moliImageBitmapWidth";
+pub const IMAGE_BITMAP_HEIGHT_SLOT: &str = "__moliImageBitmapHeight";
+pub const IMAGE_BITMAP_PIXELS_SLOT: &str = "__moliImageBitmapPixels";
+pub const IMAGE_BITMAP_PREMULTIPLIED_SLOT: &str = "__moliImageBitmapPremultiplied";
 
 const IMAGE_BITMAP_DIMENSION_SLOTS: &[&str] = &[IMAGE_BITMAP_WIDTH_SLOT, IMAGE_BITMAP_HEIGHT_SLOT];
 
@@ -57,16 +58,16 @@ pub fn build_image_bitmap_object<'s>(
         .ok()
 }
 
-/// Bind immutable native RGBA storage to a fresh ImageBitmap. Closing one
-/// bitmap drops its reference without mutating the captured source or clones.
+/// Bind a captured RGBA buffer to a new ImageBitmap.
 pub fn build_image_bitmap_from_rgba<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     width: u32,
     height: u32,
     rgba: v8::Local<'s, v8::ArrayBuffer>,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    let pixels = v8::Uint8ClampedArray::new(scope, rgba, 0, rgba.byte_length())?;
     let bitmap = build_image_bitmap_object(scope, width, height)?;
-    set_private_value(scope, bitmap, IMAGE_BITMAP_RGBA_SLOT, rgba.into());
+    set_private_value(scope, bitmap, IMAGE_BITMAP_PIXELS_SLOT, pixels.into());
     Some(bitmap)
 }
 
@@ -81,12 +82,13 @@ pub fn snapshot_image_bitmap<'s>(
     if width == 0 || height == 0 {
         return None;
     }
-    match get_private_value(scope, source, IMAGE_BITMAP_RGBA_SLOT)
-        .and_then(|value| value.try_cast::<v8::ArrayBuffer>().ok())
-    {
-        Some(rgba) => build_image_bitmap_from_rgba(scope, width, height, rgba),
-        None => build_image_bitmap_object(scope, width, height),
+    let bitmap = build_image_bitmap_object(scope, width, height)?;
+    for slot in [IMAGE_BITMAP_PIXELS_SLOT, IMAGE_BITMAP_PREMULTIPLIED_SLOT] {
+        if let Some(value) = get_private_value(scope, source, slot) {
+            set_private_value(scope, bitmap, slot, value);
+        }
     }
+    Some(bitmap)
 }
 
 pub fn image_bitmap_pixels_copy<'s>(
@@ -96,17 +98,30 @@ pub fn image_bitmap_pixels_copy<'s>(
     let bitmap = web_api_interfaces::ImageBitmap::DESCRIPTOR
         .resolve_instance(scope, bitmap)?
         .target();
-    let rgba = get_private_value(scope, bitmap, IMAGE_BITMAP_RGBA_SLOT)?
-        .try_cast::<v8::ArrayBuffer>()
-        .ok()?;
     let width = get_private_value(scope, bitmap, IMAGE_BITMAP_WIDTH_SLOT)?.uint32_value(scope)?;
     let height = get_private_value(scope, bitmap, IMAGE_BITMAP_HEIGHT_SLOT)?.uint32_value(scope)?;
-    let rgba = rgba
-        .get_backing_store()
-        .iter()
-        .map(std::cell::Cell::get)
-        .collect();
-    Some((rgba, width, height))
+    let view = v8::Local::<v8::Uint8ClampedArray>::try_from(get_private_value(
+        scope,
+        bitmap,
+        IMAGE_BITMAP_PIXELS_SLOT,
+    )?)
+    .ok()?;
+    let mut pixels = vec![0; view.byte_length()];
+    view.copy_contents(&mut pixels);
+    if get_private_value(scope, bitmap, IMAGE_BITMAP_PREMULTIPLIED_SLOT)
+        .is_some_and(|value| value.boolean_value(scope))
+    {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            let alpha = u32::from(pixel[3]);
+            for channel in &mut pixel[..3] {
+                *channel = (u32::from(*channel) * 255 + alpha / 2)
+                    .checked_div(alpha)
+                    .unwrap_or(0)
+                    .min(255) as u8;
+            }
+        }
+    }
+    Some((pixels, width, height))
 }
 
 fn image_bitmap_dimension_getter<'s>(
@@ -147,7 +162,7 @@ fn image_bitmap_close_callback<'s>(
     set_private_value(
         scope,
         instance.target(),
-        IMAGE_BITMAP_RGBA_SLOT,
+        IMAGE_BITMAP_PIXELS_SLOT,
         v8::undefined(scope).into(),
     );
     rv.set_undefined();

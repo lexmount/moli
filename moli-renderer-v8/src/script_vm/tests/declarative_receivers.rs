@@ -152,7 +152,10 @@ fn canvas_declarations_check_setters_before_conversion_and_keep_foreign_backing_
       }
       return 'ok';
     })().then(result => {globalThis.receiverSetup = result;}, error => {globalThis.receiverSetup = String(error);})"#).unwrap();
-    assert_eq!(vm.eval("receiverSetup").unwrap(), "ok");
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("receiverSetup").unwrap(),
+        "ok"
+    );
     finish_receiver_checks(&mut vm);
 }
 
