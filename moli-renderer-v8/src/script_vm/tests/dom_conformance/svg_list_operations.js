@@ -223,6 +223,21 @@
             const { anim } = setup();
             return throws(() => anim.appendItem({}), realm.TypeError);
           },
+          'cross-realm/attached-producer': () => {
+            const { base } = setup(),
+              item = base[0],
+              other = (realm === window ? child : window).document,
+              owner = other.createElementNS(ns, tag);
+            owner.setAttribute(attr, raw);
+            const dest = type === 'Point' ? owner.points : owner[attr].baseVal;
+            const copy = dest.appendItem(item),
+              otherRealm = realm === window ? child : window;
+            return (
+              copy !== item &&
+              Object.getPrototypeOf(copy) === otherRealm[V].prototype &&
+              value(copy) === 10
+            );
+          },
         };
         for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
       }
