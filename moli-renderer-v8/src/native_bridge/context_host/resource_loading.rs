@@ -256,15 +256,23 @@ impl PageScriptHost {
         body: SubresourceResponseBody,
         retain_for_page: bool,
     ) {
+        self.record_network_body(body, retain_for_page, |body| {
+            ScriptNetworkOutputItem::SubresourceBodyFinished(Box::new(
+                SubresourceBodyFinished::ready_after_streaming(handle, body),
+            ))
+        });
+    }
+
+    pub(crate) fn record_network_body(
+        &mut self,
+        body: SubresourceResponseBody,
+        retain_for_page: bool,
+        finished: impl Fn(SubresourceResponseBody) -> ScriptNetworkOutputItem,
+    ) {
         // The cumulative Page report outlives inspector cache eviction. A
         // protocol-only capture must not keep its backing alive there too.
         let drop_capture = !retain_for_page && body.is_captured();
         let len = body.len();
-        let finished = |body| {
-            ScriptNetworkOutputItem::SubresourceBodyFinished(Box::new(
-                SubresourceBodyFinished::ready_after_streaming(handle, body),
-            ))
-        };
         let mut item = finished(body);
         self.publish_network_observation(&item);
         if drop_capture {

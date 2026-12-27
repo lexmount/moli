@@ -2,7 +2,6 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
 use moli_video::{
     AudioPlayback, DecodeRequest, DecodeResult, PlaybackClock, VideoFrame, VideoMetadata,
     VideoWorker,
@@ -506,14 +505,14 @@ impl PageScriptHost {
         })
     }
 
-    pub(crate) fn start_buffered_video(
+    pub(crate) fn start_buffered_video<T: Into<moli_video::VideoInput>>(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         media: DomHandle,
         sequence: MediaLoadSequenceId,
         request: Option<u64>,
         len: usize,
-        take_bytes: impl FnOnce() -> Bytes,
+        take_input: impl FnOnce() -> T,
     ) -> bool {
         if !self.pending_media_load_sequence_is_current(media, sequence)
             || !self.video_playbacks.get(&media).is_some_and(|video| {
@@ -533,7 +532,7 @@ impl PageScriptHost {
             Err(anyhow::anyhow!("video decode resource limit exceeded"))
         } else {
             let completion = task.clone();
-            VideoWorker::open(take_bytes(), move |result| {
+            VideoWorker::open(take_input(), move |result| {
                 completion.complete(VideoUpdate::Decode { result, seek: None });
             })
         };

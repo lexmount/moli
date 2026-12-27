@@ -21,19 +21,30 @@ impl fmt::Display for LocalUrlError {
 
 impl std::error::Error for LocalUrlError {}
 
-pub(crate) fn blob_url_response(url: &url::Url) -> Option<Response> {
-    let (body_bytes, mime_type) = blob::object_url_bytes_and_type(url.as_str())?;
-    let headers = moli_fetch::headers_from_byte_strings(&[
-        ("Content-Length".to_owned(), body_bytes.len().to_string()),
+pub(super) fn blob_url_headers(len: usize, mime_type: String) -> Vec<(String, Vec<u8>)> {
+    moli_fetch::headers_from_byte_strings(&[
+        ("Content-Length".to_owned(), len.to_string()),
         ("Content-Type".to_owned(), mime_type),
     ])
-    .expect("Blob response headers contain ByteStrings");
+    .expect("Blob response headers contain ByteStrings")
+}
+
+pub(super) fn data_url_headers(mime_type: &str) -> Vec<(String, Vec<u8>)> {
+    vec![(
+        "Content-Type".to_owned(),
+        moli_fetch::header_value_from_byte_string(mime_type)
+            .expect("serialized MIME types contain ByteStrings"),
+    )]
+}
+
+pub(crate) fn blob_url_response(url: &url::Url) -> Option<Response> {
+    let (body_bytes, mime_type) = blob::object_url_bytes_and_type(url.as_str())?;
     Some(Response::from_head_and_lossy_body_bytes(
         moli_fetch::ResponseHead {
             status_text: None,
             final_url: url.clone(),
             status: 200,
-            headers,
+            headers: blob_url_headers(body_bytes.len(), mime_type),
             request_cookie_report: None,
             cookie_set_reports: Vec::new(),
             redirected: false,
@@ -53,11 +64,7 @@ pub(crate) fn data_url_response(url: &url::Url) -> Option<Response> {
             status_text: None,
             final_url: url.clone(),
             status: 200,
-            headers: vec![(
-                "Content-Type".to_owned(),
-                moli_fetch::header_value_from_byte_string(&mime_type)
-                    .expect("serialized MIME types contain ByteStrings"),
-            )],
+            headers: data_url_headers(&mime_type),
             request_cookie_report: None,
             cookie_set_reports: Vec::new(),
             redirected: false,
