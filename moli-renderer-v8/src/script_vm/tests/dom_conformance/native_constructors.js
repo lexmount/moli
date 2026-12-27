@@ -12,6 +12,9 @@
       'VideoFrame',
     ],
     ['VideoColorSpace', () => [{ matrix: 'bt709' }], 'VideoColorSpace'],
+    ['RTCIceCandidate', () => [{ candidate: '', sdpMid: '0' }], 'RTCIceCandidate'],
+    ['RTCSessionDescription', () => [{ type: 'offer', sdp: '' }], 'RTCSessionDescription'],
+    ['RTCError', () => [{ errorDetail: 'sdp-syntax-error' }, 'reason'], 'RTCError'],
   ];
   for (const w of [window, other]) {
     const realm = w === window ? 'main' : 'child';
