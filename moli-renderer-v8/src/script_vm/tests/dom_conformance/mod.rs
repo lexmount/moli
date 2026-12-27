@@ -101,3 +101,8 @@ fn token_list_receivers() {
 fn attribute_mutation_snapshots() {
     check_cases(include_str!("attribute_mutation_snapshots.js"), 1020);
 }
+
+#[test]
+fn canvas_patterns() {
+    check_cases(include_str!("canvas_patterns.js"), 96);
+}
