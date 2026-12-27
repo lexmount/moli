@@ -431,3 +431,28 @@ fn css_style_property_maps_inherit_speak_across_style_changes() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn css_style_property_maps_resolve_column_height_and_reset_the_shorthand() {
+    let mut vm = new_parsed_test_vm("https://style-map.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.body.appendChild(document.createElement("div"));
+  const map = el.attributeStyleMap;
+  el.style.fontSize = "12px";
+  map.set("column-height", CSS.em(2));
+  if (map.get("column-height").unit !== "em" ||
+      String(el.computedStyleMap().get("column-height")) !== "24px") return "height";
+  el.style.columns = "2 / 10px";
+  if (map.get("column-height").value !== 10) return "shorthand";
+  map.set("column-wrap", new CSSKeywordValue("wrap"));
+  el.style.columns = "3";
+  return map.get("column-height").value === "auto" && map.get("column-wrap").value === "auto";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
