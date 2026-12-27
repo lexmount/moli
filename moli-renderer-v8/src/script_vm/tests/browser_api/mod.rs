@@ -75,6 +75,7 @@ mod pointing_event_init;
 mod popup_hyperlinks;
 mod prioritized_tasks;
 mod promise_rejection;
+mod readable_algorithm_arrays;
 mod request_init;
 mod retained_simple_targets;
 mod rtc_dictionary_init;
