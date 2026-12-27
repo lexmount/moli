@@ -111,6 +111,22 @@
   context.fillRect(0, 0, 9, 1);
   const blob = await exported;
   check('callback follows microtasks', order.join() === 'return,microtask,callback');
+  check('PNG Blob output', blob instanceof Blob && blob.type === 'image/png' && blob.size > 33);
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  check('PNG signature', Array.from(bytes.slice(0, 8)).join() === '137,80,78,71,13,10,26,10');
+  const header = new DataView(bytes.buffer);
+  check('snapshot dimensions', header.getUint32(16) === 2 && header.getUint32(20) === 1);
+  const bitmap = await createImageBitmap(blob);
+  const decoded = document.createElement('canvas');
+  decoded.width = 2;
+  decoded.height = 1;
+  const decodedContext = decoded.getContext('2d');
+  decodedContext.drawImage(bitmap, 0, 0);
+  check(
+    'snapshot pixels survive resize and drawing',
+    Array.from(decodedContext.getImageData(0, 0, 2, 1).data).join() === '0,255,0,255,0,255,0,255',
+  );
+  bitmap.close();
   const failed = rows.find((row) => !row.passed);
   if (failed) throw new Error(JSON.stringify(failed));
   return rows.length;
