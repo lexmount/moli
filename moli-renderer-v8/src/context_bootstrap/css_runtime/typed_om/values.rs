@@ -113,6 +113,9 @@ pub(super) fn serialize<'s>(
     if instance.implements(scope, web_api_interfaces::CSSUnparsedValue::DESCRIPTOR) {
         return unparsed::serialize(scope, object);
     }
+    if instance.implements(scope, web_api_interfaces::CSSColorValue::DESCRIPTOR) {
+        return super::colors::serialize(scope, instance);
+    }
     if instance.implements(scope, web_api_interfaces::CSSTransformValue::DESCRIPTOR) {
         return transforms::serialize(scope, object);
     }

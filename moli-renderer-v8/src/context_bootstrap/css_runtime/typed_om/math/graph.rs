@@ -25,7 +25,7 @@ impl Budget {
     }
 }
 
-pub(super) fn read_unit<'s>(
+pub(in crate::context_bootstrap::css_runtime::typed_om) fn read_unit<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<Unit> {

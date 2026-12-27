@@ -1,6 +1,8 @@
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{get_private_object, get_private_value, throw_type_error, v8_string, v8str};
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
+use moli_webapi_declare::{
+    WebApiFunctionTemplate, WebApiInstance, WebApiObject, WebApiObjectDeclaration,
+};
 use moli_webidl as webidl;
 
 const CSS_KEYWORD_VALUE_VALUE_SLOT: &str = "__moliCssKeywordValueValue";
@@ -186,9 +188,7 @@ pub fn css_unit_value_constructor_callback<'s>(
         return;
     };
     let unit = v8_string(scope, &unit).expect("validated CSS unit");
-    CssUnitValueObjectDeclaration::new(parsed.value, unit)
-        .initialize(scope, args.this())
-        .expect("CSSUnitValue declaration should initialize");
+    bind_unit_value(scope, Some(args.this()), parsed.value, unit);
     rv.set(args.this().into());
 }
 
@@ -215,16 +215,18 @@ pub fn new_unit_value<'s>(
     unit: String,
 ) -> v8::Local<'s, v8::Object> {
     let unit = v8_string(scope, &unit).expect("CSS numeric unit");
-    bind_unit_value(scope, value, unit)
+    bind_unit_value(scope, None, value, unit)
 }
 
-fn bind_unit_value<'s>(
+/// Initialize a known receiver or bind the unit in the current realm.
+pub fn bind_unit_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    receiver: Option<v8::Local<'s, v8::Object>>,
     value: f64,
     unit: v8::Local<'s, v8::String>,
 ) -> v8::Local<'s, v8::Object> {
     CssUnitValueObjectDeclaration::new(value, unit)
-        .bind(scope)
+        .bind_or_initialize(scope, receiver)
         .expect("CSSUnitValue declaration should bind")
 }
 
@@ -305,7 +307,8 @@ fn css_value_slot<'s>(
     Some((key, value))
 }
 
-fn css_value_getter<'s>(
+/// Return the resolved receiver's declared CSS slot without converting through Rust.
+pub fn css_value_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,

@@ -35,6 +35,20 @@ struct NumericParseArgs {
     css_text: String,
 }
 
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::CSSColorValue, enumerable)]
+struct ColorConstructor {
+    #[webapi(static_method, callback = parse_color, length = 1)]
+    parse: (),
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "CSSColorValue.parse")]
+struct ColorParseArgs {
+    #[webidl(required, converter = "usv_string")]
+    css_text: String,
+}
+
 pub(super) fn install<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::FunctionTemplate>,
@@ -44,6 +58,7 @@ pub(super) fn install<'s>(
         "CSSStyleValue" => {
             CssStyleValueConstructorDeclaration::initialize_template(scope, template)
         }
+        "CSSColorValue" => ColorConstructor::initialize_template(scope, template),
         "CSSNumericValue" => NumericConstructor::initialize_template(scope, template),
         _ => {}
     }
@@ -143,4 +158,23 @@ pub(super) fn base_url(scope: &mut v8::PinScope<'_, '_>) -> Option<url::Url> {
         host.subresource_request_environment(&loader, binding.dispatch_scope())?
             .base_url,
     )
+}
+
+fn parse_color<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(ColorParseArgs { css_text }) = webidl::parse_args::<ColorParseArgs>(scope, &args)
+    else {
+        return;
+    };
+    crate::style_engine::ensure_stylo_browser_compat_prefs();
+    let Some(color) = moli_css_parse::parse_specified_color(&css_text) else {
+        webidl::throw_dom_exception(scope, "SyntaxError", "Invalid CSS color");
+        return;
+    };
+    if let Some(object) = colors::from_specified(scope, color) {
+        rv.set(object.into());
+    }
 }

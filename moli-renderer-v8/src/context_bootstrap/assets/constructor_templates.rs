@@ -7,10 +7,10 @@ use super::super::{
     close_watchers::close_watcher_constructor_callback,
     css_fontface_runtime::font_face_constructor_callback,
     css_runtime::{
-        css_keyword_value_constructor_callback, css_transform_value_constructor_callback,
-        css_unit_value_constructor_callback, css_unparsed_value_constructor_callback,
-        css_variable_reference_value_constructor_callback, math as css_math,
-        transforms as css_transforms,
+        colors as css_colors, css_keyword_value_constructor_callback,
+        css_transform_value_constructor_callback, css_unit_value_constructor_callback,
+        css_unparsed_value_constructor_callback, css_variable_reference_value_constructor_callback,
+        math as css_math, transforms as css_transforms,
     },
     css_stylesheet_runtime::css_style_sheet_constructor_callback,
     dom_quad::dom_quad_constructor_callback,
@@ -987,6 +987,15 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
                 css_keyword_value_constructor_callback
             ))
             .length(1)
+            .build(scope)
+        }
+        ConstructorKind::CssColorFunction(kind) => css_colors::constructor_template(scope, kind),
+        ConstructorKind::CssColor => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::CSSColor,
+                css_colors::constructor
+            ))
+            .length(2)
             .build(scope)
         }
         ConstructorKind::CssUnparsedValue => {
