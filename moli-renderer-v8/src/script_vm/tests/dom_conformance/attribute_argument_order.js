@@ -100,6 +100,20 @@
             ],
           );
         }
+        for (let count = 0; count < ordinalCount; count++) {
+          const log = [];
+          const args = Array.from({ length: count }, () => ({
+            toString() {
+              log.push('unexpected');
+              return 'x y';
+            },
+          }));
+          check(
+            `${realmName}/${docName}/${method}/arity-${count}`,
+            [capture(() => element[method](...args)), log],
+            ['TypeError', []],
+          );
+        }
       }
     }
   }
