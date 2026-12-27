@@ -252,6 +252,29 @@
               base[1].unitType === 7
             );
           };
+          tests['length/convert-after-sync'] = () => {
+            const { e, base } = setup(),
+              a = base[0];
+            e.setAttribute(attr, '1in 2in');
+            a.convertToSpecifiedUnits(6);
+            return (
+              a.unitType === 6 &&
+              Math.abs(a.value - 10) < 1e-5 &&
+              base[0].value === 96 &&
+              base[1].valueInSpecifiedUnits === 2
+            );
+          };
+          tests['length/string-after-sync'] = () => {
+            const { e, base } = setup(),
+              a = base[0];
+            e.setAttribute(attr, '1in 2in');
+            a.valueAsString = '9mm';
+            return (
+              a.valueAsString === '9mm' &&
+              base[0].valueAsString === '1in' &&
+              base[1].valueAsString === '2in'
+            );
+          };
           tests['length/float'] = () => {
             const { base } = setup(),
               a = base[0];
