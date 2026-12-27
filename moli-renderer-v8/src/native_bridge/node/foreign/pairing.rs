@@ -3,7 +3,7 @@ use super::FOREIGN_IDENTITY_LIVE_HANDLE_SLOT;
 use super::js_values::{js_child_node_objects, js_node_type};
 use crate::{
     dom::native::NodeType,
-    dom_parser::{DOM_PARSER_FOREIGN_NODE_SLOT, map_live_value_to_foreign},
+    dom_parser::{map_live_value_to_foreign, set_foreign_node},
     native_bridge::document::{DETACHED_LIVE_DELEGATE_SLOT, canonical_detached_node_object},
     util::set_private_value,
 };
@@ -164,12 +164,7 @@ fn set_live_wrapper_foreign_wrapper(
     live_wrapper: v8::Local<'_, v8::Object>,
     foreign: v8::Local<'_, v8::Object>,
 ) -> Option<()> {
-    set_private_value(
-        scope,
-        live_wrapper,
-        DOM_PARSER_FOREIGN_NODE_SLOT,
-        foreign.into(),
-    );
+    set_foreign_node(scope, live_wrapper, foreign);
     Some(())
 }
 

@@ -194,6 +194,33 @@ fn registered_attr_arguments_share_their_native_state_when_attached_and_removed(
 }
 
 #[test]
+fn node_lookup_starts_pairing_only_when_a_detached_wrapper_is_created() {
+    let mut vm = new_parsed_test_vm("https://node-pair.test/", "<!doctype html><p>plain</p>");
+    vm.eval("globalThis.plain = document.querySelector('p'); plain.firstChild")
+        .unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        assert!(crate::dom_parser::foreign_node_key(scope).is_none());
+        Ok(())
+    })
+    .unwrap();
+    vm.eval(r#"
+        const parsed = new DOMParser().parseFromString('<body><x-pair><i>1</i></x-pair>', 'text/html');
+        const root = parsed.body.firstElementChild;
+        const child = root.firstElementChild;
+        document.body.appendChild(document.adoptNode(root));
+        if (document.body.lastElementChild !== root ||
+            document.querySelector('x-pair > i') !== child ||
+            document.body.firstElementChild !== plain)
+            throw Error('canonical wrapper changed after adoption');
+    "#).unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        assert!(crate::dom_parser::foreign_node_key(scope).is_some());
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn native_node_factories_keep_private_state_only_on_backing_objects() {
     let mut vm = native_node_alias_test_vm(
         r#"
@@ -236,12 +263,7 @@ fn native_node_factories_keep_private_state_only_on_backing_objects() {
                 )
                 .is_some()
             );
-            let canonical = crate::util::get_private_object(
-                scope,
-                backing,
-                crate::dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
-            )
-            .unwrap();
+            let canonical = crate::dom_parser::foreign_node(scope, backing).unwrap();
             assert_eq!(
                 canonical, object,
                 "backing retains canonical JS identity for factory {index}"
