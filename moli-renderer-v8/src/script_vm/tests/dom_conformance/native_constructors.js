@@ -67,6 +67,27 @@
             const value = Reflect.construct(C, args(w), N);
             check(`${realm}/${name}/explicit-${i}`, Object.getPrototypeOf(value) === prototype);
           }
+          const prototype = Object.create(null);
+          let reads = 0,
+            nested = null;
+          const N = new Proxy(w.Function(), {
+            get(target, key, receiver) {
+              if (key === 'prototype') {
+                reads++;
+                if (reads === 1) nested = Reflect.construct(C, args(w), N);
+                return prototype;
+              }
+              return Reflect.get(target, key, receiver);
+            },
+          });
+          const outer = Reflect.construct(C, args(w), N);
+          check(
+            `${realm}/${name}/reentry`,
+            reads === 2 &&
+              Object.getPrototypeOf(outer) === prototype &&
+              Object.getPrototypeOf(nested) === prototype,
+            { reads },
+          );
         } catch (error) {
           check(`${realm}/${name}/setup`, false, String(error));
         }
