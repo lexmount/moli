@@ -179,6 +179,21 @@ fn random_lengths_keep_their_units_when_switching_font_families() {
 }
 
 #[test]
+fn random_percentage_ranges_use_the_inherited_size_and_keep_their_type() {
+    assert_font_sizes(
+        r#"<!doctype html><body style="font-size: large">
+        <code style="font-size: random(fixed .5, 50%, 150%)"></code>
+        <code style="font-size: random(50%, 50%)"></code>
+        <code style="font-size: random(fixed .25, 80%, 20%)"></code>
+        <code style="font-size: random(fixed .5, 10px, 50%)"></code>
+        <code style="font-size: random(fixed .5, 25%, 1em)"></code>
+        <code style="font-size: calc(50% + random(fixed .5, 25%, 75%))"></code>"#,
+        "JSON.stringify([...document.querySelectorAll('code')].map(size))",
+        serde_json::json!([14.625, 7.3125, 11.7, 10, 11.25, 14.625]),
+    );
+}
+
+#[test]
 fn relative_sizes_survive_family_round_trips_and_nested_zoom() {
     assert_font_sizes(
         r#"<!doctype html>
