@@ -1,5 +1,5 @@
 use crate::frame_owner_model::{FrameDocumentOwner, FrameRealmId};
-use crate::module_runtime::ModuleEntryId;
+use crate::module_runtime::{DynamicModuleEvaluationTarget, ModuleEntryId, ModuleMapKey};
 use std::collections::BTreeMap;
 
 use crate::frame_owner_model::LocalWindowId;
@@ -12,6 +12,17 @@ pub(crate) struct ChildDocumentModulatorStore {
 }
 
 impl ChildDocumentModulatorStore {
+    pub(crate) fn evaluated_target(
+        &self,
+        owner: FrameDocumentOwner,
+        realm_id: FrameRealmId,
+        key: &ModuleMapKey,
+    ) -> Option<DynamicModuleEvaluationTarget> {
+        self.current_document_modulator_entry(owner, realm_id)?
+            .document_modulator
+            .evaluated_target(key)
+    }
+
     pub(crate) fn mark_module_graph_evaluated(
         &mut self,
         owner: FrameDocumentOwner,
