@@ -97,7 +97,7 @@ async fn stylesheet_fonts_send_the_stylesheet_url_as_referer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stylesheet_images_send_the_declaring_stylesheet_as_referer() {
+async fn stylesheet_images_use_the_declaring_sheet_for_referer_and_timing() {
     use axum::http::{StatusCode, Uri};
     use axum::response::Redirect;
 
@@ -163,6 +163,30 @@ async fn stylesheet_images_send_the_declaring_stylesheet_as_referer() {
     })
     .await
     .unwrap_or_else(|_| panic!("missing CSS image requests, received {requests:?}"));
+    // The server has seen the requests, but the renderer may still be reading
+    // the responses. Observe both buffered and newly completed image entries.
+    ctx.process_and_wait_for_response_async(json!({
+        "id": 99302, "sessionId": "SID-page", "method": "Runtime.evaluate",
+        "params": {
+            "expression": r#"new Promise(resolve => {
+                const images = [];
+                const observer = new PerformanceObserver(list => {
+                    for (const entry of list.getEntries()) {
+                        const path = new URL(entry.name).pathname;
+                        if (path.endsWith('.png')) images.push([path, entry.initiatorUrl]);
+                    }
+                    if (images.length >= 3) {
+                        observer.disconnect();
+                        resolve(images.sort());
+                    }
+                });
+                observer.observe({type: 'resource', buffered: true});
+            })"#,
+            "awaitPromise": true, "returnByValue": true
+        }
+    }))
+    .await;
+    let timings = take_response_by_id(&mut ctx, 99302);
     server.abort();
     requests.sort();
     assert_eq!(
@@ -178,5 +202,10 @@ async fn stylesheet_images_send_the_declaring_stylesheet_as_referer() {
                 Some(format!("{origin}/css/nested/inner.css"))
             ),
         ]
+    );
+    assert_eq!(
+        timings["result"]["result"]["value"],
+        json!(requests),
+        "{timings}"
     );
 }

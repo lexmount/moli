@@ -39,7 +39,6 @@ pub(crate) fn start_stylesheet_subresource_fetch(
     let environment = host
         .subresource_request_environment(&resource_loader, owner)
         .context("Document request environment is unavailable")?;
-    let source = request.resource_timing_initiator().map(str::to_owned);
     let stylesheet_referrer = stylesheet_referrer_url(request.stylesheet_url(), &environment);
     let (request_url, target) = request.into_parts();
     let options = match &target {
@@ -113,7 +112,7 @@ pub(crate) fn start_stylesheet_subresource_fetch(
         host.settle_stylesheet_subresource_load_delay(binding);
         return Ok(terminal);
     }
-    let initiator = match source {
+    let initiator = match target.resource_timing_initiator(stylesheet_referrer.as_ref()) {
         None => {
             if environment
                 .request_origin
@@ -126,10 +125,10 @@ pub(crate) fn start_stylesheet_subresource_fetch(
         }
         Some(source) => {
             // A cross-origin sheet cannot reveal its private source URL.
-            if url::Url::parse(&source)
+            if url::Url::parse(source)
                 .is_ok_and(|url| environment.request_origin.same_origin_url(&url))
             {
-                source
+                source.to_owned()
             } else {
                 String::new()
             }

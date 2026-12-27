@@ -101,16 +101,19 @@ pub(crate) enum StylesheetSubresourceTarget {
     Font(BoundStylesheetWebFont),
 }
 
-impl StylesheetSubresourceRequest {
-    pub(crate) fn resource_timing_initiator(&self) -> Option<&str> {
-        match &self.target {
-            StylesheetSubresourceTarget::Font(font) => {
-                font.font.resource_timing_initiator.as_deref()
-            }
-            StylesheetSubresourceTarget::Image(_) => None,
+impl StylesheetSubresourceTarget {
+    pub(crate) fn resource_timing_initiator<'a>(
+        &'a self,
+        external_sheet: Option<&'a Url>,
+    ) -> Option<&'a str> {
+        match self {
+            Self::Font(font) => font.font.resource_timing_initiator.as_deref(),
+            Self::Image(_) => external_sheet.map(Url::as_str),
         }
     }
+}
 
+impl StylesheetSubresourceRequest {
     pub(crate) fn image(
         url: Url,
         referrer: StylesheetReferrer,
