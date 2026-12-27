@@ -107,19 +107,6 @@ pub(super) fn install_active_stylesheet(
     )
 }
 
-pub(super) fn stylesheet_imports_and_css_lifecycle(
-    css_text: &str,
-    base_url: &url::Url,
-) -> (Vec<url::Url>, bool) {
-    let stylesheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
-        css_text,
-        base_url,
-        QuirksMode::NoQuirks,
-    );
-    let imports = moli_css_parse::stylesheet_imports_from_native_with_stylo(&stylesheet);
-    (imports.urls, stylesheet_may_have_css_lifecycle(&stylesheet))
-}
-
 pub(in crate::style_engine) fn stylesheet_may_have_css_lifecycle(
     stylesheet: &ServoArc<Stylesheet>,
 ) -> bool {
