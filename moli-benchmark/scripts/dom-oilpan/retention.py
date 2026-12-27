@@ -9,6 +9,7 @@ import asyncio
 import csv
 import hashlib
 import json
+import os
 import time
 from pathlib import Path
 from statistics import median
@@ -26,8 +27,32 @@ def workload():
     return field.replace(creation, creation + " if (kept) kept.push(root);")
 
 
-async def sample(engine, js, batches, hold):
-    async with page(*engine) as (command, evaluate):
+def native_stats(logs):
+    """Match one pair of renderer records to each explicit collection."""
+
+    def records(marker, fields):
+        rows = []
+        for line in logs:
+            _, found, payload = line.partition(marker)
+            if found:
+                numbers = map(int, payload.strip().split(","))
+                rows.append(dict(zip(fields.split(), numbers, strict=True)))
+        if len(rows) != 5:
+            raise ValueError(f"expected five {marker} records, received {len(rows)}")
+        return rows
+
+    gc = records(
+        "DOM_GC,", "dom_len live bound dead retired pre_us dispatch_us post_us"
+    )
+    alloc = records("DOM_ALLOC,", "immediate allocated writes blocks")
+    for request, (stage, counts) in enumerate(zip(gc, alloc, strict=True), 1):
+        if stage["live"] + stage["retired"] != counts["allocated"]:
+            raise ValueError("inconsistent Oilpan node counters")
+        yield dict(request=request, **stage, **counts)
+
+
+async def sample(engine, js, batches, hold, logs=None):
+    async with page(*engine, logs=logs) as (command, evaluate):
         init = "[]" if hold else "null"
         jobs = await evaluate(
             f"const kept={init}, probe=({js}).fieldBatch; probe.count"
@@ -72,12 +97,21 @@ async def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--batches", type=int, nargs="+", default=[8, 32, 80])
     parser.add_argument("--trials", type=int, default=3)
+    parser.add_argument(
+        "--native-stats",
+        action="store_true",
+        help="record Moli Oilpan maintenance counters for each GC request",
+    )
     args = parser.parse_args()
     if min(args.trials, *args.batches) < 1 or len(set(args.batches)) != len(
         args.batches
     ):
         parser.error("supply a positive trial count and distinct positive batch counts")
     engines, hashes = resolve_engines(args, parser)
+    if args.native_stats:
+        if not args.moli:
+            parser.error("--native-stats requires a Moli binary with Oilpan counters")
+        os.environ["MOLI_DOM_GC_STATS"] = "1"
     js = workload()
     args.out.mkdir(parents=True, exist_ok=True)
     config = dict(
@@ -85,9 +119,11 @@ async def main():
         workload=hashlib.sha256(js.encode()).hexdigest(),
         batches=args.batches,
         trials=args.trials,
+        native_stats=args.native_stats,
     )
     (args.out / "config.json").write_text(json.dumps(config, indent=2))
     samples = {}
+    stages = []
     with (args.out / "raw.jsonl").open("w") as log:
         for trial in range(args.trials):
             for i, batches in enumerate(args.batches):
@@ -95,8 +131,23 @@ async def main():
                     names = list(engines)
                     shift = (trial + i + hold) % len(names)
                     for label in names[shift:] + names[:shift]:
-                        values = await sample(engines[label], js, batches, hold)
-                        key = (label, batches, "hold" if hold else "drop")
+                        engine = engines[label]
+                        logs = [] if args.native_stats and not engine[1] else None
+                        values = await sample(engine, js, batches, hold, logs)
+                        mode = "hold" if hold else "drop"
+                        key = (label, batches, mode)
+                        if logs is not None:
+                            for row in native_stats(logs):
+                                stages.append(
+                                    dict(
+                                        engine=label,
+                                        batches=batches,
+                                        mode=mode,
+                                        trial=trial + 1,
+                                        wall_ms=values[f"gc{row['request']}_ms"],
+                                        **row,
+                                    )
+                                )
                         samples.setdefault(key, []).append(values)
                         print(
                             json.dumps(
@@ -111,6 +162,11 @@ async def main():
                             flush=True,
                         )
                         print(trial + 1, *key, round(values["gc1_ms"], 2), flush=True)
+    if stages:
+        with (args.out / "native.csv").open("w", newline="") as dst:
+            writer = csv.DictWriter(dst, fieldnames=list(stages[0]))
+            writer.writeheader()
+            writer.writerows(stages)
     with (args.out / "retention.csv").open("w", newline="") as dst:
         writer = csv.writer(dst)
         columns = list(next(iter(samples.values()))[0])
