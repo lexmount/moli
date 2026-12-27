@@ -38,6 +38,23 @@
           parent.textContent === values.join('') && parent.childNodes.length === (first < 0 ? 0 : 1),
         );
       }
+      const container = doc.createElement('container');
+      const left = container.appendChild(doc.createTextNode('a'));
+      container.appendChild(doc.createTextNode(''));
+      const comment = container.appendChild(doc.createComment(''));
+      const nested = container.appendChild(doc.createElement('nested'));
+      nested.append(doc.createTextNode('x'), doc.createTextNode('y'));
+      const right = container.appendChild(doc.createTextNode('b'));
+      normalize(container);
+      check(
+        `${context}/${entry}/separate-runs`,
+        container.childNodes.length === 4 &&
+          left.data === 'a' &&
+          right.data === 'b' &&
+          comment.parentNode === container &&
+          nested.childNodes.length === 1 &&
+          nested.textContent === 'xy',
+      );
     }
   }
   if (failures.length) throw new Error(JSON.stringify(failures[0]));
