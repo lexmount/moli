@@ -365,18 +365,34 @@ fn windowless_style_events_follow_processing_without_delaying_the_creator() {
     vm.eval(
         r#"
         doc.body.append(container);
+        const observer = new MutationObserver(() => {});
+        observer.observe(style, {childList: true});
         style.textContent = '@import "/sheet.css";';
         style.textContent = '@import "https://style-events.test/sheet.css";';
+        const records = observer.takeRecords();
         style.remove();
         "#,
     )
     .unwrap();
     assert_eq!(vm.eval("events.length").unwrap(), "0");
+    // Each replacement produces a single childList record, even though
+    // removing the old text and inserting the new text both update the sheet.
+    assert_eq!(
+        vm.eval("records.map(r => r.removedNodes.length + '/' + r.addedNodes.length).join(',')")
+            .unwrap(),
+        "1/1,1/1"
+    );
     assert_eq!(
         vm.current_main_document_has_style_load_event_delay(creator),
         Some(false)
     );
-    for expected in ["style:load", "style:load", "style:error"] {
+    for expected in [
+        "style:load",  // Initial connection.
+        "style:load",  // Remove the original text.
+        "style:load",  // Insert the relative import.
+        "style:load",  // Remove the relative import.
+        "style:error", // Insert the absolute import.
+    ] {
         assert!(vm.apply_next_connected_style_event_body_for_test());
         assert_eq!(vm.eval("events.shift()").unwrap(), expected);
     }
