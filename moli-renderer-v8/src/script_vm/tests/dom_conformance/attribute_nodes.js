@@ -34,6 +34,16 @@
         return (ab & 33) === 33 && (ba & 33) === 33 && ((ab & 6) === ((ba & 6) ^ 6))
           && api.compareDocumentPosition.call(a, b) === ab;
       });
+      check(prefix + '/clone', [true, true, true, true, null, 'value', 'p', 'urn:attribute', 'key'], () => {
+        const clone = api.cloneNode.call(a, true);
+        return [clone !== a, clone instanceof AttrConstructor, clone.ownerDocument === doc,
+          api.isEqualNode.call(a, clone), clone.ownerElement, clone.value, clone.prefix, clone.namespaceURI, clone.localName];
+      });
+      check(prefix + '/forged-clone', true, () => {
+        try { api.cloneNode.call({__moliAttrState: {name: 'fake', value: 'fake'}}); }
+        catch (error) { return error instanceof ErrorConstructor; }
+        return false;
+      });
     }
   }
   const failed = rows.find(row => !row.pass);
