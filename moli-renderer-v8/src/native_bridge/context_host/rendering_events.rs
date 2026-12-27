@@ -243,6 +243,36 @@ impl PageScriptHost {
         state.rendering_events.borrow_mut().restore(uncalled);
     }
 
+    pub(crate) fn dispatch_rendering_focus_fixup(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        target: WindowDocumentTaskTarget,
+    ) -> bool {
+        // Resolving a context may initialize a child or popup. Only enter the
+        // document which owns the focused element.
+        let Some(active) = self.active_element_handle() else {
+            return false;
+        };
+        if self.owner_dispatch_scope_for_node(active) != Some(target.dispatch_scope()) {
+            return false;
+        }
+        let Some(resolved) = self.resolve_authorized_window_document_task_context(scope, target)
+        else {
+            return false;
+        };
+        let scope = &mut v8::ContextScope::new(scope, resolved.context);
+        let dispatch_scope = target.dispatch_scope();
+        let previous_scope = dispatch_scope.enter(scope);
+        let invoked = super::super::element::clear_focused_element_if_unavailable(
+            scope,
+            host_ptr,
+            resolved.document_handle,
+        );
+        dispatch_scope.restore(scope, previous_scope);
+        invoked
+    }
+
     pub(crate) fn dispatch_rendering_event(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
