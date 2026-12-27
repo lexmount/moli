@@ -250,6 +250,32 @@
         [...log],
       );
     }
+    // Native construction does not consult an author Reflect.construct or
+    // Object.prototype trap names, including during lazy materialization.
+    const intrinsicConstruct = Reflect.construct;
+    const prototypeGet = Object.prototype.get;
+    const inheritedConstruct = Object.prototype.construct;
+    try {
+      Reflect.construct = () => {
+        throw Error('author Reflect.construct');
+      };
+      Object.prototype.get = () => {
+        throw Error('inherited get trap');
+      };
+      Object.prototype.construct = () => {
+        throw Error('inherited construct trap');
+      };
+      check(
+        'native-construction-ignores-author-reflection',
+        Object.getPrototypeOf(new VideoColorSpace()) === VideoColorSpace.prototype,
+      );
+    } finally {
+      Reflect.construct = intrinsicConstruct;
+      if (prototypeGet === undefined) delete Object.prototype.get;
+      else Object.prototype.get = prototypeGet;
+      if (inheritedConstruct === undefined) delete Object.prototype.construct;
+      else Object.prototype.construct = inheritedConstruct;
+    }
   } finally {
     for (const connection of connections) connection.close();
   }
