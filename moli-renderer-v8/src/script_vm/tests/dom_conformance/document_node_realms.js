@@ -17,7 +17,7 @@
           owner.document.implementation.createDocument(null, 'r') : flavor === 'new' ?
           new owner.Document() : new owner.DOMParser().parseFromString('<r/>', 'application/xml');
         const prefix = `${ci}/${oi}/${flavor}`;
-        const kinds = ['Text', 'Comment', 'DocumentFragment'];
+        const kinds = ['Text', 'Comment', 'DocumentFragment', 'ProcessingInstruction'];
         for (const kind of kinds) {
           const ctor = owner[kind], proto = ctor.prototype;
           const make = () => {
@@ -26,6 +26,7 @@
               case 'Text': return methods.createTextNode.call(doc, data);
               case 'Comment': return methods.createComment.call(doc, data);
               case 'DocumentFragment': return methods.createDocumentFragment.call(doc);
+              case 'ProcessingInstruction': return methods.createProcessingInstruction.call(doc, 'target', data);
             }
           };
           check(`${prefix}/${kind}/prototype`, () => Object.getPrototypeOf(make()) === proto);
@@ -59,7 +60,7 @@
             callee.Node.prototype.removeChild.call(holder, node);
             return inserted && node.parentNode === null;
           });
-          if (kind !== 'DocumentFragment') {
+          if (kind === 'Text' || kind === 'Comment') {
             check(`${prefix}/${kind}/utf16`, () => {
               const node = make(), get = Object.getOwnPropertyDescriptor(callee.CharacterData.prototype, 'data').get;
               return get.call(node) === '\ud800a\udfff' && node.length === 3;
