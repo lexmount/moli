@@ -161,3 +161,8 @@ fn normalize_text_runs() {
 fn xml_character_serialization() {
     check_cases(include_str!("xml_character_serialization.js"), 468);
 }
+
+#[test]
+fn native_constructors() {
+    check_cases(include_str!("native_constructors.js"), 12);
+}
