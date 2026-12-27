@@ -472,6 +472,12 @@ impl Element {
         self.is_html_element("form")
     }
 
+    pub(in crate::native) fn is_declarative_tool_form(&self) -> bool {
+        self.is_html_form()
+            && self.has_attribute("toolname")
+            && self.has_attribute("tooldescription")
+    }
+
     pub fn is_html_audio(&self) -> bool {
         self.is_html_element("audio")
     }

@@ -233,16 +233,15 @@ fn start_document_worker<'s>(
             Err("Failed to load worker script: unsupported worker script URL scheme.")
         }
         Some(policy) => {
-            let source = materialize_worker_script_source(&resolved_url)
+            let source = materialize_worker_script_source(&resolved_url, loader.request_client())
                 .map_err(|message| throw_type_error(scope, &message))
                 .ok()?;
             Ok((source, policy))
         }
     };
-    if let Ok((Some(script_source), policy)) = load {
+    if let Ok((Some(script), policy)) = load {
         let request_url = worker_script_resource_url(&resolved_url);
-        let network_response =
-            local_worker_main_script_network_response(&resolved_url, &script_source);
+        let network_response = local_worker_main_script_network_response(&request_url, &script);
         let secure_context =
             WorkerSecureContextPolicy::Inherited(creator_secure_context).resolve(&resolved_url);
         let network_policy =
@@ -262,7 +261,7 @@ fn start_document_worker<'s>(
             worker_policy_context.cross_origin_isolated = false;
         }
         let mut options = WorkerSpawnOptions::new_with_request_client(
-            script_source,
+            script.source,
             resolved_url.to_string(),
             loader.request_client().clone(),
         )
@@ -528,9 +527,9 @@ fn start_standalone_test_worker(
     };
     let script_source = match Url::parse(&script_url_input)
         .ok()
-        .map(|url| materialize_worker_script_source(&url))
+        .map(|url| materialize_worker_script_source(&url, &request_client))
     {
-        Some(Ok(Some(source))) => source,
+        Some(Ok(Some(script))) => script.source,
         Some(Ok(None)) | None => script_url_input.clone(),
         Some(Err(message)) => {
             throw_type_error(scope, &message);
@@ -775,10 +774,14 @@ fn materialize_nested_worker_script_source(
     module_credentials_mode: moli_fetch::RequestCredentialsMode,
 ) -> Result<(Url, String, WorkerScriptCsp), String> {
     context.check_script_csp(scope, script_url)?;
-    if let Some(source) = materialize_worker_script_source(script_url)? {
-        return Ok((script_url.clone(), source, context.creator_csp.clone()));
-    }
     let client = context.loader.request_client();
+    if let Some(script) = materialize_worker_script_source(script_url, client)? {
+        return Ok((
+            script_url.clone(),
+            script.source,
+            context.creator_csp.clone(),
+        ));
+    }
     let resource_url = worker_script_resource_url(script_url);
     let request = crate::worker::dedicated_worker_script_request(
         &resource_url,
@@ -877,58 +880,59 @@ pub(in crate::context_bootstrap) fn throw_worker_dom_exception(
     scope.throw_exception(exception);
 }
 
-pub(in crate::context_bootstrap) fn materialize_worker_script_source(
+struct LocalWorkerScript {
+    source: String,
+    mime_type: String,
+}
+
+fn materialize_worker_script_source(
     script_url: &Url,
-) -> Result<Option<String>, String> {
-    match script_url.scheme() {
+    client: &crate::network::ResourceRequestClient,
+) -> Result<Option<LocalWorkerScript>, String> {
+    let (source, mime_type) = match script_url.scheme() {
         "data" => {
             let resource_url = worker_script_resource_url(script_url);
-            crate::worker::decode_data_url_script_source(
+            let source = crate::worker::decode_data_url_script_source(
                 &resource_url,
                 "Failed to construct 'Worker'",
+            )?;
+            (
+                source,
+                moli_web_mime::data_url_mime_type(resource_url.as_str()).unwrap_or_default(),
             )
-            .map(Some)
         }
-        "blob" => {
-            crate::blob::object_url_body_and_type(worker_script_resource_url(script_url).as_str())
-                .map(|(body, _)| Some(body))
-                .ok_or_else(|| {
-                    format!(
-                        "Failed to construct 'Worker': blob URL `{}` is unavailable.",
-                        script_url
-                    )
-                })
+        "blob" => client.object_url_body_and_type(script_url).ok_or_else(|| {
+            format!("Failed to construct 'Worker': blob URL `{script_url}` is unavailable.")
+        })?,
+        "http" | "https" => return Ok(None),
+        _ => {
+            return Err(format!(
+                "Failed to construct 'Worker': URL scheme `{}` is not allowed.",
+                script_url.scheme()
+            ));
         }
-        "http" | "https" => Ok(None),
-        _ => Err(format!(
-            "Failed to construct 'Worker': URL scheme `{}` is not allowed.",
-            script_url.scheme()
-        )),
-    }
+    };
+    Ok(Some(LocalWorkerScript { source, mime_type }))
 }
 
 fn local_worker_main_script_network_response(
-    script_url: &Url,
-    source: &str,
+    resource_url: &Url,
+    script: &LocalWorkerScript,
 ) -> crate::protocol_types::NavigationResponse {
-    let resource_url = worker_script_resource_url(script_url);
-    let mime_type = match script_url.scheme() {
-        "blob" => crate::blob::object_url_body_and_type(resource_url.as_str())
-            .map(|(_, mime_type)| mime_type),
-        "data" => moli_web_mime::data_url_mime_type(resource_url.as_str()),
-        _ => None,
-    }
-    .filter(|mime_type| !mime_type.is_empty())
-    .unwrap_or_else(|| "text/javascript".to_owned());
+    let mime_type = if script.mime_type.is_empty() {
+        "text/javascript"
+    } else {
+        &script.mime_type
+    };
     crate::protocol_types::NavigationResponse::from_text_body(
-        resource_url,
+        resource_url.clone(),
         200,
         vec![(
             "content-type".to_owned(),
-            moli_fetch::header_value_from_byte_string(&mime_type)
+            moli_fetch::header_value_from_byte_string(mime_type)
                 .expect("serialized MIME types contain ByteStrings"),
         )],
-        source.to_owned(),
+        script.source.clone(),
     )
 }
 

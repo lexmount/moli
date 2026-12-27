@@ -15,7 +15,6 @@ use style::{
 
 use super::{
     SvgElement, SvgLayoutSource, filter::svg_effect_region, gradient::computed_svg_url_target,
-    scene::svg_filter_attribute,
 };
 
 pub(super) struct MaskLayout<N> {
@@ -49,8 +48,7 @@ pub(super) fn svg_mask_layout<S: SvgLayoutSource>(
         super::geometry::resource_space(tag.attribute("maskContentUnits"), viewport, bounds)?;
     let mask_style = reads.svg_computed_values(mask)?;
     if mask_style.clone_opacity() != 1.0
-        || !mask_style.clone_filter().0.is_empty()
-        || svg_filter_attribute(reads, mask, &mask_style).is_some()
+        || !mask_style.get_effects().filter.0.is_empty()
         || !matches!(mask_style.clone_clip_path(), ClipPath::None)
     {
         return None;

@@ -2377,6 +2377,25 @@ fn non_url_inline_script_uses_script_src_elem_fallbacks() {
 }
 
 #[test]
+fn non_url_inline_script_checks_the_source_as_a_parser_inserted_script_without_a_nonce() {
+    let check = |policy: &str, source: Option<&str>| {
+        content_security_policy_non_url_violation_with_source(
+            &ContentSecurityPolicy::from(policy),
+            &protected_url(),
+            ContentSecurityPolicyNonUrlKind::DocumentInlineScript,
+            source,
+            ContentSecurityPolicyDisposition::Enforce,
+            &ContentSecurityPolicyReportingEndpoints::default(),
+        )
+    };
+    assert!(check("script-src 'unsafe-inline' 'nonce-good'", None).is_some());
+    assert!(check("script-src 'unsafe-inline' 'strict-dynamic'", None).is_some());
+    let policy = "script-src 'unsafe-inline' 'sha256-BAF+pD4OL3OpwYDBVElncnexa2ZpNAjS3yn9BmiJEto='";
+    assert!(check(policy, None).is_some());
+    assert!(check(policy, Some("globalThis.inlineScriptRan = true;")).is_none());
+}
+
+#[test]
 fn inline_script_element_accepts_matching_nonce_or_source_hash() {
     let reporting_endpoints = ContentSecurityPolicyReportingEndpoints::default();
     let source = "globalThis.inlineScriptRan = true;";

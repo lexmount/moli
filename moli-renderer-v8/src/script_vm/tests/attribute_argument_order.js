@@ -61,6 +61,14 @@
             const args = Array.from({length: count}, () => ({toString() {log.push('unexpected'); return 'x y';}}));
             check(`${realmName}/${docName}/${method}/arity-${count}`, [capture(() => element[method](...args)), log], ['TypeError', []]);
           }
+          for (const text of ['', '\ud83d\ude00', 'nul\u0000value']) {
+            let conversions = 0;
+            const value = {toString() {conversions++; return text;}};
+            if (method === 'setAttribute') element[method]('data-units', value);
+            else element[method]('urn:test', 'p:units', value);
+            const actual = method === 'setAttribute' ? element.getAttribute('data-units') : element.getAttributeNS('urn:test', 'units');
+            check(`${realmName}/${docName}/${method}/UTF16-${JSON.stringify(text)}`, [actual, conversions], [text, 1]);
+          }
           const invalidReceivers = [{}, Object.create(element), new w.Proxy(element, {})];
           const revoked = w.Proxy.revocable(element, {}); revoked.revoke(); invalidReceivers.push(revoked.proxy);
           for (let index = 0; index < invalidReceivers.length; index++) {

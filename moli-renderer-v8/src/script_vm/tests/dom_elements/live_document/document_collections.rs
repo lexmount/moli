@@ -819,6 +819,113 @@ fn html_collection_prototype_members_follow_webidl_enumeration() {
 }
 
 #[test]
+fn child_collections_keep_identity_and_text_after_other_queries_and_replacement() {
+    let mut vm = new_storage_test_vm("https://children.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const root = document.createElement('div');
+            root.innerHTML = '<i>first</i>text<b>last</b>';
+            const children = root.children;
+            const nodes = root.childNodes;
+            const tags = root.getElementsByTagName('i');
+            const first = children[0];
+            const text = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent').get;
+            if (text.call(first) !== 'first' || nodes[1].textContent !== 'text') return false;
+            for (let i = 0; i < 128; i++) {
+                const other = document.createElement('div');
+                other.innerHTML = '<i>other</i>';
+                if (other.children === children || other.childNodes === nodes ||
+                    other.getElementsByTagName('i') === tags) return false;
+            }
+            root.innerHTML = '<i>new</i>';
+            return root.children === children && root.childNodes === nodes &&
+                root.getElementsByTagName('i') === tags && children[0] === nodes[0] &&
+                tags[0] === children[0] && text.call(tags[0]) === 'new' &&
+                text.call(first) === 'first' && children.length === 1 && nodes.length === 1;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn indexed_children_follow_sibling_order_and_invalidate_on_mutation() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.com/",
+        "<!doctype html><div id='host'>text<i></i><!--note--><b></b><u></u></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const host = document.getElementById("host");
+            const children = host.children, nodes = host.childNodes;
+            const b = host.querySelector("b");
+            const checks = [
+                children[1] === b,
+                children.item(1) === b,
+                Object.getOwnPropertyDescriptor(children, "1").value === b,
+                children[2].localName === "u",
+                !(3 in children) && children.item(3) === null,
+                children[0].localName === "i",
+                nodes[0].nodeType === 3 && nodes[2].nodeType === 8 && nodes[3] === b,
+                nodes[5] === undefined
+            ];
+            host.prepend(b);
+            checks.push(children[0] === b, nodes.item(0) === b, children[1].localName === "i");
+            b.remove();
+            checks.push(children[1].localName === "u", children.length === 2);
+            host.append(b);
+            checks.push(children.item(2) === b, nodes[4] === b, children === host.children);
+            return checks.every(Boolean);
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn live_child_collections_traverse_backwards_after_length_and_named_reads() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.com/",
+        "<!doctype html><main>lead<i id=a></i><!--gap--><i id=b></i>text<i id=c></i><i id=d></i>tail</main>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const root = document.querySelector("main");
+            const els = root.children, nodes = root.childNodes;
+            function reverse(list) {
+                const out = [];
+                for (let i = list.length - 1; i >= 0; --i) {
+                    const node = list.item(i);
+                    out.push(node.id || node.data);
+                }
+                return out.join(",");
+            }
+            const before = [els.namedItem("b") === els[1], els.d === els[3],
+                Object.keys(els).join(","), reverse(els), reverse(nodes)];
+            root.replaceChildren("left", els[2], "right");
+            const after = [reverse(els), reverse(nodes), els[1] === undefined,
+                els.namedItem("d") === null, els.c === nodes[1]];
+            root.replaceChildren();
+            return JSON.stringify([before, after, els.length, nodes.length, els.item(0)]);
+        })()
+        "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"[[true,true,"0,1,2,3","d,c,b,a","tail,d,c,text,b,gap,a,lead"],["c","right,c,left",true,true,true],0,0,null]"#
+    );
+}
+
+#[test]
 fn live_html_collection_iterator_observes_mutations_between_steps() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/",

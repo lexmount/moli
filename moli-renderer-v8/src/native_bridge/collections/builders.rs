@@ -178,13 +178,12 @@ pub(in crate::native_bridge) fn build_node_list_from_handles<'s>(
             .iter()
             .copied()
             .map(|handle| {
-                let value = wrapped_handle_value(scope, runtime_ptr, handle).unwrap_or_else(|| {
+                wrapped_handle_value(scope, runtime_ptr, handle).unwrap_or_else(|| {
                     panic!("failed to materialize static NodeList handle `{handle:?}`")
-                });
-                v8::Global::new(scope, value)
+                })
             })
             .collect::<Vec<_>>();
-        return build_collection_wrapper(scope, runtime_ptr, &values, CollectionKind::NodeList);
+        return build_static_collection(scope, runtime_ptr, values, CollectionKind::NodeList);
     }
     build_static_handle_node_list_wrapper(scope, runtime_ptr, Some(&handles.into()))
 }
@@ -259,6 +258,21 @@ pub(in crate::native_bridge) fn build_collection_wrapper<'s>(
     items: &[v8::Global<v8::Value>],
     kind: CollectionKind,
 ) -> v8::Local<'s, v8::Object> {
+    let items: Vec<_> = items
+        .iter()
+        .map(|item| v8::Local::new(scope, item))
+        .collect();
+    build_static_collection(scope, runtime_ptr, items, kind)
+}
+
+// The snapshot and indexed properties take ownership in this handle scope.
+// DOM queries can materialize directly into locals without temporary GC roots.
+fn build_static_collection<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    items: Vec<v8::Local<'s, v8::Value>>,
+    kind: CollectionKind,
+) -> v8::Local<'s, v8::Object> {
     let template = {
         let host = unsafe { &mut *runtime_ptr };
         host.native_bridge_mut().collection_wrapper_template()
@@ -281,10 +295,6 @@ pub(in crate::native_bridge) fn build_collection_wrapper<'s>(
         ),
         "static collection wrapper must expose its length field"
     );
-    let items: Vec<_> = items
-        .iter()
-        .map(|item| v8::Local::new(scope, item))
-        .collect();
     store_collection_snapshot(scope, wrapper, &items);
     for (index, item) in items.into_iter().enumerate() {
         assert!(
@@ -368,16 +378,16 @@ pub(in crate::native_bridge) fn build_live_collection_wrapper<'s>(
     runtime_ptr: *mut PageScriptHost,
     descriptor: LiveCollectionDescriptor,
 ) -> v8::Local<'s, v8::Object> {
-    if let Some(wrapper) = unsafe { &mut *runtime_ptr }
-        .native_bridge_mut()
-        .cached_live_collection_wrapper(scope, &descriptor)
-    {
+    let kind = descriptor.collection_kind;
+    let bridge = unsafe { &mut *runtime_ptr }.native_bridge_mut();
+    let collection_id = bridge.register_live_collection(descriptor);
+    if let Some(wrapper) = bridge.cached_live_collection_wrapper(scope, collection_id) {
         return wrapper;
     }
-    let wrapper = new_live_collection_wrapper(scope, runtime_ptr, descriptor.clone());
+    let wrapper = instantiate_live_collection_wrapper(scope, runtime_ptr, collection_id, kind);
     unsafe { &mut *runtime_ptr }
         .native_bridge_mut()
-        .cache_live_collection_wrapper(scope, descriptor, wrapper);
+        .cache_live_collection_wrapper(scope, collection_id, wrapper);
     wrapper
 }
 
@@ -527,7 +537,7 @@ fn native_collection_length<'s>(
     let length = if let Ok((runtime_ptr, descriptor)) =
         live_collection_descriptor_from_object(scope, object)
     {
-        descriptor.resolve(unsafe { &*runtime_ptr }).len()
+        descriptor.len(unsafe { &*runtime_ptr })
     } else {
         get_private_value(scope, object, STATIC_COLLECTION_LENGTH_SLOT)
             .and_then(|value| value.number_value(scope))

@@ -82,6 +82,155 @@
   const sheet = new CSSStyleSheet();
   sheet.replaceSync('div {}');
   const rule = sheet.cssRules[0];
+  document.body.append(element);
+  for (const text of [
+    'rgb(calc(100% * 10 / 100) 0 0)',
+    'rgb(calc(90% / 3) 0 0)',
+    'rgb(calc(1e-40 / 1e-40 * 100) 0 0)',
+    'rgb(calc(1e8 - 1 + 3 + 3 - 1e8) 0 0)',
+    'rgb(calc(8.82353% + 0%) 0 0)',
+    'hwb(60 calc(10) 0%)',
+    'hwb(60 min(10, 20) 0%)',
+    'hsl(90 calc(30 * 2) 50%)',
+    'lab(50 calc(90% - 0.25%) 40)',
+    'color(srgb 1e40% 0 0)',
+    'color(srgb calc(1e40% / 1e38 / 2) 0 0)',
+    'oklch(.5 calc(2e38) 90)',
+    'oklch(.5 2e38 90)',
+    'lch(50 calc(1e-42 / 180 * 255) 90)',
+    'lab(50 1e-42% 0)',
+    'hsl(60 0% 8.82353)',
+    'lab(50 92.09% 0)',
+    'oklab(.5 22.57571% 0)',
+    'oklch(.5 calc(0.33798545) 60)',
+  ]) {
+    const value = CSSColorValue.parse(text);
+    element.style.color = '';
+    element.style.color = text;
+    const expected = element.style.color;
+    assert(expected !== '', 'valid CSS ' + text);
+    const computed = getComputedStyle(element).color;
+    for (const [map, style] of [[element.attributeStyleMap, element.style], [rule.styleMap, rule.style]]) {
+      style.color = '';
+      map.set('color', value);
+      assert(style.color === expected, 'unobserved channel ' + text);
+    }
+    String(value);
+    element.style.color = '';
+    element.attributeStyleMap.set('color', value);
+    assert(element.style.color === expected && getComputedStyle(element).color === computed,
+           'observed channel ' + text);
+  }
+  const partial = CSSColorValue.parse('rgb(calc(5 + 10) 20 30)');
+  const blue = partial.b;
+  blue.value = 90;
+  element.attributeStyleMap.set('color', partial);
+  assert(element.style.color === 'rgb(15, 20, 90)', 'a non-leading edit precedes the first write');
+  partial.r.values[0].value = 35;
+  assert(element.style.color === 'rgb(15, 20, 90)' && partial.b === blue, 'first write is independent');
+  rule.styleMap.set('color', partial);
+  assert(rule.style.color === 'rgb(45, 20, 90)', 'subsequent edits preserve the other fields');
+
+  const two = CSSColorValue.parse('rgb(calc(5 + 10) calc(3 + 4) 30)');
+  const replacement = CSS.number(13);
+  two.g = replacement;
+  two.b.value = 60;
+  two.alpha = CSS.percent(50);
+  assert(String(two).includes('13 60 / 50%') && two.g === replacement, 'serialize partially observed fields');
+  element.attributeStyleMap.set('color', two);
+  assert(element.style.color === 'rgba(15, 13, 60, 0.5)', 'replaced expression is never restored');
+
+  const white = CSSColorValue.parse('hwb(60 calc(5 + 5) 0%)');
+  white.w.values[0].values[0].value = 15;
+  element.attributeStyleMap.set('color', white);
+  assert(element.style.color === 'rgb(255, 255, 51)', 'editing a projected sum');
+  white.w.values[1].value = 0.5;
+  element.attributeStyleMap.set('color', white);
+  rule.style.color = 'hwb(60 calc(20 * .5%) 0%)';
+  assert(element.style.color === rule.style.color, 'editing the conversion factor');
+  white.w.values[1].value = 1;
+  element.attributeStyleMap.set('color', white);
+  assert(element.style.color === 'rgb(255, 255, 51)', 'restoring the conversion factor');
+  white.w = new CSSMathProduct(CSS.number(10), CSS.percent(1));
+  rule.style.color = 'hwb(60 calc(10 * 1%) 0%)';
+  element.attributeStyleMap.set('color', white);
+  assert(element.style.color === rule.style.color, 'an authored product keeps both operands');
+
+  const ok = CSSColorValue.parse('oklch(.5 .1 90)');
+  ok.c.value = 20;
+  rule.style.color = 'oklch(.5 20% 90)';
+  element.attributeStyleMap.set('color', ok);
+  assert(element.style.color === rule.style.color, 'editing projected chroma');
+  ok.c = CSSColorValue.parse('lch(50 calc(15 + 15) 90)').c;
+  element.attributeStyleMap.set('color', ok);
+  assert(element.style.color === rule.style.color, 'using chroma in a different reference range');
+  const axes = CSSColorValue.parse('lab(50 .3% .7%)');
+  assert(axes.a.value === .375 && axes.b.value === .875, 'Lab axes retain JS precision');
+
+  const parsed = CSSColorValue.parse('rgb(10% 127.49999 calc(20 + 10) / .25)');
+  assert(parsed.r.unit === 'percent' && parsed.r.value === 10, 'percentage channel');
+  assert(parsed.g.unit === 'number' && parsed.g.value === 127.49999, 'fractional channel');
+  const sum = parsed.b;
+  assert(sum instanceof CSSMathSum && sum.values.length === 2 &&
+         sum.values[0].value === 20 && sum.values[1].value === 10, 'authored operands');
+  assert(parsed.alpha.unit === 'percent' && parsed.alpha.value === 25, 'normalized alpha');
+  const turn = CSSColorValue.parse('hsl(.25turn 50% 40%)').h;
+  assert(turn.unit === 'turn' && turn.value === .25, 'angle unit');
+  for (const [text, key] of [
+    ['hsl(calc(10 + 20) 50% 40%)', 'h'],
+    ['rgb(10% 0 1 / calc(.1 + .2))', 'alpha'],
+    ['lab(50% calc(5% + 5%) 0)', 'a'],
+    ['lch(15 calc(11 + 4) 90)', 'c'],
+    ['color(display-p3 calc(.1 + .2) 0 0)', 0],
+  ]) {
+    const color = CSSColorValue.parse(text);
+    const target = key === 0 ? color.channels : color;
+    const component = target[key];
+    target[key] = component;
+    assert(target[key] === component && component instanceof CSSMathValue, 'valid channel type ' + text);
+    element.style.color = text;
+    const expected = element.style.color;
+    element.style.color = '';
+    element.attributeStyleMap.set('color', color);
+    assert(element.style.color === expected && expected !== '', 'channel conversion ' + text);
+  }
+  const convertedHue = CSSColorValue.parse('hsl(calc(10 + 20) 50% 40%)');
+  convertedHue.h.values[0].values[0].value = 40;
+  element.attributeStyleMap.set('color', convertedHue);
+  assert(element.style.color === 'rgb(153, 153, 51)', 'converted hue retains live operands');
+  const repeated = CSSColorValue.parse('rgb(10 10 10 / 10%)');
+  const fresh = CSSColorValue.parse('rgb(10 10 10 / 10%)');
+  const repeatedUnits = [repeated.r, repeated.g, repeated.b, repeated.alpha, fresh.r];
+  assert(new Set(repeatedUnits).size === repeatedUnits.length, 'color units are independently mutable');
+  repeated.g.value = 20;
+  assert(repeatedUnits.map(v => v.value).join() === '10,20,10,10,10', 'editing a single channel');
+  assert(repeatedUnits.map(v => v.unit).join() === 'number,number,number,percent,number', 'channel units');
+  const missingRgb = CSSColorValue.parse('rgb(none 0% 0%)');
+  assert(missingRgb.r.value === 'none' && missingRgb.alpha.value === 100, 'omitted alpha');
+  throws('SyntaxError', () => CSSColorValue.parse('rgb(10%, 0, 0)'));
+  throws('SyntaxError', () => CSSColorValue.parse('rgb(10% 0 0) red'));
+  const source = 'rgb(127.49999 0 0)';
+  const fractional = CSSColorValue.parse(source);
+  fractional.r.value += .4;
+  for (const [map, style] of [[element.attributeStyleMap, element.style], [rule.styleMap, rule.style]]) {
+    parsed.g.value = 127.49999;
+    sum.values[0].value = 20;
+    map.set('color', parsed);
+    parsed.g.value += .4;
+    sum.values[0].value = 25;
+    assert(style.color === 'rgba(26, 127, 30, 0.25)', 'a write snapshots every channel');
+    map.set('color', parsed);
+    assert(style.color === 'rgba(26, 128, 35, 0.25)', 'a later write sees edits to math leaves');
+    map.set('color', fractional);
+    assert(style.color === 'rgb(128, 0, 0)', 'edits start from the parsed double');
+    style.color = source;
+    assert(style.color === 'rgb(127, 0, 0)', 'CSSOM still resolves RGB channels');
+    assert(map.get('color').constructor === CSSStyleValue, 'ordinary property read');
+  }
+  assert(CSSStyleValue.parse('color', source).constructor === CSSStyleValue &&
+         element.computedStyleMap().get('color').constructor === CSSStyleValue,
+         'only the color parser exposes mutable channels');
+
   const red = CSS.number(127.49999);
   const exact = new CSSRGB(red, 0, 0);
   assert(String(exact).startsWith('rgb(127.5 '), 'public serialization rounds the component');

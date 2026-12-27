@@ -917,9 +917,17 @@ pub(in crate::native_bridge) fn shadow_root_reference_target_setter_function<'s>
         };
         Some(value)
     };
-    let _ = unsafe { &mut *runtime_ptr }
+    let host = unsafe { &mut *runtime_ptr };
+    let effects = host
         .dom_host_mut()
-        .set_shadow_root_reference_target(handle, reference_target);
+        .set_shadow_root_reference_target_effects(handle, reference_target);
+    if !effects.tool_form_changes().is_empty() {
+        crate::context_bootstrap::web_mcp::note_form_changes(
+            scope,
+            host,
+            effects.tool_form_changes(),
+        );
+    }
     rv.set_undefined();
 }
 

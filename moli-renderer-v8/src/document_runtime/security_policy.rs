@@ -344,8 +344,9 @@ impl DocumentRuntime {
                 stylesheet_owners.push(owner);
             }
         }
+        let mut stack = Vec::new();
         for &root in connected_roots {
-            let mut stack = vec![root];
+            stack.push(root);
             while let Some(handle) = stack.pop() {
                 if self.dom_host.node(handle).is_some_and(Node::is_element) {
                     if !checked_attributes.contains(&handle)
@@ -1458,46 +1459,6 @@ impl DocumentRuntime {
         )
     }
 
-    pub(crate) fn inline_script_csp_violation_for_document(
-        &self,
-        document_handle: Option<DomHandle>,
-        document_url: &Url,
-        response_policies: &[ContentSecurityPolicy],
-        response_reporting_endpoints: &ContentSecurityPolicyReportingEndpoints,
-    ) -> Option<DocumentContentSecurityPolicyViolation> {
-        let policies = self.document_content_security_policies_for_optional_document(
-            document_handle,
-            response_policies,
-            response_reporting_endpoints,
-        );
-        document_non_url_policy_violation_from_document_policies(
-            policies,
-            document_url,
-            ContentSecurityPolicyNonUrlKind::DocumentInlineScript,
-            None,
-            ContentSecurityPolicyDisposition::Enforce,
-        )
-    }
-
-    pub(crate) fn inline_script_csp_report_only_violation_for_document(
-        &self,
-        document_url: &Url,
-        response_report_only_policies: &[ContentSecurityPolicy],
-        response_reporting_endpoints: &ContentSecurityPolicyReportingEndpoints,
-    ) -> Option<DocumentContentSecurityPolicyViolation> {
-        let policies = document_response_content_security_policies(
-            response_report_only_policies,
-            response_reporting_endpoints,
-        );
-        document_non_url_policy_violation_from_document_policies(
-            policies,
-            document_url,
-            ContentSecurityPolicyNonUrlKind::DocumentInlineScript,
-            None,
-            ContentSecurityPolicyDisposition::Report,
-        )
-    }
-
     #[cfg(test)]
     pub(crate) fn wasm_eval_csp_violation(&self) -> Option<DocumentContentSecurityPolicyViolation> {
         self.non_url_csp_violation(
@@ -1934,8 +1895,9 @@ impl DocumentRuntime {
     }
 
     pub(crate) fn process_connected_meta_content_security_policies(&self, roots: &[DomHandle]) {
+        let mut stack = Vec::new();
         for &root in roots {
-            let mut stack = vec![root];
+            stack.push(root);
             while let Some(handle) = stack.pop() {
                 if self.dom_host.is_html_element_named(handle, "meta")
                     && let Some(document) = self.dom_host.owner_document_handle(handle)
@@ -3159,14 +3121,20 @@ mod tests {
         let mut runtime = runtime_with_response_csp("script-src 'none'; report-to csp");
         runtime.set_content_security_reporting_endpoints(reporting_endpoints());
 
-        let inline = runtime
-            .inline_script_csp_violation_for_document(
+        let (_, inline) = runtime
+            .inline_script_element_csp_check_for_document(
                 Some(runtime.document_handle()),
                 runtime.document_url(),
                 &["script-src 'none'; report-to csp".into()],
+                &[],
                 &reporting_endpoints(),
+                "run()",
+                ContentSecurityPolicyScriptElementRequest::default(),
             )
-            .expect("inline script should violate script-src none");
+            .into_violations();
+        let [inline] = inline.as_slice() else {
+            panic!("expected one inline script violation");
+        };
         let wasm = runtime
             .wasm_eval_csp_violation()
             .expect("wasm eval should violate script-src none");
@@ -3382,31 +3350,26 @@ mod tests {
     fn csp_response_header_blocks_child_inline_scripts_without_unsafe_inline() {
         let runtime = runtime_for_html("<!doctype html>");
         let document_url = Url::parse("https://example.test/popup.html").unwrap();
-        let blocking_policies = vec!["script-src 'self'".into()];
-        let allowing_policies = vec!["script-src 'unsafe-inline'".into()];
-        let reporting_endpoints = ContentSecurityPolicyReportingEndpoints::default();
-
-        let violation = runtime
-            .inline_script_csp_violation_for_document(
-                None,
-                &document_url,
-                &blocking_policies,
-                &reporting_endpoints,
-            )
-            .expect("child response CSP should block inline script without unsafe-inline");
-
-        assert_eq!(violation.effective_directive, "script-src-elem");
-        assert_eq!(violation.blocked_uri, "inline");
-        assert!(
+        let check = |policies: &[ContentSecurityPolicy]| {
             runtime
-                .inline_script_csp_violation_for_document(
+                .inline_script_element_csp_check_for_document(
                     None,
                     &document_url,
-                    &allowing_policies,
-                    &reporting_endpoints,
+                    policies,
+                    &[],
+                    &ContentSecurityPolicyReportingEndpoints::default(),
+                    "run()",
+                    ContentSecurityPolicyScriptElementRequest::default(),
                 )
-                .is_none()
-        );
+                .into_violations()
+                .1
+        };
+
+        let blocked = check(&["script-src 'self'".into()]);
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].effective_directive, "script-src-elem");
+        assert_eq!(blocked[0].blocked_uri, "inline");
+        assert!(check(&["script-src 'unsafe-inline'".into()]).is_empty());
     }
 
     #[test]

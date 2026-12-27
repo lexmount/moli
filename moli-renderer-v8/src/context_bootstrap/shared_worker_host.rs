@@ -13,7 +13,7 @@ use super::{
     simple_object_event_set_handler,
     worker_host::{
         document_query_encoding_override, is_cross_origin_http_worker_script,
-        materialize_worker_script_source, resolve_worker_script_url, throw_worker_dom_exception,
+        resolve_worker_script_url, throw_worker_dom_exception,
         trusted_worker_script_url_string_or_throw, worker_constructor_base_url,
         worker_creator_secure_context, worker_script_resource_url, worker_script_scheme_can_load,
     },
@@ -589,12 +589,6 @@ fn prepare_shared_worker_script_load(
             "Failed to load shared worker script `{script_url}`: URL scheme `{}` is not allowed.",
             script_url.scheme()
         )));
-    }
-    if let Some(source) = materialize_worker_script_source(script_url)? {
-        return Ok(SharedWorkerScriptLoad::ready(
-            script_url.to_string(),
-            source,
-        ));
     }
     if is_cross_origin_http_worker_script(base_url, script_url) {
         return Ok(SharedWorkerScriptLoad::failure(format!(

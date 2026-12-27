@@ -143,7 +143,12 @@ pub(super) fn meta_refresh_navigations_from_mutation(
 ) -> Vec<MetaRefreshMutationCandidate> {
     let document_handle = dom_host.document_handle();
     let mut handles = Vec::new();
+    // Insertion effects also describe additions to detached containers.
+    // Attaching the container will scan its descendants at that point.
     for &root in effects.tree().connected_roots() {
+        if !dom_host.is_connected(root) {
+            continue;
+        }
         for handle in dom_host.elements_by_tag_name_ns(
             root,
             Some("http://www.w3.org/1999/xhtml"),

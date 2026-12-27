@@ -76,16 +76,19 @@ pub(crate) fn queue_parser_details_toggle_event(
     }
 }
 
-pub(crate) fn queue_parser_details_toggle_events_in_subtree(
+pub(crate) fn queue_parser_details_toggle_events_in_subtrees(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
-    root: DomHandle,
+    roots: &[DomHandle],
 ) {
-    let mut stack = vec![root];
-    while let Some(handle) = stack.pop() {
-        queue_parser_details_toggle_event(scope, runtime_ptr, handle);
-        let runtime = unsafe { &*runtime_ptr };
-        stack.extend(runtime.dom_host().child_handles(handle));
+    let mut stack = Vec::new();
+    for &root in roots {
+        stack.push(root);
+        while let Some(handle) = stack.pop() {
+            queue_parser_details_toggle_event(scope, runtime_ptr, handle);
+            let runtime = unsafe { &*runtime_ptr };
+            stack.extend(runtime.dom_host().child_handles(handle));
+        }
     }
 }
 

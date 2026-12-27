@@ -14,8 +14,8 @@ use crate::dom::native::{
     Attribute, DomHost, DomMutationEffects, NativeDom, NativeNodeId, NodeData,
 };
 use crate::frame_owner_model::{
-    ChildDocumentModulatorStore, DocumentId, FrameDocumentTaskOwner, FrameOwnerStore, FrameRealmId,
-    FrameScriptJob, FrameScriptJobKind,
+    DocumentId, FrameDocumentTaskOwner, FrameOwnerStore, FrameRealmId, FrameScriptJob,
+    FrameScriptJobKind,
 };
 use crate::inspector_microtasks::with_scoped_inspector_microtasks;
 use crate::inspector_session::dispatch_with_runtime_defaults;
@@ -980,7 +980,6 @@ pub(super) struct ScriptVm {
     page_isolated_world_contexts: PageIsolatedWorldRegistry,
     child_frame_realm_store: child_frame_realm::ChildFrameRealmStore,
     prebootstrapped_child_default_contexts: SharedPrebootstrappedChildDefaultContexts,
-    child_document_modulator_store: ChildDocumentModulatorStore,
     root_frame_id: Option<String>,
     // `PageScriptHost` stores a non-owning pointer into `document_runtime`, so it
     // must be dropped before the runtime field during normal Rust field teardown.
@@ -2553,7 +2552,6 @@ impl ScriptVmDefaultWorldBootstrap {
             page_isolated_world_contexts: PageIsolatedWorldRegistry::new(),
             child_frame_realm_store: child_frame_realm::ChildFrameRealmStore::default(),
             prebootstrapped_child_default_contexts,
-            child_document_modulator_store: ChildDocumentModulatorStore::default(),
             root_frame_id,
             document_runtime: ScriptVmDocumentRuntimeOwner::new(document_runtime),
             _context_host: context_host,

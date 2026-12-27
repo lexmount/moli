@@ -30,7 +30,8 @@ use moli_svg::{
 use style::properties::{ComputedValues, LonghandId};
 use style::values::{
     computed::{
-        Image, SVGPaint, SVGPaintKind, VectorEffect, basic_shape::ClipPath as ComputedClipPath,
+        Filter, Image, SVGPaint, SVGPaintKind, VectorEffect,
+        basic_shape::ClipPath as ComputedClipPath, url::ComputedUrl,
     },
     generics::svg::SVGPaintFallback,
 };
@@ -310,11 +311,11 @@ fn collect_svg_root<S: SvgLayoutSource>(
     } else {
         None
     };
-    // The inline SVG box applies CSS filters, opacity and transforms.
-    // An image viewport owns those effects along with its SVG references.
+    // The SVG scene resolves standalone filter references. The inline CSS
+    // box owns filter functions, whereas an image viewport owns both.
     let effects = if matches!(computed.clone_clip_path(), ComputedClipPath::Url(_))
-        || svg_filter_attribute(reads, root, computed).is_some()
-        || (image && !computed.clone_filter().0.is_empty())
+        || svg_filter_url(computed).is_some()
+        || (image && !computed.get_effects().filter.0.is_empty())
     {
         let effects = collector.clip_and_filter(root, computed, viewport, bounds()?, image);
         (effects.clip.is_some() || effects.filter.is_some()).then(|| Box::new(effects))
@@ -1513,13 +1514,6 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         Some((!definitions.is_empty()).then(|| Arc::new(SvgShapeMarkers { definitions, order })))
     }
 
-    fn has_svg_effects(&self, element: S::NodeId, computed: &ComputedValues) -> bool {
-        !matches!(computed.clone_clip_path(), ComputedClipPath::None)
-            || has_mask(computed)
-            || !computed.clone_filter().0.is_empty()
-            || svg_filter_attribute(self.reads, element, computed).is_some()
-    }
-
     fn effects(
         &mut self,
         element: S::NodeId,
@@ -1528,7 +1522,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         depth: usize,
         bounds: impl FnOnce() -> Option<moli_svg::SvgGeometryBox>,
     ) -> Option<Option<Box<SvgEffects>>> {
-        if self.purpose == SvgPurpose::Geometry || !self.has_svg_effects(element, computed) {
+        if self.purpose == SvgPurpose::Geometry || !has_svg_effects(computed) {
             return Some(None);
         }
         let Some(bounds) = bounds() else {
@@ -1557,10 +1551,11 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         apply_css_filter: bool,
     ) -> SvgEffects {
         let clip = self.clip_path(element, computed, viewport, bounds);
-        // Presentation attributes can reference an SVG filter even though
-        // Stylo currently only accepts filter functions in the CSS property.
-        let filter = match svg_filter_attribute(self.reads, element, computed) {
-            Some(reference) => svg_filter(self.reads, element, reference, viewport, bounds),
+        let filter = match svg_filter_url(computed) {
+            Some(url) => {
+                computed_svg_url_target(self.reads, element, computed, url, LonghandId::Filter)
+                    .and_then(|source| svg_filter(self.reads, source, viewport, bounds))
+            }
             None if apply_css_filter => svg_css_filter(computed, viewport, bounds),
             None => None,
         };
@@ -1739,17 +1734,17 @@ pub fn clips_svg_overflow(style: &ComputedValues) -> bool {
     style.clone_overflow_x() != Overflow::Visible || style.clone_overflow_y() != Overflow::Visible
 }
 
-pub(super) fn svg_filter_attribute<'a, S: SvgLayoutSource>(
-    reads: &'a S,
-    handle: S::NodeId,
-    computed: &ComputedValues,
-) -> Option<&'a str> {
-    reads
-        .attribute(handle, "", "filter")
-        .filter(|value| !value.trim().eq_ignore_ascii_case("none"))
-        .filter(|_| {
-            !reads.computed_style_overrides_presentation_attribute(computed, LonghandId::Filter)
-        })
+fn has_svg_effects(style: &ComputedValues) -> bool {
+    !matches!(style.clone_clip_path(), ComputedClipPath::None)
+        || has_mask(style)
+        || !style.get_effects().filter.0.is_empty()
+}
+
+fn svg_filter_url(style: &ComputedValues) -> Option<&ComputedUrl> {
+    match &style.get_effects().filter.0[..] {
+        [Filter::Url(url)] => Some(url),
+        _ => None,
+    }
 }
 
 pub(super) fn has_mask(style: &ComputedValues) -> bool {

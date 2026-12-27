@@ -126,6 +126,7 @@ impl ScriptVm {
         if let Some((_child_handle, task_owner, realm_id)) = document_owner.child_parts() {
             let owner = task_owner.document_owner();
             let followup = self
+                .document_runtime
                 .child_document_modulator_store
                 .dynamic_import_ready_followup(
                     owner,

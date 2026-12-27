@@ -226,20 +226,17 @@ fn subtree_contains_manifest_link(
     dom_host: &DomHost,
     root: crate::document_runtime::DomHandle,
 ) -> bool {
-    let mut stack = vec![root];
-    while let Some(handle) = stack.pop() {
-        if dom_host
-            .node(handle)
-            .and_then(crate::dom::native::Node::as_element)
-            .filter(|element| element.local_name().eq_ignore_ascii_case("link"))
-            .and_then(|element| element.attribute("rel"))
-            .is_some_and(rel_contains_manifest)
-        {
-            return true;
-        }
-        stack.extend(dom_host.child_handles(handle));
-    }
-    false
+    dom_host
+        .dom()
+        .light_subtree_handles(root, true)
+        .any(|handle| {
+            dom_host
+                .node(handle)
+                .and_then(crate::dom::native::Node::as_element)
+                .filter(|element| element.local_name().eq_ignore_ascii_case("link"))
+                .and_then(|element| element.attribute("rel"))
+                .is_some_and(rel_contains_manifest)
+        })
 }
 
 fn rel_contains_manifest(value: &str) -> bool {

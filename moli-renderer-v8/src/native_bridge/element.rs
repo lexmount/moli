@@ -190,8 +190,7 @@ use activation::navigate_form_target_browsing_context;
 #[cfg(feature = "devtools")]
 pub(crate) use activation::perform_text_input;
 pub(crate) use activation::{
-    SpecialBrowsingContextTarget, navigate_existing_browsing_context_target,
-    navigate_named_iframe_target,
+    SpecialBrowsingContextTarget, navigate_existing_browsing_context_target, navigate_iframe_target,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use activation::{
@@ -266,7 +265,7 @@ use details_dialog::{
 pub(crate) use details_dialog::{
     perform_dialog_escape_default_action_for_dispatched_event,
     queue_details_toggle_event_for_attribute_change, queue_parser_details_toggle_event,
-    queue_parser_details_toggle_events_in_subtree,
+    queue_parser_details_toggle_events_in_subtrees,
 };
 use event_handlers::install_global_event_handler_template_bindings as install_global_event_handler_templates_for_owner;
 pub(crate) use event_handlers::{
@@ -378,13 +377,12 @@ pub(super) use forms::{
     input_webkitdirectory_setter_function, input_width_getter_function,
     input_width_setter_function, interest_for_element_getter_function,
     interest_for_element_setter_function, label_activation_control_handle,
-    label_control_getter_function, label_control_handle, label_form_getter_function,
-    label_html_for_getter_function, label_html_for_setter_function,
-    label_receives_programmatic_focus, legend_form_getter_function, meter_high_getter_function,
-    meter_high_setter_function, meter_low_getter_function, meter_low_setter_function,
-    meter_max_getter_function, meter_max_setter_function, meter_min_getter_function,
-    meter_min_setter_function, meter_optimum_getter_function, meter_optimum_setter_function,
-    meter_value_getter_function, meter_value_setter_function,
+    label_control_getter_function, label_form_getter_function, label_html_for_getter_function,
+    label_html_for_setter_function, label_receives_programmatic_focus, legend_form_getter_function,
+    meter_high_getter_function, meter_high_setter_function, meter_low_getter_function,
+    meter_low_setter_function, meter_max_getter_function, meter_max_setter_function,
+    meter_min_getter_function, meter_min_setter_function, meter_optimum_getter_function,
+    meter_optimum_setter_function, meter_value_getter_function, meter_value_setter_function,
     option_default_selected_getter_function, option_default_selected_setter_function,
     option_disabled_getter_function, option_disabled_setter_function, option_form_getter_function,
     option_index_getter_function, option_label_getter_function, option_label_setter_function,
@@ -422,7 +420,7 @@ pub(super) use forms::{
     textarea_type_getter_function, textarea_value_getter_function, textarea_value_setter_function,
     textarea_wrap_getter_function, textarea_wrap_setter_function,
 };
-pub(crate) use forms::{control_label_handles, v8_pattern_is_usable};
+pub(crate) use forms::{control_label_handles, label_control_handle, v8_pattern_is_usable};
 pub(crate) use forms::{
     dispatch_text_control_event, is_text_control, is_text_control_user_editable,
     queue_text_control_selection_change_event, replace_text_control_selection,

@@ -71,6 +71,7 @@ impl DomHost {
             connected_shadow_roots_cache: RefCell::new(None),
             manual_slot_assignments: RefCell::new(HashMap::new()),
             child_browsing_context_host_candidates: RefCell::new(Vec::new()),
+            declarative_tool_forms: HashSet::new(),
             svg_use_candidates: RefCell::new(None),
             shadow_disabled_custom_element_definitions: RefCell::new(HashSet::new()),
             element_focus: Cell::default(),
@@ -334,41 +335,12 @@ impl DomHost {
         }
     }
 
-    pub(super) fn record_query_index_candidates_in_subtree(&self, root: DomHandle) {
-        self.record_query_index_candidates_in_subtrees(std::slice::from_ref(&root));
-    }
-
-    pub(super) fn record_query_index_candidates_in_subtrees(&self, roots: &[DomHandle]) {
-        if self.id_index.borrow().is_none()
-            && self.name_index.borrow().is_none()
-            && !self.element_query_index.borrow().has_materialized_index()
-        {
+    pub(super) fn record_named_index_candidates_in_subtree(&self, root: DomHandle) {
+        if self.id_index.borrow().is_none() && self.name_index.borrow().is_none() {
             return;
         }
-        // A parser normally links a fresh leaf. Keep materialized indexes
-        // complete without allocating a traversal stack for each such splice.
-        if let [root] = roots
-            && let Some(node) = self.node(*root)
-            && node.first_child().is_none()
-        {
-            if node.as_element().is_some() {
-                self.record_named_index_candidate(*root);
-                self.record_element_query_index_candidate(*root);
-            }
-            return;
-        }
-        let mut stack = roots.iter().rev().copied().collect::<Vec<_>>();
-        while let Some(handle) = stack.pop() {
-            let Some(node) = self.node(handle) else {
-                continue;
-            };
+        for handle in self.dom.light_subtree_handles(root, true) {
             self.record_named_index_candidate(handle);
-            self.record_element_query_index_candidate(handle);
-            let mut child = node.first_child();
-            while let Some(handle) = child {
-                stack.push(handle);
-                child = self.next_sibling(handle);
-            }
         }
     }
 
@@ -379,15 +351,16 @@ impl DomHost {
         if let Some(index) = self.id_index.borrow_mut().as_mut() {
             let previous = index.value_by_handle.get(&handle).map(AsRef::as_ref);
             let current = element.id();
-            if previous != current
-                && let Some(document) = self.layout_document_for_mutation_target(handle)
-                && let Some(scope) = self.author_tree_scope(handle)
-            {
-                for id in previous.into_iter().chain(current) {
-                    self.record_tracked_svg_id(document, scope, id);
+            if previous != current {
+                if let Some(document) = self.layout_document_for_mutation_target(handle)
+                    && let Some(scope) = self.author_tree_scope(handle)
+                {
+                    for id in previous.into_iter().chain(current) {
+                        self.record_tracked_svg_id(document, scope, id);
+                    }
                 }
+                Self::update_named_element_index(index, handle, current);
             }
-            Self::update_named_element_index(index, handle, current);
         }
         if let Some(index) = self.name_index.borrow_mut().as_mut() {
             Self::update_named_element_index(index, handle, element.name_attribute());
@@ -428,6 +401,8 @@ impl DomHost {
         }
     }
 
+    // Tag indexes cover the entire arena. Allocation registers a candidate once,
+    // and queries check its current tree scope and order after moves or adoption.
     pub(super) fn record_element_query_index_candidate(&self, handle: DomHandle) {
         let Some(element) = self.node(handle).and_then(Node::as_element) else {
             return;
@@ -463,6 +438,7 @@ impl DomHost {
                 {
                     queries.forget_materialized(handle, element);
                 }
+                self.declarative_tool_forms.remove(&handle);
                 if let Some(candidates) = &mut *svg_uses {
                     candidates.swap_remove(&handle);
                 }
@@ -486,7 +462,7 @@ impl DomHost {
 
     pub fn mark_subtree_connected_preserving_owner_document(&mut self, root: DomHandle) {
         self.forget_tracked_svg_id_changes();
-        self.record_query_index_candidates_in_subtree(root);
+        self.record_named_index_candidates_in_subtree(root);
         let mut touched_shadow_root = false;
         let mut touched_documents = HashSet::new();
         let mut stylesheet_owners = Vec::new();
@@ -495,6 +471,9 @@ impl DomHost {
             let owner_document = self.node(handle).and_then(Node::owner_document);
             if let Some(node) = self.node_mut(handle) {
                 node.set_tree_scope(owner_document, true, true);
+            }
+            if self.is_html_element_named(handle, "form") {
+                self.refresh_tool_form_candidate(handle);
             }
             if self.shadow_root_handle(handle).is_some() {
                 if let Some(document) = self.tree_scope_owner_document_for_shadow_host(handle) {
@@ -531,6 +510,7 @@ impl DomHost {
             if let Some(node) = self.node_mut(handle) {
                 node.set_tree_scope(owner_document, false, false);
             }
+            self.declarative_tool_forms.remove(&handle);
             if self.shadow_root_handle(handle).is_some() {
                 if let Some(document) = self.tree_scope_owner_document_for_shadow_host(handle) {
                     touched_documents.insert(document);
@@ -1059,6 +1039,33 @@ impl DomHost {
         self.element_handle_in_subtree(root, |element| element.id() == Some(id))
     }
 
+    /// Visit all current targets of one ID without sorting duplicates or
+    /// materializing the unrelated name index.
+    pub(super) fn visit_id_candidates_in_tree_scope(
+        &self,
+        root: DomHandle,
+        id: &str,
+        mut visit: impl FnMut(DomHandle),
+    ) {
+        if id.is_empty() {
+            return;
+        }
+        self.ensure_id_index();
+        let index = self.id_index.borrow();
+        if let Some(candidates) = index
+            .as_ref()
+            .and_then(|index| index.handles_by_value.get(id))
+        {
+            for &candidate in candidates.iter() {
+                if self.root_node_handle(candidate) == Some(root)
+                    && self.element(candidate).and_then(Element::id) == Some(id)
+                {
+                    visit(candidate);
+                }
+            }
+        }
+    }
+
     /// Looks up an ID in a Document or ShadowRoot using the arena's shared
     /// candidates. DOM tree order resolves duplicates within that scope.
     pub fn element_handle_by_id_in_tree_scope(
@@ -1584,12 +1591,9 @@ impl DomHost {
     ) -> DomHandle {
         let is_child_browsing_context_host_candidate =
             is_html_frame_owner_candidate(element.local_name(), element.namespace());
-        let node_id = self
-            .dom
-            .allocate_element_for_document(document_handle, element);
-        if let Some(node) = self.node_mut(node_id) {
-            node.set_parser_created(parser_created);
-        }
+        let node_id =
+            self.dom
+                .allocate_element_for_document(document_handle, element, parser_created);
         self.record_element_query_index_candidate(node_id);
         if is_child_browsing_context_host_candidate {
             let mut candidates = self.child_browsing_context_host_candidates.borrow_mut();
@@ -1693,15 +1697,18 @@ impl DomHost {
             });
     }
 
-    fn initialize_element_candidates(&self) {
-        let mut frames = self.child_browsing_context_host_candidates.borrow_mut();
-        let mut uses = self.svg_use_candidates.borrow_mut();
+    fn initialize_element_candidates(&mut self) {
+        let frames = self.child_browsing_context_host_candidates.get_mut();
+        let uses = self.svg_use_candidates.get_mut();
         for node in self.dom.nodes() {
             let Some(element) = node.as_element() else {
                 continue;
             };
             if is_html_frame_owner_candidate(element.local_name(), element.namespace()) {
                 frames.push(node.id());
+            }
+            if node.flags().connected() && element.is_declarative_tool_form() {
+                self.declarative_tool_forms.insert(node.id());
             }
             if element.is_svg_element("use") {
                 uses.get_or_insert_with(Default::default).insert(node.id());
@@ -1724,12 +1731,10 @@ impl DomHost {
     }
 
     pub(super) fn record_inserted_subtree_candidates_in_subtrees(
-        &self,
+        &mut self,
         roots: &[DomHandle],
     ) -> Vec<DomHandle> {
-        let record_query_candidates = self.id_index.borrow().is_some()
-            || self.name_index.borrow().is_some()
-            || self.element_query_index.borrow().has_materialized_index();
+        let record_names = self.id_index.borrow().is_some() || self.name_index.borrow().is_some();
         let mut shadow_hosts = Vec::new();
         let mut stack = roots
             .iter()
@@ -1737,9 +1742,8 @@ impl DomHost {
             .map(|&root| (root, true))
             .collect::<Vec<_>>();
         while let Some((handle, record_candidates)) = stack.pop() {
-            if record_candidates && record_query_candidates {
+            if record_candidates && record_names {
                 self.record_named_index_candidate(handle);
-                self.record_element_query_index_candidate(handle);
             }
             if record_candidates && let Some(element) = self.node(handle).and_then(Node::as_element)
             {
@@ -1748,6 +1752,9 @@ impl DomHost {
                     element.local_name(),
                     element.namespace(),
                 );
+                if element.is_html_form() {
+                    self.refresh_tool_form_candidate(handle);
+                }
             }
             if self.shadow_root_handle(handle).is_some() {
                 shadow_hosts.push(handle);
@@ -1893,7 +1900,8 @@ impl DomHost {
         host: DomHandle,
         init: ShadowRootInit,
     ) -> Option<DomHandle> {
-        self.attach_shadow_root_with_init_internal(host, init, false)
+        self.attach_shadow_root_with_init_effects(host, init)
+            .map(|(root, _)| root)
     }
 
     pub fn attach_shadow_root_with_init_effects(
@@ -1902,8 +1910,7 @@ impl DomHost {
         init: ShadowRootInit,
     ) -> Option<(DomHandle, DomMutationEffects)> {
         let focus_before = self.focus_before_tree_change(host, std::slice::from_ref(&host));
-        let root = self.attach_shadow_root_with_init(host, init)?;
-        let mut effects = DomMutationEffects::changed();
+        let (root, mut effects) = self.attach_shadow_root_with_init_internal(host, init, false)?;
         self.finish_focus_tree_change(focus_before, false, &mut effects);
         Some((root, effects))
     }
@@ -1914,6 +1921,7 @@ impl DomHost {
         init: ShadowRootInit,
     ) -> Option<DomHandle> {
         self.attach_shadow_root_with_init_internal(host, init, true)
+            .map(|(root, _)| root)
     }
 
     fn attach_shadow_root_with_init_internal(
@@ -1921,7 +1929,7 @@ impl DomHost {
         host: DomHandle,
         init: ShadowRootInit,
         declarative: bool,
-    ) -> Option<DomHandle> {
+    ) -> Option<(DomHandle, DomMutationEffects)> {
         let element = self.node(host).and_then(Node::as_element)?;
         if !can_host_shadow_root(element) {
             return None;
@@ -1934,14 +1942,19 @@ impl DomHost {
         };
         if let Some((existing_root, existing_init, existing_declarative)) = existing_shadow_root {
             if !declarative && existing_declarative && existing_init.mode() == init.mode() {
+                // Claiming a declarative root disconnects its children just like
+                // explicit removals, even if the caller immediately refills it.
+                let mut effects = DomMutationEffects::changed();
                 for child in self.dom.child_ids(existing_root).collect::<Vec<_>>() {
-                    let _ = self.remove_child(existing_root, child);
+                    effects.merge_distinct_child_removal(
+                        self.remove_child_effects(existing_root, child),
+                    );
                 }
                 if let Some(state) = self.shadow_roots_by_host.borrow_mut().get_mut(&host) {
                     state.declarative = false;
                 }
                 self.update_shadow_root_binding_version(false);
-                return Some(existing_root);
+                return Some((existing_root, effects));
             }
             return None;
         }
@@ -1956,7 +1969,7 @@ impl DomHost {
                 available_to_element_internals: declarative,
             },
         );
-        Some(root)
+        Some((root, DomMutationEffects::changed()))
     }
 
     pub(super) fn bind_shadow_root(&mut self, host: DomHandle, state: ShadowRootState) {
@@ -2142,12 +2155,17 @@ impl DomHost {
         while let Some((handle, owner_document, connected)) = stack.pop() {
             // A detached shadow tree may have lost its frame candidates to
             // compaction. Restore them during the existing connection walk.
-            if connected && let Some(element) = self.node(handle).and_then(Node::as_element) {
+            if !connected {
+                self.declarative_tool_forms.remove(&handle);
+            } else if let Some(element) = self.node(handle).and_then(Node::as_element) {
                 self.record_child_browsing_context_host_candidate_if_needed(
                     handle,
                     element.local_name(),
                     element.namespace(),
                 );
+                if element.is_html_form() {
+                    self.refresh_tool_form_candidate(handle);
+                }
             }
 
             stack.extend(

@@ -11,6 +11,8 @@ type NameIndex = NameMap<IndexSet<DomHandle>>;
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct ElementQueryIndex {
+    #[cfg(test)]
+    registration_count: usize,
     qualified_names: OnceCell<NameIndex>,
     namespace_local_names: OnceCell<NameMap<NameIndex>>,
 }
@@ -21,6 +23,10 @@ impl ElementQueryIndex {
     }
 
     pub(super) fn record_materialized(&mut self, handle: DomHandle, element: &Element) {
+        #[cfg(test)]
+        {
+            self.registration_count += 1;
+        }
         if let Some(index) = self.qualified_names.get_mut() {
             record_qualified_name(index, handle, element);
         }
@@ -196,20 +202,10 @@ impl ElementQueryScope {
 
 impl DomHost {
     pub fn script_handles_in_light_subtree(&self, root: DomHandle) -> Vec<DomHandle> {
-        if self.node(root).is_none() {
-            return Vec::new();
-        }
-        let mut handles = Vec::new();
-        let mut stack = vec![root];
-        while let Some(handle) = stack.pop() {
-            if self.node(handle).is_some_and(Node::is_script_element) {
-                handles.push(handle);
-            }
-            let mut children = self.child_handles(handle).collect::<Vec<_>>();
-            children.reverse();
-            stack.extend(children);
-        }
-        handles
+        self.dom
+            .light_subtree_handles(root, true)
+            .filter(|&handle| self.is_script_element(handle))
+            .collect()
     }
 
     pub fn html_elements_by_local_name_in_document_tree_order(
@@ -990,6 +986,44 @@ mod tests {
     }
 
     #[test]
+    fn declarative_tool_candidates_follow_attributes_and_shadow_connectivity() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let root = host.create_element("section");
+        assert!(host.append_child(document, root));
+        let shadow = host.attach_shadow_root(root, "closed").unwrap();
+        let form = host.create_element("form");
+        assert!(host.append_child(shadow, form));
+        assert!(host.set_attribute(form, "toolname", "search"));
+        assert!(host.declarative_tool_forms(document).is_empty());
+
+        host.add_attrs_if_missing_for_parser(
+            form,
+            vec![crate::native::Attribute::new(
+                "tooldescription".to_owned(),
+                String::new(),
+                None,
+                "Search".to_owned(),
+            )],
+        );
+        assert_eq!(host.declarative_tool_forms(document), vec![form]);
+        assert!(host.remove_child(document, root));
+        assert!(host.declarative_tool_forms(document).is_empty());
+        assert!(host.append_child(document, root));
+        assert_eq!(host.declarative_tool_forms(document), vec![form]);
+        let clone = host.clone_node(form, false).unwrap();
+        assert!(host.remove_attribute(form, "toolname"));
+        assert!(host.declarative_tool_forms(document).is_empty());
+        assert!(host.append_child(root, clone));
+        assert_eq!(host.declarative_tool_forms(document), vec![clone]);
+        assert!(host.remove_child(root, clone));
+        assert!(host.set_attribute(form, "toolname", "lookup"));
+        assert_eq!(host.declarative_tool_forms(document), vec![form]);
+        assert!(host.remove_attribute(form, "tooldescription"));
+        assert!(host.declarative_tool_forms(document).is_empty());
+    }
+
+    #[test]
     fn light_subtree_membership_stops_on_a_cyclic_parent_chain() {
         let mut host = test_host();
         let root = host.create_element("section");
@@ -1322,6 +1356,52 @@ mod tests {
         assert_eq!(
             host.cached_elements_by_tag_name_in_html_document(document, "parser:late", true, true,),
             vec![parser_created]
+        );
+    }
+
+    #[test]
+    fn parser_fragment_moves_do_not_register_tag_candidates_again() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let root = host.create_element("main");
+        assert!(host.append_child(document, root));
+        let fragment = host.create_document_fragment();
+        assert!(
+            host.elements_by_tag_name_ns(document, Some("urn:query"), "item", false)
+                .is_empty()
+        );
+        assert!(
+            host.cached_elements_by_tag_name_in_html_document(document, "p:item", false, true)
+                .is_empty()
+        );
+        assert_eq!(host.element_handle_by_id("entry"), None);
+        let before = host.element_query_index.borrow().registration_count;
+        let item = host.create_parser_element_without_attributes_for_document(
+            document,
+            "item".into(),
+            "urn:query".into(),
+            Some("p".into()),
+        );
+        assert!(host.set_attribute(item, "id", "entry"));
+        assert!(host.append_detached_parser_child(fragment, item));
+        assert!(host.append_child(root, fragment));
+        assert_eq!(host.element_handle_by_id("entry"), Some(item));
+        assert!(host.remove_child(root, item));
+        assert_eq!(host.element_handle_by_id("entry"), None);
+        assert!(host.append_child_without_mutation_effects(fragment, item));
+        assert_eq!(
+            host.elements_by_tag_name_ns(fragment, Some("urn:query"), "item", false),
+            vec![item]
+        );
+        assert!(host.append_child(root, fragment));
+        assert_eq!(
+            host.cached_elements_by_tag_name_in_html_document(document, "p:item", false, true),
+            vec![item]
+        );
+        assert_eq!(host.element_handle_by_id("entry"), Some(item));
+        assert_eq!(
+            host.element_query_index.borrow().registration_count,
+            before + 1
         );
     }
 

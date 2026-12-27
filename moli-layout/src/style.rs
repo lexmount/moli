@@ -16,10 +16,7 @@ use style::{
     properties::ComputedValues,
     properties::generated::longhands::position::computed_value::T as StyloPosition,
     properties::generated::longhands::scrollbar_width::computed_value::T as StyloScrollbarWidth,
-    properties::generated::longhands::{
-        direction::computed_value::T as StyloDirection,
-        unicode_bidi::computed_value::T as StyloUnicodeBidi,
-    },
+    properties::generated::longhands::unicode_bidi::computed_value::T as StyloUnicodeBidi,
     servo_arc::Arc as ServoArc,
     values::{
         computed::{
@@ -127,8 +124,8 @@ impl LayoutWritingMode {
     const fn from_stylo(value: StyloWritingMode) -> Self {
         match value {
             StyloWritingMode::HorizontalTb => Self::HorizontalTb,
-            StyloWritingMode::VerticalRl => Self::VerticalRl,
-            StyloWritingMode::VerticalLr => Self::VerticalLr,
+            StyloWritingMode::VerticalRl | StyloWritingMode::SidewaysRl => Self::VerticalRl,
+            StyloWritingMode::VerticalLr | StyloWritingMode::SidewaysLr => Self::VerticalLr,
         }
     }
 
@@ -622,9 +619,17 @@ impl ResolvedLayoutStyle {
             TextAlignKeyword::Center | TextAlignKeyword::MozCenter => parley::Alignment::Center,
             TextAlignKeyword::Justify => parley::Alignment::Justify,
         };
-        let direction = match computed.clone_direction() {
-            StyloDirection::Ltr => InlineDirection::Ltr,
-            StyloDirection::Rtl => InlineDirection::Rtl,
+        // Sideways-lr reverses the vertical inline axis even in an LTR context.
+        let mode = computed.writing_mode;
+        let forward = if mode.is_vertical() {
+            mode.is_inline_tb()
+        } else {
+            mode.is_bidi_ltr()
+        };
+        let direction = if forward {
+            InlineDirection::Ltr
+        } else {
+            InlineDirection::Rtl
         };
         let writing_mode = LayoutWritingMode::from_stylo(computed.clone_writing_mode());
         let unicode_bidi = match computed.clone_unicode_bidi() {
@@ -2275,7 +2280,7 @@ fn classify_display(computed: &ComputedValues) -> LayoutDisplay {
         }
         match inside {
             DisplayInside::None | DisplayInside::Contents => LayoutDisplay::Block,
-            DisplayInside::Flow => match outside {
+            DisplayInside::Flow | DisplayInside::Math => match outside {
                 DisplayOutside::Inline => LayoutDisplay::Inline,
                 DisplayOutside::TableCaption => LayoutDisplay::TableCaption,
                 DisplayOutside::None | DisplayOutside::Block | DisplayOutside::InternalTable => {

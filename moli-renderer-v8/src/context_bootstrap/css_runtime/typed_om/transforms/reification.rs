@@ -64,6 +64,7 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn snapshot<'s>(
 pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_native<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: &TransformValue,
+    factory: &mut values::StyleValueFactory<'s>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let ops = value
         .iter()
@@ -71,16 +72,17 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_native<'s>(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| crate::util::throw_range_error(scope, "CSS transform is too large"))
         .ok()?;
-    from_specified(scope, &ops)
+    from_specified(scope, &ops, factory)
 }
 
 pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_specified<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: &[Op],
+    factory: &mut values::StyleValueFactory<'s>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let mut components = Vec::with_capacity(value.len());
     for op in value {
-        let mut read = |v: &Expression| math::from_expression(scope, v, false);
+        let mut read = |v: &Expression| factory.expression(scope, v, false);
         let (kind, is_2d, items) = match op {
             Op::Translate(x, y, z) | Op::Scale(x, y, z) => {
                 let translate = matches!(op, Op::Translate(..));
@@ -94,8 +96,8 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_specified<'s>(
                     read(y)?,
                     match z {
                         Some(z) => read(z)?,
-                        None if translate => values::unit_value(scope, 0., "px".into()),
-                        None => values::unit_value(scope, 1., "number".into()),
+                        None if translate => factory.unit(scope, 0., "px")?,
+                        None => factory.unit(scope, 1., "number")?,
                     },
                 ];
                 (kind, z.is_none(), items)
@@ -105,9 +107,9 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_specified<'s>(
                 let args = match axis {
                     Some(axis) => vec![read(&axis[0])?, read(&axis[1])?, read(&axis[2])?, angle],
                     None => vec![
-                        values::unit_value(scope, 0., "number".into()),
-                        values::unit_value(scope, 0., "number".into()),
-                        values::unit_value(scope, 1., "number".into()),
+                        factory.unit(scope, 0., "number")?,
+                        factory.unit(scope, 0., "number")?,
+                        factory.unit(scope, 1., "number")?,
                         angle,
                     ],
                 };

@@ -264,3 +264,130 @@ async fn markdown_shadow_strip_options_preserve_live_controls_and_attributes() {
         }
     }).await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn markdown_panel_follows_computed_display_across_slots_and_hosts() {
+    run_page_vm_async_test(async move {
+        let mut page = test_page_vm();
+        page.vm_mut()
+            .eval(
+                r#"
+            document.body.innerHTML = `<x-panel role="tabpanel">
+                <span slot="first">Ada</span><span slot="last">Lovelace</span>
+                <a slot="link" href="/docs">Guide</a>
+                <article hidden="until-found" style="visibility:visible">Note</article>
+                <p hidden>Draft</p>
+            </x-panel><p>Outside</p>`;
+            const host = document.querySelector("x-panel");
+            const shadow = host.attachShadow({mode:"closed"});
+            shadow.innerHTML = `<style>.inactive { display:none }</style>
+                <section class="inactive">
+                    <h2><slot name="first"></slot> <slot name="last"></slot></h2>
+                    <p><slot name="link"></slot></p><slot></slot>
+                </section>`;
+            const wrapper = shadow.querySelector("section");
+        "#,
+            )
+            .unwrap();
+        for strip_css in [false, true] {
+            assert_eq!(page.render_markdown(options(strip_css)), "Outside");
+        }
+        page.vm_mut().eval("wrapper.className = ''").unwrap();
+        let visible = "## Ada Lovelace\n\n[Guide](https://example.com/docs)\n\nNote\n\nOutside";
+        assert_eq!(page.render_markdown(options(false)), visible);
+        page.vm_mut().eval("host.hidden = true").unwrap();
+        assert_eq!(page.render_markdown(options(false)), "Outside");
+        page.vm_mut().eval("host.style.display = 'block'").unwrap();
+        assert_eq!(page.render_markdown(options(true)), visible);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn markdown_forwarded_slots_and_code_follow_the_composed_display() {
+    run_page_vm_async_test(async move {
+        let mut page = test_page_vm();
+        page.vm_mut()
+            .eval(
+                r#"
+            document.body.innerHTML = '<x-panel role="tabpanel">value</x-panel><p>Outside</p>';
+            const outer = document.querySelector("x-panel").attachShadow({mode:"open"});
+            outer.innerHTML = '<x-inner><slot></slot></x-inner>';
+            const inner = outer.querySelector("x-inner").attachShadow({mode:"open"});
+            inner.innerHTML = '<pre>let x = <slot></slot>;</pre>';
+            const slot = inner.querySelector("slot");
+        "#,
+            )
+            .unwrap();
+        let visible = "```text\nlet x = value;\n```\n\nOutside";
+        assert_eq!(page.render_markdown(options(false)), visible);
+        for style in [
+            "display:none",
+            "visibility:hidden",
+            "visibility:collapse",
+            "content-visibility:hidden;display:block",
+        ] {
+            page.vm_mut()
+                .eval(&format!("slot.style.cssText = '{style}'"))
+                .unwrap();
+            assert_eq!(
+                page.render_markdown(options(false)),
+                "```text\nlet x = ;\n```\n\nOutside",
+                "{style}"
+            );
+        }
+        page.vm_mut()
+            .eval("slot.style.cssText = ''; slot.parentElement.hidden = true")
+            .unwrap();
+        assert_eq!(page.render_markdown(options(false)), "Outside");
+        page.vm_mut()
+            .eval("slot.parentElement.hidden = false")
+            .unwrap();
+        assert_eq!(page.render_markdown(options(true)), visible);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn markdown_manual_assignments_do_not_reopen_hidden_containers() {
+    run_page_vm_async_test(async move {
+        let mut page = test_page_vm();
+        page.vm_mut().eval(r#"
+            document.body.innerHTML = '<x-panel role="tabpanel"><p>Business details</p></x-panel><p>Outside</p>';
+            const host = document.querySelector("x-panel");
+            const root = host.attachShadow({mode:"closed", slotAssignment:"manual"});
+            root.innerHTML = '<slot></slot><div hidden><slot>Unused fallback</slot></div>';
+            const [visible, folded] = root.querySelectorAll("slot");
+            const body = host.querySelector("p");
+            folded.assign(body);
+        "#).unwrap();
+        assert_eq!(page.render_markdown(options(false)), "Outside");
+        page.vm_mut().eval("visible.assign(body)").unwrap();
+        assert_eq!(page.render_markdown(options(true)), "Business details\n\nOutside");
+        page.vm_mut().eval("folded.assign(body)").unwrap();
+        assert_eq!(page.render_markdown(options(false)), "Outside");
+    }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn markdown_nested_panel_content_keeps_both_panels_drafts_hidden() {
+    run_page_vm_async_test(async move {
+        let mut page = test_page_vm();
+        page.vm_mut()
+            .eval(
+                r#"
+            document.body.innerHTML = `<x-outer role="tabpanel">
+                <p slot="draft">Outer draft</p><x-inner role="tabpanel">
+                    <p>Published</p><p slot="draft">Inner draft</p>
+                </x-inner></x-outer>`;
+            for (const panel of document.querySelectorAll("[role=tabpanel]")) {
+                panel.attachShadow({mode:"open"}).innerHTML =
+                    '<div hidden><slot name="draft"></slot></div><slot></slot>';
+            }
+        "#,
+            )
+            .unwrap();
+        assert_eq!(page.render_markdown(options(false)), "Published");
+    })
+    .await;
+}

@@ -361,10 +361,15 @@ fn style_values_array<'s>(
     property: &str,
     values: Vec<native_bridge::element::StyleMapValue>,
 ) -> Option<v8::Local<'s, v8::Array>> {
+    let mut factory = values::StyleValueFactory::default();
     let values = values
         .into_iter()
-        .map(|value| values::bind(scope, value, property).map(v8::Local::<v8::Value>::from))
-        .collect::<Option<smallvec::SmallVec<[_; 1]>>>()?;
+        .map(|value| {
+            factory
+                .bind(scope, value, property)
+                .map(v8::Local::<v8::Value>::from)
+        })
+        .collect::<Option<smallvec::SmallVec<[_; 4]>>>()?;
     Some(v8::Array::new_with_elements(scope, &values))
 }
 

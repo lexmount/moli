@@ -656,6 +656,7 @@ impl DomHost {
                     CloneShellKind::SvgUse => self.dom.allocate_element_for_document(
                         document_handle,
                         Element::new(local_name, namespace, prefix, Vec::new()),
+                        false,
                     ),
                 };
                 self.copy_element_state(node, clone);

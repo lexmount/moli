@@ -213,6 +213,24 @@ impl PendingDynamicModuleImport {
         &self.context
     }
 
+    pub(crate) fn evaluated_target(
+        &self,
+        runtime: &crate::document_runtime::DocumentRuntime,
+        key: &ModuleMapKey,
+    ) -> Option<DynamicModuleEvaluationTarget> {
+        if self.phase() != ModuleImportPhase::Evaluation {
+            return None;
+        }
+        if let Some((_, task, realm)) = self.owner().child_parts() {
+            return runtime.child_document_modulator_store.evaluated_target(
+                task.document_owner(),
+                realm,
+                key,
+            );
+        }
+        runtime.with_native_module_owner(|owner| owner.document_modulator.evaluated_target(key))
+    }
+
     pub(crate) fn resolver(&self) -> &v8::Global<v8::PromiseResolver> {
         &self.resolver
     }

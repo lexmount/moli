@@ -64,7 +64,7 @@ impl PageScriptHost {
             moli_fetch::cookie_header_for_request(
                 &loader.cookie_store(),
                 &cookie_url,
-                cookie_context,
+                cookie_context.clone(),
             )
         } else {
             Ok(None)
@@ -174,6 +174,7 @@ impl PageScriptHost {
             WebSocketConnectionState {
                 owner,
                 resource_loader,
+                cookie_context,
                 wrapper: v8::Global::new(scope, wrapper),
                 connection,
                 url,

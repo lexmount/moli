@@ -41,3 +41,173 @@ fn invalid_input_values() {
 fn token_list_operations() {
     check_cases(include_str!("token_list_operations.js"), 4848);
 }
+
+#[test]
+fn svg_element_receivers() {
+    check_cases(include_str!("svg_element_receivers.js"), 10638);
+}
+
+#[test]
+fn document_node_realms() {
+    check_cases(include_str!("document_node_realms.js"), 816);
+}
+
+#[test]
+fn attribute_nodes() {
+    check_cases(include_str!("attribute_nodes.js"), 350);
+}
+
+#[test]
+fn xml_node_serialization() {
+    check_cases(include_str!("xml_node_serialization.js"), 1376);
+}
+
+#[test]
+fn bulk_removal_boundaries() {
+    check_cases(include_str!("bulk_removal_boundaries.js"), 16);
+}
+
+#[test]
+fn text_content_records() {
+    check_cases(include_str!("text_content_records.js"), 8);
+}
+
+#[test]
+fn text_control_values() {
+    check_cases(include_str!("text_control_values.js"), 2664);
+}
+
+#[test]
+fn element_method_realms() {
+    check_cases(include_str!("element_method_realms.js"), 2208);
+}
+
+#[test]
+fn svg_transform_lists() {
+    check_cases(include_str!("svg_transform_lists.js"), 6804);
+}
+
+#[test]
+fn svg_href_reflection() {
+    check_cases(include_str!("svg_href_reflection.js"), 2508);
+}
+
+#[test]
+fn token_list_receivers() {
+    check_cases(include_str!("token_list_receivers.js"), 196);
+}
+
+#[test]
+fn attribute_mutation_snapshots() {
+    check_cases(include_str!("attribute_mutation_snapshots.js"), 1020);
+}
+
+#[test]
+fn canvas_patterns() {
+    check_cases(include_str!("canvas_patterns.js"), 288);
+}
+
+#[test]
+fn canvas_gradients() {
+    check_cases(include_str!("canvas_gradients.js"), 192);
+}
+
+#[test]
+fn canvas_clip_arguments() {
+    check_cases(include_str!("canvas_clip_arguments.js"), 168);
+}
+
+#[test]
+fn canvas_draw_image() {
+    check_cases(include_str!("canvas_draw_image.js"), 256);
+}
+
+#[test]
+fn xml_prefix_bindings() {
+    check_cases(include_str!("xml_prefix_bindings.js"), 4614);
+}
+
+#[test]
+fn svg_list_operations() {
+    check_cases(include_str!("svg_list_operations.js"), 5670);
+}
+
+#[test]
+fn path2d_round_rect() {
+    check_cases(include_str!("path2d_round_rect.js"), 72);
+}
+
+#[test]
+fn canvas_context_stack() {
+    check_cases(include_str!("canvas_context_stack.js"), 36);
+}
+
+#[test]
+fn image_bitmap_clone_errors() {
+    check_cases(include_str!("image_bitmap_clone_errors.js"), 28);
+}
+
+#[test]
+fn offscreen_canvas_clone_errors() {
+    check_cases(include_str!("offscreen_canvas_clone_errors.js"), 24);
+}
+
+#[test]
+fn normalize_text_runs() {
+    check_cases(include_str!("normalize_text_runs.js"), 109);
+}
+
+#[test]
+fn xml_character_serialization() {
+    check_cases(include_str!("xml_character_serialization.js"), 468);
+}
+
+#[test]
+fn native_constructors() {
+    check_cases(include_str!("native_constructors.js"), 171);
+}
+
+#[test]
+fn html_markup_getters() {
+    check_cases(include_str!("html_markup_getters.js"), 1140);
+}
+
+#[test]
+fn ordinary_xmlns() {
+    check_cases(include_str!("ordinary_xmlns.js"), 3760);
+}
+
+#[test]
+fn input_value_modes() {
+    check_cases(include_str!("input_value_modes.js"), 264);
+}
+
+#[test]
+fn canvas_compositing() {
+    check_cases(include_str!("canvas_compositing.js"), 680);
+}
+
+#[test]
+fn canvas_clip_state() {
+    check_cases(include_str!("canvas_clip_state.js"), 56);
+}
+
+#[test]
+fn draw_image_arguments() {
+    check_cases(include_str!("draw_image_arguments.js"), 208);
+}
+
+#[test]
+fn attribute_argument_order() {
+    check_cases(include_str!("attribute_argument_order.js"), 464);
+}
+
+#[test]
+fn script_insertion_owners() {
+    check_cases(include_str!("script_insertion_owners.js"), 168);
+}
+
+#[test]
+fn media_handler_accessors() {
+    check_cases(include_str!("media_handler_accessors.js"), 120);
+}

@@ -13,7 +13,7 @@ use super::{
 mod native_template;
 mod node_template;
 
-use crate::context_bootstrap::NodeInterface;
+use crate::context_bootstrap::IntrinsicInterface;
 pub(crate) use native_template::native_bridge_template;
 use node_template::install_node_wrapper_template;
 
@@ -121,7 +121,7 @@ struct NodeWrapperTemplate {
 
 struct NodeFactory {
     objects: WebApiObjectTemplate,
-    interface: Option<NodeInterface>,
+    interface: Option<IntrinsicInterface>,
 }
 
 // Called before V8 publishes the FunctionTemplate, even if it is first
@@ -162,7 +162,7 @@ impl NodeWrapperTemplate {
             v8::scope!(let scope, scope);
             let (template, interface) = if self.uses_interface_template() {
                 let (template, id) =
-                    NodeInterface::template(scope, self.descriptor.interface.name())
+                    IntrinsicInterface::template(scope, self.descriptor.interface.name())
                         .expect("node interface template must be available");
                 (template, Some(id))
             } else {
@@ -283,31 +283,25 @@ fn prototype_name_for_handle(host_ptr: *mut PageScriptHost, handle: &BridgeHandl
         BridgeHandle::Dataset(_) => "DOMStringMap",
         BridgeHandle::Style(_) | BridgeHandle::ComputedStyle(_, _) => "CSSStyleProperties",
         BridgeHandle::Node(node_handle) => {
+            use crate::dom::native::NodeData;
             let runtime = unsafe { &*host_ptr };
-            if runtime.dom_host().is_shadow_root(*node_handle) {
-                "ShadowRoot"
-            } else {
-                runtime
-                    .dom_host()
-                    .node(*node_handle)
-                    .map(|node| match node.data() {
-                        crate::dom::native::NodeData::Document(document) => {
-                            document.interface_name()
-                        }
-                        _ if node
-                            .local_name()
-                            .is_some_and(crate::custom_elements::is_valid_custom_element_name)
-                            && runtime
-                                .custom_elements_for_node_handle(*node_handle)
-                                .is_some_and(|store| {
-                                    store.is_failed_construction_handle(*node_handle)
-                                }) =>
-                        {
-                            "HTMLUnknownElement"
-                        }
-                        _ => node.wrapper_prototype_name(),
-                    })
-                    .unwrap_or("Node")
+            let dom = runtime.dom_host();
+            let Some(node) = dom.node(*node_handle) else {
+                return "Node";
+            };
+            match node.data() {
+                NodeData::Document(document) => document.interface_name(),
+                NodeData::DocumentFragment(_) if dom.is_shadow_root(*node_handle) => "ShadowRoot",
+                NodeData::Element(element)
+                    if crate::custom_elements::is_valid_custom_element_name(
+                        element.local_name(),
+                    ) && runtime
+                        .custom_elements_for_node_handle(*node_handle)
+                        .is_some_and(|store| store.is_failed_construction_handle(*node_handle)) =>
+                {
+                    "HTMLUnknownElement"
+                }
+                _ => node.wrapper_prototype_name(),
             }
         }
     }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{native_bridge::element::StyleMapValue, web_api_interfaces};
 use std::ops::ControlFlow;
-use style::moli_declaration_block::with_detached_style_context;
+use style::moli_declaration_block::{ParsedColor, with_detached_style_context};
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSStyleValue, enumerable)]
@@ -107,8 +107,9 @@ fn parse_values<'s>(
         .map(moli_css_parse::style_map_property_name)
         .unwrap_or(property);
     let mut result = Vec::new();
+    let mut factory = values::StyleValueFactory::default();
     let visited = parsed.visit_style_values(&mut |item| {
-        let value = values::bind(scope, item, name);
+        let value = factory.bind(scope, item, name);
         let Some(value) = value else {
             return ControlFlow::Break(());
         };
@@ -124,7 +125,11 @@ fn parse_values<'s>(
     }
     // Shorthands with no independent Typed OM representation stay whole.
     if result.is_empty() {
-        result.push(values::bind(scope, parsed.shorthand_style_value()?, name)?.into());
+        result.push(
+            factory
+                .bind(scope, parsed.shorthand_style_value()?, name)?
+                .into(),
+        );
     }
     Some(result)
 }
@@ -170,11 +175,16 @@ fn parse_color<'s>(
         return;
     };
     crate::style_engine::ensure_stylo_browser_compat_prefs();
-    let Some(color) = moli_css_parse::parse_specified_color(&css_text) else {
+    let Some(color) = with_detached_style_context(|context| ParsedColor::parse(&css_text, context))
+    else {
         webidl::throw_dom_exception(scope, "SyntaxError", "Invalid CSS color");
         return;
     };
-    if let Some(object) = colors::from_specified(scope, color) {
+    let object = match color {
+        ParsedColor::Components(color) => colors::bind(scope, color),
+        ParsedColor::Value(value) => values::bind(scope, value, "color"),
+    };
+    if let Some(object) = object {
         rv.set(object.into());
     }
 }

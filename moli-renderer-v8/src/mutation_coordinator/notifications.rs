@@ -47,12 +47,13 @@ pub(crate) fn notify_dom_mutation(
             }
         }
     }
-    crate::context_bootstrap::web_mcp::note_mutation(
-        scope,
-        unsafe { &mut *host_ptr },
-        dom_host,
-        effects,
-    );
+    if !effects.tool_form_changes().is_empty() {
+        crate::context_bootstrap::web_mcp::note_form_changes(
+            scope,
+            host,
+            effects.tool_form_changes(),
+        );
+    }
     let profile = moli_trace::cpu_profile_enabled();
     let started = profile.then(Instant::now);
     observer_runtime::queue_mutation_records(scope, host_ptr, dom_host, effects);

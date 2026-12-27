@@ -90,7 +90,7 @@ impl PreparedBodyInit {
     }
 }
 
-fn materialize_blob_for_upload(
+pub(in crate::network_host) fn materialize_blob_for_upload(
     data: &moli_file_api::BlobData,
 ) -> Result<bytes::Bytes, webidl::WebIdlError> {
     if let Some(bytes) = data.memory_bytes() {
@@ -103,28 +103,18 @@ fn materialize_blob_for_upload(
 
 pub(in crate::network_host) fn object_body_init<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
 ) -> Result<Option<PreparedBodyInit>, webidl::WebIdlError> {
     if let Some((body, content_type)) =
-        crate::context_bootstrap::form_data_request_body(scope, object)?
+        crate::context_bootstrap::form_data_request_body(scope, instance)?
     {
         return Ok(Some(PreparedBodyInit::new(body, Some(content_type))));
     }
-    if let Some(body) = crate::context_bootstrap::url_search_params_request_body(scope, object) {
+    if let Some(body) = crate::context_bootstrap::url_search_params_request_body(scope, instance) {
         return Ok(Some(PreparedBodyInit::new(
             body.into_bytes(),
             Some(URL_SEARCH_PARAMS_CONTENT_TYPE.to_owned()),
         )));
-    }
-    if let Some(data) = blob::blob_data_from_object(scope, object) {
-        // A recognized Blob must never fall through to USVString on I/O failure.
-        let bytes = materialize_blob_for_upload(&data)?;
-        let mime_type = blob::blob_mime_type_from_object(scope, object).unwrap_or_default();
-        let content_type = (!mime_type.is_empty()).then_some(mime_type);
-        return Ok(Some(PreparedBodyInit {
-            source: PreparedBodySource::Bytes(bytes),
-            content_type,
-        }));
     }
     Ok(None)
 }
@@ -137,18 +127,22 @@ pub(in crate::network_host) fn body_init<'s>(
     if value.is_null_or_undefined() {
         return Ok(None);
     }
-    if let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
-        if web_api_interfaces::Blob::is_instance(scope, object) {
-            let mime_type = blob::blob_mime_type_from_object(scope, object).unwrap_or_default();
+    if let Ok(object) = v8::Local::<v8::Object>::try_from(value)
+        && let Some(instance) = moli_webapi_declare::WebApiInstance::from_object(scope, object)
+    {
+        if instance.implements(scope, web_api_interfaces::Blob::DESCRIPTOR) {
+            let mime_type = moli_webapi::blob::blob_mime_type_from_instance(scope, instance)
+                .unwrap_or_default();
             return Ok(Some(PreparedBodyInit {
-                source: PreparedBodySource::Blob(v8::Global::new(scope, object)),
+                source: PreparedBodySource::Blob(v8::Global::new(scope, instance.target())),
                 content_type: (!mime_type.is_empty()).then_some(mime_type),
             }));
         }
-        if let Some(body) = object_body_init(scope, object)? {
+        if let Some(body) = object_body_init(scope, instance)? {
             return Ok(Some(body));
         }
-        if web_api_interfaces::ReadableStream::is_instance(scope, object) {
+        if instance.implements(scope, web_api_interfaces::ReadableStream::DESCRIPTOR) {
+            let object = instance.target();
             if readable_body_stream_unusable(scope, object) {
                 return Err(webidl::WebIdlError::custom_message(
                     "BodyInit ReadableStream is locked or disturbed",

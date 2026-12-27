@@ -215,6 +215,33 @@ fn create_image_bitmap_matches_chromium_offscreen_canvas_and_close_contract() {
 }
 
 #[test]
+fn create_image_bitmap_converts_options_before_reading_pixels() {
+    let mut vm = new_storage_test_vm("https://bitmap-options.test/");
+    vm.exec(
+        r#"
+        const image = new ImageData(1, 1), marker = {}, reads = [];
+        const options = new Proxy({}, { get(_, key) {
+            reads.push(key);
+            if (key === "imageOrientation") throw marker;
+        }});
+        const observe = p => p.then(() => "resolved", e => e === marker ? "marker" : e.name);
+        Promise.all([
+            observe(createImageBitmap(image, 0, 0, 1, 1, options)),
+            observe(createImageBitmap(new Blob(), options)),
+            observe(createImageBitmap({}, options)),
+            observe(createImageBitmap(image, {imageOrientation: "invalid"})),
+        ]).then(results => globalThis.bitmapOptions = [results, reads]);
+        "#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(bitmapOptions)").unwrap(),
+        r#"[["marker","marker","TypeError","TypeError"],["colorSpaceConversion","imageOrientation","colorSpaceConversion","imageOrientation"]]"#
+    );
+}
+
+#[test]
 fn create_image_bitmap_captures_canvas_pixels_at_call_time() {
     let mut vm = new_storage_test_vm("https://html-canvas-bitmap.test/");
     vm.exec(

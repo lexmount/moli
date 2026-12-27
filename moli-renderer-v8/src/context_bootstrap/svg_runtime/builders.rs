@@ -1046,11 +1046,13 @@ pub(super) fn svg_value_list_item_or_throw<'s>(
     value: v8::Local<'s, v8::Value>,
     kind: SvgListKind,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let object = v8::Local::<v8::Object>::try_from(value).ok();
+    let object = v8::Local::<v8::Object>::try_from(value)
+        .ok()
+        .and_then(|object| moli_webapi_declare::web_api_object_target(scope, object));
     let valid = object.is_some_and(|object| match kind {
-        SvgListKind::Length => get_private_value(scope, object, SVG_LENGTH_VALUE_SLOT).is_some(),
-        SvgListKind::Number => get_private_value(scope, object, SVG_NUMBER_VALUE_SLOT).is_some(),
-        SvgListKind::Point => moli_webapi::geometry::is_svg_point(scope, object),
+        SvgListKind::Length => web_api_interfaces::SVGLength::is_instance(scope, object),
+        SvgListKind::Number => web_api_interfaces::SVGNumber::is_instance(scope, object),
+        SvgListKind::Point => web_api_interfaces::DOMPoint::is_instance(scope, object),
     });
     if valid {
         let item = object?;

@@ -1,17 +1,28 @@
 use crate::frame_owner_model::{FrameDocumentOwner, FrameRealmId};
-use crate::module_runtime::ModuleEntryId;
+use crate::module_runtime::{DynamicModuleEvaluationTarget, ModuleEntryId, ModuleMapKey};
 use std::collections::BTreeMap;
 
 use crate::frame_owner_model::LocalWindowId;
 
 use super::document::ChildDocumentModulatorEntry;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct ChildDocumentModulatorStore {
     pub(super) documents: BTreeMap<LocalWindowId, ChildDocumentModulatorEntry>,
 }
 
 impl ChildDocumentModulatorStore {
+    pub(crate) fn evaluated_target(
+        &self,
+        owner: FrameDocumentOwner,
+        realm_id: FrameRealmId,
+        key: &ModuleMapKey,
+    ) -> Option<DynamicModuleEvaluationTarget> {
+        self.current_document_modulator_entry(owner, realm_id)?
+            .document_modulator
+            .evaluated_target(key)
+    }
+
     pub(crate) fn mark_module_graph_evaluated(
         &mut self,
         owner: FrameDocumentOwner,

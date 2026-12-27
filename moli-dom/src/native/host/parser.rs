@@ -96,12 +96,6 @@ impl DomHost {
         )
     }
 
-    pub(in crate::native) fn begin_parsing_children(&mut self, node: DomHandle) -> bool {
-        self.node_mut(node)
-            .and_then(|node| node.data_mut().as_element_mut())
-            .is_some_and(Element::begin_parsing_children)
-    }
-
     pub fn parser_template_contents_handle(&self, node_id: DomHandle) -> Option<DomHandle> {
         self.node(node_id)
             .and_then(Node::as_element)
@@ -286,6 +280,9 @@ impl DomHost {
         changed |= element.mark_undefined_custom_element_candidate_from_identity();
 
         if changed {
+            if element.is_html_form() {
+                self.refresh_tool_form_candidate(node_id);
+            }
             if named_index_changed {
                 // Parser attribute repair bypasses the public setAttribute
                 // helpers, so publish any newly introduced named candidate here.

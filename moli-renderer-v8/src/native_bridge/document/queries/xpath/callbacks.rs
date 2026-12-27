@@ -247,6 +247,7 @@ fn evaluate_parsed_xpath_for_context<'s>(
             runtime_ptr,
             expression,
             LiveXPathNodeKind::Node(context_handle),
+            context_node,
             requested_result_type,
         )
     } else if let Some(attr) = AttrReference::from_object(scope, context_node) {

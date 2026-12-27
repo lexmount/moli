@@ -722,6 +722,13 @@ fn drive_worker_module_tree(
     })
 }
 
+pub(super) fn finish_worker_import_turn(scope: &mut v8::PinScope<'_, '_>) {
+    let context = scope.get_current_context();
+    if let Some(imports) = context.get_slot::<RefCell<WorkerDynamicModuleResolver>>() {
+        imports.borrow_mut().cached_imports_this_checkpoint = 0;
+    }
+}
+
 pub(super) fn run_next_worker_dynamic_module_import(scope: &mut v8::PinScope<'_, '_>) -> bool {
     let context = scope.get_current_context();
     let Some(imports) = context.get_slot::<RefCell<WorkerDynamicModuleResolver>>() else {
@@ -1167,10 +1174,14 @@ fn resolve_worker_dynamic_module_import(
     };
     let resolver = v8::Local::new(scope, &job.resolver);
     let resolved_value = {
-        let graph = graph.borrow();
-        let record = graph.record(entry);
+        let mut graph = graph.borrow_mut();
+        let record = graph.record_mut(entry);
         match job.phase {
             ModuleImportPhase::Evaluation => {
+                // Worklet bootstrap can also resolve after a rejected evaluation.
+                if !job.audio_worklet_bootstrap {
+                    record.evaluation_fulfilled = true;
+                }
                 let module = v8::Local::new(scope, &record.module);
                 Ok(Some(module.get_module_namespace()))
             }
@@ -1233,15 +1244,20 @@ fn reject_worker_dynamic_module_import(
     let _ = resolver.reject(scope, rejection);
 }
 
+// Allow parallel cache hits, but yield to the worker queue periodically so
+// a loop awaiting import() cannot starve messages or pending fetches.
+const MAX_CACHED_IMPORTS_PER_CHECKPOINT: u8 = 8;
+
 #[derive(Default)]
 struct WorkerDynamicModuleResolver {
     next_import_id: u64,
+    cached_imports_this_checkpoint: u8,
     pending_imports: VecDeque<WorkerDynamicModuleImportJob>,
     evaluations: HashMap<module_tree::ModuleTreeId, WorkerDynamicModuleEvaluation>,
 }
 
 impl WorkerDynamicModuleResolver {
-    fn queue_import(
+    fn new_import(
         &mut self,
         context: v8::Global<v8::Context>,
         resolver: v8::Global<v8::PromiseResolver>,
@@ -1250,22 +1266,21 @@ impl WorkerDynamicModuleResolver {
         fetch_initiator_url: Url,
         phase: ModuleImportPhase,
         audio_worklet_bootstrap: bool,
-    ) {
+    ) -> WorkerDynamicModuleImportJob {
         self.next_import_id = self
             .next_import_id
             .checked_add(1)
             .expect("worker module tree id space exhausted");
-        self.pending_imports
-            .push_back(WorkerDynamicModuleImportJob {
-                tree_id: module_tree::ModuleTreeId(self.next_import_id),
-                context,
-                resolver,
-                key,
-                base_url,
-                fetch_initiator_url,
-                phase,
-                audio_worklet_bootstrap,
-            });
+        WorkerDynamicModuleImportJob {
+            tree_id: module_tree::ModuleTreeId(self.next_import_id),
+            context,
+            resolver,
+            key,
+            base_url,
+            fetch_initiator_url,
+            phase,
+            audio_worklet_bootstrap,
+        }
     }
 }
 
@@ -1400,6 +1415,7 @@ struct WorkerModuleMap {
 }
 
 struct WorkerModuleRecord {
+    evaluation_fulfilled: bool,
     source: WorkerModuleSource,
     json_value: Option<v8::Global<v8::Value>>,
     module: v8::Global<v8::Module>,
@@ -1679,6 +1695,7 @@ fn create_worker_module_script(
     let (creation, identity_hash) = match compiled {
         Ok((module, identity_hash, requests, wasm_module, json_value)) => (
             Ok(WorkerModuleRecord {
+                evaluation_fulfilled: false,
                 source: source.clone(),
                 json_value,
                 module,
@@ -2497,7 +2514,7 @@ fn queue_worker_dynamic_import<'s>(
         }
     };
     let key = match worker_module_key_for_attributes(&url, &attributes) {
-        Ok(key) => tree::tree_key(&key),
+        Ok(key) => key,
         Err(message) => {
             reject_worker_dynamic_import_resolver(
                 scope,
@@ -2507,15 +2524,38 @@ fn queue_worker_dynamic_import<'s>(
             return Some(promise);
         }
     };
-    dynamic_imports.borrow_mut().queue_import(
+    let job = dynamic_imports.borrow_mut().new_import(
         v8::Global::new(scope, context),
         v8::Global::new(scope, resolver),
-        key,
+        tree::tree_key(&key),
         base_url,
         fetch_initiator_url,
         phase,
         audio_worklet_import == AudioWorkletDynamicImport::Bootstrap,
     );
+    if phase == ModuleImportPhase::Evaluation
+        && !job.audio_worklet_bootstrap
+        && dynamic_imports.borrow().cached_imports_this_checkpoint
+            < MAX_CACHED_IMPORTS_PER_CHECKPOINT
+        && let Some(root_entry) = context
+            .get_slot::<RefCell<WorkerModuleMap>>()
+            .and_then(|modules| modules.borrow().evaluated_entry(&key))
+        && crate::module_runtime::enqueue_cached_import(
+            scope,
+            job.tree_id.0,
+            worker_module_evaluation_fulfilled_callback,
+        )
+        .is_some()
+    {
+        let mut imports = dynamic_imports.borrow_mut();
+        imports.cached_imports_this_checkpoint += 1;
+        imports.evaluations.insert(
+            job.tree_id,
+            WorkerDynamicModuleEvaluation { job, root_entry },
+        );
+    } else {
+        dynamic_imports.borrow_mut().pending_imports.push_back(job);
+    }
     Some(promise)
 }
 

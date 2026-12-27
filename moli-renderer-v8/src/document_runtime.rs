@@ -803,6 +803,9 @@ pub(super) struct DocumentRuntime {
     pending_inspector_issues: Vec<inspector_issues::PendingInspectorIssue>,
     quirks_mode_issue_reported: bool,
     script_lifecycle: DocumentScriptLifecycle,
+    // Both script tasks and import() callbacks need the current realm's module map.
+    pub(crate) child_document_modulator_store:
+        crate::frame_owner_model::ChildDocumentModulatorStore,
     parser_script_start_positions: HashMap<DomHandle, ParserScriptStartPosition>,
     timeouts: HostTimeoutScheduler,
     pub(crate) events: HostEventTargetRegistry,
@@ -1963,9 +1966,43 @@ mod tests {
             script
         );
 
-        let connect_wrapper = host.append_child_effects(body_handle, wrapper);
+        let fragment = host.create_document_fragment();
+        let detached = host.append_child_effects(fragment, wrapper);
+        assert_eq!(detached.tree().connected_roots(), &[wrapper]);
+        assert!(detached.scripts().connected_roots().is_empty());
+
+        let connect_wrapper = host.append_child_effects(body_handle, fragment);
+        assert_eq!(connect_wrapper.tree().connected_roots(), &[wrapper]);
         assert_eq!(connect_wrapper.scripts().connected_roots(), &[wrapper]);
         assert!(connect_wrapper.scripts().prepare_triggers().is_empty());
+    }
+
+    #[test]
+    fn fragment_script_scan_roots_are_an_ordered_subset_of_tree_roots() {
+        let document = HtmlParser::SCRIPTING_ENABLED.parse(
+            Url::parse("https://example.com/").unwrap(),
+            "<!doctype html><body></body>".to_owned(),
+        );
+        let body = document.document_body_handle().unwrap();
+        let mut host = DomHost::from_dom(document);
+        let fragment = host.create_document_fragment();
+        let first = host.create_element("div");
+        let leaf = host.create_element("span");
+        let script = host.create_element("script");
+        let last = host.create_element("section");
+        for container in [first, last] {
+            let nested = host.create_element("style");
+            host.append_child(container, nested);
+        }
+        let roots = [first, leaf, script, last];
+        for root in roots {
+            host.append_child(fragment, root);
+        }
+
+        let effects = host.append_child_effects(body, fragment);
+        assert_eq!(effects.tree().connected_roots(), &roots);
+        assert_eq!(effects.scripts().connected_roots(), &[first, last]);
+        assert_eq!(effects.scripts().updated_nodes(), &[script]);
     }
 
     #[test]

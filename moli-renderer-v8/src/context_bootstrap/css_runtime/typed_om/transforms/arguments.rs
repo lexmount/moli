@@ -57,8 +57,15 @@ fn convert<'s>(
         }
         Kind::Perspective => {
             if let Ok(object) = v8::Local::<v8::Object>::try_from(value)
-                && (web_api_interfaces::CSSNumericValue::is_instance(scope, object)
-                    || web_api_interfaces::CSSKeywordValue::is_instance(scope, object))
+                && moli_webapi_declare::WebApiInstance::resolve_any(
+                    scope,
+                    object,
+                    &[
+                        web_api_interfaces::CSSNumericValue::DESCRIPTOR,
+                        web_api_interfaces::CSSKeywordValue::DESCRIPTOR,
+                    ],
+                )
+                .is_some()
             {
                 return Ok(object);
             }
@@ -186,7 +193,7 @@ pub(super) fn constructor<'s>(
                 items.push(values::unit_value(
                     scope,
                     if kind == Kind::Scale { 1.0 } else { 0.0 },
-                    if kind == Kind::Scale { "number" } else { "px" }.into(),
+                    if kind == Kind::Scale { "number" } else { "px" },
                 ));
             }
             !has_z
@@ -195,9 +202,9 @@ pub(super) fn constructor<'s>(
             if count == 1 {
                 let angle = items[0];
                 items = vec![
-                    values::unit_value(scope, 0.0, "number".into()),
-                    values::unit_value(scope, 0.0, "number".into()),
-                    values::unit_value(scope, 1.0, "number".into()),
+                    values::unit_value(scope, 0.0, "number"),
+                    values::unit_value(scope, 0.0, "number"),
+                    values::unit_value(scope, 1.0, "number"),
                     angle,
                 ];
             }

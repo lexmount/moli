@@ -1,11 +1,12 @@
 use super::*;
 use crate::{StoredCookiePartitionKey, model::stored_partition_key_from_core};
-use cookie_store::{CookieStoreKey, CookieStoreMutation, CookieStoreObserver};
+use cookie_store::{CookieStoreMutation, CookieStoreObserver};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StoredCookieIdentity {
     pub domain: String,
+    pub host_only: bool,
     pub path: String,
     pub name: String,
     pub partition_key: Option<StoredCookiePartitionKey>,
@@ -15,6 +16,7 @@ impl From<&StoredCookie> for StoredCookieIdentity {
     fn from(cookie: &StoredCookie) -> Self {
         Self {
             domain: cookie.domain.clone(),
+            host_only: cookie.host_only,
             path: cookie.path.clone(),
             name: cookie.name.clone(),
             partition_key: cookie.partition_key.clone(),
@@ -25,6 +27,7 @@ impl From<CookieStoreKey> for StoredCookieIdentity {
     fn from(key: CookieStoreKey) -> Self {
         Self {
             domain: key.domain,
+            host_only: key.host_only,
             path: key.path,
             name: key.name,
             partition_key: key
