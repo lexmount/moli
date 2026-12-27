@@ -57,6 +57,63 @@
       dimensions(source, 3, 2);
       assert(getContext.call(source, '2d') !== null);
     });
+    for (const mode of ['proxy', 'revoked', 'forged']) {
+      check(mode + ' receivers cannot supply transferable brands', () => {
+        const source = make();
+        let reads = 0,
+          traps = 0,
+          candidate;
+        if (mode === 'forged') candidate = Object.create(source);
+        else if (mode === 'revoked') {
+          const pair = Proxy.revocable(source, {});
+          pair.revoke();
+          candidate = pair.proxy;
+        } else
+          candidate = new Proxy(source, {
+            get() {
+              traps++;
+              throw Error('trap');
+            },
+          });
+        expectError('DataCloneError', () =>
+          clone(
+            {
+              get value() {
+                reads++;
+              },
+            },
+            [candidate],
+          ),
+        );
+        assert(reads === 0 && traps === 0);
+        dimensions(source, 3, 2);
+        let conversions = 0;
+        const poison = {
+          valueOf() {
+            conversions++;
+            return 1;
+          },
+          toString() {
+            conversions++;
+            return '2d';
+          },
+        };
+        for (const invoke of [
+          () => width.get.call(candidate),
+          () => width.set.call(candidate, poison),
+          () => getContext.call(candidate, poison),
+        ]) {
+          let error;
+          try {
+            invoke();
+          } catch (caught) {
+            error = caught;
+          }
+          assert(error instanceof callee.TypeError, String(error));
+        }
+        assert(conversions === 0 && traps === 0);
+      });
+    }
     return checks;
   };
   const child = document.getElementById('child').contentWindow;
