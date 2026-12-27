@@ -45,6 +45,12 @@
               check(prefix+`/borrowed-${calleeName}-outer`,()=>outerGetter.call(element),outer);
             }
           }
+          if(isXML) {
+            check(prefix+'/inner',()=>element.innerHTML,inner);
+            check(prefix+'/outer',()=>element.outerHTML,outer);
+          }
+          element.removeAttributeNode(attr);
+          check(prefix+'/removed-attr',()=>serializer.serializeToString(attr),attribute(value));
         }
       }
     }
