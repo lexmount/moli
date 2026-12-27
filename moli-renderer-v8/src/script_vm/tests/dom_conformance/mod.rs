@@ -16,3 +16,8 @@ fn node_replacement() {
 fn child_node_conversion() {
     check_cases(include_str!("child_node_conversion.js"), 440);
 }
+
+#[test]
+fn form_owner_changes() {
+    check_cases(include_str!("form_owner_changes.js"), 6);
+}
