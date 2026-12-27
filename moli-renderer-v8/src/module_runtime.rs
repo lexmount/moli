@@ -44,8 +44,8 @@ pub(crate) use self::dynamic_resolver::{
     DynamicModuleEvaluationTarget, DynamicModuleExecutionContextRetirement,
     DynamicModuleFetchContinuation, DynamicModuleFetchFailure, DynamicModuleFetchFinish,
     DynamicModuleFetchOwnerAdvance, DynamicModuleImportOwner, DynamicModuleInflightFetch,
-    DynamicModuleJoinedFetch, DynamicModuleScheduledFetch, PendingDynamicModuleEvaluationReaction,
-    PendingDynamicModuleImport,
+    DynamicModuleJoinedFetch, DynamicModuleScheduledFetch, MainDynamicModuleFetch,
+    PendingDynamicModuleEvaluationReaction, PendingDynamicModuleImport,
 };
 pub(crate) use self::evaluation::ModuleEvaluationRecord;
 pub(crate) use self::fetch_context::NativeModuleFetchContext;
@@ -791,9 +791,9 @@ impl ModuleOwnerState {
     pub(crate) fn take_inflight_native_dynamic_module_import_fetch(
         &mut self,
         load_id: u64,
-    ) -> Option<DynamicModuleInflightFetch> {
+    ) -> Option<MainDynamicModuleFetch> {
         self.document_modulator
-            .take_inflight_dynamic_module_import_fetch(load_id)
+            .take_main_dynamic_module_fetch(load_id)
     }
 
     pub(crate) fn inflight_native_dynamic_module_import_fetch_owner(

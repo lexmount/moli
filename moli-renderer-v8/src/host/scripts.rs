@@ -3,7 +3,7 @@ use crate::frame_owner_model::MainDocumentScriptLoadDelayLease;
 use crate::module_runtime::{
     DynamicModuleEvaluationTarget, DynamicModuleExecutionContextRetirement,
     DynamicModuleFetchContinuation, DynamicModuleFetchFailure, DynamicModuleFetchOwnerAdvance,
-    DynamicModuleInflightFetch, DynamicModuleJoinedFetch, ModuleEntryId, ModuleFetchMetadata,
+    DynamicModuleJoinedFetch, MainDynamicModuleFetch, ModuleEntryId, ModuleFetchMetadata,
     ModuleIdentityHash, ModuleLoadError, ModuleLoadStage, ModuleMapEntryState, ModuleMapKey,
     ModuleRecordEntry, ModuleRequestRecord, ModuleResolvedDependency,
     ModuleScriptGraphFetchContinuation, ModuleSource, NativeModuleGraphFetchRequest,
@@ -828,7 +828,7 @@ impl HostScriptScheduler {
     pub(crate) fn take_inflight_native_dynamic_module_import_fetch(
         &mut self,
         load_id: u64,
-    ) -> Option<DynamicModuleInflightFetch> {
+    ) -> Option<MainDynamicModuleFetch> {
         self.module_owner
             .take_inflight_native_dynamic_module_import_fetch(load_id)
     }
