@@ -251,3 +251,82 @@ fn registered_proxy<'s>(
     moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
     rv.set(proxy.into());
 }
+
+#[tokio::test]
+async fn idb_sqlite_abort_restores_deleted_handles_after_same_name_replacements() {
+    let (mut vm, loader, backend) = fixture();
+    backend.upgrade(&mut vm);
+    vm.eval(
+        r#"
+        globalThis.original = upgrade.objectStore('records');
+        globalThis.originalIndex = original.index('unique');
+        originalIndex.name = 'alias';
+        original.deleteIndex('alias');
+        globalThis.replacementIndex = original.createIndex('alias', 'id');
+        original.name = 'moved';
+        db.deleteObjectStore('moved');
+        globalThis.replacement = db.createObjectStore('moved');
+        globalThis.lastIndex = replacement.createIndex('alias', 'other');
+        upgrade.abort();
+        'aborting'
+    "#,
+    )
+    .unwrap();
+    let names = r#"[original.name, originalIndex.name, Array.from(original.indexNames),
+            replacement.name, replacement.indexNames.length, replacementIndex.name,
+            lastIndex.name, originalIndex.objectStore === original,
+            replacementIndex.objectStore === original, lastIndex.objectStore === replacement].join('|')"#;
+    let expected = "records|unique|unique|moved|0|alias|alias|true|true|true";
+    assert_eq!(vm.eval(names).unwrap(), expected);
+    backend.drain(&mut vm, &loader).await;
+    assert_eq!(vm.eval(names).unwrap(), expected);
+}
+
+#[tokio::test]
+async fn idb_sqlite_index_deletion_and_rollback_reach_finished_handles_by_id() {
+    let (mut vm, loader, backend) = fixture();
+    vm.eval(
+        r#"
+        globalThis.previous = db.transaction('records').objectStore('records').index('unique');
+        globalThis.previousState = () => {
+            try { previous.get('key'); } catch (error) { return previous.name + ':' + error.name; }
+        };
+        'ready'
+    "#,
+    )
+    .unwrap();
+    backend.drain(&mut vm, &loader).await;
+    backend.upgrade(&mut vm);
+    vm.eval("upgrade.objectStore('records').index('unique').name = 'renamed'")
+        .unwrap();
+    backend.drain(&mut vm, &loader).await;
+    assert_eq!(
+        vm.eval("previousState()").unwrap(),
+        "unique:TransactionInactiveError"
+    );
+
+    // Delete by name without opening the index in this upgrade, then reuse
+    // its name. The earlier handle must follow the original identity.
+    backend.upgrade(&mut vm);
+    vm.eval(
+        r#"
+        const store = upgrade.objectStore('records');
+        store.deleteIndex('renamed');
+        store.createIndex('renamed', 'id');
+        globalThis.duringDelete = previousState();
+        upgrade.abort();
+        'aborting'
+    "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("duringDelete").unwrap(), "unique:InvalidStateError");
+    assert_eq!(
+        vm.eval("previousState()").unwrap(),
+        "unique:TransactionInactiveError"
+    );
+    backend.drain(&mut vm, &loader).await;
+    assert_eq!(
+        vm.eval("previousState()").unwrap(),
+        "unique:TransactionInactiveError"
+    );
+}

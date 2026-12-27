@@ -42,11 +42,10 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_object_store_create_index_ca
             }
         };
     let store_id = metadata.id();
-    let store_name = metadata.info().name.clone();
     let Some(client) = indexed_db_request_sql_client(scope, transaction) else {
         return;
     };
-    let result = if index_info_from_store_metadata(scope, store, &index_name).is_some() {
+    let result = if metadata.index_id(&index_name).is_some() {
         Err(moli_indexeddb::IndexedDbError::Constraint(
             "The index already exists".into(),
         ))
@@ -88,16 +87,19 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_object_store_create_index_ca
     };
     match result {
         Ok((info, index_id)) => {
-            if let Err(error) =
-                set_database_index_metadata(scope, database, &store_name, &info, index_id)
-            {
-                schedule_schema_failure(scope, transaction, error);
-                if let Some(index) = create_failed_index_object(scope, store, &info) {
-                    rv.set(index.into());
+            let metadata = match set_indexed_db_database_index_metadata(
+                scope, database, store, &info, index_id,
+            ) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    schedule_schema_failure(scope, transaction, error);
+                    if let Some(index) = create_failed_index_object(scope, store, &info) {
+                        rv.set(index.into());
+                    }
+                    return;
                 }
-                return;
-            }
-            if let Some(index) = create_index_object(scope, store, &info) {
+            };
+            if let Some(index) = create_index_object(scope, transaction, store, metadata) {
                 rv.set(index.into());
             } else {
                 rv.set_undefined();

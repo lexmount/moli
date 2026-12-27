@@ -33,15 +33,10 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_object_store_delete_index_ca
             }
         };
     let store_id = metadata.id();
-    let store_name = metadata.info().name.clone();
     let Some(client) = indexed_db_request_sql_client(scope, transaction) else {
         return;
     };
-    let result = if index_info_from_store_metadata(scope, store, &index_name).is_none() {
-        Err(moli_indexeddb::IndexedDbError::NotFound(
-            "The index was not found".into(),
-        ))
-    } else {
+    let result = if let Some(index_id) = metadata.index_id(&index_name) {
         schedule_schema_operation(
             scope,
             transaction,
@@ -49,15 +44,19 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_object_store_delete_index_ca
             Command::DeleteIndex {
                 transaction: handle,
                 store: store_id,
-                index: metadata.index_id(&index_name).expect("validated index"),
+                index: index_id,
             },
             None,
         )
+    } else {
+        Err(moli_indexeddb::IndexedDbError::NotFound(
+            "The index was not found".into(),
+        ))
     };
     match result {
         Ok(()) => {
             if let Err(error) =
-                remove_database_index_metadata(scope, database, &store_name, &index_name)
+                remove_indexed_db_database_index_metadata(scope, database, store, &index_name)
             {
                 schedule_schema_failure(scope, transaction, error);
                 return;

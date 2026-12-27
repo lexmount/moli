@@ -31,7 +31,7 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_transaction_object_store_cal
         rv.set_undefined();
         return;
     };
-    let Some(info) = object_store_info_from_database_metadata(scope, database, &name) else {
+    let Some(metadata) = indexed_db_database_store_metadata(scope, database, &name) else {
         let error = dom_exception_value(
             scope,
             "The requested object store was not found.",
@@ -40,7 +40,7 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_transaction_object_store_cal
         scope.throw_exception(error);
         return;
     };
-    if let Some(store) = create_object_store_object(scope, database, transaction, &info) {
+    if let Some(store) = create_object_store_object(scope, database, transaction, metadata) {
         rv.set(store.into());
     } else {
         rv.set_undefined();

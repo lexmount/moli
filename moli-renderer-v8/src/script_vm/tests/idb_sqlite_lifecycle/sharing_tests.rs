@@ -303,3 +303,39 @@ async fn idb_sqlite_deleted_index_definition_is_released_at_last_wrapper_gc() {
         "a deleted index owns its definition until its final wrapper is collected"
     );
 }
+
+#[tokio::test]
+async fn idb_sqlite_replaced_store_does_not_pin_its_indexes_after_commit() {
+    let (mut vm, loader, backend) = fixture();
+    backend.upgrade(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            globalThis.removed = upgrade.objectStore('records');
+            const oldIndex = removed.index('unique');
+            db.deleteObjectStore('records');
+            const replacement = db.createObjectStore('records');
+            const current = replacement.createIndex('unique', 'id');
+            const sibling = db.createObjectStore('sibling');
+            const other = sibling.createIndex('unique', 'group');
+            return [removed !== replacement, oldIndex !== current, current !== other,
+                    upgrade.objectStore('records') === replacement,
+                    replacement.index('unique') === current, sibling.index('unique') === other,
+                    oldIndex.objectStore === removed, current.objectStore === replacement,
+                    other.objectStore === sibling].every(Boolean);
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    backend.drain(&mut vm, &loader).await;
+    collect(&mut vm);
+    // Both the upgrade transaction and the removed store are still reachable.
+    // None of the index wrappers should be retained by either one.
+    assert_eq!(probe(&mut vm).live_handles(), [1, 0]);
+    assert_eq!(
+        vm.eval("removed.name + ':' + removed.indexNames.length")
+            .unwrap(),
+        "records:0"
+    );
+}
