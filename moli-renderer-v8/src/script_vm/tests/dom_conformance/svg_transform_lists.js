@@ -33,6 +33,9 @@
           'list/attached-copy':()=>{const a=setup(),b=setup(),t=a.base.getItem(0),copy=b.base.appendItem(t);t.setTranslate(20,30);return copy!==t && a.base.length===2 && b.base.length===3 && copy.matrix.e===2 && a.base[0].matrix.e===20;},
           'list/anim-copy':()=>{const a=setup(),b=setup(),t=a.anim.getItem(0),copy=b.base.appendItem(t);return copy!==t && copy.type===t.type && (copy.setTranslate(20,30),t.matrix.e===2 && b.base[2].matrix.e===20);},
           'list/self-append-copy':()=>{const {base}=setup(),t=base.getItem(0),copy=base.appendItem(t);t.setTranslate(20,30);return base.length===3 && copy!==t && copy.matrix.e===2 && base[0]===t;},
+          'list/insert-clamp':()=>{const {base,root}=setup(),t=root.createSVGTransform();t.setTranslate(10,11);return base.insertItemBefore(t,0xffffffff)===t && base.length===3 && base[2]===t;},
+          'list/replace-detaches':()=>{const {base,root}=setup(),old=base.getItem(0),t=root.createSVGTransform();t.setTranslate(10,11);base.replaceItem(t,0);old.setTranslate(30,40);return base.length===2 && base[0]===t && t.matrix.e===10;},
+          'list/remove-detaches':()=>{const {base}=setup(),t=base.getItem(0);return base.removeItem(0)===t && base.length===1 && (t.setTranslate(30,40),base[0].type===3);},
         };
         for (const [name,fn] of Object.entries(tests)) check(label+'/'+name,fn);
       }
