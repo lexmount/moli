@@ -56,6 +56,22 @@
       fill(p);
       return pixel(68, 11) === 0 && pixel(11, 11) === 255 && pixel(40, 40) === 0;
     });
+    check('roundRect overflowing radius sums', () => {
+      const p = new P();
+      p.roundRect(10, 10, 60, 60, Number.MAX_VALUE);
+      clear();
+      fill(p);
+      return pixel(12, 12) === 0 && pixel(40, 12) === 255 && pixel(21, 21) === 255;
+    });
+    check('roundRect nonfinite coordinates and radii', () => {
+      const p = rect();
+      p.roundRect(Infinity, 0, 1, 1, []);
+      p.roundRect(40, 40, 40, 40, [NaN, -1]);
+      p.roundRect(40, 40, 40, 40, { x: -1, y: Infinity });
+      clear();
+      fill(p);
+      return pixel(20, 20) === 255 && pixel(60, 60) === 0;
+    });
     return checks;
   };
   const child = document.getElementById('child').contentWindow;
