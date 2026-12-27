@@ -83,7 +83,7 @@ pub struct Request {
     script_scheduler_priority: Option<ScriptFetchSchedulerPriority>,
     pub priority_hints: RequestPriorityHints,
     pub browser_request_metadata: Option<BrowserRequestMetadata>,
-    navigation: NavigationTrigger,
+    browser_navigation_kind: BrowserNavigationRequestKind,
     context: RequestContext,
     /// Non-CORS loaders carry the selected Origin across redirects, independently
     /// of subsequent referrer policies. The actual request origin is unchanged.
@@ -317,37 +317,6 @@ pub enum BrowserNavigationRequestKind {
     #[default]
     Navigate,
     Reload,
-}
-
-/// A reload changes the navigation kind without changing who selected the URL.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct NavigationTrigger {
-    kind: BrowserNavigationRequestKind,
-    source: NavigationSource,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum NavigationSource {
-    #[default]
-    Unspecified,
-    Browser,
-    Document,
-}
-
-impl NavigationTrigger {
-    pub fn browser(kind: BrowserNavigationRequestKind) -> Self {
-        Self {
-            kind,
-            source: NavigationSource::Browser,
-        }
-    }
-
-    pub fn document(kind: BrowserNavigationRequestKind) -> Self {
-        Self {
-            kind,
-            source: NavigationSource::Document,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr)]
@@ -694,7 +663,7 @@ impl Request {
             script_scheduler_priority: None,
             priority_hints: RequestPriorityHints::default(),
             browser_request_metadata: None,
-            navigation: NavigationTrigger::default(),
+            browser_navigation_kind: BrowserNavigationRequestKind::Navigate,
             context: RequestContext::Http,
             redirect_origin_header: None,
             referrer_source: ReferrerSource::Client,
@@ -738,7 +707,7 @@ impl Request {
             script_scheduler_priority: None,
             priority_hints: RequestPriorityHints::default(),
             browser_request_metadata: None,
-            navigation: NavigationTrigger::default(),
+            browser_navigation_kind: BrowserNavigationRequestKind::Navigate,
             context: RequestContext::Http,
             redirect_origin_header: None,
             referrer_source: ReferrerSource::Client,
@@ -815,7 +784,7 @@ impl Request {
             script_scheduler_priority: None,
             priority_hints: RequestPriorityHints::default(),
             browser_request_metadata: None,
-            navigation: NavigationTrigger::default(),
+            browser_navigation_kind: BrowserNavigationRequestKind::Navigate,
             context: RequestContext::Http,
             redirect_origin_header: None,
             referrer_source: ReferrerSource::Client,
@@ -1027,41 +996,12 @@ impl Request {
     }
 
     pub fn with_browser_navigation_kind(mut self, kind: BrowserNavigationRequestKind) -> Self {
-        self.navigation.kind = kind;
+        self.browser_navigation_kind = kind;
         self
     }
 
     pub fn browser_navigation_kind(&self) -> BrowserNavigationRequestKind {
-        self.navigation.kind
-    }
-
-    pub fn with_top_level_navigation(mut self, trigger: NavigationTrigger) -> Self {
-        self.navigation = trigger;
-        self.with_request_mode(RequestMode::Navigate)
-            .with_top_level_navigation_cookie_context()
-    }
-
-    /// Start a navigation through the embedder API, retaining an explicit
-    /// initiator, navigation source and cookie context supplied by the caller.
-    pub fn into_client_navigation(mut self) -> Self {
-        if self.navigation.source == NavigationSource::Unspecified {
-            self.navigation.source = NavigationSource::Browser;
-        }
-        let request = self.with_request_mode(RequestMode::Navigate);
-        if request.request_origin().is_none() {
-            request.with_request_origin(WebOrigin::Opaque)
-        } else {
-            request
-        }
-    }
-
-    pub(crate) fn is_client_navigation(&self) -> bool {
-        self.is_top_level_navigation_request()
-            && match self.navigation.source {
-                NavigationSource::Browser => true,
-                NavigationSource::Document => false,
-                NavigationSource::Unspecified => matches!(self.context, RequestContext::Http),
-            }
+        self.browser_navigation_kind
     }
 
     pub fn without_inferred_referrer(mut self) -> Self {

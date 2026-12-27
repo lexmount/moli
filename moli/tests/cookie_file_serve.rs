@@ -267,6 +267,35 @@ fn cookie_file_entries(content: &str) -> Vec<String> {
 const SEED_COOKIE: &str = "example.test\tFALSE\t/\tFALSE\t2147483647\tsid\tseed\n";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn serve_imports_inline_mozilla_cookie_before_navigation() {
+    let mut serving = spawn_serving_child_with_args(&[
+        OsStr::new("--cookie"),
+        OsStr::new("#HttpOnly_example.test\tFALSE\t/app\tTRUE\t0\tsid\tseed=1"),
+    ]);
+    let mut socket = connect_browser((std::net::Ipv4Addr::LOCALHOST, serving.port).into()).await;
+    let session = attached_page_session(&mut socket, 1).await;
+    let cookies = send_cdp_command(
+        &mut socket,
+        3,
+        "Network.getCookies",
+        Some(&session),
+        json!({"urls": ["https://example.test/app"]}),
+    )
+    .await;
+    let cookie = &cookies["result"]["cookies"][0];
+    assert_eq!(cookie["value"], "seed=1", "{cookies}");
+    assert_eq!(cookie["domain"], "example.test");
+    assert_eq!(cookie["path"], "/app");
+    assert_eq!(cookie["secure"], true);
+    assert_eq!(cookie["httpOnly"], true);
+    assert!(
+        close_browser_and_wait_exit(&mut socket, &mut serving)
+            .await
+            .success()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_cookie_inputs_are_never_implicit_outputs() {
     let input = unique_temp_file("serve-cookie-input-only");
     let missing = unique_temp_file("serve-cookie-missing-input");

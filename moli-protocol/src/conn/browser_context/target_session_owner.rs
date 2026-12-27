@@ -24,7 +24,7 @@ use moli_core::page::{
     RendererMainDocumentCommit, RendererPageCreationArtifacts, SubresourceInterceptionClasses,
 };
 use moli_core::runtime::RendererBrowserContextRuntimeOwnerAccess;
-use moli_fetch::{BrowserNavigationRequestKind, NavigationTrigger};
+use moli_fetch::BrowserNavigationRequestKind;
 use moli_page_types::DevToolsSessionKey;
 use url::Url;
 
@@ -160,7 +160,7 @@ pub(crate) struct TargetNavigationLoadInputs {
     pub(crate) navigation_initiator_url: Option<Url>,
     pub(crate) navigation_request_metadata: Option<moli_fetch::SubresourceRequestMetadata>,
     pub(crate) navigation_request_origin: Option<moli_url::WebOrigin>,
-    pub(crate) navigation_trigger: NavigationTrigger,
+    pub(crate) browser_navigation_kind: BrowserNavigationRequestKind,
     pub(crate) local_file_access: moli_fetch::LocalFileNavigationAccess,
     pub(crate) infer_navigation_referrer: bool,
     pub(crate) document_start_scripts: Vec<DocumentStartScript>,
@@ -337,7 +337,7 @@ impl TargetNavigationLoadInputs {
             navigation_initiator_url: target_navigation_initiator_url(target),
             navigation_request_metadata: None,
             navigation_request_origin: None,
-            navigation_trigger: NavigationTrigger::browser(BrowserNavigationRequestKind::Navigate),
+            browser_navigation_kind: BrowserNavigationRequestKind::Navigate,
             local_file_access: Default::default(),
             infer_navigation_referrer: true,
             document_start_scripts,
@@ -423,7 +423,7 @@ impl TargetNavigationLoadInputs {
             navigation_initiator_url: None,
             navigation_request_metadata: None,
             navigation_request_origin: None,
-            navigation_trigger: NavigationTrigger::browser(BrowserNavigationRequestKind::Navigate),
+            browser_navigation_kind: BrowserNavigationRequestKind::Navigate,
             local_file_access: Default::default(),
             infer_navigation_referrer: true,
             document_start_scripts: Vec::new(),
@@ -447,6 +447,19 @@ impl TargetNavigationLoadInputs {
             session_history_position: None,
             document_replacement: None,
         }
+    }
+
+    pub(crate) fn without_inferred_referrer(mut self) -> Self {
+        self.infer_navigation_referrer = false;
+        self
+    }
+
+    pub(crate) fn with_browser_navigation_kind(
+        mut self,
+        kind: BrowserNavigationRequestKind,
+    ) -> Self {
+        self.browser_navigation_kind = kind;
+        self
     }
 }
 

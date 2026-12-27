@@ -116,7 +116,7 @@ async fn run_cli_with_transport<W: Write>(
             reject_conflicting_stdin_sources(&args)?;
             fetch_dump::validate_layout(config.fetch.dump_mode, config.browser.layout_policy())
                 .map_err(|error| with_fetch_context(error, &args.url))?;
-            let initial_cookies = load_cookie_state_cookies(&config)?;
+            let cookies = load_cookie_inputs(&config.fetch.cookie_files)?;
             let eval_expression = if let Some(path) = args.eval_file.as_deref() {
                 Some(read_script_file_arg("--eval-file", path)?)
             } else {
@@ -135,7 +135,11 @@ async fn run_cli_with_transport<W: Write>(
                 _ if args.fail => RawDocumentFetchPolicy::MaterializeBelowStatus(400),
                 policy => policy,
             };
-            let request = build_fetch_request(&args.url, &config)?;
+            let mut request = Request::get(&args.url)?
+                .with_additional_cookies(cookies.header)
+                .with_cookie_header_policy(CookieHeaderPolicy::PreserveExplicit);
+            // Keep CLI-provided headers scoped to the initial document navigation.
+            request.request_headers = config.fetch.request_headers.clone().into();
             let retain_bodies = config.fetch.trace_network
                 || config
                     .fetch
@@ -159,7 +163,7 @@ async fn run_cli_with_transport<W: Write>(
                 config.fetch.network_trace_config = Some(fetch.into());
             }
             let result = async {
-                browser.import_cookies(initial_cookies)?;
+                browser.import_cookies(cookies.stored)?;
                 let fetch_result = readiness
                     .fetch_document(&browser, request, raw_document_fetch_policy)
                     .await;
@@ -330,11 +334,11 @@ async fn run_cli_with_transport<W: Write>(
             // Only the export path is needed after parsing the server options.
             let cookie_jar = args.cookie_jar.take();
             drop(args);
-            let additional_cookies = cookie_header_from_args(&config)?;
+            let cookies = load_cookie_inputs(&config.fetch.cookie_files)?;
             config
                 .browser
                 .fetch_mut()
-                .set_additional_cookies(additional_cookies);
+                .set_additional_cookies(cookies.header);
             if config.browser.fetch().obey_robots() {
                 // Protocol clients drive navigation themselves, so the CLI
                 // cannot refuse a page on their behalf. Say so rather than let
@@ -346,7 +350,7 @@ async fn run_cli_with_transport<W: Write>(
             }
             let storage_partition =
                 Arc::new(StoragePartitionState::open(config.browser.profile_dir())?);
-            storage_partition.import_cookies(load_cookie_state_cookies(&config)?)?;
+            storage_partition.import_cookies(cookies.stored)?;
             if cookie_jar.is_some() {
                 // serve() drains cookie producers and closes the databases.
                 // Load the jar while SQLite is open so the final export can
@@ -420,15 +424,6 @@ fn read_script_file_arg(option: &str, path: &Path) -> Result<String> {
         std::fs::read_to_string(path)
             .with_context(|| format!("failed to read {option} `{}`", path.display()))
     }
-}
-
-fn build_fetch_request(url: &str, config: &AppConfig) -> Result<Request> {
-    let mut request = Request::get(url)?
-        .with_additional_cookies(cookie_header_from_args(config)?)
-        .with_cookie_header_policy(CookieHeaderPolicy::PreserveExplicit);
-    // Keep CLI-provided headers scoped to the initial document navigation.
-    request.request_headers = config.fetch.request_headers.clone().into();
-    Ok(request)
 }
 
 #[derive(Debug)]
@@ -562,43 +557,54 @@ fn one_line_reason(reason: &str) -> String {
     reason.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn cookie_header_from_args(config: &AppConfig) -> Result<Option<String>> {
+struct CookieInputs {
+    header: Option<String>,
+    stored: Vec<moli_cookie_jar::StoredCookie>,
+}
+
+fn load_cookie_inputs(sources: &[String]) -> Result<CookieInputs> {
     let mut values = Vec::new();
-    for source in &config.fetch.cookie_files {
-        if source.contains('=') {
+    let mut stored = Vec::new();
+    for source in sources {
+        // A Mozilla record can contain '=' in its value. A Cookie header
+        // can contain tabs after the first name=value pair.
+        if source
+            .split_once('\t')
+            .is_some_and(|(host, _)| !host.contains('='))
+        {
+            let line = source.strip_suffix('\n').unwrap_or(source);
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            anyhow::ensure!(
+                !line.contains(['\r', '\n', '\0']),
+                "--cookie expects a single Mozilla cookie line"
+            );
+            stored.extend(
+                moli_cookie_cache::read_cookie_file(line.as_bytes())
+                    .context("invalid Mozilla cookie line in --cookie")?,
+            );
+        } else if source.contains('=') {
             anyhow::ensure!(
                 !source.contains(['\r', '\n', '\0']),
                 "--cookie data contains an invalid HTTP header character"
             );
             values.push(source.as_str());
-        }
-    }
-    Ok((!values.is_empty()).then(|| values.join(";")))
-}
-
-fn load_cookie_state_cookies(config: &AppConfig) -> Result<Vec<moli_cookie_jar::StoredCookie>> {
-    let mut cookies = Vec::new();
-    for path in &config.fetch.cookie_files {
-        if path.is_empty() || path.contains('=') {
-            continue;
-        }
-        if path == "-" {
-            cookies.extend(
+        } else if source == "-" {
+            stored.extend(
                 moli_cookie_cache::read_cookie_input_lossy(std::io::stdin().lock())
                     .context("failed to read --cookie from stdin")?,
             );
-            continue;
-        }
-        // Like curl, a missing, unreadable, or directory input does not
-        // turn the transfer into a file-reading failure.
-        if let Ok(file) = std::fs::File::open(path) {
+        } else if let Ok(file) = std::fs::File::open(source) {
+            // Like curl, tolerate missing and unreadable input files.
             match moli_cookie_cache::read_cookie_input_lossy(BufReader::new(file)) {
-                Ok(loaded) => cookies.extend(loaded),
+                Ok(loaded) => stored.extend(loaded),
                 Err(error) => tracing::debug!(error = %error, "could not read cookie input"),
             }
         }
     }
-    Ok(cookies)
+    Ok(CookieInputs {
+        header: (!values.is_empty()).then(|| values.join(";")),
+        stored,
+    })
 }
 
 fn finalize_fetch_browser<W: Write>(

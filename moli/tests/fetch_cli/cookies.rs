@@ -240,6 +240,53 @@ async fn cookie_inputs_support_literals_files_stdin_and_missing_files() -> Resul
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn inline_mozilla_cookies_follow_jar_scope_and_preserve_literal_data() -> Result<()> {
+    let fixture = CookieFixture::spawn().await?;
+    let args = [
+        "--cookie",
+        "127.0.0.1\tFALSE\t/echo\tFALSE\t0\tfirst\ta=b",
+        "--cookie",
+        "localhost\tFALSE\t/echo\tFALSE\t0\tsecond\tvalue",
+        "--cookie",
+        "plain=1",
+        "--cookie-jar",
+        "-",
+    ];
+    for (path, expected) in [
+        ("/echo", "first=a=b; plain=1"),
+        ("/headers", "plain=1"),
+        ("/cross-host", "second=value; plain=1"),
+    ] {
+        let body = assert_success(&fixture.run(path, &args, b"")?);
+        let (response, jar) = body.split_once("# Netscape HTTP Cookie File").unwrap();
+        assert!(
+            response.contains(&format!("<main>{expected}</main>")),
+            "{body}"
+        );
+        assert!(jar.contains("\tfirst\ta=b\n"), "{jar}");
+        assert!(jar.contains("\tsecond\tvalue\n"), "{jar}");
+        assert!(!jar.contains("\tplain\t"), "{jar}");
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invalid_inline_mozilla_cookie_does_not_fall_back_to_a_header() -> Result<()> {
+    let fixture = CookieFixture::spawn().await?;
+    for line in [
+        "127.0.0.1\tFALSE\t/\tFALSE\tinvalid\tsid\tprivate=value",
+        "127.0.0.1\tFALSE\t/\tFALSE\t0\tsid\tprivate=value\nother=value",
+    ] {
+        let output = fixture.run("/echo", &["--cookie", line], b"")?;
+        assert!(!output.status.success());
+        let message = String::from_utf8(output.stderr)?;
+        assert!(message.contains("Mozilla cookie line"), "{message}");
+        assert!(!message.contains("private=value"));
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn literal_cookies_follow_redirects_without_entering_the_exported_store() -> Result<()> {
     let fixture = CookieFixture::spawn().await?;
     for path in ["/redirect", "/cross-host"] {

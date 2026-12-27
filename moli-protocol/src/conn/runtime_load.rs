@@ -17,9 +17,9 @@ use moli_core::{
     },
 };
 use moli_fetch::{
-    FetchCancelHandle, FetchConfig, InterceptedResponseKind, NetworkFetchFailureContext,
-    NetworkFetchResult, NetworkObservationJournal, RawResponse, Request, ResponseHead,
-    StreamingRawResponse, url_pattern_matches,
+    BrowserNavigationRequestKind, FetchCancelHandle, FetchConfig, InterceptedResponseKind,
+    NetworkFetchFailureContext, NetworkFetchResult, NetworkObservationJournal, RawResponse,
+    Request, ResponseHead, StreamingRawResponse, url_pattern_matches,
 };
 use serde_json::Value;
 use std::ops::ControlFlow;
@@ -50,14 +50,18 @@ fn response_status_has_no_content(status: u16) -> bool {
 }
 
 fn apply_navigation_request_load_policy(
-    mut inputs: TargetNavigationLoadInputs,
+    load_inputs: TargetNavigationLoadInputs,
     policy: NavigationRequestLoadPolicy,
 ) -> TargetNavigationLoadInputs {
-    inputs.infer_navigation_referrer = !policy.uses_browser_destination();
-    inputs.navigation_trigger = policy.trigger();
-    inputs
+    match policy {
+        NavigationRequestLoadPolicy::DocumentInitiated => load_inputs,
+        NavigationRequestLoadPolicy::BrowserInitiated => load_inputs.without_inferred_referrer(),
+        NavigationRequestLoadPolicy::Reload
+        | NavigationRequestLoadPolicy::DocumentInitiatedReload => {
+            load_inputs.with_browser_navigation_kind(BrowserNavigationRequestKind::Reload)
+        }
+    }
 }
-
 fn document_replacement_for_navigation(
     target: RendererPageReplacementTarget,
     policy: NavigationRequestLoadPolicy,
@@ -1206,17 +1210,21 @@ impl BackgroundNavigationLoadJob {
             let requested_url = Url::parse(&self.raw_url)
                 .with_context(|| format!("failed to parse request url `{}`", self.raw_url))?;
             let resource_storage = self.load_inputs.resource_storage_handles();
-            let request = navigation_request(
-                &self.load_inputs,
-                &self.method,
-                requested_url.clone(),
-                self.body,
-                self.request_headers.clone(),
-            ).with_body_text(self.body_text);
             let navigation_response = engine
-                .fetch_prepared_navigation_stream_async(
+                .fetch_navigation_streaming_raw_response_bytes_with_storage_async(
                     resource_storage.into_navigation_storage(),
-                    request,
+                    self.load_inputs.navigation_initiator_url.as_ref(),
+                    self.load_inputs.browser_navigation_kind,
+                    self.load_inputs.infer_navigation_referrer,
+                    self.load_inputs.navigation_request_metadata.clone(),
+                    self.load_inputs.navigation_request_origin.clone(),
+                    self.load_inputs.local_file_access,
+                    &self.method,
+                    &self.raw_url,
+                    self.body,
+                    self.body_text,
+                    self.request_headers.clone(),
+                    None,
                     self.cancellation.clone(),
                 )
                 .await;
@@ -1908,7 +1916,7 @@ impl CdpConnection {
             .browsing_context_group_for_navigation(
                 target.window_identity().name().group(),
                 target.committed_url(),
-                navigation.request_load_policy.uses_browser_destination(),
+                navigation.request_load_policy == NavigationRequestLoadPolicy::BrowserInitiated,
             );
         let mut inputs = apply_navigation_request_load_policy(
             self.navigation_load_inputs_for_target(&navigation.target_owner)?,
@@ -3118,14 +3126,7 @@ impl CdpConnection {
         auth: Option<SubresourceAuthCredentials>,
     ) -> Result<NetworkFetchResult<NavigationResponse>> {
         let load_inputs = self.navigation_load_inputs_for_session_owner(None);
-        let request = build_navigation_network_request(
-            &load_inputs,
-            method,
-            raw_url,
-            body.map(bytes::Bytes::from),
-            request_headers,
-            auth,
-        )?;
+        validate_navigation_network_request(&load_inputs, method, raw_url, &request_headers)?;
         let resource_storage = load_inputs.resource_storage_handles();
         let engine = self
             .navigation_engine_for_load_inputs_mut(&load_inputs)
@@ -3133,9 +3134,18 @@ impl CdpConnection {
         engine.set_bypass_service_worker(load_inputs.bypass_service_worker);
         engine.set_cache_disabled(load_inputs.cache_disabled);
         engine
-            .fetch_prepared_navigation_response_async(
+            .fetch_navigation_response_with_storage_async(
                 resource_storage.into_navigation_storage(),
-                request,
+                load_inputs.navigation_initiator_url.as_ref(),
+                load_inputs.browser_navigation_kind,
+                load_inputs.infer_navigation_referrer,
+                load_inputs.navigation_request_metadata.clone(),
+                load_inputs.navigation_request_origin.clone(),
+                method,
+                raw_url,
+                body,
+                request_headers,
+                auth,
             )
             .await
             .with_context(|| format!("failed to fetch page `{raw_url}`"))
@@ -3684,8 +3694,10 @@ fn navigation_request(
     )
     .with_redirect_headers(load_inputs.redirect_headers.clone())
     .with_redirect_chain(load_inputs.redirect_chain.clone())
-    .with_top_level_navigation(load_inputs.navigation_trigger)
-    .with_page_network_policy();
+    .with_request_mode(moli_fetch::RequestMode::Navigate)
+    .with_top_level_navigation_cookie_context()
+    .with_page_network_policy()
+    .with_browser_navigation_kind(load_inputs.browser_navigation_kind);
     if request.url.scheme() == "file" {
         request = request.with_local_file_navigation_access(load_inputs.local_file_access);
     }
@@ -3817,57 +3829,6 @@ mod tests {
         inline_html_navigation_source,
     };
     use serde_json::json;
-
-    #[tokio::test]
-    async fn configured_cookie_scope_only_binds_on_a_client_navigation() {
-        use super::NavigationRequestLoadPolicy::*;
-        use moli_core::network::{
-            NavigationInterception, NavigationResourceLoader, RendererResourceTaskRunner,
-            ResourceRequestClient,
-        };
-        use moli_fetch::BrowserNavigationRequestKind as Kind;
-
-        let conn = super::CdpConnection::new();
-        let inputs = conn.navigation_load_inputs_for_session_owner(None);
-        for (policy, kind, infer_referrer, binds) in [
-            (DocumentInitiated, Kind::Navigate, true, false),
-            (DocumentInitiatedReload, Kind::Reload, true, false),
-            (DocumentHistoryTraversal, Kind::Navigate, false, false),
-            (BrowserInitiated, Kind::Navigate, false, true),
-            (Reload, Kind::Reload, true, true),
-        ] {
-            let mut config = moli_fetch::FetchConfig::default();
-            config.set_additional_cookies(Some("session=literal".into()));
-            let inputs = super::apply_navigation_request_load_policy(inputs.clone(), policy);
-            let request = super::navigation_request(
-                &inputs,
-                "GET",
-                url::Url::parse("https://app.test/path").unwrap(),
-                None,
-                Default::default(),
-            );
-            assert_eq!(request.browser_navigation_kind(), kind, "{policy:?}");
-            assert_eq!(
-                inputs.infer_navigation_referrer, infer_referrer,
-                "{policy:?}"
-            );
-            let client = ResourceRequestClient::new(&config).unwrap();
-            let loader = NavigationResourceLoader::new(
-                client.handle(),
-                request.url.clone(),
-                RendererResourceTaskRunner::from_current_tokio().unwrap(),
-            );
-            let navigation = NavigationInterception::new(loader, request);
-            let headers = moli_fetch::outgoing_request_headers(&config, navigation.request(), None);
-            assert_eq!(
-                headers
-                    .iter()
-                    .any(|(name, _)| name.eq_ignore_ascii_case("cookie")),
-                binds,
-                "{policy:?}"
-            );
-        }
-    }
 
     #[test]
     fn network_error_page_escapes_url_and_error_markup() {

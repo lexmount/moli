@@ -417,30 +417,9 @@ fn configured_literal_cookie_scope_is_pinned_and_shared_by_config_clones() {
             .with_request_mode(RequestMode::NoCors)
             .with_credentials_mode(RequestCredentialsMode::Include)
     };
-    let page = Request::get("https://app.test/start")
-        .unwrap()
-        .with_request_origin(moli_url::WebOrigin::Opaque)
-        .with_top_level_navigation(crate::NavigationTrigger::browser(
-            BrowserNavigationRequestKind::Navigate,
-        ));
-    let document = Request::get("https://tracker.test/first")
-        .unwrap()
-        .with_request_origin(moli_url::WebOrigin::Opaque)
-        .without_inferred_referrer();
+    let page = Request::get("https://app.test/start").unwrap();
 
     for request in [
-        document.clone(),
-        document
-            .clone()
-            .with_top_level_navigation(crate::NavigationTrigger::document(
-                BrowserNavigationRequestKind::Navigate,
-            )),
-        document
-            .with_top_level_navigation(crate::NavigationTrigger::document(
-                BrowserNavigationRequestKind::Navigate,
-            ))
-            .with_browser_navigation_kind(BrowserNavigationRequestKind::Reload)
-            .into_client_navigation(),
         automatic("https://tracker.test/early-fetch"),
         Request::get("https://tracker.test/iframe")
             .unwrap()
@@ -467,7 +446,7 @@ fn configured_literal_cookie_scope_is_pinned_and_shared_by_config_clones() {
         for (target, expected) in [
             ("https://APP.test/asset", Some("session=literal")),
             ("https://app.test:8443/asset", Some("session=literal")),
-            ("http://app.test/asset", None),
+            ("http://app.test/asset", Some("session=literal")),
             ("https://sub.app.test/asset", None),
             ("https://tracker.test/asset", None),
         ] {

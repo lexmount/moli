@@ -742,14 +742,15 @@ pub struct CommonArgs {
     )]
     pub scrollbars: bool,
 
-    /// Send Cookie header data or load a cookie file. Use - for stdin. May be repeated.
+    /// Send Cookie header data, import one tab-separated Mozilla (Netscape) cookie
+    /// record, or load a cookie file. Use - for stdin. May be repeated.
+    /// Record fields are host, include subdomains, path, secure, expiry, name and value.
     /// Use --cookie-jar to explicitly select an output, including overwriting an input file.
-    /// In serve mode, literal data stays on the first client-selected HTTP(S) navigation host.
-    /// An HTTPS binding never sends it over HTTP.
+    /// In serve mode, literal data defaults to the first HTTP(S) top-level navigation host.
     #[arg(
         long = "cookie",
         visible_alias = "cookie-file",
-        value_name = "DATA|FILE"
+        value_name = "DATA|RECORD|FILE"
     )]
     pub cookie_file: Vec<String>,
 

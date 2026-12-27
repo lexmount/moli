@@ -1077,66 +1077,30 @@ mod tests {
     }
 
     #[test]
-    fn configured_cookie_scope_checks_each_hop_for_browser_and_document_navigations() {
-        use crate::{BrowserNavigationRequestKind::Navigate, NavigationTrigger};
-        let mut config = FetchConfig::default();
-        config.set_additional_cookies(Some("configured=1".to_owned()));
-        let start = Request::get("http://initial.test/start")
-            .unwrap()
-            .with_browser_navigation_kind(Navigate);
-        config.bind_additional_cookie_scope(&start);
-        let secure = url("https://initial.test/path");
-
-        for trigger in [
-            NavigationTrigger::browser(Navigate),
-            NavigationTrigger::document(Navigate),
-        ] {
-            let request = start
-                .clone()
-                .with_request_origin(moli_url::WebOrigin::Opaque)
-                .with_top_level_navigation(trigger);
-            let cookie = |request: &Request, target: &Url| {
-                let headers = outgoing_request_headers_for_url(
-                    &config,
-                    request,
-                    target,
-                    Some("target=stored"),
-                );
-                header_value(&headers, "cookie").unwrap()
-            };
-            assert_eq!(cookie(&request, &secure), "target=stored; configured=1");
-            let request = request.with_redirect_chain(vec![redirect(&start.url, &secure)]);
-            assert_eq!(
-                cookie(&request, &url("https://other.test/path")),
-                "target=stored"
+    fn curl_literal_and_store_cookies_remain_independent_of_header_redirect_scope() {
+        let target_url = url("http://other.test/final");
+        for literal_in_config in [false, true] {
+            let mut config = FetchConfig::default();
+            let mut request = Request::get("https://initial.test/start")
+                .unwrap()
+                .with_cookie_header_policy(CookieHeaderPolicy::PreserveExplicit);
+            if literal_in_config {
+                config.set_additional_cookies(Some("literal=retained".to_owned()));
+                config.bind_additional_cookie_scope(&request);
+            } else {
+                request = request.with_additional_cookies(Some("literal=retained".to_owned()));
+            }
+            let headers = outgoing_request_headers_for_url(
+                &config,
+                &request,
+                &target_url,
+                Some("target=stored"),
             );
             assert_eq!(
-                cookie(&request, &url("http://initial.test/back")),
-                "target=stored"
-            );
-            assert_eq!(
-                cookie(&request, &url("https://initial.test/next")),
-                "target=stored; configured=1"
+                header_value(&headers, "cookie").as_deref(),
+                Some("target=stored; literal=retained")
             );
         }
-    }
-
-    #[test]
-    fn curl_literal_and_store_cookies_remain_independent_of_header_redirect_scope() {
-        let request = Request::get("https://initial.test/start")
-            .unwrap()
-            .with_cookie_header_policy(CookieHeaderPolicy::PreserveExplicit)
-            .with_additional_cookies(Some("literal=retained".to_owned()));
-        let headers = outgoing_request_headers_for_url(
-            &FetchConfig::default(),
-            &request,
-            &url("http://other.test/final"),
-            Some("target=stored"),
-        );
-        assert_eq!(
-            header_value(&headers, "cookie").as_deref(),
-            Some("target=stored; literal=retained")
-        );
     }
 
     #[test]

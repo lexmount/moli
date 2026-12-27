@@ -1681,15 +1681,9 @@ fn start_resolved_history_traversal_command(
     {
         return PageCommandTaskStep::Complete(CommandOutputPlan::error(-31998, "TargetNotLoaded"));
     }
-    let (policy, initiator) = match source {
-        HistoryTraversalStartSource::BrowserCommand => (
-            NavigationRequestLoadPolicy::BrowserInitiated,
-            NavigationStartInitiator::Browser,
-        ),
-        HistoryTraversalStartSource::Renderer => (
-            NavigationRequestLoadPolicy::DocumentHistoryTraversal,
-            NavigationStartInitiator::Renderer,
-        ),
+    let initiator = match source {
+        HistoryTraversalStartSource::BrowserCommand => NavigationStartInitiator::Browser,
+        HistoryTraversalStartSource::Renderer => NavigationStartInitiator::Renderer,
     };
     let DevToolsNavigationStartOptions {
         owner,
@@ -1705,7 +1699,7 @@ fn start_resolved_history_traversal_command(
         None,
         result_projection,
         allow_background_navigation,
-        policy,
+        NavigationRequestLoadPolicy::BrowserInitiated,
         initiator,
     );
     finish_started_navigation_command_for_parts(

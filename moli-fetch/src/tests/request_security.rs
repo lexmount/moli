@@ -143,7 +143,8 @@ async fn literal_cookies_obey_browser_credentials_in_every_transport() -> Result
 }
 
 #[tokio::test]
-async fn configured_cookie_scope_excludes_foreign_requests_including_redirects() -> Result<()> {
+async fn configured_cookie_scope_keeps_navigation_redirects_and_excludes_foreign_requests()
+-> Result<()> {
     for transport in Transport::ALL {
         let foreign = ScriptedHttpServer::spawn(vec![ScriptedResponse::ok("foreign"); 4]);
         let mut foreign_url = Url::parse(&foreign.url())?;
@@ -196,10 +197,13 @@ async fn configured_cookie_scope_excludes_foreign_requests_including_redirects()
             );
         }
         assert_eq!(foreign.hits(), 4, "{transport:?}");
-        for request in foreign.requests() {
-            assert!(
-                !request.to_ascii_lowercase().contains("\r\ncookie:"),
-                "{transport:?}, foreign request: {request}"
+        for (index, request) in foreign.requests().iter().enumerate() {
+            assert_eq!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("\r\ncookie: session=literal\r\n"),
+                index == 1,
+                "{transport:?}, foreign request {index}: {request}"
             );
         }
         home.shutdown();

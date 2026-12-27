@@ -441,33 +441,9 @@ pub enum NavigationRequestLoadPolicy {
     BrowserInitiated,
     Reload,
     DocumentInitiatedReload,
-    /// The browser owns the history entry, but a document requested traversal.
-    DocumentHistoryTraversal,
 }
 
 impl NavigationRequestLoadPolicy {
-    pub(crate) fn trigger(self) -> moli_fetch::NavigationTrigger {
-        use moli_fetch::{
-            BrowserNavigationRequestKind::{Navigate, Reload},
-            NavigationTrigger,
-        };
-        match self {
-            Self::DocumentInitiated | Self::DocumentHistoryTraversal => {
-                NavigationTrigger::document(Navigate)
-            }
-            Self::DocumentInitiatedReload => NavigationTrigger::document(Reload),
-            Self::BrowserInitiated => NavigationTrigger::browser(Navigate),
-            Self::Reload => NavigationTrigger::browser(Reload),
-        }
-    }
-
-    pub(crate) fn uses_browser_destination(self) -> bool {
-        matches!(
-            self,
-            Self::BrowserInitiated | Self::DocumentHistoryTraversal
-        )
-    }
-
     pub(crate) fn local_file_access(
         self,
         policy: moli_fetch::LocalFilePolicy,
@@ -475,8 +451,7 @@ impl NavigationRequestLoadPolicy {
     ) -> moli_fetch::LocalFileNavigationAccess {
         use moli_fetch::LocalFileNavigationAccess;
         if !policy.blocks_host_file_access()
-            && (self.uses_browser_destination()
-                || self == Self::Reload
+            && (matches!(self, Self::BrowserInitiated | Self::Reload)
                 || initiator.is_some_and(|source| source.allows_local_file_navigation()))
         {
             LocalFileNavigationAccess::BrowserGranted
