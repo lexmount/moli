@@ -164,5 +164,5 @@ fn xml_character_serialization() {
 
 #[test]
 fn native_constructors() {
-    check_cases(include_str!("native_constructors.js"), 12);
+    check_cases(include_str!("native_constructors.js"), 24);
 }

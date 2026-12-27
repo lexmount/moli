@@ -6,6 +6,12 @@
   const definitions = [
     ['DOMParser', () => [], 'DOMParser'],
     ['MediaStream', () => [], 'MediaStream'],
+    [
+      'VideoFrame',
+      w => [new w.Uint8Array(16), { format: 'RGBA', codedWidth: 2, codedHeight: 2, timestamp: 0 }],
+      'VideoFrame',
+    ],
+    ['VideoColorSpace', () => [{ matrix: 'bt709' }], 'VideoColorSpace'],
   ];
   for (const w of [window, other]) {
     const realm = w === window ? 'main' : 'child';
