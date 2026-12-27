@@ -130,16 +130,7 @@ impl ObjectUrlAccessKey {
         host: &mut crate::native_bridge::PageScriptHost,
         owner: crate::native_bridge::OwnerDispatchScope,
     ) -> Option<Self> {
-        use crate::native_bridge::OwnerDispatchScope;
-        let context = match owner {
-            OwnerDispatchScope::Top => host.top_document_storage_context(),
-            OwnerDispatchScope::Child(handle) => {
-                host.storage_context_for_child_browsing_context(handle)?
-            }
-            OwnerDispatchScope::LightweightPopup(id) => {
-                host.storage_context_for_lightweight_popup(id)?
-            }
-        };
+        let context = host.storage_context_for_dispatch_scope(owner)?;
         Some(Self::new(
             host.browser_context_runtime().storage_partition_identity(),
             context.storage_key().clone(),

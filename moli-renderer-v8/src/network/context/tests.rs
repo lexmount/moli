@@ -360,7 +360,16 @@ async fn registry_replaces_future_transport_without_rebinding_existing_loads() {
         &vec![("x-request-policy".to_owned(), "original".to_owned())].into(),
     );
     let original_runtime = original.browser_resource_runtime();
-    let authority = document_loader(original.handle(), 1, "https://example.test/one");
+    let mut authority = document_loader(original.handle(), 1, "https://example.test/one");
+    let runtime = crate::runtime::RendererBrowserContextRuntime::new();
+    let key = crate::blob::ObjectUrlAccessKey::new(
+        runtime.handle().storage_partition_identity(),
+        moli_storage_key::MoliStorageKey::first_party_from_url(
+            authority.fetch_context().document_url(),
+            None,
+        ),
+    );
+    authority.bind_object_url_access_key(key);
     let existing_load = authority
         .register_load(
             ResourceLoadKind::Fetch,
@@ -400,6 +409,12 @@ async fn registry_replaces_future_transport_without_rebinding_existing_loads() {
             None,
         )
         .expect("active replacement transport view");
+    let key = authority.request_client().object_url_access_key().unwrap();
+    for load in [&existing_load, &replacement_load] {
+        assert_eq!(load.request_client().object_url_access_key(), Some(key));
+    }
+    let next = installed.fork_for_document(context(2, "https://example.test/two"));
+    assert!(next.request_client().object_url_access_key().is_none());
     assert!(
         existing_load
             .request_client()

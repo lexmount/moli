@@ -128,3 +128,44 @@ async fn blob_url_fetch_and_xhr_require_the_creators_storage_key_and_partition()
         check_reads(&mut creator, &loader, &url, false).await;
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn blob_url_subresources_use_the_top_level_site_but_navigation_does_not() {
+    use crate::network_host::LocalUrlAccess;
+    use crate::runtime::{PageVmTaskExecutorTestHarness as Page, RendererBrowserContextRuntime};
+    let loader = static_http_loader(std::iter::empty::<String>());
+    let context = RendererBrowserContextRuntime::new();
+    let origin = Url::parse("https://owner.test/").unwrap();
+    let mut page =
+        Page::new_with_browser_context_runtime(origin.clone(), &loader, context.handle());
+    let raw = page
+        .eval("URL.createObjectURL(new Blob(['body']))")
+        .unwrap();
+    let url = Url::parse(&raw).unwrap();
+    let read = |site: &str| {
+        let key = crate::blob::ObjectUrlAccessKey::new(
+            context.handle().storage_partition_identity(),
+            moli_storage_key::MoliStorageKey::from_url_and_top_level_site(
+                &origin,
+                site.into(),
+                None,
+            ),
+        );
+        LocalUrlAccess::Resource(Some(&key))
+            .resolve(&url, "GET")
+            .unwrap()
+    };
+    assert_eq!(read("https://owner.test").unwrap().body_bytes(), b"body");
+    assert!(matches!(
+        read("https://other.test"),
+        Err(crate::network_host::LocalUrlError::BlobUnavailable { .. })
+    ));
+    let navigate = || {
+        LocalUrlAccess::TopLevelNavigation
+            .resolve(&url, "GET")
+            .unwrap()
+    };
+    assert_eq!(navigate().unwrap().body_bytes(), b"body");
+    page.eval(&format!("URL.revokeObjectURL({raw:?})")).unwrap();
+    assert!(navigate().is_err());
+}
