@@ -10,7 +10,7 @@ use crate::module_runtime::{
 };
 use crate::planning::{PreparedScript, ScriptFetchMetadata};
 
-use super::lifecycle_tasks::{ChildDocumentScriptLoadDelay, DocumentLinkEventOwner};
+use super::lifecycle_tasks::{DocumentLinkEventOwner, DocumentLoadDelay};
 use super::module_graph::{
     FrameDocumentDynamicImportTerminalPreparedAction, FrameDocumentModuleTerminalQueueFollowup,
 };
@@ -171,14 +171,14 @@ impl FrameDocumentModuleClientRegistration {
 pub(crate) struct FrameDocumentParserRootModuleClient {
     script: PreparedScript,
     script_handle: DomHandle,
-    load_delay: ChildDocumentScriptLoadDelay,
+    load_delay: DocumentLoadDelay,
 }
 
 impl FrameDocumentParserRootModuleClient {
     pub(crate) fn new(
         script: PreparedScript,
         script_handle: DomHandle,
-        load_delay: ChildDocumentScriptLoadDelay,
+        load_delay: DocumentLoadDelay,
     ) -> Self {
         Self {
             script,
@@ -214,7 +214,7 @@ impl FrameDocumentParserRootModuleClient {
         self.script.source_kind == crate::types::ScriptSourceKind::External
     }
 
-    pub(crate) fn load_delay(&self) -> ChildDocumentScriptLoadDelay {
+    pub(crate) fn load_delay(&self) -> DocumentLoadDelay {
         self.load_delay
     }
 }
@@ -261,7 +261,7 @@ impl FrameDocumentParserModuleRootStartTask {
         pending_script_id: ParserPendingScriptId<FrameDocumentOwner>,
         script_handle: DomHandle,
         script: PreparedScript,
-        load_delay: ChildDocumentScriptLoadDelay,
+        load_delay: DocumentLoadDelay,
     ) -> Self {
         assert_eq!(script.kind, crate::types::ScriptKind::Module);
         assert_eq!(pending_script_id.owner(), owner.document_owner());

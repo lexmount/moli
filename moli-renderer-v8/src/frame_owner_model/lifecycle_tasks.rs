@@ -1,6 +1,6 @@
 use crate::document_runtime::DomHandle;
 
-use super::records::{DocumentLoadDelayTokenId, FrameDocumentTaskOwner};
+use super::records::{DocumentLoadDelayReason, DocumentLoadDelayTokenId, FrameDocumentTaskOwner};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MainDocumentScriptLoadDelayKind {
@@ -8,13 +8,24 @@ pub(crate) enum MainDocumentScriptLoadDelayKind {
     Module,
 }
 
+impl MainDocumentScriptLoadDelayKind {
+    pub(super) fn reason(self) -> DocumentLoadDelayReason {
+        match self {
+            Self::Classic => DocumentLoadDelayReason::AsyncClassicScript,
+            Self::Module => DocumentLoadDelayReason::AsyncModuleScript,
+        }
+    }
+}
+
+/// Work accepted by a live Document either holds a delay token or arrived
+/// after that Document completed. Rejected work receives neither.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ChildDocumentScriptLoadDelay {
+pub(crate) enum DocumentLoadDelay {
     Pending(DocumentLoadDelayTokenId),
     AlreadyUnblocked,
 }
 
-impl ChildDocumentScriptLoadDelay {
+impl DocumentLoadDelay {
     pub(crate) const fn token(self) -> Option<DocumentLoadDelayTokenId> {
         match self {
             Self::Pending(token) => Some(token),

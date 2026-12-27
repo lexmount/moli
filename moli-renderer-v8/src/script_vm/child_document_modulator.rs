@@ -613,7 +613,7 @@ impl ScriptVm {
         parent_key: ModuleMapKey,
         requests: Vec<ModuleRequestRecord>,
         effective_fetch_metadata: ModuleFetchMetadata,
-        load_delay: crate::frame_owner_model::ChildDocumentScriptLoadDelay,
+        load_delay: crate::frame_owner_model::DocumentLoadDelay,
     ) -> ModuleTreeId {
         self.child_document_modulator_store
             .record_compiled_parser_root(

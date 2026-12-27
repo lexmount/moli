@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use super::ids::FrameOwnerIdAllocator;
 use super::lifecycle_tasks::{
-    ChildDocumentScriptLoadDelay, DocumentLinkEventOwner, DocumentStyleLoadEventBinding,
+    DocumentLinkEventOwner, DocumentLoadDelay, DocumentStyleLoadEventBinding,
     FrameDocumentCompleteLifecycleAction, FrameDocumentDomContentLoadedLifecycleAction,
     FrameDocumentImageLoadEventBinding, FrameDocumentInteractiveLifecycleAction,
     FrameDocumentLifecycleAction, FrameDocumentMediaLoadDelayBinding,
@@ -2440,19 +2440,9 @@ impl FrameOwnerStore {
             );
         }
         let owner = self.current_child_document_task_owner(child_handle)?;
-        let document_load_delay_token = self.acquire_current_child_document_load_delay(
-            child_handle,
-            owner,
-            DocumentLoadDelayReason::Navigation,
-        );
-        if document_load_delay_token.is_none()
-            && !self
-                .documents
-                .get(&owner.document_id)
-                .is_some_and(|document| document.lifecycle_progress.is_complete())
-        {
-            return None;
-        }
+        let document_load_delay_token = self
+            .acquire_document_load_delay(owner, DocumentLoadDelayReason::Navigation)?
+            .token();
         let binding = FrameDocumentNavigationLoadBinding::new(
             owner,
             self.ids.frame_navigation(),
@@ -2759,8 +2749,8 @@ impl FrameOwnerStore {
         &mut self,
         child_handle: DomHandle,
         owner: FrameDocumentTaskOwner,
-    ) -> Option<ChildDocumentScriptLoadDelay> {
-        self.acquire_current_child_script_load_delay(
+    ) -> Option<DocumentLoadDelay> {
+        self.acquire_current_child_document_load_delay(
             child_handle,
             owner,
             DocumentLoadDelayReason::AsyncClassicScript,
@@ -2771,34 +2761,12 @@ impl FrameOwnerStore {
         &mut self,
         child_handle: DomHandle,
         owner: FrameDocumentTaskOwner,
-    ) -> Option<ChildDocumentScriptLoadDelay> {
-        self.acquire_current_child_script_load_delay(
+    ) -> Option<DocumentLoadDelay> {
+        self.acquire_current_child_document_load_delay(
             child_handle,
             owner,
             DocumentLoadDelayReason::AsyncModuleScript,
         )
-    }
-
-    // A dynamic script may start after load. Distinguish an already complete
-    // Document from an invalid owner without reopening the load gate.
-    fn acquire_current_child_script_load_delay(
-        &mut self,
-        child_handle: DomHandle,
-        owner: FrameDocumentTaskOwner,
-        reason: DocumentLoadDelayReason,
-    ) -> Option<ChildDocumentScriptLoadDelay> {
-        if !self.child_document_task_owner_is_current(child_handle, owner) {
-            return None;
-        }
-        let load_delay_token = self.acquire_document_load_delay(owner, reason);
-        if let Some(token) = load_delay_token {
-            return Some(ChildDocumentScriptLoadDelay::Pending(token));
-        }
-        self.documents
-            .get(&owner.document_id)
-            .filter(|document| document.local_window_id == owner.local_window_id)
-            .is_some_and(|document| document.lifecycle_progress.is_complete())
-            .then_some(ChildDocumentScriptLoadDelay::AlreadyUnblocked)
     }
 
     pub(crate) fn acquire_current_child_parser_deferred_script_load_delay(
@@ -2810,7 +2778,8 @@ impl FrameOwnerStore {
             child_handle,
             owner,
             DocumentLoadDelayReason::ParserDeferredScript,
-        )
+        )?
+        .token()
     }
 
     pub(crate) fn acquire_current_main_parser_deferred_script_load_delay(
@@ -2820,7 +2789,8 @@ impl FrameOwnerStore {
         if !self.main_document_task_owner_is_current(owner) {
             return None;
         }
-        self.acquire_document_load_delay(owner, DocumentLoadDelayReason::ParserDeferredScript)
+        self.acquire_document_load_delay(owner, DocumentLoadDelayReason::ParserDeferredScript)?
+            .token()
     }
 
     pub(crate) fn acquire_current_main_document_script_load_delay(
@@ -2831,20 +2801,8 @@ impl FrameOwnerStore {
         if !self.main_document_task_owner_is_current(owner) {
             return None;
         }
-        let reason = match kind {
-            MainDocumentScriptLoadDelayKind::Classic => DocumentLoadDelayReason::AsyncClassicScript,
-            MainDocumentScriptLoadDelayKind::Module => DocumentLoadDelayReason::AsyncModuleScript,
-        };
-        let load_delay_token = self.acquire_document_load_delay(owner, reason);
-        if load_delay_token.is_none()
-            && !self
-                .documents
-                .get(&owner.document_id)
-                .filter(|document| document.local_window_id == owner.local_window_id)
-                .is_some_and(|document| document.lifecycle_progress.is_complete())
-        {
-            return None;
-        }
+        let reason = kind.reason();
+        let load_delay_token = self.acquire_document_load_delay(owner, reason)?.token();
         Some(MainDocumentScriptLoadDelayLease::new(
             owner,
             kind,
@@ -2862,10 +2820,7 @@ impl FrameOwnerStore {
         let Some(token) = binding.load_delay_token() else {
             return MainDocumentScriptLoadDelayRelease::AlreadyUnblocked;
         };
-        let reason = match binding.kind() {
-            MainDocumentScriptLoadDelayKind::Classic => DocumentLoadDelayReason::AsyncClassicScript,
-            MainDocumentScriptLoadDelayKind::Module => DocumentLoadDelayReason::AsyncModuleScript,
-        };
+        let reason = binding.kind().reason();
         let Some(document) = self.documents.get_mut(&binding.owner().document_id) else {
             return MainDocumentScriptLoadDelayRelease::NotOwned;
         };
@@ -2892,17 +2847,9 @@ impl FrameOwnerStore {
         if !self.document_task_owner_is_current(owner) {
             return None;
         }
-        let load_delay_token =
-            self.acquire_document_load_delay(owner, DocumentLoadDelayReason::StyleLoadEvent);
-        if load_delay_token.is_none()
-            && !self
-                .documents
-                .get(&owner.document_id)
-                .filter(|document| document.local_window_id == owner.local_window_id)
-                .is_some_and(|document| document.lifecycle_progress.is_complete())
-        {
-            return None;
-        }
+        let load_delay_token = self
+            .acquire_document_load_delay(owner, DocumentLoadDelayReason::StyleLoadEvent)?
+            .token();
         Some(DocumentStyleLoadEventBinding::new(
             owner,
             element,
@@ -2950,17 +2897,9 @@ impl FrameOwnerStore {
         if !self.main_document_task_owner_is_current(owner) {
             return None;
         }
-        let load_delay_token =
-            self.acquire_document_load_delay(owner, DocumentLoadDelayReason::StylesheetSubresource);
-        if load_delay_token.is_none()
-            && !self
-                .documents
-                .get(&owner.document_id)
-                .filter(|document| document.local_window_id == owner.local_window_id)
-                .is_some_and(|document| document.lifecycle_progress.is_complete())
-        {
-            return None;
-        }
+        let load_delay_token = self
+            .acquire_document_load_delay(owner, DocumentLoadDelayReason::StylesheetSubresource)?
+            .token();
         Some(StylesheetSubresourceLoadDelayBinding::main(
             owner,
             load_delay_token,
@@ -2975,20 +2914,9 @@ impl FrameOwnerStore {
         if !self.child_document_task_owner_is_current(child_handle, owner) {
             return None;
         }
-        let load_delay_token = self.acquire_current_child_document_load_delay(
-            child_handle,
-            owner,
-            DocumentLoadDelayReason::StylesheetSubresource,
-        );
-        if load_delay_token.is_none()
-            && !self
-                .documents
-                .get(&owner.document_id)
-                .filter(|document| document.local_window_id == owner.local_window_id)
-                .is_some_and(|document| document.lifecycle_progress.is_complete())
-        {
-            return None;
-        }
+        let load_delay_token = self
+            .acquire_document_load_delay(owner, DocumentLoadDelayReason::StylesheetSubresource)?
+            .token();
         Some(StylesheetSubresourceLoadDelayBinding::child(
             child_handle,
             owner,
@@ -3034,19 +2962,12 @@ impl FrameOwnerStore {
         if !self.main_document_task_owner_is_current(owner) {
             return None;
         }
-        let load_delay_token = delays_load
-            .then(|| self.acquire_document_load_delay(owner, DocumentLoadDelayReason::Image))
-            .flatten();
-        if delays_load
-            && load_delay_token.is_none()
-            && !self
-                .documents
-                .get(&owner.document_id)
-                .filter(|document| document.local_window_id == owner.local_window_id)
-                .is_some_and(|document| document.lifecycle_progress.is_complete())
-        {
-            return None;
-        }
+        let load_delay_token = if delays_load {
+            self.acquire_document_load_delay(owner, DocumentLoadDelayReason::Image)?
+                .token()
+        } else {
+            None
+        };
         Some(MainDocumentImageLoadDelayBinding::new(
             owner,
             element,
@@ -3082,17 +3003,9 @@ impl FrameOwnerStore {
         if !self.main_document_task_owner_is_current(owner) {
             return None;
         }
-        let load_delay_token =
-            self.acquire_document_load_delay(owner, DocumentLoadDelayReason::Media);
-        if load_delay_token.is_none()
-            && !self
-                .documents
-                .get(&owner.document_id)
-                .filter(|document| document.local_window_id == owner.local_window_id)
-                .is_some_and(|document| document.lifecycle_progress.is_complete())
-        {
-            return None;
-        }
+        let load_delay_token = self
+            .acquire_document_load_delay(owner, DocumentLoadDelayReason::Media)?
+            .token();
         Some(MainDocumentMediaLoadDelayBinding::new(
             owner,
             element,
@@ -3178,25 +3091,12 @@ impl FrameOwnerStore {
         if !self.child_document_task_owner_is_current(child_handle, owner) {
             return None;
         }
-        let load_delay_token = delays_load
-            .then(|| {
-                self.acquire_current_child_document_load_delay(
-                    child_handle,
-                    owner,
-                    DocumentLoadDelayReason::Image,
-                )
-            })
-            .flatten();
-        if delays_load
-            && load_delay_token.is_none()
-            && !self
-                .documents
-                .get(&owner.document_id)
-                .filter(|document| document.local_window_id == owner.local_window_id)
-                .is_some_and(|document| document.lifecycle_progress.is_complete())
-        {
-            return None;
-        }
+        let load_delay_token = if delays_load {
+            self.acquire_document_load_delay(owner, DocumentLoadDelayReason::Image)?
+                .token()
+        } else {
+            None
+        };
         Some(FrameDocumentImageLoadEventBinding::new(
             child_handle,
             owner,
@@ -3235,20 +3135,9 @@ impl FrameOwnerStore {
         if !self.child_document_task_owner_is_current(child_handle, owner) {
             return None;
         }
-        let load_delay_token = self.acquire_current_child_document_load_delay(
-            child_handle,
-            owner,
-            DocumentLoadDelayReason::Media,
-        );
-        if load_delay_token.is_none()
-            && !self
-                .documents
-                .get(&owner.document_id)
-                .filter(|document| document.local_window_id == owner.local_window_id)
-                .is_some_and(|document| document.lifecycle_progress.is_complete())
-        {
-            return None;
-        }
+        let load_delay_token = self
+            .acquire_document_load_delay(owner, DocumentLoadDelayReason::Media)?
+            .token();
         Some(FrameDocumentMediaLoadDelayBinding::new(
             child_handle,
             owner,
@@ -3299,29 +3188,33 @@ impl FrameOwnerStore {
         child_handle: DomHandle,
         owner: FrameDocumentTaskOwner,
         reason: DocumentLoadDelayReason,
-    ) -> Option<DocumentLoadDelayTokenId> {
+    ) -> Option<DocumentLoadDelay> {
         if !self.child_document_task_owner_is_current(child_handle, owner) {
             return None;
         }
         self.acquire_document_load_delay(owner, reason)
     }
 
+    // A completed Document can still accept work without delaying load again.
+    // Missing, replaced and uninitialized Documents cannot accept it. Parser
+    // defer admission additionally requires a real token.
     fn acquire_document_load_delay(
         &mut self,
         owner: FrameDocumentTaskOwner,
         reason: DocumentLoadDelayReason,
-    ) -> Option<DocumentLoadDelayTokenId> {
-        let token = self.ids.document_load_delay_token();
-        let acquired = self
+    ) -> Option<DocumentLoadDelay> {
+        let document = self
             .documents
             .get_mut(&owner.document_id)
-            .filter(|document| document.local_window_id == owner.local_window_id)
-            .is_some_and(|document| {
-                document
-                    .lifecycle_progress
-                    .acquire_load_delay(token, reason)
-            });
-        acquired.then_some(token)
+            .filter(|document| document.local_window_id == owner.local_window_id)?;
+        if document.lifecycle_progress.is_complete() {
+            return Some(DocumentLoadDelay::AlreadyUnblocked);
+        }
+        let token = self.ids.document_load_delay_token();
+        document
+            .lifecycle_progress
+            .acquire_load_delay(token, reason)
+            .then_some(DocumentLoadDelay::Pending(token))
     }
 
     pub(crate) fn release_async_classic_script_load_delay(

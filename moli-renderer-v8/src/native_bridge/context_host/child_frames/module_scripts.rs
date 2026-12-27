@@ -4,13 +4,13 @@ use crate::{
     document_runtime::DomHandle,
     document_script_scheduler::ParserPendingScriptId,
     frame_owner_model::{
-        ChildDocumentModuleFetchTarget, ChildDocumentScriptLoadDelay,
-        FrameDocumentModuleClientReservation, FrameDocumentModuleDependencyFetchTask,
-        FrameDocumentModuleFetchClientStart, FrameDocumentModuleFetchDisposition,
-        FrameDocumentModulepreloadFetchTask, FrameDocumentModulepreloadMaterializedWork,
-        FrameDocumentModulepreloadTerminalWork, FrameDocumentModulepreloadWorkAwaitingRealm,
-        FrameDocumentParserModuleRootFetchStart, FrameDocumentParserModuleRootStartTask,
-        FrameDocumentTaskOwner, FrameRealmId, FrameRequestKind,
+        ChildDocumentModuleFetchTarget, DocumentLoadDelay, FrameDocumentModuleClientReservation,
+        FrameDocumentModuleDependencyFetchTask, FrameDocumentModuleFetchClientStart,
+        FrameDocumentModuleFetchDisposition, FrameDocumentModulepreloadFetchTask,
+        FrameDocumentModulepreloadMaterializedWork, FrameDocumentModulepreloadTerminalWork,
+        FrameDocumentModulepreloadWorkAwaitingRealm, FrameDocumentParserModuleRootFetchStart,
+        FrameDocumentParserModuleRootStartTask, FrameDocumentTaskOwner, FrameRealmId,
+        FrameRequestKind,
     },
     module_runtime::{
         ModuleFetchMetadata, ModuleGraphFetchedSource, ModuleKind, NativeModuleGraphFetchRequest,
@@ -174,7 +174,7 @@ impl PageScriptHost {
         let load_delay = if parser_ordered {
             self.frame_owner_store
                 .acquire_current_child_parser_deferred_script_load_delay(handle, owner)
-                .map(ChildDocumentScriptLoadDelay::Pending)
+                .map(DocumentLoadDelay::Pending)
         } else {
             self.frame_owner_store
                 .acquire_current_child_async_module_script_load_delay(handle, owner)
@@ -320,7 +320,7 @@ impl PageScriptHost {
     pub(crate) fn release_child_module_script_load_delay(
         &mut self,
         owner: FrameDocumentTaskOwner,
-        load_delay: ChildDocumentScriptLoadDelay,
+        load_delay: DocumentLoadDelay,
         parser_ordered: bool,
     ) -> bool {
         let Some(token) = load_delay.token() else {

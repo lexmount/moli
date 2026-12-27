@@ -13,9 +13,9 @@ use crate::{
         FrameDocumentClassicScriptCompletionAction, FrameDocumentClassicScriptExecutionFinish,
         FrameDocumentClassicScriptReadyTarget, FrameDocumentClassicScriptSourceFailureTarget,
         FrameDocumentClassicSourceFailureReportApplication, FrameDocumentJavascriptUrlCompletion,
-        FrameDocumentJavascriptUrlPostExecutionApplication, FrameDocumentScriptElementEventKind,
-        FrameDocumentTaskOwner, FrameRealmId, FrameScriptJob,
-        PendingChildExternalClassicDocumentScript, PendingChildJavascriptUrlDocumentScript,
+        FrameDocumentJavascriptUrlPostExecutionApplication, FrameDocumentTaskOwner, FrameRealmId,
+        FrameScriptJob, PendingChildExternalClassicDocumentScript,
+        PendingChildJavascriptUrlDocumentScript, ScriptEventKind,
     },
     native_bridge::PageScriptHost,
 };
@@ -213,7 +213,7 @@ impl<'vm> ChildDocumentScriptOwnerHooks<'vm> {
         task_owner: FrameDocumentTaskOwner,
         realm_id: FrameRealmId,
         script_handle: DomHandle,
-        event_kind: FrameDocumentScriptElementEventKind,
+        event_kind: ScriptEventKind,
     ) -> anyhow::Result<()> {
         ChildDocumentEventOwner::new(self.vm)
             .dispatch_script_element_event_for_parts_selected_task_body(
@@ -367,7 +367,7 @@ impl<'vm> ChildDocumentScriptOwnerHooks<'vm> {
         &mut self,
         child_handle: DomHandle,
         owner: FrameDocumentTaskOwner,
-        load_delay: crate::frame_owner_model::ChildDocumentScriptLoadDelay,
+        load_delay: crate::frame_owner_model::DocumentLoadDelay,
     ) -> bool {
         self.vm
             ._context_host

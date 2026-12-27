@@ -10,10 +10,10 @@ use crate::{
         FrameDocumentExternalClassicScriptExecutionTarget, FrameDocumentJavascriptUrlCompletion,
         FrameDocumentJavascriptUrlExecutionFollowup, FrameDocumentJavascriptUrlPostExecutionAction,
         FrameDocumentJavascriptUrlPrepareFollowup, FrameDocumentJavascriptUrlPrepareSkipReason,
-        FrameDocumentScriptElementEventKind, FrameDocumentScriptExecutionResult,
-        FrameDocumentScriptExecutionWork, FrameDocumentScriptPrepareFollowup,
-        PendingChildDocumentScriptExecutionWork, PendingChildExternalClassicDocumentScript,
-        PendingChildJavascriptUrlDocumentScript,
+        FrameDocumentScriptExecutionResult, FrameDocumentScriptExecutionWork,
+        FrameDocumentScriptPrepareFollowup, PendingChildDocumentScriptExecutionWork,
+        PendingChildExternalClassicDocumentScript, PendingChildJavascriptUrlDocumentScript,
+        ScriptEventKind,
     },
 };
 use std::{future::Future, pin::Pin};
@@ -231,7 +231,7 @@ impl ScriptVmChildDocumentScriptExecutionHooks<'_> {
                         "child external classic script execution failed"
                     );
                 }
-                FrameDocumentScriptElementEventKind::Load
+                ScriptEventKind::Load
             }
             FrameDocumentExternalClassicScriptExecution::SourceFailure { message } => {
                 tracing::debug!(
@@ -242,7 +242,7 @@ impl ScriptVmChildDocumentScriptExecutionHooks<'_> {
                     realm_id = ?target.realm_id(),
                     "child external classic source failed before execution"
                 );
-                FrameDocumentScriptElementEventKind::Error
+                ScriptEventKind::Error
             }
         };
         FrameDocumentScriptExecutionResult::ExternalClassic { target, event_kind }
@@ -291,7 +291,7 @@ impl ScriptVmChildDocumentScriptExecutionHooks<'_> {
     fn apply_external_classic_post_execution(
         &mut self,
         target: FrameDocumentExternalClassicScriptExecutionTarget,
-        event_kind: FrameDocumentScriptElementEventKind,
+        event_kind: ScriptEventKind,
     ) -> ChildDocumentScriptActivity {
         let script_event_dispatched = self
             .hooks
@@ -307,7 +307,7 @@ impl ScriptVmChildDocumentScriptExecutionHooks<'_> {
             target.task_owner(),
             target.load_delay(),
         );
-        if event_kind == FrameDocumentScriptElementEventKind::Load || script_event_dispatched {
+        if event_kind == ScriptEventKind::Load || script_event_dispatched {
             ChildDocumentScriptActivity::ScriptOrEvent
         } else {
             ChildDocumentScriptActivity::NoScriptOrEvent

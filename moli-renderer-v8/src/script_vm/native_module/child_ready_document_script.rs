@@ -12,8 +12,8 @@ use crate::document_script_scheduler::{
     ParserClassicDocumentScriptReadyOwner,
 };
 use crate::frame_owner_model::{
-    FrameDocumentRealmBoundScriptWork, FrameDocumentScriptElementEventKind,
-    FrameDocumentScriptReadyTaskWork, PendingChildDocumentScriptExecutionWork,
+    FrameDocumentRealmBoundScriptWork, FrameDocumentScriptReadyTaskWork,
+    PendingChildDocumentScriptExecutionWork, ScriptEventKind,
 };
 use crate::parser_module_evaluation::ParserModuleEvaluationContinuation;
 use crate::script_vm::{
@@ -62,7 +62,7 @@ impl<'vm> ChildReadyDocumentScriptOwner<'vm> {
                             owner,
                             realm_id,
                             script_handle,
-                            FrameDocumentScriptElementEventKind::Error,
+                            ScriptEventKind::Error,
                         )
                         .is_ok();
                     ChildDocumentScriptReadyRunOutcome::Applied(ChildDocumentScriptRunOutcome::new(

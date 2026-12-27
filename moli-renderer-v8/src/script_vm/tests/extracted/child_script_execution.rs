@@ -661,7 +661,7 @@ async fn child_external_classic_script_load_executes_as_frame_script_job() {
                 stale_task_owner,
                 owner_realm_id,
                 script_handle,
-                crate::frame_owner_model::FrameDocumentScriptElementEventKind::Load,
+                crate::frame_owner_model::ScriptEventKind::Load,
             )
             .is_err(),
         "script element event helper with stale owner token should not dispatch"
@@ -673,7 +673,7 @@ async fn child_external_classic_script_load_executes_as_frame_script_job() {
             crate::frame_owner_model::DocumentId(owner.document_id.0 + 1),
         ),
         script_handle,
-        kind: crate::frame_owner_model::FrameDocumentScriptElementEventKind::Load,
+        kind: crate::frame_owner_model::ScriptEventKind::Load,
     };
     assert!(
         super::child_document_event::ChildDocumentEventOwner::new(&mut vm)
@@ -975,7 +975,7 @@ globalThis.__childParserModuleEvalValue = 144;"#
         script_handle,
         key,
         moli_module_script_tree::ModuleTreeId(1),
-        crate::frame_owner_model::ChildDocumentScriptLoadDelay::Pending(
+        crate::frame_owner_model::DocumentLoadDelay::Pending(
             crate::frame_owner_model::DocumentLoadDelayTokenId(1),
         ),
         crate::module_runtime::ModuleGraphHandle {
@@ -1420,7 +1420,7 @@ parent.__childParserModuleTlaEvents.push("module-after");"#
         script_handle,
         key,
         moli_module_script_tree::ModuleTreeId(1),
-        crate::frame_owner_model::ChildDocumentScriptLoadDelay::Pending(
+        crate::frame_owner_model::DocumentLoadDelay::Pending(
             crate::frame_owner_model::DocumentLoadDelayTokenId(1),
         ),
         crate::module_runtime::ModuleGraphHandle {
@@ -1608,7 +1608,7 @@ async fn child_parser_module_graph_failure_dispatches_error_from_scheduler_lane(
         script_handle,
         key,
         None,
-        crate::frame_owner_model::ChildDocumentScriptLoadDelay::Pending(
+        crate::frame_owner_model::DocumentLoadDelay::Pending(
             crate::frame_owner_model::DocumentLoadDelayTokenId(1),
         ),
         crate::module_runtime::ModuleLoadError::new(

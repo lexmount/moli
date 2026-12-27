@@ -1002,7 +1002,7 @@ mod tests {
             script_handle,
             key,
             tree_id,
-            crate::frame_owner_model::ChildDocumentScriptLoadDelay::Pending(
+            crate::frame_owner_model::DocumentLoadDelay::Pending(
                 crate::frame_owner_model::DocumentLoadDelayTokenId(1),
             ),
             crate::module_runtime::ModuleGraphHandle {

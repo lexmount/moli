@@ -352,7 +352,7 @@ pub(crate) fn module_script_graph_failed_work_from_root_client(
     script: crate::planning::PreparedScript,
     script_handle: DomHandle,
     request_key: ModuleMapKey,
-    load_delay: crate::frame_owner_model::ChildDocumentScriptLoadDelay,
+    load_delay: crate::frame_owner_model::DocumentLoadDelay,
     error: ModuleLoadError,
 ) -> DocumentModuleGraphFailedWork {
     DocumentModuleGraphFailedWork::new(

@@ -7,9 +7,7 @@ use crate::{
         DocumentScriptExecutionOutcome, FrameModuleScriptDocumentScriptHooks,
         FrameModuleScriptEvaluationStart,
     },
-    frame_owner_model::{
-        FrameDocumentScriptElementEventKind, FrameDocumentTaskOwner, FrameRealmId,
-    },
+    frame_owner_model::{FrameDocumentTaskOwner, FrameRealmId, ScriptEventKind},
     module_runtime::{ModuleEntryId, ModuleLoadError},
     types::ScriptMode,
 };
@@ -164,7 +162,7 @@ impl FrameModuleScriptDocumentScriptHooks for ChildModuleScriptExecutionOwner<'_
     fn dispatch_script_element_event(
         &mut self,
         work: &DocumentModuleGraphReadyWork,
-        kind: FrameDocumentScriptElementEventKind,
+        kind: ScriptEventKind,
     ) -> Result<()> {
         self.dispatch_script_element_event_for_route_parts(
             work.owner(),
@@ -191,7 +189,7 @@ impl FrameModuleScriptDocumentScriptHooks for ChildModuleScriptExecutionOwner<'_
     fn dispatch_graph_failure_script_element_event(
         &mut self,
         work: &DocumentModuleGraphFailedWork,
-        kind: FrameDocumentScriptElementEventKind,
+        kind: ScriptEventKind,
     ) -> Result<()> {
         self.dispatch_script_element_event_for_route_parts(
             work.owner(),
@@ -244,7 +242,7 @@ impl ChildModuleScriptExecutionOwner<'_> {
         realm_id: FrameRealmId,
         mode: ScriptMode,
         pending_script_key: crate::document_script_scheduler::ParserPendingScriptKey,
-        load_delay: crate::frame_owner_model::ChildDocumentScriptLoadDelay,
+        load_delay: crate::frame_owner_model::DocumentLoadDelay,
     ) -> DocumentScriptExecutionOutcome {
         self.complete_parser_deferred_module_script(owner, realm_id, mode, pending_script_key);
         self.release_module_script_load_delay(owner, mode, load_delay);
@@ -309,7 +307,7 @@ impl ChildModuleScriptExecutionOwner<'_> {
         owner: FrameDocumentTaskOwner,
         realm_id: FrameRealmId,
         script_handle: DomHandle,
-        kind: FrameDocumentScriptElementEventKind,
+        kind: ScriptEventKind,
     ) -> Result<()> {
         ChildDocumentEventOwner::new(self.vm)
             .dispatch_script_element_event_for_parts_selected_task_body(
@@ -341,7 +339,7 @@ impl ChildModuleScriptExecutionOwner<'_> {
         realm_id: FrameRealmId,
         mode: ScriptMode,
         pending_script_key: crate::document_script_scheduler::ParserPendingScriptKey,
-        load_delay: crate::frame_owner_model::ChildDocumentScriptLoadDelay,
+        load_delay: crate::frame_owner_model::DocumentLoadDelay,
     ) -> std::result::Result<(), DocumentScriptExecutionOutcome> {
         let current = self.check_current_frame_parser_module_route(owner, realm_id);
         if current.is_err() && mode == ScriptMode::ModuleDefer {
@@ -378,7 +376,7 @@ impl ChildModuleScriptExecutionOwner<'_> {
         &mut self,
         owner: FrameDocumentTaskOwner,
         mode: ScriptMode,
-        load_delay: crate::frame_owner_model::ChildDocumentScriptLoadDelay,
+        load_delay: crate::frame_owner_model::DocumentLoadDelay,
     ) -> bool {
         let released = self
             .vm
