@@ -1,62 +1,72 @@
 use super::*;
-use crate::native::oilpan;
+use crate::native::NodeRef;
 
 impl DomHost {
     /// Append to a parser staging tree. Creation and parser attribute repair
     /// already register these nodes in the host's materialized query indexes.
     pub fn append_detached_parser_child(&mut self, parent: DomHandle, child: DomHandle) -> bool {
-        // Keep the resolved endpoints in one synchronous edit. The read-only
-        // borrows end before the splice and never cross parser callbacks.
-        oilpan::edit(self.dom.edit_owner(), || {
-            if !self.can_link_detached_parser_child(parent, child) {
-                return self.append_child_without_mutation_effects(parent, child);
-            }
-            self.dom.link_child_before(parent, child, None);
-            true
-        })
+        self.try_append_detached_parser_child(parent, child)
+            || self.append_child_without_mutation_effects(parent, child)
     }
 
-    fn can_link_detached_parser_child(&self, parent: DomHandle, child: DomHandle) -> bool {
-        let (Some(target), Some(leaf)) = (self.dom.node_ref(parent), self.dom.node_ref(child))
-        else {
+    /// Only append a fresh leaf into an unexposed staging tree. A successful
+    /// return proves the child exists and is disconnected. On failure the
+    /// parser must respect any parent installed by an attribute reaction.
+    pub fn try_append_detached_parser_child(
+        &mut self,
+        parent: DomHandle,
+        child: DomHandle,
+    ) -> bool {
+        let hosted = self.dom.may_have_fragment_hosts;
+        if parent == child || (hosted && self.shadow_root_handle(child).is_some()) {
             return false;
+        }
+        let document = self.document_handle();
+        let scopes = &self.dom.stylesheet_candidate_registries;
+        let check = |target: NodeRef<'_>, leaf: NodeRef<'_>| {
+            let node = leaf.value();
+            let owner = node.owner_document();
+            if leaf.parent().is_some()
+                || target.value().is_connected()
+                || node.is_connected()
+                || target.value().owner_document() != owner
+            {
+                return false;
+            }
+            // Inert documents and detached shadow trees can still be scopes.
+            if (hosted || owner != Some(document)) && scopes.tree_scope_for_ref(target).is_some() {
+                return false;
+            }
+            let target = target.value();
+            let plain_fragment = target
+                .as_document_fragment()
+                .is_some_and(|f| f.host().is_none());
+            // A parser leaf cannot contain its proposed parent, even through
+            // template contents or a shadow root.
+            (target.is_element() || plain_fragment)
+                && (node.is_text() || (node.is_element() && node.flags().parser_created()))
+                && leaf.first_child().is_none()
+                && node
+                    .as_element()
+                    .and_then(Element::template_contents)
+                    .is_none()
         };
-        let node = leaf.value();
-        if parent == child
-            || leaf.parent().is_some()
-            || target.value().is_connected()
-            || node.is_connected()
-            || target.value().owner_document() != node.owner_document()
-        {
-            return false;
+        if let Some(owner) = self.dom.edit_owner() {
+            let Some(changes) = owner.try_append(parent, child, &check) else {
+                return false;
+            };
+            self.dom.record_live_splice(child, changes);
+        } else {
+            let Some((target, leaf)) = self.dom.node_ref(parent).zip(self.dom.node_ref(child))
+            else {
+                return false;
+            };
+            if !check(target, leaf) {
+                return false;
+            }
+            self.dom.link_child_before(parent, child, None);
         }
-        // Without hosted fragments a disconnected node owned by the main
-        // document cannot be in a stylesheet scope. Inert documents and
-        // detached shadow trees can still be scopes.
-        if (self.dom.may_have_fragment_hosts
-            || node.owner_document() != Some(self.document_handle()))
-            && self
-                .dom
-                .stylesheet_candidate_tree_scope_for_ref(target)
-                .is_some()
-        {
-            return false;
-        }
-        let target = target.value();
-        let plain_fragment = target
-            .data()
-            .as_document_fragment()
-            .is_some_and(|f| f.host().is_none());
-        // A parser leaf cannot contain its proposed parent, even through
-        // template contents or a shadow root.
-        (target.is_element() || plain_fragment)
-            && (node.is_text() || (node.is_element() && node.flags().parser_created()))
-            && leaf.first_child().is_none()
-            && self.shadow_root_handle(child).is_none()
-            && node
-                .as_element()
-                .and_then(Element::template_contents)
-                .is_none()
+        true
     }
 
     pub fn push_parse_error(&mut self, error: String) {
@@ -347,7 +357,7 @@ mod tests {
             "http://www.w3.org/1999/xhtml".into(),
             None,
         );
-        assert!(!host.can_link_detached_parser_child(container, style));
+        assert!(!host.try_append_detached_parser_child(container, style));
         assert!(host.append_detached_parser_child(container, style));
         assert_eq!(
             host.stylesheet_candidate_handles_for_tree_scope(inert)
@@ -364,7 +374,7 @@ mod tests {
             "http://www.w3.org/1999/xhtml".into(),
             None,
         );
-        assert!(!host.can_link_detached_parser_child(container, style));
+        assert!(!host.try_append_detached_parser_child(container, style));
         assert!(host.append_detached_parser_child(container, style));
         assert_eq!(
             host.stylesheet_candidate_handles_for_tree_scope(shadow)

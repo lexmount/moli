@@ -193,6 +193,14 @@ impl ParserDomReadConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> {
 }
 
 impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> {
+    fn try_append_detached_parser_child(&mut self, parent: DomHandle, child: DomHandle) -> bool {
+        !self.publishes_dom_mutations()
+            && self
+                .runtime
+                .dom_host_mut_for_active_parser_step()
+                .try_append_detached_parser_child(parent, child)
+    }
+
     fn apply_parser_dom_mutation(&mut self, mutation: ParserDomMutation) {
         if !self.publishes_dom_mutations() {
             let _ = mutation

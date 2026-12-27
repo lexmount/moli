@@ -5,7 +5,7 @@ use super::{NativeDom, NativeNodeId as Id, Node};
 /// Internal implementation of a borrowed reference on the renderer heap.
 /// The owner guarantees a stable graph for the duration of the DOM borrow.
 #[doc(hidden)]
-pub trait TracedNode {
+pub trait TracedNode: std::any::Any {
     fn id(&self) -> Id;
     fn value(&self) -> &Node;
     fn follow(&self, link: Link) -> Option<&dyn TracedNode>;
@@ -30,6 +30,17 @@ impl<'dom> NodeRef<'dom> {
     #[inline]
     pub fn from_traced(node: &'dom dyn TracedNode) -> Self {
         Self(Location::Heap(node))
+    }
+
+    /// Recover a renderer's own record while this position is borrowed.
+    /// Never reinterpret the payload of a local DOM or another backend.
+    #[doc(hidden)]
+    #[inline]
+    pub fn traced<T: TracedNode>(self) -> Option<&'dom T> {
+        let Location::Heap(node) = self.0 else {
+            return None;
+        };
+        (node as &dyn std::any::Any).downcast_ref()
     }
 
     #[inline]
@@ -61,6 +72,10 @@ impl<'dom> NodeRef<'dom> {
     #[inline]
     pub fn parent(self) -> Option<Self> {
         self.follow(Link::Parent)
+    }
+    #[inline]
+    pub fn owner_document(self) -> Option<Self> {
+        self.follow(Link::Document)
     }
     #[inline]
     pub fn first_child(self) -> Option<Self> {
@@ -248,22 +263,26 @@ impl NativeDom {
     }
 
     pub(super) fn splice(&mut self, parent: Id, child: Id, change: Splice) {
-        if let Some(live) = &mut self.nodes.live {
-            let touched = live.owner.splice(parent, child, change);
-            // One write to the child and two per pair of adjacent ends,
-            // including both old and new ends for a move.
-            let writes = if touched.old.is_some() { 5 } else { 3 };
-            self.nodes.write_revision = self.nodes.write_revision.wrapping_add(writes);
-            live.changed(child.index());
-            for id in touched
-                .ends
-                .into_iter()
-                .chain(touched.old.into_iter().flatten())
-            {
-                live.changed(id.index());
-            }
+        if let Some(owner) = self.edit_owner() {
+            self.record_live_splice(child, owner.splice(parent, child, change));
         } else {
             change.apply(&mut LocalTree(self), parent, child);
+        }
+    }
+
+    pub(super) fn record_live_splice(&mut self, child: Id, touched: SpliceChanges) {
+        let live = self.nodes.live.as_mut().expect("live splice owner");
+        // One write to the child and two per pair of adjacent ends,
+        // including both old and new ends for a move.
+        let writes = if touched.old.is_some() { 5 } else { 3 };
+        self.nodes.write_revision = self.nodes.write_revision.wrapping_add(writes);
+        live.changed(child.index());
+        for id in touched
+            .ends
+            .into_iter()
+            .chain(touched.old.into_iter().flatten())
+        {
+            live.changed(id.index());
         }
     }
 }
@@ -306,6 +325,15 @@ impl Splice {
     pub fn apply<W: TreeWriter>(self, tree: &mut W, parent: Id, child: Id) -> SpliceChanges {
         let parent = tree.resolve(parent);
         let child = tree.resolve(child);
+        self.apply_resolved(tree, parent, child)
+    }
+
+    pub fn apply_resolved<W: TreeWriter>(
+        self,
+        tree: &mut W,
+        parent: W::Handle,
+        child: W::Handle,
+    ) -> SpliceChanges {
         let (anchor, old) = match self {
             Self::Remove => {
                 let ends = Self::unlink(tree, &parent, &child);

@@ -2,7 +2,7 @@
 //! that heap is carried into a cloned DOM or an individual cloned node.
 use super::Element;
 pub use super::access::{Splice, SpliceChanges, TracedNode, TreeWriter};
-use super::{NATIVE_DOM_NODE_CHUNK_CAPACITY as PAGE, NativeNodeId as Id, Node};
+use super::{NATIVE_DOM_NODE_CHUNK_CAPACITY as PAGE, NativeNodeId as Id, Node, NodeRef};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug)]
@@ -25,6 +25,11 @@ pub const LINKS: [Link; 6] = [
     Link::Document,
 ];
 
+/// A synchronous, read-only preflight. Both borrows end before any link is
+/// changed and cannot be returned or saved by the caller.
+#[doc(hidden)]
+pub type AppendCheck<'a> = dyn for<'dom> Fn(NodeRef<'dom>, NodeRef<'dom>) -> bool + 'a;
+
 /// The renderer implements these operations against its thread-local owner.
 /// Only scalar IDs and function pointers can escape into ordinary DOM values.
 pub struct NodeHeap {
@@ -40,6 +45,7 @@ pub struct NodeHeap {
     pub discard: fn(u64, Id),
     pub resolve: fn(u64, Id) -> Option<*const dyn TracedNode>,
     pub splice: fn(u64, Id, Id, Splice) -> SpliceChanges,
+    pub try_append: fn(u64, Id, Id, &AppendCheck<'_>) -> Option<SpliceChanges>,
     pub edit: fn(u64, &mut dyn FnMut()),
 }
 
@@ -63,7 +69,9 @@ impl Owner {
     /// exclusive access to the store. Foreign threads must reject access.
     /// Resolve must protect the starting record for the whole DOM borrow.
     /// Strong edges keep the reachable records stable until the next edit.
-    /// Splice must not reenter the DOM or invoke script. Edit must execute
+    /// Splice and try_append must not reenter the DOM or invoke script.
+    /// The latter must run the check before changing any link, and may
+    /// commit only if it returns true. Edit must execute
     /// its argument once, synchronously, without retaining any handles.
     pub unsafe fn new(key: u64, api: &'static NodeHeap) -> Self {
         Self { key, api }
@@ -78,6 +86,15 @@ impl Owner {
 
     pub(super) fn splice(self, parent: Id, child: Id, change: Splice) -> SpliceChanges {
         (self.api.splice)(self.key, parent, child, change)
+    }
+
+    pub(super) fn try_append(
+        self,
+        parent: Id,
+        child: Id,
+        check: &AppendCheck<'_>,
+    ) -> Option<SpliceChanges> {
+        (self.api.try_append)(self.key, parent, child, check)
     }
 
     pub(super) fn get(&self, id: Id) -> *mut Node {

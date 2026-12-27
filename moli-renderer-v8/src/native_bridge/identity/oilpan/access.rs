@@ -1,7 +1,7 @@
 //! Only a synchronous native edit may reuse resolved records. Never put an
 //! UnsafePtr in the ID index, a snapshot, or any persistent per-page cache.
 use super::*;
-use moli_dom::native::oilpan::{Splice, SpliceChanges, TracedNode, TreeWriter};
+use moli_dom::native::oilpan::{AppendCheck, Splice, SpliceChanges, TracedNode, TreeWriter};
 
 type Handle = UnsafePtr<HeapNode>;
 
@@ -109,6 +109,41 @@ pub(super) fn lookup(key: u64, id: DomHandle) -> Option<Handle> {
         Some(edit) => edit.resolve(id),
         None => with_arena(key, |arena| arena.resolve(id)),
     })
+}
+
+/// Parser staging appends have no callbacks or post-insertion lifecycle.
+/// Resolve and protect both endpoints once, without setting up an edit cache.
+pub(super) fn try_append(
+    key: u64,
+    parent: DomHandle,
+    child: DomHandle,
+    check: &AppendCheck<'_>,
+) -> Option<SpliceChanges> {
+    let arena = owner_arena(key);
+    let (parent, child) = {
+        let mut records = arena.borrow_mut();
+        let parent = records.resolve(parent)?;
+        records.protect(child, true);
+        (parent, records.lookup(child)?)
+    };
+    // SAFETY: Both handles are on this stack, protected by the connected
+    // tree or a pin. The preflight can only read through its NodeRefs.
+    // Neither a payload borrow nor a link borrow crosses the splice.
+    let allowed = unsafe {
+        check(
+            NodeRef::from_traced(parent.as_ref()),
+            NodeRef::from_traced(child.as_ref()),
+        )
+    };
+    if !allowed {
+        return None;
+    }
+    let mut writer = Writer {
+        state: None,
+        arena: &arena,
+        detached: true,
+    };
+    Some(Splice::InsertBefore(None).apply_resolved(&mut writer, parent, child))
 }
 
 pub(super) fn splice(

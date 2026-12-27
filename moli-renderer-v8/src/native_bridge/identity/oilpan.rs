@@ -514,6 +514,7 @@ static API: NodeHeap = NodeHeap {
         Some(unsafe { ptr.as_ref() } as *const dyn moli_dom::native::oilpan::TracedNode)
     },
     splice: access::splice,
+    try_append: access::try_append,
     edit: access::edit,
 };
 

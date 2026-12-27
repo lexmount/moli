@@ -635,6 +635,18 @@ impl ParserDomMutation {
 pub trait ParserDomMutationConsumer {
     fn apply_parser_dom_mutation(&mut self, mutation: ParserDomMutation);
 
+    /// A fragment owner may validate and append a new, parentless parser
+    /// element in one borrow. Return true only for a successful append that
+    /// leaves the child disconnected and runs no callbacks. On false the
+    /// tree must be untouched so the ordinary insertion path can run.
+    fn try_append_detached_parser_child(
+        &mut self,
+        _parent: NativeNodeId,
+        _child: NativeNodeId,
+    ) -> bool {
+        false
+    }
+
     fn create_element_for_document_without_attributes(
         &mut self,
         document_handle: NativeNodeId,
@@ -734,6 +746,7 @@ pub trait ParserDomMutationConsumer {
 struct ParserDomMutationSink {
     data: NonNull<()>,
     apply: unsafe fn(NonNull<()>, ParserDomMutation),
+    try_append_detached_parser_child: unsafe fn(NonNull<()>, NativeNodeId, NativeNodeId) -> bool,
     create_element_for_document_without_attributes:
         unsafe fn(NonNull<()>, NativeNodeId, String, String, Option<String>) -> NativeNodeId,
     create_parser_element_with_name:
@@ -766,6 +779,14 @@ impl ParserDomMutationSink {
             // SAFETY: ParserDomMutationSink::from_consumer_unchecked requires the
             // pointed-to consumer to remain live and exclusive for the pump step.
             unsafe { data.cast::<T>().as_mut() }.apply_parser_dom_mutation(mutation);
+        }
+        unsafe fn try_append_detached_parser_child_impl<T: ParserDomMutationConsumer>(
+            data: NonNull<()>,
+            parent: NativeNodeId,
+            child: NativeNodeId,
+        ) -> bool {
+            // SAFETY: The sink exclusively borrows the consumer for this parser step.
+            unsafe { data.cast::<T>().as_mut() }.try_append_detached_parser_child(parent, child)
         }
         unsafe fn create_element_for_document_without_attributes_impl<
             T: ParserDomMutationConsumer,
@@ -943,6 +964,7 @@ impl ParserDomMutationSink {
         Self {
             data: NonNull::from(consumer).cast(),
             apply: apply_impl::<T>,
+            try_append_detached_parser_child: try_append_detached_parser_child_impl::<T>,
             create_element_for_document_without_attributes:
                 create_element_for_document_without_attributes_impl::<T>,
             create_parser_element_with_name: create_parser_element_with_name_impl::<T>,
@@ -967,6 +989,11 @@ impl ParserDomMutationSink {
         // SAFETY: construction ties the raw pointer and callback to the same
         // consumer remains live for the current runtime-DOM sink step.
         unsafe { (self.apply)(self.data, mutation) };
+    }
+
+    fn try_append_detached_parser_child(self, parent: NativeNodeId, child: NativeNodeId) -> bool {
+        // SAFETY: The same scoped consumer owns validation and insertion.
+        unsafe { (self.try_append_detached_parser_child)(self.data, parent, child) }
     }
 
     fn create_element_for_document_without_attributes(
@@ -1923,6 +1950,15 @@ impl ParserDomReadConsumer for TestReadTrackingCollector<'_> {
 
 #[cfg(test)]
 impl ParserDomMutationConsumer for TestReadTrackingCollector<'_> {
+    fn try_append_detached_parser_child(
+        &mut self,
+        parent: NativeNodeId,
+        child: NativeNodeId,
+    ) -> bool {
+        // SAFETY: The test sink exclusively borrows the host for this step.
+        unsafe { &mut *self.host }.try_append_detached_parser_child(parent, child)
+    }
+
     fn apply_parser_dom_mutation(&mut self, mutation: ParserDomMutation) {
         // SAFETY: tests keep the borrowed DomHost pointer alive and route the
         // parser pump through this collector for the duration of the step.
@@ -2637,26 +2673,39 @@ impl ParserStreamHtmlTreeSinkTarget {
         mutation: ParserDomMutation,
     ) -> ParserMutationEffectDelivery {
         let child = handle.node_id();
+        // A detached append already checks the previous parent and proves
+        // the inserted node is alive and disconnected. Reuse those facts
+        // until the first callback instead of resolving the new ID again.
+        let pending = self.pending_open_parser_element == Some(child);
+        let appended_detached = if pending
+            && self.parser_root_handle != self.parser_owner_document_handle
+            && let ParserDomMutation::AppendChild { parent, child } = mutation
+            && let Some(owner) = &self.runtime_dom_sinks
+        {
+            owner
+                .dom_mutation_sink()
+                .try_append_detached_parser_child(parent, child)
+        } else {
+            false
+        };
         // An attribute reaction can insert this element before the parser does.
         // Keep that parent while recording the element on the open stack.
-        let delivery = if self.pending_open_parser_element == Some(child)
-            && self.read_parent_node(child).is_some()
-        {
+        let delivery = if appended_detached || (pending && self.read_parent_node(child).is_some()) {
             ParserMutationEffectDelivery::none()
         } else {
             self.record_parser_dom_mutation(mutation)
         };
-        self.note_parser_element_appended(handle);
+        self.note_parser_element_appended(handle, appended_detached);
         delivery
     }
 
-    fn note_parser_element_appended(&mut self, handle: &ParseHandle) {
+    fn note_parser_element_appended(&mut self, handle: &ParseHandle, appended_detached: bool) {
         let Some(node_id) = handle.dom_node_id() else {
             return;
         };
         if handle.element_name.is_some()
             && self.pending_open_parser_element == Some(node_id)
-            && self.read_node_exists(node_id)
+            && (appended_detached || self.read_node_exists(node_id))
         {
             self.open_parser_elements.push(OpenParserElement {
                 node_id,
@@ -2667,6 +2716,7 @@ impl ParserStreamHtmlTreeSinkTarget {
             });
             self.pending_open_parser_element = None;
             if self.state.parser_meta_csp_candidates.remove(&node_id)
+                && !appended_detached
                 && self.read_is_connected(node_id)
                 && self.read_owner_document(node_id) == Some(self.parser_owner_document_node_id())
             {
@@ -2674,7 +2724,9 @@ impl ParserStreamHtmlTreeSinkTarget {
                     .discovered_parser_meta_csp_candidates
                     .push_back(node_id);
             }
-            self.note_blocking_stylesheet_pause_if_needed(node_id);
+            if !appended_detached {
+                self.note_blocking_stylesheet_pause_if_needed(node_id);
+            }
             let is_html_link = handle.element_name.as_ref().is_some_and(|name| {
                 AsRef::<str>::as_ref(&name.ns) == "http://www.w3.org/1999/xhtml"
                     && AsRef::<str>::as_ref(&name.local).eq_ignore_ascii_case("link")
