@@ -1453,7 +1453,7 @@ impl HtmlPreloadScannerSink {
         let Some(src) = html_attr_value(&tag.attrs, "src") else {
             return;
         };
-        if src.trim().is_empty() {
+        if src.is_empty() {
             return;
         }
 

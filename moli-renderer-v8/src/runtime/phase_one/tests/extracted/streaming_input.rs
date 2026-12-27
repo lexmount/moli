@@ -157,7 +157,7 @@ fn incremental_html_preload_scanner_reports_split_meta_once_and_keeps_collecting
     assert!(finished.script_requests.is_empty());
 }
 #[test]
-fn incremental_html_preload_scanner_ignores_empty_script_src() {
+fn incremental_html_preload_scanner_distinguishes_empty_and_whitespace_script_src() {
     let final_url = Url::parse("https://example.test/docs/page.html").expect("test url");
     let mut scanner = IncrementalHtmlPreloadScanner::new(final_url);
 
@@ -166,10 +166,11 @@ fn incremental_html_preload_scanner_ignores_empty_script_src() {
             .scan_script_chunk("<script src=\"\"></script>")
             .is_empty()
     );
-    assert!(
-        scanner
-            .scan_script_chunk("<script src=\"  \"></script>")
-            .is_empty()
+    assert_eq!(
+        preload_request_urls(
+            scanner.scan_script_chunk("<base href=app.js><script src=\"  \"></script>")
+        ),
+        vec![Url::parse("https://example.test/docs/app.js").unwrap()]
     );
     assert!(scanner.finish_script_scan().is_empty());
 }
