@@ -81,3 +81,8 @@ fn text_control_values() {
 fn element_method_realms() {
     check_cases(include_str!("element_method_realms.js"), 2208);
 }
+
+#[test]
+fn svg_transform_lists() {
+    check_cases(include_str!("svg_transform_lists.js"), 210);
+}
