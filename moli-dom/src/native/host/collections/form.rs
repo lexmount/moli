@@ -2,6 +2,37 @@ use super::*;
 use crate::forms::{ButtonTypeState, InputType};
 
 impl DomHost {
+    // Track eligibility independently of registration. Detached forms can be
+    // reinserted into a different document, and conflicting names can be retried.
+    pub(in crate::native::host) fn refresh_tool_form_candidate(&mut self, handle: DomHandle) {
+        if self
+            .element(handle)
+            .is_some_and(Element::is_declarative_tool_form)
+        {
+            self.declarative_tool_forms.insert(handle);
+        } else {
+            self.declarative_tool_forms.remove(&handle);
+        }
+    }
+
+    pub fn has_declarative_tool_form_candidates(&self) -> bool {
+        !self.declarative_tool_forms.is_empty()
+    }
+
+    pub fn is_connected_declarative_tool_form(&self, handle: DomHandle) -> bool {
+        self.declarative_tool_forms.contains(&handle) && self.is_connected(handle)
+    }
+
+    pub fn declarative_tool_forms(&self, document: DomHandle) -> Vec<DomHandle> {
+        self.declarative_tool_forms
+            .iter()
+            .copied()
+            .filter(|&handle| {
+                self.is_connected(handle) && self.owner_document_handle(handle) == Some(document)
+            })
+            .collect()
+    }
+
     pub fn form_control_has_datalist_ancestor(&self, handle: DomHandle) -> bool {
         let mut current = self.parent_node(handle);
         while let Some(parent) = current {

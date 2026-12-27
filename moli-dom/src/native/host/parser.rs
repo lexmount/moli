@@ -280,6 +280,9 @@ impl DomHost {
         changed |= element.mark_undefined_custom_element_candidate_from_identity();
 
         if changed {
+            if element.is_html_form() {
+                self.refresh_tool_form_candidate(node_id);
+            }
             if named_index_changed {
                 // Parser attribute repair bypasses the public setAttribute
                 // helpers, so publish any newly introduced named candidate here.

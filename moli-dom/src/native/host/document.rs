@@ -71,6 +71,7 @@ impl DomHost {
             connected_shadow_roots_cache: RefCell::new(None),
             manual_slot_assignments: RefCell::new(HashMap::new()),
             child_browsing_context_host_candidates: RefCell::new(Vec::new()),
+            declarative_tool_forms: HashSet::new(),
             svg_use_candidates: RefCell::new(None),
             shadow_disabled_custom_element_definitions: RefCell::new(HashSet::new()),
             element_focus: Cell::default(),
@@ -437,6 +438,7 @@ impl DomHost {
                 {
                     queries.forget_materialized(handle, element);
                 }
+                self.declarative_tool_forms.remove(&handle);
                 if let Some(candidates) = &mut *svg_uses {
                     candidates.swap_remove(&handle);
                 }
@@ -1664,15 +1666,18 @@ impl DomHost {
             });
     }
 
-    fn initialize_element_candidates(&self) {
-        let mut frames = self.child_browsing_context_host_candidates.borrow_mut();
-        let mut uses = self.svg_use_candidates.borrow_mut();
+    fn initialize_element_candidates(&mut self) {
+        let frames = self.child_browsing_context_host_candidates.get_mut();
+        let uses = self.svg_use_candidates.get_mut();
         for node in self.dom.nodes() {
             let Some(element) = node.as_element() else {
                 continue;
             };
             if is_html_frame_owner_candidate(element.local_name(), element.namespace()) {
                 frames.push(node.id());
+            }
+            if element.is_declarative_tool_form() {
+                self.declarative_tool_forms.insert(node.id());
             }
             if element.is_svg_element("use") {
                 uses.get_or_insert_with(Default::default).insert(node.id());

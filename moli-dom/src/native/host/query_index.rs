@@ -986,6 +986,44 @@ mod tests {
     }
 
     #[test]
+    fn declarative_tool_candidates_follow_attributes_and_shadow_connectivity() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let root = host.create_element("section");
+        assert!(host.append_child(document, root));
+        let shadow = host.attach_shadow_root(root, "closed").unwrap();
+        let form = host.create_element("form");
+        assert!(host.append_child(shadow, form));
+        assert!(host.set_attribute(form, "toolname", "search"));
+        assert!(host.declarative_tool_forms(document).is_empty());
+
+        host.add_attrs_if_missing_for_parser(
+            form,
+            vec![crate::native::Attribute::new(
+                "tooldescription".to_owned(),
+                String::new(),
+                None,
+                "Search".to_owned(),
+            )],
+        );
+        assert_eq!(host.declarative_tool_forms(document), vec![form]);
+        assert!(host.remove_child(document, root));
+        assert!(host.declarative_tool_forms(document).is_empty());
+        assert!(host.append_child(document, root));
+        assert_eq!(host.declarative_tool_forms(document), vec![form]);
+        let clone = host.clone_node(form, false).unwrap();
+        assert!(host.remove_attribute(form, "toolname"));
+        assert!(host.declarative_tool_forms(document).is_empty());
+        assert!(host.append_child(root, clone));
+        assert_eq!(host.declarative_tool_forms(document), vec![clone]);
+        assert!(host.remove_child(root, clone));
+        assert!(host.set_attribute(form, "toolname", "lookup"));
+        assert_eq!(host.declarative_tool_forms(document), vec![form]);
+        assert!(host.remove_attribute(form, "tooldescription"));
+        assert!(host.declarative_tool_forms(document).is_empty());
+    }
+
+    #[test]
     fn light_subtree_membership_stops_on_a_cyclic_parent_chain() {
         let mut host = test_host();
         let root = host.create_element("section");
