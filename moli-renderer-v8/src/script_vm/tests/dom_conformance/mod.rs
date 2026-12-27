@@ -56,3 +56,8 @@ fn document_node_realms() {
 fn attribute_nodes() {
     check_cases(include_str!("attribute_nodes.js"), 350);
 }
+
+#[test]
+fn xml_node_serialization() {
+    check_cases(include_str!("xml_node_serialization.js"), 80);
+}

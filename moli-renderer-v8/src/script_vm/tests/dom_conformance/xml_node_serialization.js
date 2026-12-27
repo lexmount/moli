@@ -1,0 +1,35 @@
+(() => {
+  const checks=[];
+  const observe=action=>{try{return action();}catch(error){return {exception:error.name,message:String(error)};}};
+  const check=(name,action,expected)=>{const actual=observe(action);checks.push({name,actual,expected,passed:JSON.stringify(actual)===JSON.stringify(expected)});};
+  const text=value=>value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+  const attribute=value=>text(value).replaceAll('"','&quot;').replaceAll('\t','&#9;').replaceAll('\n','&#10;').replaceAll('\r','&#13;');
+  const htmlNS='http://www.w3.org/1999/xhtml', xmlnsNS='http://www.w3.org/2000/xmlns/';
+  const values=['ascii', '\0', '\uD83D\uDE00', '\uFFFD'];
+  const frame=document.createElement('iframe'); document.body.appendChild(frame);
+  try {
+    const realms=[['main',window],['iframe',frame.contentWindow]];
+    for(const [ownerName,owner] of realms) {
+      const docs=[['live',owner.document,false],['html',owner.document.implementation.createHTMLDocument(''),false],['xml',owner.document.implementation.createDocument(null,'root'),true],['parsed',new owner.DOMParser().parseFromString('<root/>','application/xml'),true],['xhtml',new owner.DOMParser().parseFromString(`<html xmlns="${htmlNS}"/>`,'application/xhtml+xml'),true]];
+      for(const [docName,doc,isXML] of docs) {
+        const serializer=new owner.XMLSerializer();
+        for(const [index,value] of values.entries()) {
+          const prefix=`${ownerName}/${docName}/${index}`;
+          const element=doc.createElementNS('urn:payload','p:root');
+          element.setAttribute('v',value);
+          element.setAttributeNS(xmlnsNS,'xmlns:a','urn:attribute');
+          element.setAttributeNS('urn:attribute','a:v',value);
+          element.appendChild(doc.createTextNode(value));
+          element.appendChild(doc.createComment(value));
+          const inner=`${text(value)}<!--${value}-->`;
+          const outer=`<p:root xmlns:p="urn:payload" v="${attribute(value)}" xmlns:a="urn:attribute" a:v="${attribute(value)}">${inner}</p:root>`;
+          check(prefix+'/element',()=>serializer.serializeToString(element),outer);
+          check(prefix+'/clone',()=>serializer.serializeToString(element.cloneNode(true)),outer);
+        }
+      }
+    }
+    const failed = checks.find(row => !row.passed);
+    if (failed) throw new Error(JSON.stringify(failed));
+    return checks.length;
+  } finally {frame.remove();}
+})()
