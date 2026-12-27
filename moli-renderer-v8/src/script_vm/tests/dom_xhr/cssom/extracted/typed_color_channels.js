@@ -18,6 +18,24 @@
     if (style.style.color !== 'rgba(40, 20, 90, 0.5)')
       throw Error('mixed observed and unobserved components');
 
+    const math = Object.freeze(owner.CSSColorValue.parse('rgb(calc(5 + 5) 20 30)'));
+    style.attributeStyleMap.set('color', math);
+    const sum = Object.getOwnPropertyDescriptor(other.CSSRGB.prototype, 'r').get.call(math);
+    if (math.r !== sum || Object.getPrototypeOf(sum) !== owner.CSSMathSum.prototype ||
+        Object.getPrototypeOf(sum.values[0]) !== owner.CSSUnitValue.prototype)
+      throw Error('math components must be created once in the color realm');
+    sum.values[0].value = 35;
+    if (style.style.color !== 'rgb(10, 20, 30)') throw Error('earlier write changed');
+    style.attributeStyleMap.set('color', math);
+    if (style.style.color !== 'rgb(40, 20, 30)') throw Error('live math edit lost');
+    const firstSet = owner.CSSColorValue.parse('rgb(calc(5 + 5) 20 30)');
+    const blue = other.CSS.number(80);
+    Object.getOwnPropertyDescriptor(other.CSSRGB.prototype, 'b').set.call(firstSet, blue);
+    if (firstSet.b !== blue || !(firstSet.r instanceof owner.CSSMathSum))
+      throw Error('first operation was a cross-realm setter');
+    style.attributeStyleMap.set('color', firstSet);
+    if (style.style.color !== 'rgb(10, 20, 80)') throw Error('first assignment lost');
+
     const a = new owner.CSSColor('display-p3', [1, 0, 0]);
     const b = new owner.CSSColor('srgb', [0, 1, 0]);
     Object.freeze(a);

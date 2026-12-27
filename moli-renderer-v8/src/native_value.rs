@@ -4,7 +4,7 @@ use crate::web_api_interfaces as api;
 use moli_webapi_declare::{WebApiInstance, WebApiInterfaceDescriptor};
 use moli_xpath::Expression;
 use std::sync;
-use style::moli_declaration_block::OpaqueValue;
+use style::moli_declaration_block::{OpaqueValue, TypedColor};
 use style::servo_arc::Arc;
 use style::typed_om::ImageValue;
 use v8::cppgc;
@@ -21,6 +21,7 @@ pub(crate) enum StyleSnapshot {
 
 enum NativeValue {
     Style(StyleSnapshot),
+    Color(&'static WebApiInterfaceDescriptor, Arc<TypedColor>),
     XPath(sync::Arc<Expression>),
 }
 
@@ -37,11 +38,44 @@ impl StyleSnapshot {
         instance: WebApiInstance<'s>,
         read: impl FnOnce(&Self) -> R,
     ) -> Option<R> {
+        let name = instance.ty().name();
+        if name != api::CSSStyleValue::DESCRIPTOR.name()
+            && name != api::CSSImageValue::DESCRIPTOR.name()
+        {
+            return None;
+        }
         NativeValue::with(scope, instance, |value| match value {
             NativeValue::Style(style) => Some(read(style)),
-            NativeValue::XPath(_) => None,
+            _ => None,
         })
     }
+}
+
+/// An unobserved color can be written without allocating its CSSMathValue
+/// objects. Once the component array exists it owns all subsequent edits.
+pub(crate) fn new_parsed_color<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    interface: &'static WebApiInterfaceDescriptor,
+    value: TypedColor,
+) -> Option<v8::Local<'s, v8::Object>> {
+    debug_assert_eq!(
+        interface.parent_name(),
+        Some(api::CSSColorValue::DESCRIPTOR.name())
+    );
+    NativeValue::Color(interface, Arc::new(value)).bind(scope)
+}
+
+pub(crate) fn parsed_color<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+) -> Option<Arc<TypedColor>> {
+    if !instance.implements(scope, api::CSSColorValue::DESCRIPTOR) {
+        return None;
+    }
+    NativeValue::with(scope, instance, |value| match value {
+        NativeValue::Color(_, color) => Some(color.clone()),
+        _ => None,
+    })
 }
 
 pub(crate) fn new_xpath_expression<'s>(
@@ -57,9 +91,12 @@ pub(crate) fn xpath_expression<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
 ) -> Option<sync::Arc<Expression>> {
+    if instance.ty().name() != api::XPathExpression::DESCRIPTOR.name() {
+        return None;
+    }
     NativeValue::with(scope, instance, |value| match value {
         NativeValue::XPath(expression) => Some(expression.clone()),
-        NativeValue::Style(_) => None,
+        _ => None,
     })
 }
 
@@ -71,6 +108,7 @@ unsafe impl cppgc::GarbageCollected for NativeValue {
         match self {
             Self::Style(StyleSnapshot::Opaque { .. }) => c"CSSStyleValue",
             Self::Style(StyleSnapshot::Image(_)) => c"CSSImageValue",
+            Self::Color(..) => c"CSSColorValue",
             Self::XPath(_) => c"XPathExpression",
         }
     }
@@ -81,6 +119,7 @@ impl NativeValue {
         match self {
             Self::Style(StyleSnapshot::Opaque { .. }) => api::CSSStyleValue::DESCRIPTOR,
             Self::Style(StyleSnapshot::Image(_)) => api::CSSImageValue::DESCRIPTOR,
+            Self::Color(interface, _) => **interface,
             Self::XPath(_) => api::XPathExpression::DESCRIPTOR,
         }
     }
@@ -105,14 +144,10 @@ impl NativeValue {
     ) -> Option<R> {
         let object = instance.target();
         let name = instance.ty().name();
-        if (name != api::CSSStyleValue::DESCRIPTOR.name()
-            && name != api::CSSImageValue::DESCRIPTOR.name()
-            && name != api::XPathExpression::DESCRIPTOR.name())
-            || !object.is_api_wrapper()
-        {
+        if !object.is_api_wrapper() {
             return None;
         }
-        // SAFETY: Only these exact native interfaces can carry this payload.
+        // SAFETY: Callers check the native interface before reading the wrapper.
         // Its Local roots it throughout the call. Neither pointer nor borrow escapes.
         let value = unsafe { v8::Object::unwrap::<NATIVE_VALUE_TAG, Self>(scope, object)? };
         let value = unsafe { value.as_ref() };

@@ -23,6 +23,7 @@ fn native_values_follow_their_exact_wrappers_through_gc_and_teardown() {
         let image = Arc::new(style::typed_om::ImageValue::Specified(
             style::values::specified::Image::None,
         ));
+        let parsed;
         let expression = {
             let mut isolate = v8::Isolate::new(Default::default());
             let (roots, expression) = {
@@ -62,24 +63,37 @@ fn native_values_follow_their_exact_wrappers_through_gc_and_teardown() {
                 let refined = WebApiInstance::from_object(scope, style).unwrap();
                 assert!(StyleSnapshot::with(scope, refined, |_| ()).is_none());
 
+                let rgb = new_parsed_color(
+                    scope,
+                    &api::CSSRGB::DESCRIPTOR,
+                    TypedColor::Rgb(std::array::from_fn(|_| {
+                        style::moli_declaration_block::ColorChannel::None
+                    })),
+                )
+                .unwrap();
+                let rgb_instance = WebApiInstance::from_object(scope, rgb).unwrap();
+                parsed = parsed_color(scope, rgb_instance).unwrap();
+                assert!(StyleSnapshot::with(scope, rgb_instance, |_| ()).is_none());
+                assert!(parsed_color(scope, derived).is_none());
+
                 let compiled = new_xpath_expression(scope, Expression::ContextItem).unwrap();
                 let instance = WebApiInstance::from_object(scope, compiled).unwrap();
                 assert!(StyleSnapshot::with(scope, instance, |_| ()).is_none());
                 assert!(xpath_expression(scope, derived).is_none());
                 let expression = xpath_expression(scope, instance).unwrap();
                 (
-                    [style, layer, compiled].map(|object| v8::Global::new(scope, object)),
+                    [style, layer, rgb, compiled].map(|object| v8::Global::new(scope, object)),
                     sync::Arc::downgrade(&expression),
                 )
             };
             isolate.low_memory_notification();
-            assert!(!color.is_unique() && !image.is_unique());
+            assert!(!color.is_unique() && !image.is_unique() && !parsed.is_unique());
             assert!(expression.upgrade().is_some(), "live wrapper retains AST");
             drop(roots);
             if collect {
                 isolate.low_memory_notification();
                 assert!(
-                    color.is_unique() && image.is_unique(),
+                    color.is_unique() && image.is_unique() && parsed.is_unique(),
                     "GC releases the values"
                 );
                 assert!(expression.upgrade().is_none(), "GC releases AST");
@@ -91,7 +105,7 @@ fn native_values_follow_their_exact_wrappers_through_gc_and_teardown() {
             "isolate teardown releases AST"
         );
         assert!(
-            color.is_unique() && image.is_unique(),
+            color.is_unique() && image.is_unique() && parsed.is_unique(),
             "isolate teardown releases the values"
         );
     }
