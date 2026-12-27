@@ -71,3 +71,8 @@ fn bulk_removal_boundaries() {
 fn text_content_records() {
     check_cases(include_str!("text_content_records.js"), 8);
 }
+
+#[test]
+fn text_control_values() {
+    check_cases(include_str!("text_control_values.js"), 2664);
+}
