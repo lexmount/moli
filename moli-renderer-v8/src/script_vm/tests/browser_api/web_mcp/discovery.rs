@@ -443,3 +443,87 @@ fn web_mcp_declarative_discovery_after_unrelated_dom_growth_requires_no_api_acce
         "filled"
     );
 }
+
+fn check_tool_parameter_changes(setup: &str, steps: &[(&str, &str)]) {
+    let mut vm = new_storage_page_task_executor_test_vm("https://tools.test/");
+    vm.eval(r#"
+        document.body.innerHTML = '<form id=search toolname=lookup tooldescription=Lookup><input name=q><div></div></form>';
+        globalThis.form = document.querySelector('form');
+        globalThis.input = form.querySelector('input');
+        globalThis.container = form.querySelector('div');
+        globalThis.capture = () => document.modelContext.getTools().then(([tool]) => {
+            const q = tool.inputSchema.properties.q;
+            globalThis.probe = q ? 'q:' + (q.description || '') : 'missing';
+        });
+    "#).unwrap();
+    vm.eval(setup).unwrap();
+    for &(mutation, expected) in steps {
+        vm.eval(mutation).unwrap();
+        vm.eval_after_selected_page_tasks("undefined").unwrap();
+        vm.eval("capture()").unwrap();
+        assert_eq!(
+            vm.eval_after_selected_page_tasks("probe").unwrap(),
+            expected,
+            "{mutation}"
+        );
+    }
+}
+
+#[test]
+fn web_mcp_fieldset_can_conflict_with_a_parameter_of_its_own_owner() {
+    check_tool_parameter_changes(
+        "container.innerHTML = '<fieldset disabled name=q></fieldset>'",
+        &[
+            ("undefined", "q:"),
+            ("container.firstChild.disabled = false", "missing"),
+            ("container.firstChild.disabled = true", "q:"),
+        ],
+    );
+}
+
+#[test]
+fn web_mcp_form_associated_custom_elements_refresh_without_author_callbacks() {
+    check_tool_parameter_changes(
+        r#"
+        customElements.define('x-control', class extends HTMLElement {
+            static get formAssociated() { return true; }
+        });
+        globalThis.control = document.createElement('x-control');
+        control.setAttribute('name', 'other');
+        container.appendChild(control);
+    "#,
+        &[
+            ("undefined", "q:"),
+            ("control.setAttribute('name', 'q')", "missing"),
+            ("document.body.appendChild(control)", "q:"),
+            ("control.setAttribute('form', 'search')", "missing"),
+            ("control.removeAttribute('form')", "q:"),
+            ("container.appendChild(control)", "missing"),
+            ("control.remove()", "q:"),
+        ],
+    );
+}
+
+#[test]
+fn web_mcp_implicit_label_follows_shadow_reference_target_changes() {
+    check_tool_parameter_changes(
+        r#"
+        const label = document.createElement('label');
+        label.innerHTML = 'Search<span></span>';
+        label.appendChild(input);
+        container.appendChild(label);
+        globalThis.root = label.firstElementChild.attachShadow({mode:'closed', referenceTarget:'forward'});
+        globalThis.inner = document.createElement('input');
+        inner.id = 'forward';
+    "#,
+        &[
+            ("undefined", "q:Search"),
+            ("root.appendChild(inner)", "q:"),
+            ("inner.id = 'other'", "q:Search"),
+            ("inner.id = 'forward'", "q:"),
+            ("root.referenceTarget = 'other'", "q:Search"),
+            ("root.referenceTarget = 'forward'", "q:"),
+            ("inner.remove()", "q:Search"),
+        ],
+    );
+}

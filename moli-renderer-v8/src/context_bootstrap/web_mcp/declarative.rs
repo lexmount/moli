@@ -14,22 +14,50 @@ use std::collections::{HashMap, HashSet};
 pub(super) mod invocation;
 mod schema;
 
+pub(crate) fn note_form_owner(host: &mut PageScriptHost, form: DomHandle) {
+    let dom = host.dom_host();
+    if dom.is_connected_declarative_tool_form(form)
+        && let Some(document) = dom.owner_document_handle(form)
+    {
+        host.native_bridge_mut()
+            .web_mcp
+            .dirty_forms
+            .entry(document)
+            .or_default()
+            .insert(form);
+    }
+}
+
 pub(crate) fn note_form_changes(
     scope: &mut v8::PinScope<'_, '_>,
     host: &mut PageScriptHost,
     changes: &[DomToolFormChange],
 ) {
-    let store = &mut host.native_bridge_mut().web_mcp;
     let mut removals = HashMap::<_, HashSet<_>>::new();
-    for &DomToolFormChange {
-        document,
-        form,
-        removed,
-    } in changes
-    {
-        store.dirty_forms.entry(document).or_default().insert(form);
-        if removed {
-            removals.entry(document).or_default().insert(form);
+    for &change in changes {
+        match change {
+            DomToolFormChange::Form {
+                document,
+                form,
+                removed,
+            } => {
+                host.native_bridge_mut()
+                    .web_mcp
+                    .dirty_forms
+                    .entry(document)
+                    .or_default()
+                    .insert(form);
+                if removed {
+                    removals.entry(document).or_default().insert(form);
+                }
+            }
+            DomToolFormChange::CustomElement(control) => {
+                if let Some(form) =
+                    crate::native_bridge::element::form_associated_form_owner(host, control)
+                {
+                    note_form_owner(host, form);
+                }
+            }
         }
     }
 

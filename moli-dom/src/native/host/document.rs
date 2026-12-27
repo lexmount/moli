@@ -472,6 +472,9 @@ impl DomHost {
             if let Some(node) = self.node_mut(handle) {
                 node.set_tree_scope(owner_document, true, true);
             }
+            if self.is_html_element_named(handle, "form") {
+                self.refresh_tool_form_candidate(handle);
+            }
             if self.shadow_root_handle(handle).is_some() {
                 if let Some(document) = self.tree_scope_owner_document_for_shadow_host(handle) {
                     touched_documents.insert(document);
@@ -507,6 +510,7 @@ impl DomHost {
             if let Some(node) = self.node_mut(handle) {
                 node.set_tree_scope(owner_document, false, false);
             }
+            self.declarative_tool_forms.remove(&handle);
             if self.shadow_root_handle(handle).is_some() {
                 if let Some(document) = self.tree_scope_owner_document_for_shadow_host(handle) {
                     touched_documents.insert(document);
@@ -1703,7 +1707,7 @@ impl DomHost {
             if is_html_frame_owner_candidate(element.local_name(), element.namespace()) {
                 frames.push(node.id());
             }
-            if element.is_declarative_tool_form() {
+            if node.flags().connected() && element.is_declarative_tool_form() {
                 self.declarative_tool_forms.insert(node.id());
             }
             if element.is_svg_element("use") {
@@ -1727,7 +1731,7 @@ impl DomHost {
     }
 
     pub(super) fn record_inserted_subtree_candidates_in_subtrees(
-        &self,
+        &mut self,
         roots: &[DomHandle],
     ) -> Vec<DomHandle> {
         let record_names = self.id_index.borrow().is_some() || self.name_index.borrow().is_some();
@@ -1748,6 +1752,9 @@ impl DomHost {
                     element.local_name(),
                     element.namespace(),
                 );
+                if element.is_html_form() {
+                    self.refresh_tool_form_candidate(handle);
+                }
             }
             if self.shadow_root_handle(handle).is_some() {
                 shadow_hosts.push(handle);
@@ -2142,12 +2149,17 @@ impl DomHost {
         while let Some((handle, owner_document, connected)) = stack.pop() {
             // A detached shadow tree may have lost its frame candidates to
             // compaction. Restore them during the existing connection walk.
-            if connected && let Some(element) = self.node(handle).and_then(Node::as_element) {
+            if !connected {
+                self.declarative_tool_forms.remove(&handle);
+            } else if let Some(element) = self.node(handle).and_then(Node::as_element) {
                 self.record_child_browsing_context_host_candidate_if_needed(
                     handle,
                     element.local_name(),
                     element.namespace(),
                 );
+                if element.is_html_form() {
+                    self.refresh_tool_form_candidate(handle);
+                }
             }
 
             stack.extend(
