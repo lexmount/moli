@@ -159,5 +159,5 @@ fn normalize_text_runs() {
 
 #[test]
 fn xml_character_serialization() {
-    check_cases(include_str!("xml_character_serialization.js"), 324);
+    check_cases(include_str!("xml_character_serialization.js"), 396);
 }

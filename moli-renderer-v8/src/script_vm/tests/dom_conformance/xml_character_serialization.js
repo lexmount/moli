@@ -51,6 +51,8 @@
         node.appendChild(text);
         const attribute = root();
         attribute.setAttribute('v', value);
+        const comment = root();
+        comment.appendChild(doc.createComment(value));
         const prefix = `${ownerName}/${docName}/char-${index}`;
         for (const [calleeName, callee] of realms) {
           const inner = Object.getOwnPropertyDescriptor(callee.Element.prototype, 'innerHTML').get;
@@ -66,6 +68,12 @@
             `${prefix}/${calleeName}/attribute-outer`,
             () => outer.call(attribute),
             `<root v="${escapeAttr(value)}"/>`,
+            callee,
+          );
+          check(
+            `${prefix}/${calleeName}/comment-inner`,
+            () => inner.call(comment),
+            `<!--${value}-->`,
             callee,
           );
         }
