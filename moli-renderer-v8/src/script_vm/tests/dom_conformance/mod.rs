@@ -111,3 +111,8 @@ fn canvas_patterns() {
 fn canvas_gradients() {
     check_cases(include_str!("canvas_gradients.js"), 192);
 }
+
+#[test]
+fn canvas_clip_arguments() {
+    check_cases(include_str!("canvas_clip_arguments.js"), 112);
+}
