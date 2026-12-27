@@ -40,6 +40,9 @@
     'append',
     'prepend',
     'replaceChildren',
+    'before',
+    'after',
+    'replaceWith',
   ];
   for (const [kind, owner] of owners)
     for (const flavor of ['native']) {
