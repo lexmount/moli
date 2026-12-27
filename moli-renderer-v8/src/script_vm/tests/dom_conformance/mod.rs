@@ -41,3 +41,8 @@ fn invalid_input_values() {
 fn token_list_operations() {
     check_cases(include_str!("token_list_operations.js"), 4848);
 }
+
+#[test]
+fn svg_element_receivers() {
+    check_cases(include_str!("svg_element_receivers.js"), 1044);
+}
