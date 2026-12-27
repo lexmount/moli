@@ -6,7 +6,7 @@ mod reification;
 mod serialization;
 
 pub(super) use reification::from_native;
-pub(super) use serialization::serialize;
+pub(super) use serialization::{serialize, snapshot};
 
 const VARIABLE_SLOT: &str = "__moliCssVariableReferenceName";
 const FALLBACK_SLOT: &str = "__moliCssVariableReferenceFallback";

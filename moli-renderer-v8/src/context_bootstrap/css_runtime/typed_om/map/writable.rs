@@ -237,7 +237,7 @@ fn native_input<'s>(
     // or cyclic value before the owner is mutated.
     Some(
         if instance.implements(scope, web_api_interfaces::CSSUnparsedValue::DESCRIPTOR) {
-            TypedInput::Unparsed(unparsed::serialize(scope, object)?)
+            unparsed::snapshot(scope, object)?
         } else if instance.implements(scope, web_api_interfaces::CSSMathValue::DESCRIPTOR) {
             TypedInput::Math(math::snapshot(scope, object)?)
         } else if instance.implements(scope, web_api_interfaces::CSSTransformValue::DESCRIPTOR) {
