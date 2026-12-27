@@ -52,7 +52,7 @@ impl StyleSnapshot {
 }
 
 /// An unobserved color can be written without allocating its CSSMathValue
-/// objects. Once the component array exists it owns all subsequent edits.
+/// objects. Once exposed, the JS components hold all subsequent edits.
 pub(crate) fn new_parsed_color<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     interface: &'static WebApiInterfaceDescriptor,

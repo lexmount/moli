@@ -16,7 +16,7 @@ fn projection_slot(projection: Projection) -> &'static str {
 pub(super) fn bind<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     channels: &[ColorChannel; 4],
-) -> Option<[v8::Local<'s, v8::Value>; 4]> {
+) -> Option<[v8::Local<'s, v8::Object>; 4]> {
     let mut values = StyleValueFactory::default();
     let mut bind = |channel: &ColorChannel| {
         let object = match channel {
@@ -46,13 +46,13 @@ pub(super) fn bind<'s>(
             ColorChannel::Angle(x, unit) => values.unit(scope, *x, unit.as_str())?,
             ColorChannel::Math(nodes) => values.expression(scope, nodes, true)?,
         };
-        Some(object.into())
+        Some(object)
     };
     let [x, y, z, alpha] = channels;
     Some([bind(x)?, bind(y)?, bind(z)?, bind(alpha)?])
 }
 
-fn component<'s>(
+fn array_item<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     array: v8::Local<'s, v8::Array>,
     index: u32,
@@ -67,30 +67,49 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn snapshot<'s>(
     instance: WebApiInstance<'s>,
 ) -> Option<Arc<TypedColor>> {
     let color = instance.target();
-    let Some(channels) = indexed::items(scope, color) else {
+    let Some(function) = Kind::of(instance) else {
+        let channels = indexed::items(scope, color)?;
+        if channels.length() != 3 {
+            throw_type_error(scope, "A predefined color space requires three channels");
+            return None;
+        }
+        let mut read = |index| {
+            let value = array_item(scope, channels, index)?;
+            snapshot_channel(scope, value)
+        };
+        let (x, y, z) = (read(0)?, read(1)?, read(2)?);
+        let (name, alpha) = predefined::space_and_alpha(scope, color)?;
+        let Ok(space) = ColorSpace::from_ident(&name) else {
+            throw_type_error(scope, "Invalid CSS color space");
+            return None;
+        };
+        return Some(Arc::new(TypedColor::Color(
+            space,
+            [x, y, z, snapshot_channel(scope, alpha)?],
+        )));
+    };
+    let Some(first) = field(scope, color, 0) else {
         return crate::native_value::parsed_color(scope, instance);
     };
-    let function = Kind::of(instance);
-    if function.is_none() && channels.length() != 3 {
-        throw_type_error(scope, "A predefined color space requires three channels");
-        return None;
-    }
     let mut read = |index| {
-        let value = component(scope, channels, index)?;
-        if let Some(range) =
-            function.and_then(|kind| Projection::for_channel(kind.space(), index as usize))
+        let value = if index == 0 {
+            first
+        } else {
+            field(scope, color, index)?
+        };
+        if let Some(range) = Projection::for_channel(function.space(), index)
             && let Some(marker) = get_private_value(scope, value, projection_slot(range))
         {
             if marker.is_true() {
                 let (factor, divide) = range.scale();
                 let args = math::children(scope, value)?;
-                let mut operand = component(scope, args, 1)?;
+                let mut operand = array_item(scope, args, 1)?;
                 if divide {
                     let inverse = math::children(scope, operand)?;
-                    operand = component(scope, inverse, 0)?;
+                    operand = array_item(scope, inverse, 0)?;
                 }
                 if values::css_unit_value_number(scope, operand)? == factor {
-                    let source = component(scope, args, 0)?;
+                    let source = array_item(scope, args, 0)?;
                     return snapshot_channel(scope, source);
                 }
             } else if marker.is_number() {
@@ -101,20 +120,12 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn snapshot<'s>(
         }
         snapshot_channel(scope, value)
     };
-    let (x, y, z) = (read(0)?, read(1)?, read(2)?);
-    if let Some(function) = function {
-        let values = [x, y, z, read(3)?];
-        return Some(Arc::new(function.input(values)));
-    }
-    let (name, alpha) = predefined::space_and_alpha(scope, color)?;
-    let Ok(space) = ColorSpace::from_ident(&name) else {
-        throw_type_error(scope, "Invalid CSS color space");
-        return None;
-    };
-    Some(Arc::new(TypedColor::Color(
-        space,
-        [x, y, z, snapshot_channel(scope, alpha)?],
-    )))
+    Some(Arc::new(function.input([
+        read(0)?,
+        read(1)?,
+        read(2)?,
+        read(3)?,
+    ])))
 }
 
 fn snapshot_channel<'s>(
@@ -140,26 +151,29 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn serialize<'s>(
     instance: WebApiInstance<'s>,
 ) -> Option<String> {
     let color = instance.target();
-    let channels = components(scope, instance)?;
     let mut result = String::with_capacity(48);
-    let (count, alpha) = if let Some(function) = Kind::of(instance) {
+    let (channels, count, alpha) = if let Some(function) = Kind::of(instance) {
         result.push_str(function.name());
         result.push('(');
-        (3, component(scope, channels, 3)?)
+        (None, 3, component(scope, instance, 3)?)
     } else {
+        let channels = indexed::items(scope, color)?;
         let (space, alpha) = predefined::space_and_alpha(scope, color)?;
         result.push_str("color(");
         cssparser::serialize_identifier(&space, &mut result).ok()?;
         if channels.length() != 0 {
             result.push(' ');
         }
-        (channels.length(), alpha)
+        (Some(channels), channels.length(), alpha)
     };
     for index in 0..count {
         if index != 0 {
             result.push(' ');
         }
-        let value = component(scope, channels, index)?;
+        let value = match channels {
+            Some(array) => array_item(scope, array, index)?,
+            None => field(scope, color, index as usize)?,
+        };
         result.push_str(&serialize_channel(scope, value)?);
     }
     result.push_str(" / ");

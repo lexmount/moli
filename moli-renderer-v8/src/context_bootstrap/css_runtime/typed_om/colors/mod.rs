@@ -1,6 +1,5 @@
 use super::*;
 use crate::web_api_interfaces;
-use indexed::ITEMS_SLOT;
 use moli_webapi_declare::WebApiInstance;
 use style::color::ColorSpace;
 use style::moli_declaration_block::{ColorChannel, TypedColor};
@@ -36,7 +35,7 @@ impl Kind {
 }
 
 macro_rules! color_interfaces {
-    ($($spec:ident: $function:ident, $space:ident, $interface:ident, $object:ident, $prototype:ident,
+    ($($spec:ident: $function:ident, $space:ident, $interface:ident, $prototype:ident,
        $name:literal, [$r:ident, $g:ident, $b:ident]);+ $(;)?) => {
         #[derive(Clone, Copy, PartialEq, Eq)]
         pub(in crate::context_bootstrap) enum Kind { $($function,)+ }
@@ -52,7 +51,11 @@ macro_rules! color_interfaces {
 
             // Web IDL has already resolved the receiver, including cross-realm wrappers.
             fn of(instance: WebApiInstance<'_>) -> Option<Self> {
-                match instance.ty().name() {
+                Self::from_name(instance.ty().name())
+            }
+
+            fn from_name(name: &str) -> Option<Self> {
+                match name {
                     $(stringify!($interface) => Some(Self::$function),)+
                     _ => None,
                 }
@@ -63,15 +66,8 @@ macro_rules! color_interfaces {
             }
         }
 
-        class_templates!(CssColorFunction, $($spec: $function, $interface, $object, $prototype, 3);+);
+        class_templates!(CssColorFunction, $($spec: $function, $interface, $prototype, $prototype, 3);+);
         $(
-            #[derive(WebApiObject)]
-            #[webapi(interface = web_api_interfaces::$interface)]
-            struct $object<'s> {
-                #[webapi(slot = ITEMS_SLOT)]
-                components: v8::Local<'s, v8::Array>,
-            }
-
             #[derive(WebApiFunctionTemplate)]
             #[webapi(interface = web_api_interfaces::$interface, enumerable)]
             struct $prototype {
@@ -85,16 +81,14 @@ macro_rules! color_interfaces {
                 alpha: (),
             }
 
-            impl $object<'_> {
+            impl $prototype {
                 fn construct<'s>(
                     scope: &mut v8::PinScope<'s, '_>,
                     args: v8::FunctionCallbackArguments<'s>,
                     mut rv: v8::ReturnValue<'_, v8::Value>,
                 ) {
                     let Some(values) = constructor_arguments(scope, &args, Kind::$function) else { return; };
-                    $object::new(values)
-                        .initialize(scope, args.this())
-                        .expect("native CSS color should initialize");
+                    store_components(args.this(), values);
                     rv.set(args.this().into());
                 }
             }
@@ -110,7 +104,9 @@ macro_rules! color_interfaces {
                         return crate::native_value::new_parsed_color(scope, &web_api_interfaces::$interface::DESCRIPTOR, value);
                     }
                     let components = channels::bind(scope, channels)?;
-                    $object::new(v8::Array::new_with_elements(scope, &components)).bind(scope).ok()
+                    let object = web_api_interfaces::$interface::DESCRIPTOR.new_instance(scope).ok()?;
+                    store_components(object, components);
+                    Some(object)
                 },)+
                 TypedColor::Color(space, channels) => predefined::bind(scope, *space, channels),
             }
@@ -125,34 +121,48 @@ macro_rules! color_interfaces {
     };
 }
 
-fn components<'s>(
+// Only the fixed-arity interfaces use these fields. All four components
+// are objects, so an empty field identifies a still-unobserved parsed color.
+fn store_components(color: v8::Local<'_, v8::Object>, values: [v8::Local<'_, v8::Object>; 4]) {
+    for (index, value) in values.into_iter().enumerate() {
+        assert!(color.set_internal_field(index, value.into()));
+    }
+}
+
+fn field<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    color: v8::Local<'s, v8::Object>,
+    index: usize,
+) -> Option<v8::Local<'s, v8::Object>> {
+    color.get_internal_field(scope, index)?.try_into().ok()
+}
+
+fn component<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
-) -> Option<v8::Local<'s, v8::Array>> {
-    let object = instance.target();
-    if let Some(array) = indexed::items(scope, object) {
-        return Some(array);
+    index: usize,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let color = instance.target();
+    if let Some(value) = field(scope, color, index) {
+        return Some(value);
     }
     crate::native_value::materialize_parsed_color(scope, instance, |scope, parsed| {
-        let realm = object.get_creation_context(scope)?;
+        let realm = color.get_creation_context(scope)?;
         let scope = &mut v8::ContextScope::new(scope, realm);
         let values = channels::bind(scope, parsed_channels(parsed)?)?;
-        let array = v8::Array::new_with_elements(scope, &values);
-        let key = moli_v8_util::private_key(scope, ITEMS_SLOT)?;
-        object
-            .set_private(scope, key, array.into())?
-            .then_some(array)
+        store_components(color, values);
+        Some(values[index])
     })
 }
 
 color_interfaces! {
-    RGB: Rgb, Srgb, CSSRGB, RgbObject, RgbPrototype, "rgb", [r, g, b];
-    HSL: Hsl, Hsl, CSSHSL, HslObject, HslPrototype, "hsl", [h, s, l];
-    HWB: Hwb, Hwb, CSSHWB, HwbObject, HwbPrototype, "hwb", [h, w, b];
-    LAB: Lab, Lab, CSSLab, LabObject, LabPrototype, "lab", [l, a, b];
-    LCH: Lch, Lch, CSSLCH, LchObject, LchPrototype, "lch", [l, c, h];
-    OKLAB: OkLab, Oklab, CSSOKLab, OkLabObject, OkLabPrototype, "oklab", [l, a, b];
-    OKLCH: OkLch, Oklch, CSSOKLCH, OkLchObject, OkLchPrototype, "oklch", [l, c, h];
+    RGB: Rgb, Srgb, CSSRGB, RgbPrototype, "rgb", [r, g, b];
+    HSL: Hsl, Hsl, CSSHSL, HslPrototype, "hsl", [h, s, l];
+    HWB: Hwb, Hwb, CSSHWB, HwbPrototype, "hwb", [h, w, b];
+    LAB: Lab, Lab, CSSLab, LabPrototype, "lab", [l, a, b];
+    LCH: Lch, Lch, CSSLCH, LchPrototype, "lch", [l, c, h];
+    OKLAB: OkLab, Oklab, CSSOKLab, OkLabPrototype, "oklab", [l, a, b];
+    OKLCH: OkLch, Oklch, CSSOKLCH, OkLchPrototype, "oklch", [l, c, h];
 }
 
 pub(super) fn install<'s>(
@@ -163,7 +173,12 @@ pub(super) fn install<'s>(
     let prototype = template.prototype_template(scope);
     if name == "CSSColor" {
         predefined::install(scope, prototype);
-    } else {
+    } else if Kind::from_name(name).is_some() {
+        assert!(
+            template
+                .instance_template(scope)
+                .set_internal_field_count(4)
+        );
         install_class(scope, prototype, name);
     }
 }
@@ -172,7 +187,7 @@ fn constructor_arguments<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
     function: Kind,
-) -> Option<v8::Local<'s, v8::Array>> {
+) -> Option<[v8::Local<'s, v8::Object>; 4]> {
     if !args.is_construct_call() {
         throw_type_error(scope, "CSS color constructors require new");
         return None;
@@ -195,18 +210,16 @@ fn constructor_arguments<'s>(
             webidl::Context::argument("CSS color", index + 1),
         )
     };
-    let operands = [convert(0)?, convert(1)?, convert(2)?, convert(3)?];
+    let (x, y, z, alpha) = (convert(0)?, convert(1)?, convert(2)?, convert(3)?);
     let scope = &mut v8::ContextScope::new(scope, realm);
-    let mut components = StyleValueFactory::default();
-    let mut values = [v8::undefined(scope).into(); 4];
-    for ((value, operand), expected) in values
-        .iter_mut()
-        .zip(operands)
-        .zip(function.component_types())
-    {
-        *value = components.rectify(scope, operand, expected)?.into();
-    }
-    Some(v8::Array::new_with_elements(scope, &values))
+    let mut factory = StyleValueFactory::default();
+    let [first, second, third, last] = function.component_types();
+    Some([
+        factory.rectify(scope, x, first)?,
+        factory.rectify(scope, y, second)?,
+        factory.rectify(scope, z, third)?,
+        factory.rectify(scope, alpha, last)?,
+    ])
 }
 
 fn component_getter<'s>(
@@ -219,10 +232,8 @@ fn component_getter<'s>(
         .data()
         .uint32_value(scope)
         .expect("color channel index");
-    if let Some(array) = components(scope, instance)
-        && let Some(value) = array.get_index(scope, index)
-    {
-        rv.set(value);
+    if let Some(value) = component(scope, instance, index as usize) {
+        rv.set(value.into());
     }
 }
 
@@ -252,8 +263,10 @@ fn component_setter<'s>(
     let scope = &mut v8::ContextScope::new(scope, realm);
     if let Some(value) =
         StyleValueFactory::default().rectify(scope, operand, kind.component_types()[index as usize])
-        && let Some(array) = components(scope, instance)
+        && component(scope, instance, index as usize).is_some()
     {
-        let _ = array.set_index(scope, index, value.into());
+        instance
+            .target()
+            .set_internal_field(index as usize, value.into());
     }
 }
