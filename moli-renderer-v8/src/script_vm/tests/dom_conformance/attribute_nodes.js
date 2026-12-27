@@ -67,6 +67,21 @@
           return false;
         });
       }
+      for (const receiver of [Object.create(a), new Proxy(a, {}), {}]) {
+        check(prefix + '/namespace-receiver-before-conversion', [true, 0], () => {
+          let conversions = 0;
+          try { api.lookupNamespaceURI.call(receiver, {toString() { conversions++; return 'p'; }}); }
+          catch (error) { return [error instanceof ErrorConstructor, conversions]; }
+          return [false, conversions];
+        });
+      }
+      for (const method of ['lookupNamespaceURI', 'lookupPrefix', 'isDefaultNamespace']) {
+        check(prefix + '/namespace-ownerless-conversion/' + method, [true, 1], () => {
+          let conversions = 0; const marker = new Error('convert'); let caught;
+          try { api[method].call(a, {toString() { conversions++; throw marker; }}); } catch (error) { caught = error; }
+          return [caught === marker, conversions];
+        });
+      }
     }
   }
   const failed = rows.find(row => !row.pass);
