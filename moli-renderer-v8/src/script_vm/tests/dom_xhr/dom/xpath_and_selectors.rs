@@ -841,6 +841,52 @@ fn document_xpath_uses_attribute_contexts() {
 }
 
 #[test]
+fn document_xpath_id_uses_the_detached_attributes_owner_document() {
+    let mut vm = new_parsed_test_vm(
+        "https://xpath-detached-attribute.test/",
+        r#"<div id="target"></div><div id="target"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const attr = document.createAttributeNS("urn:test", "p:key");
+  attr.value = "target";
+  const first = document.getElementById("target");
+  const expression = document.createExpression("id(.) | . | .");
+  const snapshot = expression.evaluate(attr, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE);
+  const nodes = [snapshot.snapshotItem(0), snapshot.snapshotItem(1)];
+  if (snapshot.snapshotLength !== 2 || !nodes.includes(attr) || !nodes.includes(first))
+    return "union lost identity or duplicated an ID";
+  if (document.evaluate("count(/ | .. | following::* | preceding::*)", attr).numberValue !== 0)
+    return "attribute acquired a tree parent";
+
+  const iterator = expression.evaluate(attr, XPathResult.UNORDERED_NODE_ITERATOR_TYPE);
+  first.remove();
+  if (!iterator.invalidIteratorState ||
+      snapshot.snapshotItem(nodes.indexOf(first)) !== first)
+    return "iterator or snapshot invalidation";
+  const node = document.createExpression("id('target')");
+  if (node.evaluate(attr, XPathResult.FIRST_ORDERED_NODE_TYPE).singleNodeValue !==
+      document.getElementById("target"))
+    return "stale document ID";
+
+  const xml = new DOMParser().parseFromString("<root id='target' key='target'/>", "text/xml");
+  const key = xml.documentElement.getAttributeNode("key");
+  xml.documentElement.removeAttributeNode(key);
+  const xmlIterator = expression.evaluate(key, XPathResult.ORDERED_NODE_ITERATOR_TYPE);
+  const items = [xmlIterator.iterateNext(), xmlIterator.iterateNext()];
+  if (!items.includes(key) || !items.includes(xml.documentElement) || xmlIterator.iterateNext())
+    return "wrong node document";
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn document_xpath_lang_uses_namespaced_attribute_local_names() {
     let mut vm = new_parsed_test_vm(
         "https://document-xpath-lang.test/path/index.html",
