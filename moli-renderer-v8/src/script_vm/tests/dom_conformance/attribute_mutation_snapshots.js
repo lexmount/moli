@@ -63,6 +63,26 @@
           e.getAttributeNode('data-value').textContent = value;
         },
       ],
+      [
+        'setAttributeNode',
+        null,
+        'data-value',
+        (e, value) => {
+          const attr = e.ownerDocument.createAttribute('data-value');
+          attr.value = value;
+          e.setAttributeNode(attr);
+        },
+      ],
+      [
+        'NamedNodeMap.setNamedItem',
+        null,
+        'data-value',
+        (e, value) => {
+          const attr = e.ownerDocument.createAttribute('data-value');
+          attr.value = value;
+          e.attributes.setNamedItem(attr);
+        },
+      ],
     ];
     const documents = [['live', w.document]];
     for (const [documentKind, d] of documents) {
