@@ -1,0 +1,65 @@
+(() => {
+  const checks = [],
+    observe = action => {
+      try {
+        return action();
+      } catch (error) {
+        return { exception: error.name, message: String(error) };
+      }
+    };
+  const check = (name, action, expected) => {
+    const actual = observe(action);
+    checks.push({
+      name,
+      actual,
+      expected,
+      passed: JSON.stringify(actual) === JSON.stringify(expected),
+    });
+  };
+  const attribute = value =>
+    String(value)
+      .replaceAll('&', '&amp;')
+      .replaceAll('"', '&quot;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('\u00a0', '&nbsp;');
+  const text = value =>
+    value
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('\u00a0', '&nbsp;');
+  const htmlNS = 'http://www.w3.org/1999/xhtml';
+  const values = ['', 'ascii', '\0', '\uD83D\uDE00', '\uFFFD'];
+  const frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  const realms = [
+    ['main', window],
+    ['iframe', frame.contentWindow],
+  ];
+  for (const [ownerName, owner] of realms) {
+    const docs = [
+      ['live', owner.document],
+      ['html', owner.document.implementation.createHTMLDocument('')],
+      ['parsed', new owner.DOMParser().parseFromString('<!doctype html><body>', 'text/html')],
+    ];
+    for (const [docName, doc] of docs) {
+      for (const [index, value] of values.entries()) {
+        const prefix = `${ownerName}/${docName}/${index}`;
+        const element = doc.createElement('div');
+        element.setAttribute('data-value', value);
+        element.setAttributeNS('urn:data', 'p:value', value);
+        element.appendChild(doc.createTextNode(value));
+        element.appendChild(doc.createComment(value));
+        const inner = `${text(value)}<!--${value}-->`,
+          outer = `<div data-value="${attribute(value)}" p:value="${attribute(value)}">${inner}</div>`;
+        check(prefix + '/inner', () => element.innerHTML, inner);
+        check(prefix + '/outer', () => element.outerHTML, outer);
+      }
+    }
+  }
+  frame.remove();
+  const failed = checks.find(row => !row.passed);
+  if (failed) throw new Error(JSON.stringify(failed));
+  return checks.length;
+})();
