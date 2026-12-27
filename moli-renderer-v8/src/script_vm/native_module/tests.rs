@@ -441,7 +441,7 @@ fn dynamic_import_fetch_completion_requires_owner_facade() {
 }
 
 #[test]
-fn dynamic_import_fetch_failures_reject_joined_and_cached_imports() {
+fn dynamic_import_retries_after_rejecting_all_clients_of_a_failed_fetch() {
     for shared_dependency in [false, true] {
         let mut vm = new_test_vm("https://app.example.test/page.html");
         let second_specifier = if shared_dependency {
@@ -518,15 +518,24 @@ __failedImport({second_specifier:?});
             vm.run_next_native_dynamic_module_owner_action_selected_task_body(),
             MainNativeModuleSelectedTaskApplication::Applied(_)
         ));
-        // The selected body leaves Promise reactions to its task-end checkpoint.
+        let retry_id = failed_load_id + 1;
+        let retry = vm
+            .current_main_dynamic_import_graph_fetch_target(retry_id)
+            .expect("a new import should retry only the failed resource");
+        let completion = dynamic_import_completion_with_source(
+            retry_id,
+            failed_url,
+            "export const loaded = true;",
+        );
+        vm.complete_current_main_dynamic_import_graph_fetch_result(retry, completion.result)
+            .expect("the retry should succeed");
         vm.perform_script_task_checkpoint(None)
-            .expect("the cached import task should dispatch its rejection reaction");
+            .expect("the retried import should settle");
         assert_eq!(
-                vm.eval("JSON.stringify([__fetchErrors.length, __fetchErrors.every(e => e instanceof TypeError), new Set(__fetchErrors).size])")
-                    .unwrap(),
-                "[3,true,3]",
-                "a cached fetch failure must reject a later import with a fresh TypeError"
-            );
+            vm.eval("JSON.stringify(__fetchErrors.map(e => e === null ? 'ok' : e.name))")
+                .unwrap(),
+            r#"["TypeError","TypeError","ok"]"#,
+        );
         assert!(!vm.has_inflight_dynamic_module_fetch());
     }
 }

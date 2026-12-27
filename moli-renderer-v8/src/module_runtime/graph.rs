@@ -769,7 +769,8 @@ impl NativeModuleGraphJob {
     where
         O: NativeModuleTreeDocumentOwnerAdapter,
     {
-        let outcome = module_map_fetch_outcome_for_key_with_owner(owner, &key)?;
+        let entry = self.tree_job_mut()?.take_joined_entry(client);
+        let outcome = module_map_fetch_outcome_for_key_with_owner(owner, &key, entry)?;
         self.resume_chromium_tree_fetch_outcome_with_owner(owner, client, outcome)
     }
 
@@ -916,8 +917,8 @@ impl NativeModuleGraphJob {
                     "failed module graph fetch request was missing its module map key",
                 )
             })?;
-            // Settle the shared fetch before failing this graph, so joined
-            // clients and later imports observe the same failed resource.
+            // Settle the shared fetch before failing this graph so joined
+            // clients observe the original error even if a later import retries.
             let error = error.with_failed_resource(key.clone());
             owner.mark_module_failed(key, error.clone());
             Err(error)
@@ -986,7 +987,7 @@ impl NativeModuleGraphJob {
     {
         let advance = self.tree_job_mut()?.advance_from_drive(
             drive,
-            |key| local_module_key(key).map(|_| ()),
+            |key| module_map_entry_for_request(owner, key),
             native_tree_fetch_request_from_chromium,
         )?;
         match advance {
@@ -1645,15 +1646,12 @@ impl<O: NativeModuleTreeDocumentOwnerAdapter> module_tree::ModuleScriptTreeHost
     }
 }
 
-fn module_map_fetch_outcome_for_key_with_owner<O>(
-    owner: &O,
+fn module_map_entry_for_request(
+    owner: &impl NativeModuleTreeDocumentOwnerAdapter,
     request_key: &module_tree::ModuleMapKey,
-) -> std::result::Result<module_tree::ModuleFetchOutcome, ModuleLoadError>
-where
-    O: NativeModuleTreeDocumentOwnerAdapter,
-{
+) -> std::result::Result<ModuleEntryId, ModuleLoadError> {
     let local_key = local_module_key(request_key)?;
-    let entry_id = owner.module_entry_id(&local_key).ok_or_else(|| {
+    owner.module_entry_id(&local_key).ok_or_else(|| {
         ModuleLoadError::new(
             ModuleLoadStage::Fetch,
             format!(
@@ -1661,7 +1659,21 @@ where
                 local_key.url()
             ),
         )
-    })?;
+    })
+}
+
+fn module_map_fetch_outcome_for_key_with_owner<O>(
+    owner: &O,
+    request_key: &module_tree::ModuleMapKey,
+    joined_entry: Option<ModuleEntryId>,
+) -> std::result::Result<module_tree::ModuleFetchOutcome, ModuleLoadError>
+where
+    O: NativeModuleTreeDocumentOwnerAdapter,
+{
+    let entry_id = match joined_entry {
+        Some(entry_id) => entry_id,
+        None => module_map_entry_for_request(owner, request_key)?,
+    };
     let outcome = match owner.module_entry_state(entry_id) {
         ModuleMapEntryState::Fetched => {
             let source = owner.module_source(entry_id).ok_or_else(|| {
@@ -1702,7 +1714,7 @@ where
                 ModuleLoadStage::Fetch,
                 format!(
                     "module map fanout for `{}` fired while entry was still fetching",
-                    local_key.url()
+                    owner.module_entry_url(entry_id)
                 ),
             ));
         }
@@ -5225,7 +5237,7 @@ import "./shared.mjs";
             ModuleScriptCompletionOwner::Runtime,
         )
         .expect("second runtime module graph should build");
-        let _second_job = expect_single_joined_wait(
+        let mut second_job = expect_single_joined_wait(
             advance_module_script_graph(&mut vm, second_job)
                 .expect("second runtime module graph should join the dependency fetch"),
             "second runtime module graph dependency",
@@ -5273,10 +5285,32 @@ import "./shared.mjs";
         assert_eq!(single_module_clients.len(), 1);
         assert!(parser_root_module_clients.is_empty());
         assert!(modulepreload_link_clients.is_empty());
+
+        // Retry before the notification for the original request is delivered.
+        let ModuleMapFetchDisposition::StartedFetch(retry) = vm
+            .document_runtime
+            .start_or_join_native_module_fetch(key.clone())
+        else {
+            panic!("a later request should retry the failed dependency");
+        };
+        assert_ne!(retry, dependency_entry);
+        let joined = second_job.finish_joined_module_map_fetch(
+            &mut vm,
+            chromium_module_key(&key),
+            single_module_clients[0].token(),
+        );
+        let Err(joined_error) = joined else {
+            panic!("the joined graph must still fail with the first request");
+        };
+        assert!(joined_error.message().contains("shared fetch failed"));
+        assert_eq!(
+            vm.document_runtime.native_module_entry_state(retry),
+            ModuleMapEntryState::Fetching
+        );
     }
 
     #[test]
-    fn parser_graph_observes_sticky_modulepreload_failure_without_refetching() {
+    fn parser_graph_retries_a_failed_modulepreload() {
         let mut vm = new_test_vm("https://app.example.test/page");
         let root_url = url("https://app.example.test/root.mjs");
         let root_key = ModuleMapKey::java_script(root_url.clone());
@@ -5297,7 +5331,7 @@ import "./shared.mjs";
         let entry_id = vm
             .document_runtime
             .native_module_entry_id(&root_key)
-            .expect("failed modulepreload should leave sticky module map entry");
+            .expect("failed modulepreload should settle its original entry");
         assert_eq!(
             vm.document_runtime.native_module_entry_state(entry_id),
             ModuleMapEntryState::Failed
@@ -5309,24 +5343,26 @@ import "./shared.mjs";
             &url("https://app.example.test/page"),
             &ScriptFetchMetadata::default(),
         );
-        let error = match advance_module_script_graph(&mut vm, parser_job) {
-            Ok(ModuleScriptGraphAdvance::Complete(_)) => {
-                panic!("parser graph should not complete after root failure")
-            }
-            Ok(ModuleScriptGraphAdvance::NeedFetches(_)) => {
-                panic!("parser graph should not batch fetch after root failure")
-            }
-            Err(error) => error,
-        };
-        assert!(
-            error.message().contains("network failure"),
-            "parser graph should receive the sticky modulepreload failure, got: {}",
-            error.message()
+        let retry = expect_single_fetch(
+            advance_module_script_graph(&mut vm, parser_job).expect("parser should retry"),
+            "parser following a failed preload",
+        );
+        assert_eq!(
+            retry.fetches[0].request.pending_fetch_key(),
+            Some(&root_key)
+        );
+        let retry_id = vm
+            .document_runtime
+            .native_module_entry_id(&root_key)
+            .unwrap();
+        assert_ne!(entry_id, retry_id);
+        assert_eq!(
+            vm.document_runtime.native_module_entry_state(retry_id),
+            ModuleMapEntryState::Fetching
         );
         assert_eq!(
             vm.document_runtime.native_module_entry_state(entry_id),
-            ModuleMapEntryState::Failed,
-            "failed module entry must not be reset to a new fetch"
+            ModuleMapEntryState::Failed
         );
     }
 }

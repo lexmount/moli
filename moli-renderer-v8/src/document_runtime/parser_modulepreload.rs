@@ -105,7 +105,10 @@ impl DocumentRuntime {
             ) else {
                 continue;
             };
-            if self.parser_discovered_modulepreloads.insert(candidate.key) {
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                self.parser_discovered_modulepreloads.entry(candidate.key)
+            {
+                entry.insert(None);
                 accepted.push_request(candidate.request);
             }
         }
@@ -190,6 +193,53 @@ mod tests {
     use super::*;
     use crate::parser::HtmlParser;
     use url::Url;
+
+    #[test]
+    fn parser_modulepreload_delivers_a_failure_once_before_a_new_link_retries() {
+        use crate::module_runtime::{NativeModulepreloadFetchStart, NativeModulepreloadLinkClient};
+
+        let document = HtmlParser::SCRIPTING_ENABLED.parse(
+            Url::parse("https://example.test/page").unwrap(),
+            r#"<!doctype html><link id="first" rel="modulepreload" href="/a.mjs">
+               <link id="second" rel="modulepreload" href="/a.mjs">"#
+                .to_owned(),
+        );
+        let mut runtime = DocumentRuntime::new(&document);
+        let first = runtime.dom_host().element_handle_by_id("first").unwrap();
+        let second = runtime.dom_host().element_handle_by_id("second").unwrap();
+        let (mut requests, _, _) = runtime
+            .accept_parser_discovered_modulepreload_links([first])
+            .into_parts();
+        let request = requests.pop().unwrap();
+        let key = request.module_key().clone();
+        let start = runtime
+            .fetch_single_native_module_for_modulepreload(request.clone())
+            .unwrap();
+        assert!(matches!(start, NativeModulepreloadFetchStart::Started(_)));
+        runtime.mark_native_module_failed(
+            key.clone(),
+            ModuleLoadError::new(ModuleLoadStage::Fetch, "HTTP 404"),
+        );
+
+        let register = |runtime: &mut DocumentRuntime, handle| {
+            runtime
+                .fetch_single_native_module_for_modulepreload_link(
+                    request.clone(),
+                    NativeModulepreloadLinkClient::new(handle, key.clone()),
+                )
+                .unwrap()
+                .into_parts()
+                .0
+        };
+        assert_eq!(
+            register(&mut runtime, first),
+            NativeModulepreloadFetchStart::AlreadyComplete
+        );
+        assert!(matches!(
+            register(&mut runtime, second),
+            NativeModulepreloadFetchStart::Started(_)
+        ));
+    }
 
     #[test]
     fn parser_modulepreload_candidate_cannot_cross_document_open_replacement() {
