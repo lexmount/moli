@@ -979,7 +979,7 @@ impl DomHost {
             effects.mark_connected_root(root);
             if self.is_script_element(root) {
                 effects.mark_script_prepare_trigger(root, ScriptPrepareTriggerKind::Connected);
-            } else if self.subtree_can_contain_connected_scripts(root) {
+            } else if self.is_connected(root) && self.subtree_can_contain_connected_scripts(root) {
                 effects.mark_connected_script_root(root);
             }
         }
