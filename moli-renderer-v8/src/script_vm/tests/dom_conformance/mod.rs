@@ -39,5 +39,5 @@ fn invalid_input_values() {
 
 #[test]
 fn token_list_operations() {
-    check_cases(include_str!("token_list_operations.js"), 4656);
+    check_cases(include_str!("token_list_operations.js"), 4848);
 }

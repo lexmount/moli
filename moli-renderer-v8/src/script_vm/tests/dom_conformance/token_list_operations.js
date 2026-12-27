@@ -94,6 +94,28 @@
           return state(value, [token]) && String(list) === value;
         });
       }
+      check(`${prefix} conversion exceptions are atomic`, () => {
+        reset('original');
+        const marker = new realm.Error('conversion'); let error, conversions = '';
+        try { list.add({toString(){conversions += 'a'; return '\ud800';}}, {toString(){conversions += 'b'; throw marker;}}); }
+        catch (caught) { error = caught; }
+        return error === marker && conversions === 'ab' && state('original', ['original']);
+      });
+      check(`${prefix} all conversions precede token validation`, () => {
+        reset('original'); let error, conversions = '';
+        try { list.add({toString(){conversions += 'a'; return ''; }}, {toString(){conversions += 'b'; return '\ud800';}}); }
+        catch (caught) { error = caught; }
+        return error instanceof realm.DOMException && error.name === 'SyntaxError' && conversions === 'ab' && state('original', ['original']);
+      });
+      check(`${prefix} supports preserves conversion semantics`, () => {
+        reset('\ud800'); let converted = 0, error, result;
+        try { result = list.supports({toString(){converted++; return '\ud800';}}); } catch (caught) { error = caught; }
+        return converted === 1 && (['HTML rel', 'link rel', 'SVG rel'].includes(label) ? result === false : error instanceof realm.TypeError);
+      });
+      check(`${prefix} no-op on missing attribute`, () => {
+        reset(null); list.add(); list.remove();
+        return !el.hasAttribute(attr) && list.toggle('\ud800', false) === false && !el.hasAttribute(attr) && list.length === 0;
+      });
     }
   }
   const failure = checks.find(row => !row.passed);
