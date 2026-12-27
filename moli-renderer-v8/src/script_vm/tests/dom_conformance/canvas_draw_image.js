@@ -129,6 +129,25 @@
       near(pixel(ctx, 3, 0), colors[0]);
       near(pixel(ctx, 0, 3), colors[2]);
     });
+    for (const scale of [1e200, 1e-200])
+      check('finite extreme scale ' + scale, () => {
+        const [, ctx] = make();
+        call(ctx, 'setTransform', scale, 0, 0, scale, 0, 0);
+        call(ctx, 'drawImage', source(), 0, 0, 4 / scale, 4 / scale);
+        near(pixel(ctx, 0, 0), colors[0]);
+        near(pixel(ctx, 3, 0), colors[1]);
+        near(pixel(ctx, 0, 3), colors[2]);
+        near(pixel(ctx, 3, 3), colors[3]);
+      });
+    check('large translation cancellation retains pixel-sized destination', () => {
+      const [, ctx] = make();
+      call(ctx, 'setTransform', 1e200, 0, 0, 1e200, -1e200, -1e200);
+      call(ctx, 'drawImage', source(), 1, 1, 4e-200, 4e-200);
+      near(pixel(ctx, 0, 0), colors[0]);
+      near(pixel(ctx, 3, 0), colors[1]);
+      near(pixel(ctx, 0, 3), colors[2]);
+      near(pixel(ctx, 3, 3), colors[3]);
+    });
     return rows;
   };
   const other = document.getElementById('child').contentWindow;
