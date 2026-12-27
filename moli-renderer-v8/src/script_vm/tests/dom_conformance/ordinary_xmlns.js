@@ -34,6 +34,22 @@
         node.getAttributeNodeNS(null, 'xmlns').value = value;
       },
     ],
+    [
+      'attribute-node',
+      (doc, node, value) => {
+        const attr = doc.createAttribute('xmlns');
+        attr.value = value;
+        node.setAttributeNode(attr);
+      },
+    ],
+    [
+      'attribute-node-ns',
+      (doc, node, value) => {
+        const attr = doc.createAttribute('xmlns');
+        attr.value = value;
+        node.setAttributeNodeNS(attr);
+      },
+    ],
   ];
   const values = ['', 'urn:ordinary', 'urn:element', '\t\n\r"&<>', 'urn:\uD83D\uDE00'];
   const frame = document.createElement('iframe');
