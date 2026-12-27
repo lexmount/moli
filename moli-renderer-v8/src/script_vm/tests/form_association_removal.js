@@ -126,6 +126,20 @@
         owner.remove();
       }
     }
+    // Each atomic move reports only the final owner, after the move reaction.
+    {
+      const root = doc.createElement('div'), a = form('a'), b = form('b');
+      const face = doc.createElement('form-removal-face');
+      root.append(a, b, face); doc.body.append(root);
+      for (const [parent, owner] of [[a, a], [b, b], [root, null]]) {
+        face.events.length = 0;
+        parent.moveBefore(face, null);
+        const label = owner ? owner.id : 'null';
+        check(face.events, ['moved', 'form:' + label], 'atomic move to ' + label);
+        check(face.internals.form === owner, true, 'owner after atomic move to ' + label);
+      }
+      root.remove();
+    }
     // An implicit owner traveling in the same subtree stays associated.
     {
       const root = doc.createElement('div'), owner = form('carried');
