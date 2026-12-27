@@ -1704,7 +1704,7 @@ fn consume_network_body_value_from_source_inner<'s>(
     let Some(bytes) = bytes else {
         return (NetworkBodyConsumption::Failed, None);
     };
-    match body_materialization_value(scope, bytes, kind) {
+    match body_materialization_value(scope, Cow::Owned(bytes), kind) {
         Ok(value) => (NetworkBodyConsumption::Ready(value), None),
         Err(error) => (NetworkBodyConsumption::Rejected(error), None),
     }
@@ -2192,7 +2192,7 @@ fn resolve_pending_body_bytes<'s>(
     // A small native body already in memory follows the existing Networking
     // completion path without waiting for an unrelated FileReading task.
     if let Some(bytes) = data.as_bytes() {
-        resolve_body_materialization(scope, resolver, bytes.to_vec(), kind, destination);
+        resolve_body_materialization(scope, resolver, bytes, kind, destination);
         return;
     }
     let pending = v8::Global::new(scope, resolver);
@@ -2258,13 +2258,14 @@ fn reject_body_materialization_with_reason<'s>(
     }
 }
 
-fn resolve_body_materialization<'s>(
+fn resolve_body_materialization<'s, 'bytes>(
     scope: &mut v8::PinScope<'s, '_>,
     resolver: v8::Local<'s, v8::PromiseResolver>,
-    bytes: Vec<u8>,
+    bytes: impl Into<Cow<'bytes, [u8]>>,
     kind: PendingBodyMaterializationKind,
     task_destination: Option<BodyTaskDestination>,
 ) {
+    let bytes = bytes.into();
     if let Some(destination) = task_destination {
         if matches!(
             kind,
@@ -2278,7 +2279,13 @@ fn resolve_body_materialization<'s>(
                 }
             }
         } else {
-            completion::queue_body_completion(scope, resolver, Ok(bytes), kind, destination);
+            completion::queue_body_completion(
+                scope,
+                resolver,
+                Ok(bytes.into_owned()),
+                kind,
+                destination,
+            );
         }
         return;
     }
@@ -2294,7 +2301,7 @@ fn resolve_body_materialization<'s>(
 
 fn body_materialization_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    bytes: Vec<u8>,
+    bytes: Cow<'_, [u8]>,
     kind: PendingBodyMaterializationKind,
 ) -> Result<v8::Local<'s, v8::Value>, v8::Local<'s, v8::Value>> {
     match kind {
@@ -2320,14 +2327,14 @@ fn body_materialization_value<'s>(
             })
         }
         PendingBodyMaterializationKind::ArrayBuffer(realm) => {
-            binary_body_materialization_value(scope, bytes, realm, false)
+            binary_body_materialization_value(scope, bytes.into_owned(), realm, false)
         }
         PendingBodyMaterializationKind::Bytes(realm) => {
-            binary_body_materialization_value(scope, bytes, realm, true)
+            binary_body_materialization_value(scope, bytes.into_owned(), realm, true)
         }
         PendingBodyMaterializationKind::Blob { headers } => {
             let mime_type = body_blob_type(scope, headers);
-            blob::build_blob_object(scope, bytes, mime_type)
+            blob::build_blob_object(scope, bytes.into_owned(), mime_type)
                 .map(Into::into)
                 .ok_or_else(|| v8::undefined(scope).into())
         }
