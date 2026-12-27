@@ -100,7 +100,7 @@ macro_rules! color_interfaces {
         ) -> Option<v8::Local<'s, v8::Object>> {
             match &value {
                 $(TypedColor::$function(channels) => {
-                    if channels.iter().any(|v| matches!(v, ColorChannel::Math(_) | ColorChannel::Projected(..))) {
+                    if channels.iter().any(deferred) {
                         return crate::native_value::new_parsed_color(scope, &web_api_interfaces::$interface::DESCRIPTOR, value);
                     }
                     let components = channels::bind(scope, channels)?;
@@ -121,8 +121,12 @@ macro_rules! color_interfaces {
     };
 }
 
-// Only the fixed-arity interfaces use these fields. All four components
-// are objects, so an empty field identifies a still-unobserved parsed color.
+fn deferred(value: &ColorChannel) -> bool {
+    matches!(value, ColorChannel::Math(_) | ColorChannel::Projected(..))
+}
+
+// Only the fixed-arity interfaces use these fields. An empty field still
+// belongs to the native source. A populated field always wins over it.
 fn store_components(color: v8::Local<'_, v8::Object>, values: [v8::Local<'_, v8::Object>; 4]) {
     for (index, value) in values.into_iter().enumerate() {
         assert!(color.set_internal_field(index, value.into()));
@@ -146,12 +150,44 @@ fn component<'s>(
     if let Some(value) = field(scope, color, index) {
         return Some(value);
     }
+    install_component(scope, instance, index, None)
+}
+
+fn install_component<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    index: usize,
+    replacement: Option<v8::Local<'s, v8::Object>>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let color = instance.target();
     crate::native_value::materialize_parsed_color(scope, instance, |scope, parsed| {
+        let channels = parsed_channels(parsed)?;
         let realm = color.get_creation_context(scope)?;
         let scope = &mut v8::ContextScope::new(scope, realm);
-        let values = channels::bind(scope, parsed_channels(parsed)?)?;
-        store_components(color, values);
-        Some(values[index])
+        let mut factory = StyleValueFactory::default();
+        let value = match replacement {
+            Some(value) => value,
+            None => channels::bind_one(scope, &mut factory, &channels[index])?,
+        };
+
+        // Never build an unrelated expression. Once the last expensive channel
+        // is exposed or replaced, finish the cheap literals in the same batch
+        // so the wrapper need not keep an entire native expression graph alive.
+        let complete = deferred(&channels[index])
+            && !channels
+                .iter()
+                .enumerate()
+                .any(|(i, ch)| i != index && deferred(ch) && field(scope, color, i).is_none());
+        if complete {
+            for (i, channel) in channels.iter().enumerate() {
+                if i != index && field(scope, color, i).is_none() {
+                    let literal = channels::bind_one(scope, &mut factory, channel)?;
+                    assert!(color.set_internal_field(i, literal.into()));
+                }
+            }
+        }
+        assert!(color.set_internal_field(index, value.into()));
+        Some((value, complete))
     })
 }
 
@@ -263,10 +299,13 @@ fn component_setter<'s>(
     let scope = &mut v8::ContextScope::new(scope, realm);
     if let Some(value) =
         StyleValueFactory::default().rectify(scope, operand, kind.component_types()[index as usize])
-        && component(scope, instance, index as usize).is_some()
     {
-        instance
-            .target()
-            .set_internal_field(index as usize, value.into());
+        let index = index as usize;
+        let color = instance.target();
+        if field(scope, color, index).is_some() {
+            assert!(color.set_internal_field(index, value.into()));
+        } else {
+            install_component(scope, instance, index, Some(value));
+        }
     }
 }

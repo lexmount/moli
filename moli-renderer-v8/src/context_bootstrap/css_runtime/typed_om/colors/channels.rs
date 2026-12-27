@@ -18,38 +18,44 @@ pub(super) fn bind<'s>(
     channels: &[ColorChannel; 4],
 ) -> Option<[v8::Local<'s, v8::Object>; 4]> {
     let mut values = StyleValueFactory::default();
-    let mut bind = |channel: &ColorChannel| {
-        let object = match channel {
-            ColorChannel::Projected(range, source) => {
-                let (object, marker) = match source.as_ref() {
-                    ColorChannel::Number(x) | ColorChannel::Percent(x) => {
-                        let object = match range.scalar(*x).1 {
-                            ColorChannel::Number(v) => values.unit(scope, v, "number")?,
-                            ColorChannel::Percent(v) => values.unit(scope, v, "percent")?,
-                            _ => return None,
-                        };
-                        (object, v8::Number::new(scope, *x).into())
-                    }
-                    ColorChannel::Math(nodes) => {
-                        let (scale, divide) = range.scale();
-                        let object = values.scaled_percentage(scope, nodes, scale, divide)?;
-                        (object, v8::Boolean::new(scope, true).into())
-                    }
-                    _ => return None,
-                };
-                set_private_value(scope, object, projection_slot(*range), marker);
-                object
-            }
-            ColorChannel::None => values::keyword_value(scope, "none".to_owned()),
-            ColorChannel::Number(x) => values.unit(scope, *x, "number")?,
-            ColorChannel::Percent(x) => values.unit(scope, *x, "percent")?,
-            ColorChannel::Angle(x, unit) => values.unit(scope, *x, unit.as_str())?,
-            ColorChannel::Math(nodes) => values.expression(scope, nodes, true)?,
-        };
-        Some(object)
-    };
+    let mut bind = |channel: &ColorChannel| bind_one(scope, &mut values, channel);
     let [x, y, z, alpha] = channels;
     Some([bind(x)?, bind(y)?, bind(z)?, bind(alpha)?])
+}
+
+pub(super) fn bind_one<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    values: &mut StyleValueFactory<'s>,
+    channel: &ColorChannel,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let object = match channel {
+        ColorChannel::Projected(range, source) => {
+            let (object, marker) = match source.as_ref() {
+                ColorChannel::Number(x) | ColorChannel::Percent(x) => {
+                    let object = match range.scalar(*x).1 {
+                        ColorChannel::Number(v) => values.unit(scope, v, "number")?,
+                        ColorChannel::Percent(v) => values.unit(scope, v, "percent")?,
+                        _ => return None,
+                    };
+                    (object, v8::Number::new(scope, *x).into())
+                }
+                ColorChannel::Math(nodes) => {
+                    let (scale, divide) = range.scale();
+                    let object = values.scaled_percentage(scope, nodes, scale, divide)?;
+                    (object, v8::Boolean::new(scope, true).into())
+                }
+                _ => return None,
+            };
+            set_private_value(scope, object, projection_slot(*range), marker);
+            object
+        }
+        ColorChannel::None => values::keyword_value(scope, "none".to_owned()),
+        ColorChannel::Number(x) => values.unit(scope, *x, "number")?,
+        ColorChannel::Percent(x) => values.unit(scope, *x, "percent")?,
+        ColorChannel::Angle(x, unit) => values.unit(scope, *x, unit.as_str())?,
+        ColorChannel::Math(nodes) => values.expression(scope, nodes, true)?,
+    };
+    Some(object)
 }
 
 fn array_item<'s>(
@@ -88,15 +94,12 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn snapshot<'s>(
             [x, y, z, snapshot_channel(scope, alpha)?],
         )));
     };
-    let Some(first) = field(scope, color, 0) else {
+    // Even a non-leading component can be edited before the first write.
+    if (0..4).all(|i| field(scope, color, i).is_none()) {
         return crate::native_value::parsed_color(scope, instance);
-    };
+    }
     let mut read = |index| {
-        let value = if index == 0 {
-            first
-        } else {
-            field(scope, color, index)?
-        };
+        let value = component(scope, instance, index)?;
         if let Some(range) = Projection::for_channel(function.space(), index)
             && let Some(marker) = get_private_value(scope, value, projection_slot(range))
         {
@@ -172,7 +175,7 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn serialize<'s>(
         }
         let value = match channels {
             Some(array) => array_item(scope, array, index)?,
-            None => field(scope, color, index as usize)?,
+            None => component(scope, instance, index as usize)?,
         };
         result.push_str(&serialize_channel(scope, value)?);
     }

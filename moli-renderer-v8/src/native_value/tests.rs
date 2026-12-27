@@ -79,15 +79,17 @@ fn native_values_follow_their_exact_wrappers_through_gc_and_teardown() {
                 let live = WebApiInstance::from_object(scope, observed).unwrap();
                 materialized = parsed_color(scope, live).unwrap();
                 assert_eq!(
-                    materialize_parsed_color(scope, live, |_, _| None::<()>),
+                    materialize_parsed_color(scope, live, |_, _| None::<((), bool)>),
                     None
                 );
+                materialize_parsed_color(scope, live, |_, _| Some(((), false))).unwrap();
+                assert!(parsed_color(scope, live).is_some());
                 materialize_parsed_color(scope, live, |_, value| {
                     assert!(
                         std::ptr::eq(value, &*materialized),
                         "retry sees the same source"
                     );
-                    Some(())
+                    Some(((), true))
                 })
                 .unwrap();
                 assert!(parsed_color(scope, live).is_none());
