@@ -143,7 +143,23 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                 (values.display == Some(Display::None) || values.hides_contents).then_some(*node)
             })
             .collect();
-        panel_slots.retain(|&slot| !hidden_nodes.contains(&slot) && content_context(dom, slot));
+        let hidden_slots: HashSet<_> = styles
+            .iter()
+            .filter_map(|(node, values)| {
+                (panel_slots.contains(node)
+                    && values.own_visibility
+                    && matches!(
+                        values.visibility,
+                        Some(Visibility::Hidden | Visibility::Collapse)
+                    ))
+                .then_some(*node)
+            })
+            .collect();
+        panel_slots.retain(|&slot| {
+            !hidden_nodes.contains(&slot)
+                && !hidden_slots.contains(&slot)
+                && content_context(dom, slot)
+        });
         let mut disclosure_paths = HashSet::new();
         let mut slot_wrappers = HashSet::new();
         for &target in disclosure_roots.iter().chain(&panel_slots) {
@@ -236,14 +252,14 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                 disclosure_paths.insert(node);
             }
             let restored_slot =
-                parent_is_disclosure_path && (panel_slots.contains(&node) || source_block);
+                source_block || (parent_is_disclosure_path && panel_slots.contains(&node));
             let restored_child = dom
                 .parent_node(node)
                 .is_some_and(|p| restored_content.contains(&p));
             if restored_slot || restored_child {
                 restored_content.insert(node);
             }
-            let disclosure_root = disclosure_roots.contains(&node);
+            let disclosure_root = disclosure_roots.contains(&node) || source_block;
             let disclosure_path = disclosure_paths.contains(&node);
             let hides_contents =
                 values.hides_contents && !in_source && !disclosure_root && !disclosure_path;
@@ -289,6 +305,10 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                     NodeKind::Element("tr" | "thead" | "tbody" | "tfoot")
                 );
             if collapsed_table_part
+                // Source formatting preserves collapsed lines, but must not
+                // expose hidden slots or their unassigned fallback text.
+                || (restored_child && in_source && matches!(dom.node_kind(node), NodeKind::Element("slot"))
+                    && !panel_slots.contains(&node))
                 || (restored_child && is_control_context(dom, node))
                 || (values.display == Some(Display::None)
                     && !in_source
@@ -470,14 +490,18 @@ fn is_control_context(dom: &impl MarkdownSource, node: NativeNodeId) -> bool {
 }
 
 fn content_context(dom: &impl MarkdownSource, mut node: NativeNodeId) -> bool {
+    let mut page_chrome = false;
     loop {
-        if is_control_context(dom, node)
-            || matches!(dom.node_kind(node), NodeKind::Element("header" | "footer"))
-        {
+        if is_control_context(dom, node) {
             return false;
         }
+        match dom.node_kind(node) {
+            NodeKind::Element("header" | "footer") => page_chrome = true,
+            NodeKind::Element("article") => page_chrome = false,
+            _ => {}
+        }
         let Some(parent) = dom.parent_node(node) else {
-            return true;
+            return !page_chrome;
         };
         node = parent;
     }

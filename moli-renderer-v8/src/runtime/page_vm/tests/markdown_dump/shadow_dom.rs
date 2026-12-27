@@ -390,3 +390,33 @@ async fn markdown_panel_keeps_mixed_slot_content_and_surrounding_code() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn markdown_panel_preserves_assigned_code_and_article_content_only() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.test/").unwrap(),
+        );
+        page.vm_mut().eval(r#"
+            document.body.innerHTML = `<main>
+              <x-src role="tabpanel">one<span slot="extra">Secret</span><span slot="veil">Masked</span></x-src>
+              <x-code role="tabpanel"><span hidden="until-found">two</span></x-code>
+              <x-post role="tabpanel"><span slot="title">Headline</span>Body<span slot="author">Author</span><span slot="links">Menu</span></x-post>
+            </main>`;
+            document.querySelector("x-src").attachShadow({mode:"open"}).innerHTML =
+              '<div hidden><pre>let a = <slot></slot>;<slot name="extra" hidden></slot><slot name="missing">Fallback</slot><slot name="veil" style="visibility:hidden"></slot></pre></div>';
+            document.querySelector("x-code").attachShadow({mode:"open"}).innerHTML =
+              '<pre hidden>let b = <slot></slot>;</pre>';
+            document.querySelector("x-post").attachShadow({mode:"open"}).innerHTML =
+              '<header hidden><slot name="links"></slot></header><article hidden><header><slot name="title"></slot></header><slot></slot><footer><slot name="author"></slot></footer></article>';
+        "#).unwrap();
+        let output = page.render_markdown(options(false));
+        for expected in ["let a = one;", "let b = two;", "Headline", "Body", "Author"] {
+            assert!(output.contains(expected), "{output}");
+        }
+        for excluded in ["Secret", "Masked", "Fallback", "Menu"] {
+            assert!(!output.contains(excluded), "{output}");
+        }
+    }).await;
+}
