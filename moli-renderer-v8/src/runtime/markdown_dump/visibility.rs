@@ -145,26 +145,27 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
             .collect();
         panel_slots.retain(|&slot| !hidden_nodes.contains(&slot) && content_context(dom, slot));
         let mut disclosure_paths = HashSet::new();
+        let mut slot_wrappers = HashSet::new();
         for &target in disclosure_roots.iter().chain(&panel_slots) {
             let slot_path = panel_slots.contains(&target);
             let mut chain = Vec::new();
             let mut current = dom.parent_node(target);
             while let Some(node) = current {
-                // Existing disclosure roots retain all their content, not
-                // just the branch leading to the assigned slot.
-                if slot_path && disclosure_roots.contains(&node) {
-                    break;
-                }
-                // Source lines inside a pre already retain their surrounding text.
-                if slot_path && matches!(dom.node_kind(node), NodeKind::Element("pre")) {
-                    chain.clear();
+                // An inner disclosure must not turn a shared slot into a
+                // path that hides its other assigned children, or vice versa.
+                if panel_slots.contains(&node) || (slot_path && disclosure_roots.contains(&node)) {
                     break;
                 }
                 chain.push(node);
                 current = dom.parent_node(node);
             }
             if let Some(last_hidden) = chain.iter().rposition(|node| hidden_nodes.contains(node)) {
-                disclosure_paths.extend(chain.into_iter().take(last_hidden + 1));
+                let paths = if slot_path {
+                    &mut slot_wrappers
+                } else {
+                    &mut disclosure_paths
+                };
+                paths.extend(chain.into_iter().take(last_hidden + 1));
             }
         }
         let mut restored_content = HashSet::new();
@@ -226,7 +227,16 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
             let parent_is_disclosure_path = dom
                 .parent_node(node)
                 .is_some_and(|parent| disclosure_paths.contains(&parent));
-            let restored_slot = parent_is_disclosure_path && panel_slots.contains(&node);
+            // A pre containing a slot is an indivisible source block.
+            // Preserve the entire line, including text on both sides of the slot.
+            let slot_wrapper = slot_wrappers.contains(&node);
+            let source_block =
+                slot_wrapper && matches!(dom.node_kind(node), NodeKind::Element("pre"));
+            if slot_wrapper && !source_block && !in_source {
+                disclosure_paths.insert(node);
+            }
+            let restored_slot =
+                parent_is_disclosure_path && (panel_slots.contains(&node) || source_block);
             let restored_child = dom
                 .parent_node(node)
                 .is_some_and(|p| restored_content.contains(&p));
@@ -443,7 +453,7 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
 fn is_control_context(dom: &impl MarkdownSource, node: NativeNodeId) -> bool {
     matches!(
         Dom::node_kind(dom, node),
-        NodeKind::Element("nav" | "dialog")
+        NodeKind::Element("nav" | "menu" | "dialog")
     ) || Dom::attribute(dom, node, "popover").is_some()
         || Dom::attribute(dom, node, "role").is_some_and(|role| {
             [

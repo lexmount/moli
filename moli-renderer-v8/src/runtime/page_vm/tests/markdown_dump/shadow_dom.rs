@@ -351,3 +351,42 @@ async fn markdown_panel_preserves_article_and_source_but_respects_hidden_slot() 
     })
     .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn markdown_panel_keeps_mixed_slot_content_and_surrounding_code() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.test/").unwrap(),
+        );
+        page.vm_mut()
+            .eval(
+                r#"
+            document.body.innerHTML = `<main>
+              <x-post role="tabpanel"><p>Body</p><article hidden="until-found">More</article>
+                <menu><li>Actions</li></menu><span slot="menu">Controls</span></x-post>
+              <x-code role="tabpanel">value</x-code>
+              <pre><x-line role="tabpanel">other</x-line></pre>
+            </main>`;
+            document.querySelector("x-post").attachShadow({mode:"open"}).innerHTML =
+              '<div hidden><slot></slot><menu><slot name="menu"></slot></menu></div>';
+            document.querySelector("x-code").attachShadow({mode:"open"}).innerHTML =
+              '<div hidden><pre>const x = <slot></slot>;</pre></div>';
+            document.querySelector("x-line").attachShadow({mode:"open"}).innerHTML =
+              '<span hidden>const y = <slot></slot>;</span>';
+        "#,
+            )
+            .unwrap();
+        let output = page.render_markdown(options(false));
+        for expected in ["Body", "More", "const x = value;", "const y = other;"] {
+            assert!(output.contains(expected), "{output}");
+        }
+        assert!(
+            !output.contains("Actions") && !output.contains("Controls"),
+            "{output}"
+        );
+    })
+    .await;
+}
