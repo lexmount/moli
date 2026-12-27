@@ -22,8 +22,6 @@ use crate::{
     worker::WorkerGlobalKind,
 };
 use anyhow::{Result, anyhow};
-use http::HeaderName;
-use moli_cookie_jar::StoredCookieSetReport;
 use moli_fetch::{
     BrowserRequestMetadata, FetchCancelHandle, Request, RequestCredentialsMode, RequestMode,
     RequestRedirectMode, Response, ResponseBody, ResponseHead,
@@ -56,10 +54,10 @@ use crate::network_host::{
     capture_xhr_upload_listener_flag, close_pending_network_body_stream,
     convert_xhr_send_body_from_args, dispatch_xhr_loadstart, dispatch_xhr_upload_complete,
     error_pending_network_body_stream_with_reason, filter_cors_exposed_response_headers,
-    filter_headers_for_guard, local_url_response_result, parse_fetch_init,
-    request_object_credentials_mode, resolve_context_url, set_xhr_state_number,
-    throw_synchronous_xhr_failure, xhr_author_request_headers, xhr_ensure_send_allowed,
-    xhr_state_bool_property, xhr_state_number_property, xhr_state_string_property,
+    filter_headers_for_guard, parse_fetch_init, request_object_credentials_mode,
+    resolve_context_url, set_xhr_state_number, throw_synchronous_xhr_failure,
+    xhr_author_request_headers, xhr_ensure_send_allowed, xhr_state_bool_property,
+    xhr_state_number_property, xhr_state_string_property,
 };
 use crate::protocol_types::{
     PendingSubresourceFetchInfo, SubresourceNetworkRecord, SubresourceNetworkRequestHandle,

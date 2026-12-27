@@ -83,6 +83,9 @@ async fn serve_document(mut socket: tokio::net::TcpStream) -> Result<()> {
             Some("windows-1254") => b"<b>\xd0</b>\n".to_vec(),
             _ => b"<b>hi</b>\n".to_vec(),
         };
+    } else if url.path() == "/json" {
+        fields = vec!["application/json;charset=windows-1251".to_owned()];
+        body = r#"{"text":"☃é"}"#.as_bytes().to_vec();
     }
     let mut head = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n",
@@ -95,6 +98,24 @@ async fn serve_document(mut socket: tokio::net::TcpStream) -> Result<()> {
     socket.write_all(head.as_bytes()).await?;
     socket.write_all(&body).await?;
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn main_json_document_ignores_the_transport_charset() -> Result<()> {
+    let server = DocumentMimeServer::spawn().await?;
+    let browser = Browser::new(AppConfig::default())?;
+    let mut page = browser.fetch(&format!("{}/json", server.origin)).await?;
+    let observed = page
+        .evaluate_runtime_expression_with_await_async(
+            "JSON.stringify([document.characterSet, document.body.textContent])",
+            false,
+        )
+        .await?;
+    assert_eq!(
+        observed["value"],
+        serde_json::json!(["UTF-8", r#"{"text":"☃é"}"#]).to_string()
+    );
+    server.shutdown().await
 }
 
 #[tokio::test(flavor = "multi_thread")]

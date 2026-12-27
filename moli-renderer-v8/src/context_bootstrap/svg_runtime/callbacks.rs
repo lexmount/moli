@@ -2299,9 +2299,13 @@ fn svg_value_list_kind<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     list: v8::Local<'s, v8::Object>,
 ) -> Option<SvgListKind> {
-    if web_api_interfaces::SVGLengthList::is_instance(scope, list) {
+    let instance = WebApiInstance::from_object(scope, list);
+    if instance.is_some_and(|i| i.implements(scope, web_api_interfaces::SVGLengthList::DESCRIPTOR))
+    {
         Some(SvgListKind::Length)
-    } else if web_api_interfaces::SVGNumberList::is_instance(scope, list) {
+    } else if instance
+        .is_some_and(|i| i.implements(scope, web_api_interfaces::SVGNumberList::DESCRIPTOR))
+    {
         Some(SvgListKind::Number)
     } else if get_private_value(scope, list, SVG_POINT_LIST_ITEMS_SLOT).is_some() {
         Some(SvgListKind::Point)

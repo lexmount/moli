@@ -13,22 +13,17 @@ pub(crate) type Map<K, V> = HashMap<K, V>;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct CookieKey {
     pub(crate) name: String,
+    pub(crate) host_only: bool,
     pub(crate) partition_key: Option<crate::CookiePartitionKey>,
 }
 
 impl CookieKey {
-    pub(crate) fn new(
-        name: impl Into<String>,
-        partition_key: Option<crate::CookiePartitionKey>,
-    ) -> Self {
-        Self {
-            name: name.into(),
-            partition_key,
-        }
-    }
-
     pub(crate) fn for_cookie(cookie: &crate::cookie::Cookie<'_>) -> Self {
-        Self::new(cookie.name(), cookie.partition_key().cloned())
+        Self {
+            name: cookie.name().to_owned(),
+            host_only: matches!(cookie.domain, crate::CookieDomain::HostOnly(_)),
+            partition_key: cookie.partition_key().cloned(),
+        }
     }
 }
 

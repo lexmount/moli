@@ -71,11 +71,10 @@ impl CookieStore {
             // holds shared borrows. Snapshot first, then touch by key, so the context API owns
             // access-time truth without exposing awkward callback-based borrowing to callers.
             for cookie in &result.included_cookies {
-                let _ = self.touch_with_partition_key(
+                self.touch_key(
                     &String::from(&cookie.cookie.domain),
-                    &String::from(&cookie.cookie.path),
-                    cookie.cookie.name(),
-                    cookie.cookie.partition_key(),
+                    &cookie.cookie.path,
+                    &CookieKey::for_cookie(&cookie.cookie),
                 );
             }
         }
@@ -200,9 +199,16 @@ impl CookieStore {
         name: &str,
         partition_key: Option<&crate::CookiePartitionKey>,
     ) -> bool {
+        let Some(cookie) = self.get_with_partition_key(domain, path, name, partition_key) else {
+            return false;
+        };
+        let key = CookieKey::for_cookie(cookie);
+        self.touch_key(domain.strip_prefix('.').unwrap_or(domain), path, &key)
+    }
+
+    fn touch_key(&mut self, domain: &str, path: &str, key: &CookieKey) -> bool {
         let access_index = self.bump_access_index();
-        let Some(cookie) = self.get_mut_with_partition_key(domain, path, name, partition_key)
-        else {
+        let Some(cookie) = self.get_exact_mut(domain, path, key) else {
             return false;
         };
         cookie.touch_with_access_index(access_index);
@@ -262,7 +268,8 @@ impl CookieStore {
     }
 
     /// Returns a reference to the __unexpired__ `Cookie` corresponding to the specified `domain`,
-    /// `path`, and `name`.
+    /// `path`, and `name`. Plain domains prefer host-only cookies. A leading dot
+    /// selects a domain cookie.
     pub fn get(&self, domain: &str, path: &str, name: &str) -> Option<&Cookie<'_>> {
         self.get_with_partition_key(domain, path, name, None)
     }
@@ -276,18 +283,33 @@ impl CookieStore {
         name: &str,
         partition_key: Option<&crate::CookiePartitionKey>,
     ) -> Option<&Cookie<'_>> {
-        self.get_any_with_partition_key(domain, path, name, partition_key)
+        self.lookup(domain, path, name, partition_key)
+            .find(|cookie| !cookie.is_expired())
+    }
+
+    pub(super) fn get_exact(
+        &self,
+        domain: &str,
+        path: &str,
+        key: &CookieKey,
+    ) -> Option<&Cookie<'static>> {
+        self.cookies
+            .get(domain)?
+            .get(path)?
+            .get(key)
             .filter(|cookie| !cookie.is_expired())
     }
 
-    pub(super) fn get_mut_with_partition_key(
+    pub(super) fn get_exact_mut(
         &mut self,
         domain: &str,
         path: &str,
-        name: &str,
-        partition_key: Option<&crate::CookiePartitionKey>,
+        key: &CookieKey,
     ) -> Option<&mut Cookie<'static>> {
-        self.get_mut_any_with_partition_key(domain, path, name, partition_key)
+        self.cookies
+            .get_mut(domain)?
+            .get_mut(path)?
+            .get_mut(key)
             .filter(|cookie| !cookie.is_expired())
     }
 
@@ -304,29 +326,33 @@ impl CookieStore {
         name: &str,
         partition_key: Option<&crate::CookiePartitionKey>,
     ) -> Option<&Cookie<'static>> {
-        let key = CookieKey::new(name, partition_key.cloned());
-        self.cookies.get(domain).and_then(|domain_cookies| {
-            domain_cookies
-                .get(path)
-                .and_then(|path_cookies| path_cookies.get(&key))
-        })
+        self.lookup(domain, path, name, partition_key).next()
     }
 
-    /// Returns a mutable reference to the (possibly __expired__) `Cookie` corresponding to the
-    /// specified `domain`, `path`, and `name`.
-    fn get_mut_any_with_partition_key(
-        &mut self,
+    // Legacy string lookups prefer a host-only cookie, falling back to a
+    // domain cookie. A leading dot selects only the domain cookie.
+    fn lookup(
+        &self,
         domain: &str,
         path: &str,
         name: &str,
         partition_key: Option<&crate::CookiePartitionKey>,
-    ) -> Option<&mut Cookie<'static>> {
-        let key = CookieKey::new(name, partition_key.cloned());
-        self.cookies.get_mut(domain).and_then(|domain_cookies| {
-            domain_cookies
-                .get_mut(path)
-                .and_then(|path_cookies| path_cookies.get_mut(&key))
-        })
+    ) -> impl Iterator<Item = &Cookie<'static>> {
+        let cookies = self
+            .cookies
+            .get(domain.strip_prefix('.').unwrap_or(domain))
+            .and_then(|paths| paths.get(path));
+        let mut key = CookieKey {
+            name: name.to_owned(),
+            host_only: true,
+            partition_key: partition_key.cloned(),
+        };
+        let host = cookies
+            .filter(|_| !domain.starts_with('.'))
+            .and_then(|map| map.get(&key));
+        key.host_only = false;
+        host.into_iter()
+            .chain(cookies.and_then(|map| map.get(&key)))
     }
 
     /// Removes a `Cookie` from the store, returning the `Cookie` if it was in the store
@@ -334,14 +360,33 @@ impl CookieStore {
         self.remove_with_partition_key(domain, path, name, None)
     }
 
-    /// Remove one exact cookie identity. `None` denotes the unpartitioned
-    /// namespace.
+    /// Remove the cookie selected by [`Self::get_any_with_partition_key`].
     pub fn remove_with_partition_key(
         &mut self,
         domain: &str,
         path: &str,
         name: &str,
         partition_key: Option<&crate::CookiePartitionKey>,
+    ) -> Option<Cookie<'static>> {
+        let cookie = self.get_any_with_partition_key(domain, path, name, partition_key)?;
+        self.remove_key(CookieStoreKey::for_cookie(cookie))
+    }
+
+    /// Remove one exact cookie identity, including domain scope and partition.
+    pub fn remove_key(&mut self, key: CookieStoreKey) -> Option<Cookie<'static>> {
+        let cookie_key = CookieKey {
+            name: key.name,
+            host_only: key.host_only,
+            partition_key: key.partition_key,
+        };
+        self.remove_exact(&key.domain, &key.path, &cookie_key)
+    }
+
+    pub(super) fn remove_exact(
+        &mut self,
+        domain: &str,
+        path: &str,
+        key: &CookieKey,
     ) -> Option<Cookie<'static>> {
         #[cfg(not(feature = "preserve_order"))]
         fn map_remove<K, V, Q>(map: &mut Map<K, V>, key: &Q) -> Option<V>
@@ -360,14 +405,13 @@ impl CookieStore {
             map.shift_remove(key)
         }
 
-        let cookie_key = CookieKey::new(name, partition_key.cloned());
         let (removed, remove_domain) = match self.cookies.get_mut(domain) {
             None => (None, false),
             Some(domain_cookies) => {
                 let (removed, remove_path) = match domain_cookies.get_mut(path) {
                     None => (None, false),
                     Some(path_cookies) => {
-                        let removed = map_remove(path_cookies, &cookie_key);
+                        let removed = map_remove(path_cookies, key);
                         (removed, path_cookies.is_empty())
                     }
                 };
@@ -402,24 +446,23 @@ impl CookieStore {
     /// cookies only match the exact host, while domain cookies match subdomains
     /// as well.
     pub fn delete_matching(&mut self, filter: &CookieDeleteFilter<'_>) -> usize {
-        let removed_cookies = self
-            .iter_unexpired()
-            .filter(|cookie| cookie_matches_delete_filter(cookie, filter))
-            .map(|cookie| {
-                (
-                    cookie.name().to_owned(),
-                    canonical_cookie_domain(cookie),
-                    String::from(&cookie.path),
-                    cookie.partition_key().cloned(),
-                )
-            })
+        self.remove_where(|cookie| {
+            !cookie.is_expired() && cookie_matches_delete_filter(cookie, filter)
+        })
+    }
+
+    /// Remove matching cookies, including expired entries, by their full identity.
+    pub fn remove_where(&mut self, mut matches: impl FnMut(&Cookie<'static>) -> bool) -> usize {
+        let keys = self
+            .iter_any()
+            .filter(|cookie| matches(cookie))
+            .map(CookieStoreKey::for_cookie)
             .collect::<Vec<_>>();
-
-        for (name, domain, path, partition_key) in &removed_cookies {
-            self.remove_with_partition_key(domain, path, name, partition_key.as_ref());
+        let count = keys.len();
+        for key in keys {
+            self.remove_key(key);
         }
-
-        removed_cookies.len()
+        count
     }
 
     /// Returns a collection of references to __unexpired__ cookies that path- and domain-match

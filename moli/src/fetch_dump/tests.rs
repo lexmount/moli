@@ -341,9 +341,13 @@ async fn semantic_dump_preserves_protocol_json_bytes_and_text_fields() -> Result
     assert!(text.contains("slider: Numeric field = 42 [backendNodeId="));
     let link_url = page.final_url().join("docs/start.html#top")?;
     assert!(text.contains(&format!("link: Docs → {link_url} [backendNodeId=")));
+    let mut lines = text.lines().map(str::trim);
+    assert!(lines.any(|line| line.starts_with("- listitem ")));
+    assert_eq!(lines.next(), Some("- ListMarker: •"));
     assert!(
-        !text.contains("ListMarker"),
-        "markers have no child reference in the protocol tree"
+        lines
+            .next()
+            .is_some_and(|line| line.starts_with("- StaticText: List item "))
     );
     assert!(!text.contains("Not rendered"));
     http_server.abort();

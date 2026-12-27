@@ -334,41 +334,12 @@ impl DomHost {
         }
     }
 
-    pub(super) fn record_query_index_candidates_in_subtree(&self, root: DomHandle) {
-        self.record_query_index_candidates_in_subtrees(std::slice::from_ref(&root));
-    }
-
-    pub(super) fn record_query_index_candidates_in_subtrees(&self, roots: &[DomHandle]) {
-        if self.id_index.borrow().is_none()
-            && self.name_index.borrow().is_none()
-            && !self.element_query_index.borrow().has_materialized_index()
-        {
+    pub(super) fn record_named_index_candidates_in_subtree(&self, root: DomHandle) {
+        if self.id_index.borrow().is_none() && self.name_index.borrow().is_none() {
             return;
         }
-        // A parser normally links a fresh leaf. Keep materialized indexes
-        // complete without allocating a traversal stack for each such splice.
-        if let [root] = roots
-            && let Some(node) = self.node(*root)
-            && node.first_child().is_none()
-        {
-            if node.as_element().is_some() {
-                self.record_named_index_candidate(*root);
-                self.record_element_query_index_candidate(*root);
-            }
-            return;
-        }
-        let mut stack = roots.iter().rev().copied().collect::<Vec<_>>();
-        while let Some(handle) = stack.pop() {
-            let Some(node) = self.node(handle) else {
-                continue;
-            };
+        for handle in self.dom.light_subtree_handles(root, true) {
             self.record_named_index_candidate(handle);
-            self.record_element_query_index_candidate(handle);
-            let mut child = node.first_child();
-            while let Some(handle) = child {
-                stack.push(handle);
-                child = self.next_sibling(handle);
-            }
         }
     }
 
@@ -379,15 +350,16 @@ impl DomHost {
         if let Some(index) = self.id_index.borrow_mut().as_mut() {
             let previous = index.value_by_handle.get(&handle).map(AsRef::as_ref);
             let current = element.id();
-            if previous != current
-                && let Some(document) = self.layout_document_for_mutation_target(handle)
-                && let Some(scope) = self.author_tree_scope(handle)
-            {
-                for id in previous.into_iter().chain(current) {
-                    self.record_tracked_svg_id(document, scope, id);
+            if previous != current {
+                if let Some(document) = self.layout_document_for_mutation_target(handle)
+                    && let Some(scope) = self.author_tree_scope(handle)
+                {
+                    for id in previous.into_iter().chain(current) {
+                        self.record_tracked_svg_id(document, scope, id);
+                    }
                 }
+                Self::update_named_element_index(index, handle, current);
             }
-            Self::update_named_element_index(index, handle, current);
         }
         if let Some(index) = self.name_index.borrow_mut().as_mut() {
             Self::update_named_element_index(index, handle, element.name_attribute());
@@ -428,6 +400,8 @@ impl DomHost {
         }
     }
 
+    // Tag indexes cover the entire arena. Allocation registers a candidate once,
+    // and queries check its current tree scope and order after moves or adoption.
     pub(super) fn record_element_query_index_candidate(&self, handle: DomHandle) {
         let Some(element) = self.node(handle).and_then(Node::as_element) else {
             return;
@@ -486,7 +460,7 @@ impl DomHost {
 
     pub fn mark_subtree_connected_preserving_owner_document(&mut self, root: DomHandle) {
         self.forget_tracked_svg_id_changes();
-        self.record_query_index_candidates_in_subtree(root);
+        self.record_named_index_candidates_in_subtree(root);
         let mut touched_shadow_root = false;
         let mut touched_documents = HashSet::new();
         let mut stylesheet_owners = Vec::new();
@@ -1727,9 +1701,7 @@ impl DomHost {
         &self,
         roots: &[DomHandle],
     ) -> Vec<DomHandle> {
-        let record_query_candidates = self.id_index.borrow().is_some()
-            || self.name_index.borrow().is_some()
-            || self.element_query_index.borrow().has_materialized_index();
+        let record_names = self.id_index.borrow().is_some() || self.name_index.borrow().is_some();
         let mut shadow_hosts = Vec::new();
         let mut stack = roots
             .iter()
@@ -1737,9 +1709,8 @@ impl DomHost {
             .map(|&root| (root, true))
             .collect::<Vec<_>>();
         while let Some((handle, record_candidates)) = stack.pop() {
-            if record_candidates && record_query_candidates {
+            if record_candidates && record_names {
                 self.record_named_index_candidate(handle);
-                self.record_element_query_index_candidate(handle);
             }
             if record_candidates && let Some(element) = self.node(handle).and_then(Node::as_element)
             {

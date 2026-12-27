@@ -1540,10 +1540,18 @@ impl PageScriptHost {
         }
     }
 
-    pub(crate) fn character_data_utf16_units(&self, handle: DomHandle) -> Option<Vec<u16>> {
+    pub(in crate::native_bridge) fn character_data_utf16_override(
+        &self,
+        handle: DomHandle,
+    ) -> Option<&[u16]> {
         self.character_data_utf16_overrides
             .get(&handle)
-            .map(|value| value.as_slice().to_vec())
+            .map(|value| value.as_slice())
+    }
+
+    pub(crate) fn character_data_utf16_units(&self, handle: DomHandle) -> Option<Vec<u16>> {
+        self.character_data_utf16_override(handle)
+            .map(<[u16]>::to_vec)
             .or_else(|| {
                 self.dom_host()
                     .node(handle)
@@ -1557,21 +1565,17 @@ impl PageScriptHost {
             return units;
         }
         let host = self.dom_host();
-        let mut stack = host.child_handles_reversed(handle).collect::<Vec<_>>();
         let mut units = Vec::new();
-        while let Some(child) = stack.pop() {
+        for child in host.light_subtree_handles(handle, false) {
             let Some(node) = host.node(child) else {
                 continue;
             };
-            match node.node_type() {
-                moli_dom::native::NodeType::Text | moli_dom::native::NodeType::CDataSection => {
-                    units.extend(self.character_data_utf16_units(child).unwrap_or_default());
+            if node.is_text() || node.is_cdata_section() {
+                if let Some(original) = self.character_data_utf16_override(child) {
+                    units.extend_from_slice(original);
+                } else if let Some(data) = node.data_value() {
+                    units.extend(data.encode_utf16());
                 }
-                moli_dom::native::NodeType::Element
-                | moli_dom::native::NodeType::DocumentFragment => {
-                    stack.extend(host.child_handles_reversed(child));
-                }
-                _ => {}
             }
         }
         units

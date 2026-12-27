@@ -8,7 +8,10 @@ use std::{
 use anyhow::{Context, Result, anyhow, ensure};
 #[cfg(any(test, feature = "test-support"))]
 use moli_cookie_jar::new_shared_browser_cookie_store;
-use moli_cookie_jar::{BrowserCookieFacadeContext, SharedBrowserCookieStore};
+use moli_cookie_jar::{
+    BrowserCookieFacadeContext, NetworkCookieRequestContext, SharedBrowserCookieStore,
+    StoredCookieSetReport,
+};
 use moli_disk_pool::DiskPool;
 #[cfg(any(test, feature = "test-support"))]
 use moli_fetch::FetchConfig;
@@ -47,6 +50,9 @@ pub struct ResourceRequestClient {
     page_network_policy: PageNetworkPolicy,
     browser_site_context: Option<Arc<BrowserCookieFacadeContext>>,
     context: RequestClientContext,
+    // The initiating environment owns this key, independently of the URL,
+    // request mode, and any shared browser transport.
+    object_url_access_key: Option<Arc<crate::blob::ObjectUrlAccessKey>>,
 }
 
 #[derive(Clone, Default)]
@@ -148,6 +154,7 @@ impl ResourceRequestClient {
             page_network_policy,
             browser_site_context: None,
             context: RequestClientContext::Standalone,
+            object_url_access_key: None,
         }
     }
 
@@ -175,7 +182,20 @@ impl ResourceRequestClient {
         authority: &Arc<DocumentResourceLoaderAuthority>,
     ) -> Self {
         self.context = RequestClientContext::Document(Arc::downgrade(authority));
+        self.object_url_access_key = None;
         self
+    }
+
+    pub(super) fn bind_object_url_access_key(&mut self, key: crate::blob::ObjectUrlAccessKey) {
+        self.object_url_access_key = Some(Arc::new(key));
+    }
+
+    pub(crate) fn object_url_access_key(&self) -> Option<&crate::blob::ObjectUrlAccessKey> {
+        self.object_url_access_key.as_deref()
+    }
+
+    pub(crate) fn object_url_body_and_type(&self, url: &url::Url) -> Option<(String, String)> {
+        self.object_url_access_key()?.body_and_type(url.as_str())
     }
 
     pub(crate) fn is_document_bound(&self) -> bool {
@@ -267,7 +287,7 @@ impl ResourceRequestClient {
     }
 
     fn local_text_response(&self, request: &Request) -> Option<Result<Response>> {
-        crate::network_host::local_url_response_result(&request.url, &request.method)
+        self.local_url_response_result(&request.url, &request.method)
             .map(|result| result.map_err(anyhow::Error::msg))
     }
 
@@ -311,13 +331,10 @@ impl ResourceRequestClient {
     /// Captures page request configuration for an owned operation. Headers,
     /// cache and blocked-URL policy stay fixed; network emulation stays live.
     pub fn frozen_request_client(&self) -> Self {
-        let mut client = Self::from_browser_resource_runtime_with_page_network_policy(
-            self.resource_runtime.clone(),
-            self.page_network_policy.frozen_request_view(),
-        );
-        client.browser_site_context = self.browser_site_context.clone();
-        client.context = self.context.clone();
-        client
+        Self {
+            page_network_policy: self.page_network_policy.frozen_request_view(),
+            ..self.clone()
+        }
     }
 
     pub fn shares_page_network_policy_with(&self, other: &Self) -> bool {
@@ -1296,6 +1313,34 @@ impl ResourceRequestClient {
 
     pub fn websocket_connector(&self) -> moli_fetch::CurlWebSocketConnector {
         self.resource_runtime.client().websocket_connector()
+    }
+
+    pub(crate) fn store_websocket_response_cookies(
+        &self,
+        socket_url: &url::Url,
+        headers: &[(String, Vec<u8>)],
+        request_context: &NetworkCookieRequestContext,
+    ) -> Vec<StoredCookieSetReport> {
+        let count = headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+            .count();
+        if count == 0 {
+            return Vec::new();
+        }
+        let cookie_store = self.cookie_store();
+        let mut store = match cookie_store.lock() {
+            Ok(store) => store,
+            Err(error) => {
+                tracing::warn!(%error, "WebSocket response cookies could not access storage");
+                return vec![StoredCookieSetReport::store_unavailable(); count];
+            }
+        };
+        store.store_response_headers_with_context_reports(
+            &moli_websocket::websocket_cookie_url(socket_url),
+            headers,
+            request_context,
+        )
     }
 
     pub fn tls_config(&self) -> &moli_fetch::CurlTlsConfig {

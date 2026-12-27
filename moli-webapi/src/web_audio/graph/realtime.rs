@@ -363,12 +363,15 @@ fn refresh<'s>(
             });
             outputs.push(index);
         }
+        let instance = WebApiInstance::from_object(scope, node);
         let processor = if new_source
             .as_ref()
             .is_some_and(|(object, _)| *object == node)
         {
             new_source.take().map(|(_, source)| source)
-        } else if web_api_interfaces::GainNode::is_instance(scope, node) {
+        } else if instance
+            .is_some_and(|i| i.implements(scope, web_api_interfaces::GainNode::DESCRIPTOR))
+        {
             let gain = gain::gain_parameter(scope, node);
             set_private_value(scope, gain, GAIN_CONTEXT, context.into());
             Some(Processor::Gain(Box::new(audio_param::render_value(
@@ -376,13 +379,22 @@ fn refresh<'s>(
             ))))
         } else if state.player.borrow().contains(id) {
             None
-        } else if web_api_interfaces::DynamicsCompressorNode::is_instance(scope, node) {
+        } else if instance.is_some_and(|i| {
+            i.implements(
+                scope,
+                web_api_interfaces::DynamicsCompressorNode::DESCRIPTOR,
+            )
+        }) {
             Some(Processor::Compressor(Box::new(
                 compressor::render_compressor(scope, node, rate),
             )))
-        } else if web_api_interfaces::ConvolverNode::is_instance(scope, node) {
+        } else if instance
+            .is_some_and(|i| i.implements(scope, web_api_interfaces::ConvolverNode::DESCRIPTOR))
+        {
             Some(convolver::realtime_filter(scope, node, rate))
-        } else if web_api_interfaces::AudioDestinationNode::is_instance(scope, node) {
+        } else if instance.is_some_and(|i| {
+            i.implements(scope, web_api_interfaces::AudioDestinationNode::DESCRIPTOR)
+        }) {
             Some(Processor::Destination)
         } else {
             Some(Processor::Silent)

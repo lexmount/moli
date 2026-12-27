@@ -11,6 +11,8 @@ type NameIndex = NameMap<IndexSet<DomHandle>>;
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct ElementQueryIndex {
+    #[cfg(test)]
+    registration_count: usize,
     qualified_names: OnceCell<NameIndex>,
     namespace_local_names: OnceCell<NameMap<NameIndex>>,
 }
@@ -21,6 +23,10 @@ impl ElementQueryIndex {
     }
 
     pub(super) fn record_materialized(&mut self, handle: DomHandle, element: &Element) {
+        #[cfg(test)]
+        {
+            self.registration_count += 1;
+        }
         if let Some(index) = self.qualified_names.get_mut() {
             record_qualified_name(index, handle, element);
         }
@@ -1322,6 +1328,52 @@ mod tests {
         assert_eq!(
             host.cached_elements_by_tag_name_in_html_document(document, "parser:late", true, true,),
             vec![parser_created]
+        );
+    }
+
+    #[test]
+    fn parser_fragment_moves_do_not_register_tag_candidates_again() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let root = host.create_element("main");
+        assert!(host.append_child(document, root));
+        let fragment = host.create_document_fragment();
+        assert!(
+            host.elements_by_tag_name_ns(document, Some("urn:query"), "item", false)
+                .is_empty()
+        );
+        assert!(
+            host.cached_elements_by_tag_name_in_html_document(document, "p:item", false, true)
+                .is_empty()
+        );
+        assert_eq!(host.element_handle_by_id("entry"), None);
+        let before = host.element_query_index.borrow().registration_count;
+        let item = host.create_parser_element_without_attributes_for_document(
+            document,
+            "item".into(),
+            "urn:query".into(),
+            Some("p".into()),
+        );
+        assert!(host.set_attribute(item, "id", "entry"));
+        assert!(host.append_detached_parser_child(fragment, item));
+        assert!(host.append_child(root, fragment));
+        assert_eq!(host.element_handle_by_id("entry"), Some(item));
+        assert!(host.remove_child(root, item));
+        assert_eq!(host.element_handle_by_id("entry"), None);
+        assert!(host.append_child_without_mutation_effects(fragment, item));
+        assert_eq!(
+            host.elements_by_tag_name_ns(fragment, Some("urn:query"), "item", false),
+            vec![item]
+        );
+        assert!(host.append_child(root, fragment));
+        assert_eq!(
+            host.cached_elements_by_tag_name_in_html_document(document, "p:item", false, true),
+            vec![item]
+        );
+        assert_eq!(host.element_handle_by_id("entry"), Some(item));
+        assert_eq!(
+            host.element_query_index.borrow().registration_count,
+            before + 1
         );
     }
 
