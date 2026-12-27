@@ -46,6 +46,14 @@
       paint('lime');
       return is(3, 3, green);
     });
+    check('restore does not restore the current path', () => {
+      fresh();
+      rect(0, 0, 4, 8);
+      ctx.save();
+      rect(4, 0, 4, 8);
+      ctx.restore();
+      return !ctx.isPointInPath(1, 1) && ctx.isPointInPath(6, 1);
+    });
     return rows;
   };
   const child = document.getElementById('child').contentWindow;
