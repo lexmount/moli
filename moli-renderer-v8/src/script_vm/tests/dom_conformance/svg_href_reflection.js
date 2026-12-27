@@ -52,6 +52,17 @@
         check(prefix + '/stable-tear-off', () => invoke(getter, real) === invoke(getter, real));
         check(prefix + '/clone', () => invoke(getter, real.cloneNode(false)) instanceof realm.SVGAnimatedString);
         check(prefix + '/import', () => invoke(getter, doc.importNode(real, false)) instanceof realm.SVGAnimatedString);
+        check(prefix + '/bypass-author-property', () => {
+          const element = make(), original = element.href; let reads = 0;
+          Object.defineProperty(element, 'href', {get() { reads++; throw 42; }});
+          return invoke(getter, element) === original && reads === 0;
+        });
+        check(prefix + '/borrowed-foreign-getter', () => invoke(foreign, real) === value);
+        check(prefix + '/borrowed-foreign-getter-cold', () => {
+          const element = make(), first = invoke(foreign, element);
+          return first === element.href && Object.getPrototypeOf(first) === realm.SVGAnimatedString.prototype;
+        });
+        check(prefix + '/foreign-error-realm', () => typeError(foreign, {}, other));
       }
     }
   }
