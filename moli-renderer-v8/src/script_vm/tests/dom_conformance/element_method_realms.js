@@ -65,6 +65,16 @@
       try {proto.insertAdjacentElement.call(root, {toString() {throw sentinel;}}, null); return false;}
       catch(error) {return error === sentinel;}
     });
+    for (const position of ['beforebegin','afterbegin','beforeend','afterend']) {
+      check(`${prefix}/adjacent/insert/${position}`, () => {
+        const parent = element(doc), target = element(doc), node = element(doc);
+        parent.appendChild(target); root.appendChild(parent);
+        const value = proto.insertAdjacentElement.call(target, position, node);
+        const expectedParent = position === 'afterbegin' || position === 'beforeend' ? target : parent;
+        const ok = value === node && node.parentNode === expectedParent;
+        parent.remove(); return ok;
+      });
+    }
     root.remove();
   }
   const failed = rows.find(row => !row.passed);
