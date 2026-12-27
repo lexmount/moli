@@ -1,0 +1,23 @@
+use super::*;
+
+fn check_serialization_and_mutation(source: &str, expected: usize) {
+    let mut vm = new_storage_page_task_executor_test_vm("https://dom-cases.test/");
+    vm.eval("document.body.innerHTML = '<iframe></iframe>'")
+        .unwrap();
+    vm.eval(source).unwrap();
+    assert_eq!(vm.eval("__uiEventResults.complete").unwrap(), "true");
+    assert_eq!(
+        vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed).slice(0, 10))")
+            .unwrap(),
+        "[]"
+    );
+    assert_eq!(
+        vm.eval("__uiEventResults.total").unwrap(),
+        expected.to_string()
+    );
+}
+
+#[test]
+fn svg_filter_enumerations() {
+    check_serialization_and_mutation(include_str!("svg_filter_enumerations.js"), 320);
+}
