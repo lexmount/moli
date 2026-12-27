@@ -506,3 +506,27 @@ fn css_style_property_maps_track_vertical_align_longhand_changes() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn css_style_property_maps_preserve_repeated_grid_tracks_on_writeback() {
+    let mut vm = new_parsed_test_vm("https://style-map.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const source = document.createElement("div").attributeStyleMap;
+  const target = document.createElement("div").attributeStyleMap;
+  for (const value of ["repeat(3, 80px) / auto-flow", "auto-flow dense / repeat(auto-fit, 20px)"]) {
+    source.set("grid", value);
+    if (!source.has("grid")) return value;
+    target.set("grid", source.get("grid"));
+    if (String(target.get("grid")) !== value) return value;
+  }
+  target.set("grid-template-rows", "1px");
+  return !target.has("grid");
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
