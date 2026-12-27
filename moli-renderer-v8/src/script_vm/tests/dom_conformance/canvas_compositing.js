@@ -142,6 +142,54 @@
       call(context, 'fillRect', 0, 0, 1, 1);
       near(pixel(context), [0, 0, 0, 0]);
     });
+    check('numeric conversion updates operator before drawing', () => {
+      const [, context] = make();
+      upload(context, [255, 0, 0, 255]);
+      call(
+        context,
+        'fillRect',
+        {
+          valueOf() {
+            context.globalCompositeOperation = 'copy';
+            context.globalAlpha = 0;
+            return 0;
+          },
+        },
+        0,
+        1,
+        1,
+      );
+      near(pixel(context), [0, 0, 0, 0]);
+    });
+    check('conversion exception prevents composition', () => {
+      const [, context] = make(),
+        sentinel = new Error('conversion');
+      upload(context, [255, 0, 0, 255]);
+      let caught;
+      try {
+        call(
+          context,
+          'fillRect',
+          {
+            valueOf() {
+              context.globalCompositeOperation = 'clear';
+              return 0;
+            },
+          },
+          {
+            valueOf() {
+              throw sentinel;
+            },
+          },
+          1,
+          1,
+        );
+      } catch (error) {
+        caught = error;
+      }
+      assert(caught === sentinel);
+      near(pixel(context), [255, 0, 0, 255]);
+    });
     return rows;
   };
   const child = document.getElementById('child').contentWindow;

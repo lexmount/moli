@@ -184,5 +184,5 @@ fn input_value_modes() {
 
 #[test]
 fn canvas_compositing() {
-    check_cases(include_str!("canvas_compositing.js"), 464);
+    check_cases(include_str!("canvas_compositing.js"), 480);
 }
