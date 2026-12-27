@@ -13,6 +13,8 @@
     'search',
     'tel',
     'password',
+    'url',
+    'email',
   ];
   const mode = type =>
     type === 'file'
