@@ -2,15 +2,6 @@ use super::*;
 pub(crate) use crate::webidl::dom_string_property_value as cssom_dom_string_property_value;
 use style::stylesheets::CssRuleTypes;
 
-pub(crate) fn object_list_contains<'s>(
-    objects: &[v8::Local<'s, v8::Object>],
-    target: v8::Local<'s, v8::Object>,
-) -> bool {
-    objects
-        .iter()
-        .any(|candidate| candidate.strict_equals(target.into()))
-}
-
 pub(crate) fn dom_handle_from_marker_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,

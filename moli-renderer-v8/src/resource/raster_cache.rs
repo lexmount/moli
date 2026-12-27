@@ -185,10 +185,14 @@ impl Drop for Producer<'_> {
 
 impl RasterCache {
     pub(crate) fn new(budget: SharedImageResourceBudget) -> Arc<Self> {
+        Self::with_source_limit(budget, SOURCE_MEMORY_LIMIT)
+    }
+
+    pub(crate) fn with_source_limit(budget: SharedImageResourceBudget, limit: usize) -> Arc<Self> {
         Arc::new(Self {
             budget,
             index: Mutex::default(),
-            sources: ImageResidencyBudget::new(SOURCE_MEMORY_LIMIT),
+            sources: ImageResidencyBudget::new(limit),
             progress: Event::new(),
             workers: Arc::new(tokio::sync::Semaphore::new(IMAGE_DECODE_CONCURRENCY)),
         })
@@ -663,8 +667,7 @@ mod tests {
         drop(b);
         assert_eq!(cache.sources.resident_bytes(), 0);
 
-        let mut cache = cache;
-        Arc::get_mut(&mut cache).unwrap().sources = ImageResidencyBudget::new(0);
+        let cache = RasterCache::with_source_limit(SharedImageResourceBudget::default(), 0);
         let image = RgbaImage::try_new(1, 1, vec![255; 4]).unwrap();
         let bytes = moli_image::encode_png(&image).unwrap().bytes;
         let metadata = moli_image::probe_raster_image(&bytes).unwrap();

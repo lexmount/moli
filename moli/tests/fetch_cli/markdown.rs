@@ -93,3 +93,152 @@ fn http_markdown_dump_resolves_resource_urls() -> Result<()> {
     assert_eq!(String::from_utf8(output.stdout)?, expected);
     Ok(())
 }
+
+#[test]
+fn markdown_with_frames_inlines_child_documents_with_their_own_base_url() -> Result<()> {
+    let html = "<h1>Root</h1><p>Before frame</p><iframe srcdoc=\"<base href='https://child.example/dir/'><p>CHILD TEXT <a href='page.html'>child link</a></p><iframe srcdoc='<p>INNER</p>'></iframe>\"></iframe><p>After frame</p>";
+    assert_markdown_dump(
+        html,
+        "# Root\n\nBefore frame\n\nCHILD TEXT [child link](https://child.example/dir/page.html)\n\nINNER\n\nAfter frame",
+        &["--with-frames"],
+    )?;
+    assert_markdown_dump(html, "# Root\n\nBefore frame\n\nAfter frame", &[])
+}
+
+#[test]
+fn markdown_with_frames_keeps_disclosures_in_their_document() -> Result<()> {
+    let html = r#"
+        <p>Top</p>
+        <section id=more hidden>Unrelated parent</section>
+        <iframe srcdoc="<button aria-expanded=false aria-controls=more>Open</button>
+                        <section id=more hidden>First panel</section>
+                        <section id=details hidden>Unrelated sibling</section>"></iframe>
+        <iframe srcdoc="<button aria-expanded=false aria-controls=details>More</button>
+                        <section id=details hidden>Second panel</section>"></iframe>"#;
+    for args in [&["--with-frames"][..], &["--with-frames", "--layout"]] {
+        assert_markdown_dump(
+            html,
+            "Top\n\nOpen\n\nFirst panel\n\nMore\n\nSecond panel",
+            args,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn markdown_with_frames_checks_the_owner_and_the_child_document_root() -> Result<()> {
+    let html = r#"
+        <pre>Code<iframe hidden srcdoc="<p>Hidden in source</p>"></iframe></pre>
+        <iframe hidden srcdoc="<div hidden=until-found>Searchable</div>"></iframe>
+        <iframe style="display:none" srcdoc="<section role=tabpanel>Panel</section>"></iframe>
+        <iframe style="visibility:hidden" srcdoc="<p style='visibility:visible'>Restored</p>"></iframe>
+        <iframe srcdoc="<style>html { display:none }</style><p>Hidden root</p>"></iframe>
+        <iframe srcdoc="<section role=tabpanel hidden>Visible panel</section>"></iframe>"#;
+    for args in [&["--with-frames"][..], &["--with-frames", "--layout"]] {
+        assert_markdown_dump(html, "```text\nCode\n```\n\nVisible panel", args)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn markdown_with_frames_scopes_links_and_preserves_parent_anchors() -> Result<()> {
+    let html = r##"<div id=x>Parent</div>
+        <iframe srcdoc="<a href=#x>Jump</a><p id=x>Child</p>"></iframe>
+        <iframe srcdoc="<a href=#x>Next</a><a name=x>Sibling</a>"></iframe>
+        <p id=frame-1-x>Reserved</p><a href="#frame-1-x">Back</a>"##;
+    assert_markdown_dump(
+        html,
+        concat!(
+            "Parent\n\n",
+            "[Jump](#frame-2-x)<span id=\"frame-2-x\"></span>\n\nChild\n\n",
+            "[Next](#frame-3-x)<span id=\"frame-3-x\"></span>Sibling\n\n",
+            "<span id=\"frame-1-x\"></span>\n\nReserved\n\n[Back](#frame-1-x)",
+        ),
+        &["--with-frames"],
+    )
+}
+
+#[test]
+fn markdown_with_frames_retains_list_and_quote_context() -> Result<()> {
+    let html = r#"<blockquote><ol>
+        <li>Before<iframe srcdoc="<p>Child</p><p>End</p>"></iframe>After</li>
+        <li>Next</li>
+    </ol></blockquote>"#;
+    assert_markdown_dump(
+        html,
+        "> 1. Before\n>\n>    Child\n>\n>    End\n>\n>    After\n>\n> 2. Next",
+        &["--with-frames"],
+    )
+}
+
+#[test]
+fn markdown_with_frames_keeps_table_header_references_local() -> Result<()> {
+    let html = r#"<iframe srcdoc="<table>
+        <tr><th id=x>Code</th><th>Count</th></tr>
+        <tr><td headers=x>B</td><td>49</td></tr>
+    </table>"></iframe>"#;
+    assert_markdown_dump(
+        html,
+        r#"<table>
+<tbody>
+<tr>
+<th id="frame-1-x">Code</th>
+<th>Count</th>
+</tr>
+<tr>
+<td headers="frame-1-x">B</td>
+<td>49</td>
+</tr>
+</tbody>
+</table>"#,
+        &["--with-frames"],
+    )
+}
+
+#[test]
+fn markdown_with_frames_reads_live_slotted_content_after_redirect() -> Result<()> {
+    use axum::{
+        Router,
+        response::{Html, Redirect},
+        routing::get,
+    };
+
+    const PARENT: &str = r#"
+        <div id=host><iframe src="/start" data-src="/unused"></iframe></div>
+        <script>
+          document.getElementById('host').attachShadow({mode:'open'}).innerHTML =
+            '<p>Before</p><slot></slot><p>After</p>';
+        </script>"#;
+    const CHILD: &str = r#"
+        <a href="page.html">Initial</a>
+        <script>document.querySelector('a').textContent = 'Live'</script>"#;
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let app = Router::new()
+        .route("/", get(async || Html(PARENT)))
+        .route("/start", get(async || Redirect::temporary("/sub/document")))
+        .route("/sub/document", get(async || Html(CHILD)));
+    let server = runtime.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for (args, content) in [
+        (&[][..], format!("[Embedded content]({base}/start)")),
+        (&["--with-frames"], format!("[Live]({base}/sub/page.html)")),
+    ] {
+        let output = super::run_fetch_cli_with_dump_and_args(&base, "markdown", args)?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(output.stdout)?,
+            format!("Before\n\n{content}\n\nAfter")
+        );
+    }
+    server.abort();
+    Ok(())
+}

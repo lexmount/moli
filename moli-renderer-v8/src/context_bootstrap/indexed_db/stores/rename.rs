@@ -1,8 +1,8 @@
 use super::*;
 use crate::context_bootstrap::indexed_db::{
-    indexed_db_index_is_deleted, indexed_db_transaction_mode, indexed_db_transaction_status,
-    object_store_info_from_database_metadata, rename_indexed_db_index,
-    rename_indexed_db_object_store, schedule_schema_failure, schedule_schema_operation,
+    indexed_db_database_store_metadata, indexed_db_index_is_deleted, indexed_db_transaction_mode,
+    indexed_db_transaction_status, rename_indexed_db_index, rename_indexed_db_object_store,
+    schedule_schema_failure, schedule_schema_operation,
     typed_state::sql::indexed_db_request_sql_client,
 };
 
@@ -42,7 +42,7 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_object_store_name_setter<'s>
         if metadata.info().name == new_name {
             return Ok(());
         }
-        if object_store_info_from_database_metadata(scope, database, &new_name).is_some() {
+        if indexed_db_database_store_metadata(scope, database, &new_name).is_some() {
             return Err(IndexedDbError::Constraint(
                 "The object store already exists".into(),
             ));
@@ -60,9 +60,13 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_object_store_name_setter<'s>
             },
             None,
         )?;
-        if let Err(error) =
-            rename_indexed_db_object_store(scope, database, transaction, store_id, &new_name)
-        {
+        if let Err(error) = rename_indexed_db_object_store(
+            scope,
+            database,
+            transaction,
+            instance.target(),
+            &new_name,
+        ) {
             schedule_schema_failure(scope, transaction, error);
         }
         Ok(())
@@ -100,11 +104,10 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_index_name_setter<'s>(
         if indexed_db_index_is_deleted(scope, index) {
             return Err(invalid());
         }
-        let info = indexed_db_index_info(scope, index).ok_or_else(invalid)?;
-        if info.name == new_name {
+        if indexed_db_index_name(scope, index).ok_or_else(invalid)? == new_name {
             return Ok(());
         }
-        if index_info_from_store_metadata(scope, store, &new_name).is_some() {
+        if indexed_db_index_metadata(scope, store, &new_name).is_some() {
             return Err(IndexedDbError::Constraint(
                 "The index already exists".into(),
             ));
@@ -130,9 +133,7 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_index_name_setter<'s>(
             },
             None,
         )?;
-        if let Err(error) =
-            rename_indexed_db_index(scope, database, transaction, store_id, index_id, &new_name)
-        {
+        if let Err(error) = rename_indexed_db_index(scope, database, store, index, &new_name) {
             schedule_schema_failure(scope, transaction, error);
         }
         Ok(())

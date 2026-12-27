@@ -1224,3 +1224,36 @@ fn registered_file_reader_state_tracks_reads_and_abort_across_views() {
     })()"###).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn blob_and_file_reject_oversized_buffer_parts_but_allow_small_views() {
+    let mut vm = new_storage_html_test_vm("https://large-array-buffer.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  // A fixed-length Wasm backing store exercises large views without filling the buffer.
+  const buffer = new WebAssembly.Memory({initial: 16385}).buffer;
+  const length = buffer.byteLength;
+  const view = new DataView(buffer);
+  function copyResult(construct) {
+    try {
+      return construct().size;
+    } catch (error) {
+      return error.name;
+    }
+  }
+  const blobCopies = [
+    copyResult(() => new Blob([buffer])),
+    copyResult(() => new Blob(['x', new Uint8Array(buffer, 18)])),
+    copyResult(() => new File([view], 'large.bin')),
+    copyResult(() => new Blob([new DataView(buffer, length - 4, 4)])),
+  ];
+  return JSON.stringify(blobCopies);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["RangeError","RangeError","RangeError",4]"#);
+}

@@ -52,7 +52,7 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_database_create_object_store
     let Some(client) = indexed_db_request_sql_client(scope, transaction) else {
         return;
     };
-    let result = if object_store_info_from_database_metadata(scope, database, &name).is_some() {
+    let result = if indexed_db_database_store_metadata(scope, database, &name).is_some() {
         Err(moli_indexeddb::IndexedDbError::Constraint(
             "The object store already exists".into(),
         ))
@@ -82,17 +82,22 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_database_create_object_store
     };
     match result {
         Ok(store_id) => {
-            if let Err(error) = set_database_store_metadata(scope, database, &info, store_id) {
-                schedule_schema_failure(scope, transaction, error);
-                if let Some(store) =
-                    create_failed_object_store_object(scope, database, transaction, &info)
-                {
-                    rv.set(store.into());
-                }
-                return;
-            }
+            let metadata =
+                match set_indexed_db_database_store_metadata(scope, database, &info, store_id) {
+                    Ok(metadata) => metadata,
+                    Err(error) => {
+                        schedule_schema_failure(scope, transaction, error);
+                        if let Some(store) =
+                            create_failed_object_store_object(scope, database, transaction, &info)
+                        {
+                            rv.set(store.into());
+                        }
+                        return;
+                    }
+                };
             sync_transaction_scope_from_database(scope, transaction, database);
-            if let Some(store) = create_object_store_object(scope, database, transaction, &info) {
+            if let Some(store) = create_object_store_object(scope, database, transaction, metadata)
+            {
                 rv.set(store.into());
             } else {
                 rv.set_undefined();

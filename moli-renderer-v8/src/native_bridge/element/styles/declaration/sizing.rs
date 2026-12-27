@@ -59,14 +59,13 @@ impl LayoutSizeReads {
     }
 }
 
-pub(super) fn used_horizontal_margins_from_layout_snapshot(
+pub(super) fn with_layout_snapshot<T>(
     runtime: &PageScriptHost,
     handle: DomHandle,
-) -> Option<(f32, f32)> {
+    read: impl FnOnce(&moli_layout::FrozenLayoutTree<DomHandle>) -> Option<T>,
+) -> Option<T> {
     let document = size_document(runtime, handle)?;
-    runtime.with_latest_layout_tree_for_document(document, |tree| {
-        tree.used_horizontal_margins_for_source(handle)
-    })?
+    runtime.with_latest_layout_tree_for_document(document, read)?
 }
 
 fn size_document(runtime: &PageScriptHost, handle: DomHandle) -> Option<DomHandle> {

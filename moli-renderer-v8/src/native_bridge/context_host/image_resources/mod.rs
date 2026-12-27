@@ -36,6 +36,14 @@ pub(crate) use css::{
 pub(crate) use preload::{ScannedImagePreloadAdmission, SharedScannedImagePreloadLoad};
 pub(super) use state::ImageResourceStore;
 
+pub(super) enum ImageDecodeTarget {
+    Vector,
+    Raster(
+        super::ImageLoadEventId,
+        std::sync::Arc<crate::resource::raster_cache::RasterSource>,
+    ),
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum CanvasImageSize {
     Draw {
@@ -237,6 +245,53 @@ impl super::PageScriptHost {
         });
     }
 
+    pub(in crate::native_bridge) fn image_auto_source_size(
+        &self,
+        element: DomHandle,
+    ) -> Option<f64> {
+        // Layout also asks whether a candidate exists. It owns the style system
+        // and layout state then, so neither source of width can be sampled.
+        if self.layout_pass_active.get() {
+            return None;
+        }
+        self.published_image_width(element).or_else(|| {
+            crate::native_bridge::element::ComputedStyleRead::new(self, element)
+                .image_auto_source_size()
+        })
+    }
+
+    pub(in crate::native_bridge) fn published_image_width(
+        &self,
+        element: DomHandle,
+    ) -> Option<f64> {
+        let document = self.layout_document_for_source(element)?;
+        self.with_latest_layout_tree_for_document(document, |tree| {
+            let (_, image) = tree.principal_box_for_source(element)?;
+            let width = image.content_box.width / image.effective_zoom;
+            width.is_finite().then_some(f64::from(width))
+        })?
+    }
+
+    pub(in crate::native_bridge) fn image_selection(
+        &self,
+        element: DomHandle,
+    ) -> Option<(&ImageRequestKey, f64)> {
+        let (identity, density) = self.image_resources.selection(element)?;
+        (self.dom_host().owner_document_handle(element) == Some(identity.document_handle)
+            && self.document_task_owner_is_current(identity.document_owner))
+        .then_some((&identity.request_key, density))
+    }
+
+    pub(in crate::native_bridge) fn update_image_density(
+        &mut self,
+        element: DomHandle,
+        density: f64,
+    ) {
+        self.with_image_layout_input_change(element, |host| {
+            host.image_resources.set_density(element, density);
+        });
+    }
+
     pub(crate) fn pending_image_request_matches_selection(&self, element: DomHandle) -> bool {
         let Some(pending) = self.pending_image_load_event(element) else {
             return false;
@@ -246,12 +301,12 @@ impl super::PageScriptHost {
         {
             return false;
         }
-        let Some(identity) = self.image_resources.identity(element) else {
+        let Some((identity, density)) = self.image_resources.selection(element) else {
             return false;
         };
         identity.sequence == pending.id()
             && crate::native_bridge::element::image_selected_request_key(self, element)
-                .is_some_and(|selected| selected == identity.request_key)
+                .is_some_and(|selected| identity.request_key.matches_at_density(&selected, density))
     }
 
     pub(in crate::native_bridge) fn reset_image_resource(&mut self, element: DomHandle) {
@@ -334,13 +389,11 @@ impl super::PageScriptHost {
         element: DomHandle,
         key: &ImageRequestKey,
     ) -> Option<std::sync::Arc<crate::runtime::RendererPendingDownloadResponse>> {
-        let (identity, resource) = self.image_resources.ready_request(element)?;
-        if &identity.request_key != key
-            || !self.document_task_owner_is_current(identity.document_owner)
-            || self.dom_host().owner_document_handle(element) != Some(identity.document_handle)
-        {
+        let (request, density) = self.image_selection(element)?;
+        if !request.matches_at_density(key, density) {
             return None;
         }
+        let resource = self.image_resources.ready(element)?;
         resource.render_source()?;
         resource.descriptor.download.clone()
     }
@@ -501,19 +554,19 @@ impl super::PageScriptHost {
         self.image_resources.is_ready(element)
     }
 
-    pub(super) fn raster_request(
-        &self,
-        element: DomHandle,
-    ) -> Option<(
-        super::ImageLoadEventId,
-        std::sync::Arc<crate::resource::raster_cache::RasterSource>,
-    )> {
+    pub(super) fn image_decode_target(&self, element: DomHandle) -> Option<ImageDecodeTarget> {
         let (identity, resource) = self.image_resources.ready_request(element)?;
-        let crate::resource::ImageSource::Raster(source) = resource.render_source()?.as_ref()
+        if matches!(
+            resource.descriptor.decode_metadata,
+            ImageDecodeMetadata::Svg(_)
+        ) {
+            return Some(ImageDecodeTarget::Vector);
+        }
+        let crate::resource::ImageSource::Raster(source) = resource.decode_source()?.as_ref()
         else {
             return None;
         };
-        Some((identity.sequence, source.clone()))
+        Some(ImageDecodeTarget::Raster(identity.sequence, source.clone()))
     }
 
     pub(super) fn submit_decode_promise(
@@ -738,17 +791,20 @@ impl super::PageScriptHost {
         };
         let loader =
             self.document_resource_loader_for_dispatch_scope(pending.target().dispatch_scope());
-        let decode_enabled = self.layout_policy().uses_real_layout()
+        let renderable = self.layout_policy().uses_real_layout()
             && loader.as_ref().is_some_and(|loader| {
                 loader
                     .request_client()
                     .optional_resource_fetch_enabled(crate::types::SubresourceResourceType::Image)
             });
-        if decode_enabled
-            && self
-                .image_resources
+        let ready = if renderable {
+            self.image_resources
                 .complete_claimed_preload(identity, &descriptor, &encoded)
-        {
+        } else {
+            self.image_resources
+                .try_complete_metadata(identity, &descriptor, &encoded)
+        };
+        if ready {
             let Some(pending) = self.pending_image_load_event_mut(element) else {
                 return ImageResponseCompletion::Ignored;
             };
@@ -757,76 +813,60 @@ impl super::PageScriptHost {
                 followup: super::image_loads::pending_image_load_terminal_followup(pending),
             };
         }
-        if decode_enabled {
-            let Some(inbox) = self
-                .image_resources
-                .mark_decode_queued(identity, descriptor.clone())
-            else {
-                return ImageResponseCompletion::Ignored;
-            };
-            let encoded_len = encoded.payload.len();
-            let submission = loader
-                .map(|loader| loader.task_runner())
-                .ok_or(decode::ImageDecodeQueueError::MissingTaskRunner)
-                .and_then(|runner| {
-                    self.image_resources.decode.submit(
-                        runner,
-                        self.page_image_load_event_sender(),
-                        identity.clone(),
-                        pending.target(),
-                        (descriptor, encoded),
-                        inbox,
-                    )
-                });
-            if submission.is_ok() {
-                let Some(pending) = self.pending_image_load_event_mut(element) else {
-                    return ImageResponseCompletion::Ignored;
-                };
-                pending.network_state = super::PendingImageLoadNetworkState::DecodeQueued(source);
-                tracing::debug!(
-                    image = element.index(),
-                    sequence = sequence.get(),
-                    encoded_bytes = encoded_len,
-                    "queued bounded image resource decode"
-                );
-                // A local response can arrive inside the src setter. Wait for
-                // the image update microtask before exposing those dimensions
-                // to script. Parser and network responses can use them now.
-                if source == super::PendingImageLoadTerminalSource::Local
-                    && pending.request_initiator_type()
-                        == crate::types::SubresourceRequestInitiatorType::Script
-                {
-                    return ImageResponseCompletion::AwaitingImageUpdate;
-                }
-                self.image_resources.publish_layout_size(element, sequence);
-                return ImageResponseCompletion::Accepted { followup: None };
-            }
-            tracing::debug!(
-                image = element.index(),
-                sequence = sequence.get(),
-                error = ?submission.expect_err("checked failed image decode submission"),
-                "image decode queue rejected the resource"
-            );
-            let _ = self.image_resources.fail(identity);
+        let Some(inbox) =
+            self.image_resources
+                .mark_decode_queued(identity, descriptor.clone(), renderable)
+        else {
+            return ImageResponseCompletion::Ignored;
+        };
+        let encoded_len = encoded.payload.len();
+        let submission = loader
+            .map(|loader| loader.task_runner())
+            .ok_or(decode::ImageDecodeQueueError::MissingTaskRunner)
+            .and_then(|runner| {
+                self.image_resources.decode.submit(
+                    runner,
+                    self.page_image_load_event_sender(),
+                    identity.clone(),
+                    pending.target(),
+                    (descriptor, encoded),
+                    inbox,
+                )
+            });
+        if submission.is_ok() {
             let Some(pending) = self.pending_image_load_event_mut(element) else {
                 return ImageResponseCompletion::Ignored;
             };
-            pending.network_state = super::PendingImageLoadNetworkState::Failed(source);
-            return ImageResponseCompletion::Accepted {
-                followup: super::image_loads::pending_image_load_terminal_followup(pending),
-            };
+            pending.network_state = super::PendingImageLoadNetworkState::DecodeQueued(source);
+            tracing::debug!(
+                image = element.index(),
+                sequence = sequence.get(),
+                encoded_bytes = encoded_len,
+                "queued bounded image resource decode"
+            );
+            // A local response can arrive inside the src setter. Wait for
+            // the image update microtask before exposing those dimensions
+            // to script. Parser and network responses can use them now.
+            if source == super::PendingImageLoadTerminalSource::Local
+                && pending.request_initiator_type()
+                    == crate::types::SubresourceRequestInitiatorType::Script
+            {
+                return ImageResponseCompletion::AwaitingImageUpdate;
+            }
+            self.image_resources.publish_layout_size(element, sequence);
+            return ImageResponseCompletion::Accepted { followup: None };
         }
-
-        if !self
-            .image_resources
-            .complete_metadata(identity, descriptor, encoded)
-        {
-            return ImageResponseCompletion::Ignored;
-        }
+        tracing::debug!(
+            image = element.index(),
+            sequence = sequence.get(),
+            error = ?submission.expect_err("checked failed image decode submission"),
+            "image decode queue rejected the resource"
+        );
+        let _ = self.image_resources.fail(identity);
         let Some(pending) = self.pending_image_load_event_mut(element) else {
             return ImageResponseCompletion::Ignored;
         };
-        pending.network_state = super::PendingImageLoadNetworkState::Ready(source);
+        pending.network_state = super::PendingImageLoadNetworkState::Failed(source);
         ImageResponseCompletion::Accepted {
             followup: super::image_loads::pending_image_load_terminal_followup(pending),
         }

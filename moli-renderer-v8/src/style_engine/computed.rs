@@ -395,14 +395,6 @@ impl StyloComputedStyleSnapshot {
         }
     }
 
-    pub(crate) fn property_value(&self, property: &str) -> Option<String> {
-        if property.starts_with("--") {
-            return serialize_computed_custom_property(&self.primary, property);
-        }
-        let property_id = PropertyId::parse_enabled_for_all_content(property).ok()?;
-        serialize_raw_computed_property(&self.primary, property_id)
-    }
-
     pub(crate) fn original_display(&self) -> Display {
         self.primary.get_box().original_display
     }
@@ -413,16 +405,18 @@ impl StyloComputedStyleSnapshot {
             .contains(ComputedValueFlags::HAS_OWN_VISIBILITY)
     }
 
-    pub(crate) fn resolved_property_value(&self, property: &str) -> Option<String> {
-        if property.starts_with("--") {
-            return serialize_computed_custom_property(&self.primary, property);
-        }
-        let property_id = PropertyId::parse_enabled_for_all_content(property).ok()?;
-        serialize_resolved_computed_property(&self.primary, property_id)
+    pub(crate) fn resolved_property_value(&self, id: PropertyId) -> Option<String> {
+        serialize_resolved_computed_property(&self.primary, id)
     }
 
     pub(crate) fn custom_property_names(&self) -> Vec<style::custom_properties::Name> {
         computed_custom_property_names_for_style(&self.primary)
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn custom_property_count(&self) -> usize {
+        computed_custom_property_names_for_style(&self.primary).count()
     }
 }
 
@@ -494,32 +488,6 @@ pub(super) fn computed_style_property_value(
         viewport,
         super::StyleTreeScopeVersions::current(host, Some(owner_document)),
     );
-    if property.starts_with("--") {
-        if let Some(pseudo_element) = pseudo_element
-            && pseudo_element.is_lazy()
-        {
-            return with_lazily_resolved_pseudo_style(
-                engine,
-                host,
-                document_url,
-                handle,
-                &style_system_key,
-                inputs,
-                pseudo_element,
-                |style| serialize_computed_custom_property(style, property),
-            );
-        }
-        return with_resolved_style(
-            engine,
-            host,
-            document_url,
-            handle,
-            &style_system_key,
-            inputs,
-            pseudo_element,
-            |style, _styles| serialize_computed_custom_property(style, property),
-        );
-    }
     let property_id = PropertyId::parse_enabled_for_all_content(property).ok()?;
     if let Some(pseudo_element) = pseudo_element
         && pseudo_element.is_lazy()
@@ -812,24 +780,20 @@ fn computed_style_snapshot_after_style_update_with_key(
 
 fn computed_custom_property_names_for_style(
     style: &ComputedValues,
-) -> Vec<style::custom_properties::Name> {
+) -> impl Iterator<Item = &style::custom_properties::Name> {
     let custom_properties = style.custom_properties();
     let property_count = custom_properties.inherited.len() + custom_properties.non_inherited.len();
     let mut seen = HashSet::with_capacity(property_count);
-    let mut names = Vec::with_capacity(property_count);
-    for (name, _) in custom_properties
+    custom_properties
         .inherited
         .iter()
         .chain(custom_properties.non_inherited.iter())
-    {
-        // Stylo's maps are copy-on-write chains. Walk each chain once, but
-        // publish a name only when its effective entry is live; an older
-        // ancestor entry may be shadowed by a tombstone in the child map.
-        if seen.insert(name) && custom_properties.get_for_cssom(name).is_some() {
-            names.push(name.clone());
-        }
-    }
-    names
+        .filter_map(move |(name, _)| {
+            // Stylo's maps are copy-on-write chains. Walk each chain once, but
+            // publish a name only when its effective entry is live; an older
+            // ancestor entry may be shadowed by a tombstone in the child map.
+            (seen.insert(name) && custom_properties.get_for_cssom(name).is_some()).then_some(name)
+        })
 }
 
 fn with_resolved_style<R>(
@@ -1303,23 +1267,16 @@ fn style_resolution_base_url(
         .unwrap_or_else(|| document_url.clone())
 }
 
-fn serialize_raw_computed_property(
-    style: &ComputedValues,
-    property_id: PropertyId,
-) -> Option<String> {
-    let mut serialized = String::new();
-    style
-        .computed_or_resolved_property_value(property_id, None, &mut serialized)
-        .ok()?;
-    Some(serialized)
-}
-
 /// Serializes an already sampled value with CSSOM's length/zoom normalization.
 /// This does not initiate style observation or layout work.
-pub(crate) fn serialize_resolved_computed_property(
+fn serialize_resolved_computed_property(
     style: &ComputedValues,
     property_id: PropertyId,
 ) -> Option<String> {
+    let is_custom = matches!(&property_id, PropertyId::Custom(_));
+    if let PropertyId::Custom(name) = &property_id {
+        style.custom_properties().get_for_cssom(name)?;
+    }
     let mut context = resolved::Context {
         style,
         for_property: property_id.clone(),
@@ -1329,19 +1286,8 @@ pub(crate) fn serialize_resolved_computed_property(
     style
         .computed_or_resolved_property_value(property_id, Some(&mut context), &mut serialized)
         .ok()?;
-    Some(serialized)
-}
-
-fn serialize_computed_custom_property(style: &ComputedValues, property: &str) -> Option<String> {
-    // `property_at(index)` is backed by an O(index) COW-chain walk. Parse the
-    // custom name once and use the map's keyed lookup instead.
-    let PropertyId::Custom(name) = PropertyId::parse_enabled_for_all_content(property).ok()? else {
-        return None;
-    };
-    style.custom_properties().get_for_cssom(&name)?;
-    let serialized = serialize_resolved_computed_property(style, PropertyId::Custom(name))?;
-    if serialized.is_empty() {
-        return Some(" ".to_owned());
+    if is_custom && serialized.is_empty() {
+        serialized.push(' ');
     }
     Some(serialized)
 }

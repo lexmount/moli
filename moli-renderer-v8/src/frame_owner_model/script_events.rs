@@ -7,11 +7,11 @@ pub(crate) struct FrameDocumentScriptElementEvent {
     pub(crate) child_handle: DomHandle,
     pub(crate) owner: FrameDocumentOwner,
     pub(crate) script_handle: DomHandle,
-    pub(crate) kind: FrameDocumentScriptElementEventKind,
+    pub(crate) kind: ScriptEventKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FrameDocumentScriptElementEventKind {
+pub(crate) enum ScriptEventKind {
     Load,
     Error,
 }
@@ -26,7 +26,7 @@ impl FrameDocumentScriptElementEvent {
             child_handle,
             owner,
             script_handle,
-            kind: FrameDocumentScriptElementEventKind::Load,
+            kind: ScriptEventKind::Load,
         }
     }
 
@@ -39,12 +39,12 @@ impl FrameDocumentScriptElementEvent {
             child_handle,
             owner,
             script_handle,
-            kind: FrameDocumentScriptElementEventKind::Error,
+            kind: ScriptEventKind::Error,
         }
     }
 }
 
-impl FrameDocumentScriptElementEventKind {
+impl ScriptEventKind {
     pub(crate) fn event_type(self) -> &'static str {
         match self {
             Self::Load => "load",

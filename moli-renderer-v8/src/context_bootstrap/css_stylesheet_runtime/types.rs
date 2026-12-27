@@ -28,9 +28,7 @@ pub const CSS_STYLE_SHEET_BASE_URL_SLOT: &str = "__moliCssStyleSheetBaseUrl";
 
 pub const CSS_STYLE_SHEET_HREF_SLOT: &str = "__moliCssStyleSheetHref";
 
-pub const CSS_STYLE_SHEET_ADOPTED_OWNER_KEYS_SLOT: &str = "__moliCssStyleSheetAdoptedOwnerKeys";
-
-pub const CSS_STYLE_SHEET_ADOPTED_OWNER_ARRAYS_SLOT: &str = "__moliCssStyleSheetAdoptedOwnerArrays";
+pub const CSS_STYLE_SHEET_ADOPTED_OWNERS_SLOT: &str = "__moliCssStyleSheetAdoptedOwners";
 
 pub const CSS_STYLE_SHEET_ID_SLOT: &str = "__moliCssStyleSheetId";
 
@@ -493,18 +491,6 @@ pub struct CssNestedDeclarationsPrototypeDeclaration {
         resolved_setter = css_nested_declarations_style_setter_callback
     )]
     pub style: (),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CssStyleSheetAdoptedOwnerKey {
-    Document(DomHandle),
-    ShadowRoot(DomHandle),
-}
-
-#[derive(Clone, Copy)]
-pub struct CssStyleSheetAdoptedOwner<'s> {
-    pub key: CssStyleSheetAdoptedOwnerKey,
-    pub array: v8::Local<'s, v8::Object>,
 }
 
 #[derive(webidl::WebIdlArgs)]

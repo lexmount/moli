@@ -23,12 +23,13 @@ mod util;
 
 pub use color::{
     is_valid_css_color, parse_canvas_color, parse_css_color_scheme_flags,
-    parse_css_color_to_opaque_srgb_hex, parse_css_color_to_srgb_bytes,
+    parse_css_color_to_opaque_srgb_hex, parse_css_color_to_srgb_bytes, parse_specified_color,
 };
 pub use counter_style::CssCounterStyleProperty;
 pub use cssom_block::{CssDeclarationBlock, parse_declaration_block};
 pub use cssom_property::parse_typed_property;
 pub use declaration::{CssDeclaration, parse_inspector_declarations};
+pub use device::create_style_device;
 pub use font_face::{
     CssFontFamily, CssFontSource, FontLoadQuery, absolute_font_size_px, font_family_name_key,
     parse_font_face_sources, parse_font_load_query,
@@ -38,7 +39,7 @@ pub use font_selection::{FontSelectionCapabilities, FontSelectionRange};
 pub use math::format_css_numeric_literal;
 pub use media::{
     MediaQueryNotFound, ParsedSourceSizes, append_media_query_list_medium,
-    delete_media_query_list_medium, evaluate_media_query_list, parse_media_query_list,
+    delete_media_query_list_medium, media_list_matches, parse_media_query_list,
     parse_media_query_list_with_context, parse_source_size_list, screen_media_query_matches,
 };
 pub use root_margin::ObserverMargin;
@@ -48,11 +49,11 @@ pub use style::moli_numeric::{
     parse_px_length,
 };
 pub use style::moli_rule_tree::{
-    CssRuleInsertError, CssStylesheetRuleTree as CssNativeStylesheet,
     font_face_descriptor_names as font_face_descriptor_property_names_with_stylo,
     page_descriptor_names as page_descriptor_property_names_with_stylo,
     refresh_stylesheet_namespaces_after_cssom_mutation as refresh_native_stylesheet_namespaces_after_cssom_mutation,
 };
+pub use style::stylesheets::RulesMutateError as CssRuleInsertError;
 pub use stylesheet_imports::{
     StylesheetImportPlaceholderLoader, StylesheetImports,
     clone_detached_stylesheet_contents_with_stylo, native_stylesheet_import_rules,
@@ -62,7 +63,6 @@ pub use stylesheet_imports::{
 };
 pub use stylo_prefs::ensure_stylo_browser_compat_prefs;
 pub use stylo_stylesheet::{
-    CssContainerConditionView, container_conditions_from_native,
     native_stylesheet_css_text_with_stylo, parse_page_selectors_with_stylo_context,
     parse_stylesheet_without_import_loader, set_font_face_descriptor_with_stylo,
 };
@@ -70,8 +70,12 @@ pub use transform::parse_dom_transform_matrix;
 pub use util::{
     camel_case_style_property_name, camel_to_kebab, canonical_style_property_identifier,
     canonical_style_property_name, cssom_property_name_for_stylo, decapitalize_ascii_head,
-    is_cssom_custom_property_name, style_sheet_text_end_position, unquote_css_string,
+    parse_computed_style_property, parse_style_map_property, parse_style_property_identifier,
+    resolve_style_map_property, style_map_property_name, style_sheet_text_end_position,
+    unquote_css_string,
 };
+
+pub type CssNativeStylesheet = style::servo_arc::Arc<style::stylesheets::Stylesheet>;
 
 /// Returns the public non-custom CSS properties that Stylo currently enables
 /// in an ordinary author style rule. Callers must install their Stylo

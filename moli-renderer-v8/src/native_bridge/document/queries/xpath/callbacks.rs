@@ -5,7 +5,6 @@ use super::XPathEvaluationError;
 use super::evaluation::{
     evaluate_xpath_over_attribute, evaluate_xpath_over_live_dom, evaluate_xpath_over_object_tree,
 };
-use super::expression::{expression_for_receiver, new_xpath_expression};
 use super::live_dom::LiveXPathNodeKind;
 use super::resolver::V8XPathNamespaceResolver;
 use super::result::is_supported_xpath_result_type;
@@ -13,9 +12,10 @@ use crate::native_bridge::{
     document::{AttrReference, detached_tree_root_object},
     node_runtime_and_handle_from_object,
 };
+use crate::native_value::{new_xpath_expression, xpath_expression};
 use crate::web_api_interfaces;
 use crate::webidl;
-use moli_webapi_declare::WebApiFunctionTemplate;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::XPathEvaluator, enumerable)]
@@ -35,7 +35,7 @@ struct XPathEvaluatorPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::XPathExpression, enumerable)]
 struct XPathExpressionPrototypeDeclaration {
-    #[webapi(method, length = 1, callback = xpath_expression_evaluate_callback)]
+    #[webapi(method, length = 1, resolved_callback = xpath_expression_evaluate_callback)]
     evaluate: (),
 }
 
@@ -404,18 +404,19 @@ fn xpath_evaluator_create_expression_callback<'s>(
 
 fn xpath_expression_evaluate_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<XPathExpressionEvaluateArgs<'s>>(scope, &args) else {
         return;
     };
-    let Some(expression) = expression_for_receiver(scope, args.this()) else {
+    let Some(expression) = xpath_expression(scope, instance) else {
         return;
     };
     evaluate_xpath(
         scope,
-        args.this(),
+        instance.target(),
         XPathInput::Compiled(&expression),
         parsed.context_node,
         u32::from(parsed.result_type),

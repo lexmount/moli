@@ -16,10 +16,7 @@ use std::{
 use style::{
     computed_value_flags::ComputedValueFlags,
     context::{CascadeInputs, TreeCountingCaches},
-    custom_properties::{
-        Name, PropertyDependencyLookup, custom_property_dependencies_ready,
-        substitute_with_property_lookup,
-    },
+    custom_properties::{Name, PropertyDependencyLookup},
     device::Device,
     dom::{AttributeTracker, DummyElementContext, ElementContext, TElement, TNode},
     properties::{
@@ -29,7 +26,6 @@ use style::{
         animated_properties::AnimationValue,
         cascade::{FirstLineReparenting, apply_animation_declaration},
     },
-    properties_and_values::value::{AllowComputationallyDependent, SpecifiedValue},
     rule_cache::RuleCacheConditions,
     rule_tree::{CascadeLevel, CascadeOrigin},
     servo_arc::Arc,
@@ -103,85 +99,9 @@ fn animation_value_from_declaration(
     context: &mut Context,
     base: &ComputedValues,
     attributes: &mut AttributeTracker,
-    mut lookup: Option<PropertyDependencyLookup<'_>>,
+    lookup: Option<PropertyDependencyLookup<'_>>,
 ) -> Option<AnimationValue> {
     let stylist = context.builder.stylist.expect("animation stylist");
-    let substituted;
-    let declaration = if let PropertyDeclaration::Custom(custom) = declaration
-        && let CustomDeclarationValue::Unparsed(value) = &custom.value
-        && let registration = stylist.get_custom_property_registration(&custom.name)
-        && let Some(syntax) = registration.syntax.as_ref()
-        && !syntax.is_universal()
-    {
-        if value.has_references() {
-            // Substitution determines both the selected variable dependencies
-            // and the units needed to compute the resulting registered value.
-            let resolved = substitute_with_property_lookup(
-                value,
-                &context.builder.substitution_functions,
-                stylist,
-                context,
-                attributes,
-                lookup
-                    .as_mut()
-                    .map(|lookup| &mut **lookup as PropertyDependencyLookup<'_>),
-            );
-            let parsed = resolved.ok().and_then(|result| {
-                let mut input = cssparser::Parser::new(&result.css);
-                if let Ok(keyword) = input.try_parse(CSSWideKeyword::parse)
-                    && input.is_exhausted()
-                {
-                    return Some(CustomDeclarationValue::CSSWideKeyword(keyword));
-                }
-                if let Some(lookup) = lookup.as_mut()
-                    && !custom_property_dependencies_ready(
-                        registration,
-                        value,
-                        &result.css,
-                        context.is_root_element(),
-                        &mut **lookup,
-                    )
-                {
-                    return None;
-                }
-                let mut input = cssparser::Parser::new(&result.css);
-                let parsed = SpecifiedValue::parse(
-                    &mut input,
-                    syntax,
-                    &value.url_data,
-                    None,
-                    AllowComputationallyDependent::Yes,
-                    result.attr_taint,
-                )
-                .ok()?;
-                input
-                    .is_exhausted()
-                    .then(|| CustomDeclarationValue::Parsed(Arc::new(parsed)))
-            });
-            substituted = PropertyDeclaration::Custom(CustomDeclaration {
-                name: custom.name.clone(),
-                value: parsed.unwrap_or(CustomDeclarationValue::CSSWideKeyword(
-                    CSSWideKeyword::Unset,
-                )),
-            });
-            &substituted
-        } else {
-            if let Some(lookup) = lookup.as_mut()
-                && !custom_property_dependencies_ready(
-                    registration,
-                    value,
-                    &value.css,
-                    context.is_root_element(),
-                    &mut **lookup,
-                )
-            {
-                return None;
-            }
-            declaration
-        }
-    } else {
-        declaration
-    };
     AnimationValue::from_declaration_with_property_lookup(
         declaration,
         context,

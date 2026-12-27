@@ -1,47 +1,16 @@
-pub(in crate::native_bridge::document) use self::detached_document_all_item_callback as detached_document_all_call_callback;
 use crate::native_bridge::collections::{
     STATIC_COLLECTION_LENGTH_SLOT, initialize_collection_identity, store_collection_snapshot,
 };
 use crate::native_bridge::document::DETACHED_NATIVE_NODE_LIST_HANDLES_SLOT;
 use crate::native_bridge::identity::CollectionKind;
-use crate::native_bridge::named_access::{
-    LegacyNamedAccessKind, html_element_name_attribute_is_exposed,
-};
 use crate::util::{
     context_host_ptr_from_global_bridge, get_private_value, serialize_v8_iter_array,
     set_private_value,
 };
 use crate::web_api_interfaces;
-use crate::webidl;
 use moli_webapi_declare::{ObjectLiteralDeclaration, WebApiObject};
 
 use super::*;
-
-#[derive(WebApiObject)]
-#[webapi(plain, data_properties, enumerable)]
-struct DetachedCollectionItemsAndNamedDataDeclaration<'scope> {
-    items: v8::Local<'scope, v8::Value>,
-    named: v8::Local<'scope, v8::Object>,
-}
-
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::HTMLAllCollection)]
-struct DetachedDocumentAllCollectionDeclaration<'scope> {
-    /// Declaration-only input shared by `item` and `namedItem`.
-    ///
-    /// Detached `document.all` still needs an `ObjectTemplate` shell so V8 can
-    /// carry the legacy `[[IsHTMLDDA]]` behavior and call-as-function handler.
-    /// This declaration only installs the fixed string members. The backing
-    /// collection object is passed through callback data and must not become an
-    /// own `"data"` property on the web-facing object.
-    data: v8::Local<'scope, v8::Object>,
-    #[webapi(data_property, readonly)]
-    length: f64,
-    #[webapi(method, callback = detached_document_all_item_callback, data = self.data)]
-    item: (),
-    #[webapi(method, callback = detached_html_collection_named_item_callback, data = self.data)]
-    named_item: (),
-}
 
 /// Declares the detached `NodeList` wrapper surface.
 ///
@@ -59,51 +28,6 @@ struct DetachedNodeListDeclaration {}
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::HTMLCollection, require_prototype)]
 struct DetachedHtmlCollectionDeclaration {}
-
-#[derive(webidl::WebIdlArgs)]
-#[webidl(prefix = "HTMLCollection.namedItem")]
-struct DetachedHtmlCollectionNamedItemArgs {
-    #[webidl(required)]
-    name: String,
-}
-
-enum DetachedHtmlAllNameOrIndex {
-    Index(u32),
-    Name(String),
-}
-
-fn detached_document_all_name_or_index(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: &v8::FunctionCallbackArguments<'_>,
-) -> Option<DetachedHtmlAllNameOrIndex> {
-    if args.length() == 0 || args.get(0).is_undefined() {
-        return None;
-    }
-    let name_or_index = callback_arg_string(scope, args, 0)?;
-    Some(match array_index_property_name(&name_or_index) {
-        Some(index) => DetachedHtmlAllNameOrIndex::Index(index),
-        None => DetachedHtmlAllNameOrIndex::Name(name_or_index),
-    })
-}
-
-fn resolve_detached_document_all_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    items: v8::Local<'s, v8::Object>,
-    named: v8::Local<'s, v8::Object>,
-    name_or_index: DetachedHtmlAllNameOrIndex,
-) -> Option<v8::Local<'s, v8::Value>> {
-    match name_or_index {
-        DetachedHtmlAllNameOrIndex::Index(index) => items
-            .get_index(scope, index)
-            .filter(|value| !value.is_null_or_undefined()),
-        DetachedHtmlAllNameOrIndex::Name(key) => {
-            let key = v8_string(scope, &key)?;
-            named
-                .get(scope, key.into())
-                .filter(|value| !value.is_null_or_undefined())
-        }
-    }
-}
 
 fn detached_native_node_list_handles<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -209,78 +133,13 @@ fn detached_native_node_list_indexed_enumerator<'s>(
     rv.set(v8::Array::new_with_elements(scope, &keys));
 }
 
-pub(in crate::native_bridge::document) fn detached_document_all_item_callback<'a>(
-    scope: &mut v8::PinScope<'a, '_>,
-    args: v8::FunctionCallbackArguments<'a>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok(data) = v8::Local::<v8::Object>::try_from(args.data()) else {
-        rv.set_null();
-        return;
-    };
-    let Some(items) = object_property_as_object(scope, data, "items") else {
-        rv.set_null();
-        return;
-    };
-    let Some(named) = object_property_as_object(scope, data, "named") else {
-        rv.set_null();
-        return;
-    };
-    let Some(name_or_index) = detached_document_all_name_or_index(scope, &args) else {
-        rv.set_null();
-        return;
-    };
-    match resolve_detached_document_all_value(scope, items, named, name_or_index) {
-        Some(value) => rv.set(value),
-        None => rv.set_null(),
-    }
-}
-
-pub(in crate::native_bridge::document) fn detached_html_collection_named_item_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok(data) = v8::Local::<v8::Object>::try_from(args.data()) else {
-        rv.set_null();
-        return;
-    };
-    let Some(named) = object_property_as_object(scope, data, "named") else {
-        rv.set_null();
-        return;
-    };
-    let Some(parsed) = webidl::parse_args::<DetachedHtmlCollectionNamedItemArgs>(scope, &args)
-    else {
-        return;
-    };
-    let Some(key) = v8_string(scope, &parsed.name) else {
-        rv.set_null();
-        return;
-    };
-    match named.get(scope, key.into()) {
-        Some(value) if !value.is_null_or_undefined() => rv.set(value),
-        _ => rv.set_null(),
-    }
-}
-
 fn detached_collection_named_lookup<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     values: &[v8::Local<'s, v8::Object>],
-    name_access_kind: Option<LegacyNamedAccessKind>,
 ) -> v8::Local<'s, v8::Object> {
     let lookup = ObjectLiteralDeclaration::bind(scope);
     for value in values {
         for attribute_name in ["id", "name"] {
-            if attribute_name == "name"
-                && name_access_kind.is_some_and(|kind| {
-                    detached_element_namespace_uri(scope, *value).as_deref() != Some(XHTML_NS)
-                        || !detached_element_local_name(scope, *value).is_some_and(|local_name| {
-                            html_element_name_attribute_is_exposed(&local_name, kind)
-                        })
-                })
-            {
-                continue;
-            }
             let Some(key_text) = detached_collection_attribute_value(scope, *value, attribute_name)
             else {
                 continue;
@@ -419,60 +278,9 @@ pub(in crate::native_bridge::document) fn build_detached_html_collection<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     values: &[v8::Local<'s, v8::Object>],
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let named = detached_collection_named_lookup(scope, values, None);
+    let named = detached_collection_named_lookup(scope, values);
     let wrapper = DetachedHtmlCollectionDeclaration::new().bind(scope).ok()?;
     install_detached_collection_state(scope, wrapper, CollectionKind::HtmlCollection, values.len());
     install_detached_collection_members(scope, wrapper, values, Some(named))?;
     Some(wrapper)
-}
-
-fn collect_detached_document_all_values<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-    out: &mut Vec<v8::Local<'s, v8::Object>>,
-) {
-    if detached_node_type(scope, node) == Some(1) {
-        out.push(node);
-    }
-    let children = detached_child_node_objects(scope, node);
-    for child in children {
-        collect_detached_document_all_values(scope, child, out);
-    }
-}
-
-pub(in crate::native_bridge::document) fn build_detached_document_all<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    document: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let mut values = Vec::new();
-    if let Some(root) = detached_document_element_object(scope, document) {
-        collect_detached_document_all_values(scope, root, &mut values);
-    }
-
-    let prototype =
-        crate::context_bootstrap::ensure_intrinsic_interface_prototype(scope, "HTMLAllCollection")
-            .ok()?;
-
-    let items = build_object_array(scope, &values);
-    let named =
-        detached_collection_named_lookup(scope, &values, Some(LegacyNamedAccessKind::DocumentAll));
-    let data = DetachedCollectionItemsAndNamedDataDeclaration::new(items.into(), named)
-        .bind(scope)
-        .ok()?;
-
-    let object_template = v8::ObjectTemplate::new(scope);
-    object_template.mark_as_undetectable();
-    object_template.set_call_as_function_handler_with_data(
-        detached_document_all_call_callback,
-        Some(data.into()),
-    );
-    let collection = object_template.new_instance(scope)?;
-    collection
-        .set_prototype(scope, prototype.into())?
-        .then_some(())?;
-    DetachedDocumentAllCollectionDeclaration::new(data, values.len() as f64)
-        .initialize(scope, collection)
-        .ok()?;
-    install_detached_collection_members(scope, collection, &values, Some(named))?;
-    Some(collection)
 }

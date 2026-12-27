@@ -274,6 +274,7 @@ fn reset_numeric_caches<N: Copy + Debug + Eq + Hash>(
 fn reset_box_geometry<N>(layout_box: &mut crate::LayoutBox<N>, preserve_unrounded: bool) {
     if !preserve_unrounded {
         layout_box.unrounded_layout = Layout::with_order(0);
+        layout_box.positioning_area.set(None);
     }
     layout_box.final_layout = Layout::with_order(0);
 }

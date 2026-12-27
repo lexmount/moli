@@ -6,6 +6,7 @@ use super::{
     navigation_callbacks::{
         window_history_getter, window_location_getter, window_navigation_getter,
     },
+    runtime_state::{window_surface_replaceable_name, window_surface_replaceable_setter},
     selection_surface::window_get_selection_callback,
     trusted_types::trusted_types_factory_getter,
     web_storage::{window_local_storage_getter, window_session_storage_getter},
@@ -145,13 +146,13 @@ struct WindowPostNetworkTemplateMethodsDeclaration {
     #[webapi(method, length = 1, callback = window_report_error_callback)]
     report_error: (),
 
-    #[webapi(method, length = 0, callback = window_host::window_scroll_to_callback)]
+    #[webapi(method, length = 0, returns_promise, callback = window_host::window_scroll_to_callback)]
     scroll_to: (),
 
-    #[webapi(method, length = 0, callback = window_host::window_scroll_to_callback)]
+    #[webapi(method, length = 0, returns_promise, callback = window_host::window_scroll_to_callback)]
     scroll: (),
 
-    #[webapi(method, length = 0, callback = window_host::window_scroll_by_callback)]
+    #[webapi(method, length = 0, returns_promise, callback = window_host::window_scroll_by_callback)]
     scroll_by: (),
 
     #[webapi(
@@ -267,19 +268,44 @@ struct WindowPostRuntimeAccessorsDeclaration {
     #[webapi(receiver_access_check = "setter")]
     opener: (),
 
-    #[webapi(accessor_property, getter = window_inner_width_getter)]
+    #[webapi(
+        accessor_property,
+        getter = window_inner_width_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "innerWidth")
+    )]
     inner_width: (),
 
-    #[webapi(accessor_property, getter = window_inner_height_getter)]
+    #[webapi(
+        accessor_property,
+        getter = window_inner_height_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "innerHeight")
+    )]
     inner_height: (),
 
-    #[webapi(accessor_property, getter = window_outer_width_getter)]
+    #[webapi(
+        accessor_property,
+        getter = window_outer_width_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "outerWidth")
+    )]
     outer_width: (),
 
-    #[webapi(accessor_property, getter = window_outer_height_getter)]
+    #[webapi(
+        accessor_property,
+        getter = window_outer_height_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "outerHeight")
+    )]
     outer_height: (),
 
-    #[webapi(accessor_property, getter = window_device_pixel_ratio_getter)]
+    #[webapi(
+        accessor_property,
+        getter = window_device_pixel_ratio_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "devicePixelRatio")
+    )]
     device_pixel_ratio: (),
 
     #[webapi(accessor_property, getter = window_credentialless_getter)]
@@ -323,19 +349,48 @@ struct WindowPostRuntimeAccessorsDeclaration {
     #[webapi(accessor_property, getter = window_performance_getter)]
     performance: (),
 
+    #[webapi(
+        accessor_property,
+        getter = window_viewport_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "viewport"),
+        access_policy = require_same_origin_window_receiver
+    )]
+    viewport: (),
+
     #[webapi(accessor_property, getter = window_visual_viewport_getter)]
     visual_viewport: (),
 
-    #[webapi(accessor_property, getter = window_scroll_x_getter)]
+    #[webapi(
+        accessor_property,
+        getter = window_scroll_x_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "scrollX")
+    )]
     scroll_x: (),
 
-    #[webapi(accessor_property, getter = window_scroll_y_getter)]
+    #[webapi(
+        accessor_property,
+        getter = window_scroll_y_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "scrollY")
+    )]
     scroll_y: (),
 
-    #[webapi(accessor_property, getter = window_scroll_x_getter)]
+    #[webapi(
+        accessor_property,
+        getter = window_scroll_x_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "pageXOffset")
+    )]
     page_x_offset: (),
 
-    #[webapi(accessor_property, getter = window_scroll_y_getter)]
+    #[webapi(
+        accessor_property,
+        getter = window_scroll_y_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "pageYOffset")
+    )]
     page_y_offset: (),
 }
 

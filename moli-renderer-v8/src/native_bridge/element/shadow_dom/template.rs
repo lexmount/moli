@@ -6,7 +6,9 @@ use super::super::super::{
 };
 use super::super::global_attributes::canonical_attribute_getter_from_object;
 use super::super::{
-    property_string_value, set_reflected_attribute, set_reflected_boolean_attribute,
+    nullable_attribute_property_getter_from_object_or_detached, property_string_value,
+    set_nullable_dom_string_attribute_property_on_object, set_reflected_attribute,
+    set_reflected_boolean_attribute,
 };
 
 fn template_shadow_root_mode_value(value: &str) -> &'static str {
@@ -224,6 +226,34 @@ pub(in crate::native_bridge) fn template_shadow_root_serializable_setter_functio
         args.this(),
         "shadowrootserializable",
         args.get(0),
+    );
+}
+
+pub(in crate::native_bridge) fn template_shadow_root_reference_target_getter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    nullable_attribute_property_getter_from_object_or_detached(
+        scope,
+        args.this(),
+        "shadowrootreferencetarget",
+        rv,
+    );
+}
+
+pub(in crate::native_bridge) fn template_shadow_root_reference_target_setter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    set_nullable_dom_string_attribute_property_on_object(
+        scope,
+        args.this(),
+        "shadowrootreferencetarget",
+        args.get(0),
+        "HTMLTemplateElement",
+        "shadowRootReferenceTarget",
     );
 }
 

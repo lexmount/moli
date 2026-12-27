@@ -39,7 +39,18 @@ globalThis.__mutationRecordNodeListResult = "pending";
     check(list[nodes.length] === undefined, label + ": unsupported index write");
     Reflect.defineProperty(list, nodes.length, {value: null});
     check(list[nodes.length] === undefined, label + ": unsupported index definition");
+    if (!nodes.length) {
+      check(!(0 in list) && delete list[0], label + ": absent index");
+      check(Object.getOwnPropertyDescriptor(list, "0") === undefined &&
+            Object.keys(list).length === 0, label + ": no indexed properties");
+    }
     if (nodes.length) {
+      const inherited = Object.create(list);
+      check(inherited[0] === nodes[0] && Reflect.get(list, "0", {}) === nodes[0],
+            label + ": indexed access uses the list holder");
+      let rejected = false;
+      try { item.call(inherited, 0); } catch (error) { rejected = error instanceof TypeError; }
+      check(rejected, label + ": inherited access does not confer the NodeList brand");
       const descriptor = Object.getOwnPropertyDescriptor(list, "0");
       check(descriptor.value === nodes[0] && !descriptor.writable &&
             descriptor.enumerable && descriptor.configurable, label + ": indexed descriptor");
@@ -75,6 +86,8 @@ globalThis.__mutationRecordNodeListResult = "pending";
     check(scalarRecords[0].type === "attributes" && scalarRecords[1].type === "characterData",
           label + ": record types");
     scalarRecords.forEach(record => checkRecord(record, [], []));
+    check(new Set(scalarRecords.flatMap(record => [record.addedNodes, record.removedNodes])).size === 4,
+          label + ": each empty list has its own identity");
     const node = owner.createElement("span");
     host.appendChild(node);
     const added = observer.takeRecords();

@@ -174,6 +174,7 @@ pub(crate) use range_algorithms::{
     selection_contains_point,
 };
 mod range_live;
+pub(crate) use range_surface::create_value_range_callback;
 mod range_surface;
 mod resize_observer_runtime;
 pub(crate) use resize_observer_runtime::queue_resize_observer_checks;
@@ -350,9 +351,7 @@ pub(crate) use self::css_stylesheet_runtime::{
     initialize_css_style_sheet_rules_from_text, new_css_style_sheet_object,
     new_style_sheet_list_object, set_css_style_sheet_href, set_css_style_sheet_origin_clean,
     set_css_style_sheet_owner_node, set_style_sheet_list_contents,
-    sync_constructed_css_style_sheet_rules_from_text,
-    sync_css_style_sheet_document_adopted_owner_tracking,
-    sync_css_style_sheet_shadow_root_adopted_owner_tracking,
+    sync_constructed_css_style_sheet_rules_from_text, sync_css_style_sheet_adopted_owner_tracking,
 };
 pub(crate) use self::dom_rect::build_dom_rect_object;
 pub(crate) use self::dom_rect_list::build_dom_rect_list_object;

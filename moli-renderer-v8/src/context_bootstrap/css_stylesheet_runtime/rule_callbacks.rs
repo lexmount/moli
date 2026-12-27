@@ -1,5 +1,7 @@
 use super::*;
 use crate::web_api_interfaces;
+use style::stylesheets::container_rule::ContainerCondition;
+use style_traits::ToCss;
 
 #[cfg(test)]
 thread_local! {
@@ -232,20 +234,6 @@ pub(crate) fn css_at_rule_prototype_name_for_stylo_rule_type(
     }
 }
 
-pub(crate) fn css_condition_rule_read_from_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<crate::live_stylesheet::LiveStylesheetConditionRuleRead> {
-    css_rule_native_condition_read(scope, object)
-}
-
-pub(crate) fn css_layer_rule_read_from_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<crate::live_stylesheet::LiveStylesheetLayerRuleRead> {
-    css_rule_native_layer_read(scope, object)
-}
-
 pub(crate) fn css_rule_current_stylo_rule_type_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -329,10 +317,40 @@ pub(crate) fn css_condition_rule_condition_text_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let condition_text = css_condition_rule_read_from_object(scope, instance.target())
-        .map(|view| view.condition_text)
-        .unwrap_or_default();
+    let condition_text =
+        with_css_rule_native_binding(scope, instance.target(), |binding| binding.condition_text())
+            .flatten()
+            .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &condition_text));
+}
+
+fn container_name(condition: &ContainerCondition) -> String {
+    if condition.name().is_none() {
+        String::new()
+    } else {
+        condition.name().to_css_string()
+    }
+}
+
+fn container_query(condition: &ContainerCondition) -> String {
+    condition
+        .query_condition()
+        .map(ToCss::to_css_string)
+        .unwrap_or_default()
+}
+
+fn single_container_field<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    read: fn(&ContainerCondition) -> String,
+) -> String {
+    with_css_rule_native_binding(scope, object, |binding| {
+        match binding.container_conditions() {
+            [condition] => read(condition),
+            _ => String::new(),
+        }
+    })
+    .unwrap_or_default()
 }
 
 pub(crate) fn css_container_rule_container_name_getter_callback<'s>(
@@ -341,12 +359,7 @@ pub(crate) fn css_container_rule_container_name_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let name = css_condition_rule_read_from_object(scope, instance.target())
-        .filter(|view| view.rule_type == CssRuleType::Container)
-        .filter(|view| view.container_conditions.len() == 1)
-        .and_then(|view| view.container_conditions.into_iter().next())
-        .map(|condition| condition.name)
-        .unwrap_or_default();
+    let name = single_container_field(scope, instance.target(), container_name);
     rv.set(v8_dynamic_string_value(scope, &name));
 }
 
@@ -356,12 +369,7 @@ pub(crate) fn css_container_rule_container_query_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let query = css_condition_rule_read_from_object(scope, instance.target())
-        .filter(|view| view.rule_type == CssRuleType::Container)
-        .filter(|view| view.container_conditions.len() == 1)
-        .and_then(|view| view.container_conditions.into_iter().next())
-        .map(|condition| condition.query)
-        .unwrap_or_default();
+    let query = single_container_field(scope, instance.target(), container_query);
     rv.set(v8_dynamic_string_value(scope, &query));
 }
 
@@ -371,16 +379,20 @@ pub(crate) fn css_container_rule_conditions_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let conditions = css_condition_rule_read_from_object(scope, instance.target())
-        .filter(|view| view.rule_type == CssRuleType::Container)
-        .map(|view| view.container_conditions)
-        .unwrap_or_default();
+    let conditions = with_css_rule_native_binding(scope, instance.target(), |binding| {
+        binding
+            .container_conditions()
+            .iter()
+            .map(|condition| (container_name(condition), container_query(condition)))
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
     // WebIDL converts each fresh dictionary and FrozenArray in the getter's
     // realm. Use data properties so authored prototype setters cannot run.
     let mut values = Vec::with_capacity(conditions.len());
-    for condition in conditions {
+    for (name, query) in conditions {
         let dictionary = v8::Object::new(scope);
-        for (name, value) in [("name", condition.name), ("query", condition.query)] {
+        for (name, value) in [("name", name), ("query", query)] {
             let key = v8str(scope, name);
             let value = v8_dynamic_string_value(scope, &value);
             if dictionary.create_data_property(scope, key.into(), value) != Some(true) {
@@ -402,10 +414,11 @@ pub(crate) fn css_layer_block_rule_name_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let name = css_layer_rule_read_from_object(scope, instance.target())
-        .filter(|view| view.rule_type == CssRuleType::LayerBlock)
-        .and_then(|view| view.name)
-        .unwrap_or_default();
+    let name = with_css_rule_native_binding(scope, instance.target(), |binding| {
+        binding.layer_block_name()
+    })
+    .flatten()
+    .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &name));
 }
 
@@ -415,10 +428,10 @@ pub(crate) fn css_layer_statement_rule_name_list_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let names = css_layer_rule_read_from_object(scope, instance.target())
-        .filter(|view| view.rule_type == CssRuleType::LayerStatement)
-        .map(|view| view.names)
-        .unwrap_or_default();
+    let names = with_css_rule_native_binding(scope, instance.target(), |binding| {
+        binding.layer_statement_names()
+    })
+    .unwrap_or_default();
     rv.set(v8_string_array(scope, &names).into());
 }
 
@@ -428,9 +441,15 @@ pub(crate) fn css_scope_rule_start_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let start = css_condition_rule_read_from_object(scope, instance.target())
-        .filter(|view| view.rule_type == CssRuleType::Scope)
-        .and_then(|view| view.scope_start);
+    let start = with_css_rule_native_binding(scope, instance.target(), |binding| {
+        binding
+            .scope_rule()?
+            .bounds
+            .start
+            .as_ref()
+            .map(cssparser::ToCss::to_css_string)
+    })
+    .flatten();
     match start {
         Some(start) => rv.set(v8_dynamic_string_value(scope, &start)),
         None => rv.set(v8::null(scope).into()),
@@ -443,9 +462,15 @@ pub(crate) fn css_scope_rule_end_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let end = css_condition_rule_read_from_object(scope, instance.target())
-        .filter(|view| view.rule_type == CssRuleType::Scope)
-        .and_then(|view| view.scope_end);
+    let end = with_css_rule_native_binding(scope, instance.target(), |binding| {
+        binding
+            .scope_rule()?
+            .bounds
+            .end
+            .as_ref()
+            .map(cssparser::ToCss::to_css_string)
+    })
+    .flatten();
     match end {
         Some(end) => rv.set(v8_dynamic_string_value(scope, &end)),
         None => rv.set(v8::null(scope).into()),

@@ -75,6 +75,30 @@ fn computed_style_blockifies_legacy_webkit_box_items_until_clamped() {
 }
 
 #[test]
+fn text_size_adjust_computes_before_inheritance() {
+    let mut vm = new_parsed_test_vm(
+        "https://text-size-adjust-computed.test/",
+        r#"<!doctype html>
+        <style>#target { text-size-adjust: calc(10% * sibling-index()); }</style>
+        <section><aside></aside><div id="target"><span id="child"></span></div></section>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+              const target = document.getElementById('target');
+              const child = document.getElementById('child');
+              const read = () => [getComputedStyle(target).textSizeAdjust, getComputedStyle(child).textSizeAdjust];
+              const initial = read();
+              target.before(document.createElement('aside'));
+              return JSON.stringify([initial, read()]);
+            })()"#,
+        )
+        .expect("text-size-adjust computed styles should be readable");
+
+    assert_eq!(result, r#"[["20%","20%"],["30%","30%"]]"#);
+}
+
+#[test]
 fn computed_style_serializes_text_decoration_longhands() {
     let mut vm = new_parsed_test_vm(
         "https://css-text-decoration-computed.test/",
@@ -181,6 +205,42 @@ fn computed_style_serializes_text_decoration_longhands() {
     assert_eq!(
         result,
         "true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|underline from-font rgb(255, 0, 0)|dotted rgba(10, 20, 30, 0.4)|none|from-font|underline from-font rgb(255, 0, 0)|underline|underline overline|underline overline|10px|all|all|start end|wavy|wavy|40px|40px|under right|under right|spelling-error|spelling-error|all|wavy|under right"
+    );
+}
+
+#[test]
+fn computed_decoration_paints_preserve_explicit_inheritance() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-paint.test/",
+        r#"<!doctype html><style>.override { text-decoration-fill: blue !important }</style>
+        <div id="parent"><div id="child"><span></span></div></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        const container = document.querySelector('#parent');
+        const child = container.firstElementChild;
+        const leaf = child.firstElementChild;
+        container.style.cssText = 'text-decoration-fill:red; text-decoration-stroke:lime';
+        const read = el => {
+            const s = getComputedStyle(el);
+            return [s.textDecorationFill, s.textDecorationStroke].join('|');
+        };
+        const values = [read(child)];
+        child.style.cssText = leaf.style.cssText =
+            'text-decoration-fill:inherit; text-decoration-stroke:inherit';
+        values.push(read(child), read(leaf));
+        child.className = 'override';
+        values.push(read(child), read(leaf));
+        child.style.textDecorationStroke = 'unset';
+        values.push(read(leaf));
+        values.join(';')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "match-text|match-text;red|lime;red|lime;rgb(0, 0, 255)|lime;rgb(0, 0, 255)|lime;rgb(0, 0, 255)|match-text"
     );
 }
 
@@ -858,6 +918,36 @@ fn computed_style_serializes_animation_timing_function_css_easing_math() {
         format!(
             "cubic-bezier(0, 0.35, 1, 0)|steps(1, start)|steps(2, jump-none)|{linear}|{linear}"
         )
+    );
+}
+
+#[test]
+fn random_percentage_bounds_are_resolved_against_the_current_container() {
+    let mut vm = new_parsed_test_vm(
+        "https://random-percentage.test/",
+        r#"<!doctype html><div id="host"><div id="probe"></div></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    let actual = vm
+        .eval(
+            r#"(() => {
+                const host = document.getElementById('host');
+                const probe = document.getElementById('probe');
+                probe.style.width = 'random(fixed .5, 50%, 75px)';
+                probe.style.opacity = 'random(fixed .25, 20%, 100%)';
+                const widths = ['200px', '100px', '200px'].map(width => {
+                    host.style.width = width;
+                    return probe.getBoundingClientRect().width;
+                });
+                return JSON.stringify([probe.style.width, widths, getComputedStyle(probe).opacity,
+                    CSS.supports('width', 'random(fixed .5, 1s, 100%)')]);
+            })()"#,
+        )
+        .unwrap();
+    // The lower bound exceeds 75px only in the wider container.
+    assert_eq!(
+        actual,
+        r#"["random(fixed 0.5, 50%, 75px)",[100,62.5,100],"0.4",false]"#
     );
 }
 

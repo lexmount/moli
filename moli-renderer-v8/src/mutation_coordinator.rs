@@ -166,6 +166,11 @@ impl MutationCoordinator {
                 runtime_script_start_candidates: Vec::new(),
             };
         }
+        unsafe { &*host_ptr }.reconcile_value_range_mutations(
+            dom_host,
+            &effects,
+            options.state_preserving_move,
+        );
         if options.source == DomMutationSource::JsDomApi {
             Self::note_script_children_changed_by_api(dom_host, &effects);
         }

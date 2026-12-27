@@ -442,6 +442,14 @@ impl ScriptVm {
             .detached_child_browsing_context_document_snapshots_for_dom_snapshot(top_frame_id)
     }
 
+    pub(crate) fn embedded_document_handles_for_export(
+        &self,
+    ) -> std::collections::HashMap<DomHandle, DomHandle> {
+        self._context_host
+            .borrow()
+            .embedded_document_handles_for_export()
+    }
+
     pub(crate) fn document_markup_for_export(
         &self,
         document: crate::dom::NodeId,

@@ -18,6 +18,18 @@
   for (const [style, map] of [...elements.map(el => [el.style, el.attributeStyleMap]), [rule.style, rule.styleMap]]) {
     equal(map instanceof StylePropertyMap, true, 'mutable brand');
     equal(map instanceof StylePropertyMapReadOnly, true, 'base brand');
+    map.set('-WEBKIT-USER-SELECT', 'none');
+    equal(style.removeProperty('User-Select'), 'none', 'remove through the canonical name');
+    style.setProperty('USER-SELECT', 'text');
+    map.delete('-webkit-user-select');
+    equal(style.userSelect, '', 'delete through an alias');
+    map.set('--Mixed', 'first');
+    style.setProperty('--mixed', 'second');
+    equal(style.removeProperty('--Mixed'), 'first', 'remove only the matching case');
+    equal(String(map.get('--mixed')), 'second', 'custom property spelling survives mutation');
+    map.delete('--mixed');
+    raises(() => map.set('--', 'invalid'));
+    raises(() => map.set(' user-select ', 'none'));
     style.cssText = '--first: auto; width: 10px; transition-duration: 1s, 2s;';
     equal([...map.keys()].join('|'), '--first|width|transition-duration', 'declaration order');
     equal(map.size, 3, 'declaration count');
@@ -106,6 +118,39 @@
     equal(map.get('--x') instanceof CSSUnparsedValue, true, 'unparsed custom');
     map.set('width', new CSSUnparsedValue(['var(--value, 2px)']));
     equal(map.get('width') instanceof CSSUnparsedValue, true, 'unparsed standard');
+    const ref = new CSSVariableReferenceValue('--ref');
+    const unparsed = new CSSUnparsedValue([ref]);
+    ref.toString = unparsed.toString = () => { throw Error('author serialization'); };
+    for (const name of ['width', 'margin', '--x', 'all']) {
+      ref.variable = '--a b';
+      map.set(name, unparsed);
+      equal(style.getPropertyValue(name), String.raw`var(--a\ b)`, 'reference ' + name);
+      ref.variable = '--updated';
+      equal(style.getPropertyValue(name), String.raw`var(--a\ b)`, 'snapshot ' + name);
+      map.set(name, unparsed);
+      equal(style.getPropertyValue(name), 'var(--updated)', 'live reference ' + name);
+      map.delete(name);
+    }
+    ref.variable = '--';
+    raises(() => map.set('width', unparsed));
+    unparsed[0] = 'var(--token)';
+    map.set('width', unparsed);
+    equal(style.width, 'var(--token)', 'replacement with text');
+    const fallback = new CSSUnparsedValue([]);
+    unparsed[0] = new CSSVariableReferenceValue('--size', fallback);
+    map.set('width', unparsed);
+    equal(style.width, 'var(--size,)', 'explicit empty fallback');
+    fallback[0] = '5px';
+    map.set('width', unparsed);
+    equal(style.width, 'var(--size,5px)', 'edited fallback');
+    fallback[0] = unparsed[0];
+    raises(() => map.set('width', unparsed));
+    equal(style.width, 'var(--size,5px)', 'cyclic write is atomic');
+    fallback[0] = '6px';
+    map.set('width', unparsed);
+    equal(style.width, 'var(--size,6px)', 'repaired fallback');
+    map.set('width', new CSSUnparsedValue(['var(', '--token', ')']));
+    equal(style.width, 'var(--token)', 'reference spanning string fragments');
     const beforeUnparsed = style.cssText;
     for (const property of ['width', '--x']) {
       const pending = new CSSUnparsedValue(['var(--size, 2px)']);

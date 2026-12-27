@@ -161,20 +161,6 @@ pub(crate) fn css_rule_native_keyframe_selector_text<'s>(
     with_css_rule_native_binding(scope, rule, |binding| binding.keyframe_selector_text())?
 }
 
-pub(crate) fn css_rule_native_condition_read<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<crate::live_stylesheet::LiveStylesheetConditionRuleRead> {
-    with_css_rule_native_binding(scope, rule, |binding| binding.condition_rule_read())?
-}
-
-pub(crate) fn css_rule_native_layer_read<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<crate::live_stylesheet::LiveStylesheetLayerRuleRead> {
-    with_css_rule_native_binding(scope, rule, |binding| binding.layer_rule_read())?
-}
-
 pub(crate) fn css_rule_native_font_palette_values_property<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,

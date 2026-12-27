@@ -55,7 +55,7 @@ fn deleted_large_grouping_rule_keeps_detached_children_sparse() {
     assert_eq!(result, "0|1001|1|true|true|true|true");
     let metrics = crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test();
     assert_eq!(metrics.detached_subtree_clones, 1);
-    assert_eq!(metrics.recursive_rule_snapshots, 0);
+    assert_eq!(metrics.rule_serializations, 0);
     assert_eq!(
         crate::context_bootstrap::css_stylesheet_runtime::css_rule_wrapper_construction_count_for_test(),
         0,
@@ -690,8 +690,7 @@ fn css_grouping_rule_children_materialize_on_indexed_access() {
         "reading a grouping rule child-list length must materialize only the parent wrapper"
     );
     assert_eq!(
-        crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test()
-            .recursive_rule_snapshots,
+        crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test().rule_serializations,
         0,
         "materializing a grouping parent must not recursively project its child rules"
     );
@@ -769,8 +768,7 @@ fn css_page_rule_fields_do_not_project_large_margin_rule_subtree() {
         "reading page fields and child-list length must materialize only the page wrapper"
     );
     assert_eq!(
-        crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test()
-            .recursive_rule_snapshots,
+        crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test().rule_serializations,
         0,
         "page selector and declaration reads must not project margin-rule children"
     );
@@ -821,8 +819,7 @@ fn css_nested_style_rule_children_materialize_without_recursive_projection() {
         "reading a nested style child-list length must materialize only the parent wrapper"
     );
     assert_eq!(
-        crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test()
-            .recursive_rule_snapshots,
+        crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test().rule_serializations,
         0,
         "materializing a nested style parent must not recursively project its child rules"
     );
@@ -909,10 +906,9 @@ fn css_nested_declarations_materialize_without_rule_projection() {
         "only the explicitly read supports, style, and nested declarations wrappers should exist"
     );
     assert_eq!(
-        crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test()
-            .recursive_rule_snapshots,
-        0,
-        "nested declarations materialization must not build a recursive rule snapshot"
+        crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test().rule_serializations,
+        1,
+        "only the requested nested declaration should be serialized"
     );
 }
 #[test]
@@ -958,8 +954,7 @@ fn css_keyframes_rule_children_materialize_on_indexed_access() {
         "reading keyframe counts must materialize only the CSSKeyframesRule wrapper"
     );
     assert_eq!(
-        crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test()
-            .recursive_rule_snapshots,
+        crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test().rule_serializations,
         0,
         "materializing a keyframes parent must not recursively project its keyframe rules"
     );
@@ -1083,8 +1078,8 @@ fn css_style_sheet_insert_rule_does_not_reproject_existing_rule_wrappers() {
     let metrics = crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test();
     assert_eq!(metrics.native_top_level_mutations, 1);
     assert_eq!(
-        metrics.recursive_rule_snapshots, 0,
-        "materializing the inserted style rule must use its shallow native seed"
+        metrics.rule_serializations, 1,
+        "only the explicit cssText read should serialize a rule"
     );
 }
 #[test]
@@ -1135,8 +1130,8 @@ fn css_style_sheet_dense_append_mutations_stay_on_the_native_single_rule_path() 
     let metrics = crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test();
     assert_eq!(metrics.native_top_level_mutations, 1000);
     assert_eq!(
-        metrics.recursive_rule_snapshots, 0,
-        "append-only insertRule must seed read wrappers without full rule projection"
+        metrics.rule_serializations, 2,
+        "only the two explicit cssText reads should serialize rules"
     );
 }
 #[test]
@@ -1188,7 +1183,7 @@ fn css_grouping_rule_dense_append_avoids_full_stylesheet_projection() {
     assert_eq!(metrics.native_nested_mutations, 1000);
     assert_eq!(metrics.native_keyframe_mutations, 0);
     assert_eq!(
-        metrics.recursive_rule_snapshots, 0,
+        metrics.rule_serializations, 0,
         "nested insertRule must seed read style wrappers without recursive projection"
     );
 
@@ -1267,7 +1262,7 @@ fn css_keyframes_rule_dense_append_avoids_full_stylesheet_projection() {
     assert_eq!(metrics.native_nested_mutations, 0);
     assert_eq!(metrics.native_keyframe_mutations, 1000);
     assert_eq!(
-        metrics.recursive_rule_snapshots, 0,
+        metrics.rule_serializations, 0,
         "appendRule must seed keyframe wrappers without full rule projection"
     );
 
@@ -1348,7 +1343,7 @@ fn css_style_rule_dense_value_mutation_stays_on_the_native_single_rule_path() {
     );
     let metrics = crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test();
     assert_eq!(metrics.native_rule_value_mutations, 1000);
-    assert_eq!(metrics.recursive_rule_snapshots, 0);
+    assert_eq!(metrics.rule_serializations, 2);
 }
 #[test]
 fn css_grouping_rule_replacement_keeps_new_children_sparse() {
@@ -1402,7 +1397,7 @@ fn css_grouping_rule_replacement_keeps_new_children_sparse() {
         "replacement must not materialize any rule from the new subtree"
     );
     let metrics = crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test();
-    assert_eq!(metrics.recursive_rule_snapshots, 0);
+    assert_eq!(metrics.rule_serializations, 1);
     assert_eq!(
         metrics.detached_subtree_clones, 1,
         "replacement isolates the retained old child"

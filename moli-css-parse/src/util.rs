@@ -1,3 +1,6 @@
+use std::borrow::Cow;
+use style::properties::{NonCustomPropertyId, PropertyId};
+
 /// Map a CSSOM property spelling that the underlying property parser does not
 /// yet recognize. Keep custom properties and the caller's whitespace intact.
 pub fn cssom_property_name_for_stylo(property: &str) -> &str {
@@ -9,6 +12,10 @@ pub fn cssom_property_name_for_stylo(property: &str) -> &str {
 }
 
 pub fn canonical_style_property_name(property: &str) -> String {
+    canonical_name(property_spelling(property))
+}
+
+fn property_spelling(property: &str) -> String {
     let property = property.trim();
     if property.starts_with("--") {
         return property.to_owned();
@@ -16,38 +23,105 @@ pub fn canonical_style_property_name(property: &str) -> String {
     if property == "cssFloat" {
         return "float".to_owned();
     }
-    let lowered = cssom_property_name_for_stylo(property).to_ascii_lowercase();
-    // Stylo models the prefixed transform and perspective grammars as
-    // shorthands. CSSOM accessors have historically addressed the longhand.
-    match lowered.as_str() {
-        "-webkit-transform" => "transform".into(),
-        "-webkit-perspective" => "perspective".into(),
-        // The mask family includes distinct legacy grammar and public names.
-        name if name.starts_with("-webkit-mask") => lowered,
-        name if name.starts_with("-webkit-") || name == "color-adjust" => {
-            use style::properties::PropertyId;
-            match PropertyId::parse_enabled_for_all_content(name) {
-                Ok(PropertyId::NonCustom(id)) if id.as_alias().is_some() => {
-                    id.unaliased().name().to_owned()
-                }
-                _ => lowered,
-            }
-        }
-        _ => lowered,
+    css_spelling(property)
+}
+
+/// CSSOM queries accept cssFloat and trim ordinary property names. Custom
+/// properties are addressed by their exact spelling, including trailing spaces.
+pub fn parse_computed_style_property(property: &str) -> Option<(String, PropertyId)> {
+    if property.starts_with("--") {
+        return parse_style_map_property(property);
+    }
+    let name = property_spelling(property);
+    if name.starts_with("--") {
+        return None;
+    }
+    let (name, id) = resolve_property(name);
+    Some((name, id?))
+}
+
+/// Typed OM uses CSS spelling. Stylo compares ordinary names without regard
+/// to ASCII case and preserves custom property names exactly.
+pub fn resolve_style_map_property(property: &str) -> Option<(Cow<'static, str>, PropertyId)> {
+    let id = PropertyId::parse_enabled_for_all_content(style_map_spelling(property)).ok()?;
+    let Some(non_custom) = id.non_custom_id() else {
+        return Some((Cow::Owned(property.to_owned()), id));
+    };
+    let canonical = canonical_alias(non_custom).unwrap_or(non_custom);
+    Some((Cow::Borrowed(canonical.name()), canonical.to_property_id()))
+}
+
+pub fn parse_style_map_property(property: &str) -> Option<(String, PropertyId)> {
+    let (name, id) = resolve_style_map_property(property)?;
+    Some((name.into_owned(), id))
+}
+
+fn css_spelling(property: &str) -> String {
+    style_map_spelling(property).to_ascii_lowercase()
+}
+
+fn style_map_spelling(property: &str) -> &str {
+    // Stylo models these prefixed grammars as shorthands, while CSSOM
+    // accessors have historically addressed the longhand.
+    if property.eq_ignore_ascii_case("-webkit-transform") {
+        "transform"
+    } else if property.eq_ignore_ascii_case("-webkit-perspective") {
+        "perspective"
+    } else {
+        cssom_property_name_for_stylo(property)
     }
 }
 
-pub fn is_cssom_custom_property_name(property: &str) -> bool {
-    style::custom_properties::parse_name(property).is_ok()
+fn may_have_cssom_alias(name: &str) -> bool {
+    // The mask family includes distinct legacy grammar and public names.
+    name == "color-adjust" || (name.starts_with("-webkit-") && !name.starts_with("-webkit-mask"))
+}
+
+fn canonical_name(name: String) -> String {
+    if may_have_cssom_alias(&name) {
+        resolve_property(name).0
+    } else {
+        name
+    }
+}
+
+fn canonical_alias(id: NonCustomPropertyId) -> Option<NonCustomPropertyId> {
+    (id.as_alias().is_some() && may_have_cssom_alias(id.name())).then(|| id.unaliased())
+}
+
+/// Associate a parsed CSSStyleValue with the spelling used by StylePropertyMap
+/// without reparsing the property or changing its original parsing grammar.
+pub fn style_map_property_name(id: NonCustomPropertyId) -> &'static str {
+    style_map_spelling(canonical_alias(id).unwrap_or(id).name())
+}
+
+fn resolve_property(name: String) -> (String, Option<PropertyId>) {
+    let id = PropertyId::parse_enabled_for_all_content(&name).ok();
+    if let Some(PropertyId::NonCustom(id)) = id
+        && let Some(canonical) = canonical_alias(id)
+    {
+        return (
+            canonical.name().to_owned(),
+            Some(canonical.to_property_id()),
+        );
+    }
+    (name, id)
 }
 
 pub fn canonical_style_property_identifier(property: &str) -> String {
+    canonical_name(identifier_spelling(property))
+}
+
+/// Return the sort key even for unrecognized animation properties. Web IDL
+/// conversion and keyframe offset distribution still need those entries.
+pub fn parse_style_property_identifier(property: &str) -> (String, Option<PropertyId>) {
+    resolve_property(identifier_spelling(property))
+}
+
+fn identifier_spelling(property: &str) -> String {
     let property = property.trim();
-    if property.starts_with("--") {
-        return property.to_owned();
-    }
-    if property == "cssFloat" {
-        return "float".to_owned();
+    if property.starts_with("--") || property == "cssFloat" {
+        return property_spelling(property);
     }
     for prefix in ["WebKit", "Webkit", "webkit"] {
         if let Some(rest) = property.strip_prefix(prefix)
@@ -57,13 +131,13 @@ pub fn canonical_style_property_identifier(property: &str) -> String {
                 .is_some_and(|ch| ch.is_ascii_uppercase())
         {
             let property = format!("-webkit-{}", camel_to_kebab(&decapitalize_ascii_head(rest)));
-            return canonical_style_property_name(&property);
+            return property_spelling(&property);
         }
     }
     if property.contains('-') {
-        canonical_style_property_name(property)
+        property_spelling(property)
     } else {
-        canonical_style_property_name(&camel_to_kebab(property))
+        property_spelling(&camel_to_kebab(property))
     }
 }
 
@@ -141,7 +215,7 @@ pub fn style_sheet_text_end_position(text: &str) -> (u32, u32) {
 mod tests {
     use super::{
         camel_case_style_property_name, camel_to_kebab, canonical_style_property_identifier,
-        decapitalize_ascii_head, is_cssom_custom_property_name,
+        decapitalize_ascii_head, parse_computed_style_property,
     };
 
     #[test]
@@ -293,15 +367,36 @@ mod tests {
     }
 
     #[test]
-    fn cssom_custom_property_name_requires_nonempty_suffix_without_whitespace() {
-        assert!(is_cssom_custom_property_name("--x"));
-        assert!(is_cssom_custom_property_name("---"));
-        assert!(is_cssom_custom_property_name("--a;b"));
-        assert!(is_cssom_custom_property_name("--\\"));
+    fn parsed_value_names_match_style_map_spellings_without_reparsing() {
+        crate::ensure_stylo_browser_compat_prefs();
+        for spelling in crate::stylo_enabled_style_rule_property_names() {
+            let id = super::PropertyId::parse_enabled_for_all_content(spelling)
+                .unwrap()
+                .non_custom_id()
+                .unwrap();
+            let (expected, _) = super::parse_style_map_property(spelling).unwrap();
+            assert_eq!(super::style_map_property_name(id), expected, "{spelling}");
+            let upper = spelling.to_ascii_uppercase();
+            let (name, resolved) = super::resolve_style_map_property(&upper).unwrap();
+            assert!(matches!(name, std::borrow::Cow::Borrowed(_)));
+            let (cssom, cssom_id) = parse_computed_style_property(&upper).unwrap();
+            assert_eq!(name, cssom, "{spelling}");
+            assert_eq!(resolved, cssom_id, "{spelling}");
+        }
+    }
 
-        assert!(!is_cssom_custom_property_name("--"));
-        assert!(is_cssom_custom_property_name("--x "));
-        assert!(is_cssom_custom_property_name("--x y"));
-        assert!(!is_cssom_custom_property_name(" --x"));
+    #[test]
+    fn computed_cssom_preserves_custom_property_keys() {
+        for key in ["--x", "---", "--a;b", "--\\", "--x ", "--x y", "--Mixed"] {
+            let (name, id) = parse_computed_style_property(key).unwrap();
+            assert_eq!(name, key);
+            let style::properties::PropertyId::Custom(custom) = id else {
+                panic!("expected custom property");
+            };
+            assert_eq!(custom.to_string(), &key[2..]);
+        }
+        for key in ["--", " --x"] {
+            assert!(parse_computed_style_property(key).is_none());
+        }
     }
 }
