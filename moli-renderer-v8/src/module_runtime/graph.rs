@@ -825,6 +825,22 @@ impl NativeModuleGraphJob {
         }
     }
 
+    // Graph turns are scheduled separately. A fast fetch can finish before
+    // another import of the same root reaches its first turn. Keep that
+    // fetch's entry ID so a retry cannot replace the result for this caller.
+    pub(super) fn note_failed_root_fetch(&mut self, key: &ModuleMapKey, entry: ModuleEntryId) {
+        if self.tree_job.is_none()
+            && let NativeModuleGraphJobKind::DynamicImport(request) = &mut self.kind
+            // Child requests share the scheduling queue but use their own module maps.
+            && request.child_browsing_context_handle().is_none()
+            && request.failed_root_fetch.is_none()
+            && request.resolved_url() == Some(key.url())
+            && ModuleMapKey::from_url_and_attributes(key.url(), request.attributes()).is_ok_and(|resolved| &resolved == key)
+        {
+            request.failed_root_fetch = Some(entry);
+        }
+    }
+
     pub(crate) fn needs_dynamic_import_graph_start(&self) -> bool {
         matches!(&self.kind, NativeModuleGraphJobKind::DynamicImport(_)) && self.tree_job.is_none()
     }
@@ -986,6 +1002,11 @@ impl NativeModuleGraphJob {
         let NativeModuleGraphJobKind::DynamicImport(request) = &self.kind else {
             panic!("native dynamic import graph job missing request");
         };
+        if let Some(entry) = request.failed_root_fetch {
+            return Err(owner
+                .module_failure(entry)
+                .expect("a failed fetch retains its error by entry ID"));
+        }
         let root = dynamic_import_root_input(owner, request)?;
         trace_module_graph_job_created("dynamic_import_external", &root);
         self.tree_job = external_chromium_tree_root_input(&root, request.referrer())?
