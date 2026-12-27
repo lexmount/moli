@@ -370,8 +370,10 @@ pub(in crate::native_bridge) fn build_live_collection_wrapper<'s>(
 ) -> v8::Local<'s, v8::Object> {
     let kind = descriptor.collection_kind;
     let bridge = unsafe { &mut *runtime_ptr }.native_bridge_mut();
-    let collection_id = bridge.register_live_collection(descriptor);
-    if let Some(wrapper) = bridge.cached_live_collection_wrapper(scope, collection_id) {
+    let (collection_id, inserted) = bridge.register_live_collection(descriptor);
+    // A brand new query cannot have a wrapper in any realm.
+    if !inserted && let Some(wrapper) = bridge.cached_live_collection_wrapper(scope, collection_id)
+    {
         return wrapper;
     }
     let wrapper = instantiate_live_collection_wrapper(scope, runtime_ptr, collection_id, kind);
@@ -389,7 +391,7 @@ pub(super) fn new_live_collection_wrapper<'s>(
     descriptor: LiveCollectionDescriptor,
 ) -> v8::Local<'s, v8::Object> {
     let kind = descriptor.collection_kind;
-    let collection_id = unsafe { &mut *runtime_ptr }
+    let (collection_id, _) = unsafe { &mut *runtime_ptr }
         .native_bridge_mut()
         .register_live_collection(descriptor);
     instantiate_live_collection_wrapper(scope, runtime_ptr, collection_id, kind)
