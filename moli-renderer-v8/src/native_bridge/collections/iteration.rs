@@ -31,10 +31,7 @@ pub(in crate::native_bridge::collections) fn collection_value_at<'s>(
     let context = object.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     if let Ok((runtime_ptr, descriptor)) = live_collection_descriptor_from_object(scope, object) {
-        let handle = descriptor
-            .resolve(unsafe { &*runtime_ptr })
-            .get(index)
-            .copied()?;
+        let handle = descriptor.item(unsafe { &*runtime_ptr }, index)?;
         return Some(
             wrapped_handle_value(scope, runtime_ptr, handle).unwrap_or_else(|| {
                 panic!(
