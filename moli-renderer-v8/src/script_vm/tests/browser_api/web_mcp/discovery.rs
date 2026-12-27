@@ -104,6 +104,80 @@ fn web_mcp_unrelated_dom_mutations_do_not_rebuild_form_schemas() {
 }
 
 #[test]
+fn web_mcp_external_controls_only_refresh_their_old_and_new_forms() {
+    use crate::native_bridge::element::take_form_lookup_work_for_test;
+
+    let mut vm = new_storage_page_task_executor_test_vm("https://tools.test/");
+    vm.eval(r#"
+        document.body.innerHTML = '<form id=a toolname=a tooldescription=A></form><form id=b toolname=b tooldescription=B></form><form id=c toolname=c tooldescription=C></form><label for=q>Query</label><div><input id=q form=a name=query></div>';
+        globalThis.input = document.querySelector('input');
+        globalThis.label = document.querySelector('label');
+        globalThis.wrapper = input.parentNode;
+        globalThis.probe = 'pending';
+    "#).unwrap();
+    vm.eval_after_selected_page_tasks("undefined").unwrap();
+    take_form_lookup_work_for_test();
+    for (mutation, expected) in [
+        (
+            "document.body.appendChild(document.createElement('div')).id='unrelated'",
+            0,
+        ),
+        ("label.firstChild.data='Search'", 1),
+        (
+            "globalThis.mask=document.createElement('div'); mask.id='a'; document.body.prepend(mask)",
+            1,
+        ),
+        ("mask.remove()", 1),
+        ("input.setAttribute('form','b')", 2),
+        ("wrapper.remove()", 1),
+        ("document.body.appendChild(wrapper)", 1),
+        ("input.removeAttribute('form')", 1),
+    ] {
+        vm.eval(mutation).unwrap();
+        vm.eval_after_selected_page_tasks("undefined").unwrap();
+        assert_eq!(
+            take_form_lookup_work_for_test().traversals,
+            expected,
+            "{mutation}"
+        );
+    }
+    vm.eval("document.modelContext.getTools().then(tools=>probe=tools.map(t=>t.name+':'+Object.keys(t.inputSchema.properties)).sort().join('|'))").unwrap();
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("probe").unwrap(),
+        "a:|b:|c:"
+    );
+}
+
+#[test]
+fn web_mcp_implicit_label_moves_between_external_controls() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://tools.test/");
+    vm.eval(r#"
+        document.body.innerHTML = '<form id=a toolname=a tooldescription=A></form><form id=b toolname=b tooldescription=B></form><label>Query<input form=a name=q></label>';
+        globalThis.label = document.querySelector('label');
+        globalThis.first = document.createElement('input');
+        first.setAttribute('form', 'b');
+        first.name = 'q';
+        globalThis.capture = () => document.modelContext.getTools().then(tools => {
+            globalThis.probe = tools.filter(t => t.inputSchema.properties.q?.description === 'Query').map(t=>t.name).join(',');
+        });
+    "#).unwrap();
+    for (mutation, expected) in [
+        ("undefined", "a"),
+        ("label.prepend(first)", "b"),
+        ("first.remove()", "a"),
+    ] {
+        vm.eval(mutation).unwrap();
+        vm.eval_after_selected_page_tasks("undefined").unwrap();
+        vm.eval("capture()").unwrap();
+        assert_eq!(
+            vm.eval_after_selected_page_tasks("probe").unwrap(),
+            expected,
+            "{mutation}"
+        );
+    }
+}
+
+#[test]
 fn web_mcp_incremental_schemas_track_external_controls_labels_and_disabled_fieldsets() {
     for mode in ["light", "open", "closed"] {
         let mut vm = new_storage_page_task_executor_test_vm("https://tools.test/");

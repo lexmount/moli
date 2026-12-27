@@ -4,19 +4,20 @@ use crate::forms::{ButtonTypeState, InputType};
 impl DomHost {
     // Track eligibility independently of registration. Detached forms can be
     // reinserted into a different document, and conflicting names can be retried.
-    pub(in crate::native::host) fn refresh_tool_form_candidate(&mut self, handle: DomHandle) {
+    // Return whether this form has just lost eligibility.
+    pub(in crate::native::host) fn refresh_tool_form_candidate(
+        &mut self,
+        handle: DomHandle,
+    ) -> bool {
         if self
             .element(handle)
             .is_some_and(Element::is_declarative_tool_form)
         {
             self.declarative_tool_forms.insert(handle);
+            false
         } else {
-            self.declarative_tool_forms.remove(&handle);
+            self.declarative_tool_forms.remove(&handle)
         }
-    }
-
-    pub fn has_declarative_tool_form_candidates(&self) -> bool {
-        !self.declarative_tool_forms.is_empty()
     }
 
     pub fn is_connected_declarative_tool_form(&self, handle: DomHandle) -> bool {

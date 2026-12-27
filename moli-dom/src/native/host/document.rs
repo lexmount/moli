@@ -1035,6 +1035,33 @@ impl DomHost {
         self.element_handle_in_subtree(root, |element| element.id() == Some(id))
     }
 
+    /// Visit all current targets of one ID without sorting duplicates or
+    /// materializing the unrelated name index.
+    pub(super) fn visit_id_candidates_in_tree_scope(
+        &self,
+        root: DomHandle,
+        id: &str,
+        mut visit: impl FnMut(DomHandle),
+    ) {
+        if id.is_empty() {
+            return;
+        }
+        self.ensure_id_index();
+        let index = self.id_index.borrow();
+        if let Some(candidates) = index
+            .as_ref()
+            .and_then(|index| index.handles_by_value.get(id))
+        {
+            for &candidate in candidates.iter() {
+                if self.root_node_handle(candidate) == Some(root)
+                    && self.element(candidate).and_then(Element::id) == Some(id)
+                {
+                    visit(candidate);
+                }
+            }
+        }
+    }
+
     /// Looks up an ID in a Document or ShadowRoot using the arena's shared
     /// candidates. DOM tree order resolves duplicates within that scope.
     pub fn element_handle_by_id_in_tree_scope(

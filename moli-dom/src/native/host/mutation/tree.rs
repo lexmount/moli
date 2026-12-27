@@ -94,6 +94,8 @@ impl DomHost {
         let owner_document = self.owner_document_handle(parent);
         let records_enabled = self.mutation_records_enabled();
         let removed_tree_was_connected = self.is_connected(child);
+        let mut tool_forms = Default::default();
+        self.tool_form_tree_change(parent, &[child], true, &mut tool_forms);
         let parser_form_owner_resets = self.parser_form_owner_resets_for_removed_subtrees(&[child]);
         let removal_context = self.subtree_removal_context(child);
         let removed_shadow_slot_assignment_snapshots = self
@@ -128,6 +130,7 @@ impl DomHost {
             self.prune_disconnected_hovered_elements();
             self.reset_parser_form_owners_after_subtree_removal(child, &parser_form_owner_resets);
             let mut effects = DomMutationEffects::changed();
+            effects.tool_forms = tool_forms;
             effects.extend_stylesheet_candidate_changes(candidate_changes);
             self.clear_popover_open_states(
                 owner_document,
@@ -385,6 +388,10 @@ impl DomHost {
             inserted_fragment_children.clone()
         };
         let had_implicit_removal = removal_record.is_some();
+        let mut tool_forms = Default::default();
+        if let Some((old_parent, removed, ..)) = &removal_record {
+            self.tool_form_tree_change(*old_parent, removed, true, &mut tool_forms);
+        }
         let forms = self.form_insertion_snapshot(&inserted_roots);
         let inserted_shadow_slot_assignment_snapshots =
             self.slot_assignment_snapshots_for_inserted_shadow_tree_slots(parent, &inserted_roots);
@@ -484,6 +491,8 @@ impl DomHost {
             }
             let mut effects =
                 self.tree_insertion_effects(parent, child, &inserted_fragment_children);
+            self.tool_form_tree_change(parent, &inserted_roots, false, &mut tool_forms);
+            effects.tool_forms = tool_forms;
             effects.extend_stylesheet_candidate_changes(candidate_changes);
             effects.extend_stylesheet_owner_changes(shadow_stylesheet_owner_changes);
             if single_child_was_connected_before_insert && !self.is_connected(child) {
@@ -680,6 +689,7 @@ impl DomHost {
             let mut effects = self.node_update_effects(handle);
             if is_text {
                 effects.mark_style_character_data_mutation(handle);
+                self.tool_form_text_change(handle, &mut effects.tool_forms);
             }
             effects
         } else {

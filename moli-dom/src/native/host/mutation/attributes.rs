@@ -415,6 +415,12 @@ impl DomHost {
         apply: impl FnOnce(&mut NativeDom) -> bool,
     ) -> DomAttributeMutationOutcome {
         let content_name = namespace.is_none().then_some(local_name);
+        let mut tool_forms = Default::default();
+        // These attributes can change who owns a control or which control a
+        // label describes. Capture the old association before resetting it.
+        if let Some(name @ ("form" | "for" | "id" | "type")) = content_name {
+            self.tool_form_attribute_change(handle, name, &mut tool_forms);
+        }
         let checked_radio_owner =
             if content_name == Some("form") && (value.is_some() || prior_value.is_some()) {
                 let owner = self.checked_radio_form_owner_snapshot(handle);
@@ -484,6 +490,10 @@ impl DomHost {
             }
             self.record_attribute_mutation_with_named_lookup(handle, namespace, local_name);
             let mut effects = self.node_update_effects(handle);
+            if let Some(name) = content_name {
+                self.tool_form_attribute_change(handle, name, &mut tool_forms);
+                effects.tool_forms = tool_forms;
+            }
             self.mark_stylesheet_owner_attribute_change(
                 &mut effects,
                 handle,
@@ -572,9 +582,6 @@ impl DomHost {
         namespace: Option<&str>,
         local_name: &str,
     ) {
-        if namespace.is_none() && matches!(local_name, "toolname" | "tooldescription") {
-            self.refresh_tool_form_candidate(handle);
-        }
         let changes_named_lookup = namespace.is_none() && matches!(local_name, "id" | "name");
         if changes_named_lookup {
             // Live lookup validates the current value in the monotonic candidate index.
