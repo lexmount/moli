@@ -118,6 +118,39 @@
     equal(map.get('--x') instanceof CSSUnparsedValue, true, 'unparsed custom');
     map.set('width', new CSSUnparsedValue(['var(--value, 2px)']));
     equal(map.get('width') instanceof CSSUnparsedValue, true, 'unparsed standard');
+    const ref = new CSSVariableReferenceValue('--ref');
+    const unparsed = new CSSUnparsedValue([ref]);
+    ref.toString = unparsed.toString = () => { throw Error('author serialization'); };
+    for (const name of ['width', 'margin', '--x', 'all']) {
+      ref.variable = '--a b';
+      map.set(name, unparsed);
+      equal(style.getPropertyValue(name), String.raw`var(--a\ b)`, 'reference ' + name);
+      ref.variable = '--updated';
+      equal(style.getPropertyValue(name), String.raw`var(--a\ b)`, 'snapshot ' + name);
+      map.set(name, unparsed);
+      equal(style.getPropertyValue(name), 'var(--updated)', 'live reference ' + name);
+      map.delete(name);
+    }
+    ref.variable = '--';
+    raises(() => map.set('width', unparsed));
+    unparsed[0] = 'var(--token)';
+    map.set('width', unparsed);
+    equal(style.width, 'var(--token)', 'replacement with text');
+    const fallback = new CSSUnparsedValue([]);
+    unparsed[0] = new CSSVariableReferenceValue('--size', fallback);
+    map.set('width', unparsed);
+    equal(style.width, 'var(--size,)', 'explicit empty fallback');
+    fallback[0] = '5px';
+    map.set('width', unparsed);
+    equal(style.width, 'var(--size,5px)', 'edited fallback');
+    fallback[0] = unparsed[0];
+    raises(() => map.set('width', unparsed));
+    equal(style.width, 'var(--size,5px)', 'cyclic write is atomic');
+    fallback[0] = '6px';
+    map.set('width', unparsed);
+    equal(style.width, 'var(--size,6px)', 'repaired fallback');
+    map.set('width', new CSSUnparsedValue(['var(', '--token', ')']));
+    equal(style.width, 'var(--token)', 'reference spanning string fragments');
     const beforeUnparsed = style.cssText;
     for (const property of ['width', '--x']) {
       const pending = new CSSUnparsedValue(['var(--size, 2px)']);
