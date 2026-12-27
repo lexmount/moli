@@ -61,12 +61,45 @@ struct OfflineAudioContextObjectDeclaration<'scope> {
     destination: v8::Local<'scope, v8::Object>,
 }
 
+#[derive(webidl::WebIdlEnum)]
+#[webidl(name = "AudioContextLatencyCategory", rename_all = "lowercase")]
+enum LatencyCategory {
+    Interactive,
+    Balanced,
+    Playback,
+}
+
 #[derive(webidl::WebIdlDictionary)]
 #[webidl(prefix = "AudioContextOptions")]
 struct AudioContextOptions {
+    #[webidl(name = "latencyHint", with = latency_hint_member)]
+    _latency_hint: (),
     #[webidl(with = render_size_member)]
     render_size_hint: RenderSizeHint,
     sample_rate: Option<f32>,
+}
+
+// The output has a single buffering mode. Still convert the hint in dictionary
+// order so invalid categories, non-finite latencies and getter errors propagate.
+fn latency_hint_member<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    name: &'static str,
+) -> Result<(), webidl::WebIdlError> {
+    use webidl::WebIdlConverter;
+
+    let context = webidl::Context::member("AudioContextOptions", name);
+    let Some(value) = webidl::property_result(scope, object, name, context)?
+        .filter(|value| !value.is_undefined())
+    else {
+        return Ok(());
+    };
+    if value.is_number() {
+        webidl::Double::convert(scope, value, context, &())?;
+    } else {
+        webidl::EnumValue::<LatencyCategory>::convert(scope, value, context, &())?;
+    }
+    Ok(())
 }
 
 fn render_size_member<'s>(

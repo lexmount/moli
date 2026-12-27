@@ -286,6 +286,39 @@ fn registered_level_processing_factories_keep_connections_in_one_graph() {
 }
 
 #[test]
+fn web_audio_realtime_latency_hint_converts_before_render_size() {
+    let mut vm = new_storage_test_vm("https://audio-latency.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const order = [];
+            new AudioContext({
+                get latencyHint() {
+                    order.push('latency');
+                    return {[Symbol.toPrimitive](kind) { order.push(kind); return 'balanced'; }};
+                },
+                get renderSizeHint() { order.push('size'); return 256; },
+                get sampleRate() { order.push('rate'); return 48000; },
+            });
+            if (order.join() !== 'latency,string,size,rate') return 'conversion order';
+            for (const latencyHint of [undefined, 'interactive', 'playback', 0, 0.01]) {
+                const context = new AudioContext({latencyHint});
+                if (context.baseLatency !== 128 / context.sampleRate) return 'output latency';
+            }
+            for (const latencyHint of ['other', '0.01', NaN, Infinity, new Number(1)]) {
+                try {
+                    new AudioContext({latencyHint, get renderSizeHint() { throw Error('late read'); }});
+                    return 'accepted ' + latencyHint;
+                } catch (error) {
+                    if (!(error instanceof TypeError)) throw error;
+                }
+            }
+            return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn web_audio_realtime_render_size_uses_the_context_rate_and_webidl_conversion() {
     let mut vm = new_storage_test_vm("https://audio-render-size.test/");
     let result = vm.eval(r#"
