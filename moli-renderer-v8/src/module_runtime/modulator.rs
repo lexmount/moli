@@ -5,8 +5,8 @@ use url::Url;
 
 use crate::document_module_graph::{
     DocumentModuleMapCore, ModuleAttributesKey, ModuleEntryId, ModuleFetchMetadata,
-    ModuleIdentityHash, ModuleImportPhase, ModuleLoadError, ModuleMapEntry,
-    ModuleMapFetchDisposition, ModuleMapKey, ModuleMapTerminalNotification,
+    ModuleIdentityHash, ModuleImportPhase, ModuleLoadError, ModuleLoadStage, ModuleMapEntry,
+    ModuleMapEntryState, ModuleMapFetchDisposition, ModuleMapKey, ModuleMapTerminalNotification,
     ModuleResolvedDependency, ModuleSource, NativeModuleMapSingleModuleClient,
     NativeModulepreloadLinkClient,
 };
@@ -595,6 +595,12 @@ impl NativeDocumentModulator {
         key: ModuleMapKey,
         error: ModuleLoadError,
     ) -> ModuleEntryId {
+        if error.stage() == ModuleLoadStage::Fetch
+            && let Some(entry) = self.core.entry_id(&key)
+            && self.core.entry(entry).state() == ModuleMapEntryState::Fetching
+        {
+            self.dynamic_resolver.note_failed_root_fetch(&key, entry);
+        }
         let (entry_id, cleared) = self.core.mark_failed(key, error);
         self.records.detach_cleared_record(entry_id, cleared);
         entry_id

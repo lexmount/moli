@@ -1723,3 +1723,63 @@ fn native_module_errors_classify_caught_v8_type_errors() {
         Some(ScriptErrorConstructorKind::TypeError)
     );
 }
+
+#[test]
+fn queued_dynamic_imports_observe_the_fetch_that_failed_before_their_graph_turn() {
+    let mut vm = new_test_vm("https://app.example.test/page.html");
+    vm.eval(
+        r#"
+        globalThis.errors = [];
+        globalThis.retried = false;
+        import('./shared.mjs').catch(error => {
+            errors.push(error);
+            return import('./shared.mjs').then(() => { retried = true; });
+        });
+        for (let i = 0; i < 4; ++i) {
+            import('./sub/../shared.mjs').catch(error => errors.push(error));
+        }
+        'queued'
+    "#,
+    )
+    .unwrap();
+
+    // Let the network finish before the other four graph jobs get a turn.
+    let advance = |vm: &mut ScriptVm| {
+        assert!(matches!(
+            vm.run_next_native_dynamic_module_owner_action_selected_task_body(),
+            MainNativeModuleSelectedTaskApplication::Applied(_)
+        ));
+    };
+    advance(&mut vm);
+    let first = vm
+        .current_main_dynamic_import_graph_fetch_target(0)
+        .unwrap();
+    vm.complete_current_main_dynamic_import_graph_fetch_result(first, Err("HTTP 404".to_owned()))
+        .unwrap();
+    vm.perform_script_task_checkpoint(None).unwrap();
+
+    for _ in 0..4 {
+        advance(&mut vm);
+        assert!(!vm.has_inflight_dynamic_module_fetch());
+    }
+    vm.perform_script_task_checkpoint(None).unwrap();
+    assert_eq!(
+        vm.eval("errors.length === 5 && errors.every(e => e instanceof TypeError) && new Set(errors).size === 5").unwrap(),
+        "true"
+    );
+
+    // The request made by the first rejection handler really is a new import.
+    advance(&mut vm);
+    let retry = vm
+        .current_main_dynamic_import_graph_fetch_target(1)
+        .unwrap();
+    let completion = dynamic_import_completion_with_source(
+        1,
+        "https://app.example.test/shared.mjs",
+        "export const loaded = true;",
+    );
+    vm.complete_current_main_dynamic_import_graph_fetch_result(retry, completion.result)
+        .unwrap();
+    vm.perform_script_task_checkpoint(None).unwrap();
+    assert_eq!(vm.eval("retried").unwrap(), "true");
+}
