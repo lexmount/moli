@@ -151,3 +151,8 @@ fn image_bitmap_clone_errors() {
 fn offscreen_canvas_clone_errors() {
     check_cases(include_str!("offscreen_canvas_clone_errors.js"), 24);
 }
+
+#[test]
+fn normalize_text_runs() {
+    check_cases(include_str!("normalize_text_runs.js"), 96);
+}
