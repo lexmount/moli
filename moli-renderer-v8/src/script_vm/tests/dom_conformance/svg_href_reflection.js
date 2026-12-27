@@ -48,6 +48,10 @@
           Object.getOwnPropertyDescriptor(realm[concrete].prototype, 'href') === undefined && !!descriptor);
         check(prefix + '/readonly-descriptor', () => descriptor.set === undefined && descriptor.enumerable && descriptor.configurable);
         check(prefix + '/function-realm', () => Object.getPrototypeOf(getter) === realm.Function.prototype);
+        check(prefix + '/valid-native-receiver', () => invoke(getter, real) === value && value instanceof realm.SVGAnimatedString);
+        check(prefix + '/stable-tear-off', () => invoke(getter, real) === invoke(getter, real));
+        check(prefix + '/clone', () => invoke(getter, real.cloneNode(false)) instanceof realm.SVGAnimatedString);
+        check(prefix + '/import', () => invoke(getter, doc.importNode(real, false)) instanceof realm.SVGAnimatedString);
       }
     }
   }
