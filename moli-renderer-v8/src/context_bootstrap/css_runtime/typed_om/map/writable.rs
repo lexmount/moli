@@ -2,6 +2,7 @@ use super::*;
 use crate::css_style::CssPropertyInput;
 use crate::native_value::StyleSnapshot;
 use style::moli_declaration_block::TypedInput;
+use style::typed_om::expression::{NumericNode, NumericUnit};
 
 const MAP_SLOT: &str = "__moliDeclaredStylePropertyMap";
 
@@ -224,10 +225,13 @@ fn native_input<'s>(
     let object = instance.target();
     if instance.implements(scope, web_api_interfaces::CSSUnitValue::DESCRIPTOR) {
         let value = values::css_unit_value_number(scope, object)?;
-        if !value.is_finite() {
-            return Some(TypedInput::Math(math::snapshot(scope, object)?));
-        }
         let unit = values::css_unit_value_unit(scope, object)?;
+        if !value.is_finite() {
+            return Some(TypedInput::Math(vec![NumericNode::Unit(NumericUnit {
+                value,
+                unit,
+            })]));
+        }
         return Some(TypedInput::Unit { value, unit });
     }
     if instance.implements(scope, web_api_interfaces::CSSKeywordValue::DESCRIPTOR) {

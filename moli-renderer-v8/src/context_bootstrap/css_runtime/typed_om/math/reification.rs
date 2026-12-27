@@ -11,13 +11,7 @@ impl<'s> values::StyleValueFactory<'s> {
         retain_root_sum: bool,
     ) -> Option<v8::Local<'s, v8::Object>> {
         if let NumericValue::Unit(unit) = value {
-            let value = f64::from(unit.value);
-            let name = unit.css_unit_name();
-            return if name == unit.unit {
-                self.unit(scope, value, unit.unit)
-            } else {
-                self.borrowed_unit(scope, value, name)
-            };
+            return self.borrowed_unit(scope, f64::from(unit.value), unit.css_unit_name());
         }
         let nodes = Node::from_value(&value)
             .map_err(|e| conversion::throw(scope, e))

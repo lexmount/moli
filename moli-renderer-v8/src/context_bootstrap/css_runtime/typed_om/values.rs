@@ -5,7 +5,6 @@ use crate::native_value::StyleSnapshot;
 use crate::web_api_interfaces;
 use moli_webapi::css_values::UnitValueSlots;
 use moli_webapi_declare::{WebApiInstance, WebApiObjectTemplate};
-use std::borrow::Cow;
 use style::moli_declaration_block::SpecifiedInput;
 use style::servo_arc::Arc;
 use style::typed_om::TypedValue;
@@ -36,12 +35,9 @@ impl<'s> StyleValueFactory<'s> {
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         value: f64,
-        unit: impl Into<Cow<'static, str>>,
+        unit: &'static str,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        let name = match unit.into() {
-            Cow::Borrowed(name) => crate::util::v8str(scope, name),
-            Cow::Owned(name) => crate::util::v8_string(scope, &name)?,
-        };
+        let name = crate::util::v8str(scope, unit);
         self.bind_unit(scope, value, name)
     }
 
@@ -92,7 +88,7 @@ impl<'s> StyleValueFactory<'s> {
             }
             StyleMapValue::Specified(SpecifiedInput::Unit(unit)) => {
                 let calc = unit.is_calculation();
-                let object = self.unit(scope, unit.value, unit.unit)?;
+                let object = self.borrowed_unit(scope, unit.value, &unit.unit)?;
                 return if calc {
                     math::unit_calculation(scope, object)
                 } else {

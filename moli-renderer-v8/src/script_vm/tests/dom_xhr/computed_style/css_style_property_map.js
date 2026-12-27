@@ -98,6 +98,11 @@
     map.set('width', CSS.px(Number.MAX_VALUE));
     equal(map.get('width').value, Number.MAX_VALUE, 'finite overflow preserves double');
     equal(CSS.supports('width', style.width), true, 'finite overflow serializes valid CSS');
+    const infinity = CSS.px(Number.MAX_VALUE).mul(2);
+    map.set('width', infinity);
+    equal(style.width, 'calc(infinity * 1px)', 'infinite unit writes a calculation');
+    map.set('width', infinity.mul(0));
+    equal(style.width, 'calc(NaN * 1px)', 'NaN unit writes a calculation');
     map.set('transition-duration', '1s/*', '2s');
     map.append('transition-duration', 'calc(3s', '4s');
     equal(map.getAll('transition-duration').map(v => v.to('s').value).join('|'), '1|2|3|4', 'independent CSS argument boundaries');
