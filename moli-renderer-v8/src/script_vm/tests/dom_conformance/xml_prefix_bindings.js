@@ -96,6 +96,41 @@
         ];
       },
     ],
+    [
+      'sibling-scope',
+      (doc, v, e) => {
+        const root = doc.createElementNS(null, 'root');
+        root.setAttributeNS(xmlns, 'xmlns:p', 'urn:a');
+        const child = doc.createElementNS(null, 'child');
+        child.setAttributeNS(xmlns, 'xmlns:p', 'urn:b');
+        child.setAttributeNS('urn:b', 'v', v);
+        const sibling = doc.createElementNS(null, 'sibling');
+        sibling.setAttributeNS('urn:a', 'v', v);
+        root.append(child, sibling);
+        return [
+          root,
+          '<root xmlns:p="urn:a"><child xmlns:p="urn:b" p:v="' +
+            e +
+            '"/><sibling p:v="' +
+            e +
+            '"/></root>',
+        ];
+      },
+    ],
+    [
+      'element-rebinding',
+      (doc, v, e) => {
+        const root = doc.createElementNS(null, 'root');
+        root.setAttributeNS(xmlns, 'xmlns:p', 'urn:a');
+        const child = doc.createElementNS('urn:b', 'p:child');
+        child.setAttributeNS('urn:a', 'v', v);
+        root.appendChild(child);
+        return [
+          root,
+          '<root xmlns:p="urn:a"><p:child xmlns:p="urn:b" xmlns:ns1="urn:a" ns1:v="' + e + '"/></root>',
+        ];
+      },
+    ],
   ];
   const frame = document.getElementById('child');
   const realms = [
