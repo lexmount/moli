@@ -650,6 +650,16 @@ impl PageScriptHost {
     }
 
     fn web_storage_scope_for_top_document_origin(&mut self, origin: &str) -> WebStorageScope {
+        // A sandboxed document can have an HTTP URL and an opaque origin.
+        // Give its object URLs and Workers the same document-local identity.
+        if self.document_sandbox_policy().forces_opaque_origin {
+            let storage_key = web_storage_key_for_origin_and_top_level_site_with_nonce(
+                "null",
+                site_for_url(self.document_url()),
+                Some(self.ensure_web_storage_opaque_context_nonce()),
+            );
+            return WebStorageScope::new("null".to_owned(), storage_key);
+        }
         if let Some(storage_key) = self.top_level_storage_key.as_ref() {
             return WebStorageScope::new(storage_key.origin().to_owned(), storage_key.clone());
         }
