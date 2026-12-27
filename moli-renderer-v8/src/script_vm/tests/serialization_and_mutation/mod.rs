@@ -26,3 +26,8 @@ fn svg_filter_enumerations() {
 fn xml_prefix_bindings() {
     check_serialization_and_mutation(include_str!("xml_prefix_bindings.js"), 4614);
 }
+
+#[test]
+fn xml_namespace_attributes() {
+    check_serialization_and_mutation(include_str!("xml_namespace_attributes.js"), 1600);
+}
