@@ -99,6 +99,10 @@
     'oklch(.5 2e38 90)',
     'lch(50 calc(1e-42 / 180 * 255) 90)',
     'lab(50 1e-42% 0)',
+    'hsl(60 0% 8.82353)',
+    'lab(50 92.09% 0)',
+    'oklab(.5 22.57571% 0)',
+    'oklch(.5 calc(0.33798545) 60)',
   ]) {
     const value = CSSColorValue.parse(text);
     element.style.color = '';

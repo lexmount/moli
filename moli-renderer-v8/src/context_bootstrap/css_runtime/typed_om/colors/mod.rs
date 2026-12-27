@@ -2,6 +2,7 @@ use super::*;
 use crate::web_api_interfaces;
 use indexed::ITEMS_SLOT;
 use moli_webapi_declare::WebApiInstance;
+use style::color::ColorSpace;
 use style::moli_declaration_block::{ColorChannel, TypedColor};
 use style::servo_arc::Arc;
 
@@ -35,7 +36,7 @@ impl Kind {
 }
 
 macro_rules! color_interfaces {
-    ($($spec:ident: $function:ident, $interface:ident, $object:ident, $prototype:ident,
+    ($($spec:ident: $function:ident, $space:ident, $interface:ident, $object:ident, $prototype:ident,
        $name:literal, [$r:ident, $g:ident, $b:ident]);+ $(;)?) => {
         #[derive(Clone, Copy, PartialEq, Eq)]
         pub(in crate::context_bootstrap) enum Kind { $($function,)+ }
@@ -43,6 +44,10 @@ macro_rules! color_interfaces {
         impl Kind {
             fn name(self) -> &'static str {
                 match self { $(Self::$function => $name,)+ }
+            }
+
+            fn space(self) -> ColorSpace {
+                match self { $(Self::$function => ColorSpace::$space,)+ }
             }
 
             // Web IDL has already resolved the receiver, including cross-realm wrappers.
@@ -139,13 +144,13 @@ fn components<'s>(
 }
 
 color_interfaces! {
-    RGB: Rgb, CSSRGB, RgbObject, RgbPrototype, "rgb", [r, g, b];
-    HSL: Hsl, CSSHSL, HslObject, HslPrototype, "hsl", [h, s, l];
-    HWB: Hwb, CSSHWB, HwbObject, HwbPrototype, "hwb", [h, w, b];
-    LAB: Lab, CSSLab, LabObject, LabPrototype, "lab", [l, a, b];
-    LCH: Lch, CSSLCH, LchObject, LchPrototype, "lch", [l, c, h];
-    OKLAB: OkLab, CSSOKLab, OkLabObject, OkLabPrototype, "oklab", [l, a, b];
-    OKLCH: OkLch, CSSOKLCH, OkLchObject, OkLchPrototype, "oklch", [l, c, h];
+    RGB: Rgb, Srgb, CSSRGB, RgbObject, RgbPrototype, "rgb", [r, g, b];
+    HSL: Hsl, Hsl, CSSHSL, HslObject, HslPrototype, "hsl", [h, s, l];
+    HWB: Hwb, Hwb, CSSHWB, HwbObject, HwbPrototype, "hwb", [h, w, b];
+    LAB: Lab, Lab, CSSLab, LabObject, LabPrototype, "lab", [l, a, b];
+    LCH: Lch, Lch, CSSLCH, LchObject, LchPrototype, "lch", [l, c, h];
+    OKLAB: OkLab, Oklab, CSSOKLab, OkLabObject, OkLabPrototype, "oklab", [l, a, b];
+    OKLCH: OkLch, Oklch, CSSOKLCH, OkLchObject, OkLchPrototype, "oklch", [l, c, h];
 }
 
 pub(super) fn install<'s>(
