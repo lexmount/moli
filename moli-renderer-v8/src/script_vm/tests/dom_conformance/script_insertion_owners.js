@@ -44,9 +44,10 @@
     'after',
     'replaceWith',
   ];
+  const siblingMethods = ['before', 'after', 'replaceWith'];
   for (const [kind, owner] of owners)
-    for (const flavor of ['native', 'view']) {
-      for (const method of methods)
+    for (const flavor of ['native', 'view', 'adopted', 'parsed']) {
+      for (const method of flavor === 'adopted' || flavor === 'parsed' ? siblingMethods : methods)
         for (const style of ['local', 'borrowed']) {
           const label = `${kind}/${flavor}/${method}/${style}`;
           check(label, () => {
