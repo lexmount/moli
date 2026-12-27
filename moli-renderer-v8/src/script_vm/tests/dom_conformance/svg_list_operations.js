@@ -312,6 +312,34 @@
             },
           });
         }
+        if (type !== 'Point') {
+          Object.assign(tests, {
+            'mutation/replace-detaches': () => {
+              const { root, base } = setup(),
+                old = base[0],
+                a = detached(root);
+              return base.replaceItem(a, 0) === a && base[0] === a && (write(old, 9), value(a) === 5);
+            },
+            'mutation/index-replace': () => {
+              const { root, base } = setup(),
+                a = detached(root);
+              base[0] = a;
+              return base[0] === a && base.length === 2;
+            },
+            'mutation/index-range': () => {
+              const { root, base } = setup();
+              return throws(() => (base[2] = detached(root)), window.DOMException, 'IndexSizeError');
+            },
+            'readonly/index': () => {
+              const { root, anim } = setup();
+              return throws(
+                () => (anim[0] = detached(root)),
+                window.DOMException,
+                'NoModificationAllowedError',
+              );
+            },
+          });
+        }
         for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
         for (const [method, length] of Object.entries(methods))
           check(label + '/descriptor/' + method, () => {
