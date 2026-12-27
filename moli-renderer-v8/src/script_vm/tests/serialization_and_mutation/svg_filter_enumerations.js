@@ -130,6 +130,26 @@
             element.remove(); element.setAttribute(property, keywords[1][0]);
             return getter.call(element) === value && value.baseVal === keywords[1][1];
           });
+          const wrongElement = doc.createElementNS(ns, tag === 'feMorphology' ? 'feConvolveMatrix' : 'feMorphology');
+          for (const [index, receiver] of [wrongElement, doc.createElement('div'), {}, Object.create(element)].entries()) {
+            check(prefix + '/element-receiver/' + index, () => throwsTypeError(realm, () => getter.call(receiver)));
+          }
+          let traps = 0;
+          const authorProxy = new Proxy(value || {}, {get() {traps++; throw 42;}, getPrototypeOf() {traps++; throw 42;}});
+          const revoked = Proxy.revocable(value || {}, {}); revoked.revoke();
+          const invalidReceivers = [{}, Object.create(enumProto), Object.create(value || enumProto),
+            authorProxy, revoked.proxy, element, doc, doc.createElementNS(ns, 'circle')];
+          for (const [index, receiver] of invalidReceivers.entries()) {
+            for (const [name, fn] of [['base', base.get], ['anim', anim.get]]) {
+              check(prefix + '/enum-receiver/' + index + '/' + name, () =>
+                throwsTypeError(realm, () => fn.call(receiver)) && traps === 0);
+            }
+            check(prefix + '/enum-receiver/' + index + '/set-before-conversion', () => {
+              let conversions = 0;
+              return throwsTypeError(realm, () => base.set.call(receiver, {valueOf() {conversions++; return expected;}})) &&
+                conversions === 0 && traps === 0;
+            });
+          }
         }
       }
     }
