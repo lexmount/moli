@@ -174,5 +174,5 @@ fn html_markup_getters() {
 
 #[test]
 fn ordinary_xmlns() {
-    check_cases(include_str!("ordinary_xmlns.js"), 3000);
+    check_cases(include_str!("ordinary_xmlns.js"), 3200);
 }
