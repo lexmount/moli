@@ -145,6 +145,14 @@
     return sorted.every((a, i) => sorted.every((b, j) =>
       a.compareDocumentPosition(b) === (i === j ? 0 : i < j ? 37 : 35)));
   });
+  const childAttribute = attribute(other.document, null, 'owned', 'value');
+  const childOwner = other.document.createElement('div'); childOwner.setAttributeNode(childAttribute);
+  const nextDocument = document.implementation.createHTMLDocument(''); nextDocument.adoptNode(childOwner);
+  check('adoption/owner-document-and-clone-realm', [true, true, true, true], () => {
+    const clone = Node.prototype.cloneNode.call(childAttribute);
+    return [childAttribute.ownerDocument === nextDocument, clone.ownerDocument === nextDocument,
+      clone instanceof other.Attr, Object.getPrototypeOf(clone) === other.Attr.prototype];
+  });
   const failed = rows.find(row => !row.pass);
   if (failed) throw new Error(JSON.stringify(failed));
   return rows.length;
