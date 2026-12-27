@@ -102,11 +102,10 @@ pub(super) fn collect_preinsert_rejection_reasons(
     }
     if let Some(cookie_domain) = cookie.domain.as_cow() {
         if store
-            .get_with_partition_key(
+            .get_exact(
                 &cookie_domain,
                 &cookie.path,
-                cookie.name(),
-                cookie.partition_key(),
+                &CookieKey::for_cookie(&cookie),
             )
             .is_some_and(|old_cookie| {
                 old_cookie.http_only().unwrap_or(false)
