@@ -59,7 +59,7 @@ fn attribute_nodes() {
 
 #[test]
 fn xml_node_serialization() {
-    check_cases(include_str!("xml_node_serialization.js"), 1100);
+    check_cases(include_str!("xml_node_serialization.js"), 1376);
 }
 
 #[test]
