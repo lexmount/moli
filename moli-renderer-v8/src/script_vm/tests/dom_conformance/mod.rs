@@ -186,3 +186,8 @@ fn input_value_modes() {
 fn canvas_compositing() {
     check_cases(include_str!("canvas_compositing.js"), 680);
 }
+
+#[test]
+fn canvas_clip_state() {
+    check_cases(include_str!("canvas_clip_state.js"), 16);
+}
