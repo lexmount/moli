@@ -113,6 +113,13 @@
             'exception identity',
           );
         });
+        run(label + ' converts all arguments before nonfinite no-op', () => {
+          assert(
+            errorFrom(() => draw.call(context, image, Infinity, Symbol('dy'))) instanceof
+              callee.TypeError,
+            'convert dy',
+          );
+        });
       }
   }
   const failure = checks.find(c => !c.passed);
