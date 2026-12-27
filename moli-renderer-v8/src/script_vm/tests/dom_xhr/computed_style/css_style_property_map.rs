@@ -135,6 +135,19 @@ fn css_style_property_maps_use_destination_numeric_grammars() {
         if (!(error instanceof TypeError) || style.cssText !== before) throw new Error(name + " invalid write");
       }
     }
+    for (const v of [0.99999999, 1000.00001]) {
+      map.set("font-weight", new CSSMathSum(CSS.number(v)));
+      const weight = map.get("font-weight");
+      if (!(weight instanceof CSSMathSum) || weight.values[0].value !== v)
+        throw new Error("out-of-range weight collapsed to a literal");
+    }
+    map.set("font-weight", new CSSMathSum(CSS.number(500)));
+    if (map.get("font-weight").value !== 500) throw new Error("valid weight did not simplify");
+    map.set("grid-template-columns", CSS.fr(0));
+    const before = style.cssText;
+    let error;
+    try { map.set("grid-template-columns", CSS.fr(-0)); } catch (e) { error = e; }
+    if (!(error instanceof TypeError) || style.cssText !== before) throw new Error("negative zero fraction");
     map.set("transform", new CSSTransformValue([new CSSTranslate(length, CSS.px(0)), new CSSRotate(angle)]));
     const transform = map.get("transform");
     if (!transform[0].x.equals(length) || !transform[1].angle.equals(angle))
