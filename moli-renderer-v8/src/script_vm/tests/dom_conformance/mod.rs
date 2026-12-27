@@ -94,5 +94,5 @@ fn svg_href_reflection() {
 
 #[test]
 fn token_list_receivers() {
-    check_cases(include_str!("token_list_receivers.js"), 146);
+    check_cases(include_str!("token_list_receivers.js"), 194);
 }
