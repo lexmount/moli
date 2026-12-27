@@ -136,6 +136,35 @@
       paint(p);
       return pixel(0, 0) === '255,0,0,255';
     });
+    check('invalid aliases', () => throws(callee.TypeError, () => set.call(pattern(), { a: 1, m11: 2 })));
+    check('matrix primitive', () => throws(callee.TypeError, () => set.call(pattern(), 1)));
+    check('nonfinite transform ignored', () => {
+      const p = pattern();
+      set.call(p, { e: 2 });
+      set.call(p, { a: Infinity });
+      paint(p);
+      return pixel(2, 0) === '255,0,0,255' && pixel(0, 0) === '0,0,0,0';
+    });
+    check('conversion precedes finite validation', () => {
+      const sentinel = {};
+      try {
+        set.call(pattern(), {
+          a: Infinity,
+          get m42() {
+            throw sentinel;
+          },
+        });
+      } catch (e) {
+        return e === sentinel;
+      }
+      return false;
+    });
+    check('singular transform', () => {
+      const p = pattern();
+      set.call(p, { a: 0, d: 0 });
+      paint(p);
+      return pixel(0, 0) === '0,0,0,0';
+    });
     return rows;
   };
   const other = document.getElementById('child').contentWindow;
