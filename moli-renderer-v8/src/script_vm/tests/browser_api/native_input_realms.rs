@@ -312,6 +312,21 @@ fn mouse_boundary_events_leave_and_reenter_after_an_inert_hit_miss() {
 }
 
 #[test]
+fn native_activation_events_follow_target_documents_across_realms_and_adoption() {
+    let mut vm = new_parsed_test_vm(
+        "https://native-ui-target-window.test/",
+        "<!doctype html><iframe id=child></iframe>",
+    );
+    assert_eq!(
+        vm.eval(include_str!("native_activation_realms.js"))
+            .unwrap(),
+        "true",
+        "{}",
+        vm.eval("JSON.stringify(__uiEventResults)").unwrap()
+    );
+}
+
+#[test]
 fn native_mouse_boundary_and_wheel_events_use_target_document_intrinsics() {
     for context in ["root", "child", "nested", "shadow-open", "shadow-closed"] {
         for poison in ["ordinary", "deleted", "replaced", "getter"] {

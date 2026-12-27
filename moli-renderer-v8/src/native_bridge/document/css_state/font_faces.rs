@@ -7,12 +7,10 @@ use crate::{
     context_bootstrap::css_stylesheet_runtime::{private_u64, set_private_u64},
     document_runtime::DomHandle,
     native_bridge::PageScriptHost,
-    style_engine::{
-        StylesheetFontFaceDescriptor, StylesheetFontFaceProjection,
-        StylesheetFontFaceRuleProjection,
-    },
+    style_engine::{StylesheetFontFaceDescriptor, StylesheetFontFaceProjection},
     util::{get_private_object, get_private_value, serialize_v8_iter_array, set_private_value},
 };
+use std::collections::HashMap;
 use std::convert::TryFrom;
 use std::rc::Rc;
 
@@ -84,17 +82,6 @@ fn collect_font_face_objects<'s>(
         values.push(object);
     }
     values
-}
-
-fn font_face_matches_rule_projection<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    face: v8::Local<'s, v8::Object>,
-    stylesheet_id: crate::live_stylesheet::StylesheetId,
-    projection: &StylesheetFontFaceRuleProjection,
-) -> bool {
-    private_u64(scope, face, FONT_FACE_STYLESHEET_ID_SLOT) == Some(stylesheet_id.get())
-        && private_u64(scope, face, FONT_FACE_STYLESHEET_RULE_IDENTITY_SLOT)
-            == Some(projection.rule_identity)
 }
 
 pub(super) fn sync_document_fonts<'s>(
@@ -226,7 +213,16 @@ fn sync_stylesheet_font_face_wrappers<'s>(
     host: &PageScriptHost,
     document: DomHandle,
 ) -> Vec<(u64, v8::Local<'s, v8::Object>)> {
-    let mut used = vec![false; existing.len()];
+    // Rule identities are local to one stylesheet. Read each wrapper's
+    // private slots once, keeping projection order independent of the index.
+    let mut by_rule = HashMap::with_capacity(existing.len());
+    for face in existing {
+        if private_u64(scope, face, FONT_FACE_STYLESHEET_ID_SLOT) == Some(stylesheet_id.get())
+            && let Some(rule) = private_u64(scope, face, FONT_FACE_STYLESHEET_RULE_IDENTITY_SLOT)
+        {
+            by_rule.insert(rule, face);
+        }
+    }
     let mut all_faces = Vec::with_capacity(projection.all_rules.len());
     for rule in &projection.all_rules {
         if effective_only
@@ -236,23 +232,12 @@ fn sync_stylesheet_font_face_wrappers<'s>(
         {
             continue;
         }
-        let mut face = None;
-        for (existing_index, existing_face) in existing.iter().enumerate() {
-            if used[existing_index]
-                || !font_face_matches_rule_projection(scope, *existing_face, stylesheet_id, rule)
-            {
-                continue;
-            }
-            used[existing_index] = true;
-            face = Some(*existing_face);
-            break;
-        }
         let load = rule
             .resource
             .as_ref()
             .and_then(|resource| resource.web_font())
             .map(|font| host.observe_document_font_face(document, font));
-        let face = if let Some(face) = face {
+        let face = if let Some(face) = by_rule.remove(&rule.rule_identity) {
             if let Some(load) = load
                 && !crate::context_bootstrap::bind_stylesheet_font_face(scope, face, load)
             {

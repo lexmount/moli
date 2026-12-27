@@ -36,9 +36,10 @@ use declaration::{
 pub(crate) use declaration::{StyleMode, css_animation_effect_keyframes, with_inline_longhand};
 pub(crate) use methods::{
     computed_style_map_entries_from_object, computed_style_map_has_from_object,
-    computed_style_map_values_from_object, computed_style_property_names_from_object,
-    style_get_property_priority_callback, style_get_property_value_callback, style_item_callback,
-    style_remove_property_callback, style_set_property_callback,
+    computed_style_map_size_from_object, computed_style_map_values_from_object,
+    computed_style_property_names_from_object, style_get_property_priority_callback,
+    style_get_property_value_callback, style_item_callback, style_remove_property_callback,
+    style_set_property_callback,
 };
 pub(crate) use named::{live_style_named_property_value, set_live_style_named_property_value};
 use named::{style_indexed_enumerator, style_indexed_getter, style_indexed_query};
@@ -434,6 +435,21 @@ fn style_object_property_count_with_context<'s>(
         return style_property_count_with_context(runtime, handle, mode, context);
     }
 
+    // An effect can introduce or remove a custom property between samples
+    // without invalidating the document's computed-style generation.
+    let animated = || {
+        let service = runtime.animation_service();
+        service.has_effects()
+            && service.affects_path(
+                crate::native_bridge::animation::service::animation_owner_for_node(runtime, handle),
+                runtime.dom_host(),
+                handle,
+                None,
+            )
+    };
+    if animated() {
+        return style_property_count_with_context(runtime, handle, mode, context);
+    }
     let (document, epoch) = runtime.style_target_context_key(handle);
     let generation = runtime.computed_style_cache_generation_for_document(document);
     let key = [document.index() as u64, epoch, generation];
@@ -450,6 +466,10 @@ fn style_object_property_count_with_context<'s>(
     }
 
     let count = style_property_count_with_context(runtime, handle, mode, context);
+    // The first observation can start a CSS animation.
+    if animated() {
+        return count;
+    }
     let count_value = v8::Integer::new_from_unsigned(scope, count as u32);
     set_private_value(
         scope,
@@ -640,25 +660,25 @@ pub(crate) fn computed_style_property_values_for_document_snapshot(
     handles: impl IntoIterator<Item = DomHandle>,
     properties: &[String],
 ) -> Result<Vec<Vec<String>>, moli_layout::LayoutError> {
-    if host.layout_policy().is_realtime() {
+    let columns = declaration::SnapshotProperties::new(properties);
+    if host.layout_policy().is_realtime() && !properties.is_empty() {
         let handles = handles.into_iter().collect::<Vec<_>>();
-        public_layout::prepare_public_style_batch(host, &handles, properties)?;
-        return Ok(sample_style_property_values(host, handles, properties));
+        public_layout::prepare_public_style_batch(host, &handles, &columns)?;
+        return Ok(sample_style_property_values(host, handles, &columns));
     }
-    Ok(sample_style_property_values(host, handles, properties))
+    Ok(sample_style_property_values(host, handles, &columns))
 }
 
 #[cfg(any(feature = "devtools", test))]
 fn sample_style_property_values(
     host: &PageScriptHost,
     handles: impl IntoIterator<Item = DomHandle>,
-    properties: &[String],
+    columns: &declaration::SnapshotProperties,
 ) -> Vec<Vec<String>> {
-    let columns = declaration::SnapshotProperties::new(properties);
     map_document_snapshot_styles(
         host,
         handles,
-        || vec![String::new(); properties.len()],
+        || columns.empty_values(),
         |read| columns.values_for(read),
     )
 }

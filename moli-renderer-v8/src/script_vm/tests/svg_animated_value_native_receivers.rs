@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn svg_transform_methods_reject_invalid_receivers_before_conversion() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-transform-lists.test/");
+    vm.eval("document.body.innerHTML = '<iframe></iframe>'")
+        .unwrap();
+    vm.eval(include_str!("svg_transform_method_receivers.js"))
+        .unwrap();
+    assert_eq!(vm.eval("__uiEventResults.complete").unwrap(), "true");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "5208");
+    assert_eq!(
+        vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed).slice(0, 20))")
+            .unwrap(),
+        "[]"
+    );
+    assert_eq!(vm.eval("__uiEventResults.passed").unwrap(), "5208");
+}
+
+#[test]
 fn svg_animated_value_native_receivers_reject_forgery_before_conversion_in_the_callee_realm() {
     let mut vm = new_storage_html_test_vm("https://svg-animated-value-native-receivers.test/");
     let result = vm.eval(r#"

@@ -1037,6 +1037,7 @@ where
             hit_source,
             pseudo: layout_box.pseudo,
             css_sizing,
+            positioned_insets: layout_box.positioned_insets(),
             is_event_layer: world.has_event_layer(box_id),
             svg_layout: None,
             resolved_grid_tracks,

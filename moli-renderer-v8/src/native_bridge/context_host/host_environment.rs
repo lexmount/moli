@@ -2429,11 +2429,21 @@ impl PageScriptHost {
     // Only user edits start a pending change. A script write during an
     // input handler must keep the original value for comparison on blur.
     pub(crate) fn set_input_value(&mut self, handle: DomHandle, value: &str) -> bool {
+        self.set_input_value_replacing(handle, value, None)
+    }
+
+    pub(crate) fn set_input_value_replacing(
+        &mut self,
+        handle: DomHandle,
+        value: &str,
+        replaced: Option<std::ops::Range<u32>>,
+    ) -> bool {
         let old_state = self.retained_current_element_state(handle);
         let container_old_states = self.retained_old_states_for_validity_container_change(handle);
         let changed =
             unsafe { DocumentRuntime::set_input_value(&mut *self.document_runtime, handle, value) };
         if changed {
+            self.reconcile_value_ranges(handle, replaced);
             self.note_input_value_state_style_activity(handle, old_state, &container_old_states);
         }
         changed
@@ -2456,6 +2466,7 @@ impl PageScriptHost {
             )
         };
         if changed {
+            self.reconcile_value_ranges(handle, None);
             self.note_input_value_state_style_activity(handle, old_state, &container_old_states);
         }
         changed
@@ -2465,6 +2476,7 @@ impl PageScriptHost {
         &mut self,
         handle: DomHandle,
         value: &str,
+        replaced: std::ops::Range<u32>,
     ) -> bool {
         let old_state = self.retained_current_element_state(handle);
         let container_old_states = self.retained_old_states_for_validity_container_change(handle);
@@ -2476,6 +2488,7 @@ impl PageScriptHost {
             )
         };
         if changed {
+            self.reconcile_value_ranges(handle, Some(replaced));
             self.note_input_value_state_style_activity(handle, old_state, &container_old_states);
         }
         changed
@@ -2644,26 +2657,56 @@ impl PageScriptHost {
             .collect()
     }
 
-    fn validity_containers_for_child_list_mutations(
+    fn form_state_targets_for_child_list_mutations(
         &self,
         effects: &[StyleMutationEffect],
-    ) -> Vec<DomHandle> {
-        let mut containers = Vec::new();
+    ) -> (Vec<DomHandle>, Vec<DomHandle>) {
+        let dom = self.dom_host();
+        let mut validity = Vec::new();
+        let mut disabled = Vec::new();
         for effect in effects {
-            let StyleMutationEffect::ChildList { parent, .. } = effect else {
+            let StyleMutationEffect::ChildList {
+                parent,
+                added_nodes,
+                removed_nodes,
+                ..
+            } = effect
+            else {
                 continue;
             };
             let mut current = Some(*parent);
             while let Some(handle) = current {
-                if self.dom_host().is_html_element_named(handle, "form")
-                    || self.dom_host().is_html_element_named(handle, "fieldset")
+                if dom.is_html_element_named(handle, "form")
+                    || dom.is_html_element_named(handle, "fieldset")
                 {
-                    push_unique_handle(&mut containers, handle);
+                    push_unique_handle(&mut validity, handle);
                 }
-                current = self.dom_host().parent_node(handle);
+                current = dom.parent_node(handle);
+            }
+            // The splice already restyles inserted subtrees. Only the first
+            // surviving legend can gain or lose an exemption without moving.
+            if dom
+                .node(*parent)
+                .and_then(Node::as_element)
+                .is_some_and(|element| {
+                    element.is_html_fieldset() && element.has_attribute("disabled")
+                })
+                && added_nodes
+                    .iter()
+                    .chain(removed_nodes)
+                    .any(|&node| dom.is_html_element_named(node, "legend"))
+                && let Some(legend) = dom.child_handles(*parent).find(|child| {
+                    dom.is_html_element_named(*child, "legend") && !added_nodes.contains(child)
+                })
+            {
+                disabled.extend(dom.collect_matching_elements(legend, false, |control| {
+                    dom.node(control)
+                        .and_then(Node::as_element)
+                        .is_some_and(|element| element.supports_disabled())
+                }));
             }
         }
-        containers
+        (validity, disabled)
     }
 
     pub(crate) fn note_style_mutation_effects(&mut self, effects: &[StyleMutationEffect]) {
@@ -2694,17 +2737,26 @@ impl PageScriptHost {
             });
             self.invalidate_mock_frame_viewports(changed_iframe_attributes);
         }
-        let validity_containers = self.validity_containers_for_child_list_mutations(effects);
+        let (validity_containers, disabled_controls) =
+            self.form_state_targets_for_child_list_mutations(effects);
         let dom_host = self.dom_host() as *const _;
         self.style_engine
             .invalidate_dom_mutations(unsafe { &*dom_host }, effects);
+        // Child-list effects arrive after the splice, when the old aggregate
+        // validity or disabled state is no longer available.
         for container in validity_containers {
-            // Child-list effects are produced after the tree splice, so the
-            // previous aggregate validity is unavailable. An absent old state
-            // deliberately selects the conservative state invalidation path.
             self.note_element_state_style_activity_with_old_state(
                 container,
                 StyloElementState::VALIDITY_STATES,
+                None,
+            );
+        }
+        for control in disabled_controls {
+            self.note_element_state_style_activity_with_old_state(
+                control,
+                StyloElementState::DISABLED
+                    | StyloElementState::ENABLED
+                    | StyloElementState::VALIDITY_STATES,
                 None,
             );
         }

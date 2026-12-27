@@ -298,6 +298,21 @@ impl ParkableImage {
         }
     }
 
+    /// Make a cold input eligible for the next background sweep without
+    /// doing any I/O here. Active readers still get their release grace.
+    pub fn request_parking(&self) {
+        let mut frozen = self.inner.state.lock();
+        if frozen.len < self.manager().policy().min_size_to_park
+            || frozen.reader_count != 0
+            || !matches!(frozen.storage, FrozenImageStorage::Resident { .. })
+        {
+            return;
+        }
+        frozen.park_after = Instant::now();
+        drop(frozen);
+        self.manager().notify_schedule_changed();
+    }
+
     pub(crate) fn parking_deadline(&self) -> Option<Instant> {
         let frozen = self.inner.state.lock();
         let policy = self.manager().policy();

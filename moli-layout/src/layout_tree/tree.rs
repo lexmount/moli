@@ -15,7 +15,7 @@ use super::model::{
     FramePlacement, FrozenCoordinateSpace, LayoutBoxGeometry, LayoutClipNode,
     LayoutCoordinateSpaceId, LayoutFragment, LayoutFragmentBoxModel, LayoutFragmentId,
     LayoutFragmentKind, LayoutOutputBoxId, LayoutPoint, LayoutQuad, LayoutScrollExtent,
-    LayoutScrollbarControls, LayoutSize, LayoutTransform2D, LayoutViewport,
+    LayoutScrollbarControls, LayoutSize, LayoutTransform2D, LayoutUsedInsets, LayoutViewport,
 };
 
 fn allocation<T>(capacity: usize) -> usize {
@@ -82,6 +82,8 @@ pub struct FrozenLayoutBox<N> {
     /// or box-sizing/writing-mode when an ordinary read reuses an older layout
     /// snapshot. This is interpretation metadata, not another copy of sizes.
     pub(crate) css_sizing: Option<CssSizing>,
+    /// Physical insets for out-of-flow boxes in this layout, before transforms.
+    pub(crate) positioned_insets: Option<LayoutUsedInsets>,
     /// A box that can own a self-painting layer for MouseEvent coordinates.
     pub(crate) is_event_layer: bool,
     /// Index into this tree's SVG layout publication.

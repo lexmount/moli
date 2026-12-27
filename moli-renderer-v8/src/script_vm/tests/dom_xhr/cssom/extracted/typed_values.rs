@@ -1,6 +1,51 @@
 use super::*;
 
 #[test]
+fn typed_color_objects_parse_serialize_and_validate_mutation() {
+    let mut vm = new_parsed_test_vm("https://typed-colors.test/", "<!doctype html><body></body>");
+    assert_eq!(vm.eval(include_str!("typed_colors.js")).unwrap(), "true");
+}
+
+#[test]
+fn typed_color_channels_preserve_owner_realm_and_independent_contents() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-color-channels.test/",
+        "<!doctype html><body><iframe></iframe></body>",
+    );
+    assert_eq!(
+        vm.eval(include_str!("typed_color_channels.js")).unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn typed_color_accessors_share_the_registered_proxy_target() {
+    let mut vm = new_storage_test_vm("https://typed-colors.test/");
+    vm.eval(
+        r#"
+        globalThis.color = new CSSColor('srgb', [0, 0, 0]);
+        void (globalThis.view = new Proxy(color, {}));
+    "#,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm
+        .eval(
+            r#"
+        const live = view.channels;
+        view.channels = [0.25, 0.5, 1];
+        view.alpha = 0.5;
+        view.colorSpace = 'display-p3';
+        live === color.channels && live[1].value === 50 &&
+          view.alpha === color.alpha && color.alpha.value === 50 &&
+          view.colorSpace === color.colorSpace && color.colorSpace.value === 'display-p3'
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn css_math_style_api_uses_stylo_parser_and_serialization() {
     let mut vm = new_storage_test_vm("https://css-math-style-api.test/");
 

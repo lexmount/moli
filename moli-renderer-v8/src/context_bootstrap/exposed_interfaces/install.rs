@@ -111,6 +111,15 @@ pub(in crate::context_bootstrap) fn install_worker_exposed_interfaces<'s>(
             v8::LazyDataPropertyConfiguration::new(exposed_interface_lazy_getter),
         )?;
     }
+    install_lazy_global(
+        scope,
+        global,
+        "CSS",
+        0,
+        v8::LazyDataPropertyConfiguration::new(
+            moli_webapi::css_values::worker_css_namespace_getter,
+        ),
+    )?;
     if secure_context {
         install_webgpu_globals(scope, global, &registry)?;
     }

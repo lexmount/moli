@@ -64,8 +64,9 @@ pub struct DocumentStreamingDecoder {
 
 impl DocumentStreamingDecoder {
     /// Decode a text document without interpreting literal HTML/XML declarations.
-    /// BOMs and transport charsets take precedence. JSON then defaults to UTF-8;
-    /// other text uses a valid inherited encoding before heuristic detection.
+    /// JSON uses UTF-8 regardless of charset (RFC 8259, sections 8.1 and 11).
+    /// Other text honors BOMs, transport charsets and inherited encodings
+    /// before falling back to heuristic detection.
     pub fn new_text_document(
         headers: &[(String, Vec<u8>)],
         url_hint: &str,
@@ -73,19 +74,22 @@ impl DocumentStreamingDecoder {
         json: bool,
         inherited_encoding: Option<&str>,
     ) -> Self {
+        if json {
+            let mut decoder =
+                Self::new_with_options(&[], None, None, None, DocumentDeclarationPolicy::Text);
+            decoder.start_decoder(encoding_rs::UTF_8, false);
+            return decoder;
+        }
+
         let inherited_encoding =
             inherited_encoding.filter(|label| encoding_for_label(label).is_some());
-        let mut decoder = Self::new_with_options(
+        Self::new_with_options(
             headers,
             inherited_encoding,
             Some(url_hint),
             inherited_encoding.is_none().then_some(detector),
             DocumentDeclarationPolicy::Text,
-        );
-        if json && decoder.transport_encoding.is_none() {
-            decoder.transport_encoding = Some(encoding_rs::UTF_8);
-        }
-        decoder
+        )
     }
 
     /// Decode XML using BOMs, transport charsets, and its initial declaration.

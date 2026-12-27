@@ -86,6 +86,17 @@ struct RangePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::OpaqueRange, enumerable)]
+struct OpaqueRangePrototypeDeclaration {
+    #[webapi(method, length = 0, callback = super::opaque::disconnect_callback)]
+    disconnect: (),
+    #[webapi(method, length = 0, callback = range_get_client_rects_callback)]
+    get_client_rects: (),
+    #[webapi(method, length = 0, callback = range_get_bounding_client_rect_callback)]
+    get_bounding_client_rect: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::AbstractRange)]
 struct AbstractRangePrototypeDeclaration {
     #[webapi(
@@ -137,6 +148,9 @@ pub(in crate::context_bootstrap) fn install_range_template_bindings<'s>(
         }
         "Range" => {
             RangePrototypeDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "OpaqueRange" => {
+            OpaqueRangePrototypeDeclaration::initialize_prototype_template(scope, prototype);
         }
         "AbstractRange" => {
             AbstractRangePrototypeDeclaration::initialize_prototype_template(scope, prototype);

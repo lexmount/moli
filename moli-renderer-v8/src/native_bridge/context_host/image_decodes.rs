@@ -2,6 +2,7 @@ use super::{
     ImageDecodeRequestId, ImageDecodeRetirementOutcome, ImageDecodeSource, OwnerDispatchScope,
     PageScriptHost, PendingImageDecodeRequest, PendingImageDecodeRequestState,
     PendingImageLoadNetworkState, RuntimeObservableContextToken,
+    image_resources::ImageDecodeTarget,
 };
 use crate::{
     document_runtime::DomHandle,
@@ -51,8 +52,7 @@ impl PendingImageDecodeRequest {
             && host.dom_host().owner_document_handle(source.element)
                 == Some(source.owner_document_handle)
             && host.document_is_fully_active(source.owner_document_handle)
-            && image_selected_request_key(host, source.element).as_ref()
-                == Some(&source.request_key))
+            && host.image_decode_request_key(source.element).as_ref() == Some(&source.request_key))
         .then_some(source)
     }
 }
@@ -100,13 +100,25 @@ impl PageScriptHost {
         Some(())
     }
 
+    fn image_decode_request_key(
+        &self,
+        element: DomHandle,
+    ) -> Option<crate::types::ImageRequestKey> {
+        // Follow the admitted request even if a resize produces a different
+        // candidate while the image is offscreen. A source change retires the
+        // old slot. Before admission, decode still has to capture the candidate.
+        self.image_selection(element)
+            .map(|(request, _)| request.clone())
+            .or_else(|| image_selected_request_key(self, element))
+    }
+
     fn image_decode_source(&self, element: DomHandle) -> Option<ImageDecodeSource> {
         let owner_document_handle = self.dom_host().owner_document_handle(element)?;
         Some(ImageDecodeSource {
             element,
             owner_document_handle,
             element_owner: self.current_image_decode_element_owner(owner_document_handle)?,
-            request_key: image_selected_request_key(self, element)?,
+            request_key: self.image_decode_request_key(element)?,
         })
     }
 
@@ -127,9 +139,10 @@ impl PageScriptHost {
         if image_source_can_decode(self, element, source.request_key.url()) {
             // Only a cached result can settle on this microtask. Even
             // tiny cold images can be waiting on an independent producer.
-            let result = match self.raster_request(element) {
-                None => ImageDecodeCompletion::Resolve,
-                Some((sequence, raster)) => match raster.cached_result() {
+            let result = match self.image_decode_target(element) {
+                None => ImageDecodeCompletion::Reject,
+                Some(ImageDecodeTarget::Vector) => ImageDecodeCompletion::Resolve,
+                Some(ImageDecodeTarget::Raster(sequence, raster)) => match raster.cached_result() {
                     Some(true) => ImageDecodeCompletion::Resolve,
                     None if self.submit_decode_promise(source.element_owner, id, raster) => {
                         request.state = PendingImageDecodeRequestState::Decoding(sequence);
@@ -174,12 +187,11 @@ impl PageScriptHost {
             return false;
         };
         let current = ready
-            && request
-                .current_source(self)
-                .and_then(|source| self.raster_request(source.element))
-                .is_some_and(|(sequence, _)| {
-                    request.state == PendingImageDecodeRequestState::Decoding(sequence)
-                });
+            && matches!(
+                request.current_source(self).and_then(|source| self.image_decode_target(source.element)),
+                Some(ImageDecodeTarget::Raster(sequence, _))
+                    if request.state == PendingImageDecodeRequestState::Decoding(sequence)
+            );
         let result = if current {
             ImageDecodeCompletion::Resolve
         } else {

@@ -125,6 +125,27 @@ fn dom_parser_prototype_parse_from_string_is_declared_operation() {
 }
 
 #[test]
+fn xml_fragment_sinks_decode_entities_and_propagate_conversion_errors() {
+    let mut vm = new_parsed_test_vm(
+        "https://xml-fragments.test/",
+        "<!doctype html><iframe id=child></iframe>",
+    );
+    let result = vm
+        .eval(include_str!(
+            "../../../../../tests/fixtures/xml-fragment-text.js"
+        ))
+        .expect("XML fragment matrix should complete");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "252");
+    assert_eq!(
+        result,
+        "true",
+        "{}",
+        vm.eval("JSON.stringify(__uiEventResults.rows.filter(row => !row.passed))")
+            .unwrap(),
+    );
+}
+
+#[test]
 fn dom_parser_xml_text_content_excludes_processing_instruction_descendants() {
     let mut vm = new_storage_test_vm("https://dom-parser-xml-text-content.test/");
 

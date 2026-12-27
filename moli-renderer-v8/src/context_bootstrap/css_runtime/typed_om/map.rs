@@ -11,6 +11,8 @@ use crate::webidl_iterator::{
 use moli_webapi::css_values::new_style_property_map_read_only;
 mod source;
 mod writable;
+use crate::style_engine::StyleMapProperty;
+use moli_webapi_declare::WebApiInstance;
 use source::MapSource;
 
 const ELEMENT_COMPUTED_STYLE_MAP_SLOT: &str = "__moliElementComputedStyleMap";
@@ -126,11 +128,11 @@ fn element_computed_style_map_callback<'s>(
 
 fn style_property_map_get_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some((style, property)) = map_style_and_property(scope, instance.target(), &args) else {
+    let Some((style, property)) = map_style_and_property(scope, instance, &args) else {
         return;
     };
     // Convert the key in the method realm before allocating results in the map realm.
@@ -142,7 +144,7 @@ fn style_property_map_get_callback<'s>(
         return;
     };
     if let Some(value) = values.into_iter().next() {
-        if let Some(object) = values::bind(scope, value, &property) {
+        if let Some(object) = values::bind(scope, value, &property.name) {
             rv.set(object.into());
         }
     } else {
@@ -152,11 +154,11 @@ fn style_property_map_get_callback<'s>(
 
 fn style_property_map_get_all_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some((style, property)) = map_style_and_property(scope, instance.target(), &args) else {
+    let Some((style, property)) = map_style_and_property(scope, instance, &args) else {
         return;
     };
     let Some(context) = instance.target().get_creation_context(scope) else {
@@ -166,18 +168,18 @@ fn style_property_map_get_all_callback<'s>(
     let Some(values) = style.values(scope, &property, MapValueSelection::All) else {
         return;
     };
-    if let Some(array) = style_values_array(scope, &property, values) {
+    if let Some(array) = style_values_array(scope, &property.name, values) {
         rv.set(array.into());
     }
 }
 
 fn style_property_map_has_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some((style, property)) = map_style_and_property(scope, instance.target(), &args) else {
+    let Some((style, property)) = map_style_and_property(scope, instance, &args) else {
         return;
     };
     if let Some(has) = style.has(scope, &property) {
@@ -187,28 +189,26 @@ fn style_property_map_has_callback<'s>(
 
 fn style_property_map_size_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    instance: WebApiInstance<'s>,
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(style) = MapSource::from_map(scope, instance.target()) else {
+    let Some(style) = MapSource::from_map(scope, instance) else {
         throw_style_property_map_illegal_invocation(scope, "get size");
         return;
     };
-    let Some(names) = style.property_names(scope) else {
-        return;
-    };
-    let size = names.len().min(u32::MAX as usize) as u32;
-    rv.set(v8::Integer::new_from_unsigned(scope, size).into());
+    if let Some(size) = style.size(scope) {
+        rv.set_uint32(size.min(u32::MAX as usize) as u32);
+    }
 }
 
 fn style_property_map_entries_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    instance: WebApiInstance<'s>,
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(style) = MapSource::from_map(scope, instance.target()) else {
+    let Some(style) = MapSource::from_map(scope, instance) else {
         throw_style_property_map_illegal_invocation(scope, "entries");
         return;
     };
@@ -235,11 +235,11 @@ fn style_property_map_entries_callback<'s>(
 
 fn style_property_map_keys_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    instance: WebApiInstance<'s>,
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(style) = MapSource::from_map(scope, instance.target()) else {
+    let Some(style) = MapSource::from_map(scope, instance) else {
         throw_style_property_map_illegal_invocation(scope, "keys");
         return;
     };
@@ -261,11 +261,11 @@ fn style_property_map_keys_callback<'s>(
 
 fn style_property_map_values_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    instance: WebApiInstance<'s>,
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(style) = MapSource::from_map(scope, instance.target()) else {
+    let Some(style) = MapSource::from_map(scope, instance) else {
         throw_style_property_map_illegal_invocation(scope, "values");
         return;
     };
@@ -289,11 +289,11 @@ fn style_property_map_values_callback<'s>(
 
 fn style_property_map_for_each_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(style) = MapSource::from_map(scope, instance.target()) else {
+    let Some(style) = MapSource::from_map(scope, instance) else {
         throw_style_property_map_illegal_invocation(scope, "forEach");
         return;
     };
@@ -341,31 +341,19 @@ fn style_property_map_for_each_callback<'s>(
 
 fn map_style_and_property<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    map: v8::Local<'s, v8::Object>,
+    map: WebApiInstance<'s>,
     args: &v8::FunctionCallbackArguments<'s>,
-) -> Option<(MapSource<'s>, String)> {
+) -> Option<(MapSource<'s>, StyleMapProperty)> {
     let style = MapSource::from_map(scope, map).or_else(|| {
         throw_style_property_map_illegal_invocation(scope, "property lookup");
         None
     })?;
     let parsed = webidl::parse_args::<StylePropertyMapPropertyArgs>(scope, args)?;
-    let property = canonical_map_property_name(&parsed.property).or_else(|| {
+    let property = StyleMapProperty::typed(&parsed.property).or_else(|| {
         throw_type_error(scope, &format!("Invalid propertyName: {}", parsed.property));
         None
     })?;
     Some((style, property))
-}
-
-pub(super) fn canonical_map_property_name(property: &str) -> Option<String> {
-    if property.starts_with("--") {
-        return moli_css_parse::is_cssom_custom_property_name(property)
-            .then(|| property.to_owned());
-    }
-    if property.trim() != property || property.is_empty() {
-        return None;
-    }
-    let property = moli_css_parse::canonical_style_property_name(&property.to_ascii_lowercase());
-    css_style_declaration_exposes_property_name(&property).then_some(property)
 }
 
 fn style_values_array<'s>(
@@ -408,4 +396,52 @@ fn throw_style_property_map_illegal_invocation(scope: &mut v8::PinScope<'_, '_>,
         scope,
         &format!("Failed to execute '{method}' on 'StylePropertyMapReadOnly': Illegal invocation."),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn typed_property_ids_match_the_cssom_exposure_table() {
+        crate::style_engine::ensure_stylo_browser_compat_prefs();
+        for id in style::properties::NonCustomPropertyId::iter() {
+            let property = id.name();
+            let expected =
+                moli_css_parse::parse_computed_style_property(property).filter(|(name, _)| {
+                    crate::detached_css_style::css_style_declaration_exposes_property_name(name)
+                });
+            let actual = super::StyleMapProperty::typed(property);
+            assert_eq!(
+                actual.map(|property| (property.name.into_owned(), property.id)),
+                expected,
+                "{property}",
+            );
+        }
+    }
+
+    #[test]
+    fn style_map_parses_every_exposed_css_spelling() {
+        crate::style_engine::ensure_stylo_browser_compat_prefs();
+        for property in moli_css_parse::stylo_enabled_style_rule_property_names()
+            .into_iter()
+            .chain(["font-width", "--CaseSensitive"])
+        {
+            assert!(
+                super::StyleMapProperty::typed(property).is_some(),
+                "{property}"
+            );
+        }
+        for property in [
+            "cssFloat",
+            "fontSize",
+            " width",
+            "width ",
+            "page-orientation",
+            "--",
+        ] {
+            assert!(
+                super::StyleMapProperty::typed(property).is_none(),
+                "{property}"
+            );
+        }
+    }
 }

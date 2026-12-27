@@ -133,7 +133,10 @@
     [['a', 'b'], 'a/**/b'], [['a', ' b'], 'a b'],
     [['a', '('], 'a/**/('], [['var(', '--x', ')'], 'var(--x)'],
     [['1', 'px'], '1/**/px'], [['#', 'red'], '#/**/red'],
-    [['foo/*comment*/', 'bar'], 'foo/**/bar'], [['', 'x', ''], 'x']
+    [['foo/*comment*/', 'bar'], 'foo/**/bar'], [['', 'x', ''], 'x'],
+    [['1-2'], '1/**/-2'], [['foo/**/bar/*end*/'], 'foo/**/bar'],
+    [['/*a*/1-2-3/*b*/ + 4-5'], '1/**/-2/**/-3 + 4/**/-5'], [['/*a*//**/'], ''],
+    [['/*start*/雪/*comment*/(x)'], '雪/**/(x)'], [['"/*literal*/"'], '"/*literal*/"']
   ]) equal(text(parts), expected, 'token boundaries');
   const branch = new R('--a', fallback);
   equal(text([branch, branch]), 'var(--a,red)var(--a,red)', 'shared fallback is not a cycle');

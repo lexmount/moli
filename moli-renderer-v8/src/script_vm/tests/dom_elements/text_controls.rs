@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn text_control_values_follow_the_receiver_across_document_realms() {
+    let mut vm = new_parsed_test_vm(
+        "https://text-control-values.test/",
+        "<!doctype html><body><iframe id=child></iframe>",
+    );
+    let result = vm
+        .eval(include_str!("text_control_value_realms.js"))
+        .unwrap();
+    assert_eq!(
+        result,
+        "true",
+        "{}",
+        vm.eval("JSON.stringify({errors:__uiEventResults.errors,failures:__uiEventResults.rows.filter(row=>Object.values(row.checks).some(value=>value!==true))})").unwrap()
+    );
+}
+
+#[test]
 fn cloned_and_imported_inputs_preserve_dirty_values_and_checkedness() {
     let mut vm = new_storage_html_test_vm("https://input-clone.test/");
     let result = vm
