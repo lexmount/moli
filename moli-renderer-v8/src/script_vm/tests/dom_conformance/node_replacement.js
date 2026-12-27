@@ -52,6 +52,29 @@
           }
         } finally { observer.disconnect(); }
       });
+      for (const kind of ["duck", "proxy", "inherited", "revoked"]) {
+        for (const parameter of ["new", "old"]) {
+          run([name, borrowed, "Node brand", kind, parameter].join("/"), () => {
+            const parent = owner.createElement("parent"), old = parent.appendChild(owner.createElement("old"));
+            const input = owner.createElement("select");
+            let reads = 0;
+            const revoked = Proxy.revocable(input, {}); revoked.revoke();
+            const invalid = kind === "duck" ? {get nodeType() { reads++; return 3; }, data: "fake"} :
+              kind === "proxy" ? new Proxy(input, {get(target, key, receiver) { reads++; return Reflect.get(target, key, receiver); }}) :
+              kind === "inherited" ? Object.create(input) : revoked.proxy;
+            const observer = new MutationObserver(() => {}); observer.observe(parent, {childList: true});
+            try {
+              let error;
+              try { replace(parent, borrowed, parameter === "new" ? invalid : input, parameter === "old" ? invalid : old); }
+              catch (caught) { error = caught; }
+              check(error && error.name === "TypeError", "unbranded Node argument rejected");
+              check(reads === 0, "argument conversion must not read author properties");
+              check(parent.firstChild === old && input.parentNode === null, "unbranded input cannot mutate the tree");
+              check(observer.takeRecords().length === 0, "unbranded input queues no records");
+            } finally { observer.disconnect(); }
+          });
+        }
+      }
     }
   }
   globalThis.__nodeReplacementResults = {cases, failures};
