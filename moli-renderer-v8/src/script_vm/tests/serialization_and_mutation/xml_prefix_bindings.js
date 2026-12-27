@@ -83,6 +83,16 @@
       root.appendChild(child);
       return [root, '<root xmlns:p="urn:a"><p:child xmlns:p="urn:b" xmlns:ns1="urn:a" ns1:v="' + e + '"/></root>'];
     }],
+    ['reserved-xml', (doc, v, e) => {
+      const root = doc.createElementNS(null, 'root');
+      root.setAttributeNS(xml, 'p:lang', v);
+      return [root, '<root xml:lang="' + e + '"/>'];
+    }],
+    ['xlink-element-conflict', (doc, v, e) => {
+      const root = doc.createElementNS('urn:element', 'p:root');
+      root.setAttributeNS(xlink, 'p:href', v);
+      return [root, '<p:root xmlns:p="urn:element" xmlns:ns1="' + xlink + '" ns1:href="' + e + '"/>'];
+    }],
   ];
   const frame = document.createElement('iframe');
   document.body.appendChild(frame);
