@@ -181,7 +181,7 @@ fn parse_color<'s>(
         return;
     };
     let object = match color {
-        ParsedColor::Components(color) => colors::bind(scope, &color),
+        ParsedColor::Components(color) => colors::bind(scope, color),
         ParsedColor::Value(value) => values::bind(scope, value, "color"),
     };
     if let Some(object) = object {

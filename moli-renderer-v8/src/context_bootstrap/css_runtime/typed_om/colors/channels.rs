@@ -78,7 +78,9 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn snapshot<'s>(
     instance: WebApiInstance<'s>,
 ) -> Option<Arc<TypedColor>> {
     let color = instance.target();
-    let channels = components(scope, color)?;
+    let Some(channels) = indexed::items(scope, color) else {
+        return crate::native_value::parsed_color(scope, instance);
+    };
     let function = Kind::of(instance);
     if function.is_none() && channels.length() != 3 {
         throw_type_error(scope, "A predefined color space requires three channels");
@@ -148,7 +150,7 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn serialize<'s>(
     instance: WebApiInstance<'s>,
 ) -> Option<String> {
     let color = instance.target();
-    let channels = components(scope, color)?;
+    let channels = components(scope, instance)?;
     let mut result = String::with_capacity(48);
     let (count, alpha) = if let Some(function) = Kind::of(instance) {
         result.push_str(function.name());

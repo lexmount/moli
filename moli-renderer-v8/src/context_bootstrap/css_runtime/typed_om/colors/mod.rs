@@ -1,6 +1,6 @@
 use super::*;
 use crate::web_api_interfaces;
-use indexed::{ITEMS_SLOT, items as components};
+use indexed::ITEMS_SLOT;
 use moli_webapi_declare::WebApiInstance;
 use style::moli_declaration_block::{ColorChannel, TypedColor};
 use style::servo_arc::Arc;
@@ -97,17 +97,45 @@ macro_rules! color_interfaces {
 
         pub(super) fn bind<'s>(
             scope: &mut v8::PinScope<'s, '_>,
-            value: &TypedColor,
+            value: TypedColor,
         ) -> Option<v8::Local<'s, v8::Object>> {
-            match value {
+            match &value {
                 $(TypedColor::$function(channels) => {
+                    if channels.iter().any(|v| matches!(v, ColorChannel::Math(_) | ColorChannel::Projected(..))) {
+                        return crate::native_value::new_parsed_color(scope, &web_api_interfaces::$interface::DESCRIPTOR, value);
+                    }
                     let components = channels::bind(scope, channels)?;
                     $object::new(v8::Array::new_with_elements(scope, &components)).bind(scope).ok()
                 },)+
                 TypedColor::Color(space, channels) => predefined::bind(scope, *space, channels),
             }
         }
+
+        fn materialize<'s>(
+            scope: &mut v8::PinScope<'s, '_>,
+            instance: WebApiInstance<'s>,
+        ) -> Option<v8::Local<'s, v8::Array>> {
+            let parsed = crate::native_value::parsed_color(scope, instance)?;
+            let channels = match &*parsed {
+                $(TypedColor::$function(channels) => channels,)+
+                TypedColor::Color(..) => return None,
+            };
+            let object = instance.target();
+            let realm = object.get_creation_context(scope)?;
+            let scope = &mut v8::ContextScope::new(scope, realm);
+            let values = channels::bind(scope, channels)?;
+            let array = v8::Array::new_with_elements(scope, &values);
+            set_private_value(scope, object, ITEMS_SLOT, array.into());
+            Some(array)
+        }
     };
+}
+
+fn components<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+) -> Option<v8::Local<'s, v8::Array>> {
+    indexed::items(scope, instance.target()).or_else(|| materialize(scope, instance))
 }
 
 color_interfaces! {
@@ -184,7 +212,7 @@ fn component_getter<'s>(
         .data()
         .uint32_value(scope)
         .expect("color channel index");
-    if let Some(array) = components(scope, instance.target())
+    if let Some(array) = components(scope, instance)
         && let Some(value) = array.get_index(scope, index)
     {
         rv.set(value);
@@ -217,7 +245,7 @@ fn component_setter<'s>(
     let scope = &mut v8::ContextScope::new(scope, realm);
     if let Some(value) =
         StyleValueFactory::default().rectify(scope, operand, kind.component_types()[index as usize])
-        && let Some(array) = components(scope, instance.target())
+        && let Some(array) = components(scope, instance)
     {
         let _ = array.set_index(scope, index, value.into());
     }

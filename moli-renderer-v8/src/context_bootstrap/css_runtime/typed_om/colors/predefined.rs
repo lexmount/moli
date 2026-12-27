@@ -200,7 +200,7 @@ fn channels_getter<'s>(
 ) {
     let color = instance.target();
     if let Some(proxy) =
-        observable_array::proxy(scope, color, Channel, |scope| components(scope, color))
+        observable_array::proxy(scope, color, Channel, |scope| indexed::items(scope, color))
     {
         rv.set(proxy);
     }
@@ -223,7 +223,7 @@ fn channels_setter<'s>(
     let scope = &mut v8::ContextScope::new(scope, realm);
     // Web IDL converts the entire sequence before clearing the list, then
     // runs the color-specific setter for each item in order.
-    if let Some(array) = components(scope, instance.target()) {
+    if let Some(array) = indexed::items(scope, instance.target()) {
         let mut values = StyleValueFactory::default();
         observable_array::replace(scope, array, operands, |scope, item| {
             values.channel(scope, item)
