@@ -265,6 +265,25 @@
             );
           };
         }
+        if (type === 'Point') {
+          tests['point/own-reflection'] = () => {
+            const { base, anim } = setup(),
+              p = base[0];
+            p.z = 7;
+            p.w = 8;
+            p.x = 5;
+            return base[0] === p && p.z === 7 && p.w === 8 && anim[0].x === 5;
+          };
+          tests['point/extra-coordinate-copy'] = () => {
+            const a = setup(),
+              b = setup(),
+              p = a.base[0];
+            p.z = 7;
+            p.w = 8;
+            const copy = b.base.appendItem(p);
+            return copy !== p && copy.x === 10 && copy.y === 20 && copy.z === 7 && copy.w === 8;
+          };
+        }
         for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
         for (const [method, length] of Object.entries(methods))
           check(label + '/descriptor/' + method, () => {
