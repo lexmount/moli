@@ -39,6 +39,9 @@
           'list/index-replace':()=>{const {base,root}=setup(),t=root.createSVGTransform();t.setScale(10,11);base[0]=t;return base.length===2 && base.getItem(0)===t && base[0].matrix.a===10;},
           'list/index-out-of-range':()=>{const {base,root}=setup();return throws(()=>base[2]=root.createSVGTransform(),window.DOMException,'IndexSizeError') && base.length===2;},
           'list/index-producer-caller':()=>{const {base,root}=setup(),assign=realm.Function('list','item','list[2] = item');return throws(()=>assign(base,root.createSVGTransform()),realm.DOMException,'IndexSizeError') && base.length===2;},
+          'list/consolidate':()=>{const {base,anim}=setup(),old=base.getItem(0),t=base.consolidate();return base.length===1 && t===base[0] && t.type===1 && near(matrices(t.matrix),[4,0,0,5,2,3]) && anim.length===1 && (old.setTranslate(30,40),t.matrix.e===2);},
+          'list/consolidate-empty':()=>{const {base}=setup();base.clear();return base.consolidate()===null;},
+          'list/factory':()=>{const {base,root}=setup(),t=base.createSVGTransformFromMatrix({a:2,d:3,e:4,f:5});return t.type===1 && near(matrices(t.matrix),[2,0,0,3,4,5]) && (t.setTranslate(20,30),base.length===2);},
         };
         for (const [name,fn] of Object.entries(tests)) check(label+'/'+name,fn);
       }
