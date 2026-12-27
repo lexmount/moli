@@ -39,6 +39,30 @@
         'v:data-value',
         (e, value) => e.setAttributeNS('urn:values', 'v:data-value', value),
       ],
+      [
+        'Attr.value',
+        null,
+        'data-value',
+        (e, value) => {
+          e.getAttributeNode('data-value').value = value;
+        },
+      ],
+      [
+        'Attr.nodeValue',
+        null,
+        'data-value',
+        (e, value) => {
+          e.getAttributeNode('data-value').nodeValue = value;
+        },
+      ],
+      [
+        'Attr.textContent',
+        null,
+        'data-value',
+        (e, value) => {
+          e.getAttributeNode('data-value').textContent = value;
+        },
+      ],
     ];
     const documents = [['live', w.document]];
     for (const [documentKind, d] of documents) {
