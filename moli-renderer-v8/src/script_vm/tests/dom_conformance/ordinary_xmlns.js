@@ -226,6 +226,17 @@
             owner,
           );
         }
+        const ordinaryPrefix = doc.createElementNS(null, 'root');
+        ordinaryPrefix.setAttribute('xmlns:p', value);
+        ordinaryPrefix.setAttributeNS('urn:attribute', 'v', 'text');
+        for (const [calleeName, callee] of realms) {
+          record(
+            `${ownerName}/${docName}/${index}/${calleeName}/ordinary-prefix`,
+            () => new callee.XMLSerializer().serializeToString(ordinaryPrefix),
+            `<root xmlns:p="${escaped}" xmlns:ns1="urn:attribute" ns1:v="text"/>`,
+            callee,
+          );
+        }
       }
     }
   }
