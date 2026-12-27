@@ -642,6 +642,17 @@ impl DocumentResourceLoader {
         Arc::ptr_eq(&self.authority, &other.authority)
     }
 
+    pub(crate) fn has_ready_image_preload(
+        &self,
+        url: &url::Url,
+        mode: moli_fetch::RequestMode,
+        credentials: moli_fetch::RequestCredentialsMode,
+    ) -> bool {
+        self.authority
+            .preloads
+            .has_ready_image(url, mode, credentials)
+    }
+
     pub(crate) fn request_client(&self) -> &ResourceRequestClient {
         &self.request_client
     }

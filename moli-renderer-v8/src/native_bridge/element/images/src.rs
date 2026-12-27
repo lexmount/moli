@@ -777,6 +777,13 @@ fn image_selected_source_candidate(
         }),
         ImageSources::Responsive { candidates, sizes } => {
             let base = std::cell::LazyCell::new(|| image_source_base_url(runtime, handle));
+            let preload_context = std::cell::LazyCell::new(|| {
+                let owner = runtime.owner_dispatch_scope_for_node(handle)?;
+                let loader = runtime.document_resource_loader_for_dispatch_scope(owner)?;
+                let element = runtime.dom_host().element(handle)?;
+                let (mode, credentials) = crate::network_host::cross_origin_request_modes(element);
+                Some((loader, mode, credentials))
+            });
             select_candidate(
                 candidates,
                 sizes,
@@ -787,7 +794,13 @@ fn image_selected_source_candidate(
                     let Ok(url) = base.join(&candidate.url) else {
                         return false;
                     };
-                    if url.scheme() == "data" {
+                    if url.scheme() == "data"
+                        || preload_context
+                            .as_ref()
+                            .is_some_and(|(loader, mode, credentials)| {
+                                loader.has_ready_image_preload(&url, *mode, *credentials)
+                            })
+                    {
                         return true;
                     }
                     let source = SelectedImageSource {

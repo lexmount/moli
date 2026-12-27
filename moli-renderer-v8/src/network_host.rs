@@ -276,7 +276,7 @@ use super::{
 #[cfg(test)]
 pub(crate) use self::body_source::consume_native_body_value_for_teardown_test;
 
-fn cross_origin_request_modes(
+pub(crate) fn cross_origin_request_modes(
     element: &crate::dom::native::Element,
 ) -> (moli_fetch::RequestMode, moli_fetch::RequestCredentialsMode) {
     match element

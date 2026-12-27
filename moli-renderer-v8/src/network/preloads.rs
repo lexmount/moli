@@ -140,16 +140,19 @@ struct PreloadMap {
 }
 
 impl PreloadMap {
+    fn matching_entry(&self, key: &PreloadKey, integrity: Option<&str>) -> Option<&PreloadEntry> {
+        if self.retired {
+            return None;
+        }
+        let entry = self.entries.get(key)?;
+        integrity_metadata_allows_preload_consumption(&entry.integrity, integrity).then_some(entry)
+    }
+
     fn can_consume(&self, key: &PreloadKey, request: &Request) -> bool {
-        !self.retired
-            && self.entries.get(key).is_some_and(|entry| {
-                integrity_metadata_allows_preload_consumption(
-                    &entry.integrity,
-                    request
-                        .subresource_request_metadata()
-                        .and_then(|metadata| metadata.integrity.as_deref()),
-                )
-            })
+        let integrity = request
+            .subresource_request_metadata()
+            .and_then(|metadata| metadata.integrity.as_deref());
+        self.matching_entry(key, integrity).is_some()
     }
 }
 
@@ -193,6 +196,33 @@ impl DocumentPreloads {
     pub(crate) fn can_consume(&self, request: &Request) -> bool {
         PreloadKey::for_consumer(request)
             .is_some_and(|key| self.0.lock().can_consume(&key, request))
+    }
+
+    /// Source selection can inspect several candidates. Only the eventual
+    /// image fetch may consume the entry or change its render-blocking state.
+    pub(crate) fn has_ready_image(
+        &self,
+        url: &Url,
+        mode: RequestMode,
+        credentials: RequestCredentialsMode,
+    ) -> bool {
+        let map = self.0.lock();
+        if map.entries.is_empty() {
+            return false;
+        }
+        let key = PreloadKey {
+            url: url.clone(),
+            destination: "image",
+            mode,
+            credentials,
+        };
+        // An img request has no integrity metadata.
+        let Some(entry) = map.matching_entry(&key, None) else {
+            return false;
+        };
+        matches!(&*entry.result.lock(), Some(Ok(preload))
+            if (200..300).contains(&preload.response.status)
+                && !preload.response.body_bytes().is_empty())
     }
 
     pub(crate) fn consume(&self, request: &Request) -> Option<DocumentPreloadConsumer> {
@@ -334,6 +364,50 @@ mod tests {
             response_filter: Some(crate::types::FetchResponseType::Opaque.into()),
             from_service_worker: true,
         }
+    }
+
+    #[test]
+    fn image_selection_observes_completed_preloads_without_consuming_them() {
+        let preloads = DocumentPreloads::default();
+        let image = request().with_browser_request_metadata(BrowserRequestMetadata::Image);
+        let ready =
+            || preloads.has_ready_image(&image.url, image.request_mode, image.credentials_mode);
+        preloads
+            .register(&request())
+            .unwrap()
+            .complete(Ok(response()));
+        assert!(!ready(), "a script with the same URL is not an image");
+
+        let producer = preloads.register(&image).unwrap();
+        assert!(!ready(), "still pending");
+        producer.complete(Err("load failed".to_owned()));
+        assert!(!ready());
+        let mut missing = response();
+        missing.response.status = 404;
+        preloads.register(&image).unwrap().complete(Ok(missing));
+        assert!(!ready());
+
+        preloads.register(&image).unwrap().complete(Ok(response()));
+        assert!(ready());
+        assert!(!preloads.has_ready_image(&image.url, RequestMode::Cors, image.credentials_mode));
+        assert!(!preloads.has_ready_image(
+            &image.url,
+            image.request_mode,
+            RequestCredentialsMode::SameOrigin
+        ));
+        assert!(
+            preloads
+                .consume(&image)
+                .unwrap()
+                .try_response()
+                .unwrap()
+                .is_ok()
+        );
+        assert!(!ready(), "the fetch consumed the response");
+
+        preloads.register(&image).unwrap().complete(Ok(response()));
+        preloads.retire();
+        assert!(!ready());
     }
 
     #[tokio::test]
