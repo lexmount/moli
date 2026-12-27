@@ -1,9 +1,5 @@
 FileAPI/url/sandboxed-iframe.html
 FileAPI/url/url-lifetime.html
-IndexedDB/idbindex-rename.any.js?moli-wpt-any=dedicatedworker
-IndexedDB/idbindex-rename.any.js?moli-wpt-any=window
-IndexedDB/idbobjectstore-rename-store.any.js?moli-wpt-any=dedicatedworker
-IndexedDB/idbobjectstore-rename-store.any.js?moli-wpt-any=window
 IndexedDB/idlharness.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idlharness.any.js?moli-wpt-any=window
 IndexedDB/structured-clone.any.js?101-last=&moli-wpt-any=window
