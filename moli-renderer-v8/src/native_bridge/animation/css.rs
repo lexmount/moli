@@ -133,7 +133,8 @@ pub(crate) fn note_style_mutations(
             }
             StyleMutationEffect::ConnectedSubtrees { roots } => {
                 for &root in roots.iter() {
-                    if let Some(owner) = service::animation_owner_for_node(runtime, root)
+                    if host.is_connected(root)
+                        && let Some(owner) = service::animation_owner_for_node(runtime, root)
                         && let Some(sources) =
                             &mut runtime.animation_service().css_mut(owner).inline_sources
                     {

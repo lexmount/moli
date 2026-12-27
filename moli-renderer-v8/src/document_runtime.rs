@@ -1966,7 +1966,12 @@ mod tests {
             script
         );
 
-        let connect_wrapper = host.append_child_effects(body_handle, wrapper);
+        let fragment = host.create_document_fragment();
+        let detached = host.append_child_effects(fragment, wrapper);
+        assert_eq!(detached.tree().connected_roots(), &[wrapper]);
+        assert!(detached.scripts().connected_roots().is_empty());
+
+        let connect_wrapper = host.append_child_effects(body_handle, fragment);
         assert_eq!(connect_wrapper.tree().connected_roots(), &[wrapper]);
         assert_eq!(connect_wrapper.scripts().connected_roots(), &[wrapper]);
         assert!(connect_wrapper.scripts().prepare_triggers().is_empty());
