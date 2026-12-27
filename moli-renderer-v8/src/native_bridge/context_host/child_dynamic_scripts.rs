@@ -83,11 +83,32 @@ impl PageScriptHost {
         host_ptr: *mut Self,
         document: DomHandle,
         node: DomHandle,
-        mut script: PreparedScript,
+        prepare: impl FnOnce(usize) -> Result<PreparedScript, String>,
     ) {
-        let child = match &mut script.source {
+        let host = unsafe { &mut *host_ptr };
+        let Some(child) = host.child_browsing_context_handle_by_document_handle(scope, document)
+        else {
+            return;
+        };
+        let Some(owner) = host.current_child_document_task_owner(child) else {
+            return;
+        };
+        if host.dom_host().owner_document_handle(node) != Some(document) {
+            return;
+        }
+        let position = host
+            .child_document_script_ready_tasks
+            .next_dynamic_position(child, owner);
+        let mut script = match prepare(position) {
+            Ok(script) => script,
+            Err(error) => {
+                tracing::warn!(?node, ?document, %error, "failed to prepare child runtime script");
+                return;
+            }
+        };
+        match &mut script.source {
             ScriptSource::Inline(source) => {
-                let Some((child, checked)) = Self::prepare_child_dynamic_inline_source(
+                let Some((_, checked)) = Self::prepare_child_dynamic_inline_source(
                     scope,
                     host_ptr,
                     document,
@@ -99,25 +120,15 @@ impl PageScriptHost {
                     return;
                 };
                 *source = checked;
-                child
             }
             ScriptSource::External => {
-                let host = unsafe { &mut *host_ptr };
-                let Some(child) =
-                    host.child_browsing_context_handle_by_document_handle(scope, document)
-                else {
-                    return;
-                };
-                if host.dom_host().owner_document_handle(node) != Some(document) {
-                    return;
-                }
                 if script.kind == ScriptKind::Module {
                     let _ = host.dom_host_mut().set_script_already_started(node, true);
                 }
-                child
             }
             ScriptSource::Loaded(_) | ScriptSource::LoadedBinary { .. } => return,
-        };
+        }
+        let (kind, mode) = (script.kind, script.mode);
         let host = unsafe { &mut *host_ptr };
         let queued = match script.kind {
             ScriptKind::Module => {
@@ -129,7 +140,10 @@ impl PageScriptHost {
                 ),
             ScriptKind::ImportMap | ScriptKind::DataBlock => return,
         };
-        if !queued {
+        if queued {
+            host.child_document_script_ready_tasks
+                .register_dynamic_script(owner, node, position, mode, kind);
+        } else {
             tracing::debug!(
                 ?child,
                 ?document,

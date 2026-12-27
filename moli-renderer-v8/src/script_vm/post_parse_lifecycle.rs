@@ -4,7 +4,6 @@ use url::Url;
 
 use super::ScriptVm;
 use super::eval_exec::RuntimePendingWorkFlushOutcome;
-use super::native_module::RuntimeModuleScriptGraphStart;
 use super::post_parse::dynamic_script_execute_is_runnable_before_dom_content_loaded;
 use super::runtime_script_continuation::RuntimeScriptOwnerAdvance;
 use crate::document_runtime::{
@@ -269,32 +268,18 @@ impl ScriptVm {
             }) if self.prepared_script_uses_runtime_owned_page_task_execution(&script)
                 && script.kind == crate::types::ScriptKind::Module =>
             {
-                match self.start_runtime_module_script_graph_for_owner(&script, id) {
-                    RuntimeModuleScriptGraphStart::Started(actions) => {
-                        if let Some(network_result) = source_network_result.as_deref() {
-                            self.record_script_resource_timing(
-                                script.initiator_url.clone(),
-                                script.url.clone(),
-                                network_result,
-                            );
-                        }
-                        self.commit_runtime_module_graph_start_actions(actions);
-                        advance = Some(RuntimeScriptOwnerAdvance::StartedModuleGraph);
-                    }
-                    RuntimeModuleScriptGraphStart::NotModuleScript => {
-                        // `data:` module scripts deliberately use the ordinary
-                        // prepared-script executor. They still become a
-                        // concrete DocumentScript task; the runtime
-                        // continuation must not execute them as a fallback.
-                        let work = self.claim_runtime_script_page_owned_execution(
-                            id,
-                            script,
-                            source_network_result,
-                        );
-                        enqueue_work(work);
-                        advance = Some(RuntimeScriptOwnerAdvance::PublishedDocumentScript);
-                    }
+                // A loaded data: module must retain its ordered slot through
+                // graph execution just like a module fetched over HTTP.
+                let actions = self.start_runtime_module_script_graph_for_owner(&script, id);
+                if let Some(network_result) = source_network_result.as_deref() {
+                    self.record_script_resource_timing(
+                        script.initiator_url.clone(),
+                        script.url.clone(),
+                        network_result,
+                    );
                 }
+                self.commit_runtime_module_graph_start_actions(actions);
+                advance = Some(RuntimeScriptOwnerAdvance::StartedModuleGraph);
             }
             Some(DynamicScriptRunnable::Execute {
                 id,
@@ -560,9 +545,6 @@ impl ScriptVm {
         for work in work_items {
             self.enqueue_main_document_runtime_work(work);
         }
-        if self.has_ready_runtime_owned_module_owner_actions() {
-            let _ = self.enqueue_runtime_owned_module_continuation();
-        }
         materialized
     }
 
@@ -582,8 +564,12 @@ impl ScriptVm {
             self.has_main_document_runtime_route(),
             "post-parse action settlement requires the stable Page route"
         );
-        if self.has_ready_runtime_owned_module_owner_actions() {
-            let _ = self.enqueue_runtime_owned_module_continuation();
+        // A ready graph already has a dedicated continuation. A generic
+        // continuation for that same head would just publish it again.
+        if self.has_ready_runtime_owned_module_owner_actions()
+            && self.enqueue_runtime_owned_module_continuation()
+        {
+            return;
         }
         self.enqueue_runtime_script_signal_if_needed();
     }

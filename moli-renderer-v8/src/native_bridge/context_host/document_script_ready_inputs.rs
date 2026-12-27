@@ -1,10 +1,14 @@
+use std::collections::HashMap;
+
 use super::PageScriptHost;
 use crate::{
+    document_runtime::DomHandle,
     document_script_scheduler::{
         DocumentScriptReadyActionDispatchRoute, DocumentScriptReadyDispatchOwnerMismatch,
-        FrameDocumentClassicScriptSchedulerWork, FrameDocumentReadyActionRoute,
-        FrameDocumentScriptReadyWork, FrameDocumentScriptSchedulerStore,
-        FrameParserDeferredScriptKind, FrameParserDeferredScriptOrderStore,
+        DynamicScriptItem, DynamicScriptLanes, FrameDocumentClassicScriptSchedulerWork,
+        FrameDocumentReadyActionRoute, FrameDocumentScriptReadyWork,
+        FrameDocumentScriptSchedulerStore, FrameParserDeferredScriptKind,
+        FrameParserDeferredScriptOrderStore,
     },
     frame_owner_model::{
         FrameDocumentClassicScriptScheduling, FrameDocumentOwner,
@@ -14,6 +18,7 @@ use crate::{
     page_task_queue::{
         RendererPageChildDocumentScriptReadyTarget, RendererPageChildDocumentScriptReadyTaskId,
     },
+    types::{ScriptKind, ScriptMode},
 };
 
 #[derive(Debug)]
@@ -22,31 +27,121 @@ struct PendingChildDocumentScriptReadyTask {
     work: FrameDocumentScriptReadyTaskWork,
 }
 
-/// PageVm-local payload residence for scheduler-visible child script tasks.
-///
-/// Ordering lives exclusively in the stable `ChildFrameTask` source. This
-/// ledger only binds an opaque task id to the V8/DOM-bearing payload created by
-/// the same PageVm, so replacement ids cannot authorize another generation's
-/// work.
+#[derive(Debug)]
+struct ChildDynamicScript {
+    node: DomHandle,
+    position: usize,
+    mode: ScriptMode,
+    kind: ScriptKind,
+    ready: Option<PendingChildDocumentScriptReadyTask>,
+}
+
+impl DynamicScriptItem for ChildDynamicScript {
+    fn position(&self) -> usize {
+        self.position
+    }
+
+    fn mode(&self) -> ScriptMode {
+        self.mode
+    }
+
+    fn kind(&self) -> ScriptKind {
+        self.kind
+    }
+}
+
+#[derive(Debug)]
+struct ChildDynamicScripts {
+    child: DomHandle,
+    next_position: usize,
+    lanes: DynamicScriptLanes<ChildDynamicScript>,
+}
+
+/// A script becomes eligible for the stable ChildFrameTask FIFO only after
+/// its Document's dynamic runner selects it. Work still waiting on another
+/// script must not count as a published task: that would block delivery of
+/// the very module graph completion it is waiting for.
 #[derive(Debug)]
 pub(super) struct ChildDocumentScriptReadyTaskLedger {
+    dynamic: HashMap<FrameDocumentTaskOwner, ChildDynamicScripts>,
     next_task_id: u64,
-    pending: std::collections::HashMap<
-        RendererPageChildDocumentScriptReadyTaskId,
-        PendingChildDocumentScriptReadyTask,
-    >,
+    pending:
+        HashMap<RendererPageChildDocumentScriptReadyTaskId, PendingChildDocumentScriptReadyTask>,
 }
 
 impl Default for ChildDocumentScriptReadyTaskLedger {
     fn default() -> Self {
         Self {
             next_task_id: 1,
-            pending: std::collections::HashMap::new(),
+            dynamic: HashMap::new(),
+            pending: HashMap::new(),
         }
     }
 }
 
 impl ChildDocumentScriptReadyTaskLedger {
+    pub(super) fn next_dynamic_position(
+        &mut self,
+        child: DomHandle,
+        owner: FrameDocumentTaskOwner,
+    ) -> usize {
+        let scripts = self
+            .dynamic
+            .entry(owner)
+            .or_insert_with(|| ChildDynamicScripts {
+                child,
+                next_position: 0,
+                lanes: DynamicScriptLanes::default(),
+            });
+        let position = scripts.next_position;
+        scripts.next_position += 1;
+        position
+    }
+
+    pub(super) fn register_dynamic_script(
+        &mut self,
+        owner: FrameDocumentTaskOwner,
+        node: DomHandle,
+        position: usize,
+        mode: ScriptMode,
+        kind: ScriptKind,
+    ) {
+        let scripts = self
+            .dynamic
+            .get_mut(&owner)
+            .expect("the preparation Document is still current");
+        scripts.lanes.insert(ChildDynamicScript {
+            node,
+            position,
+            mode,
+            kind,
+            ready: None,
+        });
+    }
+
+    fn dynamic_script_mut(
+        &mut self,
+        owner: FrameDocumentTaskOwner,
+        node: DomHandle,
+    ) -> Option<&mut ChildDynamicScript> {
+        self.dynamic
+            .get_mut(&owner)?
+            .lanes
+            .iter_mut()
+            .find(|entry| entry.node == node)
+    }
+
+    fn take_ready_dynamic_script(
+        &mut self,
+        owner: FrameDocumentTaskOwner,
+    ) -> Option<PendingChildDocumentScriptReadyTask> {
+        self.dynamic
+            .get_mut(&owner)?
+            .lanes
+            .take_ready(|entry| entry.ready.as_ref().map(|pending| pending.target.task_id()))?
+            .ready
+    }
+
     fn allocate_task_id(&mut self) -> RendererPageChildDocumentScriptReadyTaskId {
         let task_id = RendererPageChildDocumentScriptReadyTaskId::new(self.next_task_id);
         self.next_task_id = self
@@ -56,15 +151,8 @@ impl ChildDocumentScriptReadyTaskLedger {
         task_id
     }
 
-    fn insert(
-        &mut self,
-        target: RendererPageChildDocumentScriptReadyTarget,
-        work: FrameDocumentScriptReadyTaskWork,
-    ) {
-        let replaced = self.pending.insert(
-            target.task_id(),
-            PendingChildDocumentScriptReadyTask { target, work },
-        );
+    fn insert(&mut self, pending: PendingChildDocumentScriptReadyTask) {
+        let replaced = self.pending.insert(pending.target.task_id(), pending);
         debug_assert!(replaced.is_none(), "fresh child script id must be unique");
     }
 
@@ -96,34 +184,43 @@ impl ChildDocumentScriptReadyTaskLedger {
         &mut self,
         owner: FrameDocumentTaskOwner,
     ) -> Vec<FrameDocumentScriptReadyTaskWork> {
-        let task_ids = self
-            .pending
-            .iter()
-            .filter_map(|(task_id, pending)| {
-                (pending.target.document_owner() == owner).then_some(*task_id)
-            })
-            .collect::<Vec<_>>();
-        task_ids
-            .into_iter()
-            .filter_map(|task_id| self.remove(task_id).map(|pending| pending.work))
-            .collect()
+        self.retire(|candidate, _| candidate == owner)
     }
 
     fn remove_child_handle(
         &mut self,
-        child_handle: crate::document_runtime::DomHandle,
+        child_handle: DomHandle,
     ) -> Vec<FrameDocumentScriptReadyTaskWork> {
-        let task_ids = self
-            .pending
-            .iter()
-            .filter_map(|(task_id, pending)| {
-                (pending.target.child_handle() == Some(child_handle)).then_some(*task_id)
-            })
-            .collect::<Vec<_>>();
-        task_ids
-            .into_iter()
-            .filter_map(|task_id| self.remove(task_id).map(|pending| pending.work))
-            .collect()
+        self.retire(|_, child| child == Some(child_handle))
+    }
+
+    fn retire(
+        &mut self,
+        matches: impl Fn(FrameDocumentTaskOwner, Option<DomHandle>) -> bool,
+    ) -> Vec<FrameDocumentScriptReadyTaskWork> {
+        let mut retired = Vec::new();
+        for (_, mut scripts) in self
+            .dynamic
+            .extract_if(|owner, scripts| matches(*owner, Some(scripts.child)))
+        {
+            retired.extend(
+                scripts
+                    .lanes
+                    .iter_mut()
+                    .filter_map(|entry| entry.ready.take().map(|task| task.work)),
+            );
+        }
+        retired.extend(
+            self.pending
+                .extract_if(|_, pending| {
+                    matches(
+                        pending.target.document_owner(),
+                        pending.target.child_handle(),
+                    )
+                })
+                .map(|(_, task)| task.work),
+        );
+        retired
     }
 
     fn has_queued_task_for_owner(&self, owner: FrameDocumentTaskOwner) -> bool {
@@ -195,7 +292,34 @@ impl PageScriptHost {
             realm_id,
             task_id,
         );
-        self.child_document_script_ready_tasks.insert(target, work);
+        let task = PendingChildDocumentScriptReadyTask { target, work };
+        if let Some(script) = self
+            .child_document_script_ready_tasks
+            .dynamic_script_mut(owner, route.script_handle())
+        {
+            script.ready = Some(task);
+            return self.publish_ready_child_dynamic_scripts(owner);
+        }
+        self.publish_child_document_script_task(task)
+    }
+
+    fn publish_ready_child_dynamic_scripts(&mut self, owner: FrameDocumentTaskOwner) -> bool {
+        let mut accepted = true;
+        while let Some(task) = self
+            .child_document_script_ready_tasks
+            .take_ready_dynamic_script(owner)
+        {
+            accepted &= self.publish_child_document_script_task(task);
+        }
+        accepted
+    }
+
+    fn publish_child_document_script_task(
+        &mut self,
+        task: PendingChildDocumentScriptReadyTask,
+    ) -> bool {
+        let target = task.target;
+        self.child_document_script_ready_tasks.insert(task);
         if self
             .page_child_frame_task_sender()
             .send_document_script_ready(target)
