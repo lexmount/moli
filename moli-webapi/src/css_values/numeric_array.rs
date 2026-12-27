@@ -43,15 +43,32 @@ pub fn new<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     values: v8::Local<'s, v8::Array>,
 ) -> v8::Local<'s, v8::Object> {
-    let template = v8::ObjectTemplate::new(scope);
-    install_indexed(template);
-    let object = template
-        .new_instance(scope)
-        .expect("CSSNumericArray instance");
-    NumericArrayDeclaration::new(values)
-        .bind_into(scope, object)
-        .expect("CSSNumericArray should bind");
-    object
+    use moli_v8_util::{WebApiIntrinsicKind, WebApiIntrinsicLookup, lookup_web_api_intrinsic};
+
+    let array = NumericArrayDeclaration::new(values);
+    let name = web_api_interfaces::CSSNumericArray::DESCRIPTOR.name();
+    match lookup_web_api_intrinsic(scope, name, WebApiIntrinsicKind::Instance) {
+        // The realm template already has the indexed property handler.
+        WebApiIntrinsicLookup::Managed(instance) => {
+            let object = instance.expect("CSSNumericArray instance");
+            array
+                .initialize(scope, object)
+                .expect("CSSNumericArray slots");
+            object
+        }
+        WebApiIntrinsicLookup::Unmanaged => {
+            // Standalone hosts have no instance template to resolve.
+            let template = v8::ObjectTemplate::new(scope);
+            install_indexed(template);
+            let object = template
+                .new_instance(scope)
+                .expect("CSSNumericArray instance");
+            array
+                .bind_into(scope, object)
+                .expect("CSSNumericArray should bind");
+            object
+        }
+    }
 }
 
 fn length_getter<'s>(
