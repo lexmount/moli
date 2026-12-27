@@ -58,6 +58,36 @@
             record(`${name}/mutation`, () => new owner.XMLSerializer().serializeToString(node), '<root xmlns="updated"/>', owner);
             record(`${name}/clone-independent`, () => clone.getAttributeNodeNS(null, 'xmlns').value, value, owner);
           }
+          const scenarios = [
+            ['namespaced', 'urn:element', 'root', (node) => {}, `<root xmlns="urn:element" xmlns="${escaped}"/>`],
+            ['prefixed', 'urn:element', 'p:root', (node) => {}, `<p:root xmlns:p="urn:element" xmlns="${escaped}"/>`],
+            ['nested-reset', null, 'root', (node) => {
+              const parent = doc.createElementNS('urn:element', 'parent'); parent.appendChild(node); return parent;
+            }, `<parent xmlns="urn:element"><root xmlns="" xmlns="${escaped}"/></parent>`],
+            ['nested-same', 'urn:element', 'root', (node) => {
+              const parent = doc.createElementNS('urn:element', 'parent'); parent.appendChild(node); return parent;
+            }, `<parent xmlns="urn:element"><root xmlns="${escaped}"/></parent>`],
+            ['prefixed-parent', 'urn:element', 'p:root', (node) => {
+              node.appendChild(doc.createElementNS(null, 'child'));
+            }, `<p:root xmlns:p="urn:element" xmlns="${escaped}"><child/></p:root>`],
+            ['real-default', null, 'root', (node) => {
+              node.setAttributeNS(xmlnsNS, 'xmlns', 'urn:declared');
+            }, `<root xmlns="${escaped}"/>`],
+            ['real-matching-default', 'urn:element', 'root', (node) => {
+              node.setAttributeNS(xmlnsNS, 'xmlns', 'urn:element');
+            }, `<root xmlns="${escaped}" xmlns="urn:element"/>`],
+          ];
+          for (const [scenario, ns, qualifiedName, setup, expected] of scenarios) {
+            const node = doc.createElementNS(ns, qualifiedName);
+            node.setAttribute('xmlns', value);
+            const root = setup(node) || node;
+            const name = `${ownerName}/${docName}/${index}/${scenario}`;
+            for (const [calleeName, callee] of realms) {
+              record(`${name}/${calleeName}/serialize`, () => new callee.XMLSerializer().serializeToString(root), expected, callee);
+            }
+            record(`${name}/ordinary-value`, () => node.getAttributeNodeNS(null, 'xmlns').value, value, owner);
+            record(`${name}/ordinary-namespace`, () => node.getAttributeNodeNS(null, 'xmlns').namespaceURI, null, owner);
+          }
         }
       }
     }
