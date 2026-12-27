@@ -104,5 +104,5 @@ fn attribute_mutation_snapshots() {
 
 #[test]
 fn canvas_patterns() {
-    check_cases(include_str!("canvas_patterns.js"), 208);
+    check_cases(include_str!("canvas_patterns.js"), 232);
 }

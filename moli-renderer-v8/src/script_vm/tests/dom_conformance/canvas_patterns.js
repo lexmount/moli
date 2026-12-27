@@ -23,6 +23,11 @@
     tileCtx.fillStyle = 'red';
     tileCtx.fillRect(0, 0, 2, 2);
     const pattern = () => create.call(ctx, tile, 'no-repeat');
+    const bitmapSource = () => {
+      const source = new owner.OffscreenCanvas(1, 1);
+      source.getContext('2d');
+      return source.transferToImageBitmap();
+    };
     const pixel = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data).join();
     const paint = (p) => {
       ctx.reset();
@@ -203,6 +208,38 @@
         return e.name === 'InvalidStateError';
       }
       return false;
+    });
+    check('closed ImageBitmap', () => {
+      const bitmap = bitmapSource();
+      bitmap.close();
+      try {
+        create.call(ctx, bitmap, 'repeat');
+      } catch (e) {
+        return e.name === 'InvalidStateError';
+      }
+      return false;
+    });
+    check('repetition conversion may close bitmap', () => {
+      const bitmap = bitmapSource();
+      try {
+        create.call(ctx, bitmap, {
+          toString() {
+            bitmap.close();
+            return 'repeat';
+          },
+        });
+      } catch (e) {
+        return e.name === 'InvalidStateError';
+      }
+      return false;
+    });
+    check('global alpha', () => {
+      const p = pattern();
+      ctx.reset();
+      ctx.globalAlpha = 0.5;
+      ctx.fillStyle = p;
+      ctx.fillRect(0, 0, 8, 8);
+      return pixel(0, 0) === '255,0,0,128';
     });
     return rows;
   };
