@@ -70,6 +70,20 @@
       paint('lime');
       return is(6, 6, green);
     });
+    check('clearRect applies CTM before clipping', () => {
+      fresh();
+      rect(2, 0, 4, 8);
+      clip();
+      ctx.translate(2, 0);
+      ctx.clearRect(0, 0, 2, 8);
+      return is(3, 1, '0,0,0,0') && is(1, 1, red) && is(5, 1, red);
+    });
+    check('getImageData ignores the drawing clip', () => {
+      fresh();
+      ctx.beginPath();
+      clip();
+      return is(7, 7, red);
+    });
     return rows;
   };
   const child = document.getElementById('child').contentWindow;

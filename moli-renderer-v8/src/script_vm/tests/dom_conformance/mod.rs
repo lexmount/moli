@@ -189,5 +189,5 @@ fn canvas_compositing() {
 
 #[test]
 fn canvas_clip_state() {
-    check_cases(include_str!("canvas_clip_state.js"), 40);
+    check_cases(include_str!("canvas_clip_state.js"), 56);
 }
