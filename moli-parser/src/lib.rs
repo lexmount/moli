@@ -34,6 +34,7 @@ pub use html::{
 pub use live_target::{
     ParserDomMutation, ParserDomMutationConsumer, ParserDomReadConsumer,
     ParserElementCreationConsumer, ParserElementCreationRequest, ParserMutationEffectConsumer,
+    ParserTextTarget,
 };
 pub use script_planning::{
     ParserPlanningReadView, ParserScriptRead, PrepareScriptOutcome, PreparedImportMap,

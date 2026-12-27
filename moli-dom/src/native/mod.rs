@@ -532,6 +532,18 @@ impl NativeDom {
         connected: bool,
         in_document_tree: bool,
     ) -> NativeNodeId {
+        let mut flags = NodeFlags::new(in_document_tree);
+        flags.set_connected(connected);
+        self.insert_node(data, owner_document, flags)
+    }
+
+    fn insert_node(
+        &mut self,
+        data: NodeData,
+        owner_document: Option<NativeNodeId>,
+        flags: NodeFlags,
+    ) -> NativeNodeId {
+        let node_id = NativeNodeId::new(self.nodes.len());
         if data
             .as_document_fragment()
             .and_then(DocumentFragment::host)
@@ -539,18 +551,6 @@ impl NativeDom {
         {
             self.may_have_fragment_hosts = true;
         }
-        let mut flags = NodeFlags::new(in_document_tree);
-        flags.set_connected(connected);
-        self.create_node_with_flags(data, owner_document, flags)
-    }
-
-    fn create_node_with_flags(
-        &mut self,
-        data: NodeData,
-        owner_document: Option<NativeNodeId>,
-        flags: NodeFlags,
-    ) -> NativeNodeId {
-        let node_id = NativeNodeId::new(self.nodes.len());
         self.nodes
             .push(Node::new(node_id, None, owner_document, flags, data));
         node_id
@@ -596,8 +596,7 @@ impl NativeDom {
         let is_template = element.is_html_element("template");
         let mut flags = NodeFlags::new(false);
         flags.set_parser_created(parser_created);
-        let handle =
-            self.create_node_with_flags(NodeData::Element(element), Some(document_handle), flags);
+        let handle = self.insert_node(NodeData::Element(element), Some(document_handle), flags);
         if is_template {
             let fragment =
                 self.create_template_contents_fragment_for_document(document_handle, Some(handle));

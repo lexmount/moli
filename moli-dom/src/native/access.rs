@@ -5,7 +5,7 @@ use super::{NativeDom, NativeNodeId as Id, Node};
 /// Internal implementation of a borrowed reference on the renderer heap.
 /// The owner guarantees a stable graph for the duration of the DOM borrow.
 #[doc(hidden)]
-pub trait TracedNode {
+pub trait TracedNode: std::any::Any {
     fn id(&self) -> Id;
     fn value(&self) -> &Node;
     fn follow(&self, link: Link) -> Option<&dyn TracedNode>;
@@ -24,6 +24,25 @@ enum Location<'dom> {
 pub struct NodeRef<'dom>(Location<'dom>);
 
 impl<'dom> NodeRef<'dom> {
+    /// Start a walk at a node already held by the renderer, e.g. the
+    /// receiver of a DOM getter. The borrow ends before JS can run again.
+    #[doc(hidden)]
+    #[inline]
+    pub fn from_traced(node: &'dom dyn TracedNode) -> Self {
+        Self(Location::Heap(node))
+    }
+
+    /// Recover a renderer's own record while this position is borrowed.
+    /// Never reinterpret the payload of a local DOM or another backend.
+    #[doc(hidden)]
+    #[inline]
+    pub fn traced<T: TracedNode>(self) -> Option<&'dom T> {
+        let Location::Heap(node) = self.0 else {
+            return None;
+        };
+        (node as &dyn std::any::Any).downcast_ref()
+    }
+
     #[inline]
     pub fn value(self) -> &'dom Node {
         match self.0 {
@@ -55,6 +74,10 @@ impl<'dom> NodeRef<'dom> {
         self.follow(Link::Parent)
     }
     #[inline]
+    pub fn owner_document(self) -> Option<Self> {
+        self.follow(Link::Document)
+    }
+    #[inline]
     pub fn first_child(self) -> Option<Self> {
         self.follow(Link::First)
     }
@@ -69,6 +92,56 @@ impl<'dom> NodeRef<'dom> {
     #[inline]
     pub fn next_sibling(self) -> Option<Self> {
         self.follow(Link::Next)
+    }
+
+    #[inline]
+    pub fn children(self) -> impl Iterator<Item = Self> {
+        std::iter::successors(self.first_child(), |node| node.next_sibling())
+    }
+
+    #[inline]
+    pub fn element_children(self) -> impl Iterator<Item = Self> {
+        self.children().filter(|node| node.value().is_element())
+    }
+
+    #[inline]
+    fn find_element(mut cursor: Option<Self>, step: Link) -> Option<Self> {
+        while let Some(node) = cursor {
+            if node.value().is_element() {
+                return Some(node);
+            }
+            cursor = node.follow(step);
+        }
+        None
+    }
+
+    #[inline]
+    pub fn first_element_child(self) -> Option<Self> {
+        Self::find_element(self.first_child(), Link::Next)
+    }
+
+    #[inline]
+    pub fn last_element_child(self) -> Option<Self> {
+        Self::find_element(self.last_child(), Link::Previous)
+    }
+
+    #[inline]
+    pub fn next_element_sibling(self) -> Option<Self> {
+        Self::find_element(self.next_sibling(), Link::Next)
+    }
+
+    #[inline]
+    pub fn previous_element_sibling(self) -> Option<Self> {
+        Self::find_element(self.previous_sibling(), Link::Previous)
+    }
+
+    /// Preorder traversal bounded by this node's light tree. The cursor
+    /// keeps the actual node across steps, including on the way back up.
+    pub fn descendants(self) -> impl Iterator<Item = Self> {
+        let root = self.id();
+        std::iter::successors(self.first_child(), move |&node| {
+            next_in_subtree(node, root, Self::id, Self::follow)
+        })
     }
 }
 
@@ -170,33 +243,57 @@ impl NativeDom {
         }
     }
 
-    pub(super) fn splice(&mut self, parent: Id, child: Id, change: Splice) {
+    /// Move the complete, validated child chain out of a detached fragment.
+    /// The preflight IDs are only needed for invalidating exported pages.
+    pub(super) fn splice_fragment(
+        &mut self,
+        parent: Id,
+        fragment: Id,
+        roots: &[Id],
+        anchor: Option<Id>,
+    ) {
+        debug_assert!(!roots.is_empty());
+        self.splice(parent, fragment, Splice::FragmentBefore(anchor));
         if let Some(live) = &mut self.nodes.live {
-            let touched = live.owner.splice(parent, child, change);
-            // One write to the child and two per pair of adjacent ends,
-            // including both old and new ends for a move.
-            let writes = if touched.old.is_some() { 5 } else { 3 };
-            self.nodes.write_revision = self.nodes.write_revision.wrapping_add(writes);
-            live.changed(child.index());
-            for id in touched
-                .ends
-                .into_iter()
-                .chain(touched.old.into_iter().flatten())
-            {
+            self.nodes.write_revision = self.nodes.write_revision.wrapping_add(roots.len() as u64);
+            for id in roots {
                 live.changed(id.index());
             }
+        }
+    }
+
+    pub(super) fn splice(&mut self, parent: Id, child: Id, change: Splice) {
+        if let Some(owner) = self.edit_owner() {
+            self.record_live_splice(child, owner.splice(parent, child, change));
         } else {
             change.apply(&mut LocalTree(self), parent, child);
         }
     }
+
+    pub(super) fn record_live_splice(&mut self, child: Id, touched: SpliceChanges) {
+        let live = self.nodes.live.as_mut().expect("live splice owner");
+        // One write to the child and two per pair of adjacent ends,
+        // including both old and new ends for a move.
+        let writes = if touched.old.is_some() { 5 } else { 3 };
+        self.nodes.write_revision = self.nodes.write_revision.wrapping_add(writes);
+        live.changed(child.index());
+        for id in touched
+            .ends
+            .into_iter()
+            .chain(touched.old.into_iter().flatten())
+        {
+            live.changed(id.index());
+        }
+    }
 }
 
-/// Only for an already validated single-child edit. No script, callbacks,
+/// Only for an already validated edit. No script, callbacks,
 /// allocation on the traced heap or observer delivery while editing links.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
 pub enum Splice {
     InsertBefore(Option<Id>),
+    FragmentBefore(Option<Id>),
     MoveBefore { from: Id, anchor: Option<Id> },
     Remove,
 }
@@ -228,6 +325,15 @@ impl Splice {
     pub fn apply<W: TreeWriter>(self, tree: &mut W, parent: Id, child: Id) -> SpliceChanges {
         let parent = tree.resolve(parent);
         let child = tree.resolve(child);
+        self.apply_resolved(tree, parent, child)
+    }
+
+    pub fn apply_resolved<W: TreeWriter>(
+        self,
+        tree: &mut W,
+        parent: W::Handle,
+        child: W::Handle,
+    ) -> SpliceChanges {
         let (anchor, old) = match self {
             Self::Remove => {
                 let ends = Self::unlink(tree, &parent, &child);
@@ -238,7 +344,7 @@ impl Splice {
                 let from = tree.resolve(from);
                 (anchor, Some(Self::unlink(tree, &from, &child)))
             }
-            Self::InsertBefore(anchor) => (anchor, None),
+            Self::InsertBefore(anchor) | Self::FragmentBefore(anchor) => (anchor, None),
         };
         // Resolve the insertion gap *after* joining the old neighbours.
         // In particular, the anchor may have been the child's next sibling.
@@ -247,8 +353,42 @@ impl Splice {
             Some(next) => tree.follow(next, Link::Previous),
             None => tree.follow(&parent, Link::Last),
         };
-        tree.reparent(&child, Some(&parent), prev.as_ref(), next.as_ref());
-        let ends = Self::connect(tree, &parent, prev.as_ref(), next.as_ref(), Some(&child));
+        let ends = if matches!(self, Self::FragmentBefore(_)) {
+            // Resolve the fragment's ends once. Leave interior sibling links
+            // intact, including during the walk, to avoid redundant barriers.
+            let first = tree.follow(&child, Link::First).expect("nonempty fragment");
+            let last = tree.follow(&child, Link::Last).expect("nonempty fragment");
+            tree.set(&first, Link::Parent, Some(&parent));
+            let mut cursor = tree.follow(&first, Link::Next);
+            while let Some(root) = cursor {
+                tree.set(&root, Link::Parent, Some(&parent));
+                cursor = tree.follow(&root, Link::Next);
+            }
+            tree.set(&child, Link::First, None);
+            tree.set(&child, Link::Last, None);
+            if prev.is_some() {
+                tree.set(&first, Link::Previous, prev.as_ref());
+            }
+            if next.is_some() {
+                tree.set(&last, Link::Next, next.as_ref());
+            }
+            Self::connect(
+                tree,
+                &parent,
+                prev.as_ref(),
+                next.as_ref(),
+                Some((&first, &last)),
+            )
+        } else {
+            tree.reparent(&child, Some(&parent), prev.as_ref(), next.as_ref());
+            Self::connect(
+                tree,
+                &parent,
+                prev.as_ref(),
+                next.as_ref(),
+                Some((&child, &child)),
+            )
+        };
         SpliceChanges { ends, old }
     }
 
@@ -263,10 +403,12 @@ impl Splice {
         parent: &W::Handle,
         prev: Option<&W::Handle>,
         next: Option<&W::Handle>,
-        between: Option<&W::Handle>,
+        between: Option<(&W::Handle, &W::Handle)>,
     ) -> [Id; 2] {
-        let forward = between.or(next);
-        let backward = between.or(prev);
+        let (forward, backward) = match between {
+            Some((first, last)) => (Some(first), Some(last)),
+            None => (next, prev),
+        };
         let left = match prev {
             Some(prev) => tree.set(prev, Link::Next, forward),
             None => tree.set(parent, Link::First, forward),

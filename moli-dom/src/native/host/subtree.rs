@@ -1,38 +1,36 @@
 use super::{DomHandle, DomHost};
+use crate::native::NodeRef;
 
 struct ShadowIncludingSubtree<'a> {
     host: &'a DomHost,
     root: DomHandle,
-    next: Option<DomHandle>,
+    next: Option<NodeRef<'a>>,
 }
 
-impl ShadowIncludingSubtree<'_> {
-    fn following(&self, mut current: DomHandle) -> Option<DomHandle> {
-        if let Some(child) = self
-            .host
-            .shadow_root_handle(current)
-            .or_else(|| self.host.first_child(current))
-        {
+impl<'a> ShadowIncludingSubtree<'a> {
+    fn following(&self, mut current: NodeRef<'a>) -> Option<NodeRef<'a>> {
+        if let Some(shadow) = self.host.shadow_root_handle(current.id()) {
+            return self.host.dom().node_ref(shadow);
+        }
+        if let Some(child) = current.first_child() {
             return Some(child);
         }
-        loop {
-            if current == self.root {
-                return None;
-            }
-            if let Some(host) = self.host.shadow_root_host(current) {
-                // A host's shadow tree precedes its light children. A
-                // ShadowRoot has no ordinary parent/sibling links to them.
-                if let Some(child) = self.host.first_child(host) {
+        while current.id() != self.root {
+            if let Some(host) = self.host.shadow_root_host(current.id()) {
+                // Shadow roots have no ordinary parent/sibling links. Return
+                // to the host once, then continue along its light tree.
+                current = self.host.dom().node_ref(host)?;
+                if let Some(child) = current.first_child() {
                     return Some(child);
                 }
-                current = host;
             } else {
-                if let Some(sibling) = self.host.next_sibling(current) {
+                if let Some(sibling) = current.next_sibling() {
                     return Some(sibling);
                 }
-                current = self.host.node(current)?.parent_node()?;
+                current = current.parent()?;
             }
         }
+        None
     }
 }
 
@@ -42,7 +40,7 @@ impl Iterator for ShadowIncludingSubtree<'_> {
     fn next(&mut self) -> Option<Self::Item> {
         let current = self.next?;
         self.next = self.following(current);
-        Some(current)
+        Some(current.id())
     }
 }
 
@@ -87,7 +85,7 @@ impl DomHost {
         ShadowIncludingSubtree {
             host: self,
             root,
-            next: Some(root),
+            next: self.dom().node_ref(root),
         }
     }
 }

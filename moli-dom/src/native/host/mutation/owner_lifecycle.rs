@@ -136,40 +136,7 @@ impl NativeDom {
         roots: &[NativeNodeId],
         reference: Option<NativeNodeId>,
     ) -> OwnerLifecycleChanges {
-        let first = roots[0];
-        let last = *roots.last().expect("nonempty fragment");
-        let previous = match reference {
-            Some(next) => self.previous_sibling(next),
-            None => self.last_child(parent),
-        };
-
-        let source = self.node_mut(fragment).expect("validated fragment");
-        source.set_first_child(None);
-        source.set_last_child(None);
-        for &root in roots {
-            let node = self.node_mut(root).expect("validated fragment child");
-            let prev = if root == first {
-                previous
-            } else {
-                node.prev_sibling()
-            };
-            let next = if root == last {
-                reference
-            } else {
-                node.next_sibling()
-            };
-            node.adopt_into(parent, prev, next);
-        }
-        if let Some(prev) = previous {
-            self.node_mut(prev).unwrap().set_next_sibling(Some(first));
-        } else {
-            self.node_mut(parent).unwrap().set_first_child(Some(first));
-        }
-        if let Some(next) = reference {
-            self.node_mut(next).unwrap().set_prev_sibling(Some(last));
-        } else {
-            self.node_mut(parent).unwrap().set_last_child(Some(last));
-        }
+        self.splice_fragment(parent, fragment, roots, reference);
 
         let target = self.node(parent).expect("validated insertion parent");
         let owner = if target.is_document() {
@@ -192,7 +159,8 @@ impl NativeDom {
         is_atomic_move: bool,
     ) -> Option<OwnerLifecycleChanges> {
         let parent_type = self.node(parent)?.node_type();
-        let child_node = self.node(child)?;
+        let child_ref = self.node_ref(child)?;
+        let child_node = child_ref.value();
         if !Self::can_insert_child_type(parent_type, child_node.node_type())
             || self.host_including_ancestor_from(child_node, parent)
         {
@@ -210,16 +178,18 @@ impl NativeDom {
             }
         }
         if let Some(fragment) = child_node.data().as_document_fragment() {
-            let fragment_children = self.child_ids(child).collect::<Vec<_>>();
-            let all_children_are_insertable = fragment_children.iter().all(|fragment_child| {
-                self.node(*fragment_child).is_some_and(|node| {
-                    !node.data().is_document_fragment()
-                        && Self::can_insert_child_type(parent_type, node.node_type())
-                        && !self.host_including_ancestor_from(node, parent)
-                })
-            });
-            if !all_children_are_insertable {
-                return None;
+            // The host-including ancestor check above covers the whole fragment:
+            // any path up through a direct child also reaches the fragment.
+            // Check every child's type before performing the first write.
+            let mut fragment_children = Vec::new();
+            for root in child_ref.children() {
+                let node = root.value();
+                if node.is_document_fragment()
+                    || !Self::can_insert_child_type(parent_type, node.node_type())
+                {
+                    return None;
+                }
+                fragment_children.push(root.id());
             }
 
             let changes = if !fragment_children.is_empty()
@@ -227,7 +197,7 @@ impl NativeDom {
                 && fragment.host().is_none()
                 && !child_node.is_connected()
                 && self
-                    .stylesheet_candidate_tree_scope_for_node(child)
+                    .stylesheet_candidate_tree_scope_for_ref(child_ref)
                     .is_none()
             {
                 self.commit_detached_fragment(parent, child, &fragment_children, reference_child)
@@ -589,7 +559,8 @@ impl NativeDom {
         while let Some((handle, owner_document, connected, in_document_tree, track_candidates)) =
             next.take().or_else(|| stack.pop()).or_else(|| roots.next())
         {
-            let current = self.node(handle).expect("node must exist");
+            let cursor = self.node_ref(handle).expect("node must exist");
+            let current = cursor.value();
             let registry_mutation = if track_candidates {
                 traversal.registry_mutation
             } else {
@@ -654,12 +625,26 @@ impl NativeDom {
                 && current.is_connected()
                 && !changes_document
                 && !current.is_html_element_named("img");
-            // Save IDs only. A mutable borrow below may detach a COW chunk.
-            let mut child = if current.can_have_children() {
-                current.last_child()
-            } else {
-                None
+            // Follow the chain while the native nodes are borrowed. Only IDs
+            // survive the writes below, which may detach a COW chunk.
+            let mut push = |item| {
+                if let Some(pending) = next.replace(item) {
+                    stack.push(pending);
+                }
             };
+            if current.can_have_children() {
+                let mut child = cursor.last_child();
+                while let Some(entry) = child {
+                    push((
+                        entry.id(),
+                        owner_document,
+                        connected,
+                        in_document_tree,
+                        track_candidates,
+                    ));
+                    child = entry.previous_sibling();
+                }
+            }
             if close_modal {
                 // Remove the modal opening from the old document before adoption.
                 self.set_dialog_modal(handle, false);
@@ -679,21 +664,6 @@ impl NativeDom {
             if deliver_meta && traversal.candidate_scope(self).is_some() {
                 self.note_meta_csp_candidate(handle);
                 self.process_meta_referrer(handle);
-            }
-            let mut push = |item| {
-                if let Some(pending) = next.replace(item) {
-                    stack.push(pending);
-                }
-            };
-            while let Some(id) = child {
-                push((
-                    id,
-                    owner_document,
-                    connected,
-                    in_document_tree,
-                    track_candidates,
-                ));
-                child = self.previous_sibling(id);
             }
             if let Some(document) = owner_document
                 && let Some(contents) = adopted_contents

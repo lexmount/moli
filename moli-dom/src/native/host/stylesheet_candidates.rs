@@ -13,6 +13,19 @@ pub(crate) struct StylesheetCandidateRegistries {
     candidates_by_tree_scope: Arc<HashMap<DomHandle, Arc<Vec<DomHandle>>>>,
 }
 
+impl StylesheetCandidateRegistries {
+    pub(super) fn tree_scope_for_ref(
+        &self,
+        mut root: crate::native::NodeRef<'_>,
+    ) -> Option<NativeNodeId> {
+        while let Some(parent) = root.parent() {
+            root = parent;
+        }
+        (root.value().is_document() || self.candidates_by_tree_scope.contains_key(&root.id()))
+            .then_some(root.id())
+    }
+}
+
 /// Cheap immutable candidate views grouped by their owning DOM TreeScope.
 ///
 /// Candidate handles are in tree order within each scope. The map deliberately
@@ -281,16 +294,15 @@ impl NativeDom {
         &self,
         handle: NativeNodeId,
     ) -> Option<NativeNodeId> {
-        let mut root = self.node_ref(handle)?;
-        while let Some(parent) = root.parent() {
-            root = parent;
-        }
-        (root.value().is_document()
-            || self
-                .stylesheet_candidate_registries
-                .candidates_by_tree_scope
-                .contains_key(&root.id()))
-        .then_some(root.id())
+        self.stylesheet_candidate_tree_scope_for_ref(self.node_ref(handle)?)
+    }
+
+    pub(super) fn stylesheet_candidate_tree_scope_for_ref(
+        &self,
+        root: crate::native::NodeRef<'_>,
+    ) -> Option<NativeNodeId> {
+        self.stylesheet_candidate_registries
+            .tree_scope_for_ref(root)
     }
 
     fn is_stylesheet_candidate_tree_scope(&self, handle: NativeNodeId) -> bool {
