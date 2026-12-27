@@ -26,3 +26,8 @@ fn form_owner_changes() {
 fn option_values() {
     check_cases(include_str!("option_values.js"), 130);
 }
+
+#[test]
+fn xml_fragments() {
+    check_cases(include_str!("xml_fragments.js"), 84);
+}
