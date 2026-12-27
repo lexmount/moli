@@ -733,10 +733,14 @@ async fn media_canplaythrough_runs_in_a_separate_owned_task_after_canplay_microt
         install_canplaythrough_video_fixture(&mut page)?;
         page.vm_mut().eval(r#"
 globalThis.mediaEvents = [];
+globalThis.downloadStates = [];
 globalThis.media = document.createElement('video');
 for (const type of ['loadstart', 'durationchange', 'resize', 'loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough', 'progress', 'suspend']) {
   media.addEventListener(type, event => {
     mediaEvents.push(type + ':' + media.readyState);
+    if (type === 'progress' || type === 'suspend') {
+      downloadStates.push(media.networkState);
+    }
     if (type === 'canplay' || type === 'canplaythrough' || type === 'progress') {
       Promise.resolve().then(() => mediaEvents.push(type + '-microtask'));
     }
@@ -756,7 +760,7 @@ media.src = canplaythroughVideoFixture;
         page.run_claimed_selected_page_task_for_test(through, &loader).await?;
         assert_eq!(page.vm_mut().eval("mediaEvents.join('|')")?,
             "loadstart:0|durationchange:1|resize:1|loadedmetadata:1|loadeddata:2|canplay:4|canplay-microtask|canplaythrough:4|canplaythrough-microtask");
-        assert_eq!(page.vm_mut().eval("media.paused && media.networkState === 1")?, "true");
+        assert_eq!(page.vm_mut().eval("media.paused && media.networkState === media.NETWORK_LOADING")?, "true");
         assert!(page.vm().has_ready_timeout(), "canplaythrough must not consume timers");
         for expected in [
             "canplaythrough-microtask|progress:4|progress-microtask",
@@ -768,6 +772,9 @@ media.src = canplaythroughVideoFixture;
             page.run_claimed_selected_page_task_for_test(completion, &loader).await?;
             assert_eq!(page.vm_mut().eval("mediaEvents.slice(-3).join('|')")?, expected);
         }
+        assert_eq!(page.vm_mut().eval(
+            "downloadStates.length === 2 && downloadStates[0] === media.NETWORK_LOADING && downloadStates[1] === media.NETWORK_IDLE"
+        )?, "true");
         assert!(page.claim_exact_selected_page_task_for_test(
             PageSelectedTaskTestSelector::MediaElementEvent,
         ).is_none(), "the terminal phase must finish the load sequence exactly once");

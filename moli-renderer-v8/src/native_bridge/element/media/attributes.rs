@@ -1006,15 +1006,19 @@ pub(crate) fn dispatch_media_load_event_phase(
             super::state::finish_media_seek_after_loaded_data(scope, runtime_ptr, handle);
         }
         MediaLoadEventPhase::CanPlay => {
-            let _ = unsafe { &mut *runtime_ptr }.set_media_ready_state(handle, 4);
-            let _ = unsafe { &mut *runtime_ptr }.set_media_network_state(handle, 1);
-            if unsafe { &*runtime_ptr }
+            let runtime = unsafe { &mut *runtime_ptr };
+            let _ = runtime.set_media_ready_state(handle, 4);
+            // A fetched resource still has its final progress and suspend tasks to run.
+            if !pending.resource_fetched() {
+                let _ = runtime.set_media_network_state(handle, 1);
+            }
+            if runtime
                 .dom_host()
                 .node(handle)
                 .and_then(crate::dom::native::Node::as_element)
                 .is_some_and(|element| !element.media_paused())
             {
-                unsafe { &mut *runtime_ptr }.notify_media_playing(scope, handle);
+                runtime.notify_media_playing(scope, handle);
             }
         }
         MediaLoadEventPhase::Error => {

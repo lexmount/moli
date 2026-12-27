@@ -1091,6 +1091,7 @@ impl MediaPlaybackTask {
                 None
             }
             PlaybackOperation::DownloadSuspend => {
+                let _ = unsafe { &mut *host }.set_media_network_state(self.media, 1);
                 fire(scope, host, self.media, "suspend");
                 None
             }
