@@ -3949,6 +3949,7 @@ css/css-typed-om/the-stylepropertymap/properties/clip-rule.html
 css/css-typed-om/the-stylepropertymap/properties/clip.html
 css/css-typed-om/the-stylepropertymap/properties/color-interpolation.html
 css/css-typed-om/the-stylepropertymap/properties/color.html
+css/css-typed-om/the-stylepropertymap/properties/column-count.html
 css/css-typed-om/the-stylepropertymap/properties/column-span.html
 css/css-typed-om/the-stylepropertymap/properties/column-width.html
 css/css-typed-om/the-stylepropertymap/properties/contain.html
@@ -4024,6 +4025,7 @@ css/css-typed-om/the-stylepropertymap/properties/offset-path.html
 css/css-typed-om/the-stylepropertymap/properties/offset.html
 css/css-typed-om/the-stylepropertymap/properties/opacity.html
 css/css-typed-om/the-stylepropertymap/properties/order.html
+css/css-typed-om/the-stylepropertymap/properties/orphans.html
 css/css-typed-om/the-stylepropertymap/properties/outline-offset.html
 css/css-typed-om/the-stylepropertymap/properties/outline-style.html
 css/css-typed-om/the-stylepropertymap/properties/outline-width.html
@@ -4079,6 +4081,7 @@ css/css-typed-om/the-stylepropertymap/properties/unicode-bidi.html
 css/css-typed-om/the-stylepropertymap/properties/user-select.html
 css/css-typed-om/the-stylepropertymap/properties/vector-effect.html
 css/css-typed-om/the-stylepropertymap/properties/visibility.html
+css/css-typed-om/the-stylepropertymap/properties/widows.html
 css/css-typed-om/the-stylepropertymap/properties/width.html
 css/css-typed-om/the-stylepropertymap/properties/will-change.html
 css/css-typed-om/the-stylepropertymap/properties/word-break.html
