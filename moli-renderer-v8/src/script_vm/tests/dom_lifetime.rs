@@ -1,3 +1,5 @@
+mod collections;
+mod eligibility;
 mod fragments;
 
 use super::*;
@@ -606,6 +608,57 @@ fn detached_subtree_restores_canonical_wrappers_before_world_installation() {
 }
 
 #[test]
+fn oilpan_isolated_world_keeps_its_own_nodes_without_pinning_unrelated_trees() {
+    let mut vm = detached_vm();
+    let initial = live_nodes(&vm);
+    let world = vm.create_isolated_world("tree-owner", false).unwrap();
+    vm.eval(
+        r#"(() => {
+            const owner = document.createElement('section');
+            owner.innerHTML = '<li data-id="42"><b>ok</b></li>';
+            owner.firstChild.mainExpando = 7;
+            document.body.append(owner);
+            globalThis.ownerRef = new WeakRef(owner);
+            const spare = document.createElement('div');
+            spare.innerHTML = '<li><i>a</i></li>';
+            globalThis.spareRef = new WeakRef(spare.children[0]);
+        })()"#,
+    )
+    .unwrap();
+    vm.eval_in_isolated_context(
+        world,
+        r#"globalThis.kept = document.body.lastElementChild.firstChild;
+           kept.worldExpando = 13;
+           globalThis.list = kept.children;
+           globalThis.data = kept.dataset;
+           kept.parentElement.remove(); 'done'"#,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        collect_at_boundary(&mut vm);
+    }
+    assert_eq!(
+        vm.eval("!spareRef.deref() && ownerRef.deref().firstChild.mainExpando === 7")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        vm.eval_in_isolated_context(
+            world,
+            "kept.worldExpando === 13 && !kept.mainExpando && data.id === '42' && list[0] === kept.firstChild && kept.parentElement.textContent === 'ok'",
+        )
+        .unwrap(),
+        "true"
+    );
+    vm.destroy_isolated_world_context(world);
+    for _ in 0..3 {
+        collect_at_boundary(&mut vm);
+    }
+    assert_eq!(vm.eval("!ownerRef.deref()").unwrap(), "true");
+    assert_eq!(live_nodes(&vm), initial);
+}
+
+#[test]
 fn oilpan_reclaims_unwrapped_parser_rows_and_fragments_without_losing_snapshot_data() {
     let mut vm = detached_vm();
     collect_at_boundary(&mut vm);
@@ -731,6 +784,12 @@ fn oilpan_views_and_ranges_follow_their_last_owner() {
             "x.classList",
             "hold.contains('abc') && hold === ref.deref().classList",
         ),
+        ("x.part", "hold === ref.deref().part"),
+        ("x.style", "hold === ref.deref().style"),
+        (
+            "getComputedStyle(x)",
+            "!!ref.deref() && hold !== getComputedStyle(ref.deref())",
+        ),
         ("r", "hold.startContainer === ref.deref()"),
     ] {
         let mut vm = detached_vm();
@@ -756,6 +815,59 @@ fn oilpan_views_and_ranges_follow_their_last_owner() {
         assert_eq!(vm.eval("!ref.deref()").unwrap(), "true", "{owner}");
         assert_eq!(live_nodes(&vm), baseline, "{owner}");
     }
+}
+
+#[test]
+fn oilpan_fresh_computed_style_is_not_retained_by_its_source() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+            const owner = document.body;
+            globalThis.styleRef = new WeakRef(getComputedStyle(owner));
+            globalThis.inlineStyleRef = new WeakRef(owner.style);
+        })()"#,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        collect_at_boundary(&mut vm);
+    }
+    assert_eq!(
+        vm.eval("!styleRef.deref() && document.body.style === inlineStyleRef.deref()")
+            .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn oilpan_receiver_walk_stops_at_the_root_and_preserves_utf16_across_moves() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+            const box = document.createElement('section');
+            box.innerHTML = '<li>head<!--skip--><b>a</b>tail<i>b</i></li>outside';
+            globalThis.row = box.firstElementChild;
+            row.firstElementChild.firstChild.data = '\ud800';
+            row.lastElementChild.appendChild(document.createTextNode('\udc00'));
+        })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                const x = row.firstElementChild, y = row.lastElementChild;
+                if (row.childElementCount !== 2 || x.nextElementSibling !== y ||
+                    y.previousElementSibling !== x || x.previousElementSibling ||
+                    row.nextSibling.data !== 'outside' || row.textContent !== 'head\ud800tailb\udc00')
+                    return false;
+                row.insertBefore(y, x);
+                return row.textContent === 'headb\udc00\ud800tail' &&
+                    y.nextSibling === x && y.parentElement === row &&
+                    x.previousSibling === y && !x.nextElementSibling;
+            })()"#,
+        ).unwrap(),
+        "true"
+    );
 }
 
 #[test]

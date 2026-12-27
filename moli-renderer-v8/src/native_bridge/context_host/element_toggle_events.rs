@@ -12,8 +12,15 @@ use crate::{
 #[derive(Clone, Debug)]
 pub(super) struct PendingElementToggleEventPayload {
     element: DomHandle,
+    source: Option<DomHandle>,
     original_old_state: RendererPageElementToggleEventState,
     cancellation: RendererPageElementToggleEventCancellation,
+}
+
+impl PendingElementToggleEventPayload {
+    pub(super) fn node_roots(&self) -> impl Iterator<Item = DomHandle> {
+        std::iter::once(self.element).chain(self.source)
+    }
 }
 
 pub(super) type ElementToggleEventState = ExactWindowDocumentTaskLedger<
@@ -94,6 +101,7 @@ impl PageScriptHost {
             kind,
             PendingElementToggleEventPayload {
                 element,
+                source,
                 original_old_state,
                 cancellation: cancellation.clone(),
             },

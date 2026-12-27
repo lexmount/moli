@@ -111,6 +111,20 @@ impl PreparedRenderingEvent {
 }
 
 impl RenderingEvents {
+    /// Only queued events with a concrete target need to keep it alive.
+    /// Animation targets are owned by the animation service.
+    pub(super) fn node_roots(&self) -> impl Iterator<Item = DomHandle> {
+        self.pending.iter().filter_map(|event| match event.payload {
+            RenderingEvent::ElementScroll { element, .. }
+            | RenderingEvent::FullscreenError(element) => Some(element),
+            #[cfg(feature = "molio")]
+            RenderingEvent::VisualViewportScroll => None,
+            RenderingEvent::DocumentScroll { .. }
+            | RenderingEvent::PostParseAutofocus
+            | RenderingEvent::Animation { .. } => None,
+        })
+    }
+
     fn queue(&mut self, event: PreparedRenderingEvent) {
         if !self.pending.iter_mut().any(|entry| entry.coalesce(&event)) {
             self.pending.push(event);
@@ -374,6 +388,30 @@ impl PageScriptHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_element_events_release_their_roots_as_each_phase_runs() {
+        let document = RenderingUpdateTarget::document_for_test(3);
+        let element = DomHandle::new(4);
+        let fullscreen = DomHandle::new(5);
+        let mut events = RenderingEvents::default();
+        events.extend(
+            document,
+            &[
+                RenderingEvent::DocumentScroll { end: false },
+                RenderingEvent::ElementScroll {
+                    element,
+                    end: false,
+                },
+                RenderingEvent::FullscreenError(fullscreen),
+            ],
+        );
+        assert!(events.node_roots().eq([element, fullscreen]));
+        events.take(document, RenderingEventPhase::Scroll, Instant::now());
+        assert!(events.node_roots().eq([fullscreen]));
+        events.take(document, RenderingEventPhase::Fullscreen, Instant::now());
+        assert!(events.node_roots().next().is_none());
+    }
 
     #[test]
     fn rendering_restores_uncalled_events_ahead_of_reentrant_work() {

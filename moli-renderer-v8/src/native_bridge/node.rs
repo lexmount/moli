@@ -320,19 +320,6 @@ fn is_child_node_receiver(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     })
 }
 
-fn is_non_document_type_child_node_receiver(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    node_type_for_handle(runtime, handle).is_some_and(|node_type| {
-        matches!(
-            node_type,
-            NodeType::Element
-                | NodeType::Text
-                | NodeType::CDataSection
-                | NodeType::Comment
-                | NodeType::ProcessingInstruction
-        )
-    })
-}
-
 pub(super) fn require_parent_node_receiver(
     scope: &mut v8::PinScope<'_, '_>,
     runtime: &PageScriptHost,
@@ -361,19 +348,6 @@ pub(super) fn require_child_node_receiver(
         return true;
     }
     throw_incompatible_method_receiver(scope, "ChildNode", member);
-    false
-}
-
-pub(super) fn require_non_document_type_child_node_receiver(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    member: &str,
-) -> bool {
-    if is_non_document_type_child_node_receiver(runtime, handle) {
-        return true;
-    }
-    throw_incompatible_getter_receiver(scope, "NonDocumentTypeChildNode", member);
     false
 }
 
@@ -531,74 +505,112 @@ fn parent_node_children_getter_function<'s>(
     rv.set(collection.into());
 }
 
-fn parent_node_first_element_child_getter_function<'s>(
+#[derive(Clone, Copy)]
+enum ElementRelation {
+    FirstChild,
+    LastChild,
+    PreviousSibling,
+    NextSibling,
+}
+
+fn element_relation_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
+    relation: ElementRelation,
 ) {
+    use ElementRelation::*;
+    let (member, detached) = match relation {
+        FirstChild => ("firstElementChild", "__detachedFirstElementChild"),
+        LastChild => ("lastElementChild", "__detachedLastElementChild"),
+        PreviousSibling => ("previousElementSibling", "__detachedPreviousElementSibling"),
+        NextSibling => ("nextElementSibling", "__detachedNextElementSibling"),
+    };
+    let parent = matches!(relation, FirstChild | LastChild);
+    let interface = if parent {
+        "ParentNode"
+    } else {
+        "NonDocumentTypeChildNode"
+    };
     let Ok((runtime_ptr, handle)) =
         node_runtime_and_handle_from_object_or_detached(scope, args.this())
     else {
-        if let Some(value) =
-            detached_bridge_value_for_this(scope, args.this(), "__detachedFirstElementChild")
-        {
+        if let Some(value) = detached_bridge_value_for_this(scope, args.this(), detached) {
             rv.set(value);
             return;
         }
-        throw_incompatible_getter_receiver(scope, "ParentNode", "firstElementChild");
+        throw_incompatible_getter_receiver(scope, interface, member);
         rv.set_null();
         return;
     };
-    if !require_parent_node_receiver(
-        scope,
-        unsafe { &*runtime_ptr },
-        handle,
-        "firstElementChild",
-        false,
-    ) {
+    let target = unsafe { &*runtime_ptr }.read_receiver_node(scope, args.this(), handle, |node| {
+        let kind = node.value().node_type();
+        let valid = if parent {
+            matches!(
+                kind,
+                NodeType::Document | NodeType::DocumentFragment | NodeType::Element
+            )
+        } else {
+            matches!(
+                kind,
+                NodeType::Element
+                    | NodeType::Text
+                    | NodeType::CDataSection
+                    | NodeType::Comment
+                    | NodeType::ProcessingInstruction
+            )
+        };
+        if !valid {
+            return None;
+        }
+        Some(
+            match relation {
+                FirstChild => node.first_element_child(),
+                LastChild => node.last_element_child(),
+                PreviousSibling => node.previous_element_sibling(),
+                NextSibling => node.next_element_sibling(),
+            }
+            .map(|element| element.id()),
+        )
+    });
+    let Some(target) = target.flatten() else {
+        throw_incompatible_getter_receiver(scope, interface, member);
         rv.set_null();
         return;
-    }
-    let child = unsafe { &*runtime_ptr }
-        .dom_host()
-        .node(handle)
-        .and_then(|node| node.first_element_child(unsafe { &*runtime_ptr }.dom_host().dom()));
-    set_wrapped_handle_or_null_for_receiver(scope, &mut rv, runtime_ptr, args.this(), child);
+    };
+    set_wrapped_handle_or_null_for_receiver(scope, &mut rv, runtime_ptr, args.this(), target);
+}
+
+fn parent_node_first_element_child_getter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    element_relation_getter(scope, args, rv, ElementRelation::FirstChild);
 }
 
 fn parent_node_last_element_child_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
-        if let Some(value) =
-            detached_bridge_value_for_this(scope, args.this(), "__detachedLastElementChild")
-        {
-            rv.set(value);
-            return;
-        }
-        throw_incompatible_getter_receiver(scope, "ParentNode", "lastElementChild");
-        rv.set_null();
-        return;
-    };
-    if !require_parent_node_receiver(
-        scope,
-        unsafe { &*runtime_ptr },
-        handle,
-        "lastElementChild",
-        false,
-    ) {
-        rv.set_null();
-        return;
-    }
-    let child = unsafe { &*runtime_ptr }
-        .dom_host()
-        .node(handle)
-        .and_then(|node| node.last_element_child(unsafe { &*runtime_ptr }.dom_host().dom()));
-    set_wrapped_handle_or_null_for_receiver(scope, &mut rv, runtime_ptr, args.this(), child);
+    element_relation_getter(scope, args, rv, ElementRelation::LastChild);
+}
+
+fn non_document_type_child_node_previous_element_sibling_getter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    element_relation_getter(scope, args, rv, ElementRelation::PreviousSibling);
+}
+
+fn non_document_type_child_node_next_element_sibling_getter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    element_relation_getter(scope, args, rv, ElementRelation::NextSibling);
 }
 
 fn parent_node_child_element_count_getter_function<'s>(
@@ -619,94 +631,19 @@ fn parent_node_child_element_count_getter_function<'s>(
         rv.set(v8::Integer::new(scope, 0).into());
         return;
     };
-    if !require_parent_node_receiver(
-        scope,
-        unsafe { &*runtime_ptr },
-        handle,
-        "childElementCount",
-        false,
-    ) {
-        rv.set(v8::Integer::new(scope, 0).into());
-        return;
-    }
     let count = unsafe { &*runtime_ptr }
-        .dom_host()
-        .node(handle)
-        .map(|node| node.child_element_count(unsafe { &*runtime_ptr }.dom_host().dom()))
-        .unwrap_or(0);
-    rv.set(v8::Integer::new(scope, count as i32).into());
-}
-
-fn non_document_type_child_node_previous_element_sibling_getter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
-        if let Some(value) =
-            detached_bridge_value_for_this(scope, args.this(), "__detachedPreviousElementSibling")
-        {
-            rv.set(value);
-            return;
-        }
-        throw_incompatible_getter_receiver(
-            scope,
-            "NonDocumentTypeChildNode",
-            "previousElementSibling",
-        );
-        rv.set_null();
+        .read_receiver_node(scope, args.this(), handle, |node| {
+            node.value()
+                .can_have_children()
+                .then(|| node.element_children().count())
+        })
+        .flatten();
+    let Some(count) = count else {
+        throw_incompatible_getter_receiver(scope, "ParentNode", "childElementCount");
+        rv.set_int32(0);
         return;
     };
-    if !require_non_document_type_child_node_receiver(
-        scope,
-        unsafe { &*runtime_ptr },
-        handle,
-        "previousElementSibling",
-    ) {
-        rv.set_null();
-        return;
-    }
-    let sibling = unsafe { &*runtime_ptr }
-        .dom_host()
-        .node(handle)
-        .and_then(|node| node.previous_element_sibling(unsafe { &*runtime_ptr }.dom_host().dom()));
-    set_wrapped_handle_or_null_for_receiver(scope, &mut rv, runtime_ptr, args.this(), sibling);
-}
-
-fn non_document_type_child_node_next_element_sibling_getter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
-        if let Some(value) =
-            detached_bridge_value_for_this(scope, args.this(), "__detachedNextElementSibling")
-        {
-            rv.set(value);
-            return;
-        }
-        throw_incompatible_getter_receiver(scope, "NonDocumentTypeChildNode", "nextElementSibling");
-        rv.set_null();
-        return;
-    };
-    if !require_non_document_type_child_node_receiver(
-        scope,
-        unsafe { &*runtime_ptr },
-        handle,
-        "nextElementSibling",
-    ) {
-        rv.set_null();
-        return;
-    }
-    let sibling = unsafe { &*runtime_ptr }
-        .dom_host()
-        .node(handle)
-        .and_then(|node| node.next_element_sibling(unsafe { &*runtime_ptr }.dom_host().dom()));
-    set_wrapped_handle_or_null_for_receiver(scope, &mut rv, runtime_ptr, args.this(), sibling);
+    rv.set_int32(count as i32);
 }
 
 pub(crate) fn install_node_template_bindings<'s>(

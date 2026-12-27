@@ -6,35 +6,30 @@ use super::NativeDomBridge;
 impl NativeDomBridge {
     pub(in crate::native_bridge) fn register_live_collection(
         &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
         descriptor: LiveCollectionDescriptor,
+        wrapper: v8::Local<'_, v8::Object>,
+        cached: bool,
+        main_realm: bool,
     ) -> u32 {
-        self.identity.register_live_collection(descriptor)
+        self.identity
+            .register_live_collection(scope, descriptor, wrapper, cached, main_realm)
     }
 
     pub(in crate::native_bridge) fn live_collection_descriptor(
         &self,
         collection_id: u32,
-    ) -> Option<&Rc<LiveCollectionDescriptor>> {
+    ) -> Option<&LiveCollectionDescriptor> {
         self.identity.live_collection_descriptor(collection_id)
     }
 
     pub(in crate::native_bridge) fn cached_live_collection_wrapper<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
-        collection_id: u32,
+        descriptor: &LiveCollectionDescriptor,
     ) -> Option<v8::Local<'s, v8::Object>> {
         self.identity
-            .cached_live_collection_wrapper(scope, collection_id)
-    }
-
-    pub(in crate::native_bridge) fn cache_live_collection_wrapper(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        collection_id: u32,
-        wrapper: v8::Local<'_, v8::Object>,
-    ) {
-        self.identity
-            .cache_live_collection_wrapper(scope, collection_id, wrapper);
+            .cached_live_collection_wrapper(scope, descriptor)
     }
 
     pub(in crate::native_bridge) fn static_handle_collection_store(

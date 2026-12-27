@@ -45,7 +45,7 @@ fn collection_members_for_inspector<'s>(
         return Some(InspectorCollectionMembers::Objects(snapshot));
     }
     if let Ok((runtime, query)) = live_collection_descriptor_from_object(scope, object) {
-        let handles = query.snapshot(unsafe { &*runtime });
+        let handles = query.resolve(unsafe { &*runtime });
         return Some(InspectorCollectionMembers::Handles(runtime, handles));
     }
     if let Some((runtime, handles)) =

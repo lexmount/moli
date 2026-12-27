@@ -4,11 +4,17 @@ use anyhow::{Context, bail, ensure};
 
 pub(in crate::native_bridge) const NATIVE_BRIDGE_OWNER_SLOT: &str = "__moliNativeBridgeOwner";
 
-fn object_reflector_id(
+fn object_reflector(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
-    field_index: usize,
-) -> anyhow::Result<ReflectorId> {
+) -> anyhow::Result<(ReflectorId, bool)> {
+    let field_index = match object.internal_field_count() {
+        1 => 0,
+        // Field zero holds the host pointer on Window and the type ID on
+        // Node instances produced by their interface templates.
+        2 => 1,
+        count => bail!("wrapper has {count} internal fields, expected 1 or 2"),
+    };
     let value = object
         .get_internal_field(scope, field_index)
         .with_context(|| format!("wrapper is missing reflector field {field_index}"))?;
@@ -20,7 +26,11 @@ fn object_reflector_id(
         number.is_finite() && number.fract() == 0.0 && number > 0.0,
         "wrapper reflector field {number} is not a positive integer"
     );
-    Ok(ReflectorId::from_raw(number as u64))
+    let id = ReflectorId::from_raw(number as u64);
+    // The two-field Node interface template always creates its wrapper
+    // in the owner's context. Single-field instances can carry an explicit
+    // producer even when they describe the very same Node.
+    Ok((id, field_index == 1 && id.is_node()))
 }
 
 pub(in crate::native_bridge) fn bridge_handle_from_object(
@@ -45,28 +55,19 @@ pub(in crate::native_bridge) fn resolve_bridge_handle(
 ) -> anyhow::Result<(*mut PageScriptHost, BridgeHandle)> {
     // Detached nodes without a reflector resolve their own creation context
     // on the fallback path. Avoid looking up a bridge owner for them here.
-    let field_index = match object.internal_field_count() {
-        1 => 0,
-        // Field zero holds the host pointer on Window and the type ID on
-        // Node instances produced by their interface templates.
-        2 => 1,
-        count => bail!("wrapper has {count} internal fields, expected 1 or 2"),
-    };
-    let reflector_id = object_reflector_id(scope, object, field_index)?;
+    let (reflector_id, node_interface) = object_reflector(scope, object)?;
     // Reflector ids belong to the wrapper's native host, not the realm that
     // happens to read an interceptor or borrow an interface method.
     // Fresh platform objects can belong to a receiver realm with a different
     // native host. The private owner retains the producer context and resolves
     // its lifecycle-checked host without storing an unowned raw pointer.
-    // Linked Node and Window wrappers always use their creation context.
-    // Only single-field wrappers (e.g. computed styles) can carry an owner.
-    let context = if field_index == 0 {
+    let context = if node_interface {
+        object.get_creation_context(scope)
+    } else {
         let object = v8::Local::new(scope, object);
         crate::util::get_private_object(scope, object, NATIVE_BRIDGE_OWNER_SLOT)
             .unwrap_or(object)
             .get_creation_context(scope)
-    } else {
-        object.get_creation_context(scope)
     }
     .context("native wrapper has no creation context")?;
     let runtime_ptr = context_host_ptr_from_context_slot(context)

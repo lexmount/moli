@@ -133,7 +133,9 @@ impl NativeDomBridge {
 
         let parser_node = match handle {
             BridgeHandle::Node(node)
-                if inserted && identity == BridgeWrapperIdentity::Canonical =>
+                if inserted
+                    && identity == BridgeWrapperIdentity::Canonical
+                    && !self.identity.traces_dom_nodes() =>
             {
                 Some(node)
             }
@@ -258,11 +260,13 @@ impl NativeDomBridge {
         handle: DomHandle,
         descriptor: ComputedStyleDescriptor,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        self.materialize_bridge_wrapper(
+        let wrapper = self.materialize_bridge_wrapper(
             scope,
             runtime_ptr,
             BridgeHandle::ComputedStyle(handle, std::rc::Rc::new(descriptor)),
             BridgeWrapperIdentity::NewObject,
-        )
+        )?;
+        self.identity.bind_computed_style(scope, handle, wrapper);
+        Some(wrapper)
     }
 }

@@ -7,7 +7,7 @@ use crate::dom::native::{DomHost, DomMutationEffects};
 use crate::native_bridge::element::text_control_value;
 use crate::range_boundary::offset_after_text_edit;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -33,6 +33,12 @@ fn disconnect(controls: &mut HashMap<DomHandle, ControlRanges>, control: DomHand
 }
 
 impl ValueRanges {
+    pub(super) fn extend_detached_node_roots(&self, roots: &mut HashSet<DomHandle>) {
+        // The OpaqueRange wrapper stores the control's ID, not its wrapper.
+        // Disconnect and finalization both remove the last range's entry.
+        roots.extend(self.controls.borrow().keys().copied());
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.controls.borrow().is_empty()
     }

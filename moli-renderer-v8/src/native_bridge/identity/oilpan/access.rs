@@ -58,12 +58,6 @@ fn current<R>(key: u64, f: impl FnOnce(Option<&Edit>) -> R) -> R {
     }
 }
 
-fn resolve(arena: &mut Arena, id: DomHandle) -> Option<Handle> {
-    let ptr = arena.lookup(id)?;
-    arena.pin(id);
-    Some(ptr)
-}
-
 impl Edit {
     #[inline]
     fn index(id: DomHandle) -> usize {
@@ -84,7 +78,7 @@ impl Edit {
             // records protected by the tree or a temporary pin enter here.
             return unsafe { UnsafePtr::new(ptr) };
         }
-        let record = resolve(&mut self.arena.borrow_mut(), id)?;
+        let record = self.arena.borrow_mut().resolve(id)?;
         // SAFETY: this table lives in the synchronous edit's stack frame.
         *slot = Some((id, unsafe { UnsafePtr::new(&record).unwrap() }));
         Some(record)
@@ -113,7 +107,7 @@ pub(super) fn discard(key: u64, id: DomHandle) {
 pub(super) fn lookup(key: u64, id: DomHandle) -> Option<Handle> {
     current(key, |state| match state {
         Some(edit) => edit.resolve(id),
-        None => with_arena(key, |arena| resolve(arena, id)),
+        None => with_arena(key, |arena| arena.resolve(id)),
     })
 }
 
@@ -166,7 +160,7 @@ impl TreeWriter for Writer<'_> {
     fn resolve(&mut self, id: DomHandle) -> Handle {
         match self.state {
             Some(edit) => edit.resolve(id),
-            None => resolve(&mut self.arena.borrow_mut(), id),
+            None => self.arena.borrow_mut().resolve(id),
         }
         .expect("validated splice endpoint")
     }
@@ -186,7 +180,7 @@ impl TreeWriter for Writer<'_> {
             // dropping the fragment's incoming links, even on disconnected moves.
             self.arena.borrow_mut().protect(record.id, true);
         }
-        store(&mut record.edges.lock()[link as usize], to);
+        store(&mut record.edges.lock().tree[link as usize], to);
         record.id
     }
 
@@ -200,14 +194,14 @@ impl TreeWriter for Writer<'_> {
         // SAFETY: The child was protected before the splice. Only these
         // three slots change together. Acquire the trace lock once.
         let mut edges = unsafe { child.as_ref() }.edges.lock();
-        store(&mut edges[Link::Parent as usize], parent);
+        store(&mut edges.tree[Link::Parent as usize], parent);
         // Insertions start with an unlinked child. No barrier is needed
         // for a sibling slot that remains empty.
         if !self.detached || prev.is_some() {
-            store(&mut edges[Link::Previous as usize], prev);
+            store(&mut edges.tree[Link::Previous as usize], prev);
         }
         if !self.detached || next.is_some() {
-            store(&mut edges[Link::Next as usize], next);
+            store(&mut edges.tree[Link::Next as usize], next);
         }
     }
 }

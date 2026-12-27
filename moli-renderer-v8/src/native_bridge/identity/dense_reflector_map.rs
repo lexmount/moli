@@ -4,8 +4,8 @@ use super::ReflectorId;
 
 /// Stores realm-local wrapper values keyed by store-wide reflector IDs.
 ///
-/// Reflector IDs are allocated monotonically by `BridgeIdentityStore`, while a
-/// V8 context only caches the wrappers materialized in that context. Most
+/// Node and non-node reflectors occupy distinct ID ranges. A V8 context
+/// only caches the wrappers materialized in that context. Most
 /// contexts therefore observe contiguous ID runs, but a late-created or
 /// isolated context can start at a large ID or skip a wide range. The first
 /// observed ID becomes `dense_base`, so it never creates empty slots below

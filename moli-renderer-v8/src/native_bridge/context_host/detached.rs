@@ -14,14 +14,11 @@ impl PageScriptHost {
         self.custom_element_registry_associations
             .contains_key(&node)
             || self.dom_host().shadow_root_handle(node).is_some()
-            || self.dom_host().active_element_raw() == Some(node)
     }
 
     pub(in crate::native_bridge) fn can_collect_detached_elements(&self) -> bool {
         self.context_host_lifecycle.get() == crate::util::ContextHostLifecycle::Active
             && !self.has_unfinished_root_document_parser_stream()
-            && self.element_toggle_events.is_empty()
-            && !self.has_rendering_events()
     }
 
     // Sources that can acquire a handle indirectly, without taking the leaf
@@ -30,16 +27,38 @@ impl PageScriptHost {
         let mut roots = HashSet::new();
         self.range_record_registry
             .extend_detached_node_roots(&mut roots);
+        self.value_ranges.extend_detached_node_roots(&mut roots);
         self.selection_record_registry
             .extend_detached_node_roots(&mut roots);
         self.animation_service
             .extend_detached_node_roots(&mut roots);
+        roots.extend(self.rendering.rendering_events.borrow().node_roots());
         self.bridge.traversal.extend_detached_node_roots(&mut roots);
         self.observers.extend_detached_node_roots(&mut roots);
         self.backend_node_registry
             .borrow()
             .extend_detached_node_roots(&mut roots);
         self.extend_pointer_capture_node_roots(&mut roots);
+        // These owners are temporary. Rebuild their roots each turn so
+        // completing a task releases its nodes without another tree edit.
+        roots.extend(self.dom_host().active_element_raw());
+        roots.extend(self.synthetic_clicks_in_progress.iter().copied());
+        roots.extend(self.pending_slotchange_slots.iter().copied());
+        roots.extend(self.deferred_slotchange_slots.iter().copied());
+        roots.extend(
+            self.element_toggle_events
+                .iter()
+                .flat_map(|task| task.payload().node_roots()),
+        );
+        roots.extend(self.constructing_form_data_forms.iter().copied());
+        roots.extend(self.active_form_submission_forms.iter().copied());
+        roots.extend(self.pending_form_submission_child_targets.keys().copied());
+        if let Some(commit) = &self.pending_text_control_change_commit {
+            roots.insert(commit.handle);
+        }
+        if let Some((submitter, _, _)) = self.active_image_submitter_coordinate {
+            roots.insert(submitter);
+        }
         roots.extend(
             self.user_interaction_tasks
                 .iter()
@@ -48,12 +67,10 @@ impl PageScriptHost {
                     _ => None,
                 }),
         );
-        roots.extend(
-            self.popover_focus_restore_targets
-                .values()
-                .flatten()
-                .copied(),
-        );
+        for (&popover, &target) in &self.popover_focus_restore_targets {
+            roots.insert(popover);
+            roots.extend(target);
+        }
         #[cfg(feature = "devtools")]
         roots.extend(self.mouse_input.presses.values().copied());
         roots
@@ -72,16 +89,25 @@ impl PageScriptHost {
             return;
         }
         self.dom_host_mut().retire_detached_element_leaves(nodes);
-        self.clear_retired_element_layout(nodes);
+        self.clear_retired_node_caches(nodes);
     }
 
     pub(in crate::native_bridge) fn retire_detached_subtree(&mut self, nodes: &[DomHandle]) {
         self.dom_host_mut().retire_detached_element_subtree(nodes);
-        self.clear_retired_element_layout(nodes);
+        self.clear_retired_node_caches(nodes);
     }
 
-    pub(in crate::native_bridge) fn clear_retired_element_layout(&mut self, nodes: &[DomHandle]) {
+    pub(in crate::native_bridge) fn clear_retired_node_caches(&mut self, nodes: &[DomHandle]) {
+        // Past names are only observable while the item still belongs to
+        // its form. Forget stale IDs without turning this cache into a root.
+        if !self.form_past_named_items.is_empty() {
+            let dead: HashSet<_> = nodes.iter().copied().collect();
+            self.form_past_named_items
+                .retain(|(form, _), item| !dead.contains(form) && !dead.contains(item));
+        }
         for node in nodes {
+            self.bridge.identity.retire_node_reflector(*node);
+            self.character_data_utf16_overrides.remove(node);
             self.layout_rect_cache.get_mut().remove(node);
             self.layout_flow_top_cache.get_mut().remove(node);
             self.layout_mock_rendered_element_cache

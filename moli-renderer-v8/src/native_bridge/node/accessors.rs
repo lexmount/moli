@@ -227,17 +227,19 @@ fn node_tree_relation_getter<'s>(
         rv.set_null();
         return;
     };
-    let dom = unsafe { &*node.runtime_ptr }.dom_host();
-    let related = dom.node(node.handle).and_then(|node| match relation {
-        NodeTreeRelation::Parent => node.parent_node(),
-        NodeTreeRelation::ParentElement => node
-            .parent_node()
-            .filter(|parent| dom.node(*parent).is_some_and(Node::is_element)),
-        NodeTreeRelation::FirstChild => node.first_child(),
-        NodeTreeRelation::LastChild => node.last_child(),
-        NodeTreeRelation::PreviousSibling => node.prev_sibling(),
-        NodeTreeRelation::NextSibling => node.next_sibling(),
-    });
+    let related = unsafe { &*node.runtime_ptr }
+        .read_receiver_node(scope, args.this(), node.handle, |node| {
+            match relation {
+                NodeTreeRelation::Parent => node.parent(),
+                NodeTreeRelation::ParentElement => node.parent().filter(|p| p.value().is_element()),
+                NodeTreeRelation::FirstChild => node.first_child(),
+                NodeTreeRelation::LastChild => node.last_child(),
+                NodeTreeRelation::PreviousSibling => node.previous_sibling(),
+                NodeTreeRelation::NextSibling => node.next_sibling(),
+            }
+            .map(|target| target.id())
+        })
+        .flatten();
     set_wrapped_handle_or_null_for_receiver(scope, &mut rv, node.runtime_ptr, args.this(), related);
 }
 
@@ -335,13 +337,15 @@ pub(in crate::native_bridge) fn node_text_content_getter_function<'s>(
     };
     let units = match node {
         NativeNodeReference::Attr(attr) => Some(attr.value(scope).utf16_units().into_owned()),
-        NativeNodeReference::Tree { node, .. } => {
+        NativeNodeReference::Tree { node, object } => {
             let runtime = unsafe { &*node.runtime_ptr };
             runtime
-                .dom_host()
-                .node(node.handle)
-                .filter(|node| !node.is_document() && node.as_document_type().is_none())
-                .map(|_| runtime.text_content_utf16_units(node.handle))
+                .read_receiver_node(scope, object, node.handle, |root| {
+                    let value = root.value();
+                    (!value.is_document() && value.as_document_type().is_none())
+                        .then(|| runtime.text_content_from_node(root))
+                })
+                .flatten()
         }
     };
     match units.and_then(|units| v8_string_from_utf16_units(scope, &units)) {
