@@ -395,18 +395,12 @@ impl DomHost {
             self.slot_assignment_snapshots_for_inserted_shadow_tree_slots(parent, &inserted_roots);
         let previous_shadow_root = self.containing_shadow_root(child);
         let focus_before_insert = self.focus_before_tree_change(parent, &inserted_roots);
-        let candidate_changes = if is_atomic_move {
-            self.dom
-                .insert_before_preserving_state_with_stylesheet_candidate_changes(
-                    parent,
-                    child,
-                    reference_child,
-                )
-        } else {
-            self.dom
-                .insert_before_with_stylesheet_candidate_changes(parent, child, reference_child)
-        };
-        if let Some(candidate_changes) = candidate_changes {
+        if let Some(changes) = self.dom.insert_before_with_owner_lifecycle_changes(
+            parent,
+            child,
+            reference_child,
+            is_atomic_move,
+        ) {
             if inserted_fragment_children.is_empty()
                 && self.node(child).is_some_and(Node::is_document_fragment)
             {
@@ -502,7 +496,10 @@ impl DomHost {
             }
             let mut effects =
                 self.tree_insertion_effects(parent, child, &inserted_fragment_children);
-            effects.extend_stylesheet_candidate_changes(candidate_changes);
+            if let Some(document) = changes.changed_language_document {
+                effects.mark_document_language_change(document);
+            }
+            effects.extend_stylesheet_candidate_changes(changes.stylesheet_candidates);
             effects.extend_stylesheet_owner_changes(shadow_stylesheet_owner_changes);
             if single_child_was_connected_before_insert && !self.is_connected(child) {
                 effects.mark_disconnected_root(child);

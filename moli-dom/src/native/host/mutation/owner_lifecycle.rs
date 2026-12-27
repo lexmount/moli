@@ -9,8 +9,9 @@ enum StylesheetCandidateRegistryMutation {
 }
 
 #[derive(Default)]
-pub(in crate::native::host) struct OwnerLifecycleChanges {
-    stylesheet_candidates: StylesheetCandidateChanges,
+pub(in crate::native) struct OwnerLifecycleChanges {
+    pub(super) changed_language_document: Option<NativeNodeId>,
+    pub(super) stylesheet_candidates: StylesheetCandidateChanges,
     stylesheet_owners: Vec<NativeNodeId>,
     contains_base_state_owner: bool,
 }
@@ -21,6 +22,9 @@ impl OwnerLifecycleChanges {
             .merge(other.stylesheet_candidates);
         self.stylesheet_owners.extend(other.stylesheet_owners);
         self.contains_base_state_owner |= other.contains_base_state_owner;
+        self.changed_language_document = self
+            .changed_language_document
+            .or(other.changed_language_document);
     }
 }
 
@@ -77,38 +81,6 @@ impl NativeDom {
             self.update_top_layer(owner_document, handle, modal);
         }
         did_change
-    }
-
-    pub(crate) fn insert_before_with_stylesheet_candidate_changes(
-        &mut self,
-        parent: NativeNodeId,
-        child: NativeNodeId,
-        reference_child: Option<NativeNodeId>,
-    ) -> Option<StylesheetCandidateChanges> {
-        self.insert_before_with_stylesheet_candidate_changes_and_registration(
-            parent,
-            child,
-            reference_child,
-            true,
-            false,
-        )
-        .map(|changes| changes.stylesheet_candidates)
-    }
-
-    pub(crate) fn insert_before_preserving_state_with_stylesheet_candidate_changes(
-        &mut self,
-        parent: NativeNodeId,
-        child: NativeNodeId,
-        reference_child: Option<NativeNodeId>,
-    ) -> Option<StylesheetCandidateChanges> {
-        self.insert_before_with_stylesheet_candidate_changes_and_registration(
-            parent,
-            child,
-            reference_child,
-            true,
-            true,
-        )
-        .map(|changes| changes.stylesheet_candidates)
     }
 
     /// The complete fragment passed preflight. Its children are already
@@ -169,12 +141,11 @@ impl NativeDom {
         )
     }
 
-    fn insert_before_with_stylesheet_candidate_changes_and_registration(
+    pub(in crate::native) fn insert_before_with_owner_lifecycle_changes(
         &mut self,
         parent: NativeNodeId,
         child: NativeNodeId,
         mut reference_child: Option<NativeNodeId>,
-        commit_candidate_registration: bool,
         is_atomic_move: bool,
     ) -> Option<OwnerLifecycleChanges> {
         if !self.can_have_children(parent)
@@ -234,16 +205,13 @@ impl NativeDom {
                 }
                 changes
             };
-            if commit_candidate_registration
-                && let Some(tree_scope) = self.stylesheet_candidate_tree_scope_for_node(parent)
-            {
+            if let Some(tree_scope) = self.stylesheet_candidate_tree_scope_for_node(parent) {
                 self.register_stylesheet_candidates(
                     tree_scope,
                     changes.stylesheet_candidates.registered(),
                 );
             }
-            if commit_candidate_registration
-                && changes.contains_base_state_owner
+            if changes.contains_base_state_owner
                 && let Some(document) = self.document_tree_owner(parent)
             {
                 self.process_base_element(document, false);
@@ -255,7 +223,7 @@ impl NativeDom {
             parent,
             child,
             reference_child,
-            commit_candidate_registration,
+            true,
             is_atomic_move,
         ))
     }
@@ -680,6 +648,9 @@ impl NativeDom {
                 StylesheetCandidateRegistryMutation::Register
             ) {
                 self.process_meta_referrer(handle);
+                if let Some(document) = self.process_meta_language(handle) {
+                    traversal.changes.changed_language_document = Some(document);
+                }
             }
             stack.extend(self.child_ids_reversed(handle).map(|child| {
                 (

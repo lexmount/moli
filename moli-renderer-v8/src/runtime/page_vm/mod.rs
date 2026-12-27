@@ -4805,11 +4805,6 @@ impl PageVm {
                 crate::runtime::phase_one::main_document_parser_scripting_enabled(env),
             );
         }
-        {
-            let fallback = env.document_default_language.as_deref();
-            let dom_host = page_vm.vm_mut().document_runtime.dom_host_mut();
-            crate::document_language::sync_document_default_language_from_meta(dom_host, fallback);
-        }
         page_vm
             .vm_mut()
             .set_wpt_extensions_enabled(env.wpt_extensions_enabled)?;

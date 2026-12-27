@@ -7,6 +7,7 @@ use url::Url;
 use super::{DomStringValue, NativeDom, NativeNodeId};
 
 mod base_url;
+mod language;
 mod referrer_policy;
 
 #[cfg(test)]
@@ -85,6 +86,8 @@ struct DocumentMetadata {
 // Document identity. Only a whole-arena snapshot may copy them unchanged.
 #[derive(Debug, Clone, Default)]
 struct DocumentArenaState {
+    // A new Document processes its own meta elements in delivery order.
+    pragma_default_language: Option<Box<str>>,
     source_response_status: Option<u16>,
     is_inert_template_document: bool,
     associated_inert_template_document: Option<NativeNodeId>,
@@ -222,6 +225,13 @@ impl Document {
     }
 
     pub fn default_language(&self) -> Option<&str> {
+        self.arena_state
+            .pragma_default_language
+            .as_deref()
+            .or_else(|| self.response_language())
+    }
+
+    pub(super) fn response_language(&self) -> Option<&str> {
         self.metadata.default_language.as_deref()
     }
 

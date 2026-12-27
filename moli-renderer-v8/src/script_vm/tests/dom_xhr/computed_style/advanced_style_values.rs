@@ -1173,6 +1173,72 @@ fn html_presentational_hints_read_only_null_namespace_attributes() {
 }
 
 #[test]
+fn content_language_persists_after_removal_and_updates_existing_styles_on_reinsertion() {
+    let mut vm = new_parsed_test_vm(
+        "https://language-style.test/",
+        r#"<!doctype html><meta http-equiv="Content-Language" content="de">
+           <style>span:lang(de) { color: blue } span:lang(fr) { color: red }</style>
+           <body><span>Text</span>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const meta = document.querySelector('meta');
+  const span = document.querySelector('span');
+  const read = () => [span.matches(':lang(de)'), getComputedStyle(span).color];
+  const values = [read()];
+  meta.remove();
+  meta.content = 'fr';
+  values.push(read());
+  document.head.append(meta);
+  values.push(read());
+  meta.remove();
+  values.push(read());
+  return JSON.stringify(values);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"[[true,"rgb(0, 0, 255)"],[true,"rgb(0, 0, 255)"],[false,"rgb(255, 0, 0)"],[false,"rgb(255, 0, 0)"]]"#
+    );
+}
+
+#[test]
+fn content_language_updates_when_scripts_populate_a_connected_meta() {
+    let mut vm = new_parsed_test_vm(
+        "https://language-style.test/",
+        r#"<!doctype html><style>span:lang(fr) { color: red }</style><body><span>Text</span>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+(() => {
+  const span = document.querySelector('span');
+  const meta = document.head.appendChild(document.createElement('meta'));
+  const read = () => span.matches(':lang(fr)') && getComputedStyle(span).color === 'rgb(255, 0, 0)';
+  const values = [read()];
+  meta.content = 'fr';
+  values.push(read());
+  meta.httpEquiv = 'content-language';
+  values.push(read());
+  meta.content = 'de';
+  values.push(span.matches(':lang(de)') && getComputedStyle(span).color === 'rgb(0, 0, 0)');
+  meta.content = 'fr';
+  meta.removeAttribute('content');
+  values.push(read());
+  return values.join();
+})()
+"#
+        )
+        .unwrap(),
+        "false,false,true,true,true"
+    );
+}
+
+#[test]
 fn language_mutations_use_only_xml_and_supported_null_namespaces() {
     let mut vm = new_parsed_test_vm(
         "https://language-style-mutation.test/",

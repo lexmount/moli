@@ -10,6 +10,7 @@ pub struct DomStyleInvalidationInputs {
     pub(super) child_list_mutations: Vec<DomChildListMutation>,
     pub(super) character_data_mutations: Vec<DomHandle>,
     focus_state_changes: ThinVec<DomFocusStateChange>,
+    document_language_changes: ThinVec<DomHandle>,
 }
 
 impl DomStyleInvalidationInputs {
@@ -27,6 +28,10 @@ impl DomStyleInvalidationInputs {
 
     pub fn focus_state_changes(&self) -> &[DomFocusStateChange] {
         &self.focus_state_changes
+    }
+
+    pub fn document_language_changes(&self) -> &[DomHandle] {
+        &self.document_language_changes
     }
 
     fn mark_character_data_mutation(&mut self, target: DomHandle) {
@@ -49,6 +54,9 @@ impl DomStyleInvalidationInputs {
 
     pub(super) fn merge(&mut self, other: Self) {
         self.focus_state_changes.extend(other.focus_state_changes);
+        for document in other.document_language_changes {
+            self.mark_document_language_change(document);
+        }
         for mutation in other.attribute_mutations {
             self.push_attribute_mutation(mutation);
         }
@@ -59,9 +67,23 @@ impl DomStyleInvalidationInputs {
             self.push_child_list_mutation(mutation);
         }
     }
+
+    fn mark_document_language_change(&mut self, document: DomHandle) {
+        if !self.document_language_changes.contains(&document) {
+            self.document_language_changes.push(document);
+        }
+    }
 }
 
 impl DomMutationEffects {
+    pub(in crate::native::host::mutation) fn mark_document_language_change(
+        &mut self,
+        document: DomHandle,
+    ) {
+        self.changed = true;
+        self.style.mark_document_language_change(document);
+    }
+
     pub(in crate::native::host) fn extend_focus_state_changes(
         &mut self,
         changes: Vec<DomFocusStateChange>,
