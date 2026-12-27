@@ -656,6 +656,9 @@ fn catalog_subclasses_share_native_checks_with_dynamic_extensions() {
     let scope = &mut v8::ContextScope::new(scope, context);
     catalog::CATALOG.install(scope, []).unwrap();
     let leaf = v8::Object::new(scope);
+    // Refine the same private slot, then verify that an unrelated type
+    // cannot replace the registered identity.
+    catalog::Root::DESCRIPTOR.initialize(scope, leaf).unwrap();
     catalog::Leaf::DESCRIPTOR.initialize(scope, leaf).unwrap();
     assert!(catalog::Parent::is_instance(scope, leaf));
     assert!(!catalog::Sibling::is_instance(scope, leaf));
@@ -693,6 +696,7 @@ fn catalog_subclasses_share_native_checks_with_dynamic_extensions() {
     initialize_web_api_object(scope, unpublished, "Unpublished").unwrap();
     assert!(!catalog::Root::is_instance(scope, unpublished));
     assert!(catalog::Other::DESCRIPTOR.initialize(scope, leaf).is_err());
+    assert!(catalog::Leaf::is_instance(scope, leaf));
 }
 
 #[test]
