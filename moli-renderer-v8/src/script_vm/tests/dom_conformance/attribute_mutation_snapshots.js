@@ -236,6 +236,29 @@
       );
       observer.disconnect();
     }
+    for (const [index, value] of values.entries()) {
+      const lateName = `${name}-late-${index}`,
+        lateCallbacks = [];
+      const e = w.document.createElement(lateName);
+      e.setAttribute('data-value', value);
+      e.setAttributeNS('urn:values', 'v:data-value', value);
+      const Late = w.Function(
+        'callbacks',
+        `return class extends HTMLElement {
+        static observedAttributes = ['data-value'];
+        attributeChangedCallback(...args) { callbacks.push(args); }
+      }`,
+      )(lateCallbacks);
+      w.customElements.define(lateName, Late);
+      w.customElements.upgrade(e);
+      check(
+        `${realm}/upgrade/${index}/initial snapshots`,
+        () =>
+          lateCallbacks.length === 2 &&
+          equal(lateCallbacks[0], ['data-value', null, value, null]) &&
+          equal(lateCallbacks[1], ['data-value', null, value, 'urn:values']),
+      );
+    }
   }
   const failed = checks.find((row) => !row.passed);
   if (failed) throw new Error(JSON.stringify(failed));
