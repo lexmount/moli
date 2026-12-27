@@ -591,7 +591,6 @@ fn svg_solver_counts_text_ranges_without_font_layout() {
 #[test]
 fn filter_primitive_lengths_preserve_the_input_region_for_missing_axes() {
     let mut source = TestSource::default();
-    let consumer = source.element(None, "rect", &[]);
     let filter = source.element(
         None,
         "filter",
@@ -601,8 +600,7 @@ fn filter_primitive_lengths_preserve_the_input_region_for_missing_axes() {
     source.element(Some(filter), "feOffset", &[("y", "10%")]);
     let filter = super::filter::svg_filter(
         &source,
-        consumer,
-        "url(#fx)",
+        filter,
         SvgViewport::new(300.0, 150.0),
         moli_svg::SvgGeometryBox {
             x: 10.0,

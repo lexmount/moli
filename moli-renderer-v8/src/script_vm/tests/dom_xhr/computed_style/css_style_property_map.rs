@@ -530,3 +530,26 @@ fn css_style_property_maps_preserve_repeated_grid_tracks_on_writeback() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn css_style_property_maps_retain_filter_urls_in_mixed_lists() {
+    let mut vm = new_parsed_test_vm("https://style-map.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.createElement("div");
+  for (const name of ["filter", "backdrop-filter"]) {
+    const value = CSSStyleValue.parse(name, "url(filters.svg#fx) blur(2px)");
+    el.attributeStyleMap.set(name, value);
+    const stored = String(el.attributeStyleMap.get(name));
+    if (!stored.includes("filters.svg#fx") || !stored.endsWith(" blur(2px)")) return name;
+    if (CSS.supports(name, "url(a), blur(2px)")) return "comma";
+  }
+  return true;
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
