@@ -56,6 +56,17 @@
               derived instanceof Derived &&
               derived instanceof C,
           );
+          const explicit = [Object.create(null), new Proxy({}, {})];
+          for (const [i, prototype] of explicit.entries()) {
+            const N = new Proxy(w.Function(), {
+              get(target, key, receiver) {
+                if (key === 'prototype') return prototype;
+                return Reflect.get(target, key, receiver);
+              },
+            });
+            const value = Reflect.construct(C, args(w), N);
+            check(`${realm}/${name}/explicit-${i}`, Object.getPrototypeOf(value) === prototype);
+          }
         } catch (error) {
           check(`${realm}/${name}/setup`, false, String(error));
         }
