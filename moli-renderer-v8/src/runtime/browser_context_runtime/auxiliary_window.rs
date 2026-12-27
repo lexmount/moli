@@ -13,6 +13,7 @@ struct AuxiliaryWindowState {
     id: u64,
     closed: AtomicBool,
     is_popup: AtomicBool,
+    initial_viewport: Option<moli_page_types::ViewportSurface>,
     frame_sandbox: crate::document_runtime::DocumentSandboxPolicy,
 }
 
@@ -20,11 +21,13 @@ impl RendererAuxiliaryWindow {
     pub(super) fn new(
         id: u64,
         frame_sandbox: crate::document_runtime::DocumentSandboxPolicy,
+        initial_viewport: Option<moli_page_types::ViewportSurface>,
     ) -> Self {
         Self(Arc::new(AuxiliaryWindowState {
             id,
             closed: AtomicBool::new(false),
             is_popup: AtomicBool::new(false),
+            initial_viewport,
             frame_sandbox,
         }))
     }
@@ -45,6 +48,11 @@ impl RendererAuxiliaryWindow {
 
     pub(crate) fn set_is_popup(&self, is_popup: bool) {
         self.0.is_popup.store(is_popup, Ordering::Release);
+    }
+
+    /// The surface staged by window.open before the browser adopts the Page.
+    pub fn initial_viewport(&self) -> Option<moli_page_types::ViewportSurface> {
+        self.0.initial_viewport
     }
 
     pub(crate) fn frame_sandbox(&self) -> crate::document_runtime::DocumentSandboxPolicy {
