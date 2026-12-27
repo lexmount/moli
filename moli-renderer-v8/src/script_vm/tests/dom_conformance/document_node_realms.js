@@ -18,6 +18,7 @@
           new owner.Document() : new owner.DOMParser().parseFromString('<r/>', 'application/xml');
         const prefix = `${ci}/${oi}/${flavor}`;
         const kinds = ['Text', 'Comment', 'DocumentFragment', 'ProcessingInstruction'];
+        if (!['live', 'html'].includes(flavor)) kinds.push('CDATASection');
         for (const kind of kinds) {
           const ctor = owner[kind], proto = ctor.prototype;
           const make = () => {
@@ -27,6 +28,7 @@
               case 'Comment': return methods.createComment.call(doc, data);
               case 'DocumentFragment': return methods.createDocumentFragment.call(doc);
               case 'ProcessingInstruction': return methods.createProcessingInstruction.call(doc, 'target', data);
+              case 'CDATASection': return methods.createCDATASection.call(doc, data);
             }
           };
           check(`${prefix}/${kind}/prototype`, () => Object.getPrototypeOf(make()) === proto);
