@@ -41,7 +41,7 @@ pub(super) fn bind_unit<'s>(
     unit: Unit,
 ) -> v8::Local<'s, v8::Object> {
     let scope = &mut v8::ContextScope::new(scope, realm);
-    values::unit_value(scope, unit.value, unit.unit)
+    values::unit_value(scope, unit.value, &unit.unit)
 }
 
 fn intern<'s>(

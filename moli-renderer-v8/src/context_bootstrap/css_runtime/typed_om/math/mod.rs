@@ -151,7 +151,7 @@ pub(super) fn numberish_in_realm<'s>(
     // and its exceptions; an author Proxy does not inherit the target's brand.
     let number = f64::from(webidl::convert::<webidl::Double>(scope, value, context)?);
     let scope = &mut v8::ContextScope::new(scope, realm);
-    Ok(values::unit_value(scope, number, "number".into()))
+    Ok(values::unit_value(scope, number, "number"))
 }
 
 fn numberish_arguments<'s>(
