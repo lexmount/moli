@@ -62,6 +62,16 @@ fn markdown_keeps_panel_text_when_the_shadow_wrapper_hides_it() -> Result<()> {
 }
 
 #[test]
+fn markdown_keeps_panel_text_beside_a_visible_toggle() -> Result<()> {
+    let html = r#"<x-panel role="tabpanel">
+        <template shadowrootmode="open"><slot name="toggle"></slot><div hidden><slot></slot></div></template>
+        <button slot="toggle"><span>Show</span></button><p>Business details</p>
+    </x-panel>"#;
+    assert_markdown_dump(html, "Show\n\nBusiness details", &[])?;
+    assert_markdown_dump(html, "Business details", &["--strip-mode", "ui"])
+}
+
+#[test]
 fn data_tables_dump_gfm_markdown_with_and_without_layout() -> Result<()> {
     for args in [&[][..], &["--layout"][..]] {
         assert_markdown_dump(
