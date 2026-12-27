@@ -54,6 +54,22 @@
       ctx.restore();
       return !ctx.isPointInPath(1, 1) && ctx.isPointInPath(6, 1);
     });
+    check('reset restores an unbounded clip', () => {
+      fresh();
+      ctx.beginPath();
+      clip();
+      ctx.reset();
+      paint('lime');
+      return is(6, 6, green);
+    });
+    check('dimension reset restores an unbounded clip', () => {
+      fresh();
+      ctx.beginPath();
+      clip();
+      canvas.width = 8;
+      paint('lime');
+      return is(6, 6, green);
+    });
     return rows;
   };
   const child = document.getElementById('child').contentWindow;
