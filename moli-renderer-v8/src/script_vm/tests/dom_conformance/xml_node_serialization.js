@@ -39,6 +39,8 @@
             check(prefix+`/borrowed-${calleeName}`,()=>method.call(receiver,element),outer);
             check(prefix+`/borrowed-${calleeName}-attr`,()=>method.call(receiver,attr),attribute(value));
           }
+          element.removeAttributeNode(attr);
+          check(prefix+'/removed-attr',()=>serializer.serializeToString(attr),attribute(value));
         }
       }
     }
