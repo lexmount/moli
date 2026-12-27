@@ -208,7 +208,8 @@ fn apply_media_subresource_terminal(
             && host.manages_video(media_handle)
             && let Some(response) = _response
         {
-            if crate::network_host::is_mp4_video_response(response) {
+            if crate::network_host::is_mp4_video_response(response.body_bytes(), &response.headers)
+            {
                 if host.start_buffered_video(
                     scope,
                     media_handle,

@@ -30,6 +30,106 @@ fn readding_an_existing_cue_repositions_it_among_equal_time_peers() {
 }
 
 #[tokio::test]
+async fn large_local_media_data_url_is_bounded_only_in_network_diagnostics() {
+    use crate::types::{ScriptNetworkOutputItem, SubresourceNetworkOutcome};
+
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_test_vm_with_loader("https://media.test/", &loader);
+    vm.document_runtime
+        .dom_host_mut()
+        .reset_html_document_shell();
+    assert_eq!(
+        vm.eval(
+            r#"
+            const audio = document.createElement('audio');
+            const source = 'data:audio/ogg;base64,' + 'AAAA'.repeat(512 * 1024);
+            audio.src = source;
+            document.body.appendChild(audio);
+            audio.src === source
+        "#
+        )
+        .unwrap(),
+        "true"
+    );
+    let report = vm._context_host.borrow_mut().take_network_output();
+    let Some(ScriptNetworkOutputItem::SubresourceNetworkRecord(record)) =
+        report.into_items().next()
+    else {
+        panic!("missing local audio request");
+    };
+    let SubresourceNetworkOutcome::Success {
+        response_body,
+        final_url,
+        ..
+    } = record.outcome()
+    else {
+        panic!("local audio load failed");
+    };
+    assert_eq!(record.url().as_str(), "data:audio/ogg;base64,...");
+    assert_eq!(record.url(), final_url);
+    assert_eq!(response_body.len(), 3 * 512 * 1024);
+    assert!(!response_body.is_captured());
+}
+
+#[tokio::test]
+async fn local_media_rebinding_keeps_inspector_captures_out_of_page_history() {
+    use crate::types::{ScriptNetworkOutputItem, SubresourceNetworkOutcome};
+
+    let client = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    for (retain, limit) in [(false, 0), (false, 3), (true, 0)] {
+        let loader = ResourceRequestClient::from_browser_resource_runtime_with_page_network_policy(
+            client.browser_resource_runtime(),
+            client
+                .page_network_policy()
+                .with_local_media_response_bodies(retain),
+        );
+        let subscription = loader.page_network_policy().network_event_subscription();
+        subscription.set_enabled(limit > 0);
+        subscription.set_response_body_limit(limit);
+        let mut vm = new_storage_test_vm_with_loader("https://media.test/", &loader);
+        vm.document_runtime
+            .dom_host_mut()
+            .reset_html_document_shell();
+        vm.eval(
+            r#"
+            const video = document.createElement('video');
+            document.body.appendChild(video);
+            const blob = new Blob([new Uint8Array([0, 1, 255])], {type: 'video/webm'});
+            for (let i = 0; i < 8; ++i) {
+                video.src = URL.createObjectURL(blob);
+                URL.revokeObjectURL(video.src);
+            }
+            video.src = 'data:video/webm;base64,AAH/';
+        "#,
+        )
+        .unwrap();
+        let report = vm._context_host.borrow_mut().take_network_output();
+        let mut loads = 0;
+        for item in report.into_items() {
+            let ScriptNetworkOutputItem::SubresourceNetworkRecord(record) = item else {
+                continue;
+            };
+            let SubresourceNetworkOutcome::Success {
+                response_body,
+                final_url,
+                ..
+            } = record.outcome()
+            else {
+                panic!("local media load failed");
+            };
+            assert_eq!(record.url(), final_url);
+            assert_eq!(response_body.len(), 3);
+            assert_eq!(response_body.is_captured(), retain);
+            if retain {
+                assert_eq!(response_body.materialize_bytes().unwrap(), [0, 1, 255]);
+            }
+            loads += 1;
+        }
+        assert_eq!(loads, 9);
+    }
+}
+
+#[tokio::test]
 async fn media_cue_state_and_list_updates_ignore_author_getters() {
     use base64::Engine;
 

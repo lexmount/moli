@@ -195,20 +195,34 @@ struct RendererOutputTransportBudgetState {
 }
 
 impl RendererOutputTransportBudgetState {
+    fn available_bytes(&self, class: RendererOutputTransportAdmissionClass) -> usize {
+        let remaining = self
+            .limits
+            .max_pending_bytes
+            .saturating_sub(self.diagnostics.pending_bytes)
+            .min(self.limits.max_message_bytes);
+        match class {
+            RendererOutputTransportAdmissionClass::Essential => remaining,
+            RendererOutputTransportAdmissionClass::Observation => remaining.min(
+                self.limits
+                    .max_observation_bytes
+                    .saturating_sub(self.diagnostics.pending_observation_bytes),
+            ),
+        }
+    }
+
     fn reserve(
         &mut self,
         class: RendererOutputTransportAdmissionClass,
         residence: RendererOutputResidenceIdentity,
         bytes: usize,
     ) -> bool {
-        if self.diagnostics.terminal || bytes > self.limits.max_message_bytes {
+        if self.diagnostics.terminal || bytes > self.available_bytes(class) {
             return false;
         }
         let next_messages = self.diagnostics.pending_messages.saturating_add(1);
         let next_bytes = self.diagnostics.pending_bytes.saturating_add(bytes);
-        if next_messages > self.limits.max_pending_messages
-            || next_bytes > self.limits.max_pending_bytes
-        {
+        if next_messages > self.limits.max_pending_messages {
             return false;
         }
         if class == RendererOutputTransportAdmissionClass::Observation {
@@ -220,9 +234,7 @@ impl RendererOutputTransportBudgetState {
                 .diagnostics
                 .pending_observation_bytes
                 .saturating_add(bytes);
-            if next_observation_messages > self.limits.max_observation_messages
-                || next_observation_bytes > self.limits.max_observation_bytes
-            {
+            if next_observation_messages > self.limits.max_observation_messages {
                 return false;
             }
             self.diagnostics.pending_observation_messages = next_observation_messages;
@@ -390,7 +402,7 @@ impl RendererOutputTransportSender {
         &self,
         message: RendererOutputTransportMessage,
     ) -> Result<(), RendererOutputTransportSendError> {
-        let message = match message {
+        let mut message = match message {
             RendererOutputTransportMessage::Publication(mut publication)
                 if self.desktop_downloads =>
             {
@@ -403,8 +415,22 @@ impl RendererOutputTransportSender {
         let _send_order = self.shared.send_order.lock();
         let class = message.admission_class();
         let residence = message.residence();
-        let bytes = message.transport_charge_bytes();
-        let admitted = self.shared.budget.lock().reserve(class, residence, bytes);
+        let mut bytes = message.transport_charge_bytes();
+        let mut budget = self.shared.budget.lock();
+        let limit = budget.available_bytes(class);
+        if !budget.diagnostics.terminal
+            && bytes > limit
+            && let RendererOutputTransportMessage::Publication(publication) = &mut message
+        {
+            // Hold send_order across eviction, but let the reader release
+            // reservations while we drop captures and recompute the charge.
+            drop(budget);
+            publication.evict_local_media_captures(bytes - limit);
+            bytes = publication.transport_charge_bytes();
+            budget = self.shared.budget.lock();
+        }
+        let admitted = budget.reserve(class, residence, bytes);
+        drop(budget);
         if !admitted {
             self.terminate();
             return Err(RendererOutputTransportSendError { message });
@@ -643,6 +669,83 @@ mod tests {
             records,
         )
         .into()
+    }
+
+    #[tokio::test]
+    async fn local_media_burst_evicts_only_the_oldest_capture_needed_for_admission() {
+        use crate::runtime::RendererDocumentLifecycleJournalHandle;
+        use moli_page_types::{
+            ScriptNetworkOutputItem, SubresourceNetworkOutcome, SubresourceNetworkRecord,
+            SubresourceResourceType,
+        };
+
+        let page = PageId::new_for_testing(1);
+        let stream = RendererOutputStreamIdentity::new_page_for_protocol_test(page);
+        let source_document = RendererDocumentLifecycleJournalHandle::new_initial(page).identity();
+        let records = (0..3)
+            .map(|id| {
+                let url = url::Url::parse(&format!("blob:null/{id}")).unwrap();
+                let record = SubresourceNetworkRecord::success(
+                    None,
+                    "about:blank".parse().unwrap(),
+                    url.clone(),
+                    "GET".to_owned(),
+                    Default::default(),
+                    None,
+                    SubresourceResourceType::Video,
+                    None,
+                    vec![],
+                    url,
+                    200,
+                    vec![],
+                    "x".repeat(4096),
+                    vec![],
+                );
+                RendererOutputRecord::new_for_test(RendererOutputItem::Observation(
+                    RendererProtocolObservation::Network {
+                        source_document,
+                        item: ScriptNetworkOutputItem::SubresourceNetworkRecord(Box::new(record)),
+                    },
+                ))
+            })
+            .collect();
+        let batch = RendererOutputPublication::new_for_test(
+            RendererOutputCursor::new_for_test(stream, 1),
+            records,
+        );
+        let mut limits = test_limits();
+        limits.max_observation_messages = 2;
+        limits.max_observation_bytes = batch.transport_charge_bytes() + 1024;
+        let (sender, mut receiver) = renderer_output_transport_channel_with_limits(limits);
+        // The batch alone fits. An earlier publication still owns 4 KiB.
+        let earlier = publication(1, vec![observation_record(1)]);
+        sender.send(earlier.clone()).unwrap();
+        sender.send(batch.clone().into()).unwrap();
+        assert!(sender.diagnostics().pending_observation_bytes <= limits.max_observation_bytes);
+        assert_eq!(receiver.recv().await, Some(earlier));
+        let Some(RendererOutputTransportMessage::Publication(delivered)) = receiver.recv().await
+        else {
+            panic!("local media must not terminate the transport");
+        };
+        assert_eq!(delivered.cursor(), batch.cursor());
+        assert_eq!(delivered.records().len(), 3);
+        for (index, record) in delivered.records().iter().enumerate() {
+            let RendererOutputItem::Observation(RendererProtocolObservation::Network {
+                item: ScriptNetworkOutputItem::SubresourceNetworkRecord(network),
+                ..
+            }) = record.item()
+            else {
+                panic!("expected media observation")
+            };
+            assert_eq!(network.url().as_str(), format!("blob:null/{index}"));
+            let SubresourceNetworkOutcome::Success { response_body, .. } = network.outcome() else {
+                panic!("expected a successful media load");
+            };
+            assert_eq!(response_body.len(), 4096);
+            assert_eq!(response_body.is_captured(), index != 0);
+        }
+        assert_eq!(sender.diagnostics().pending_bytes, 0);
+        assert!(!sender.diagnostics().terminal);
     }
 
     #[tokio::test]
