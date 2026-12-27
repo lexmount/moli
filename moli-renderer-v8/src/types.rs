@@ -341,9 +341,14 @@ impl PendingWindowFetchContinuation {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct ImageRequestKey {
+    fetch: ImageFetchKey,
+    density_bits: u64,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(super) struct ImageFetchKey {
     url: String,
     cors_mode: ImageRequestCorsMode,
-    density_bits: u64,
 }
 
 impl ImageRequestKey {
@@ -354,20 +359,21 @@ impl ImageRequestKey {
         // become zero instead of incorrectly falling back to 1x.
         debug_assert!(!density.is_nan() && density >= 0.0);
         Self {
-            url,
-            cors_mode,
+            fetch: ImageFetchKey { url, cors_mode },
             density_bits: density.to_bits(),
         }
     }
 
     pub(super) fn url(&self) -> &str {
-        &self.url
+        &self.fetch.url
+    }
+
+    pub(super) fn fetch_key(&self) -> &ImageFetchKey {
+        &self.fetch
     }
 
     pub(super) fn matches_at_density(&self, selected: &Self, density: f64) -> bool {
-        self.url == selected.url
-            && self.cors_mode == selected.cors_mode
-            && density == selected.density()
+        self.fetch == selected.fetch && density == selected.density()
     }
 
     pub(super) fn density(&self) -> f64 {

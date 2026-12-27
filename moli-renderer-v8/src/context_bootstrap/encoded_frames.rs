@@ -20,8 +20,6 @@ pub(crate) fn native_frame_for_test<'s>(
     data: &[u8],
     metadata: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
-    super::exposed_interfaces::ensure_intrinsic_interface_constructor(scope, kind.name())
-        .expect("test frame intrinsic constructor");
     let frame_type = Some(crate::util::v8str(scope, "key"));
     moli_webapi::rtc::encoded_frames::build_native_frame(scope, kind, data, metadata, frame_type)
         .expect("native seed frame")

@@ -35,7 +35,7 @@ impl DomHost {
             // materialized must still remain a complete view of the host.
             // The subtree is not web-observable until its owner exposes it, so
             // this does not advance query_version or emit mutation effects.
-            self.record_query_index_candidates_in_subtree(child);
+            self.record_named_index_candidates_in_subtree(child);
         }
         inserted
     }
@@ -996,26 +996,18 @@ impl DomHost {
         inserted_fragment_children: &[DomHandle],
     ) -> DomMutationEffects {
         let mut effects = DomMutationEffects::changed();
-        if self.node(child).is_some_and(Node::is_document_fragment) {
-            for &inserted_child in inserted_fragment_children {
-                effects.mark_connected_root(inserted_child);
-                if self.is_script_element(inserted_child) {
-                    effects.mark_script_prepare_trigger(
-                        inserted_child,
-                        ScriptPrepareTriggerKind::Connected,
-                    );
-                } else if self.subtree_can_contain_connected_scripts(inserted_child) {
-                    effects.mark_connected_script_root(inserted_child);
-                }
-            }
-        } else if self.is_script_element(child) {
-            effects.mark_connected_root(child);
-            effects.mark_script_prepare_trigger(child, ScriptPrepareTriggerKind::Connected);
-        } else if self.subtree_can_contain_connected_scripts(child) {
-            effects.mark_connected_root(child);
-            effects.mark_connected_script_root(child);
+        let roots = if self.node(child).is_some_and(Node::is_document_fragment) {
+            inserted_fragment_children
         } else {
-            effects.mark_connected_root(child);
+            std::slice::from_ref(&child)
+        };
+        for &root in roots {
+            effects.mark_connected_root(root);
+            if self.is_script_element(root) {
+                effects.mark_script_prepare_trigger(root, ScriptPrepareTriggerKind::Connected);
+            } else if self.subtree_can_contain_connected_scripts(root) {
+                effects.mark_connected_script_root(root);
+            }
         }
         if self.is_script_element(parent) {
             effects.mark_script_prepare_trigger(parent, ScriptPrepareTriggerKind::ChildInsertion);
