@@ -25,6 +25,10 @@
           const outer=`<p:root xmlns:p="urn:payload" v="${attribute(value)}" xmlns:a="urn:attribute" a:v="${attribute(value)}">${inner}</p:root>`;
           check(prefix+'/element',()=>serializer.serializeToString(element),outer);
           check(prefix+'/clone',()=>serializer.serializeToString(element.cloneNode(true)),outer);
+          const other=owner.document.implementation.createDocument(null,'other');
+          check(prefix+'/import',()=>serializer.serializeToString(other.importNode(element,true)),outer);
+          const adopted=element.cloneNode(true); other.adoptNode(adopted);
+          check(prefix+'/adopt',()=>serializer.serializeToString(adopted),outer);
         }
       }
     }
