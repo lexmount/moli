@@ -5,7 +5,7 @@
   const text=value=>value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
   const attribute=value=>text(value).replaceAll('"','&quot;').replaceAll('\t','&#9;').replaceAll('\n','&#10;').replaceAll('\r','&#13;');
   const htmlNS='http://www.w3.org/1999/xhtml', xmlnsNS='http://www.w3.org/2000/xmlns/';
-  const values=['ascii', '\0', '\uD83D\uDE00', '\uFFFD'];
+  const values=['', 'ascii', '\0', '\uD83D\uDE00', '\uFFFD'];
   const frame=document.createElement('iframe'); document.body.appendChild(frame);
   try {
     const realms=[['main',window],['iframe',frame.contentWindow]];
