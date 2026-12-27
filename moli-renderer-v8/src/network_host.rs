@@ -76,9 +76,7 @@ pub(in crate::network_host) use self::body_source::{
     set_filtered_response_internal_body_from_response_body, set_network_body_owned_bytes,
     take_network_body_bytes_from_object, try_network_body_bytes_from_object,
 };
-pub(crate) use self::browser_response::{
-    LocalUrlError, local_url_response, local_url_response_result,
-};
+pub(crate) use self::browser_response::{LocalUrlAccess, LocalUrlError};
 pub(crate) use self::csp_reports::{
     WindowCspReportRequestContext, capture_window_csp_report_request_context,
     send_content_security_policy_reports_for_lightweight_popup,

@@ -1,5 +1,6 @@
 use crate::SharedWebStorageStore;
 use crate::content_security_policy::ContentSecurityPolicy;
+use crate::native_bridge::{OwnerDispatchScope, WindowDocumentOwner};
 use crate::style_engine::media_list::{DocumentMedia, media_list_matches};
 use std::rc::Rc;
 
@@ -488,7 +489,10 @@ impl PageScriptHost {
         &mut self,
         loader: &DocumentResourceLoader,
     ) {
-        let loader = loader.clone();
+        let mut loader = loader.clone();
+        let key = crate::blob::ObjectUrlAccessKey::for_window(self, OwnerDispatchScope::Top)
+            .expect("main Document has a storage key");
+        loader.bind_object_url_access_key(key);
         // Initial Window reuse installs a new Document authority in an
         // existing host. Its target policy must replace the retired binding;
         // a transport-only replacement instead retains the same policy.
@@ -507,6 +511,19 @@ impl PageScriptHost {
         let runtime = unsafe { &mut *self.document_runtime };
         runtime.bind_document_resource_loader(self.document_resource_loaders.clone(), owner);
         runtime.invalidate_document_cookie_cache();
+    }
+
+    /// Navigation can finalize the sandbox after creating the initial loader.
+    /// Only future requests should use the final Document's storage key.
+    pub(crate) fn refresh_main_document_object_url_access(&mut self) {
+        let Some(mut loader) = self.current_main_document_resource_loader() else {
+            return;
+        };
+        let key = crate::blob::ObjectUrlAccessKey::for_window(self, OwnerDispatchScope::Top)
+            .expect("main Document has a storage key");
+        loader.bind_object_url_access_key(key);
+        self.document_resource_loaders
+            .replace_transport_view(loader.fetch_context().owner(), loader);
     }
 
     /// Replaces only the transport view of the already-registered main
@@ -626,7 +643,6 @@ impl PageScriptHost {
         &self,
         dispatch_scope: crate::native_bridge::OwnerDispatchScope,
     ) -> Option<url::Url> {
-        use crate::native_bridge::OwnerDispatchScope;
         let mut document = match dispatch_scope {
             OwnerDispatchScope::Top => self.document_handle(),
             OwnerDispatchScope::Child(handle) => {
@@ -653,7 +669,6 @@ impl PageScriptHost {
         loader: &DocumentResourceLoader,
         dispatch_scope: crate::native_bridge::OwnerDispatchScope,
     ) -> Option<crate::network::context::SubresourceRequestEnvironment> {
-        use crate::native_bridge::OwnerDispatchScope;
         let context = loader.fetch_context();
         let target = self.current_window_document_task_target_for_dispatch_scope(dispatch_scope)?;
         if target.owner() != context.owner() {
@@ -701,22 +716,34 @@ impl PageScriptHost {
         source: crate::network::context::DocumentResourceAuthoritySource,
     ) -> DocumentResourceLoader {
         let owner = context.owner();
-        let document_loader = DocumentResourceLoader::for_committed_document(context, source);
-        let frame_id = self
-            .child_browsing_contexts
-            .keys()
-            .copied()
-            .find_map(|handle| {
-                (self
-                    .current_child_document_task_owner(handle)
-                    .map(crate::native_bridge::WindowDocumentOwner::Frame)
-                    == Some(owner))
-                .then(|| {
-                    self.frame_owner_current_child_snapshot(handle)
-                        .map(|snapshot| snapshot.frame_id.0)
-                })
-                .flatten()
-            });
+        let mut document_loader = DocumentResourceLoader::for_committed_document(context, source);
+        let scope = match owner {
+            WindowDocumentOwner::LightweightPopup(popup) => self
+                .lightweight_popup_document_owner_is_current(popup)
+                .then_some(OwnerDispatchScope::LightweightPopup(popup.popup_id())),
+            WindowDocumentOwner::Frame(frame)
+                if self.current_main_document_task_owner() == Some(frame) =>
+            {
+                Some(OwnerDispatchScope::Top)
+            }
+            WindowDocumentOwner::Frame(frame) => self
+                .child_browsing_contexts
+                .keys()
+                .copied()
+                .find(|handle| self.current_child_document_task_owner(*handle) == Some(frame))
+                .map(OwnerDispatchScope::Child),
+        };
+        if let Some(key) =
+            scope.and_then(|owner| crate::blob::ObjectUrlAccessKey::for_window(self, owner))
+        {
+            document_loader.bind_object_url_access_key(key);
+        }
+        let frame_id = match scope {
+            Some(OwnerDispatchScope::Child(handle)) => self
+                .frame_owner_current_child_snapshot(handle)
+                .map(|snapshot| snapshot.frame_id.0),
+            _ => None,
+        };
         document_loader.bind_resource_output(
             self.resource_network_output.clone(),
             self.native_interception_context(),

@@ -1,6 +1,7 @@
 use super::super::{ChildBrowsingContextBootstrap, ChildBrowsingContextSnapshot, PageScriptHost};
 use crate::document_response_decoder::decode_document_response;
 use crate::document_runtime::{DocumentPolicyContainer, DomHandle};
+use crate::network_host::LocalUrlAccess;
 use moli_web_mime::{
     is_html_document_mime, resource_mime_essence_for_url, response_document_content_type,
 };
@@ -24,7 +25,17 @@ impl PageScriptHost {
         handle: DomHandle,
         url: &Url,
     ) -> Option<ChildBrowsingContextSnapshot> {
-        let mut snapshot = self.materialize_local_child_snapshot_for_url(url, Some(handle))?;
+        let loader = self
+            .owner_dispatch_scope_for_node(handle)
+            .and_then(|scope| self.document_resource_loader_for_dispatch_scope(scope));
+        let key = loader
+            .as_ref()
+            .and_then(|loader| loader.request_client().object_url_access_key());
+        let mut snapshot = self.materialize_local_child_snapshot_for_url(
+            url,
+            Some(handle),
+            LocalUrlAccess::Resource(key),
+        )?;
         if ChildBrowsingContextBootstrap::Url(url.clone()).content_security_policy_inherited() {
             snapshot.policy_container =
                 self.initial_child_about_blank_policy_container_from_parent(handle);
@@ -41,6 +52,7 @@ impl PageScriptHost {
         &self,
         url: &Url,
         owner: Option<DomHandle>,
+        access: LocalUrlAccess<'_>,
     ) -> Option<ChildBrowsingContextSnapshot> {
         match url.scheme() {
             "about" if url.path() == "blank" => Some(ChildBrowsingContextSnapshot::html(
@@ -48,7 +60,7 @@ impl PageScriptHost {
                 "<!DOCTYPE html><html><head></head><body></body></html>".into(),
             )),
             "http" | "https" => None,
-            "blob" | "data" => crate::network_host::local_url_response(url).and_then(|response| {
+            "blob" | "data" => access.resolve(url, "GET")?.ok().and_then(|response| {
                 let head = response.head();
                 let content_type = child_document_content_type_from_headers(&head.headers);
                 if url.scheme() == "blob"

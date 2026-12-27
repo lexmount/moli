@@ -21,29 +21,84 @@ impl fmt::Display for LocalUrlError {
 
 impl std::error::Error for LocalUrlError {}
 
-pub(crate) fn blob_url_response(url: &url::Url) -> Option<Response> {
-    let (body_bytes, mime_type) = blob::object_url_bytes_and_type(url.as_str())?;
-    let headers = moli_fetch::headers_from_byte_strings(&[
-        ("Content-Length".to_owned(), body_bytes.len().to_string()),
-        ("Content-Type".to_owned(), mime_type),
-    ])
-    .expect("Blob response headers contain ByteStrings");
-    Some(Response::from_head_and_lossy_body_bytes(
-        moli_fetch::ResponseHead {
-            status_text: None,
-            final_url: url.clone(),
-            status: 200,
-            headers,
-            request_cookie_report: None,
-            cookie_set_reports: Vec::new(),
-            redirected: false,
-            redirect_chain: Vec::new(),
-            from_cache: false,
-            cache_state: Default::default(),
-            network_metadata: Default::default(),
-        },
-        body_bytes,
-    ))
+pub(crate) enum LocalUrlAccess<'a> {
+    Resource(Option<&'a blob::ObjectUrlAccessKey>),
+    TopLevelNavigation,
+}
+
+impl LocalUrlAccess<'_> {
+    fn blob_url_response(self, url: &url::Url) -> Option<Response> {
+        let (body_bytes, mime_type) = match self {
+            Self::Resource(key) => key?.bytes_and_type(url.as_str())?,
+            Self::TopLevelNavigation => blob::top_level_navigation_blob_bytes(url.as_str())?,
+        };
+        let headers = moli_fetch::headers_from_byte_strings(&[
+            ("Content-Length".to_owned(), body_bytes.len().to_string()),
+            ("Content-Type".to_owned(), mime_type),
+        ])
+        .expect("Blob response headers contain ByteStrings");
+        Some(Response::from_head_and_lossy_body_bytes(
+            moli_fetch::ResponseHead {
+                status_text: None,
+                final_url: url.clone(),
+                status: 200,
+                headers,
+                request_cookie_report: None,
+                cookie_set_reports: Vec::new(),
+                redirected: false,
+                redirect_chain: Vec::new(),
+                from_cache: false,
+                cache_state: Default::default(),
+                network_metadata: Default::default(),
+            },
+            body_bytes,
+        ))
+    }
+
+    /// Resolves renderer-owned URL schemes without falling through to the network
+    /// transport when the local resource is malformed, revoked, or unavailable.
+    ///
+    /// `None` means that the URL is not owned by this resolver. `Some(Err(..))`
+    /// means that it is a local URL and therefore must fail locally instead of
+    /// being handed to libcurl.
+    /// `method` is the request's already normalized method.
+    pub(crate) fn resolve(
+        self,
+        url: &url::Url,
+        method: &str,
+    ) -> Option<Result<Response, LocalUrlError>> {
+        match url.scheme() {
+            "blob" if method != "GET" => Some(Err(LocalUrlError::BlobMethod {
+                method: method.to_owned(),
+            })),
+            "blob" => Some(
+                self.blob_url_response(url)
+                    .ok_or_else(|| LocalUrlError::BlobUnavailable { url: url.clone() }),
+            ),
+            "data" => Some(
+                data_url_response(url)
+                    .ok_or_else(|| LocalUrlError::InvalidData { url: url.clone() }),
+            ),
+            _ => None,
+        }
+    }
+}
+
+impl ResourceRequestClient {
+    pub(crate) fn local_url_response_result(
+        &self,
+        url: &url::Url,
+        method: &str,
+    ) -> Option<Result<Response, LocalUrlError>> {
+        LocalUrlAccess::Resource(self.object_url_access_key()).resolve(url, method)
+    }
+
+    pub(super) fn local_url_response(
+        &self,
+        url: &url::Url,
+    ) -> Result<Option<Response>, LocalUrlError> {
+        self.local_url_response_result(url, "GET").transpose()
+    }
 }
 
 pub(crate) fn data_url_response(url: &url::Url) -> Option<Response> {
@@ -68,37 +123,6 @@ pub(crate) fn data_url_response(url: &url::Url) -> Option<Response> {
         },
         body_bytes,
     ))
-}
-
-/// Reads a local resource for consumers whose requests always use GET.
-pub(crate) fn local_url_response(url: &url::Url) -> Option<Response> {
-    local_url_response_result(url, "GET").and_then(Result::ok)
-}
-
-/// Resolves renderer-owned URL schemes without falling through to the network
-/// transport when the local resource is malformed, revoked, or unavailable.
-///
-/// `None` means that the URL is not owned by this resolver. `Some(Err(..))`
-/// means that it is a local URL and therefore must fail locally instead of
-/// being handed to libcurl.
-/// `method` is the request's already normalized method.
-pub(crate) fn local_url_response_result(
-    url: &url::Url,
-    method: &str,
-) -> Option<Result<Response, LocalUrlError>> {
-    match url.scheme() {
-        "blob" if method != "GET" => Some(Err(LocalUrlError::BlobMethod {
-            method: method.to_owned(),
-        })),
-        "blob" => Some(
-            blob_url_response(url)
-                .ok_or_else(|| LocalUrlError::BlobUnavailable { url: url.clone() }),
-        ),
-        "data" => Some(
-            data_url_response(url).ok_or_else(|| LocalUrlError::InvalidData { url: url.clone() }),
-        ),
-        _ => None,
-    }
 }
 
 #[cfg(test)]
@@ -138,7 +162,8 @@ mod tests {
     fn unavailable_blob_url_is_a_local_failure() {
         let url = url::Url::parse("blob:https://example.test/not-registered").unwrap();
 
-        let error = local_url_response_result(&url, "GET")
+        let error = LocalUrlAccess::Resource(None)
+            .resolve(&url, "GET")
             .expect("blob URL must be owned by the local resolver")
             .expect_err("an unregistered blob URL must fail locally");
 

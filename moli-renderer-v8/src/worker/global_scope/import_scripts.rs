@@ -106,7 +106,11 @@ fn materialize_worker_import_source(
             local_import_script(script_url, source, mime_type, service.is_some())?
         }
         "blob" => {
-            let (body, mime_type) = crate::blob::object_url_body_and_type(script_url.as_str())
+            let (body, mime_type) = state
+                .borrow()
+                .loader
+                .request_client()
+                .object_url_body_and_type(script_url)
                 .ok_or_else(|| {
                     WorkerImportScriptError::network(format!(
                         "Failed to execute 'importScripts': blob URL `{script_url}` is unavailable."

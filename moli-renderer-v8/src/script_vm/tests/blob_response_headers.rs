@@ -59,3 +59,72 @@ async fn blob_url_response_headers_match_bytes_and_type_in_window_and_worker() {
         assert_eq!(checks.len(), 490, "worker={worker}");
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn blob_url_fetch_and_xhr_require_the_creators_storage_key_and_partition() {
+    use crate::runtime::{PageVmTaskExecutorTestHarness as Page, RendererBrowserContextRuntime};
+
+    async fn check_reads(vm: &mut Page, loader: &ResourceRequestClient, url: &str, allowed: bool) {
+        vm.eval(&format!(
+            r#"(() => {{
+                const url = "{url}#part";
+                globalThis.readResult = null;
+                const xhr = new XMLHttpRequest();
+                xhr.open('GET', url, false);
+                let text;
+                try {{ xhr.send(); text = xhr.responseText; }} catch (e) {{ text = e.name; }}
+                fetch(url).then(r => r.text(), e => e.name)
+                    .then(body => {{ readResult = [text, body].join(','); }});
+            }})()"#
+        ))
+        .unwrap();
+        advance_page_task_executor_until_eval_equals(
+            vm,
+            loader,
+            "readResult !== null",
+            "true",
+            url,
+        )
+        .await;
+        let expected = if allowed {
+            "body,body"
+        } else {
+            "NetworkError,TypeError"
+        };
+        assert_eq!(vm.eval("readResult").unwrap(), expected, "{url}");
+    }
+
+    let loader = static_http_loader(std::iter::empty::<String>());
+    let context = RendererBrowserContextRuntime::new();
+    let other = RendererBrowserContextRuntime::new();
+    let page = |url: &str, runtime| {
+        Page::new_with_browser_context_runtime(Url::parse(url).unwrap(), &loader, runtime)
+    };
+    for origin in ["https://owner.test/", "data:text/html,opaque"] {
+        let mut creator = page(origin, context.handle());
+        let url = creator
+            .eval("URL.createObjectURL(new Blob(['body']))")
+            .unwrap();
+        check_reads(&mut creator, &loader, &url, true).await;
+        // Separate data: documents have distinct opaque origins even with identical URLs.
+        let mut peer = page(origin, context.handle());
+        check_reads(&mut peer, &loader, &url, origin.starts_with("https:")).await;
+        if origin.starts_with("https:") {
+            peer.set_main_navigation_policy_container(
+                crate::document_runtime::DocumentPolicyContainer {
+                    response_content_security_policies: vec!["sandbox allow-scripts".into()],
+                    ..Default::default()
+                },
+            );
+            check_reads(&mut peer, &loader, &url, false).await;
+        }
+        let mut foreign = page("https://other.test/", context.handle());
+        check_reads(&mut foreign, &loader, &url, false).await;
+        let mut partition = page(origin, other.handle());
+        check_reads(&mut partition, &loader, &url, false).await;
+        creator
+            .eval(&format!("URL.revokeObjectURL({url:?})"))
+            .unwrap();
+        check_reads(&mut creator, &loader, &url, false).await;
+    }
+}
