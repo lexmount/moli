@@ -46,6 +46,19 @@
           return list.item(0) === token && list[0] === token && d.value === token &&
             !d.writable && d.enumerable && d.configurable && list.item(2) === null && list[2] === undefined;
         });
+        check(`${name} contains distinguishes UTF16 identity`, () => {
+          reset(token);
+          return list.contains(token) && !list.contains(`${token}x`) &&
+            (token === '\ud800' || token === '\udfff' ? !list.contains('\ufffd') : true);
+        });
+        check(`${name} add deduplicates without rewriting units`, () => {
+          reset('head');
+          return proto.add.call(list, token, token) === undefined && state(`head ${token}`, ['head', token]);
+        });
+        check(`${name} remove compares exact units`, () => {
+          reset(`head ${token} tail`);
+          return proto.remove.call(list, token) === undefined && state('head tail', ['head', 'tail']);
+        });
       }
     }
   }
