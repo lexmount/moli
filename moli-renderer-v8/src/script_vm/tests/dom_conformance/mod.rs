@@ -124,5 +124,5 @@ fn canvas_draw_image() {
 
 #[test]
 fn xml_prefix_bindings() {
-    check_cases(include_str!("xml_prefix_bindings.js"), 3894);
+    check_cases(include_str!("xml_prefix_bindings.js"), 4602);
 }
