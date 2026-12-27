@@ -1090,7 +1090,6 @@ fn text_path_at(paths: &[SvgTextPathSpan], index: usize) -> Option<usize> {
 }
 
 fn upright_glyph(character: char, style: &ComputedValues) -> bool {
-    use icu_properties::{CodePointMapData, props::VerticalOrientation as Orientation};
     match style.clone_text_orientation() {
         text_orientation::T::Upright => true,
         text_orientation::T::Sideways => false,
@@ -1098,10 +1097,7 @@ fn upright_glyph(character: char, style: &ComputedValues) -> bool {
             matches!(
                 style.clone_writing_mode(),
                 writing_mode::T::VerticalRl | writing_mode::T::VerticalLr
-            ) && matches!(
-                CodePointMapData::<Orientation>::new().get(character),
-                Orientation::Upright | Orientation::TransformedUpright
-            )
+            ) && crate::stylo_to_parley::mixed_upright(character)
         }
     }
 }

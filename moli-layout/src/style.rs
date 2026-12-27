@@ -1652,6 +1652,7 @@ impl ResolvedLayoutStyle {
         (self.numeric.same_snapshot(&next.numeric)
             || self.numeric().same_scalar_values(&next.numeric()))
             && self.display == next.display
+            && old.clone_text_orientation() == new.clone_text_orientation()
             && self.is_in_top_layer() == next.is_in_top_layer()
             && (!self.display.is_grid_container() || numeric::same_grid_tracks(old, new))
             && (old.clone_visibility() == StyloVisibility::Collapse)
@@ -1719,12 +1720,7 @@ impl ResolvedLayoutStyle {
             line_height: parley::LineHeight::Absolute(self.line_height),
             brush: crate::stylo_to_parley::TextBrush {
                 color: self.text_color,
-                paint: true,
-                synthetic_bold: false,
-                decoration: crate::stylo_to_parley::TextDecorationBrush::default(),
-                shadows: std::sync::Arc::from([]),
-                stroke: None,
-                svg_brushes: [None; 2],
+                ..Default::default()
             },
             ..parley::TextStyle::default()
         }

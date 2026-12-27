@@ -119,7 +119,9 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
                 continue;
             }
             let style = &self.boxes[first.box_id].style;
-            let start = first.box_model(style, origin, containing_width);
+            let start = first
+                .geometry(style, origin, containing_width, fragments.coordinates)
+                .model;
             let last = group.iter().rfind(|fragment| {
                 line_placements
                     .get(fragment.line_index)
@@ -128,7 +130,9 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
             let end = last
                 .filter(|fragment| fragment.line_index != first.line_index)
                 .map_or(start, |fragment| {
-                    fragment.box_model(style, origin, containing_width)
+                    fragment
+                        .geometry(style, origin, containing_width, fragments.coordinates)
+                        .model
                 });
             // Opposite inline directions use the same flow-relative corner
             // selection but leave inline borders outside the edge adjustment.

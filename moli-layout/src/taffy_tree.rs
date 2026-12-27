@@ -2379,7 +2379,7 @@ where
         // A fixed-size leaf can skip its measure callback. Baselines and
         // inline child sizes need that callback, while the original inputs
         // keep Parley on its measurement path.
-        let leaf_inputs = if (self.measure_baselines || needs_inline_child_sizes)
+        let mut leaf_inputs = if (self.measure_baselines || needs_inline_child_sizes)
             && inputs.run_mode == RunMode::ComputeSize
         {
             LayoutInput {
@@ -2393,6 +2393,42 @@ where
             .inline_layout
             .take()
             .unwrap_or_else(|| Box::new(empty_inline_context(id)));
+        let text_mode = if !writing_mode.is_horizontal()
+            && !self.boxes[id].is_form_control_content()
+            && !self.boxes[id].kind.is_internal_table_box()
+            && !block_context
+                .as_ref()
+                .is_some_and(|context| context.has_floats())
+            && inline_context.objects.iter().all(|object| {
+                matches!(
+                    object.role,
+                    InlineObjectRole::StartEdge | InlineObjectRole::EndEdge
+                )
+            }) {
+            writing_mode
+        } else {
+            // Editors have their own transform. Float exclusions and child
+            // object placement still operate in physical horizontal lines.
+            taffy::WritingMode::HorizontalTb
+        };
+        // A horizontal block parent supplies its line width for auto-width
+        // children. For orthogonal text this is the size *across* columns,
+        // which follows from line breaking. Preserve explicit sizes and
+        // the constraints imposed by flex, grid and positioned layout.
+        if !text_mode.is_horizontal()
+            && inputs.parent_writing_mode.is_horizontal()
+            && inputs.known_dimensions.width.is_some()
+            && style.size().width.is_auto()
+            && style.justify_self() != Some(taffy::AlignSelf::STRETCH)
+            && !self.boxes[id].style.is_out_of_flow()
+            && !is_floated
+            && self.boxes[id].layout_parent.is_some_and(|parent| {
+                let display = self.boxes[parent].style.display();
+                !display.is_flex_container() && !display.is_grid_container()
+            })
+        {
+            leaf_inputs.known_dimensions.width = None;
+        }
         // Reuse one mutable Parley paragraph throughout the ordinary
         // intrinsic -> final sequence. A later intrinsic probe clones lazily
         // from the accepted result, and only if Taffy actually invokes the
@@ -2428,6 +2464,7 @@ where
                     known_dimensions,
                     available_space,
                     definite_content_size,
+                    text_mode,
                     alignment,
                     &inline_context,
                     text_layout,
@@ -2447,42 +2484,59 @@ where
             let text_layout = text_layout
                 .as_ref()
                 .expect("an inline measurement must retain its Parley layout");
+            let basis = inputs
+                .constraint_space(writing_mode)
+                .margin_padding_percentage_basis();
             let padding = style
                 .padding()
-                .resolve_or_zero(inputs.parent_size.width, resolve_stylo_calc_value);
+                .resolve_or_zero(basis, resolve_stylo_calc_value);
             let border = style
                 .border()
-                .resolve_or_zero(inputs.parent_size.width, resolve_stylo_calc_value);
-            let content_box_height =
-                (output.size.height - padding.top - padding.bottom - border.top - border.bottom)
-                    .max(0.0);
+                .resolve_or_zero(basis, resolve_stylo_calc_value);
+            let inset = padding + border;
+            let content_size = (output.size - inset.sum_axes()).map(|size| size.max(0.0));
             let relative_height_is_definite = !writing_mode.is_horizontal() || definite_size.height;
             let containing_block_size = Size {
-                width: Some(
-                    (output.size.width - padding.left - padding.right - border.left - border.right)
-                        .max(0.0),
-                ),
-                height: relative_height_is_definite.then_some(content_box_height),
+                width: Some(content_size.width),
+                height: relative_height_is_definite.then_some(content_size.height),
             };
             let block_offset = single_subject_block_alignment_offset(
                 Some(style.align_content()),
-                content_box_height - measurement.alignment_block_size,
+                content_size.get_abs(text_mode.block_axis()) - measurement.alignment_block_size,
             );
             measurement.translate_block_axis(block_offset);
+            let block_start = match text_mode {
+                taffy::WritingMode::VerticalRl => inset.right,
+                taffy::WritingMode::VerticalLr => inset.left,
+                _ => inset.top,
+            };
             output.block_content_end =
-                Some(measurement.alignment_block_size + padding.top + border.top + block_offset);
-            output.scrollable_overflow_rect.bottom = output.scrollable_overflow_rect.bottom.max(
-                measurement.scrollable_block_size
-                    + padding.top
-                    + padding.bottom
-                    + block_offset.max(0.0),
-            );
-            output.baselines.first = measurement
-                .first_baseline
-                .map(|baseline| baseline + padding.top + border.top);
-            output.baselines.last = measurement
-                .last_baseline
-                .map(|baseline| baseline + padding.top + border.top);
+                Some(measurement.alignment_block_size + block_start + block_offset);
+            if text_mode.is_horizontal() {
+                output.scrollable_overflow_rect.bottom =
+                    output.scrollable_overflow_rect.bottom.max(
+                        measurement.scrollable_block_size
+                            + padding.vertical_axis_sum()
+                            + block_offset.max(0.0),
+                    );
+                output.baselines.first = measurement.first_baseline.map(|y| y + inset.top);
+                output.baselines.last = measurement.last_baseline.map(|y| y + inset.top);
+            } else {
+                output.scrollable_overflow_rect.right = output.scrollable_overflow_rect.right.max(
+                    measurement.scrollable_block_size
+                        + padding.horizontal_axis_sum()
+                        + block_offset.max(0.0),
+                );
+                let physical_x = |block: f32| {
+                    if text_mode.is_block_flow_reversed() {
+                        inset.left + content_size.width - block
+                    } else {
+                        inset.left + block
+                    }
+                };
+                output.horizontal_baselines.first = measurement.first_baseline.map(physical_x);
+                output.horizontal_baselines.last = measurement.last_baseline.map(physical_x);
+            }
             if measurement.has_non_phantom_line {
                 output.margins_can_collapse_through = false;
             }
@@ -2497,13 +2551,22 @@ where
                 // accepted layout has received its final block alignment.
                 let line_placements = measurement
                     .line_placements
-                    .as_ref()
+                    .as_mut()
                     .expect("final inline layout must retain line placements");
                 if let Some(clamp) = inline_context.line_clamp.as_mut() {
                     clamp.show_marker = measurement.show_clamp_marker;
                 }
-                let fragments =
-                    build_inline_fragments(&inline_context, text_layout, line_placements);
+                let coordinates = crate::inline::InlineCoordinates::for_lines(
+                    text_mode,
+                    content_size.width,
+                    line_placements,
+                );
+                let fragments = build_inline_fragments(
+                    &inline_context,
+                    text_layout,
+                    line_placements,
+                    coordinates,
+                );
                 let content_offset = Point {
                     x: padding.left + border.left,
                     y: padding.top + border.top,
@@ -2513,7 +2576,7 @@ where
                     &fragments,
                     line_placements,
                     content_offset,
-                    containing_block_size.width,
+                    containing_block_size.get_abs(text_mode.inline_axis()),
                 );
                 self.position_inline_objects(
                     &inline_context,
@@ -2568,6 +2631,7 @@ where
         known_dimensions: Size<Option<f32>>,
         available_space: Size<AvailableSpace>,
         definite_content_size: Size<Option<f32>>,
+        text_mode: taffy::WritingMode,
         alignment: parley::Alignment,
         context: &InlineFormattingContext,
         layout: &mut parley::Layout<crate::stylo_to_parley::TextBrush>,
@@ -2622,8 +2686,10 @@ where
         // entire calc expression, including its absolute term (for example
         // `calc(0% + 30px)`). A final definite-width layout still supplies its
         // actual basis here.
-        let percentage_basis =
-            inline_percentage_basis(available_space.width, inputs.sizing_purpose);
+        let percentage_basis = inline_percentage_basis(
+            available_space.get_abs(text_mode.inline_axis()),
+            inputs.sizing_purpose,
+        );
         let mut atomic = vec![None; context.objects.len()];
         let mut atomic_baseline_ascents = vec![None; context.objects.len()];
         let mut structural_edge_contributions =
@@ -2702,10 +2768,12 @@ where
                     } else {
                         inline_padding_border.1 != 0.0
                     };
-                    let (margin, padding, border) = if physical_left {
-                        (margins.left, padding.left, border.left)
-                    } else {
-                        (margins.right, padding.right, border.right)
+                    let (margin, padding, border) = match (text_mode.is_horizontal(), physical_left)
+                    {
+                        (true, true) => (margins.left, padding.left, border.left),
+                        (true, false) => (margins.right, padding.right, border.right),
+                        (false, true) => (margins.top, padding.top, border.top),
+                        (false, false) => (margins.bottom, padding.bottom, border.bottom),
                     };
                     inline_box.width = (margin + padding + border).max(0.0);
                     inline_box.height = 0.0;
@@ -2719,9 +2787,14 @@ where
             }
         }
 
-        let containing_width = known_dimensions
-            .width
-            .or_else(|| available_space.width.into_option())
+        // Parley always consumes an inline advance and returns a stack of
+        // lines. Keep Taffy's constraints physical up to this boundary.
+        let axis = text_mode.inline_axis();
+        let known = text_mode.to_logical(known_dimensions);
+        let available_inline = available_space.get_abs(axis);
+        let containing_width = known
+            .inline_size
+            .or_else(|| available_inline.into_option())
             .unwrap_or_default();
         let (indent, indent_options) = self.boxes[owner].style.text_indent(containing_width);
         layout.set_text_indent(indent, indent_options);
@@ -2730,17 +2803,17 @@ where
         // can be shared by all intrinsic and final probes in this fresh pass.
         let content_widths =
             content_widths_memo.content_widths_for_probe(layout, indent, indent_options);
-        let has_definite_width = known_dimensions.width.is_some()
-            || inputs.known_dimensions.width.is_some()
+        let has_definite_inline = known.inline_size.is_some()
+            || inputs.known_dimensions.get_abs(axis).is_some()
             || self.boxes[owner]
                 .style
                 .numeric()
                 .size()
-                .width
-                .maybe_resolve(inputs.parent_size.width, resolve_stylo_calc_value)
+                .get_abs(axis)
+                .maybe_resolve(inputs.parent_size.get_abs(axis), resolve_stylo_calc_value)
                 .is_some();
         let is_unstretched_flex_or_grid_item = inputs.run_mode == RunMode::PerformLayout
-            && inputs.known_dimensions.width.is_none()
+            && inputs.known_dimensions.get_abs(axis).is_none()
             && self.boxes[owner].layout_parent.is_some_and(|parent| {
                 let display = self.boxes[parent].style.display();
                 display.is_flex_container() || display.is_grid_container()
@@ -2749,8 +2822,9 @@ where
             inputs.sizing_purpose,
             SizingPurpose::IntrinsicContribution | SizingPurpose::ContentProbe
         );
-        let shrink_to_fit = !has_definite_width
-            && (is_floated
+        let shrink_to_fit = !has_definite_inline
+            && (text_mode.is_orthogonal_to(inputs.parent_writing_mode) && !text_mode.is_horizontal()
+                || is_floated
                 // A content-based block parent can probe this IFC with a
                 // finite available width while its own content width is still
                 // unknown. That is an intrinsic contribution, so clamp the
@@ -2780,7 +2854,7 @@ where
         let mut float_max_width: f32 = 0.0;
         let mut left_band: f32 = 0.0;
         let mut right_band: f32 = 0.0;
-        if !matches!(available_space.width, AvailableSpace::Definite(_)) || shrink_to_fit {
+        if !matches!(available_inline, AvailableSpace::Definite(_)) || shrink_to_fit {
             for object in context
                 .objects
                 .iter()
@@ -2818,9 +2892,9 @@ where
         // exceed the containing block. Clamp both known and measured widths:
         // the float slots are nonnegative, and Parley requires each line's
         // available width to be no greater than the paragraph's width.
-        let mut width = known_dimensions
-            .width
-            .unwrap_or_else(|| match available_space.width {
+        let mut width = known
+            .inline_size
+            .unwrap_or_else(|| match available_inline {
                 AvailableSpace::MinContent => content_widths.min.max(float_min_width),
                 AvailableSpace::MaxContent => content_widths.max + float_max_width,
                 // Taffy has already resolved and clamped the content-box
@@ -2836,28 +2910,38 @@ where
             })
             .max(0.0);
         let owner_style = self.boxes[owner].style.numeric();
-        if shrink_to_fit
-            && inputs.sizing_mode == SizingMode::InherentSize
-            && let Some(mut minimum) = owner_style
-                .min_size()
-                .width
-                .maybe_resolve(inputs.parent_size.width, resolve_stylo_calc_value)
-        {
-            // The leaf adapter constrains the outer box after measuring. Its
-            // minimum must also constrain the paragraph before line alignment.
-            if owner_style.box_sizing() == BoxSizing::BorderBox {
-                let basis = inputs
-                    .constraint_space(parent_writing_mode)
-                    .margin_padding_percentage_basis();
-                let padding = owner_style
-                    .padding()
-                    .resolve_or_zero(basis, resolve_stylo_calc_value);
-                let border = owner_style
-                    .border()
-                    .resolve_or_zero(basis, resolve_stylo_calc_value);
-                minimum -= padding.horizontal_axis_sum() + border.horizontal_axis_sum();
+        if shrink_to_fit && inputs.sizing_mode == SizingMode::InherentSize {
+            // Intrinsic probes may have unbounded space even when min/max
+            // sizes constrain the paragraph. Break against the used size.
+            let resolve = |length: taffy::LengthPercentageAuto| {
+                length.maybe_resolve(inputs.parent_size.get_abs(axis), resolve_stylo_calc_value)
+            };
+            let minimum = resolve(owner_style.min_size().get_abs(axis));
+            let maximum = (!text_mode.is_horizontal())
+                .then(|| resolve(owner_style.max_size().get_abs(axis)))
+                .flatten();
+            if minimum.is_some() || maximum.is_some() {
+                let inset = if owner_style.box_sizing() == BoxSizing::BorderBox {
+                    let basis = inputs
+                        .constraint_space(parent_writing_mode)
+                        .margin_padding_percentage_basis();
+                    let padding = owner_style
+                        .padding()
+                        .resolve_or_zero(basis, resolve_stylo_calc_value);
+                    let border = owner_style
+                        .border()
+                        .resolve_or_zero(basis, resolve_stylo_calc_value);
+                    (padding + border).sum_axes().get_abs(axis)
+                } else {
+                    0.0
+                };
+                if let Some(maximum) = maximum {
+                    width = width.min((maximum - inset).max(0.0));
+                }
+                if let Some(minimum) = minimum {
+                    width = width.max((minimum - inset).max(0.0));
+                }
             }
-            width = width.max(minimum.max(0.0));
         }
         // Taffy may feed an intrinsic inline size back through a quantized
         // definite flex/grid constraint, while Parley's content-width and
@@ -2874,9 +2958,9 @@ where
         } else {
             width
         };
-        let max_advance = match available_space.width {
-            AvailableSpace::MaxContent => None,
-            AvailableSpace::MinContent | AvailableSpace::Definite(_) => Some(line_break_width),
+        let max_advance = match available_inline {
+            AvailableSpace::MaxContent if text_mode.is_horizontal() => None,
+            _ => Some(line_break_width),
         };
         let has_inline_float = context
             .objects
@@ -2989,10 +3073,10 @@ where
         }
         let alignment_block_size = height.max(alignment_float_height);
         InlineMeasurement {
-            size: Size {
-                width,
-                height: known_dimensions.height.unwrap_or(height),
-            },
+            size: text_mode.to_physical(taffy::geometry::LogicalSize {
+                inline_size: width,
+                block_size: known.block_size.unwrap_or(height),
+            }),
             alignment_block_size,
             scrollable_block_size: full_height.max(alignment_block_size),
             show_clamp_marker,

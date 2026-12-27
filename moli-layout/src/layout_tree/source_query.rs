@@ -696,6 +696,7 @@ where
             box_id: LayoutOutputBoxId,
             line_index: usize,
             rtl: bool,
+            vertical: bool,
             coordinate_space: LayoutCoordinateSpaceId,
             rect: LayoutRect,
         }
@@ -710,6 +711,7 @@ where
                     line_index,
                     source_utf16_range,
                     rtl,
+                    vertical,
                     ..
                 } = &fragment.kind
                 else {
@@ -744,16 +746,20 @@ where
                 let start_ratio = selected_start as f32 / denominator;
                 let end_ratio = selected_end as f32 / denominator;
                 let visual_start_ratio = if *rtl { 1.0 - end_ratio } else { start_ratio };
+                // Slice and coalesce in inline order, then map the resulting
+                // interval back to physical coordinates before CSS transforms.
+                let rect = fragment.rect.inline_axes(*vertical);
                 let rect = LayoutRect::new(
-                    fragment.rect.x + fragment.rect.width * visual_start_ratio,
-                    fragment.rect.y,
-                    fragment.rect.width * (end_ratio - start_ratio),
-                    fragment.rect.height,
+                    rect.x + rect.width * visual_start_ratio,
+                    rect.y,
+                    rect.width * (end_ratio - start_ratio),
+                    rect.height,
                 );
                 Some(SelectedTextRect {
                     box_id: *box_id,
                     line_index: *line_index,
                     rtl: *rtl,
+                    vertical: *vertical,
                     coordinate_space: fragment.coordinate_space,
                     rect,
                 })
@@ -801,13 +807,19 @@ where
             }
         }
 
+        // Line indices already preserve column order, including vertical-rl.
+        let vertical = merged.first().is_some_and(|fragment| fragment.vertical);
         let mut quads = merged
             .into_iter()
             .filter_map(|fragment| {
+                let rect = fragment.rect.inline_axes(fragment.vertical);
                 self.coordinate_space(fragment.coordinate_space)
-                    .map(|space| space.local_to_viewport.map_rect(fragment.rect))
+                    .map(|space| space.local_to_viewport.map_rect(rect))
             })
             .collect::<Vec<_>>();
+        if vertical {
+            return quads;
+        }
         quads.sort_by(|left, right| {
             let left = left.bounding_rect();
             let right = right.bounding_rect();

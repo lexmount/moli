@@ -1352,7 +1352,21 @@ where
         let inline_start = self.fragments.len();
         for inline in &context.fragments.boxes {
             let target = self.world.boxes.index_of(inline.box_id);
-            let box_model = inline_fragment_box_model(self.world, index, inline);
+            let coordinates = context.fragments.coordinates;
+            let size = crate::overflow::query_content_box_size(self.world, box_id);
+            let basis = if coordinates.is_vertical() {
+                size.height
+            } else {
+                size.width
+            };
+            let box_model = inline
+                .geometry(
+                    &self.world.boxes[inline.box_id].style,
+                    content_origin,
+                    Some(basis),
+                    coordinates,
+                )
+                .model;
             self.inline_box_models.push(box_model);
             let inline_box_model = NonZeroU32::new(
                 u32::try_from(self.inline_box_models.len())
@@ -1374,7 +1388,7 @@ where
             });
             self.register_box_fragment(target, fragment);
         }
-        for text in context.fragments.text.iter(&context.source_map) {
+        for text in context.fragments.text_fragments(&context.source_map) {
             let target = self.world.boxes.index_of(text.box_id);
             let fragment = self.push_fragment(LayoutFragment {
                 id: LayoutFragmentId::from_index(0),
@@ -1384,6 +1398,7 @@ where
                     source_utf16_range: value_offset(text.source_utf16_range.start)
                         ..value_offset(text.source_utf16_range.end),
                     rtl: text.rtl,
+                    vertical: context.fragments.coordinates.is_vertical(),
                 },
                 rect: offset_rect(text.rect, content_origin),
                 inline_box_model: None,
@@ -1540,8 +1555,10 @@ where
                             .clone();
                         let text_fragments =
                             &self.fragments[range][context.fragments.boxes.len()..];
-                        for (index, text) in
-                            context.fragments.text.iter(&context.source_map).enumerate()
+                        for (index, text) in context
+                            .fragments
+                            .text_fragments(&context.source_map)
+                            .enumerate()
                         {
                             lines[text.line_index]
                                 .1
@@ -1958,24 +1975,6 @@ where
         tree.scroll_projection = scroll_projection;
         tree
     }
-}
-
-fn inline_fragment_box_model<N>(
-    world: &LayoutWorld<N>,
-    owner_index: usize,
-    fragment: &crate::inline::InlineBoxFragment,
-) -> LayoutFragmentBoxModel
-where
-    N: Copy + Debug + Eq + Hash,
-{
-    let owner = world.boxes.id_at(owner_index);
-    let content_origin = world.inline_content_origin(owner);
-    let containing_width = crate::overflow::query_content_box_size(world, owner).width;
-    fragment.box_model(
-        &world.boxes[fragment.box_id].style,
-        content_origin,
-        Some(containing_width),
-    )
 }
 
 #[cfg(test)]

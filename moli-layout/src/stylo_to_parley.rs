@@ -77,6 +77,7 @@ pub(crate) struct TextShadowBrush {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TextBrush {
     pub(crate) color: PaintColor,
+    pub(crate) orientation: style::computed_values::text_orientation::T,
     /// Whether shaped glyphs from this run are observable paint content.
     ///
     /// Unicode bidi controls and synthetic line-break opportunities still
@@ -97,6 +98,7 @@ impl Default for TextBrush {
     fn default() -> Self {
         Self {
             color: PaintColor::default(),
+            orientation: style::computed_values::text_orientation::T::Mixed,
             paint: true,
             synthetic_bold: false,
             decoration: TextDecorationBrush::default(),
@@ -105,6 +107,15 @@ impl Default for TextBrush {
             svg_brushes: [None; 2],
         }
     }
+}
+
+/// CSS mixed vertical text uses the orientation of the grapheme's base.
+pub(crate) fn mixed_upright(character: char) -> bool {
+    use icu_properties::{CodePointMapData, props::VerticalOrientation};
+    matches!(
+        CodePointMapData::<VerticalOrientation>::new().get(character),
+        VerticalOrientation::Upright | VerticalOrientation::TransformedUpright
+    )
 }
 
 pub(crate) fn text_style(computed: &ComputedValues) -> TextStyle<'static, 'static, TextBrush> {
@@ -253,6 +264,7 @@ fn text_style_in_units(
         },
         brush: TextBrush {
             color: fill_color,
+            orientation: computed.clone_text_orientation(),
             paint: true,
             synthetic_bold: font.font_synthesis_weight == FontSynthesis::Auto
                 && font.font_weight.value() >= SYNTHETIC_BOLD_THRESHOLD,

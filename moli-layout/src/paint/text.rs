@@ -7,7 +7,10 @@ use super::{PaintProjectionMetrics, cull::rects_intersect};
 use crate::{
     LayoutBox, LayoutBoxId, LayoutRect, LayoutTransform2D, PaintBrush, PaintColor, PaintFragment,
     PaintGlyph, PaintGlyphRun, PaintShape, PaintSnapshot, PaintTextDecoration, PaintTextShadow,
-    inline::{InlineFormattingContext, InlinePaintBounds, InlineSelection, glyph_cluster_ranges},
+    inline::{
+        InlineCoordinates, InlineFormattingContext, InlinePaintBounds, InlineSelection,
+        glyph_cluster_ranges,
+    },
     stylo_to_parley::TextBrush,
 };
 
@@ -110,6 +113,7 @@ fn project_text_phase<N>(
         && phase == TextPaintPhase::Foreground)
         .then(|| std::sync::Arc::from(context.text.as_str()));
     let paint = TextRunPaint {
+        coordinates: context.fragments.coordinates,
         origin_x,
         origin_y,
         transform,
@@ -185,12 +189,16 @@ fn project_text_phase<N>(
                 context.clamp_marker(text_layout, &context.line_placements)
             && let Some(line) = marker.get(0)
         {
+            let (dx, dy) = if paint.coordinates.is_vertical() {
+                (-position.y, position.x)
+            } else {
+                (position.x, position.y)
+            };
             let marker_paint = TextRunPaint {
-                origin_x: origin_x + position.x,
-                origin_y: origin_y + position.y,
-                transform,
-                phase,
+                origin_x: origin_x + dx,
+                origin_y: origin_y + dy,
                 text: None,
+                ..paint
             };
             let brush = layout_box.style.parley_text_style().brush;
             for item in line.items() {
@@ -203,6 +211,7 @@ fn project_text_phase<N>(
 }
 
 struct TextRunPaint {
+    coordinates: InlineCoordinates,
     origin_x: f32,
     origin_y: f32,
     transform: LayoutTransform2D,
@@ -219,18 +228,61 @@ impl TextRunPaint {
         clusters: Vec<std::ops::Range<usize>>,
         snapshot: &mut PaintSnapshot,
     ) {
-        let glyphs = glyph_run
-            .positioned_glyphs()
-            .map(|glyph| PaintGlyph {
-                id: glyph.id,
-                x: self.origin_x + glyph.x,
-                y: self.origin_y + glyph.y + vertical_offset,
-            })
-            .collect::<Vec<_>>();
+        let (origin_x, origin_y, line_transform) = match self.coordinates {
+            InlineCoordinates::Horizontal => (self.origin_x, self.origin_y, self.transform),
+            InlineCoordinates::Vertical { right } => {
+                let rotation = LayoutTransform2D::new([
+                    0.0,
+                    1.0,
+                    -1.0,
+                    0.0,
+                    f64::from(self.origin_x + right),
+                    f64::from(self.origin_y),
+                ]);
+                (0.0, 0.0, self.transform.concatenate(rotation))
+            }
+        };
+        let baseline = origin_y + glyph_run.baseline() + vertical_offset;
+        let x = origin_x + glyph_run.offset();
+        let run = glyph_run.run();
+        let metrics = run.font_metrics();
+        // Use the orientation resolved during shaping even when the run
+        // has a new paint-only brush. Decorations always follow the line.
+        let upright = glyph_run.style().brush.orientation
+            == style::computed_values::text_orientation::T::Upright;
+        let (glyphs, transform) = if let InlineCoordinates::Vertical { right } = self.coordinates
+            && upright
+        {
+            let middle = (metrics.ascent - metrics.descent) * 0.5;
+            let center = self.origin_x + right - baseline + middle;
+            let mut pen = self.origin_y + x;
+            let glyphs = glyph_run
+                .glyphs()
+                .map(|glyph| {
+                    let position = PaintGlyph {
+                        id: glyph.id,
+                        x: center - glyph.advance * 0.5 + glyph.x,
+                        y: pen + glyph.advance * 0.5 + middle + glyph.y,
+                    };
+                    pen += glyph.advance;
+                    position
+                })
+                .collect::<Vec<_>>();
+            (glyphs, self.transform)
+        } else {
+            let glyphs = glyph_run
+                .positioned_glyphs()
+                .map(|glyph| PaintGlyph {
+                    id: glyph.id,
+                    x: origin_x + glyph.x,
+                    y: origin_y + glyph.y + vertical_offset,
+                })
+                .collect::<Vec<_>>();
+            (glyphs, line_transform)
+        };
         if glyphs.is_empty() {
             return;
         }
-        let run = glyph_run.run();
         let font = snapshot.intern_font(&run.font().font);
         let synthesis = run.synthesis();
         let glyph_embolden = crate::stylo_to_parley::synthetic_embolden(
@@ -257,7 +309,7 @@ impl TextRunPaint {
                 text: text.clone(),
                 clusters,
             }),
-            transform: self.transform,
+            transform,
             // Text clipping uses both fill and stroke as opaque ink,
             // even when the authored stroke color is transparent.
             stroke: brush.stroke.clone().map(|mut stroke| {
@@ -272,15 +324,16 @@ impl TextRunPaint {
                 snapshot.push_fragment(PaintFragment::TextShadow(PaintTextShadow {
                     run: owned_run.clone(),
                     color: shadow.color,
-                    offset: shadow.offset,
+                    offset: if self.coordinates.is_vertical() && !upright {
+                        crate::PaintPoint::new(shadow.offset.y, -shadow.offset.x)
+                    } else {
+                        shadow.offset
+                    },
                     blur_radius: shadow.blur_radius,
                 }));
             }
         }
 
-        let metrics = run.font_metrics();
-        let baseline = self.origin_y + glyph_run.baseline() + vertical_offset;
-        let x = self.origin_x + glyph_run.offset();
         let width = glyph_run.advance().max(0.0);
         let decoration = brush.decoration;
         let decoration_color = if self.phase == TextPaintPhase::ClipMask {
@@ -301,7 +354,7 @@ impl TextRunPaint {
                     thickness,
                     color: decoration_color,
                     style: decoration.style,
-                    transform: self.transform,
+                    transform: line_transform,
                 },
             ))
         };
@@ -437,6 +490,7 @@ impl<'a> InlineTextPaint<'a> {
             project_selection(layout_box, transform, local_cull, snapshot, Some(&range));
         }
         let paint = TextRunPaint {
+            coordinates: context.fragments.coordinates,
             origin_x,
             origin_y,
             transform,
@@ -605,5 +659,14 @@ fn selection_rect(
         .get(line_index)
         .map(|placement| (placement.rect.y, placement.rect.height))
         .unwrap_or((fallback_y, fallback_height));
-    LayoutRect::new(origin_x + x, origin_y + y, width, height)
+    let rect = context
+        .fragments
+        .coordinates
+        .rect(LayoutRect::new(x, y, width, height));
+    LayoutRect::new(
+        origin_x + rect.x,
+        origin_y + rect.y,
+        rect.width,
+        rect.height,
+    )
 }
