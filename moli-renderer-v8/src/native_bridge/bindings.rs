@@ -13,7 +13,7 @@ use super::{
 mod native_template;
 mod node_template;
 
-use crate::context_bootstrap::NodeInterface;
+use crate::context_bootstrap::IntrinsicInterface;
 pub(crate) use native_template::native_bridge_template;
 use node_template::install_node_wrapper_template;
 
@@ -121,7 +121,7 @@ struct NodeWrapperTemplate {
 
 struct NodeFactory {
     objects: WebApiObjectTemplate,
-    interface: Option<NodeInterface>,
+    interface: Option<IntrinsicInterface>,
 }
 
 // Called before V8 publishes the FunctionTemplate, even if it is first
@@ -162,7 +162,7 @@ impl NodeWrapperTemplate {
             v8::scope!(let scope, scope);
             let (template, interface) = if self.uses_interface_template() {
                 let (template, id) =
-                    NodeInterface::template(scope, self.descriptor.interface.name())
+                    IntrinsicInterface::template(scope, self.descriptor.interface.name())
                         .expect("node interface template must be available");
                 (template, Some(id))
             } else {
