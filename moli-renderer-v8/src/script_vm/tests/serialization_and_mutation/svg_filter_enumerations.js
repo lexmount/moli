@@ -80,6 +80,17 @@
                 value.animVal === expected;
             });
           }
+          for (const invalid of ['', 'invalid', 'NONE', ' duplicate ', '\u0000']) {
+            check(prefix + '/invalid-content-initial/' + JSON.stringify(invalid), () => {
+              element.setAttribute(property, invalid);
+              return value.baseVal === initial && value.animVal === initial &&
+                element.getAttribute(property) === invalid;
+            });
+          }
+          check(prefix + '/remove-initial-and-identity', () => {
+            element.removeAttribute(property);
+            return value.baseVal === initial && value.animVal === initial && getter.call(element) === value;
+          });
         }
       }
     }
