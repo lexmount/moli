@@ -1,5 +1,5 @@
 use super::*;
-use moli_webapi::css_values::{UnitValueSlots, css_keyword_value};
+use moli_webapi::css_values::css_keyword_value;
 
 #[derive(Clone, Copy)]
 pub(super) enum ComponentType {
@@ -74,46 +74,7 @@ pub(super) fn convert<'s>(
     }
 }
 
-/// A single parse or Web IDL conversion can bind several components. Resolve
-/// the realm template only if a numeric wrapper is needed, and keep every
-/// mutable wrapper distinct.
-#[derive(Default)]
-pub(super) struct Components<'s> {
-    binding: Option<(v8::Local<'s, v8::ObjectTemplate>, UnitValueSlots<'s>)>,
-    // Adjacent channels often share the same internalized unit string.
-    last_unit: Option<(&'static str, v8::Local<'s, v8::String>)>,
-}
-
-impl<'s> Components<'s> {
-    pub(super) fn unit(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        value: f64,
-        unit: &'static str,
-    ) -> Option<v8::Local<'s, v8::Object>> {
-        let (template, slots) = match self.binding {
-            Some(template) => template,
-            None => *self.binding.insert((
-                crate::context_bootstrap::exposed_interfaces::intrinsic_instance_template(
-                    scope,
-                    web_api_interfaces::CSSUnitValue::DESCRIPTOR.name(),
-                )
-                .ok()?,
-                UnitValueSlots::new(scope),
-            )),
-        };
-        let object = template.new_instance(scope)?;
-        let unit = match self.last_unit {
-            Some((name, string)) if name == unit => string,
-            _ => {
-                self.last_unit
-                    .insert((unit, crate::util::v8str(scope, unit)))
-                    .1
-            }
-        };
-        Some(slots.initialize(scope, object, value, unit))
-    }
-
+impl<'s> StyleValueFactory<'s> {
     pub(super) fn rectify(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,

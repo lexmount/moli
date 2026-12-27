@@ -8,7 +8,8 @@ mod arguments;
 mod channels;
 mod predefined;
 
-use arguments::{ComponentType, Components, Operand, OperandType};
+use super::values::StyleValueFactory;
+use arguments::{ComponentType, Operand, OperandType};
 pub(super) use channels::{serialize, snapshot};
 pub(in crate::context_bootstrap) use predefined::constructor;
 
@@ -160,7 +161,7 @@ fn constructor_arguments<'s>(
     };
     let operands = [convert(0)?, convert(1)?, convert(2)?, convert(3)?];
     let scope = &mut v8::ContextScope::new(scope, realm);
-    let mut components = Components::default();
+    let mut components = StyleValueFactory::default();
     let mut values = [v8::undefined(scope).into(); 4];
     for ((value, operand), expected) in values
         .iter_mut()
@@ -214,7 +215,7 @@ fn component_setter<'s>(
     };
     let scope = &mut v8::ContextScope::new(scope, realm);
     if let Some(value) =
-        Components::default().rectify(scope, operand, kind.component_types()[index as usize])
+        StyleValueFactory::default().rectify(scope, operand, kind.component_types()[index as usize])
         && let Some(array) = components(scope, instance.target())
     {
         let _ = array.set_index(scope, index, value.into());

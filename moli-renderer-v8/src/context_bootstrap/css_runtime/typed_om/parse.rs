@@ -107,8 +107,9 @@ fn parse_values<'s>(
         .map(moli_css_parse::style_map_property_name)
         .unwrap_or(property);
     let mut result = Vec::new();
+    let mut factory = values::StyleValueFactory::default();
     let visited = parsed.visit_style_values(&mut |item| {
-        let value = values::bind(scope, item, name);
+        let value = factory.bind(scope, item, name);
         let Some(value) = value else {
             return ControlFlow::Break(());
         };
@@ -124,7 +125,11 @@ fn parse_values<'s>(
     }
     // Shorthands with no independent Typed OM representation stay whole.
     if result.is_empty() {
-        result.push(values::bind(scope, parsed.shorthand_style_value()?, name)?.into());
+        result.push(
+            factory
+                .bind(scope, parsed.shorthand_style_value()?, name)?
+                .into(),
+        );
     }
     Some(result)
 }

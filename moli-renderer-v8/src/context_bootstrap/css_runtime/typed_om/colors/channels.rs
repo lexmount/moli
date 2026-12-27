@@ -4,7 +4,7 @@ pub(super) fn bind<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     channels: &[ColorChannel; 4],
 ) -> Option<[v8::Local<'s, v8::Value>; 4]> {
-    let mut values = Components::default();
+    let mut values = StyleValueFactory::default();
     let mut bind = |channel: &ColorChannel| {
         let object = match channel {
             ColorChannel::None => values::keyword_value(scope, "none".to_owned()),
