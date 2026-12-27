@@ -141,6 +141,9 @@ pub(crate) fn notify_native_dom_mutation(
     host.update_sequential_focus_for_slot_changes(dom_host, effects.slots().assignment_changes());
     host.update_focusgroup_memory(dom_host, effects);
     host.note_focus_state_changes(effects.style().focus_state_changes());
+    for &document in effects.style().document_language_changes() {
+        host.note_style_subtree_context_change(document);
+    }
     host.refresh_mobile_viewport_after_mutation(effects);
     if !effects.tree().disconnected_roots().is_empty() {
         host.clear_disconnected_document_focus();

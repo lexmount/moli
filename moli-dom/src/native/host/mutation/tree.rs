@@ -498,18 +498,12 @@ impl DomHost {
             Some((old_parent, _, after)) if *old_parent == parent => after.clone(),
             _ => self.textarea_value_excluding_children(parent, &[]),
         };
-        let candidate_changes = if is_atomic_move {
-            self.dom
-                .insert_before_preserving_state_with_stylesheet_candidate_changes(
-                    parent,
-                    child,
-                    reference_child,
-                )
-        } else {
-            self.dom
-                .insert_before_with_stylesheet_candidate_changes(parent, child, reference_child)
-        };
-        if let Some(candidate_changes) = candidate_changes {
+        if let Some(changes) = self.dom.insert_before_with_owner_lifecycle_changes(
+            parent,
+            child,
+            reference_child,
+            is_atomic_move,
+        ) {
             if inserted_fragment_children.is_empty()
                 && self.node(child).is_some_and(Node::is_document_fragment)
             {
@@ -610,7 +604,10 @@ impl DomHost {
                     }
                 }
             }
-            effects.extend_stylesheet_candidate_changes(candidate_changes);
+            if let Some(document) = changes.changed_language_document {
+                effects.mark_document_language_change(document);
+            }
+            effects.extend_stylesheet_candidate_changes(changes.stylesheet_candidates);
             effects.extend_stylesheet_owner_changes(shadow_stylesheet_owner_changes);
             if let Some((old_parent, before, after)) = removed_textarea_value {
                 effects.record_textarea_value_change(old_parent, before.as_ref(), after.as_ref());

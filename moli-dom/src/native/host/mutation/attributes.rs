@@ -680,6 +680,14 @@ impl DomHost {
                 new_value,
             );
         };
+        // Scripts can populate a connected meta element in either attribute order.
+        if new_value.is_some()
+            && namespace.is_none()
+            && matches!(local_name, "content" | "http-equiv")
+            && let Some(document) = self.dom.process_meta_language(handle)
+        {
+            effects.mark_document_language_change(document);
+        }
         self.normalize_checked_radio_groups_after_owner_changes(&radio_groups, &mut effects);
         if namespace.is_none() && local_name == "defaultchecked" && prior_value.is_none() {
             self.normalize_menu_radio_default(handle, &mut effects);

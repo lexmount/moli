@@ -754,7 +754,7 @@ impl NativeDom {
     ) -> bool {
         #[cfg(any(test, feature = "test-support"))]
         serialization_probe::record(serialization_probe::Access::Mutation);
-        self.insert_before_with_stylesheet_candidate_changes(parent, child, reference_child)
+        self.insert_before_with_owner_lifecycle_changes(parent, child, reference_child, false)
             .is_some()
     }
 

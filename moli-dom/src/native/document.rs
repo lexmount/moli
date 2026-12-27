@@ -7,6 +7,7 @@ use url::Url;
 use super::{DomStringValue, NativeDom, NativeNodeId, SvgUserTransform};
 
 mod base_url;
+mod language;
 mod referrer_policy;
 mod title;
 
@@ -110,6 +111,8 @@ struct DocumentArenaState {
     source_response_status: Option<u16>,
     meta_csp_generation: u64,
     has_been_revealed: bool,
+    // A new Document processes its own meta elements in delivery order.
+    pragma_default_language: Option<Box<str>>,
     // Meta delivery updates policy in time order; removing the element does
     // not undo the policy it delivered to this Document.
     meta_referrer_policy: MetaReferrerPolicy,
@@ -422,6 +425,13 @@ impl Document {
     }
 
     pub fn default_language(&self) -> Option<&str> {
+        self.arena_state
+            .pragma_default_language
+            .as_deref()
+            .or_else(|| self.response_language())
+    }
+
+    pub(super) fn response_language(&self) -> Option<&str> {
         self.metadata.default_language.as_deref()
     }
 
