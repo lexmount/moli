@@ -6,6 +6,8 @@ use crate::{
     web_api_interfaces, webidl,
 };
 
+use moli_webapi_declare::WebApiInstance;
+
 mod options;
 use options::{BitmapOptions, BitmapParameters};
 
@@ -155,7 +157,7 @@ enum BitmapSourceKind {
 }
 
 struct BitmapSource<'s> {
-    object: v8::Local<'s, v8::Object>,
+    instance: WebApiInstance<'s>,
     kind: BitmapSourceKind,
 }
 
@@ -169,28 +171,30 @@ impl<'s> webidl::WebIdlConverter<'s> for BitmapSource<'s> {
         _options: &(),
     ) -> Result<Self, webidl::WebIdlError> {
         let object = webidl::convert::<v8::Local<'s, v8::Object>>(scope, value, context)?;
-        let kind = if web_api_interfaces::Blob::is_instance(scope, object) {
+        let unsupported = || {
+            webidl::WebIdlError::custom_message("The value is not a supported ImageBitmapSource.")
+        };
+        let instance = WebApiInstance::from_object(scope, object).ok_or_else(unsupported)?;
+        let kind = if instance.implements(scope, web_api_interfaces::Blob::DESCRIPTOR) {
             BitmapSourceKind::Blob
-        } else if web_api_interfaces::OffscreenCanvas::is_instance(scope, object)
-            || web_api_interfaces::HTMLCanvasElement::is_instance(scope, object)
+        } else if instance.implements(scope, web_api_interfaces::OffscreenCanvas::DESCRIPTOR)
+            || instance.implements(scope, web_api_interfaces::HTMLCanvasElement::DESCRIPTOR)
         {
             BitmapSourceKind::Canvas
-        } else if web_api_interfaces::ImageData::is_instance(scope, object) {
+        } else if instance.implements(scope, web_api_interfaces::ImageData::DESCRIPTOR) {
             BitmapSourceKind::ImageData
-        } else if web_api_interfaces::ImageBitmap::is_instance(scope, object) {
+        } else if instance.implements(scope, web_api_interfaces::ImageBitmap::DESCRIPTOR) {
             BitmapSourceKind::ImageBitmap
-        } else if web_api_interfaces::HTMLImageElement::is_instance(scope, object)
-            || web_api_interfaces::SVGImageElement::is_instance(scope, object)
+        } else if instance.implements(scope, web_api_interfaces::HTMLImageElement::DESCRIPTOR)
+            || instance.implements(scope, web_api_interfaces::SVGImageElement::DESCRIPTOR)
         {
             BitmapSourceKind::ImageElement
-        } else if web_api_interfaces::VideoFrame::is_instance(scope, object) {
+        } else if instance.implements(scope, web_api_interfaces::VideoFrame::DESCRIPTOR) {
             BitmapSourceKind::VideoFrame
         } else {
-            return Err(webidl::WebIdlError::custom_message(
-                "The value is not a supported ImageBitmapSource.",
-            ));
+            return Err(unsupported());
         };
-        Ok(Self { object, kind })
+        Ok(Self { instance, kind })
     }
 }
 
@@ -207,20 +211,20 @@ impl<'s> BitmapSource<'s> {
     ) -> Option<BitmapInput> {
         let (pixels, width, height) = match self.kind {
             BitmapSourceKind::Blob => {
-                return crate::blob::blob_data_from_object(scope, self.object)
+                return moli_webapi::blob::blob_data_from_instance(scope, self.instance)
                     .map(BitmapInput::Blob);
             }
-            BitmapSourceKind::Canvas => canvas_like_pixels_copy(scope, self.object)?,
+            BitmapSourceKind::Canvas => canvas_like_pixels_copy(scope, self.instance.target())?,
             BitmapSourceKind::ImageData => {
                 let data =
                     crate::context_bootstrap::image_data::image_data_clone_payload_from_object(
                         scope,
-                        self.object,
+                        self.instance.target(),
                     )?;
                 (data.bytes, data.width, data.height)
             }
             BitmapSourceKind::ImageBitmap => {
-                moli_webapi::image_bitmap::image_bitmap_pixels_copy(scope, self.object)?
+                moli_webapi::image_bitmap::image_bitmap_pixels_copy(scope, self.instance)?
             }
             BitmapSourceKind::ImageElement => {
                 let size = if parameters.crop.is_some() {
@@ -231,10 +235,10 @@ impl<'s> BitmapSource<'s> {
                         resize_height: parameters.options.resize_height,
                     }
                 };
-                super::image_source::image_source_pixels(scope, self.object, size)?
+                super::image_source::image_source_pixels(scope, self.instance, size)?
             }
             BitmapSourceKind::VideoFrame => {
-                moli_webapi::video_frame::rendered_pixels(scope, self.object)?
+                moli_webapi::video_frame::rendered_pixels(scope, self.instance)?
             }
         };
         if width == 0 || height == 0 {

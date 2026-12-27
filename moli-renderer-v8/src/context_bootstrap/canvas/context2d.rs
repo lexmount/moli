@@ -367,21 +367,6 @@ struct CanvasStrokePathArgs<'s> {
     path: v8::Local<'s, v8::Object>,
 }
 
-pub(super) fn is_canvas_context_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> bool {
-    WebApiInstance::resolve_any(
-        scope,
-        receiver,
-        &[
-            web_api_interfaces::CanvasRenderingContext2D::DESCRIPTOR,
-            web_api_interfaces::OffscreenCanvasRenderingContext2D::DESCRIPTOR,
-        ],
-    )
-    .is_some()
-}
-
 pub(crate) fn canvas_context_fill_style_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
@@ -1896,25 +1881,40 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     };
     // Coordinate conversion can resize or repaint the source. Never keep
     // the old pixel buffer or presentation size across a call to script.
-    let Some((source, coordinates)) = parse_draw_image_args(scope, &args) else {
+    let Some((image_source, coordinates)) = parse_draw_image_args(scope, &args) else {
         return;
     };
     if !coordinates.is_finite() {
         return;
     }
-    let Some(source) = moli_webapi_declare::web_api_object_target(scope, source) else {
-        return;
-    };
-    let frame_pixels = if web_api_interfaces::VideoFrame::is_instance(scope, source) {
-        let Some(pixels) = moli_webapi::video_frame::draw_pixels(scope, source) else {
+    let source = image_source.target();
+    let frame_pixels = if image_source.implements(scope, web_api_interfaces::VideoFrame::DESCRIPTOR)
+    {
+        let Some(pixels) = moli_webapi::video_frame::draw_pixels(scope, image_source) else {
             return;
         };
         Some(pixels)
     } else {
         None
     };
-    let image = if web_api_interfaces::HTMLImageElement::is_instance(scope, source)
-        || web_api_interfaces::SVGImageElement::is_instance(scope, source)
+    let bitmap_pixels = if image_source
+        .implements(scope, web_api_interfaces::ImageBitmap::DESCRIPTOR)
+    {
+        let Some(pixels) = moli_webapi::image_bitmap::image_bitmap_pixels_copy(scope, image_source)
+        else {
+            crate::context_bootstrap::throw_dom_exception_value(
+                scope,
+                "The ImageBitmap is detached.",
+                "InvalidStateError",
+            );
+            return;
+        };
+        Some(pixels)
+    } else {
+        None
+    };
+    let image = if image_source.implements(scope, web_api_interfaces::HTMLImageElement::DESCRIPTOR)
+        || image_source.implements(scope, web_api_interfaces::SVGImageElement::DESCRIPTOR)
     {
         let Some(image) = image_element_for_draw(scope, instance.target(), source, canvas) else {
             return;
@@ -1944,9 +1944,7 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
                 *presentation_size,
                 *origin_clean,
             )
-        } else if let Some((pixels, width, height)) =
-            moli_webapi::image_bitmap::image_bitmap_pixels_copy(scope, source)
-        {
+        } else if let Some((pixels, width, height)) = bitmap_pixels {
             canvas_pixels = None;
             owned_pixels = pixels;
             (

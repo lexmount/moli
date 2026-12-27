@@ -4,8 +4,8 @@ use moli_webapi::canvas_context_values::CanvasImageSource;
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "CanvasRenderingContext2D.drawImage")]
 struct NaturalArgs<'s> {
-    #[webidl(required, interface = CanvasImageSource)]
-    image: v8::Local<'s, v8::Object>,
+    #[webidl(required, converter = "raw")]
+    image: CanvasImageSource<'s>,
     #[webidl(required, converter = "unrestricted_double")]
     dx: f64,
     #[webidl(required, converter = "unrestricted_double")]
@@ -15,8 +15,8 @@ struct NaturalArgs<'s> {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "CanvasRenderingContext2D.drawImage")]
 struct ScaledArgs<'s> {
-    #[webidl(required, interface = CanvasImageSource)]
-    image: v8::Local<'s, v8::Object>,
+    #[webidl(required, converter = "raw")]
+    image: CanvasImageSource<'s>,
     #[webidl(required, converter = "unrestricted_double")]
     dx: f64,
     #[webidl(required, converter = "unrestricted_double")]
@@ -30,8 +30,8 @@ struct ScaledArgs<'s> {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "CanvasRenderingContext2D.drawImage")]
 struct CroppedArgs<'s> {
-    #[webidl(required, interface = CanvasImageSource)]
-    image: v8::Local<'s, v8::Object>,
+    #[webidl(required, converter = "raw")]
+    image: CanvasImageSource<'s>,
     #[webidl(required, converter = "unrestricted_double")]
     sx: f64,
     #[webidl(required, converter = "unrestricted_double")]
@@ -78,22 +78,25 @@ impl DrawImageCoordinates {
 pub(super) fn parse_draw_image_args<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
-) -> Option<(v8::Local<'s, v8::Object>, DrawImageCoordinates)> {
+) -> Option<(
+    moli_webapi_declare::WebApiInstance<'s>,
+    DrawImageCoordinates,
+)> {
     if args.length() >= 9 {
         let p = webidl::parse_args::<CroppedArgs>(scope, args)?;
         Some((
-            p.image,
+            p.image.0,
             DrawImageCoordinates::Cropped([p.sx, p.sy, p.sw, p.sh, p.dx, p.dy, p.dw, p.dh]),
         ))
     } else if args.length() == 5 {
         let p = webidl::parse_args::<ScaledArgs>(scope, args)?;
         Some((
-            p.image,
+            p.image.0,
             DrawImageCoordinates::Scaled([p.dx, p.dy, p.dw, p.dh]),
         ))
     } else if args.length() <= 3 {
         let p = webidl::parse_args::<NaturalArgs>(scope, args)?;
-        Some((p.image, DrawImageCoordinates::Natural([p.dx, p.dy])))
+        Some((p.image.0, DrawImageCoordinates::Natural([p.dx, p.dy])))
     } else {
         crate::util::throw_type_error(scope, "No matching drawImage overload.");
         None

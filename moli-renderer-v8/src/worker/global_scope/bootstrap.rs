@@ -414,13 +414,16 @@ fn worker_create_image_bitmap_callback<'s>(
         return;
     };
     let promise = resolver.get_promise(scope);
-    let source = args.get(0).try_cast::<v8::Object>();
-    if let Ok(source) = source
-        && let Some(blob) = crate::blob::blob_data_from_object(scope, source)
+    let source = args
+        .get(0)
+        .try_cast::<v8::Object>()
+        .ok()
+        .and_then(|object| moli_webapi_declare::WebApiInstance::from_object(scope, object));
+    if let Some(source) = source
+        && let Some(blob) = moli_webapi::blob::blob_data_from_instance(scope, source)
     {
         crate::context_bootstrap::canvas::create_image_bitmap_from_blob(scope, resolver, blob);
-    } else if let Ok(source) = source
-        && moli_webapi::interfaces::ImageBitmap::is_instance(scope, source)
+    } else if let Some(source) = source
         && let Some(bitmap) = moli_webapi::image_bitmap::snapshot_image_bitmap(scope, source)
     {
         let _ = resolver.resolve(scope, bitmap.into());

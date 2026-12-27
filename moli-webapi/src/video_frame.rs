@@ -301,7 +301,7 @@ pub fn constructor<'s>(
 
 enum ConstructorArgs<'s> {
     Buffer(webidl::AllowSharedBufferSource<'s>, BufferInit<'s>),
-    Image(v8::Local<'s, v8::Object>, FrameInit),
+    Image(WebApiInstance<'s>, FrameInit),
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -316,8 +316,8 @@ struct BufferConstructorArgs<'s> {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "VideoFrame")]
 struct ImageConstructorArgs<'s> {
-    #[webidl(required, interface = CanvasImageSource)]
-    image: v8::Local<'s, v8::Object>,
+    #[webidl(required, converter = "raw")]
+    image: CanvasImageSource<'s>,
     #[webidl(dictionary)]
     init: FrameInit,
 }
@@ -335,7 +335,7 @@ fn parse_constructor_args<'s>(
         Some(ConstructorArgs::Buffer(parsed.source, parsed.init))
     } else {
         let parsed = webidl::parse_args::<ImageConstructorArgs>(scope, args)?;
-        Some(ConstructorArgs::Image(parsed.image, parsed.init))
+        Some(ConstructorArgs::Image(parsed.image.0, parsed.init))
     }
 }
 
@@ -417,16 +417,15 @@ fn construct<'s>(
         }
         return Some((info, data));
     }
-    let ConstructorArgs::Image(object, init) = parsed else {
+    let ConstructorArgs::Image(instance, init) = parsed else {
         unreachable!("buffer construction returned")
     };
-    let (mut info, data) = if let Some(instance) =
-        web_api_interfaces::VideoFrame::DESCRIPTOR.resolve_instance(scope, object)
+    let (mut info, data) = if instance.implements(scope, web_api_interfaces::VideoFrame::DESCRIPTOR)
     {
         let data = require_open(scope, instance)?;
         (read_info(scope, instance), data)
     } else {
-        let (bytes, width, height) = snapshot_image(scope, object)?;
+        let (bytes, width, height) = snapshot_image(scope, instance)?;
         if width == 0 || height == 0 {
             webidl::throw_dom_exception(scope, "InvalidStateError", "The source image is empty.");
             return None;
@@ -941,9 +940,11 @@ impl VideoFrameDrawPixels {
 
 pub fn draw_pixels<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    instance: WebApiInstance<'s>,
 ) -> Option<(VideoFrameDrawPixels, u32, u32)> {
-    let instance = web_api_interfaces::VideoFrame::DESCRIPTOR.resolve_instance(scope, object)?;
+    if !instance.implements(scope, web_api_interfaces::VideoFrame::DESCRIPTOR) {
+        return None;
+    }
     let backing = require_open(scope, instance)?.get_backing_store();
     let info = read_info(scope, instance);
     if let Some(range) =
@@ -966,9 +967,11 @@ pub fn draw_pixels<'s>(
 
 pub fn rendered_pixels<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    instance: WebApiInstance<'s>,
 ) -> Option<(Vec<u8>, u32, u32)> {
-    let instance = web_api_interfaces::VideoFrame::DESCRIPTOR.resolve_instance(scope, object)?;
+    if !instance.implements(scope, web_api_interfaces::VideoFrame::DESCRIPTOR) {
+        return None;
+    }
     let backing = require_open(scope, instance)?.get_backing_store();
     let info = read_info(scope, instance);
     pixels::render(scope, &info, frame_bytes(&backing))
@@ -976,11 +979,11 @@ pub fn rendered_pixels<'s>(
 
 fn snapshot_image<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    instance: WebApiInstance<'s>,
 ) -> Option<(Vec<u8>, u32, u32)> {
     v8::tc_scope!(let tc, scope);
     let pixels = crate::embedding::realm_runtime(tc)
-        .and_then(|runtime| (runtime.snapshot_canvas_image)(tc, object));
+        .and_then(|runtime| (runtime.snapshot_canvas_image)(tc, instance));
     if pixels.is_none() {
         if !tc.has_caught() {
             webidl::throw_dom_exception(tc, "InvalidStateError", "The source has no image data.");

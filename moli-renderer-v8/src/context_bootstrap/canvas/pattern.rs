@@ -52,8 +52,8 @@ impl PatternState {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "CanvasRenderingContext2D.createPattern")]
 struct PatternArgs<'s> {
-    #[webidl(required, interface = CanvasImageSource)]
-    source: v8::Local<'s, v8::Object>,
+    #[webidl(required, converter = "raw")]
+    source: CanvasImageSource<'s>,
     #[webidl(required, treat_null_as_empty_string)]
     repetition: String,
 }
@@ -64,12 +64,19 @@ pub(crate) fn canvas_context_create_pattern_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(PatternArgs { source, repetition }) = webidl::parse_args(scope, &args) else {
+    let Some(PatternArgs {
+        source: CanvasImageSource(source),
+        repetition,
+    }) = webidl::parse_args(scope, &args)
+    else {
         return;
     };
-    if (web_api_interfaces::HTMLCanvasElement::is_instance(scope, source)
-        || web_api_interfaces::OffscreenCanvas::is_instance(scope, source))
-        && matches!(canvas_like_dimensions(scope, source), Some((0, _) | (_, 0)))
+    if (source.implements(scope, web_api_interfaces::HTMLCanvasElement::DESCRIPTOR)
+        || source.implements(scope, web_api_interfaces::OffscreenCanvas::DESCRIPTOR))
+        && matches!(
+            canvas_like_dimensions(scope, source.target()),
+            Some((0, _) | (_, 0))
+        )
     {
         webidl::throw_dom_exception(
             scope,
