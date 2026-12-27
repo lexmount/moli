@@ -48,7 +48,11 @@ pub(in super::super) fn serialize<'s>(
                 crate::util::throw_range_error(scope, "CSS unparsed value is too large");
                 return None;
             }
-            text.push_str(&fragment);
+            if text.is_empty() {
+                text = fragment;
+            } else {
+                text.push_str(&fragment);
+            }
             continue;
         }
         let reference = v8::Local::<v8::Object>::try_from(value).ok()?;
@@ -84,31 +88,41 @@ pub(in super::super) fn serialize<'s>(
             close_fallback: true,
         });
     }
-    Some(without_comments(&text, true))
+    Some(without_comments(text, true))
 }
 
-// Reification exposes the concatenated string segments. Serializing an
-// author-created CSSUnparsedValue must also preserve CSS token boundaries.
-pub(super) fn without_comments(mut source: &str, separate: bool) -> String {
+// Only allocate a replacement when a comment disappears or neighboring
+// tokens would otherwise merge. Even a single fragment can need a separator.
+pub(super) fn without_comments(source: String, separate: bool) -> String {
     use cssparser::{Parser, Token, TokenSerializationType};
-    let mut output = String::with_capacity(source.len());
+    let mut output = None;
     let mut previous = TokenSerializationType::Nothing;
+    let mut rest = source.as_str();
     // Include nested tokens and preserve their original spelling.
-    while !source.is_empty() {
-        let mut parser = Parser::new(source);
+    while !rest.is_empty() {
+        let mut parser = Parser::new(rest);
         let Ok(token) = parser.next_including_whitespace_and_comments() else {
             break;
         };
         let next = (!matches!(token, Token::Comment(_))).then(|| token.serialization_type());
-        let (raw, rest) = source.split_at(parser.position().byte_index());
-        source = rest;
+        let (raw, tail) = rest.split_at(parser.position().byte_index());
+        let needs_separator =
+            separate && next.is_some_and(|kind| previous.needs_separator_when_before(kind));
+        if output.is_none() && (next.is_none() || needs_separator) {
+            let mut prefix = String::with_capacity(source.len());
+            prefix.push_str(&source[..source.len() - rest.len()]);
+            output = Some(prefix);
+        }
         if let Some(next) = next {
-            if separate && previous.needs_separator_when_before(next) {
-                output.push_str("/**/");
+            if let Some(text) = &mut output {
+                if needs_separator {
+                    text.push_str("/**/");
+                }
+                text.push_str(raw);
             }
-            output.push_str(raw);
             previous = next;
         }
+        rest = tail;
     }
-    output
+    output.unwrap_or(source)
 }
