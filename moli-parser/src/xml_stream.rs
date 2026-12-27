@@ -726,7 +726,7 @@ impl TreeSink for XmlStreamDocumentSink {
                 .template_contents_parent_handle(parent.inner.node_id())
                 .map(|handle| handle.node_id())
                 .unwrap_or_else(|| parent.inner.node_id());
-            target.append(parent_id, child)
+            target.append_xml(parent_id, child)
         });
     }
 

@@ -3467,6 +3467,25 @@ impl ParserStreamHtmlTreeSinkTarget {
         ParseHandle::new(self.create_cdata_section_node(data), None)
     }
 
+    pub(super) fn append_xml(
+        &mut self,
+        parent: NativeNodeId,
+        child: NodeOrText<ParseHandle>,
+    ) -> ParserMutationEffectDelivery {
+        let NodeOrText::AppendNode(handle) = child else {
+            return self.append(parent, child);
+        };
+        // XML appends to the parser's parent even if a customized built-in
+        // constructor has already put the element in another container.
+        self.clear_template_contents_insertion_hint();
+        let delivery = self.record_parser_dom_mutation(ParserDomMutation::AppendChild {
+            parent,
+            child: handle.node_id(),
+        });
+        self.note_parser_element_appended(&handle);
+        delivery
+    }
+
     pub(super) fn append(
         &mut self,
         parent_id: NativeNodeId,

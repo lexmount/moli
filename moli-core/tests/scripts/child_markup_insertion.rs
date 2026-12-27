@@ -181,6 +181,43 @@ async fn child_xml_document_write_converts_arguments_before_rejecting_xml() -> R
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn child_parsers_place_a_customized_builtin_moved_by_its_constructor() -> Result<()> {
+    let result = evaluate_child_markup_probe(
+        r#"const markup = `<html xmlns="http://www.w3.org/1999/xhtml"><head><script>
+          window.calls = [];
+          window.holder = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+          customElements.define("x-moved", class extends HTMLButtonElement {
+            constructor() {
+              super();
+              calls.push("constructor");
+              window.created = this;
+              holder.appendChild(this);
+            }
+            connectedCallback() { calls.push("connected"); }
+          }, {extends: "button"});
+        </script></head><body><div id="target"><button is="x-moved">text</button></div></body></html>`;
+        const results = [];
+        for (const type of ["text/html", "application/xhtml+xml"]) {
+          const frame = await loadFrame(type, markup);
+          const {calls, created, holder, document: doc} = frame.contentWindow;
+          const target = doc.getElementById("target");
+          results.push([calls, created.textContent, holder.childElementCount, target.childElementCount,
+            created === (type === "text/html" ? holder : target).firstElementChild]);
+        }
+        return results;"#,
+    )
+    .await?;
+    assert_eq!(
+        result,
+        serde_json::json!([
+            [["constructor"], "text", 1, 0, true],
+            [["constructor", "connected"], "text", 0, 1, true]
+        ])
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn child_xml_document_stream_methods_reject_during_parser_script() -> Result<()> {
     let result = evaluate_child_markup_probe(
         r#"const frame = await loadFrame('application/xhtml+xml',
