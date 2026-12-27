@@ -531,6 +531,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     Navigation: EventTarget;
     NavigationActivation;
     NavigationCurrentEntryChangeEvent: Event;
+    NavigationDeferPageSwapController;
     NavigationDestination;
     NavigationHistoryEntry: EventTarget;
     NavigationPrecommitController;

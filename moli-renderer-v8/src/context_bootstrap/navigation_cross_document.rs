@@ -76,10 +76,12 @@ pub(super) fn handle_navigation_navigate_cross_document<'s>(
         );
         super::session_history::capture_for_navigation(scope, owner, &mut entry_seed);
         dispatch_beforeunload_for_runtime_owner(scope, owner);
-        dispatch_pagehide_for_runtime_owner(scope, owner);
         let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
             return v8::undefined(scope).into();
         };
+        if !unsafe { &mut *host_ptr }.defers_top_level_page_swap() {
+            dispatch_pagehide_for_runtime_owner(scope, owner);
+        }
         unsafe { &mut *host_ptr }
             .record_pending_location_navigation(next_url.clone(), Some(entry_seed));
         return navigation_signal

@@ -12,7 +12,6 @@ use super::navigation_handler_callbacks::{
     NAVIGATE_EVENT_ADDED_HANDLERS_SLOT, NAVIGATE_EVENT_DEFERRED_HANDLERS_SLOT,
     run_navigation_handler_arrays,
 };
-use super::navigation_lifecycle::finish_navigation_error_events;
 use super::navigation_result::navigation_dom_exception;
 use super::navigation_window::{
     child_browsing_context_handle_for_runtime_owner, navigation_document_is_active,
@@ -481,10 +480,7 @@ pub(super) fn cancel_active_navigation_event<'s>(
         NAVIGATE_EVENT_ABORT_ERROR_SLOT,
         error,
     );
-    if let Some(signal) = signal {
-        crate::native_bridge::abort::abort_signal(scope, signal, error);
-    }
-    finish_navigation_error_events(scope, navigation, error, &href);
+    super::navigation_page_swap::abort_navigation(scope, navigation, signal, error, &href, true);
     Some(error)
 }
 
@@ -772,11 +768,19 @@ pub(super) fn dispatch_navigation_navigate_event_with_form_data_and_outcome<'s>(
     } else {
         (None, None)
     };
+    let intercepted =
+        navigate_event_private_bool(scope, event, NAVIGATE_EVENT_INTERCEPTED_SLOT, false);
+    if proceed
+        && !intercepted
+        && !same_document
+        && download_request.is_none()
+        && navigate_event_private_value(scope, event, NAVIGATE_EVENT_ABORT_ERROR_SLOT).is_none()
+    {
+        super::navigation_page_swap::run_handlers(scope, owner, event, signal);
+    }
     clear_navigation_active_navigate_event_if_current(scope, navigation, active_data);
     let precommit_seen =
         navigate_event_private_bool(scope, event, NAVIGATE_EVENT_PRECOMMIT_SEEN_SLOT, false);
-    let intercepted =
-        navigate_event_private_bool(scope, event, NAVIGATE_EVENT_INTERCEPTED_SLOT, false);
     let focus_reset =
         navigate_event_private_bool(scope, event, NAVIGATE_EVENT_FOCUS_RESET_SLOT, true);
     set_navigation_focus_reset_epoch(
@@ -1232,7 +1236,7 @@ fn navigation_destination_same_document_getter<'s>(
     ));
 }
 
-fn navigation_destination_same_document_value<'s>(
+pub(super) fn navigation_destination_same_document_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     destination: v8::Local<'s, v8::Object>,
 ) -> bool {

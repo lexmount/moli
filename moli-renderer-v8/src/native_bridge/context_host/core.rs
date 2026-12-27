@@ -639,6 +639,7 @@ impl PageScriptHost {
             active_runtime_command_cause: None,
             active_inspector_dispatch: false,
             pending_top_level_navigation: None,
+            deferred_page_swaps: HashMap::new(),
             ordinary_page_turn_navigation_handoff_active: false,
             next_navigation_attempt_id: 1,
             active_navigation_attempts: HashMap::new(),

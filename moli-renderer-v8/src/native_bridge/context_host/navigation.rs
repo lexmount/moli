@@ -1,4 +1,4 @@
-use super::{OwnerDispatchScope, PageScriptHost};
+use super::{OwnerDispatchScope, PageScriptHost, page_swap::DeferredCommit};
 use crate::page_task_queue::RendererTopLevelNavigationHandoff;
 use crate::runtime::{
     RendererDocumentLifecycleIdentity, RendererDocumentLifecycleJournalHandle,
@@ -182,29 +182,32 @@ impl PageScriptHost {
             }) => (Some(initiator), initial_document_environment),
             _ => (None, None),
         };
-        self.pending_top_level_navigation = Some(PendingTopLevelNavigation::Location(Box::new(
-            PendingLocationNavigation {
-                handoff,
-                source_document: self
-                    .root_document_lifecycle
-                    .as_ref()
-                    .map(RendererDocumentLifecycleJournalHandle::identity),
-                runtime_command_cause: self.active_runtime_command_cause.clone(),
-                url,
-                request_method,
-                request_body,
-                request_headers,
-                browser_navigation_kind,
-                from_browser_ui,
-                navigation_initiator,
-                initial_document_environment,
-                entry_seed,
-                history_mutation: None,
-                service_worker_client_navigate: None,
-                web_mcp_invocation: None,
-            },
-        )));
-        self.handoff_ordinary_page_turn_navigation(handoff);
+        let pending = Box::new(PendingLocationNavigation {
+            handoff,
+            source_document: self
+                .root_document_lifecycle
+                .as_ref()
+                .map(RendererDocumentLifecycleJournalHandle::identity),
+            runtime_command_cause: self.active_runtime_command_cause.clone(),
+            url,
+            request_method,
+            request_body,
+            request_headers,
+            browser_navigation_kind,
+            from_browser_ui,
+            navigation_initiator,
+            initial_document_environment,
+            entry_seed,
+            history_mutation: None,
+            service_worker_client_navigate: None,
+            web_mcp_invocation: None,
+        });
+        if let Some(swap) = self.deferred_page_swap(OwnerDispatchScope::Top) {
+            swap.commit = Some(DeferredCommit::Top(pending));
+        } else {
+            self.pending_top_level_navigation = Some(PendingTopLevelNavigation::Location(pending));
+            self.handoff_ordinary_page_turn_navigation(handoff);
+        }
     }
 
     pub(crate) fn record_pending_service_worker_client_navigation(
@@ -243,10 +246,23 @@ impl PageScriptHost {
         &mut self,
         mutation: NavigationHistoryMutation,
     ) {
-        if let Some(PendingTopLevelNavigation::Location(pending)) =
-            self.pending_top_level_navigation.as_mut()
-        {
+        if let Some(pending) = self.pending_location_navigation_mut() {
             pending.history_mutation = Some(mutation);
+        }
+    }
+
+    fn pending_location_navigation_mut(&mut self) -> Option<&mut PendingLocationNavigation> {
+        if self.pending_top_level_navigation.is_none() {
+            let swap = self.deferred_page_swap(OwnerDispatchScope::Top)?;
+            let DeferredCommit::Top(pending) = swap.commit.as_mut()? else {
+                return None;
+            };
+            return Some(pending);
+        }
+        match self.pending_top_level_navigation.as_mut()? {
+            PendingTopLevelNavigation::Location(pending) => Some(pending),
+            #[cfg(test)]
+            PendingTopLevelNavigation::HistoryTraversal(_) => None,
         }
     }
 
@@ -261,9 +277,7 @@ impl PageScriptHost {
         &mut self,
         id: moli_page_types::RendererWebMcpNavigation,
     ) -> bool {
-        let Some(PendingTopLevelNavigation::Location(pending)) =
-            self.pending_top_level_navigation.as_mut()
-        else {
+        let Some(pending) = self.pending_location_navigation_mut() else {
             return false;
         };
         if pending.kind() != PendingLocationNavigationKind::Document {
@@ -336,9 +350,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn clear_pending_location_navigation(&mut self) {
-        if self.has_pending_location_navigation() {
-            self.clear_pending_top_level_navigation();
-        }
+        self.clear_pending_top_level_navigation();
     }
 
     pub(crate) fn record_pending_top_level_history_traversal(&mut self, delta: i64) {
@@ -377,9 +389,23 @@ impl PageScriptHost {
     }
 
     pub(crate) fn clear_pending_top_level_navigation(&mut self) {
-        let pending = self.pending_top_level_navigation.take();
-        let Some(PendingTopLevelNavigation::Location(pending)) = pending else {
-            return;
+        let pending = match self.pending_top_level_navigation.take() {
+            Some(PendingTopLevelNavigation::Location(pending)) => pending,
+            #[cfg(test)]
+            Some(PendingTopLevelNavigation::HistoryTraversal(_)) => return,
+            None => {
+                let Some(swap) = self.deferred_page_swap(OwnerDispatchScope::Top) else {
+                    return;
+                };
+                let Some(DeferredCommit::Top(pending)) = swap.commit.take() else {
+                    return;
+                };
+                self.cancel_deferred_page_swap(
+                    self.current_window_execution_context_owner(OwnerDispatchScope::Top)
+                        .unwrap(),
+                );
+                pending
+            }
         };
         let pending = *pending;
         if let Some(id) = pending.web_mcp_invocation {
