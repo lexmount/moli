@@ -42,6 +42,17 @@
       check(face.internals.form === owner, true, 'detached subtree keeps implicit owner');
       root.remove();
     }
+    // Explicit owners outside the moved subtree must see both ID lookup states.
+    for (const duplicate of [false, true]) {
+      const root = doc.createElement('div'), a = form('target'), b = form('other');
+      if (duplicate) b.id = 'target';
+      const face = doc.createElement('form-removal-face'); face.setAttribute('form', 'target');
+      root.append(a, b, face); doc.body.append(root); face.events.length = 0;
+      root.append(a);
+      check(face.events, duplicate ? ['form:other'] : ['form:null', 'form:target'], 'move external owner');
+      check(face.internals.form === (duplicate ? b : a), true, 'external owner after move');
+      root.remove();
+    }
   }
   iframe.remove();
   if (failures.length) throw new Error(failures.join('\n'));
