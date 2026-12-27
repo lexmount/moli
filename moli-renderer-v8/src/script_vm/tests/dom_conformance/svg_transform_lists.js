@@ -23,6 +23,8 @@
           'owner/producer':()=>{const e=owner(), get=Object.getOwnPropertyDescriptor(window[interfaceName].prototype,attribute).get,v=get.call(e);return Object.getPrototypeOf(v)===realm.SVGAnimatedTransformList.prototype && Object.getPrototypeOf(v.baseVal)===realm.SVGTransformList.prototype;},
           'list/initial':()=>{const {base,anim}=setup();return base.length===2 && base.numberOfItems===2 && anim.length===2 && base.getItem(0).type===2 && base.getItem(1).type===3 && near(matrices(base.getItem(0).matrix),[1,0,0,1,2,3]);},
           'list/same-item':()=>{const {base}=setup(),t=base.getItem(0);return base.getItem(0)===t && base[0]===t;},
+          'list/indices':()=>{const {base}=setup(),d=Object.getOwnPropertyDescriptor(base,'0');return Object.keys(base).filter(k=>/^\d+$/.test(k)).join(',')==='0,1' && 0 in base && !(2 in base) && base[2]===undefined && d.value===base.getItem(0) && d.enumerable && d.configurable && d.writable;},
+          'list/delete':()=>{const {base}=setup();return Reflect.deleteProperty(base,'0')===false && base.length===2;},
         };
         for (const [name,fn] of Object.entries(tests)) check(label+'/'+name,fn);
       }

@@ -84,5 +84,5 @@ fn element_method_realms() {
 
 #[test]
 fn svg_transform_lists() {
-    check_cases(include_str!("svg_transform_lists.js"), 210);
+    check_cases(include_str!("svg_transform_lists.js"), 294);
 }
