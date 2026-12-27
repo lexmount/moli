@@ -54,6 +54,13 @@
           check(prefix+'/template-getHTML',()=>template.getHTML(),outer);
           const nested=doc.createElement('noscript'); nested.appendChild(template.content.ownerDocument.createTextNode(value)); template.content.appendChild(nested);
           check(prefix+'/template-inert-noscript',()=>template.innerHTML,outer+`<noscript>${text(value)}</noscript>`);
+          const host=doc.createElement('section'), shadow=host.attachShadow({mode:'closed',serializable:true}); shadow.appendChild(element.cloneNode(true)); host.appendChild(doc.createTextNode(value));
+          const shadowHTML=`<template shadowrootmode="closed" shadowrootserializable="">${outer}</template>${text(value)}`;
+          check(prefix+'/shadow-inner',()=>shadow.innerHTML,outer);
+          check(prefix+'/shadow-getHTML',()=>shadow.getHTML(),outer);
+          check(prefix+'/host-excluded',()=>host.getHTML(),text(value));
+          check(prefix+'/host-serializable',()=>host.getHTML({serializableShadowRoots:true}),shadowHTML);
+          check(prefix+'/host-explicit',()=>host.getHTML({shadowRoots:[shadow]}),shadowHTML);
         }
       }
     }
