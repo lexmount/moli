@@ -1,0 +1,100 @@
+(() => {
+  const checks = [];
+  const check = (name, run) => {
+    try {
+      checks.push({ name, passed: run() === true });
+    } catch (error) {
+      checks.push({ name, passed: false, error: String(error) });
+    }
+  };
+  const equal = (actual, expected) =>
+    actual.length === expected.length && actual.every((value, index) => value === expected[index]);
+  const values = ['', 'plain', '\0', '\ufffd', '😀'];
+  const observe = (
+    w,
+    element,
+    callback = () => {},
+    options = { attributes: true, attributeOldValue: true },
+  ) => {
+    const observer = new w.MutationObserver(callback);
+    observer.observe(element, options);
+    return observer;
+  };
+  const frame = document.getElementById('child');
+  for (const [realm, w] of [
+    ['main', window],
+    ['iframe', frame.contentWindow],
+  ]) {
+    const writers = [
+      ['setAttribute', null, 'data-value', (e, value) => e.setAttribute('data-value', value)],
+      [
+        'setAttributeNS-null',
+        null,
+        'data-value',
+        (e, value) => e.setAttributeNS(null, 'data-value', value),
+      ],
+      [
+        'setAttributeNS',
+        'urn:values',
+        'v:data-value',
+        (e, value) => e.setAttributeNS('urn:values', 'v:data-value', value),
+      ],
+    ];
+    const documents = [['live', w.document]];
+    for (const [documentKind, d] of documents) {
+      for (const [operation, namespace, qualifiedName, write] of writers) {
+        const label = `${realm}/${documentKind}/${operation}`;
+        const e = d.createElement('div');
+        e.setAttributeNS(namespace, qualifiedName, 'before');
+        const observer = observe(w, e);
+        for (const [index, value] of values.entries()) {
+          write(e, value);
+          check(
+            `${label}/${index}/native value`,
+            () => e.getAttributeNS(namespace, 'data-value') === value,
+          );
+        }
+        const records = observer.takeRecords();
+        check(`${label}/old values`, () =>
+          equal(
+            records.map((r) => r.oldValue),
+            ['before', ...values.slice(0, -1)],
+          ),
+        );
+        check(
+          `${label}/record metadata`,
+          () =>
+            records.length === values.length &&
+            records.every(
+              (r) =>
+                r.type === 'attributes' &&
+                r.target === e &&
+                r.attributeName === 'data-value' &&
+                r.attributeNamespace === namespace &&
+                r.addedNodes.length === 0 &&
+                r.removedNodes.length === 0,
+            ),
+        );
+        e.removeAttributeNS(namespace, 'data-value');
+        const removed = observer.takeRecords();
+        check(
+          `${label}/removal snapshot`,
+          () => removed.length === 1 && removed[0].oldValue === values.at(-1),
+        );
+        e.setAttributeNS(namespace, qualifiedName, 'later');
+        const added = observer.takeRecords();
+        check(`${label}/addition snapshot`, () => added.length === 1 && added[0].oldValue === null);
+        check(`${label}/previous records remain frozen`, () =>
+          equal(
+            records.map((r) => r.oldValue),
+            ['before', ...values.slice(0, -1)],
+          ),
+        );
+        observer.disconnect();
+      }
+    }
+  }
+  const failed = checks.find((row) => !row.passed);
+  if (failed) throw new Error(JSON.stringify(failed));
+  return checks.length;
+})();

@@ -96,3 +96,8 @@ fn svg_href_reflection() {
 fn token_list_receivers() {
     check_cases(include_str!("token_list_receivers.js"), 196);
 }
+
+#[test]
+fn attribute_mutation_snapshots() {
+    check_cases(include_str!("attribute_mutation_snapshots.js"), 60);
+}
