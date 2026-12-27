@@ -156,3 +156,8 @@ fn offscreen_canvas_clone_errors() {
 fn normalize_text_runs() {
     check_cases(include_str!("normalize_text_runs.js"), 109);
 }
+
+#[test]
+fn xml_character_serialization() {
+    check_cases(include_str!("xml_character_serialization.js"), 216);
+}
