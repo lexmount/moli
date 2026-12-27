@@ -32,7 +32,7 @@ use crate::{
     live_target::{
         ParserMutationEffectDelivery, ParserRuntimeDomSinks, ParserStreamHtmlTreeSinkTarget,
     },
-    stream::prepare_parser_script_handoff_for_static_document,
+    stream::prepare_xml_script_handoff,
     xml_tree_viewer::transform_parser_target_to_xml_tree_view,
 };
 
@@ -452,17 +452,12 @@ impl XmlParserSession {
         let async_candidate_ids = target.common.drain_discovered_async_prefetch_candidates();
         let discovered_async_prefetch_scripts = async_candidate_ids
             .iter()
-            .filter_map(|node_id| {
-                match prepare_parser_script_handoff_for_static_document(
-                    &target.common,
-                    *node_id,
-                    0,
-                    0,
-                ) {
+            .filter_map(
+                |node_id| match prepare_xml_script_handoff(&target.common, *node_id) {
                     ParserScriptHandoff::AsyncPostParse { script, .. } => Some(script),
                     _ => None,
-                }
-            })
+                },
+            )
             .collect::<Vec<PreparedScript>>();
         let discovered_modulepreload_link_candidates = target
             .common
@@ -471,12 +466,7 @@ impl XmlParserSession {
 
         let result = match raw_step {
             RawXmlParserStep::Script(node_id) => {
-                let handoff = prepare_parser_script_handoff_for_static_document(
-                    &target.common,
-                    node_id,
-                    0,
-                    0,
-                );
+                let handoff = prepare_xml_script_handoff(&target.common, node_id);
                 ParserPumpStep::Yield(ParserYield::Script(Box::new(handoff)))
             }
             RawXmlParserStep::BlockingStylesheet(node_id) => {
@@ -931,6 +921,69 @@ mod tests {
                     == Some(id)
             })
             .map(Node::id)
+    }
+
+    #[test]
+    fn xhtml_scripts_keep_stylesheet_blockers_across_parser_pauses() {
+        let mut stream = XmlDocumentStream::new(test_url());
+        stream.append_to_end(
+            concat!(
+                "<html xmlns='http://www.w3.org/1999/xhtml'><head>",
+                "<link rel='stylesheet' href='head.css'/>",
+                "<link rel='stylesheet' media='not all' href='skip.css'/>",
+                "<script>first()</script></head><body>",
+                "<link rel='stylesheet' href='body.css'/>",
+                "<script defer='defer' src='deferred.js'></script>",
+                "</body></html>",
+            )
+            .to_owned(),
+        );
+        stream.declare_eof();
+
+        let first = stream.pump_next_parser_step(0);
+        let [head, ignored] = first.discovered_stylesheet_inputs.as_slice() else {
+            panic!("expected both head stylesheets");
+        };
+        assert!(head.blocks_scripts());
+        assert!(!ignored.blocks_scripts());
+        let ParserPumpStep::Yield(ParserYield::Script(handoff)) = first.result else {
+            panic!("expected the inline script");
+        };
+        let crate::ParserScriptHandoff::BlockingClassic {
+            blocking_signatures_before,
+            ..
+        } = *handoff
+        else {
+            panic!("expected a parser-blocking script");
+        };
+        assert_eq!(
+            blocking_signatures_before,
+            std::collections::HashSet::from([head.signature().clone()])
+        );
+
+        let pause = stream.pump_next_parser_step(0);
+        assert!(matches!(
+            pause.result,
+            ParserPumpStep::Yield(ParserYield::BlockingStylesheet(_))
+        ));
+        let [body] = pause.discovered_stylesheet_inputs.as_slice() else {
+            panic!("expected the body stylesheet");
+        };
+        let next = stream.pump_next_parser_step(0);
+        let ParserPumpStep::Yield(ParserYield::Script(handoff)) = next.result else {
+            panic!("expected the deferred script");
+        };
+        let crate::ParserScriptHandoff::NonAsyncPostParse {
+            blocking_signatures_before,
+            ..
+        } = *handoff
+        else {
+            panic!("expected a non-async post-parse script");
+        };
+        assert_eq!(
+            blocking_signatures_before,
+            std::collections::HashSet::from([head.signature().clone(), body.signature().clone()])
+        );
     }
 
     #[test]
