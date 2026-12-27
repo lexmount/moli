@@ -84,7 +84,11 @@
         },
       ],
     ];
-    const documents = [['live', w.document]];
+    const documents = [
+      ['live', w.document],
+      ['createHTMLDocument', w.document.implementation.createHTMLDocument('values')],
+      ['DOMParser-HTML', new w.DOMParser().parseFromString('<p>values</p>', 'text/html')],
+    ];
     for (const [documentKind, d] of documents) {
       for (const [operation, namespace, qualifiedName, write] of writers) {
         const label = `${realm}/${documentKind}/${operation}`;
