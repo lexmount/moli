@@ -36,3 +36,8 @@ fn xml_fragments() {
 fn invalid_input_values() {
     check_cases(include_str!("invalid_input_values.js"), 36);
 }
+
+#[test]
+fn token_list_operations() {
+    check_cases(include_str!("token_list_operations.js"), 816);
+}
