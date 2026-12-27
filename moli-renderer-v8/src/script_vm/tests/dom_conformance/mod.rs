@@ -119,5 +119,5 @@ fn canvas_clip_arguments() {
 
 #[test]
 fn canvas_draw_image() {
-    check_cases(include_str!("canvas_draw_image.js"), 224);
+    check_cases(include_str!("canvas_draw_image.js"), 248);
 }
