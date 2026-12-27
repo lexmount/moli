@@ -166,6 +166,32 @@
               'native source brand',
             );
           });
+        const receiverRevocable = Proxy.revocable(context, {});
+        receiverRevocable.revoke();
+        for (const [kind, receiver] of [
+          ['plain', {}],
+          ['inherited real', Object.create(context)],
+          ['author proxy', new Proxy(context, {})],
+          ['revoked proxy', receiverRevocable.proxy],
+        ]) {
+          run(label + ' rejects ' + kind + ' receiver before conversion', () => {
+            let conversions = 0;
+            const error = errorFrom(() =>
+              draw.call(
+                receiver,
+                image,
+                {
+                  valueOf() {
+                    conversions++;
+                    return 0;
+                  },
+                },
+                0,
+              ),
+            );
+            assert(error instanceof callee.TypeError && conversions === 0, 'native receiver brand');
+          });
+        }
       }
   }
   const failure = checks.find(c => !c.passed);
