@@ -65,6 +65,11 @@
         return nodes.length === 1 && nodes[0].data === '<&\"\'>🦊';
       });
       sample('empty markup', 'valid', ({invoke}) => invoke('').nodes.length === 0);
+      sample('conversion exception identity', 'conversion', ({invoke}) => {
+        const sentinel = {}; let conversions = 0;
+        try {invoke({toString() {conversions++; throw sentinel;}}); return false;}
+        catch (error) {return error === sentinel && conversions === 1;}
+      });
     }
   }
   const failure = rows.find(row => !row.passed);
