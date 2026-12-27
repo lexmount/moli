@@ -75,7 +75,7 @@
         return color.map((value, index) => (index === 3 ? 255 : (value * color[3]) / 255));
       return color[3] === 0 ? [0, 0, 0, 0] : color;
     };
-    for (const style of ['solid']) {
+    for (const style of ['solid', 'pattern']) {
       for (const operation of [
         'copy',
         'destination-in',
