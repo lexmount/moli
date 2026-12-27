@@ -43,6 +43,39 @@
       bitmap.close();
       throws(() => callee.structuredClone(bitmap));
     });
+    check('getter closes referenced transfer before transfer steps', () => {
+      const bitmap = make(),
+        buffer = new owner.ArrayBuffer(4);
+      throws(() =>
+        callee.structuredClone(
+          {
+            bitmap,
+            get value() {
+              bitmap.close();
+              return 1;
+            },
+          },
+          { transfer: [bitmap, buffer] },
+        ),
+      );
+      assert(buffer.byteLength === 4);
+    });
+    check('getter closes unreferenced transfer before transfer steps', () => {
+      const bitmap = make(),
+        buffer = new owner.ArrayBuffer(4);
+      throws(() =>
+        callee.structuredClone(
+          {
+            get value() {
+              bitmap.close();
+              return 1;
+            },
+          },
+          { transfer: [bitmap, buffer] },
+        ),
+      );
+      assert(buffer.byteLength === 4);
+    });
     return checks;
   };
   const child = document.getElementById('child').contentWindow;
