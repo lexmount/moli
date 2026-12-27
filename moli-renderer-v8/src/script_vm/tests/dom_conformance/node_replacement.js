@@ -83,6 +83,12 @@
         check(replace(parent, borrowed, input, old) === old, "return native wrapper");
         check(parent.firstChild === input && input.options.length === 1, "accept native brands");
       });
+      run([name, borrowed, "IDL validation before hierarchy"].join("/"), () => {
+        const parent = owner.createElement("parent");
+        let error;
+        try { replace(parent, borrowed, parent, null); } catch (caught) { error = caught; }
+        check(error && error.name === "TypeError", "convert second argument before ancestor check");
+      });
     }
   }
   globalThis.__nodeReplacementResults = {cases, failures};
