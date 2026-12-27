@@ -47,7 +47,7 @@ pub(in crate::native_bridge) use state::{
     media_volume_getter_function, media_volume_setter_function,
 };
 pub(in crate::native_bridge) use text_tracks::{
-    advance_media_text_track_cues, media_add_text_track_callback,
+    advance_media_text_track_cues, media_add_text_track_callback, media_remove_text_track_callback,
     media_text_tracks_getter_function, queue_text_track_load_if_source,
     refresh_media_active_text_track_cues, track_ready_state_for_handle,
     track_text_track_getter_function,

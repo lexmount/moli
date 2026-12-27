@@ -105,6 +105,8 @@ pub(super) struct HtmlMediaElementPrototypeMethodsDeclaration {
     can_play_type: (),
     #[webapi(method, length = 1, callback = media_add_text_track_callback)]
     add_text_track: (),
+    #[webapi(method, length = 1, resolved_callback = media_remove_text_track_callback)]
+    remove_text_track: (),
 }
 
 #[derive(WebApiFunctionTemplate)]

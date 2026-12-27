@@ -200,7 +200,7 @@ fn clear_active_cues<'s>(scope: &mut v8::PinScope<'s, '_>, track: v8::Local<'s, 
     }
 }
 
-fn synchronize_track_media<'s>(
+pub(super) fn synchronize_track_media<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     track: v8::Local<'s, v8::Object>,
     media: Option<DomHandle>,

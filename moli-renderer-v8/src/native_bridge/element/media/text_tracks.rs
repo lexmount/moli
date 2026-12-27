@@ -308,7 +308,15 @@ fn indexed_items<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     list: v8::Local<'s, v8::Object>,
 ) -> Vec<v8::Local<'s, v8::Value>> {
-    let Some(items) = get_private_value(scope, list, TEXT_TRACK_LIST_ITEMS_SLOT)
+    private_array_items(scope, list, TEXT_TRACK_LIST_ITEMS_SLOT)
+}
+
+fn private_array_items<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    slot: &str,
+) -> Vec<v8::Local<'s, v8::Value>> {
+    let Some(items) = get_private_value(scope, object, slot)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
     else {
         return Vec::new();
@@ -639,6 +647,51 @@ pub(in crate::native_bridge) fn media_add_text_track_callback<'s>(
     }
     let _ = media_text_track_list(scope, media);
     rv.set(track.into());
+}
+
+pub(in crate::native_bridge) fn media_remove_text_track_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(track) = v8::Local::<v8::Object>::try_from(args.get(0))
+        .ok()
+        .and_then(|object| {
+            web_api_interfaces::TextTrack::DESCRIPTOR.resolve_instance(scope, object)
+        })
+    else {
+        throw_type_error(
+            scope,
+            "Failed to execute 'removeTextTrack' on 'HTMLMediaElement': expected a TextTrack.",
+        );
+        return;
+    };
+    let media = instance.target();
+    let track = track.target();
+    // Only tracks created by addTextTrack() on this element can be removed.
+    let mut manual = private_array_items(scope, media, TEXT_TRACKS_MANUAL_SLOT);
+    let Some(index) = manual
+        .iter()
+        .position(|item| item.strict_equals(track.into()))
+    else {
+        throw_dom_exception(
+            scope,
+            "NotFoundError",
+            8,
+            "The text track was not added to this media element.",
+        );
+        return;
+    };
+    let Some(context) = crate::native_bridge::node_relevant_context(scope, media) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    manual.remove(index);
+    let remaining = v8::Array::new_with_elements(scope, &manual);
+    set_private_value(scope, media, TEXT_TRACKS_MANUAL_SLOT, remaining.into());
+    timeline::synchronize_track_media(scope, track, None);
+    let _ = media_text_track_list(scope, media);
 }
 
 fn optional_callback_string(
