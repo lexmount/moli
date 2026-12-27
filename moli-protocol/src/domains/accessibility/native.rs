@@ -66,8 +66,8 @@ fn prepare(
                 .ok()
                 .flatten()
                 .ok_or_else(StartError::invalid_params)?;
-            let backend_node_id = helpers::parse_ax_backend_node_id(params.id.as_ref())
-                .ok_or_else(StartError::invalid_params)?;
+            let (backend_node_id, operation) =
+                helpers::child_target(params.id.as_ref()).ok_or_else(StartError::invalid_params)?;
             let frame_id = params
                 .frame_id
                 .map(|id| id.as_ref().to_owned())
@@ -76,7 +76,7 @@ fn prepare(
                 RendererDomNodeReference::BackendNodeId(backend_node_id),
                 frame_id,
                 top_frame_id,
-                AccessibilityNodeOperation::Children,
+                operation,
             ))
         }
         AccessibilityAction::GetAxNodeAndAncestors => {
@@ -225,7 +225,7 @@ fn reference_operation(
                     *fetch_relatives,
                 )
             }
-            AccessibilityNodeOperation::Children => unreachable!(),
+            AccessibilityNodeOperation::Children { .. } => unreachable!(),
         };
         return Ok(Operation::new(command, move |reply| {
             project_nodes(reply, frame_id, top_frame_id, operation)
@@ -255,8 +255,11 @@ fn node_operation(
     operation: AccessibilityNodeOperation,
 ) -> Operation {
     let command = match &operation {
-        AccessibilityNodeOperation::Children => Command::DevTools(
-            RendererDevToolsPageCommand::AccessibilityChildNodePayloadsForNode { reference },
+        AccessibilityNodeOperation::Children { list_marker } => Command::DevTools(
+            RendererDevToolsPageCommand::AccessibilityChildNodePayloadsForNode {
+                reference,
+                list_marker: *list_marker,
+            },
         ),
         AccessibilityNodeOperation::Ancestors => Command::DevTools(
             RendererDevToolsPageCommand::AccessibilityNodeAndAncestorPayloadsForNode { reference },

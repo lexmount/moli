@@ -163,58 +163,6 @@ pub(crate) fn read_bounding_client_rect(
         .unwrap_or_else(zero_client_rect))
 }
 
-pub(crate) fn observable_bounding_client_rects(
-    runtime: &PageScriptHost,
-    sources: &[DomHandle],
-) -> Result<Vec<ClientRect>, LayoutError> {
-    let Some((&first, rest)) = sources.split_first() else {
-        return Ok(Vec::new());
-    };
-    if !runtime.dom_host().is_connected(first) {
-        return Ok(vec![zero_client_rect(); sources.len()]);
-    }
-    let Some(document) = runtime.layout_document_for_source(first) else {
-        return Ok(vec![zero_client_rect(); sources.len()]);
-    };
-    if rest.iter().any(|source| {
-        runtime.layout_document_for_source(*source) != Some(document)
-            || !runtime.dom_host().is_connected(*source)
-    }) {
-        return Err(LayoutError::source_contract(
-            "geometry batch",
-            "bounding-client-rect sources do not share one connected document",
-        ));
-    }
-    let queries = sources
-        .iter()
-        .copied()
-        .map(|source| LayoutQuery::ClientRects { source })
-        .collect();
-    let answers =
-        match observable_geometry_batch(runtime, document, &LayoutQueryBatch::new(queries)) {
-            Ok(answers) => answers,
-            Err(LayoutError::NoLayoutSnapshot) => {
-                return Ok(vec![zero_client_rect(); sources.len()]);
-            }
-            Err(error) => return Err(error),
-        };
-    if answers.answers.len() != sources.len() {
-        return Err(provider_contract_error("bounding client rects"));
-    }
-    answers
-        .answers
-        .into_iter()
-        .map(|answer| match answer {
-            LayoutQueryAnswer::ClientRects(rects) => Ok(rects
-                .into_iter()
-                .map(ClientRect::from)
-                .reduce(union_client_rect)
-                .unwrap_or_else(zero_client_rect)),
-            _ => Err(provider_contract_error("bounding client rects")),
-        })
-        .collect()
-}
-
 pub(crate) fn read_box_model(
     runtime: &PageScriptHost,
     source: DomHandle,
@@ -275,25 +223,21 @@ pub(super) fn read_offset_size(
     }
 }
 
-pub(in crate::native_bridge) fn resolve_interpolated_transform(
+pub(in crate::native_bridge) fn committed_transform(
     runtime: &PageScriptHost,
     handle: DomHandle,
     computed: &style::properties::ComputedValues,
-) -> Option<String> {
-    use style::values::computed::TransformOperation;
-    // commitStyles preserves a computed transform list unless interpolation
-    // has deferred a matrix operation until the reference box is known.
-    computed
-        .get_box()
-        .transform
-        .0
-        .iter()
-        .any(|op| matches!(op, TransformOperation::InterpolateMatrix { .. }))
-        .then(|| {
-            resolved_transform_matrix(computed, || {
-                transform_reference_box(runtime, handle, computed)
-            })
-        })?
+) -> Option<style::properties::PropertyDeclaration> {
+    use style::properties::PropertyDeclaration;
+    use style::values::{computed::ToComputedValue, generics::transform::Transform};
+
+    let matrix = resolved_transform_operation(computed, || {
+        transform_reference_box(runtime, handle, computed)
+    })?;
+    let transform = Transform(vec![matrix].into());
+    Some(PropertyDeclaration::Transform(
+        ToComputedValue::from_computed_value(&transform),
+    ))
 }
 
 pub(in crate::native_bridge::element) fn transform_reference_box(
@@ -313,17 +257,25 @@ pub(in crate::native_bridge::element) fn resolved_transform_matrix(
     computed: &style::properties::ComputedValues,
     reference_size: impl FnOnce() -> Option<moli_layout::LayoutSize>,
 ) -> Option<String> {
+    use style_traits::ToCss;
+
+    if computed.get_box().transform.0.is_empty() {
+        return Some("none".to_owned());
+    }
+    Some(resolved_transform_operation(computed, reference_size)?.to_css_string())
+}
+
+fn resolved_transform_operation(
+    computed: &style::properties::ComputedValues,
+    reference_size: impl FnOnce() -> Option<moli_layout::LayoutSize>,
+) -> Option<style::values::computed::TransformOperation> {
     use style::properties::{LonghandId, PropertyId};
     use style::values::{
         computed::{TransformOperation as Op, length::Length, transform::Matrix3D},
         resolved::{Context, ToResolvedValue},
     };
-    use style_traits::ToCss;
 
     let transform = &computed.get_box().transform;
-    if transform.0.is_empty() {
-        return Some("none".to_owned());
-    }
     let needs_box = transform.0.iter().any(|op| match op {
         Op::Translate(x, y) | Op::Translate3D(x, y, _) => x.has_percentage() || y.has_percentage(),
         Op::TranslateX(v) | Op::TranslateY(v) => v.has_percentage(),
@@ -354,11 +306,7 @@ pub(in crate::native_bridge::element) fn resolved_transform_matrix(
         .to_transform_3d_matrix(reference.as_ref())
         .ok()?;
     let matrix = Matrix3D::from(matrix);
-    Some(
-        matrix
-            .into_2d()
-            .map_or_else(|_| matrix.to_css_string(), |matrix| matrix.to_css_string()),
-    )
+    Some(matrix.into_2d().map_or(Op::Matrix3D(matrix), Op::Matrix))
 }
 
 pub(crate) fn observable_used_grid_tracks(

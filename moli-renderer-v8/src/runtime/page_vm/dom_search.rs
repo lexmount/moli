@@ -102,13 +102,7 @@ fn collect_selector_matches(
     include_user_agent_shadow_dom: bool,
     results: &mut OrderedSearchMatches,
 ) {
-    let engine = QueryEngine;
-    let document_matches = if document == dom_host.dom().document_node_id() {
-        engine.query_selector_all_host(dom_host, query)
-    } else {
-        engine.query_selector_all_in_host(dom_host, document, query)
-    };
-    if let Ok(matches) = document_matches {
+    if let Ok(matches) = QueryEngine.query_selector_all_in_host(dom_host, document, query) {
         results.extend(matches.into_iter().map(DocumentSearchMatch::Live));
     }
 

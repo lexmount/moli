@@ -35,6 +35,11 @@ enum AttributeChangedReactionPolicy {
     EnqueueInCurrentQueue,
 }
 
+enum NamespacedAttributeWrite<'a> {
+    Text(&'a str, bool),
+    Svg(moli_dom::native::SvgBaseValueWrite<'a>),
+}
+
 #[derive(Clone, Copy)]
 enum TextContentReactionPolicy {
     DispatchNow,
@@ -543,18 +548,18 @@ impl DocumentRuntime {
         property: moli_svg::SvgPropertyId,
         value: &moli_svg::SvgValue,
     ) -> Result<bool, moli_svg::SvgValueError> {
-        let serialized = self
+        let write = self
             .dom_host
             .svg_element(handle)
             .ok_or(moli_svg::SvgValueError::UnsupportedProperty)?
-            .serialize_base_value(property, value)?;
+            .prepare_base_value(property, value)?;
         let name = property.name();
         let (namespace, prefix, qualified_name) = if name.namespace == moli_svg::XLINK_NAMESPACE {
             (Some(name.namespace), Some("xlink"), "xlink:href")
         } else {
             (None, None, name.local_name)
         };
-        Ok(self.set_attribute_ns(
+        Ok(self.set_attribute_ns_with_reaction_policy(
             scope,
             host_ptr,
             handle,
@@ -562,7 +567,8 @@ impl DocumentRuntime {
             prefix,
             name.local_name,
             qualified_name,
-            &serialized,
+            NamespacedAttributeWrite::Svg(write),
+            AttributeChangedReactionPolicy::DispatchNow,
         ))
     }
 
@@ -1117,8 +1123,7 @@ impl DocumentRuntime {
             prefix,
             local_name,
             qualified_name,
-            value,
-            false,
+            NamespacedAttributeWrite::Text(value, false),
             AttributeChangedReactionPolicy::DispatchNow,
         )
     }
@@ -1143,8 +1148,7 @@ impl DocumentRuntime {
             prefix,
             local_name,
             qualified_name,
-            value,
-            replace_existing_prefix,
+            NamespacedAttributeWrite::Text(value, replace_existing_prefix),
             AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
         )
     }
@@ -1158,10 +1162,13 @@ impl DocumentRuntime {
         prefix: Option<&str>,
         local_name: &str,
         qualified_name: &str,
-        value: &str,
-        replace_existing_prefix: bool,
+        write: NamespacedAttributeWrite<'_>,
         reaction_policy: AttributeChangedReactionPolicy,
     ) -> bool {
+        let value = match &write {
+            NamespacedAttributeWrite::Text(value, _) => *value,
+            NamespacedAttributeWrite::Svg(write) => write.serialized(),
+        };
         let started = dom_binding_timing_started();
         unsafe { &mut *host_ptr }.break_on_dom_debugger_will_modify_dom_attribute(handle);
         trace_resource_dom_mutation(
@@ -1181,12 +1188,14 @@ impl DocumentRuntime {
         let derived_old_style_states = self.retained_derived_old_style_states_for_attribute_impact(
             host_ptr, handle, namespace, local_name, state,
         );
-        let outcome = if replace_existing_prefix {
-            self.dom_host
-                .set_attribute_node_mutation_outcome(handle, namespace, prefix, local_name, value)
-        } else {
-            self.dom_host
-                .set_attribute_ns_mutation_outcome(handle, namespace, prefix, local_name, value)
+        let outcome = match &write {
+            NamespacedAttributeWrite::Text(_, true) => self
+                .dom_host
+                .set_attribute_node_mutation_outcome(handle, namespace, prefix, local_name, value),
+            NamespacedAttributeWrite::Text(_, false) => self
+                .dom_host
+                .set_attribute_ns_mutation_outcome(handle, namespace, prefix, local_name, value),
+            NamespacedAttributeWrite::Svg(write) => write.apply(&mut self.dom_host),
         };
         let (effects, old_value) = outcome.into_parts();
         if old_value.as_deref() != Some(value) {
@@ -1275,8 +1284,7 @@ impl DocumentRuntime {
                 attribute.prefix(),
                 attribute.local_name(),
                 &qualified_name,
-                attribute.value(),
-                false,
+                NamespacedAttributeWrite::Text(attribute.value(), false),
                 AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
             )
         }
@@ -1380,6 +1388,24 @@ impl DocumentRuntime {
             );
         }
 
+        if namespace.is_none()
+            && name.eq_ignore_ascii_case("inert")
+            && old_value.is_none()
+            && new_value.is_some()
+            && self
+                .dom_host
+                .node(handle)
+                .and_then(Node::as_element)
+                .is_some_and(|element| {
+                    element.namespace() == crate::native_bridge::document::XHTML_NS
+                })
+            && let Some(active) = self.active_element_handle()
+        {
+            crate::native_bridge::element::schedule_focus_blur_if_needed(
+                unsafe { &mut *host_ptr },
+                active,
+            );
+        }
         if namespace.is_none() {
             if name.eq_ignore_ascii_case("multiple")
                 && old_value.is_some()
@@ -1753,6 +1779,35 @@ impl DocumentRuntime {
             }
         }
         !changed_handles.is_empty()
+    }
+
+    /// Picking an option dirties it even if it was already selected. Peers
+    /// deselected as a consequence retain their own dirty flags.
+    pub(crate) fn pick_select_option(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        select: DomHandle,
+        picked: DomHandle,
+    ) -> bool {
+        let previous = self.dom_host.select_selected_option_elements(select);
+        for &peer in &previous {
+            if peer != picked
+                && let Some(element) = self.dom_host.element(peer)
+                && element.selected()
+            {
+                self.set_selected_state_with_dirty(
+                    scope,
+                    host_ptr,
+                    peer,
+                    false,
+                    element.selected_dirty(),
+                );
+            }
+        }
+        self.set_selected_state_with_dirty(scope, host_ptr, picked, true, true);
+        self.set_select_explicit_none(scope, host_ptr, select, false);
+        previous.as_slice() != [picked]
     }
 
     /// Apply a complete set of option states before notifying a select's listeners.
@@ -2180,36 +2235,37 @@ fn start_connected_child_document_script(
             mode,
             source_kind,
         } => {
-            match unsafe { &mut *host_ptr }
-                .queue_child_dynamic_external_classic_script_for_current_document(
-                    scope,
-                    owner_document_handle,
-                    node,
-                    &preparation,
-                    &source,
-                    kind,
-                    mode,
-                    source_kind,
-                ) {
-                Ok(true) => {}
-                Ok(false) => tracing::debug!(
-                    node = ?node,
-                    owner_document_handle = ?owner_document_handle,
-                    kind = ?kind,
-                    mode = ?mode,
-                    source_kind = ?source_kind,
-                    "child runtime script has no supported current-document queue"
-                ),
-                Err(error) => tracing::warn!(
-                    node = ?node,
-                    owner_document_handle = ?owner_document_handle,
-                    %error,
-                    "failed to prepare child runtime external classic script"
-                ),
-            }
+            PageScriptHost::queue_child_dynamic_document_script(
+                scope,
+                host_ptr,
+                owner_document_handle,
+                node,
+                |position| {
+                    crate::host::build_runtime_prepared_script(
+                        &preparation,
+                        node,
+                        position,
+                        None,
+                        &source,
+                        source_kind,
+                        kind,
+                        mode,
+                    )
+                },
+            );
         }
         RuntimeScriptStartDecision::RejectExternalImportMap
-        | RuntimeScriptStartDecision::QueueFailed { .. } => {}
+        | RuntimeScriptStartDecision::QueueFailed { .. } => {
+            // Preparation is terminal even if src is changed again before the
+            // queued error event runs.
+            let _ = runtime.dom_host.set_script_already_started(node, true);
+            let host = unsafe { &mut *host_ptr };
+            if let Some(child) =
+                host.child_browsing_context_handle_by_document_handle(scope, owner_document_handle)
+            {
+                host.queue_child_script_preparation_error(child, node);
+            }
+        }
         RuntimeScriptStartDecision::RegisterImportMap { source } => {
             PageScriptHost::register_child_dynamic_document_import_map(
                 scope,

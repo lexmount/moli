@@ -81,8 +81,10 @@
     check(childMap.size === childNames.length && childNames.includes('--child'), 'child map size');
     element.remove();
     check(map.size === 0 && [...map.keys()].length === 0 && [...map.entries()].length === 0 && [...map.values()].length === 0, 'disconnected map empty');
+    check(!map.has('width') && map.getAll('width').length === 0, 'disconnected map has no width');
     map.forEach(() => { throw new Error('disconnected entry'); });
     parent.append(element);
+    check(map.has('width') && map.getAll('width').length === 1, 'reconnected map has width');
     same([...map.keys()], currentNames, 'reconnected held map');
     parent.remove(); child.remove();
     return true;

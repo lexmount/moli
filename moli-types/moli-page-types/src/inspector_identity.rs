@@ -21,6 +21,7 @@ pub enum RendererInspectorResponseDelivery {
 /// Native bindings requested by an internal WebDriver script adapter.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RendererWebDriverScriptBindings {
+    ClassicComputedLabel,
     ClassicResult,
     BidiCall,
 }

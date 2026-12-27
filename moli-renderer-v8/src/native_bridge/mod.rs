@@ -55,8 +55,7 @@ pub(crate) use history_queue::{
 use identity::{BridgeHandle, BridgeIdentityStore, DomTokenListKind, ReflectorId};
 use identity::{CollectionKind, LiveCollectionDescriptor, LiveCollectionQueryKind};
 pub(crate) use identity::{
-    ComputedStyleDescriptor, ComputedStylePseudoKey, ComputedStyleTargetKey,
-    clear_context_wrapper_cache_for_teardown,
+    ComputedStyleDescriptor, ComputedStyleTargetKey, clear_context_wrapper_cache_for_teardown,
 };
 
 pub(crate) use active_child_window::{
@@ -66,8 +65,10 @@ pub(crate) use active_child_window::{
     restore_deferred_active_child_window_scope_if_present,
 };
 pub(crate) use child_window_surface::CALLBACK_ERROR_WINDOW_HANDLE_SLOT;
+#[cfg(test)]
+pub(crate) use collections::take_named_item_inspections_for_test;
 pub(crate) use collections::{
-    build_static_handle_node_list_wrapper, install_collection_template_bindings,
+    build_static_handle_node_list_wrapper, install_collection_template_bindings, observable_array,
     serialize_collection,
 };
 #[cfg(feature = "devtools")]

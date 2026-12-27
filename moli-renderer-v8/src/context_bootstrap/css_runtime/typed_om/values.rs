@@ -1,7 +1,10 @@
 use super::*;
 use crate::native_bridge::element::StyleMapValue;
+use crate::native_value::StyleSnapshot;
 use crate::web_api_interfaces;
+use moli_webapi_declare::WebApiInstance;
 use style::moli_declaration_block::SpecifiedInput;
+use style::servo_arc::Arc;
 use style::typed_om::{NumericValue, TypedValue};
 use style_traits::ToCss;
 
@@ -9,20 +12,6 @@ pub(super) use moli_webapi::css_values::{
     css_unit_value_number, css_unit_value_unit, new_keyword_value as keyword_value,
     new_unit_value as unit_value, normalize_unit_name,
 };
-
-const ASSOCIATED_PROPERTY: &str = "__moliOpaqueStyleValueProperty";
-
-pub(super) fn associated_property<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<String> {
-    let name = get_private_value(scope, object, ASSOCIATED_PROPERTY)?;
-    Some(
-        v8::Local::<v8::String>::try_from(name)
-            .ok()?
-            .to_rust_string_lossy(scope),
-    )
-}
 
 pub(super) fn bind<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -47,11 +36,12 @@ pub(super) fn bind<'s>(
         }
         StyleMapValue::SpecifiedCalculation(value) => return math::from_calculation(scope, &value),
         StyleMapValue::Typed(value) => value,
-        StyleMapValue::Opaque(text) => {
-            let object = moli_webapi::css_values::new_style_value(scope, text);
-            let name = v8_string(scope, property)?;
-            set_private_value(scope, object, ASSOCIATED_PROPERTY, name.into());
-            return Some(object);
+        StyleMapValue::Opaque(value) => {
+            return StyleSnapshot::Opaque {
+                property: property.into(),
+                value: Arc::new(value),
+            }
+            .bind(scope);
         }
     };
     // Exhaustive so a new Stylo representation must choose a Web API binding.
@@ -65,16 +55,14 @@ pub(super) fn bind<'s>(
         TypedValue::Numeric(value) => math::from_native(scope, &value)?,
         TypedValue::Unparsed(segments) => unparsed::from_native(scope, segments),
         TypedValue::Transform(value) => transforms::from_native(scope, &value)?,
-        TypedValue::Image(image) => {
-            moli_webapi::css_values::new_image_value(scope, image.to_css_string())
-        }
+        TypedValue::Image(image) => StyleSnapshot::Image(Arc::new(image)).bind(scope)?,
     })
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSStyleValue, enumerable)]
 struct CssStyleValuePrototypeDeclaration {
-    #[webapi(method = "toString", callback = css_style_value_to_string_callback, length = 0)]
+    #[webapi(method = "toString", resolved_callback = css_style_value_to_string_callback, length = 0)]
     to_string: (),
 }
 
@@ -97,10 +85,11 @@ pub(super) fn install_typed_value_template_bindings<'s>(
 
 fn css_style_value_to_string_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(text) = serialize(scope, args.this())
+    if let Some(text) = serialize(scope, instance)
         && let Some(text) = v8_string(scope, &text)
     {
         rv.set(text.into());
@@ -109,15 +98,25 @@ fn css_style_value_to_string_callback<'s>(
 
 pub(super) fn serialize<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    instance: WebApiInstance<'s>,
 ) -> Option<String> {
-    if web_api_interfaces::CSSMathValue::is_instance(scope, object) {
+    if let Some(text) = StyleSnapshot::with(scope, instance, |snapshot| match snapshot {
+        StyleSnapshot::Opaque { value, .. } => value.css_text(),
+        StyleSnapshot::Image(image) => Some(image.to_css_string()),
+    }) {
+        return text;
+    }
+    let object = instance.target();
+    if instance.implements(scope, web_api_interfaces::CSSMathValue::DESCRIPTOR) {
         return math::serialize(scope, object);
     }
-    if web_api_interfaces::CSSUnparsedValue::is_instance(scope, object) {
+    if instance.implements(scope, web_api_interfaces::CSSUnparsedValue::DESCRIPTOR) {
         return unparsed::serialize(scope, object);
     }
-    if web_api_interfaces::CSSTransformValue::is_instance(scope, object) {
+    if instance.implements(scope, web_api_interfaces::CSSColorValue::DESCRIPTOR) {
+        return super::colors::serialize(scope, instance);
+    }
+    if instance.implements(scope, web_api_interfaces::CSSTransformValue::DESCRIPTOR) {
         return transforms::serialize(scope, object);
     }
     moli_webapi::css_values::serialize_style_value(scope, object)

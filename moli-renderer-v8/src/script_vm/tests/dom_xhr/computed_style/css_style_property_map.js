@@ -18,6 +18,18 @@
   for (const [style, map] of [...elements.map(el => [el.style, el.attributeStyleMap]), [rule.style, rule.styleMap]]) {
     equal(map instanceof StylePropertyMap, true, 'mutable brand');
     equal(map instanceof StylePropertyMapReadOnly, true, 'base brand');
+    map.set('-WEBKIT-USER-SELECT', 'none');
+    equal(style.removeProperty('User-Select'), 'none', 'remove through the canonical name');
+    style.setProperty('USER-SELECT', 'text');
+    map.delete('-webkit-user-select');
+    equal(style.userSelect, '', 'delete through an alias');
+    map.set('--Mixed', 'first');
+    style.setProperty('--mixed', 'second');
+    equal(style.removeProperty('--Mixed'), 'first', 'remove only the matching case');
+    equal(String(map.get('--mixed')), 'second', 'custom property spelling survives mutation');
+    map.delete('--mixed');
+    raises(() => map.set('--', 'invalid'));
+    raises(() => map.set(' user-select ', 'none'));
     style.cssText = '--first: auto; width: 10px; transition-duration: 1s, 2s;';
     equal([...map.keys()].join('|'), '--first|width|transition-duration', 'declaration order');
     equal(map.size, 3, 'declaration count');
@@ -106,6 +118,45 @@
     equal(map.get('--x') instanceof CSSUnparsedValue, true, 'unparsed custom');
     map.set('width', new CSSUnparsedValue(['var(--value, 2px)']));
     equal(map.get('width') instanceof CSSUnparsedValue, true, 'unparsed standard');
+    const ref = new CSSVariableReferenceValue('--ref');
+    const unparsed = new CSSUnparsedValue([ref]);
+    ref.toString = unparsed.toString = () => { throw Error('author serialization'); };
+    for (const name of ['width', 'margin', '--x', 'all']) {
+      ref.variable = '--a b';
+      map.set(name, unparsed);
+      equal(style.getPropertyValue(name), String.raw`var(--a\ b)`, 'reference ' + name);
+      ref.variable = '--updated';
+      equal(style.getPropertyValue(name), String.raw`var(--a\ b)`, 'snapshot ' + name);
+      map.set(name, unparsed);
+      equal(style.getPropertyValue(name), 'var(--updated)', 'live reference ' + name);
+      map.delete(name);
+    }
+    ref.variable = '--';
+    raises(() => map.set('width', unparsed));
+    unparsed[0] = 'var(--token)';
+    map.set('width', unparsed);
+    equal(style.width, 'var(--token)', 'replacement with text');
+    const fallback = new CSSUnparsedValue([]);
+    unparsed[0] = new CSSVariableReferenceValue('--size', fallback);
+    map.set('width', unparsed);
+    equal(style.width, 'var(--size,)', 'explicit empty fallback');
+    fallback[0] = '5px';
+    map.set('width', unparsed);
+    equal(style.width, 'var(--size,5px)', 'edited fallback');
+    fallback[0] = unparsed[0];
+    raises(() => map.set('width', unparsed));
+    equal(style.width, 'var(--size,5px)', 'cyclic write is atomic');
+    fallback[0] = '6px';
+    map.set('width', unparsed);
+    equal(style.width, 'var(--size,6px)', 'repaired fallback');
+    map.set('width', new CSSUnparsedValue(['var(', '--token', ')']));
+    equal(style.width, 'var(--token)', 'reference spanning string fragments');
+    const beforeUnparsed = style.cssText;
+    for (const property of ['width', '--x']) {
+      const pending = new CSSUnparsedValue(['var(--size, 2px)']);
+      raises(() => map.set(property, pending, CSS.px(1)));
+      equal(style.cssText, beforeUnparsed, 'failed multi-value write preserves ' + property);
+    }
     style.setProperty('width', '9px', 'important');
     map.set('width', '11px');
     equal(style.getPropertyPriority('width'), '', 'typed write removes important');
@@ -126,6 +177,14 @@
     equal(style.cssText, '', 'clear declaration');
     equal(map.size, 0, 'clear size');
     equal([...map].length, 0, 'empty iterator');
+    style.setProperty('all', 'initial', 'important');
+    const beforeAll = style.cssText;
+    raises(() => map.set('all', CSS.px(1)));
+    equal(style.cssText, beforeAll, 'failed all write preserves the declaration');
+    equal(style.getPropertyPriority('all'), 'important', 'failed all write preserves priority');
+    map.set('all', new CSSKeywordValue('inherit'));
+    equal(style.getPropertyPriority('all'), '', 'typed all write resets priority');
+    equal(style.getPropertyValue('all'), 'inherit', 'all replacement');
     style.cssText = 'all: initial';
     equal(map.has('transition-duration'), false, 'all stays compact');
     equal(map.get('margin'), undefined, 'all does not synthesize margin');
@@ -157,6 +216,11 @@
   const marker = {};
   try { map.set('width', {toString() {throw marker;}}); throw new Error('missing conversion exception'); }
   catch (e) { equal(e, marker, 'conversion exception identity'); }
+  map.set('width', CSS.percent(12.5));
+  try { map.set({toString() {throw marker;}}, CSS.percent(1)); throw new Error('missing property exception'); }
+  catch (e) { equal(e, marker, 'property conversion exception identity'); }
+  equal(map.get('width').unit, 'percent', 'failed conversion preserves unit');
+  equal(map.get('width').value, 12.5, 'failed conversion preserves value');
   raises(() => other.StylePropertyMap.prototype.set.call({}, 'width', '1px'), other.TypeError);
   raises(() => other.StylePropertyMap.prototype.set.call(map, 'width', '1s'), other.TypeError);
   const foreign = other.document.createElement('div');
@@ -171,6 +235,15 @@
   const freshSheet = new CSSStyleSheet(); freshSheet.replaceSync('p { width: 1px; }');
   const foreignRuleGetter = Object.getOwnPropertyDescriptor(other.CSSStyleRule.prototype, 'styleMap').get;
   equal(Object.getPrototypeOf(foreignRuleGetter.call(freshSheet.cssRules[0])), StylePropertyMap.prototype, 'borrowed rule getter owner realm');
+  foreign.style.width = 'calc(1px + 2em)';
+  const sum = StylePropertyMapReadOnly.prototype.get.call(foreign.attributeStyleMap, 'width');
+  equal(Object.getPrototypeOf(sum), other.CSSMathSum.prototype, 'borrowed calculation realm');
+  equal(Object.getPrototypeOf(sum.values), other.CSSNumericArray.prototype, 'operand array realm');
+  equal(Object.getPrototypeOf(sum.values[0]), other.CSSUnitValue.prototype, 'operand realm');
+  const terms = value => Array.from(value.values, term => term.value + term.unit).sort().join(',');
+  equal(terms(sum), '1px,2em', 'declared calculation terms');
+  sum.values[0].value = 99;
+  equal(terms(foreign.attributeStyleMap.get('width')), '1px,2em', 'independent calculation snapshot');
   const NativeMap = StylePropertyMap, NativeUnit = CSSUnitValue;
   try {
     globalThis.StylePropertyMap = globalThis.CSSUnitValue = function() {throw marker;};

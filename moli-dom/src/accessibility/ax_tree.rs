@@ -17,6 +17,7 @@ pub enum AccessibilityRequest {
     Tree { max_depth: Option<i32> },
     Node,
     Children,
+    ListMarkerChildren,
     Ancestors,
     Partial { fetch_relatives: bool },
 }
@@ -39,6 +40,19 @@ pub fn accessibility_nodes_for_document(
     backend_node_id_for_node: &mut dyn FnMut(NodeId) -> Option<u32>,
 ) -> Option<Vec<AccessibilityNode>> {
     build_nodes(document, input, node_id, request, backend_node_id_for_node)
+}
+
+pub fn computed_accessible_name(
+    document: &DomHost,
+    input: &mut AccessibilityInput<'_>,
+    node_id: NodeId,
+) -> Option<String> {
+    let node = document.node(node_id)?;
+    let mut projection = AxTreeProjection::new(document, node_id, input)?;
+    // WebDriver uses the standard ARIA attribute spelling. Keep the
+    // compatibility alias used by the inspector's AX tree.
+    projection.allow_legacy_labelledby_attribute = false;
+    ax_name(document, &mut projection, node).ok()
 }
 
 fn build_nodes<T: From<AccessibilityNode>>(
@@ -76,6 +90,12 @@ fn build_nodes<T: From<AccessibilityNode>>(
                 )?;
             }
             Some(nodes)
+        }
+        AccessibilityRequest::ListMarkerChildren => {
+            // A synthetic marker is a leaf. Its owner may have disappeared,
+            // become ignored or ceased to be a list item since the snapshot.
+            list_marker_parent(&mut projection, node_id)?;
+            Some(Vec::new())
         }
         AccessibilityRequest::Ancestors => {
             if projection.node(node_id).ok()?.is_none() {
@@ -228,16 +248,8 @@ fn push_ax_node_payload<T: From<AccessibilityNode>>(
     out: &mut Vec<T>,
     backend_node_id_for_node: &mut dyn FnMut(NodeId) -> Option<u32>,
 ) -> Option<()> {
-    let projected = projection.node(node_id).ok()??;
     out.push(ax_node_payload(projection, node_id, backend_node_id_for_node)?.into());
-    if projected.ignored_reason.is_none()
-        && let Some(marker) = ax_list_marker_payload(
-            projection.document,
-            node_id,
-            projection.document.node(node_id)?,
-            backend_node_id_for_node,
-        )
-    {
+    if let Some(marker) = ax_list_marker_payload(projection, node_id, backend_node_id_for_node) {
         out.push(marker.into());
     }
     Some(())
@@ -278,8 +290,16 @@ fn ax_node_payload(
         )?)),
         None => None,
     };
+    // Blink exposes the list marker as the listitem's first AX child. Keep the
+    // childIds mirror in sync with the marker payload emitted alongside, or
+    // CDP clients see a parent_id whose owner never lists the marker.
+    let list_marker_id = ax_list_marker_payload(projection, node_id, backend_node_id_for_node)
+        .map(|marker| marker.node_id);
     let children = projection.children(node_id).ok()?;
-    let mut child_ids = Vec::with_capacity(children.len());
+    let mut child_ids = Vec::with_capacity(children.len() + usize::from(list_marker_id.is_some()));
+    if let Some(marker_id) = list_marker_id {
+        child_ids.push(marker_id);
+    }
     for child_id in children {
         if projection.is_rendered(child_id).ok()? {
             child_ids.push(AccessibilityNodeId::Dom(NonZeroU32::new(
@@ -351,27 +371,33 @@ fn ax_ignored_reasons_payload(
     }
 }
 
-fn ax_list_marker_payload(
-    document: &DomHost,
+fn list_marker_parent<'dom>(
+    projection: &mut AxTreeProjection<'dom, '_>,
     node_id: NodeId,
-    node: &Node,
-    backend_node_id_for_node: &mut dyn FnMut(NodeId) -> Option<u32>,
-) -> Option<AccessibilityNode> {
-    let element = node.as_element()?;
-    if !element.is_html_element("li") {
+) -> Option<&'dom Node> {
+    let node = projection.document.node(node_id)?;
+    if !node.as_element()?.is_html_element("li")
+        || projection.node(node_id).ok()??.ignored_reason.is_some()
+    {
         return None;
     }
+    let parent = projection.document.node(node.parent_node_id()?)?;
+    matches!(parent.local_name()?, "ul" | "menu" | "ol").then_some(parent)
+}
 
-    let parent_id = node.parent_node_id()?;
-    let parent = document.node(parent_id)?;
-    let parent_element = parent.as_element()?;
-    let marker_text = match parent_element.local_name() {
-        "ul" | "menu" => "\u{2022} ".to_owned(),
-        "ol" => format!(
+fn ax_list_marker_payload(
+    projection: &mut AxTreeProjection<'_, '_>,
+    node_id: NodeId,
+    backend_node_id_for_node: &mut dyn FnMut(NodeId) -> Option<u32>,
+) -> Option<AccessibilityNode> {
+    let parent = list_marker_parent(projection, node_id)?;
+    let marker_text = if parent.local_name() == Some("ol") {
+        format!(
             "{}. ",
-            ordered_list_item_index(document, parent_id, node_id)?
-        ),
-        _ => return None,
+            ordered_list_item_index(projection.document, parent.id(), node_id)?
+        )
+    } else {
+        "\u{2022} ".to_owned()
     };
 
     let parent_backend_node_id = NonZeroU32::new(backend_node_id_for_node(node_id)?)?;

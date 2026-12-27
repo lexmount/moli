@@ -23,6 +23,45 @@ fn native_mouse_event_coordinate_accessors() {
 }
 
 #[test]
+fn popup_window_content_handlers_obey_the_popup_csp_without_blocking_idl_handlers() {
+    let mut vm = new_storage_test_vm("https://popup-window-content-csp.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const w = open();
+  try {
+    const trace = w.__trace = [];
+    const meta = w.document.createElement('meta');
+    meta.httpEquiv = 'Content-Security-Policy';
+    meta.content = "script-src-attr 'none'";
+    w.document.head.appendChild(meta);
+    w.addEventListener('resize', () => trace.push('before'));
+    w.document.body.setAttribute('onresize', `__trace.push('blocked');`);
+    w.addEventListener('resize', () => trace.push('after'));
+    const blocked = w.onresize === null;
+    w.dispatchEvent(new Event('resize'));
+    w.onresize = () => trace.push('IDL');
+    w.dispatchEvent(new Event('resize'));
+    const body = document.createElement('body');
+    body.setAttribute('onresize', 'return 7');
+    const openerAllowed = typeof window.onresize === 'function' && window.onresize() === 7;
+    window.onresize = null;
+    return JSON.stringify({blocked, openerAllowed, trace});
+  } finally { w.close(); }
+})()
+"#,
+        )
+        .expect("popup content handler CSP should be document scoped");
+    assert_eq!(
+        result,
+        // CSP blocks the attribute change before activation. A later IDL
+        // handler therefore registers after both existing listeners.
+        r#"{"blocked":true,"openerAllowed":true,"trace":["before","after","before","after","IDL"]}"#
+    );
+}
+
+#[test]
 fn event_attribute_handlers_use_html_scope_chain_and_report_compile_errors() {
     let mut vm = new_storage_test_vm("https://event-attribute-scopes.test/page.html");
 

@@ -68,7 +68,7 @@ pub fn parse_detached_author_stylesheet_with_stylo(
     base_url: &Url,
     quirks_mode: QuirksMode,
 ) -> CssNativeStylesheet {
-    crate::stylo_stylesheet::ensure_stylo_cssom_parsing_prefs();
+    crate::ensure_stylo_browser_compat_prefs();
     let lock = SharedRwLock::new();
     let media = Arc::new(lock.wrap(MediaList::empty()));
     Arc::new(Stylesheet::from_str(

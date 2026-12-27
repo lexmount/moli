@@ -1002,7 +1002,9 @@ mod tests {
             script_handle,
             key,
             tree_id,
-            crate::frame_owner_model::DocumentLoadDelayTokenId(1),
+            crate::frame_owner_model::DocumentLoadDelay::Pending(
+                crate::frame_owner_model::DocumentLoadDelayTokenId(1),
+            ),
             crate::module_runtime::ModuleGraphHandle {
                 root_entry: entries[0],
                 entries,
@@ -1326,7 +1328,7 @@ mod tests {
     }
 
     #[test]
-    fn ordered_modules_preserve_order_without_waiting_for_async_modules() {
+    fn dynamic_module_readiness_reaches_the_document_runner_in_completion_order() {
         let mut store: DocumentScriptSchedulerStore<u64, MainLikeModuleReadyTarget> =
             DocumentScriptSchedulerStore::default();
         let target = MainLikeModuleReadyTarget {
@@ -1347,30 +1349,22 @@ mod tests {
             );
         }
 
-        assert!(
-            !store.notify_module_script_graph_ready_work(main_like_graph_ready_work(
-                target.clone(),
-                last.clone(),
-                vec![ModuleEntryId::from_raw(30)],
-            ))
-        );
-        assert!(
-            !store.has_ready_work(),
-            "ordered modules must wait for earlier ordered modules"
-        );
-        assert!(
-            store.notify_module_script_graph_ready_work(main_like_graph_ready_work(
-                target.clone(),
-                first.clone(),
-                vec![ModuleEntryId::from_raw(10)],
-            ))
-        );
-        for expected in [&first, &last] {
+        // The graph store cannot order modules against pending classic scripts.
+        // Pass each completion to the shared dynamic lanes, even when a module
+        // with a lower insertion position is still loading.
+        for (script, id) in [(&last, 30), (&first, 10)] {
+            assert!(
+                store.notify_module_script_graph_ready_work(main_like_graph_ready_work(
+                    target.clone(),
+                    script.clone(),
+                    vec![ModuleEntryId::from_raw(id)],
+                ))
+            );
             let ready = store
                 .take_next_ready_work()
-                .expect("pending async module must not block ready ordered modules")
+                .unwrap()
                 .into_module_script_graph_ready();
-            assert_eq!(ready.script().node_id, expected.node_id);
+            assert_eq!(ready.script().node_id, script.node_id);
         }
         assert_eq!(
             store.pending_parser_module_script_count_for_test(target.owner),

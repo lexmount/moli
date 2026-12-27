@@ -33,19 +33,14 @@ use style::{
 };
 use style_traits::{CssStringWriter, ParsingMode, ToCss};
 
+use crate::style_engine::NativeStylesheetFontFaceRuleProjection;
 use moli_crypto::Sha256Context;
 use moli_css_parse::{
-    CssContainerConditionView, CssCounterStyleProperty, CssRuleInsertError,
-    StylesheetImportPlaceholderLoader, parse_page_selectors_with_stylo_context,
+    CssCounterStyleProperty, CssRuleInsertError, StylesheetImportPlaceholderLoader,
+    parse_page_selectors_with_stylo_context,
     refresh_native_stylesheet_namespaces_after_cssom_mutation,
 };
-#[cfg(test)]
-use moli_css_parse::{
-    CssRuleSnapshot, css_rule_snapshot_from_native_with_stylo,
-    keyframe_rule_snapshot_from_native_with_stylo,
-};
 use moli_stylesheet_blocking::StylesheetImportParsedResponse;
-
 /// Exact mutation history is an optimization, not a correctness cache. A
 /// consumer older than this window detects the generation gap and performs a
 /// full retained-stylesheet update instead of keeping old Stylo rule trees
@@ -70,7 +65,7 @@ pub(crate) struct LiveStylesheetMutationMetrics {
     pub(crate) native_nested_mutations: usize,
     pub(crate) native_keyframe_mutations: usize,
     pub(crate) native_rule_value_mutations: usize,
-    pub(crate) recursive_rule_snapshots: usize,
+    pub(crate) rule_serializations: usize,
     pub(crate) detached_subtree_clones: usize,
 }
 
@@ -82,7 +77,7 @@ impl LiveStylesheetMutationMetrics {
             native_nested_mutations: 0,
             native_keyframe_mutations: 0,
             native_rule_value_mutations: 0,
-            recursive_rule_snapshots: 0,
+            rule_serializations: 0,
             detached_subtree_clones: 0,
         }
     }
@@ -136,10 +131,10 @@ fn note_native_rule_value_mutation_for_test() {
 }
 
 #[cfg(test)]
-fn note_recursive_rule_snapshot_for_test() {
+fn note_rule_serialization_for_test() {
     LIVE_STYLESHEET_MUTATION_METRICS.with(|metrics| {
         let mut value = metrics.get();
-        value.recursive_rule_snapshots += 1;
+        value.rule_serializations += 1;
         metrics.set(value);
     });
 }
@@ -272,17 +267,6 @@ impl NativeStylesheetRule {
         }
     }
 
-    #[cfg(test)]
-    fn snapshot(&self, shared_lock: &SharedRwLock) -> CssRuleSnapshot {
-        #[cfg(test)]
-        note_recursive_rule_snapshot_for_test();
-        let guard = shared_lock.read();
-        match self {
-            Self::Css(rule) => css_rule_snapshot_from_native_with_stylo(rule, &guard),
-            Self::Keyframe(rule) => keyframe_rule_snapshot_from_native_with_stylo(rule, &guard),
-        }
-    }
-
     pub(crate) fn rule_type(&self) -> CssRuleType {
         match self {
             Self::Css(rule) => rule.rule_type(),
@@ -310,9 +294,6 @@ impl NativeStylesheetRule {
                     block.push_str(&child.to_css_string(&guard));
                 }
                 serialize_page_rule_css_text(&selector, &block)
-            }
-            Self::Css(CssRule::CustomMedia(rule)) => {
-                moli_css_parse::CssCustomMediaRuleView::from_rule(rule, &guard).css_text()
             }
             Self::Css(rule) => rule.to_css_string(&guard),
             Self::Keyframe(rule) => rule.read_with(&guard).to_css_string(&guard),
@@ -352,70 +333,16 @@ impl NativeStylesheetRule {
         Some(rule.read_with(&guard).selector.to_css_string())
     }
 
-    fn condition_rule_read(
-        &self,
-        shared_lock: &SharedRwLock,
-    ) -> Option<LiveStylesheetConditionRuleRead> {
-        let guard = shared_lock.read();
-        let read = match self {
-            Self::Css(CssRule::Media(rule)) => LiveStylesheetConditionRuleRead {
-                rule_type: CssRuleType::Media,
-                condition_text: rule.media_queries.read_with(&guard).to_css_string(),
-                container_conditions: Vec::new(),
-                scope_start: None,
-                scope_end: None,
-            },
-            Self::Css(CssRule::Supports(rule)) => LiveStylesheetConditionRuleRead {
-                rule_type: CssRuleType::Supports,
-                condition_text: rule.condition.to_css_string(),
-                container_conditions: Vec::new(),
-                scope_start: None,
-                scope_end: None,
-            },
-            Self::Css(CssRule::Container(rule)) => LiveStylesheetConditionRuleRead {
-                rule_type: CssRuleType::Container,
-                condition_text: rule.conditions.to_css_string(),
-                container_conditions: moli_css_parse::container_conditions_from_native(
-                    &rule.conditions,
-                ),
-                scope_start: None,
-                scope_end: None,
-            },
-            Self::Css(CssRule::Scope(rule)) => LiveStylesheetConditionRuleRead {
-                rule_type: CssRuleType::Scope,
-                condition_text: scope_rule_condition_text(rule),
-                container_conditions: Vec::new(),
-                scope_start: rule
-                    .bounds
-                    .start
-                    .as_ref()
-                    .map(cssparser::ToCss::to_css_string),
-                scope_end: rule
-                    .bounds
-                    .end
-                    .as_ref()
-                    .map(cssparser::ToCss::to_css_string),
-            },
+    fn condition_text(&self, shared_lock: &SharedRwLock) -> Option<String> {
+        Some(match self {
+            Self::Css(CssRule::Media(rule)) => rule
+                .media_queries
+                .read_with(&shared_lock.read())
+                .to_css_string(),
+            Self::Css(CssRule::Supports(rule)) => rule.condition.to_css_string(),
+            Self::Css(CssRule::Container(rule)) => rule.conditions.to_css_string(),
             _ => return None,
-        };
-        Some(read)
-    }
-
-    fn layer_rule_read(&self) -> Option<LiveStylesheetLayerRuleRead> {
-        let read = match self {
-            Self::Css(CssRule::LayerBlock(rule)) => LiveStylesheetLayerRuleRead {
-                rule_type: CssRuleType::LayerBlock,
-                name: rule.name.as_ref().map(ToCss::to_css_string),
-                names: Vec::new(),
-            },
-            Self::Css(CssRule::LayerStatement(rule)) => LiveStylesheetLayerRuleRead {
-                rule_type: CssRuleType::LayerStatement,
-                name: None,
-                names: rule.names.iter().map(ToCss::to_css_string).collect(),
-            },
-            _ => return None,
-        };
-        Some(read)
+        })
     }
 
     fn keyframes_name(&self, shared_lock: &SharedRwLock) -> Option<String> {
@@ -599,16 +526,13 @@ impl StylesheetRuleWrapperBinding {
         contents
     }
 
-    #[cfg(test)]
-    pub(crate) fn snapshot(&self) -> CssRuleSnapshot {
-        self.rule.snapshot(&self.shared_lock)
-    }
-
     pub(crate) fn rule_type(&self) -> CssRuleType {
         self.rule.rule_type()
     }
 
     pub(crate) fn css_text(&self) -> String {
+        #[cfg(test)]
+        note_rule_serialization_for_test();
         self.rule.css_text(&self.shared_lock)
     }
 
@@ -633,8 +557,29 @@ impl StylesheetRuleWrapperBinding {
         Some(read(media.read_with(&guard)))
     }
 
-    pub(crate) fn condition_rule_read(&self) -> Option<LiveStylesheetConditionRuleRead> {
-        self.rule.condition_rule_read(&self.shared_lock)
+    pub(crate) fn supports_rule_matches(&self) -> bool {
+        // Stylo evaluated the condition with the sheet's namespaces at parse time.
+        matches!(&self.rule, NativeStylesheetRule::Css(CssRule::Supports(rule)) if rule.enabled)
+    }
+
+    pub(crate) fn condition_text(&self) -> Option<String> {
+        self.rule.condition_text(&self.shared_lock)
+    }
+
+    pub(crate) fn container_conditions(
+        &self,
+    ) -> &[style::stylesheets::container_rule::ContainerCondition] {
+        match &self.rule {
+            NativeStylesheetRule::Css(CssRule::Container(rule)) => &rule.conditions.0,
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn scope_rule(&self) -> Option<&style::stylesheets::ScopeRule> {
+        let NativeStylesheetRule::Css(CssRule::Scope(rule)) = &self.rule else {
+            return None;
+        };
+        Some(rule)
     }
 
     pub(crate) fn custom_media_rule(&self) -> Option<&style::stylesheets::CustomMediaRule> {
@@ -644,8 +589,18 @@ impl StylesheetRuleWrapperBinding {
         Some(rule)
     }
 
-    pub(crate) fn layer_rule_read(&self) -> Option<LiveStylesheetLayerRuleRead> {
-        self.rule.layer_rule_read()
+    pub(crate) fn layer_block_name(&self) -> Option<String> {
+        let NativeStylesheetRule::Css(CssRule::LayerBlock(rule)) = &self.rule else {
+            return None;
+        };
+        rule.name.as_ref().map(ToCss::to_css_string)
+    }
+
+    pub(crate) fn layer_statement_names(&self) -> Vec<String> {
+        let NativeStylesheetRule::Css(CssRule::LayerStatement(rule)) = &self.rule else {
+            return Vec::new();
+        };
+        rule.names.iter().map(ToCss::to_css_string).collect()
     }
 
     pub(crate) fn font_palette_values_property(
@@ -682,11 +637,6 @@ impl StylesheetRuleWrapperBinding {
         self.stylesheet_id
     }
 
-    #[cfg(test)]
-    pub(crate) fn rule(&self) -> &NativeStylesheetRule {
-        &self.rule
-    }
-
     fn mark_detached(&mut self) {
         self.stylesheet_id = None;
         self.path.clear();
@@ -714,39 +664,12 @@ fn serialize_page_rule_css_text(selector: &str, block: &str) -> String {
     }
 }
 
-fn scope_rule_condition_text(rule: &style::stylesheets::ScopeRule) -> String {
-    let mut components = Vec::new();
-    if let Some(start) = rule.bounds.start.as_ref() {
-        components.push(format!("({})", cssparser::ToCss::to_css_string(start)));
-    }
-    if let Some(end) = rule.bounds.end.as_ref() {
-        components.push(format!("to ({})", cssparser::ToCss::to_css_string(end)));
-    }
-    components.join(" ")
-}
-
 pub(crate) type StylesheetRuleWrapperLease = Rc<RefCell<Option<StylesheetRuleWrapperBinding>>>;
 
 #[derive(Debug, Default)]
 pub(crate) struct LiveStylesheetSelectorNamespaces {
     pub(crate) default_namespace_uri: Option<String>,
     pub(crate) namespace_prefixes: Vec<(String, String)>,
-}
-
-#[derive(Debug)]
-pub(crate) struct LiveStylesheetConditionRuleRead {
-    pub(crate) rule_type: CssRuleType,
-    pub(crate) condition_text: String,
-    pub(crate) container_conditions: Vec<CssContainerConditionView>,
-    pub(crate) scope_start: Option<String>,
-    pub(crate) scope_end: Option<String>,
-}
-
-#[derive(Debug)]
-pub(crate) struct LiveStylesheetLayerRuleRead {
-    pub(crate) rule_type: CssRuleType,
-    pub(crate) name: Option<String>,
-    pub(crate) names: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -952,6 +875,41 @@ pub(crate) struct LiveStylesheetImportResponse {
     pub(crate) origin_clean: bool,
 }
 
+impl LiveStylesheetImportResponse {
+    /// Reuse the import scanner's parse. If it skipped a leaf, hand the
+    /// discovery parse to installation in the same one-shot slot.
+    pub(crate) fn stylesheet_for_discovery(
+        &mut self,
+        quirks_mode: QuirksMode,
+    ) -> moli_css_parse::CssNativeStylesheet {
+        if let Some(sheet) = self
+            .parsed_stylesheet
+            .as_ref()
+            .and_then(StylesheetImportParsedResponse::snapshot)
+            .filter(|sheet| matches_parse_context(sheet, &self.response_url, quirks_mode))
+        {
+            return sheet;
+        }
+        let sheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
+            &self.css_text,
+            &self.response_url,
+            quirks_mode,
+        );
+        self.parsed_stylesheet = Some(StylesheetImportParsedResponse::new(sheet.clone()));
+        sheet
+    }
+}
+
+fn matches_parse_context(
+    sheet: &moli_css_parse::CssNativeStylesheet,
+    base_url: &url::Url,
+    quirks_mode: QuirksMode,
+) -> bool {
+    let guard = sheet.shared_lock.read();
+    let contents = sheet.contents(&guard);
+    contents.quirks_mode == quirks_mode && contents.url_data.as_str() == base_url.as_str()
+}
+
 #[derive(Debug)]
 struct LiveStylesheetImportEdge {
     id: StylesheetImportEdgeId,
@@ -1096,13 +1054,21 @@ impl LiveStylesheetCascadeMutationBatch {
 struct FontFaceRuleIdentity {
     id: u64,
     rule: ServoArc<Locked<FontFaceRule>>,
-    fingerprint: String,
+    descriptors: StdArc<style::font_face::Descriptors>,
+    descriptor_importance: u64,
+}
+
+impl FontFaceRuleIdentity {
+    fn matches(&self, rule: &NativeStylesheetFontFaceRuleProjection) -> bool {
+        self.descriptor_importance == rule.descriptor_importance
+            && crate::font_loading::same_font_face_descriptors(&self.descriptors, &rule.descriptors)
+    }
 }
 
 #[derive(Debug, Default)]
 struct FontFaceRuleIdentities {
     next_id: u64,
-    entries: Vec<FontFaceRuleIdentity>,
+    entries: HashMap<usize, FontFaceRuleIdentity>,
 }
 
 #[derive(Debug, Default)]
@@ -1115,50 +1081,46 @@ pub(crate) struct LiveStylesheetDerivedState {
 impl LiveStylesheetDerivedState {
     pub(crate) fn retain_font_face_rule_identities(
         &self,
-        rules: &[crate::style_engine::NativeStylesheetFontFaceRuleProjection],
+        rules: &[NativeStylesheetFontFaceRuleProjection],
     ) {
-        self.font_face_rule_identities
-            .lock()
+        let mut identities = self.font_face_rule_identities.lock();
+        if identities.entries.is_empty() {
+            return;
+        }
+        let current: HashSet<_> = rules.iter().map(|rule| rule.rule_address()).collect();
+        identities
             .entries
-            .retain(|entry| {
-                rules
-                    .iter()
-                    .any(|rule| ServoArc::ptr_eq(&entry.rule, &rule.rule))
-            });
+            .retain(|address, _| current.contains(address));
     }
 
-    /// Both native resource discovery and lazy JS projection use the same
-    /// declaration identity. Strong rule references prevent address reuse.
+    /// Native resource discovery and JS projection share declaration identity.
+    /// Pin the allocation against address reuse and compare a snapshot because
+    /// CSSOM can change descriptor values and priorities in place.
     pub(crate) fn font_face_rule_identity(
         &self,
-        rule: &ServoArc<Locked<FontFaceRule>>,
-        fingerprint: &str,
+        rule: &NativeStylesheetFontFaceRuleProjection,
     ) -> u64 {
         let mut identities = self.font_face_rule_identities.lock();
-        let existing = identities
-            .entries
-            .iter()
-            .position(|entry| ServoArc::ptr_eq(&entry.rule, rule));
-        if let Some(index) = existing
-            && identities.entries[index].fingerprint == fingerprint
+        let address = rule.rule_address();
+        if let Some(existing) = identities.entries.get(&address)
+            && existing.matches(rule)
         {
-            return identities.entries[index].id;
+            return existing.id;
         }
         identities.next_id = identities
             .next_id
             .checked_add(1)
             .expect("font-face rule identity space exhausted");
         let id = identities.next_id;
-        let entry = FontFaceRuleIdentity {
-            id,
-            rule: rule.clone(),
-            fingerprint: fingerprint.to_owned(),
-        };
-        if let Some(index) = existing {
-            identities.entries[index] = entry;
-        } else {
-            identities.entries.push(entry);
-        }
+        identities.entries.insert(
+            address,
+            FontFaceRuleIdentity {
+                id,
+                rule: rule.rule.clone(),
+                descriptors: rule.descriptors.clone(),
+                descriptor_importance: rule.descriptor_importance,
+            },
+        );
         id
     }
 
@@ -1237,11 +1199,7 @@ impl LiveStylesheet {
         base_url: &url::Url,
         quirks_mode: QuirksMode,
     ) -> Option<moli_css_parse::CssNativeStylesheet> {
-        parsed_stylesheet?.take_if(|sheet| {
-            let guard = sheet.shared_lock.read();
-            let contents = sheet.contents(&guard);
-            contents.quirks_mode == quirks_mode && contents.url_data.as_str() == base_url.as_str()
-        })
+        parsed_stylesheet?.take_if(|sheet| matches_parse_context(sheet, base_url, quirks_mode))
     }
 
     fn parse(
@@ -1632,31 +1590,31 @@ impl LiveStylesheet {
     ) -> crate::style_engine::StylesheetFontFaceProjection {
         let mut projection = crate::style_engine::StylesheetFontFaceProjection::default();
 
-        for native_rule in &native_projection.all_rules {
-            let rule_address = native_rule.rule.raw_ptr().as_ptr() as usize;
-            let identity = self
-                .derived_state
-                .font_face_rule_identity(&native_rule.rule, &native_rule.rule_fingerprint);
+        self.derived_state
+            .retain_font_face_rule_identities(&native_projection.all_rules);
+        for native_rule in native_projection.all_rules {
+            let rule_address = native_rule.rule_address();
+            let identity = self.derived_state.font_face_rule_identity(&native_rule);
+            let resource =
+                crate::css_resource_urls::stylesheet_web_font_resource_with_resolved_sources(
+                    &native_rule.descriptors,
+                    native_rule.sources,
+                )
+                .map(|resource| {
+                    resource
+                        .with_registration_slot(format!(
+                            "stylesheet-font-face:live:{}:{identity}",
+                            self.id.get()
+                        ))
+                        .with_stylesheet_url(native_rule.stylesheet_url)
+                });
             projection
                 .all_rules
                 .push(crate::style_engine::StylesheetFontFaceRuleProjection {
-                rule_identity: identity,
-                rule_fingerprint: native_rule.rule_fingerprint.clone(),
-                descriptors: native_rule.descriptors.clone(),
-                resource:
-                    crate::css_resource_urls::stylesheet_web_font_resource_with_resolved_sources(
-                        &native_rule.descriptors,
-                        native_rule.sources.clone(),
-                    )
-                    .map(|resource| {
-                        resource
-                            .with_registration_slot(format!(
-                                "stylesheet-font-face:live:{}:{identity}",
-                                self.id.get()
-                            ))
-                            .with_stylesheet_url(native_rule.stylesheet_url.clone())
-                    }),
-            });
+                    rule_identity: identity,
+                    descriptors: native_rule.descriptors,
+                    resource,
+                });
             if native_projection
                 .effective_rule_addresses
                 .contains(&rule_address)
@@ -1665,16 +1623,6 @@ impl LiveStylesheet {
             }
         }
 
-        self.derived_state
-            .font_face_rule_identities
-            .lock()
-            .entries
-            .retain(|identity| {
-                native_projection
-                    .all_rules
-                    .iter()
-                    .any(|native_rule| ServoArc::ptr_eq(&identity.rule, &native_rule.rule))
-            });
         projection
     }
 
@@ -1841,27 +1789,18 @@ impl LiveStylesheet {
 
     fn remap_font_face_rule_identities_after_contents_clone(
         &self,
-        previous_rules: &[crate::style_engine::NativeStylesheetFontFaceRuleProjection],
-        current_rules: &[crate::style_engine::NativeStylesheetFontFaceRuleProjection],
+        previous_rules: &[NativeStylesheetFontFaceRuleProjection],
+        current_rules: &[NativeStylesheetFontFaceRuleProjection],
     ) {
-        for identity in self
-            .derived_state
-            .font_face_rule_identities
-            .lock()
-            .entries
-            .iter_mut()
-        {
-            let Some(index) = previous_rules
-                .iter()
-                .position(|rule| ServoArc::ptr_eq(&identity.rule, &rule.rule))
-            else {
-                continue;
-            };
-            let Some(current_rule) = current_rules.get(index) else {
-                continue;
-            };
-            if current_rule.rule_fingerprint == identity.fingerprint {
-                identity.rule = current_rule.rule.clone();
+        let mut identities = self.derived_state.font_face_rule_identities.lock();
+        let mut previous = std::mem::take(&mut identities.entries);
+        for (old, current) in previous_rules.iter().zip(current_rules) {
+            if let Some(mut identity) = previous.remove(&old.rule_address())
+                && identity.matches(current)
+            {
+                debug_assert!(ServoArc::ptr_eq(&identity.rule, &old.rule));
+                identity.rule = current.rule.clone();
+                identities.entries.insert(current.rule_address(), identity);
             }
         }
     }

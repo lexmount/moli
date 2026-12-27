@@ -324,6 +324,7 @@ pub enum RendererDevToolsPageCommand {
     },
     AccessibilityChildNodePayloadsForNode {
         reference: RendererDomNodeReference,
+        list_marker: bool,
     },
     AccessibilityPartialTreePayloadsForNode {
         reference: RendererDomNodeReference,

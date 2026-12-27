@@ -7,11 +7,9 @@ use std::{
 use indexmap::IndexMap;
 use moli_crypto::Sha256Context;
 use parking_lot::Mutex;
-use style::stylesheets::StylesheetInDocument;
 
-use super::super::{source_key::StyleSourceKey, stylesheet::stylesheet_imports_and_css_lifecycle};
+use super::super::{source_key::StyleSourceKey, stylesheet::stylesheet_may_have_css_lifecycle};
 use super::store::StylesheetFontFaceDescriptor;
-use crate::css_custom_function::{CustomFunctions, parse_custom_functions};
 
 const RETAINED_BYTES_LIMIT: usize = 64 * 1024;
 
@@ -31,16 +29,14 @@ pub(super) struct SharedStyleSourceContents {
     css_text: Arc<str>,
     base_url: Arc<url::Url>,
     css_fingerprint: [u8; 32],
-    // Live owner sheets have their own parsed rule trees. Text-only callers
-    // share one fallback parse for import discovery and CSS animation admission.
+    // Keep only the projections of the detached sheet. Live sheets own their rule trees.
     metadata: OnceLock<SharedStyleSourceMetadata>,
-    font_faces: OnceLock<Arc<[StylesheetFontFaceDescriptor]>>,
-    custom_functions: OnceLock<CustomFunctions>,
 }
 
 #[derive(Debug)]
 struct SharedStyleSourceMetadata {
     import_urls: Arc<[url::Url]>,
+    font_faces: Arc<[StylesheetFontFaceDescriptor]>,
     may_have_css_lifecycle: bool,
 }
 
@@ -90,8 +86,6 @@ impl SharedStyleSourceContents {
             base_url: Arc::new(base_url),
             css_fingerprint,
             metadata: OnceLock::new(),
-            font_faces: OnceLock::new(),
-            custom_functions: OnceLock::new(),
         }
     }
 
@@ -116,20 +110,11 @@ impl SharedStyleSourceContents {
     }
 
     pub(super) fn may_have_css_lifecycle(&self) -> bool {
-        let metadata = self.metadata();
-        metadata.may_have_css_lifecycle || !metadata.import_urls.is_empty()
-    }
-
-    pub(super) fn custom_functions(&self) -> &CustomFunctions {
-        self.custom_functions
-            .get_or_init(|| parse_custom_functions(self.css_text()))
+        self.metadata().may_have_css_lifecycle
     }
 
     pub(super) fn font_faces(&self) -> Arc<[StylesheetFontFaceDescriptor]> {
-        Arc::clone(
-            self.font_faces
-                .get_or_init(|| parse_css_font_faces(self.css_text(), self.base_url())),
-        )
+        Arc::clone(&self.metadata().font_faces)
     }
 
     pub(super) fn import_urls(&self) -> &[url::Url] {
@@ -145,14 +130,43 @@ impl SharedStyleSourceContents {
     }
 
     fn metadata(&self) -> &SharedStyleSourceMetadata {
-        self.metadata.get_or_init(|| {
-            let (imports, may_have_css_lifecycle) =
-                stylesheet_imports_and_css_lifecycle(self.css_text(), self.base_url());
-            SharedStyleSourceMetadata {
-                import_urls: imports.into(),
-                may_have_css_lifecycle,
-            }
-        })
+        self.metadata
+            .get_or_init(|| SharedStyleSourceMetadata::parse(self.css_text(), self.base_url()))
+    }
+}
+
+impl SharedStyleSourceMetadata {
+    fn parse(css_text: &str, base_url: &url::Url) -> Self {
+        let sheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
+            css_text,
+            base_url,
+            style::context::QuirksMode::NoQuirks,
+        );
+        let imports = moli_css_parse::stylesheet_imports_from_native_with_stylo(&sheet);
+        let may_have_css_lifecycle = stylesheet_may_have_css_lifecycle(&sheet);
+
+        // This detached sheet is private to the parse. Move its top-level
+        // descriptors after discovery. Live sheets select their own nested rules.
+        let mut guard = sheet.shared_lock.write();
+        let rules = sheet.contents.write_with(&mut guard).rules.clone();
+        let font_faces = std::mem::take(&mut rules.write_with(&mut guard).0)
+            .into_iter()
+            .filter_map(|rule| {
+                let style::stylesheets::CssRule::FontFace(rule) = rule else {
+                    return None;
+                };
+                let descriptors = &mut rule.write_with(&mut guard).descriptors;
+                descriptors.font_family.as_ref()?;
+                descriptors.src.as_ref()?;
+                Some(Arc::new(std::mem::take(descriptors)))
+            })
+            .collect();
+
+        Self {
+            import_urls: imports.urls.into(),
+            may_have_css_lifecycle,
+            font_faces,
+        }
     }
 }
 
@@ -268,6 +282,7 @@ const ENTRY_RETAINED_BYTES: usize = size_of::<SharedStyleSourceCacheKey>()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use style_traits::ToCss;
 
     fn test_source(
         css_text: &str,
@@ -297,7 +312,7 @@ mod tests {
         let retained = cache.insert_or_get(key, source);
         assert!(retained.metadata.get().is_none());
         assert!(retained.font_faces().is_empty());
-        assert!(retained.metadata.get().is_none());
+        assert!(retained.metadata.get().is_some());
         assert_eq!(cache.entries.len(), 1);
         assert_eq!(cache.retained_bytes, ENTRY_RETAINED_BYTES);
         drop(retained);
@@ -348,44 +363,62 @@ mod tests {
                 .is_none()
         );
     }
-}
 
-fn parse_css_font_faces(
-    css_text: &str,
-    base_url: &url::Url,
-) -> Arc<[StylesheetFontFaceDescriptor]> {
-    let sheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
-        css_text,
-        base_url,
-        style::context::QuirksMode::NoQuirks,
-    );
-    let guard = sheet.shared_lock.read();
-    // This cache only supplies top-level owners. Live stylesheets select
-    // nested rules with their own media and container context.
-    sheet
-        .contents(&guard)
-        .rules(&guard)
-        .iter()
-        .filter_map(|rule| {
-            let style::stylesheets::CssRule::FontFace(rule) = rule else {
-                return None;
-            };
-            let d = &rule.read_with(&guard).descriptors;
-            d.font_family.as_ref()?;
-            d.src.as_ref()?;
-            Some(Arc::new(d.clone()))
-        })
-        .collect()
-}
+    #[test]
+    fn text_sources_share_imports_lifecycle_and_top_level_faces_in_either_order() {
+        for fonts_first in [false, true] {
+            let (_, source, _) = test_source(
+                r#"@import "other.css";
+                   @font-face { font-family: Top; src: local("Top"); }
+                   @media all {
+                       @font-face { font-family: Nested; src: local("Nested"); }
+                   }"#,
+                "https://fonts.test/path/style.css",
+            );
+            assert!(source.metadata.get().is_none());
+            if fonts_first {
+                assert_eq!(source.font_faces().len(), 1);
+            } else {
+                assert_eq!(source.import_urls().len(), 1);
+            }
+            let metadata = source.metadata.get().unwrap();
+            assert_eq!(
+                metadata.import_urls[0].as_str(),
+                "https://fonts.test/path/other.css"
+            );
+            assert!(source.may_have_css_lifecycle());
+            assert!(Arc::ptr_eq(
+                &metadata.import_urls,
+                &source.import_urls_handle()
+            ));
+            assert!(Arc::ptr_eq(&metadata.font_faces, &source.font_faces()));
+            assert_eq!(metadata.font_faces.len(), 1);
+            assert_eq!(
+                metadata.font_faces[0]
+                    .font_family
+                    .as_ref()
+                    .unwrap()
+                    .name
+                    .to_string(),
+                "Top"
+            );
+        }
+    }
 
-#[cfg(test)]
-mod font_source_tests {
-    use super::*;
-    use style_traits::ToCss;
+    #[test]
+    fn reading_fonts_first_keeps_lifecycle_without_imports() {
+        let (_, source, _) = test_source(
+            "@media all { .probe { animation: pulse 1s; } }",
+            "https://animation.test/style.css",
+        );
+        assert!(source.font_faces().is_empty());
+        assert!(source.import_urls().is_empty());
+        assert!(source.may_have_css_lifecycle());
+    }
 
     #[test]
     fn css_font_face_parser_uses_cssparser_rule_boundaries() {
-        let entries = parse_css_font_faces(
+        let (_, source, _) = test_source(
             r#"
             .ignored { content: "@font-face { font-family: Bad; src: url(bad.woff2); }"; }
             @font-face {
@@ -397,10 +430,12 @@ mod font_source_tests {
                 src: local("Case Face");
             }
             "#,
-            &url::Url::parse("https://fonts.test/style.css").unwrap(),
+            "https://fonts.test/style.css",
         );
+        let entries = source.font_faces();
 
         assert_eq!(entries.len(), 2);
+        assert!(!source.may_have_css_lifecycle());
         assert_eq!(
             entries[0].font_family.as_ref().unwrap().name.to_string(),
             "A; B"
@@ -421,15 +456,16 @@ mod font_source_tests {
 
     #[test]
     fn css_font_face_parser_filters_invalid_and_incomplete_faces() {
-        let entries = parse_css_font_faces(
+        let (_, source, _) = test_source(
             r#"
             @font-face { font-family: serif; src: url(generic.woff2); }
             @font-face { font-family: MissingSource; }
             @font-face { src: url(missing-family.woff2); }
             @font-face { font-family: Valid; src: url(valid.woff2); }
             "#,
-            &url::Url::parse("https://fonts.test/style.css").unwrap(),
+            "https://fonts.test/style.css",
         );
+        let entries = source.font_faces();
 
         assert_eq!(entries.len(), 1);
         assert_eq!(
