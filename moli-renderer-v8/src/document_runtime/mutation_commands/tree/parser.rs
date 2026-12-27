@@ -63,7 +63,8 @@ impl DocumentRuntime {
             host_ptr,
             TreeInsertionPlanOptions::insert(
                 None,
-                fragment_children.is_some() && !self.dom_host.is_shadow_root(child),
+                (fragment_children.is_some() && !self.dom_host.is_shadow_root(child))
+                    .then_some(child),
                 TreeInsertionSelectednessPolicy::Skip,
             ),
         );
@@ -97,7 +98,8 @@ impl DocumentRuntime {
             host_ptr,
             TreeInsertionPlanOptions::insert(
                 reference_child,
-                fragment_children.is_some() && !self.dom_host.is_shadow_root(child),
+                (fragment_children.is_some() && !self.dom_host.is_shadow_root(child))
+                    .then_some(child),
                 TreeInsertionSelectednessPolicy::Skip,
             ),
         );

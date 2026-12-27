@@ -466,3 +466,44 @@ fn range_tracks_attribute_boundaries_when_returning_to_the_tree() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn ranges_in_a_transferred_fragment_collapse_at_its_start() {
+    let mut vm = new_parsed_test_vm("https://range-fragment-transfer.test/", "<!doctype html>");
+    assert_eq!(
+        vm.eval(r#"(() => {
+            for (const mode of ['append', 'before', 'replace']) {
+                const parent = document.createElement('main');
+                parent.innerHTML = '<a></a><b>old</b><i></i>';
+                const fragment = document.createDocumentFragment();
+                for (let i = 0; i < 7; ++i) {
+                    const item = document.createElement('span');
+                    item.textContent = String(i);
+                    fragment.appendChild(item);
+                }
+                const text = document.createRange();
+                text.selectNodeContents(fragment.lastChild.firstChild);
+                const all = document.createRange();
+                all.selectNodeContents(fragment);
+                const last = document.createRange();
+                last.selectNode(fragment.lastChild);
+                const target = document.createRange();
+                target.setStart(parent, 1);
+                target.setEnd(parent, 3);
+                const ref = parent.childNodes[1];
+                if (mode === 'append') parent.appendChild(fragment);
+                if (mode === 'before') parent.insertBefore(fragment, ref);
+                if (mode === 'replace') parent.replaceChild(fragment, ref);
+                for (const range of [text, all, last]) {
+                    if (range.startContainer !== fragment || range.endContainer !== fragment ||
+                        range.startOffset !== 0 || range.endOffset !== 0) return mode + ' source';
+                }
+                if (target.startContainer !== parent || target.endContainer !== parent ||
+                    target.startOffset !== 1 || target.endOffset !== {append:3, before:10, replace:9}[mode])
+                    return mode + ' destination';
+            }
+            return 'ok';
+        })()"#).unwrap(),
+        "ok"
+    );
+}

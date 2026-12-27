@@ -162,10 +162,13 @@ impl RangeRecordRegistry {
         let mut ids = HashSet::new();
         self.collect_live_record_ids_for_boundary_child_before(scope, removed_child, &mut ids);
 
-        let mut stack = vec![removed_child];
-        while let Some(handle) = stack.pop() {
-            self.collect_live_record_ids_for_boundary_container(scope, handle, &mut ids);
-            stack.extend(dom_host.child_handles(handle));
+        // The registry indexes light-tree containers. Walk their actual
+        // links once, without resolving each ID to enumerate its children.
+        self.collect_live_record_ids_for_boundary_container(scope, removed_child, &mut ids);
+        if let Some(root) = dom_host.dom().node_ref(removed_child) {
+            for node in root.descendants() {
+                self.collect_live_record_ids_for_boundary_container(scope, node.id(), &mut ids);
+            }
         }
 
         ids.into_iter().collect()
