@@ -94,14 +94,17 @@ impl<'a> QueryElement<'a> {
         if mask.intersects(S::DEFAULT) && self.matches_default_pseudo() {
             state |= S::DEFAULT;
         }
-        if mask.intersects(S::FOCUS | S::FOCUSRING) && self.host.element_matches_focus(self.handle)
+        if mask.intersects(S::FOCUS | S::FOCUSRING)
+            && self.host().element_matches_focus(self.handle())
         {
             state |= S::FOCUS | S::FOCUSRING;
         }
-        if mask.intersects(S::FOCUS_WITHIN) && self.host.element_matches_focus_within(self.handle) {
+        if mask.intersects(S::FOCUS_WITHIN)
+            && self.host().element_matches_focus_within(self.handle())
+        {
             state |= S::FOCUS_WITHIN;
         }
-        if mask.intersects(S::HOVER) && self.host.element_matches_hover(self.handle) {
+        if mask.intersects(S::HOVER) && self.host().element_matches_hover(self.handle()) {
             state |= S::HOVER;
         }
         if mask.intersects(S::URLTARGET) && self.matches_target_pseudo() {
@@ -112,7 +115,7 @@ impl<'a> QueryElement<'a> {
         }
         if mask.intersects(S::POPOVER_OPEN)
             && element.popover_open()
-            && self.host.is_connected(self.handle)
+            && self.host().is_connected(self.handle())
         {
             state |= S::POPOVER_OPEN;
         }
@@ -140,7 +143,7 @@ impl<'a> QueryElement<'a> {
     }
 
     pub(super) fn matches_modal_pseudo(self) -> bool {
-        self.element().dialog_modal() && self.host.is_connected(self.handle)
+        self.element().dialog_modal() && self.host().is_connected(self.handle())
     }
 
     pub(super) fn heading_state(self) -> ElementState {
@@ -160,15 +163,15 @@ impl<'a> QueryElement<'a> {
     }
 
     pub(in crate::stylo) fn resolved_direction(self) -> CssDirection {
-        self.host.html_directionality(self.handle)
+        self.host().html_directionality(self.handle())
     }
 
     pub(in crate::stylo) fn directionality_hint(self) -> Option<CssDirection> {
-        self.host.directionality_hint(self.handle)
+        self.host().directionality_hint(self.handle())
     }
 
     pub(super) fn matches_target_pseudo(self) -> bool {
-        self.host.element_matches_target(self.handle)
+        self.host().element_matches_target(self.handle())
     }
 
     pub(super) fn is_barred_from_constraint_validation(self) -> bool {
@@ -176,23 +179,11 @@ impl<'a> QueryElement<'a> {
     }
 
     pub(super) fn has_invalid_descendant(self) -> bool {
-        let mut stack = self.host.child_handles(self.handle).collect::<Vec<_>>();
-        while let Some(handle) = stack.pop() {
-            stack.extend(self.host.child_handles(handle));
-            if self.host.node(handle).is_some_and(Node::is_element)
-                && (QueryElement {
-                    host: self.host,
-                    handle,
-                    shared_lock: self.shared_lock,
-                    style_data: self.style_data,
-                    atom_cache: self.atom_cache,
-                })
-                .is_locally_invalid()
-            {
-                return true;
-            }
-        }
-        false
+        self.0
+            .position
+            .descendants()
+            .filter_map(|node| self.0.at(node).as_element())
+            .any(Self::is_locally_invalid)
     }
 
     pub(super) fn is_invalid(self) -> bool {
@@ -243,12 +234,15 @@ impl<'a> QueryElement<'a> {
     }
 
     pub(super) fn select_suffers_required_value_missing(self) -> bool {
-        let selected_options = self.host.select_selected_option_elements(self.handle);
+        let selected_options = self.host().select_selected_option_elements(self.handle());
         if selected_options.is_empty() {
             return true;
         }
         selected_options.len() == 1
-            && self.host.dom().select_placeholder_label_option(self.handle)
+            && self
+                .host()
+                .dom()
+                .select_placeholder_label_option(self.handle())
                 == Some(selected_options[0])
     }
 
@@ -258,18 +252,18 @@ impl<'a> QueryElement<'a> {
 
     pub(super) fn matches_disabled_pseudo(self) -> bool {
         self.is_disableable_element()
-            && (self.host.dom().is_disabled_form_control(self.handle)
+            && (self.host().dom().is_disabled_form_control(self.handle())
                 || (matches!(self.element().local_name(), "option" | "optgroup")
                     && self.disabled_associated_select().is_some()))
     }
 
     pub(super) fn disabled_associated_select(self) -> Option<NodeId> {
         let select = match self.element().local_name() {
-            "option" => self.host.option_nearest_ancestor_select(self.handle),
-            "optgroup" => self.host.optgroup_nearest_ancestor_select(self.handle),
+            "option" => self.host().option_nearest_ancestor_select(self.handle()),
+            "optgroup" => self.host().optgroup_nearest_ancestor_select(self.handle()),
             _ => None,
         }?;
-        self.host
+        self.host()
             .node(select)
             .and_then(Node::as_element)
             .is_some_and(|element| element.has_attribute("disabled"))
@@ -317,7 +311,7 @@ impl<'a> QueryElement<'a> {
     }
 
     pub(super) fn is_editable(self) -> bool {
-        self.host.is_content_editable(self.handle)
+        self.host().is_content_editable(self.handle())
     }
 
     pub(super) fn matches_placeholder_shown_pseudo(self) -> bool {
@@ -356,11 +350,11 @@ impl<'a> QueryElement<'a> {
         if self.element().checked() {
             return true;
         }
-        self.host
-            .radio_group_members(self.handle)
+        self.host()
+            .radio_group_members(self.handle())
             .into_iter()
             .any(|handle| {
-                self.host
+                self.host()
                     .node(handle)
                     .and_then(Node::as_element)
                     .is_some_and(|radio| radio.checked())
@@ -376,8 +370,10 @@ impl<'a> QueryElement<'a> {
             self.element()
                 .is_html_input()
                 .then(|| self.element().input_type()),
-            self.host.button_is_submit_button(self.handle),
-        ) && !self.host.form_control_has_datalist_ancestor(self.handle)
+            self.host().button_is_submit_button(self.handle()),
+        ) && !self
+            .host()
+            .form_control_has_datalist_ancestor(self.handle())
     }
 
     pub(super) fn is_readonly_barred_from_constraint_validation(self) -> bool {
@@ -488,42 +484,21 @@ impl<'a> QueryElement<'a> {
     }
 
     pub(super) fn is_first_default_submit_button(self) -> bool {
-        let Some(form) = self.nearest_ancestor_form() else {
+        let mut ancestors = std::iter::successors(self.0.position.parent(), |node| node.parent());
+        let Some(form) = ancestors.find(|node| {
+            node.value()
+                .as_element()
+                .is_some_and(|element| element.local_name() == "form")
+        }) else {
             return false;
         };
-        self.first_default_submit_button_in_subtree(form) == Some(self.handle)
-    }
-
-    pub(super) fn nearest_ancestor_form(self) -> Option<NodeId> {
-        let mut current = self.node().parent_node();
-        while let Some(parent) = current {
-            if self
-                .host
-                .node(parent)
-                .and_then(Node::as_element)
-                .is_some_and(|element| element.local_name() == "form")
-            {
-                return Some(parent);
-            }
-            current = self.host.node(parent).and_then(Node::parent_node);
-        }
-        None
-    }
-
-    pub(super) fn first_default_submit_button_in_subtree(self, root: NodeId) -> Option<NodeId> {
-        let mut stack = self.host.child_handles_reversed(root).collect::<Vec<_>>();
-        while let Some(child) = stack.pop() {
-            if self
-                .host
-                .node(child)
-                .and_then(Node::as_element)
-                .is_some_and(default_submit_button_element)
-            {
-                return Some(child);
-            }
-            stack.extend(self.host.child_handles_reversed(child));
-        }
-        None
+        form.descendants()
+            .find(|node| {
+                node.value()
+                    .as_element()
+                    .is_some_and(default_submit_button_element)
+            })
+            .is_some_and(|node| node.id() == self.handle())
     }
 }
 

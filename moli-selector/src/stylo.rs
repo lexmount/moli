@@ -1,8 +1,8 @@
 use selectors::{Element as SelectorsElement, matching::MatchingContext};
 use style::{
     dom_apis::{
-        MayUseInvalidation, QueryAll, QueryFirst, QuerySelectorAllResult, SelectorQuery,
-        element_closest, element_matches, query_selector,
+        MayUseInvalidation, QueryFirst, SelectorQuery, element_closest, element_matches,
+        query_selector,
     },
     shared_lock::SharedRwLock,
 };
@@ -40,6 +40,26 @@ impl Default for StyloDomStyleAdapter {
     }
 }
 
+/// Keep only IDs in the result. Stylo can emit each match immediately
+/// without buffering a second collection of borrowed selector adapters.
+struct CollectHandles;
+
+impl<'a> SelectorQuery<QueryElement<'a>> for CollectHandles {
+    type Output = Vec<NodeId>;
+
+    fn should_stop_after_first_match() -> bool {
+        false
+    }
+
+    fn append_element(output: &mut Self::Output, element: QueryElement<'a>) {
+        output.push(element.handle());
+    }
+
+    fn is_empty(output: &Self::Output) -> bool {
+        output.is_empty()
+    }
+}
+
 /// One read-only DOM API call. Stylo's nodes borrow the same atoms for the
 /// duration of the call, and only native handles escape it.
 pub(super) struct DomQuery<'a> {
@@ -58,10 +78,9 @@ impl<'a> DomQuery<'a> {
     }
 
     fn node(&self, handle: NodeId) -> Option<QueryNode<'_>> {
-        self.host.node(handle)?;
         Some(QueryNode::new(
             self.host,
-            handle,
+            self.host.dom().node_ref(handle)?,
             &self.shared_lock,
             None,
             &self.atom_cache,
@@ -105,9 +124,9 @@ impl<'a> DomQuery<'a> {
         root: NodeId,
         selector: &str,
     ) -> Result<Vec<NodeId>, SelectorError> {
-        let mut all = QuerySelectorAllResult::new();
-        self.query::<QueryAll>(root, selector, &mut all)?;
-        Ok(all.into_iter().map(QueryElement::handle).collect())
+        let mut all = Vec::new();
+        self.query::<CollectHandles>(root, selector, &mut all)?;
+        Ok(all)
     }
 
     pub(super) fn matches(&self, handle: NodeId, selector: &str) -> Result<bool, SelectorError> {
@@ -179,6 +198,44 @@ impl<'a> DomQuery<'a> {
 mod tests {
     use super::DomQuery;
     use crate::dom::native::{DomHost, NativeDom};
+
+    #[test]
+    fn detached_query_keeps_scope_and_tree_order_across_mixed_siblings() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(
+            url::Url::parse("https://example.test/").unwrap(),
+        ));
+        let outer = host.create_element("div");
+        let root = host.create_element("li");
+        let first = host.create_element("li");
+        let nested = host.create_element("li");
+        let second = host.create_element("li");
+        let outside = host.create_element("li");
+        let text = host.create_text_node("gap");
+        for node in [root, first, nested, second, outside] {
+            assert!(host.set_attribute(node, "id", "dup"));
+            assert!(host.set_attribute(node, "class", "row"));
+        }
+        assert!(host.append_child(outer, root));
+        assert!(host.append_child(outer, outside));
+        assert!(host.append_child(root, first));
+        assert!(host.append_child(first, nested));
+        assert!(host.append_child(root, text));
+        assert!(host.append_child(root, second));
+
+        let query = DomQuery::new(&host);
+        for selector in ["li", ".row", "#dup", "li.row, #dup"] {
+            assert_eq!(query.query_selector(root, selector).unwrap(), Some(first));
+            assert_eq!(
+                query.query_selector_all(root, selector).unwrap(),
+                [first, nested, second]
+            );
+        }
+        assert_eq!(
+            query.query_selector_all(root, ":scope > li + li").unwrap(),
+            [second]
+        );
+        assert_eq!(query.closest(nested, "li:has(> li)").unwrap(), Some(first));
+    }
 
     #[test]
     fn query_selector_on_a_document_ends_its_walk_at_the_first_match() {
