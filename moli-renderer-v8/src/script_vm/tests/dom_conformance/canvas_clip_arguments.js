@@ -10,6 +10,7 @@
       ctx = canvas.getContext('2d');
     const iface = kind === 'element' ? 'CanvasRenderingContext2D' : 'OffscreenCanvasRenderingContext2D';
     const clipMethod = callee[iface].prototype.clip;
+    const clip = (...args) => Reflect.apply(clipMethod, ctx, args);
     const rows = [];
     const check = (name, run) => {
       try {
@@ -68,6 +69,32 @@
               8,
               8,
             ]),
+          ) && count === 0
+        );
+      });
+    }
+    const path = new owner.Path2D(),
+      revokedPath = owner.Proxy.revocable(path, {});
+    revokedPath.revoke();
+    for (const [index, p] of [
+      null,
+      undefined,
+      {},
+      Object.create(owner.Path2D.prototype),
+      Object.create(path),
+      new owner.Proxy(path, {}),
+      revokedPath.proxy,
+    ].entries()) {
+      check('invalid explicit path before enum conversion ' + index, () => {
+        let count = 0;
+        return (
+          throws(() =>
+            clip(p, {
+              toString() {
+                count++;
+                return 'nonzero';
+              },
+            }),
           ) && count === 0
         );
       });
