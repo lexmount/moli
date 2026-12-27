@@ -1,7 +1,19 @@
 (() => {
   const rows = [],
     errors = [];
-  const types = ['hidden', 'submit', 'image', 'reset', 'button', 'checkbox', 'radio'];
+  const types = [
+    'hidden',
+    'submit',
+    'image',
+    'reset',
+    'button',
+    'checkbox',
+    'radio',
+    'text',
+    'search',
+    'tel',
+    'password',
+  ];
   const mode = type =>
     type === 'file'
       ? 'filename'

@@ -179,5 +179,5 @@ fn ordinary_xmlns() {
 
 #[test]
 fn input_value_modes() {
-    check_cases(include_str!("input_value_modes.js"), 84);
+    check_cases(include_str!("input_value_modes.js"), 132);
 }
