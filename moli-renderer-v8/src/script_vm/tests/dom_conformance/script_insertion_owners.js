@@ -90,7 +90,14 @@
     }
   for (const [kind, owner] of owners)
     for (const flavor of ['fragment']) {
-      for (const method of ['appendChild', 'insertBefore', 'replaceChild'])
+      for (const method of [
+        'appendChild',
+        'insertBefore',
+        'replaceChild',
+        'append',
+        'prepend',
+        'replaceChildren',
+      ])
         for (const style of ['local', 'borrowed']) {
           const label = `${kind}/${flavor}/${method}/${style}/activation`;
           check(label, () => {
