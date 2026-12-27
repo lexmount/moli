@@ -37,6 +37,8 @@ struct ContextHostPointerSlot {
     host_ptr: NonNull<PageScriptHost>,
     host_lifecycle: Rc<Cell<ContextHostLifecycle>>,
     retained_realm_owner: RefCell<Option<RetainedDocumentRealmHostOwner>>,
+    // Per-realm detachment can precede the shared host's retirement.
+    detached_document: Cell<bool>,
 }
 
 struct RetainedDocumentRealmHostOwner {
@@ -61,21 +63,21 @@ pub(crate) enum ContextHostLifecycle {
     Destroyed,
 }
 
-/// Marks a V8 Context whose native Document host has been retired.
-///
-/// Navigation can keep the stable WindowProxy while replacing its Context and
-/// `PageScriptHost`; final Page close also parks that proxy on a host-free
-/// facade. In both cases retained functions and wrappers can outlive the Rust
-/// host, so every raw-pointer entry point must fail closed before inspecting
-/// embedder data.
-#[derive(Debug)]
-struct DisconnectedPageContext;
+impl ContextHostPointerSlot {
+    // A retained realm may keep using its DOM when detached. Unowned
+    // facades and destroyed hosts must fail closed on every callback.
+    fn disconnected(&self) -> bool {
+        match self.host_lifecycle.get() {
+            ContextHostLifecycle::Active => false,
+            ContextHostLifecycle::Detached => self.retained_realm_owner.borrow().is_none(),
+            ContextHostLifecycle::Destroyed => true,
+        }
+    }
 
-/// Marks a real Document realm whose browsing-context execution authority has
-/// ended while its ordinary JS and DOM objects remain usable if author code
-/// still retains them.
-#[derive(Debug)]
-struct DetachedDocumentPageContext;
+    fn live_host(&self) -> Option<*mut PageScriptHost> {
+        (!self.disconnected()).then_some(self.host_ptr.as_ptr())
+    }
+}
 
 /// Identifies a main default Window realm after its active registrations retire.
 pub(crate) struct MainDefaultWindowContext;
@@ -543,11 +545,8 @@ pub(super) fn context_host_ptr_from_global_bridge(
     scope: &mut v8::PinScope<'_, '_>,
 ) -> Option<*mut PageScriptHost> {
     let context = scope.get_current_context();
-    if page_context_is_disconnected(context) {
-        return None;
-    }
-    if let Some(host_ptr) = context_host_ptr_from_context_slot(context) {
-        return Some(host_ptr);
+    if let Some(slot) = context.get_slot::<ContextHostPointerSlot>() {
+        return slot.live_host();
     }
     // A Worker or an unbound Context has no Window host. Do not probe its
     // global, including when cleanup has an exception pending.
@@ -585,6 +584,7 @@ pub(super) fn install_context_host_pointer_slot(
         host_ptr,
         host_lifecycle: host_lifecycle.clone(),
         retained_realm_owner: RefCell::new(None),
+        detached_document: Cell::new(false),
     }));
     debug_assert!(previous.is_none());
 }
@@ -592,12 +592,7 @@ pub(super) fn install_context_host_pointer_slot(
 pub(super) fn context_host_ptr_from_context_slot(
     context: v8::Local<'_, v8::Context>,
 ) -> Option<*mut PageScriptHost> {
-    if page_context_is_disconnected(context) {
-        return None;
-    }
-    context
-        .get_slot::<ContextHostPointerSlot>()
-        .map(|slot| slot.host_ptr.as_ptr())
+    context.get_slot::<ContextHostPointerSlot>()?.live_host()
 }
 
 pub(crate) fn retain_context_host_for_document_realm(
@@ -653,21 +648,18 @@ pub(crate) fn retain_context_v8_handle_state_for_safe_release<T: 'static>(
 }
 
 pub(crate) fn page_context_is_disconnected(context: v8::Local<'_, v8::Context>) -> bool {
-    context.get_slot::<DisconnectedPageContext>().is_some()
-        || context
-            .get_slot::<ContextHostPointerSlot>()
-            .is_some_and(|slot| match slot.host_lifecycle.get() {
-                ContextHostLifecycle::Active => false,
-                ContextHostLifecycle::Detached => slot.retained_realm_owner.borrow().is_none(),
-                ContextHostLifecycle::Destroyed => true,
-            })
+    context
+        .get_slot::<ContextHostPointerSlot>()
+        .is_some_and(|slot| slot.disconnected())
 }
 
 pub(crate) fn page_context_is_detached_document(context: v8::Local<'_, v8::Context>) -> bool {
-    context.get_slot::<DetachedDocumentPageContext>().is_some()
-        || context
-            .get_slot::<ContextHostPointerSlot>()
-            .is_some_and(|slot| slot.host_lifecycle.get() == ContextHostLifecycle::Detached)
+    context
+        .get_slot::<ContextHostPointerSlot>()
+        .is_some_and(|slot| {
+            slot.detached_document.get()
+                || slot.host_lifecycle.get() == ContextHostLifecycle::Detached
+        })
 }
 
 pub(crate) fn detach_document_page_context(context: v8::Local<'_, v8::Context>) {
@@ -681,8 +673,7 @@ pub(crate) fn detach_document_page_context(context: v8::Local<'_, v8::Context>) 
         slot.retained_realm_owner.borrow().is_some(),
         "only a retained real Document realm may enter detached state"
     );
-    let previous = context.set_slot(Rc::new(DetachedDocumentPageContext));
-    debug_assert!(previous.is_none());
+    slot.detached_document.set(true);
 }
 
 /// Convenience wrapper for callbacks that immediately need the host value.
