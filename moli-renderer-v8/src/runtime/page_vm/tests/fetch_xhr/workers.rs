@@ -944,3 +944,74 @@ async fn blob_url_revocation_uses_window_and_worker_creator_storage_keys() {
         }
     }).await;
 }
+
+#[tokio::test]
+async fn cached_dynamic_import_completes_in_the_current_microtask_checkpoint() {
+    run_page_vm_async_test(async move {
+        let mut page_vm = test_page_vm_with_document_url(Url::parse("https://example.com/").unwrap());
+        let local_executor = page_vm.local_executor.clone();
+        let result = local_executor.run(async move {
+            page_vm.vm_mut().eval(r#"
+                async function probe() {
+                    // Workers cannot import blob URLs as module dependencies.
+                    const makeURL = js => typeof document === 'undefined'
+                        ? 'data:text/javascript,' + encodeURIComponent(js)
+                        : URL.createObjectURL(new Blob([js], {type:'text/javascript'}));
+                    async function timed(url) {
+                        let ticks = 0, stop = false;
+                        queueMicrotask(function tick() {
+                            if (!stop && ++ticks < 32) queueMicrotask(tick);
+                        });
+                        try { return [await import(url), ticks]; }
+                        finally { stop = true; }
+                    }
+
+                    const url = makeURL('export const value = {};');
+                    const [first, cold] = await timed(url);
+                    URL.revokeObjectURL(url);
+                    const [[again, warm], [sibling, parallel]] = await Promise.all([
+                        timed(url), timed(url)
+                    ]);
+
+                    let started, release;
+                    const ready = new Promise(r => started = r);
+                    globalThis.moduleStarted = started;
+                    globalThis.hold = new Promise(r => release = r);
+                    const asyncURL = makeURL('moduleStarted(); await hold; export const value = 42;');
+                    const pending = import(asyncURL);
+                    await ready;
+                    let premature = false;
+                    const concurrent = import(asyncURL).then(m => { premature = true; return m; });
+                    for (let i = 0; i < 8; ++i) await 0;
+                    const waited = !premature;
+                    release();
+                    const [a, b] = await Promise.all([pending, concurrent]);
+                    const [c, resumed] = await timed(asyncURL);
+                    URL.revokeObjectURL(asyncURL);
+                    return [cold, warm, parallel, first === again && first === sibling, waited, a === b && b === c, c.value, resumed];
+                }
+                async function runChild() {
+                    const frame = document.createElement('iframe');
+                    frame.srcdoc = '<body>ready';
+                    await new Promise(resolve => {
+                        frame.onload = resolve;
+                        (document.body || document.documentElement || document).appendChild(frame);
+                    });
+                    return frame.contentWindow.eval('(' + probe.toString() + ')()');
+                }
+                Promise.all([probe(), runChild()]).then(
+                    results => globalThis.cachedImportResults = JSON.stringify(results),
+                    error => globalThis.cachedImportResults = String(error)
+                );
+            "#)?;
+            drive_websocket_until_done(
+                &mut page_vm,
+                "String(globalThis.cachedImportResults !== undefined)",
+                "cached imports in both windows should settle",
+            ).await?;
+            page_vm.vm_mut().eval("globalThis.cachedImportResults")
+        }).await.expect("cached import results");
+        let expected = serde_json::json!([32, 3, 3, true, true, true, 42, 3]);
+        assert_eq!(result, serde_json::json!([expected, expected]).to_string());
+    }).await;
+}
