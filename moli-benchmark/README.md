@@ -622,6 +622,23 @@ resident mappings and private memory. The raw `smaps` categories distinguish
 binary-backed and anonymous pages. They do not identify which subsystem owns
 the remaining anonymous memory.
 
+## Detached DOM trees and isolated worlds
+
+The [Oilpan probe](scripts/probe-dom-oilpan.py) runs on Linux with the same
+Python environment as the benchmark runner. From `moli-benchmark`, run
+
+```bash
+uv run python scripts/probe-dom-oilpan.py ../target/release/moli \
+  --require-collected --jsonl results/oilpan.jsonl
+```
+
+The five tree cases check every row and sample one weak reference per tree.
+The sixth checks that dropping a live collection in one world releases its
+tree while the other world keeps its own objects and properties. To compare
+with a build that retains trees, pass both binaries and omit
+`--require-collected`. The [experiment notes](scripts/dom-oilpan.md) describe
+the workloads and how to interpret the timing and memory measurements.
+
 ## Sampling and failure evidence
 
 Resource samples retain process identities, read errors, and the raw observations
