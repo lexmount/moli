@@ -1,10 +1,11 @@
 //! URL parsing captures the blob entry, including a failed lookup. Revoking
-//! the URL must not invalidate an existing Request or a successfully opened
-//! XHR. Private carriers retain the Blob bytes or native MediaSource identity
-//! until their last JS owner is collected; isolate teardown also releases them.
+//! the URL must not invalidate an existing Request, an opened XHR or a
+//! previously parsed resource URL. Private carriers retain the backing
+//! until their last JS owner is collected or the isolate is torn down.
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
+use super::CapturedBlobResource;
 use crate::util::{get_private_value, set_private_value};
 use moli_file_api::ObjectUrlData;
 
@@ -157,16 +158,50 @@ impl CapturedBlobUrl {
 
 type Store = Rc<RefCell<Entries>>;
 
+#[derive(Clone)]
+enum Entry {
+    Request(CapturedBlobUrl),
+    Resource(CapturedBlobResource),
+}
+
 #[derive(Default)]
 struct Entries {
     next_id: u64,
-    values: HashMap<u64, (v8::Weak<v8::Object>, CapturedBlobUrl)>,
+    values: HashMap<u64, (v8::Weak<v8::Object>, Entry)>,
+}
+
+impl CapturedBlobResource {
+    pub(crate) fn set_on_owner<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        owner: v8::Local<'s, v8::Object>,
+        resource: Option<Self>,
+    ) {
+        set_entry(scope, owner, resource.map(Entry::Resource));
+    }
+
+    pub(crate) fn from_owner<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        owner: v8::Local<'s, v8::Object>,
+    ) -> Option<Self> {
+        let Entry::Resource(resource) = entry(scope, owner)? else {
+            return None;
+        };
+        Some(resource)
+    }
 }
 
 pub(crate) fn set_blob_url_entry<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
     entry: Option<CapturedBlobUrl>,
+) {
+    set_entry(scope, owner, entry.map(Entry::Request));
+}
+
+fn set_entry<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+    entry: Option<Entry>,
 ) {
     let Some(entry) = entry else {
         set_private_value(
@@ -217,6 +252,13 @@ pub(crate) fn blob_url_entry<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> Option<CapturedBlobUrl> {
+    let Entry::Request(request) = entry(scope, owner)? else {
+        return None;
+    };
+    Some(request)
+}
+
+fn entry<'s>(scope: &mut v8::PinScope<'s, '_>, owner: v8::Local<'s, v8::Object>) -> Option<Entry> {
     let carrier = get_private_value(scope, owner, BLOB_URL_ENTRY_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
     let id = get_private_value(scope, carrier, ID_SLOT)

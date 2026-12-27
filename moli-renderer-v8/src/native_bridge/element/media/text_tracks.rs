@@ -15,6 +15,7 @@ use crate::native_bridge::{
     MediaLoadSequenceId, PageScriptHost, PendingMediaTextTrackGateRegistration,
     PendingTextTrackLoadTerminal, PendingTextTrackLoadTerminalFollowup, TextTrackLoadSequenceId,
 };
+use crate::network_host::CapturedBlobResource;
 use crate::page_task_queue::{RendererPageTextTrackLoadTaskId, RendererPageTextTrackLoadTaskKind};
 use crate::util::{
     callback_arg_string, context_host_ptr_from_global_bridge, get_private_value,
@@ -1449,11 +1450,13 @@ fn apply_track_load_start(
         return false;
     }
     set_track_ready_state(scope, wrapper, TRACK_READY_STATE_LOADING);
+    let blob_resource = CapturedBlobResource::from_owner(scope, wrapper);
     let start = crate::network_host::start_text_track_resource_fetch(
         scope,
         unsafe { &mut *runtime_ptr },
         handle,
         sequence,
+        blob_resource,
     );
     match start {
         Ok(crate::network_host::TextTrackResourceFetchStart::Pending) => {}
@@ -1715,7 +1718,22 @@ pub(in crate::native_bridge) fn queue_text_track_load_if_source(
     handle: DomHandle,
     name: &str,
 ) {
-    if name.eq_ignore_ascii_case("src") || name.eq_ignore_ascii_case("default") {
+    if (name.eq_ignore_ascii_case("src") || name.eq_ignore_ascii_case("default"))
+        && unsafe { &*runtime_ptr }
+            .dom_host()
+            .is_html_element_named(handle, "track")
+    {
+        // src can be set and revoked while the track is detached or disabled.
+        // Keep its backing with the attribute and read it only at fetch time.
+        if name.eq_ignore_ascii_case("src")
+            && let Some(wrapper) = node_wrapper_from_handle(scope, handle)
+        {
+            let resource =
+                super::super::parsed_url_like_attribute(unsafe { &*runtime_ptr }, handle, "src")
+                    .as_ref()
+                    .and_then(CapturedBlobResource::capture);
+            CapturedBlobResource::set_on_owner(scope, wrapper, resource);
+        }
         if track_ready_state_for_handle(scope, handle) != TRACK_READY_STATE_LOADING {
             reset_track_ready_state(scope, handle);
         }

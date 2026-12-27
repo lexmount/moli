@@ -3146,6 +3146,53 @@ async fn media_text_track_data_src_loads_after_media_parent_and_clears_cues() {
 }
 
 #[tokio::test]
+async fn text_track_blob_url_is_resolved_when_src_is_set() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://media-track-blob.test/",
+        &loader,
+    );
+    vm.eval(
+        r#"
+        const video = document.createElement('video');
+        const track = document.createElement('track');
+        const events = [];
+        const makeURL = text => URL.createObjectURL(new Blob([
+          'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n' + text + '\n'
+        ], { type: 'text/vtt' }));
+        const first = makeURL('first');
+        track.src = first;
+        URL.revokeObjectURL(first);
+        video.appendChild(track);
+        track.onload = () => events.push(track.track.cues[0].text);
+        track.onerror = () => events.push('error');
+        track.track.mode = 'hidden';
+        "#,
+    )
+    .expect("enable the track after revocation");
+
+    for (setup, expected) in [
+        ("", "2|first"),
+        // Change the track URL while keeping the same Blob lookup key.
+        ("track.src = first + '#again'", "3|first,error"),
+        (
+            "const next = makeURL('next'); track.setAttribute('src', next); URL.revokeObjectURL(next)",
+            "2|first,error,next",
+        ),
+    ] {
+        vm.eval(setup).expect("set the next track source");
+        advance_page_task_executor_until_eval_equals(
+            &mut vm,
+            &loader,
+            "[track.readyState, events.join(',')].join('|')",
+            expected,
+            "track state and events after Blob URL revocation",
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn media_text_track_load_honors_media_src_csp() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(

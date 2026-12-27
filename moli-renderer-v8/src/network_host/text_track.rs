@@ -1,4 +1,5 @@
 use super::subresource::{PreparedSubresourceFetch, SubresourceFetchOptions};
+use super::{BlobUrlFetchEnvironment, CapturedBlobResource};
 use crate::document_runtime::DocumentSubresourceCspKind;
 use crate::native_bridge::{PageScriptHost, PendingTextTrackLoadTerminal, TextTrackLoadSequenceId};
 use crate::types::{SubresourceRequestInitiatorType, SubresourceResourceType};
@@ -17,6 +18,7 @@ pub(crate) fn start_text_track_resource_fetch(
     host: &mut PageScriptHost,
     track_handle: crate::document_runtime::DomHandle,
     sequence: TextTrackLoadSequenceId,
+    blob_resource: Option<CapturedBlobResource>,
 ) -> Result<TextTrackResourceFetchStart> {
     let pending = host
         .pending_text_track_load_sequence(track_handle)
@@ -63,11 +65,23 @@ pub(crate) fn start_text_track_resource_fetch(
         ));
     }
 
-    if let Some(response) = resource_loader
-        .request_client()
-        .local_url_response(&request_url)?
-    {
-        let response: crate::protocol_types::NavigationResponse = response.into();
+    // Parser-created tracks may have no wrapper when src is first populated.
+    let blob = blob_resource
+        .filter(|resource| resource.matches(&request_url))
+        .or_else(|| CapturedBlobResource::capture(&request_url));
+    let local = if let Some(blob) = blob {
+        let context = host
+            .current_registered_window_execution_context_identity(owner)
+            .and_then(|identity| BlobUrlFetchEnvironment::for_identity(host, identity));
+        blob.for_fetch_environment(context.as_ref())
+            .response_blocking(&request_url)
+    } else {
+        resource_loader
+            .request_client()
+            .local_url_response_result(&request_url, "GET")
+    };
+    if let Some(response) = local {
+        let response: crate::protocol_types::NavigationResponse = response?.into();
         let terminal = text_track_response_terminal(response.status, response.body_bytes());
         host.record_get_subresource_network_result_with_initiator(
             environment.frame_id,
