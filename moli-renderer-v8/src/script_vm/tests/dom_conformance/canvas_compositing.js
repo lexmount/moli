@@ -190,6 +190,23 @@
       assert(caught === sentinel);
       near(pixel(context), [255, 0, 0, 255]);
     });
+    check('raw pixel upload and clearRect bypass compositing', () => {
+      const [, context] = make();
+      upload(context, [255, 0, 0, 255]);
+      context.globalCompositeOperation = 'clear';
+      context.globalAlpha = 0;
+      call(
+        context,
+        'putImageData',
+        new owner.ImageData(new owner.Uint8ClampedArray([0, 255, 0, 255]), 1, 1),
+        0,
+        0,
+      );
+      near(pixel(context, 0, 0), [0, 255, 0, 255]);
+      call(context, 'clearRect', 0, 0, 1, 1);
+      near(pixel(context, 0, 0), [0, 0, 0, 0]);
+      near(pixel(context), [255, 0, 0, 255]);
+    });
     return rows;
   };
   const child = document.getElementById('child').contentWindow;
