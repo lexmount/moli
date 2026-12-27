@@ -196,3 +196,8 @@ fn canvas_clip_state() {
 fn draw_image_arguments() {
     check_cases(include_str!("draw_image_arguments.js"), 208);
 }
+
+#[test]
+fn attribute_argument_order() {
+    check_cases(include_str!("attribute_argument_order.js"), 128);
+}
