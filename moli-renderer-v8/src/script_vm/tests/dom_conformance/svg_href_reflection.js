@@ -77,6 +77,16 @@
         }
         check(prefix + '/retained-value-after-invalid-calls', () => real.href === value && value instanceof realm.SVGAnimatedString);
         check(prefix + '/default-empty', () => same(make().href, ''));
+        check(prefix + '/href-precedence', () => {
+          const element = make(), original = element.href;
+          element.setAttributeNS(xlink, 'xlink:href', '#legacy'); element.setAttribute('href', '#current');
+          return same(original, '#current');
+        });
+        check(prefix + '/empty-href-precedence', () => {
+          const element = make(), original = element.href;
+          element.setAttributeNS(xlink, 'xlink:href', '#legacy'); element.setAttribute('href', '');
+          return same(original, '');
+        });
       }
     }
   }
