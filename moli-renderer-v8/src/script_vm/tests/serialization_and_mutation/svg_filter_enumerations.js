@@ -119,6 +119,17 @@
             catch (error) { return error === sentinel && conversions === 1 && element.getAttribute(property) === keyword; }
             return false;
           });
+          check(prefix + '/clone-independent-identity', () => {
+            const clone = element.cloneNode();
+            const cloned = getter.call(clone);
+            clone.setAttribute(property, keywords[1][0]);
+            return cloned !== value && cloned.baseVal === keywords[1][1] &&
+              value.baseVal === expected && Object.getPrototypeOf(cloned) === owner.SVGAnimatedEnumeration.prototype;
+          });
+          check(prefix + '/retained-value-after-detach', () => {
+            element.remove(); element.setAttribute(property, keywords[1][0]);
+            return getter.call(element) === value && value.baseVal === keywords[1][1];
+          });
         }
       }
     }
