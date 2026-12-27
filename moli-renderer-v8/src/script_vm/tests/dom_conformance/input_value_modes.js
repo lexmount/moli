@@ -18,6 +18,11 @@
     'number',
     'range',
     'color',
+    'datetime-local',
+    'date',
+    'month',
+    'week',
+    'time',
   ];
   const mode = type =>
     type === 'file'
