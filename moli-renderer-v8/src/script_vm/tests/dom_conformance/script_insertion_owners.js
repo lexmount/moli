@@ -45,7 +45,7 @@
     'replaceWith',
   ];
   for (const [kind, owner] of owners)
-    for (const flavor of ['native']) {
+    for (const flavor of ['native', 'view']) {
       for (const method of methods)
         for (const style of ['local', 'borrowed']) {
           const label = `${kind}/${flavor}/${method}/${style}`;
