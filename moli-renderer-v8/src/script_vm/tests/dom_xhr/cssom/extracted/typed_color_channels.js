@@ -18,6 +18,16 @@
     if (style.style.color !== 'rgba(40, 20, 90, 0.5)')
       throw Error('mixed observed and unobserved components');
 
+    const alpha = Object.getOwnPropertyDescriptor(other.CSSRGB.prototype, 'alpha');
+    const constructed = Object.freeze(Reflect.construct(owner.CSSRGB,
+        [rgb.r, rgb.g, rgb.b, rgb.alpha], owner.DOMRect));
+    if (alpha.get.call(constructed) !== rgb.alpha)
+      throw Error('newTarget must not choose color storage');
+    const replacement = other.CSS.percent(25);
+    alpha.set.call(constructed, replacement);
+    if (alpha.get.call(constructed) !== replacement || rgb.alpha === replacement)
+      throw Error('independent fourth component on frozen colors');
+
     const math = Object.freeze(owner.CSSColorValue.parse('rgb(calc(5 + 5) 20 30)'));
     style.attributeStyleMap.set('color', math);
     const sum = Object.getOwnPropertyDescriptor(other.CSSRGB.prototype, 'r').get.call(math);
