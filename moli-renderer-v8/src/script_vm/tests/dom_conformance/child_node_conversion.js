@@ -72,6 +72,15 @@
               "conversion failure precedes tree mutations");
           } finally { observer.disconnect(); }
         });
+        run(label + "/no arguments", create, owner => {
+          const {parent, left, target, right} = setup(owner, kind), observer = observe(parent);
+          try {
+            invoke(target, method, borrowed);
+            const records = observer.takeRecords(); check(records.length === (method === "replaceWith" ? 1 : 0), "empty input record count");
+            check(same(parent.childNodes, method === "replaceWith" ? [left, right] : [left, target, right]), "empty input tree");
+            if (method === "replaceWith") record(records[0], parent, [], [target], left, right);
+          } finally { observer.disconnect(); }
+        });
       }
     }
   }

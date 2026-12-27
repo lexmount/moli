@@ -14,5 +14,5 @@ fn node_replacement() {
 
 #[test]
 fn child_node_conversion() {
-    check_cases(include_str!("child_node_conversion.js"), 120);
+    check_cases(include_str!("child_node_conversion.js"), 260);
 }
