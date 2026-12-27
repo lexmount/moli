@@ -4,7 +4,7 @@ use rusqlite::{Connection, params, types::Type};
 use time::{Duration, OffsetDateTime};
 
 pub(super) const APPLICATION_ID: i32 = 0x4d4c434b; // MLCK
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
 const CREATE_COOKIES: &str = "CREATE TABLE cookies(
     partition_key BLOB NOT NULL,domain TEXT NOT NULL,path TEXT NOT NULL,name TEXT NOT NULL,value TEXT NOT NULL,
     host_only INTEGER NOT NULL CHECK(host_only IN (0,1)),secure INTEGER NOT NULL CHECK(secure IN (0,1)),http_only INTEGER NOT NULL CHECK(http_only IN (0,1)),
@@ -13,10 +13,10 @@ const CREATE_COOKIES: &str = "CREATE TABLE cookies(
     source_scheme INTEGER NOT NULL CHECK(source_scheme BETWEEN 0 AND 2),source_port INTEGER NOT NULL,
     creation_index BLOB NOT NULL CHECK(length(creation_index)=8),last_access_index BLOB NOT NULL CHECK(length(last_access_index)=8),
     creation_unix_micros INTEGER,
-    CHECK((expires_seconds IS NULL)=(expires_nanos IS NULL)),PRIMARY KEY(partition_key,domain,path,name)) WITHOUT ROWID;";
+    CHECK((expires_seconds IS NULL)=(expires_nanos IS NULL)),PRIMARY KEY(partition_key,domain,path,name,host_only)) WITHOUT ROWID;";
 const UPSERT_COOKIE: &str = "INSERT INTO cookies(partition_key,domain,path,name,value,host_only,secure,http_only,expires_seconds,expires_nanos,same_site,priority,source_scheme,source_port,creation_index,last_access_index,creation_unix_micros)
     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
-    ON CONFLICT(partition_key,domain,path,name) DO UPDATE SET value=excluded.value,host_only=excluded.host_only,secure=excluded.secure,http_only=excluded.http_only,expires_seconds=excluded.expires_seconds,expires_nanos=excluded.expires_nanos,same_site=excluded.same_site,priority=excluded.priority,source_scheme=excluded.source_scheme,source_port=excluded.source_port,creation_index=excluded.creation_index,last_access_index=excluded.last_access_index,creation_unix_micros=excluded.creation_unix_micros";
+    ON CONFLICT(partition_key,domain,path,name,host_only) DO UPDATE SET value=excluded.value,secure=excluded.secure,http_only=excluded.http_only,expires_seconds=excluded.expires_seconds,expires_nanos=excluded.expires_nanos,same_site=excluded.same_site,priority=excluded.priority,source_scheme=excluded.source_scheme,source_port=excluded.source_port,creation_index=excluded.creation_index,last_access_index=excluded.last_access_index,creation_unix_micros=excluded.creation_unix_micros";
 
 pub(super) fn initialize(connection: &mut Connection) -> Result<(), WritebackError> {
     let application: i32 = connection.pragma_query_value(None, "application_id", |r| r.get(0))?;
@@ -37,6 +37,14 @@ pub(super) fn initialize(connection: &mut Connection) -> Result<(), WritebackErr
         }
         tx.execute_batch(CREATE_COOKIES)?;
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.commit()?;
+    } else if application == APPLICATION_ID && version == 2 {
+        // v2 has the same columns and order, but omitted host_only from the primary key.
+        let tx = connection.transaction()?;
+        tx.execute_batch("ALTER TABLE cookies RENAME TO cookies_v2")?;
+        tx.execute_batch(CREATE_COOKIES)?;
+        tx.execute_batch("INSERT INTO cookies SELECT * FROM cookies_v2; DROP TABLE cookies_v2")?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
     } else if application != APPLICATION_ID || version != SCHEMA_VERSION {
@@ -223,7 +231,7 @@ pub(super) fn upsert(
             key.path,
             key.name,
             cookie.value,
-            cookie.host_only,
+            key.host_only,
             cookie.secure,
             cookie.http_only,
             cookie.expires.map(|e| e.unix_timestamp()),

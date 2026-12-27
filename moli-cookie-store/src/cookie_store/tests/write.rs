@@ -36,6 +36,60 @@ fn parse() {
 }
 
 #[test]
+fn host_only_and_domain_cookies_update_and_expire_independently() {
+    let mut store = CookieStore::default();
+    let url = test_utils::url("https://example.com/");
+    let sub = test_utils::url("https://sub.example.com/");
+    let document = InsertContext::document(&sub);
+    inserted!(store.insert_response_cookie_str("sid=host; HttpOnly", &url));
+    inserted!(
+        store.insert_response_cookie_str_with_context("sid=domain; Domain=example.com", &document)
+    );
+    let first = store
+        .get(".example.com", "/", "sid")
+        .unwrap()
+        .creation_index();
+    updated!(
+        store.insert_response_cookie_str_with_context("sid=new; Domain=.example.com", &document)
+    );
+    assert_eq!(
+        store
+            .get(".example.com", "/", "sid")
+            .unwrap()
+            .creation_index(),
+        first
+    );
+    non_http_scheme!(
+        store.insert_response_cookie_str_with_context("sid=client", &InsertContext::document(&url))
+    );
+    values_are!(store, "https://example.com/", vec!["host", "new"]);
+    values_are!(store, "https://sub.example.com/", vec!["new"]);
+
+    expired_existing!(store.insert_response_cookie_str("sid=gone; Max-Age=0", &url));
+    values_are!(store, "https://example.com/", vec!["new"]);
+    inserted!(store.insert_response_cookie_str("sid=host2", &url));
+    expired_existing!(
+        store.insert_response_cookie_str("sid=gone; Domain=example.com; Max-Age=0", &sub)
+    );
+    values_are!(store, "https://example.com/", vec!["host2"]);
+}
+
+#[test]
+fn subdomain_reads_touch_only_the_domain_cookie_for_eviction() {
+    let mut store = CookieStore::default().with_limits(CookieStoreLimits::new(2, 100));
+    let url = test_utils::url("https://example.com/");
+    let sub = test_utils::url("https://sub.example.com/");
+    inserted!(store.insert_response_cookie_str("sid=domain; Domain=example.com", &sub));
+    inserted!(store.insert_response_cookie_str("sid=host", &url));
+    let cookies = store.get_cookies_with_context(&QueryContext::http(&sub));
+    assert_eq!(cookies.len(), 1);
+    assert_eq!(cookies[0].value(), "domain");
+
+    inserted!(store.insert_response_cookie_str("another=next", &url));
+    values_are!(store, "https://example.com/", vec!["domain", "next"]);
+}
+
+#[test]
 fn insert_response_cookie_str() {
     let mut store = CookieStore::default();
 
