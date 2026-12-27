@@ -111,6 +111,31 @@ mod tests {
     }
 
     #[test]
+    fn script_type_keywords_ignore_case_but_preserve_whitespace() {
+        for (keyword, kind) in [
+            ("MoDuLe", ScriptKind::Module),
+            ("ImportMap", ScriptKind::ImportMap),
+        ] {
+            assert_eq!(classify_script_kind(Some(keyword)), kind);
+            for value in [
+                format!(" {keyword}"),
+                format!("{keyword}\t"),
+                format!("\n{keyword}\r"),
+            ] {
+                assert_eq!(
+                    classify_script_kind(Some(&value)),
+                    ScriptKind::DataBlock,
+                    "{value:?}"
+                );
+            }
+        }
+        assert_eq!(
+            classify_script_kind(Some("\u{c}TEXT/JAVASCRIPT ")),
+            ScriptKind::Classic
+        );
+    }
+
+    #[test]
     fn html_script_element_supports_uses_exact_supported_type_tokens() {
         assert!(html_script_element_supports_type("classic"));
         assert!(html_script_element_supports_type("module"));
