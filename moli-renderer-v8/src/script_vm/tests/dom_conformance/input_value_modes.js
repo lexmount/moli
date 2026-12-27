@@ -15,6 +15,8 @@
     'password',
     'url',
     'email',
+    'number',
+    'range',
   ];
   const mode = type =>
     type === 'file'
