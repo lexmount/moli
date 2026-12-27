@@ -14,8 +14,7 @@ use style::properties::PropertyId;
 
 use super::declaration::{
     StyleMode, set_inline_style_property, style_property_name_at_with_context,
-    style_property_names_with_context, style_property_priority,
-    style_runtime_and_handle_from_object,
+    style_property_priority, style_runtime_and_handle_from_object,
 };
 use super::public_layout::{StyleReadTarget, live_style_read_context, read_live_style_property};
 use super::{style_object_lists_empty_computed_names, style_object_read_target};
@@ -229,7 +228,7 @@ pub(crate) fn computed_style_property_names_from_object<'s>(
         style,
         StyleReadTarget::Names,
         |_, runtime, handle, context| {
-            style_property_names_with_context(runtime, handle, StyleMode::Computed, context)
+            super::computed_names::computed_property_names(runtime, handle, context)
         },
     )
 }

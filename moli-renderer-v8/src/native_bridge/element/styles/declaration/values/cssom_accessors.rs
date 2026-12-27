@@ -23,26 +23,6 @@ pub(in crate::native_bridge::element::styles) fn style_css_text_for_computed(
     String::new()
 }
 
-pub(in crate::native_bridge::element::styles) fn style_property_names_with_context(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    mode: StyleMode,
-    context: StyleComputationContext,
-) -> Vec<String> {
-    if mode == StyleMode::Computed {
-        return super::super::super::computed_names::computed_property_names(
-            runtime, handle, context,
-        );
-    }
-    runtime
-        .element_inline_style_declaration_state(handle)
-        .map_or_else(Vec::new, |state| {
-            (0..state.block.len())
-                .filter_map(|index| state.block.item(index))
-                .collect()
-        })
-}
-
 pub(in crate::native_bridge::element::styles) fn style_property_count_with_context(
     runtime: &PageScriptHost,
     handle: DomHandle,
