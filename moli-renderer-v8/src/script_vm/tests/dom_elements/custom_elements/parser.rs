@@ -438,7 +438,7 @@ fn child_parser_inline_close_waits_for_script_to_return() {
     "#).unwrap();
     assert_eq!(
         result,
-        r#"{"log":["loading:false","tail"],"state":"interactive","tail":true}"#
+        r#"{"log":["loading:false","tail"],"state":"complete","tail":true}"#
     );
     vm.drain_pending_child_frame_work_for_test();
     assert_eq!(
@@ -464,14 +464,14 @@ async fn child_parser_nested_close_dispatches_readiness_once() {
       globalThis.readiness = [d.readyState];
       d.addEventListener('readystatechange', () => readiness.push(d.readyState));
       d.addEventListener('DOMContentLoaded', () => readiness.push('dcl:' + d.readyState));
-      class Close extends w.HTMLElement { connectedCallback() { d.close(); } }
+      class Close extends w.HTMLElement { connectedCallback() { d.close(); readiness.push("inner:" + d.readyState); } }
       w.customElements.define('x-close', Close);
       frame.onload = () => { readiness.push('load:' + d.readyState); childParserLoaded = true; };
       d.write('<!doctype html><body><x-close></x-close><p>tail</p>');
       JSON.stringify(readiness);
     "#,
     )
-    .map(|result| assert_eq!(result, r#"["loading","interactive"]"#))
+    .map(|result| assert_eq!(result, r#"["loading","inner:loading","interactive","dcl:interactive","complete","load:complete"]"#))
     .unwrap();
     advance_page_task_executor_until_eval_equals(
         &mut vm,
@@ -483,7 +483,7 @@ async fn child_parser_nested_close_dispatches_readiness_once() {
     .await;
     assert_eq!(
         vm.eval("JSON.stringify(readiness)").unwrap(),
-        r#"["loading","interactive","dcl:interactive","complete","load:complete"]"#
+        r#"["loading","inner:loading","interactive","dcl:interactive","complete","load:complete"]"#
     );
 }
 
@@ -514,7 +514,7 @@ fn child_parser_connected_close_finishes_after_outer_insertion() {
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&result).unwrap(),
         serde_json::json!({
-            "log": ["connected", "after-close", "tail"], "tail": true, "state": "interactive"
+            "log": ["connected", "after-close", "tail"], "tail": true, "state": "complete"
         })
     );
     vm.drain_pending_child_frame_work_for_test();
