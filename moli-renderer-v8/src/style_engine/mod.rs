@@ -87,16 +87,16 @@ pub(crate) use computed::{
     ComputedDisplayKind, ComputedRenderedStyleFacts, ComputedTextTransformKind,
     ComputedTextWrapModeKind, ComputedWhiteSpaceCollapseKind, ElementComputedValues,
     MarkerStyleDecision, StyleObservationSnapshot, StyleResolutionPass, StyloAnonymousBoxKind,
-    StyloComputedStyleSnapshot, animation_pseudo_element, has_animation_style, hides_contents,
-    marker_style_decision, published_style_difference,
+    StyloComputedStyleSnapshot, has_animation_style, hides_contents, marker_style_decision,
+    published_style_difference,
 };
 use document_world::{DocumentStyleWorld, DocumentStyleWorlds};
 pub(in crate::style_engine) use drain::StyleInvalidationDrainBoundary;
 pub(crate) use drain::StyleInvalidationTurnExitBoundary;
 pub(crate) use mutation_effect::{StyleMutationEffect, normalized_style_attribute_name};
 pub(crate) use property_metadata::{
-    computed_longhand_count, computed_longhand_name_at, computed_longhands,
-    computed_property_is_queryable, is_enumerated_longhand, transition_property_order,
+    StyleMapProperty, computed_longhand_count, computed_longhand_name_at, computed_longhands,
+    transition_property_order,
 };
 pub(crate) use registered_properties::{
     CssCustomPropertyRegistration, CssCustomPropertyRegistrationRecord,
@@ -393,50 +393,6 @@ impl MoliStyleEngine {
             .active_world(document)?
             .document_state
             .stylesheet_resource_snapshot(document)
-    }
-
-    /// Returns the source projection already installed in the retained world
-    /// for compatibility queries that need stylesheet provenance.
-    ///
-    /// This clones cheap source handles; it does not walk stylesheet owners,
-    /// serialize CSS, parse a sheet, or mutate the style world.
-    pub(crate) fn retained_stylesheet_query_snapshot_for_document(
-        &self,
-        document: DomHandle,
-    ) -> Option<Rc<FullStyleWorldSnapshot>> {
-        let world = self.document_worlds.active_world(document)?;
-        world
-            .document_state
-            .try_with_retained_style_system(|retained| {
-                Rc::new(FullStyleWorldSnapshot {
-                    document_stylesheet_sources: retained
-                        .document_stylesheets
-                        .entries()
-                        .iter()
-                        .map(|entry| entry.source().clone())
-                        .collect(),
-                    shadow_stylesheet_sources: retained
-                        .shadow_scopes
-                        .iter()
-                        .map(|scope| {
-                            (
-                                scope.root(),
-                                scope
-                                    .active_stylesheets()
-                                    .entries()
-                                    .iter()
-                                    .map(|entry| entry.source().clone())
-                                    .collect(),
-                            )
-                        })
-                        .collect(),
-                    script_custom_property_registrations: retained
-                        .script_custom_property_registrations
-                        .clone(),
-                    environment: retained.key.environment,
-                    quirks_mode: retained.key.quirks_mode,
-                })
-            })
     }
 
     #[cfg(debug_assertions)]
@@ -1011,18 +967,6 @@ impl MoliStyleEngine {
                 != Some(false)
     }
 
-    pub(crate) fn custom_property_scope(
-        &self,
-        host: &DomHost,
-        handle: DomHandle,
-        style: &style::properties::ComputedValues,
-        property: &str,
-    ) -> Option<DomHandle> {
-        let name = style::custom_properties::parse_name(property).ok()?;
-        self.dom_adapter
-            .custom_property_scope(host, handle, style, &style::Atom::from(name))
-    }
-
     #[cfg(test)]
     pub(crate) fn computed_style_property_value(
         &self,
@@ -1030,7 +974,7 @@ impl MoliStyleEngine {
         document_url: &url::Url,
         handle: DomHandle,
         property: &str,
-        pseudo_element: Option<&str>,
+        pseudo_element: Option<&style::selector_parser::PseudoElement>,
         inputs: &FullStyleWorldSnapshot,
         viewport: impl Into<StyleViewport>,
     ) -> Option<String> {
@@ -1180,7 +1124,7 @@ impl MoliStyleEngine {
         host: &DomHost,
         document_url: &url::Url,
         handle: DomHandle,
-        pseudo_element: &str,
+        pseudo_element: &style::selector_parser::PseudoElement,
         document_context: StyleSourceDocumentContext<'_>,
         read_document: DomHandle,
     ) -> Option<StyloComputedStyleSnapshot> {

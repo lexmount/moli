@@ -4,9 +4,11 @@ use std::{
     hash::{Hash, Hasher},
     num::NonZeroU64,
     rc::{Rc, Weak},
+    sync::Arc,
 };
 
 use indexmap::IndexSet;
+use moli_selector::GetComputedStylePseudoElement;
 
 use super::super::document_runtime::DomHandle;
 use super::context_host::IsolatedWindowWorldId;
@@ -56,88 +58,18 @@ pub(super) enum BridgeHandle {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ComputedStyleDescriptor {
-    pub(crate) pseudo: ComputedStylePseudoKey,
+    pub(crate) pseudo: GetComputedStylePseudoElement,
     pub(crate) target: ComputedStyleTargetKey,
 }
 
 impl ComputedStyleDescriptor {
-    pub(crate) fn new(pseudo: ComputedStylePseudoKey, target: ComputedStyleTargetKey) -> Self {
+    pub(crate) fn new(
+        pseudo: GetComputedStylePseudoElement,
+        target: ComputedStyleTargetKey,
+    ) -> Self {
         Self { pseudo, target }
     }
 }
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum ComputedStylePseudoKey {
-    Originating,
-    ForcedEmpty,
-    Before,
-    After,
-    Backdrop,
-    Checkmark,
-    DetailsContent,
-    FirstLetter,
-    FirstLine,
-    Selection,
-    FileSelectorButton,
-    GrammarError,
-    Marker,
-    Picker,
-    PickerIcon,
-    Placeholder,
-    Highlight(String),
-    SpellingError,
-    ViewTransition,
-    ViewTransitionGroup(String),
-    ViewTransitionImagePair(String),
-    ViewTransitionOld(String),
-    ViewTransitionNew(String),
-}
-
-impl ComputedStylePseudoKey {
-    pub(crate) fn from_stylo_pseudo(pseudo_element: &str) -> Option<Self> {
-        match pseudo_element {
-            "before" => Some(Self::Before),
-            "after" => Some(Self::After),
-            "backdrop" => Some(Self::Backdrop),
-            "checkmark" => Some(Self::Checkmark),
-            "details-content" => Some(Self::DetailsContent),
-            "first-letter" => Some(Self::FirstLetter),
-            "first-line" => Some(Self::FirstLine),
-            "selection" => Some(Self::Selection),
-            "file-selector-button" => Some(Self::FileSelectorButton),
-            "grammar-error" => Some(Self::GrammarError),
-            "marker" => Some(Self::Marker),
-            "picker(select)" => Some(Self::Picker),
-            "picker-icon" => Some(Self::PickerIcon),
-            "placeholder" => Some(Self::Placeholder),
-            "spelling-error" => Some(Self::SpellingError),
-            "view-transition" => Some(Self::ViewTransition),
-            _ => {
-                if let Some(name) = functional_pseudo_name(pseudo_element, "highlight") {
-                    return Some(Self::Highlight(name.to_owned()));
-                }
-                if let Some(name) = functional_pseudo_name(pseudo_element, "view-transition-group")
-                {
-                    return Some(Self::ViewTransitionGroup(name.to_owned()));
-                }
-                if let Some(name) =
-                    functional_pseudo_name(pseudo_element, "view-transition-image-pair")
-                {
-                    return Some(Self::ViewTransitionImagePair(name.to_owned()));
-                }
-                if let Some(name) = functional_pseudo_name(pseudo_element, "view-transition-old") {
-                    return Some(Self::ViewTransitionOld(name.to_owned()));
-                }
-                if let Some(name) = functional_pseudo_name(pseudo_element, "view-transition-new") {
-                    return Some(Self::ViewTransitionNew(name.to_owned()));
-                }
-                None
-            }
-        }
-    }
-}
-
-use moli_css_parse::functional_pseudo_name;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ComputedStyleTargetKey {
@@ -160,6 +92,7 @@ pub(super) enum DomTokenListKind {
 pub(super) enum CollectionKind {
     NodeList,
     HtmlCollection,
+    HtmlAllCollection,
     FormControlsCollection,
     OptionsCollection,
     RadioNodeList,
@@ -330,6 +263,7 @@ impl LiveCollectionDescriptor {
         } else if self.query_kind == LiveCollectionQueryKind::DocumentAllNamedItems {
             crate::native_bridge::named_access::document_all_named_item_handles(
                 host.dom_host(),
+                self.root,
                 self.query.as_deref().unwrap_or_default(),
             )
         } else {
@@ -373,7 +307,7 @@ impl LiveCollectionStore {
 #[derive(Debug)]
 pub(in crate::native_bridge) struct StaticHandleCollectionStore {
     next_id: u32,
-    handles: HashMap<u32, Rc<[DomHandle]>>,
+    handles: HashMap<u32, Arc<[DomHandle]>>,
 }
 
 impl Default for StaticHandleCollectionStore {
@@ -386,16 +320,13 @@ impl Default for StaticHandleCollectionStore {
 }
 
 impl StaticHandleCollectionStore {
-    pub(in crate::native_bridge) fn register(
-        &mut self,
-        handles: impl Into<Rc<[DomHandle]>>,
-    ) -> u32 {
+    pub(in crate::native_bridge) fn register(&mut self, handles: Arc<[DomHandle]>) -> u32 {
         let collection_id = self.next_id;
         self.next_id = self
             .next_id
             .checked_add(1)
             .expect("static handle collection id overflow");
-        let replaced = self.handles.insert(collection_id, handles.into());
+        let replaced = self.handles.insert(collection_id, handles);
         assert!(
             replaced.is_none(),
             "static handle collection ids must never be reused"
@@ -407,21 +338,11 @@ impl StaticHandleCollectionStore {
         self.handles.remove(&collection_id);
     }
 
-    fn len(&self, collection_id: u32) -> Option<usize> {
-        self.handles
-            .get(&collection_id)
-            .map(|handles| handles.len())
-    }
-
-    pub(in crate::native_bridge) fn handles(&self, collection_id: u32) -> Option<Rc<[DomHandle]>> {
-        self.handles.get(&collection_id).cloned()
-    }
-
-    fn handle_at(&self, collection_id: u32, index: usize) -> Option<DomHandle> {
-        self.handles
-            .get(&collection_id)
-            .and_then(|handles| handles.get(index))
-            .copied()
+    pub(in crate::native_bridge) fn handles(
+        &self,
+        collection_id: u32,
+    ) -> Option<&Arc<[DomHandle]>> {
+        self.handles.get(&collection_id)
     }
 }
 
@@ -468,10 +389,20 @@ struct BridgeCachedWrapper {
 
 impl BridgeCachedWrapper {
     fn new(scope: &mut v8::PinScope<'_, '_>, wrapper: v8::Local<'_, v8::Object>) -> Self {
+        use crate::util::RealmObjectHandle;
+
+        let context = scope.get_current_context();
+        // Teardown already retained the wrappers that existed at that point.
+        // New wrappers should be reusable while JS holds them, without growing
+        // the retired realm's root set on every lookup.
+        let wrapper = if crate::util::page_context_is_detached_document(context) {
+            RealmObjectHandle::weak(scope, wrapper)
+        } else {
+            RealmObjectHandle::Strong(v8::Global::new(scope, wrapper))
+        };
         Self {
-            wrapper: crate::util::RealmObjectHandle::new(scope, wrapper),
-            creation_realm: scope
-                .get_current_context()
+            wrapper,
+            creation_realm: context
                 .get_slot::<RuntimeObservableContextToken>()
                 .as_deref()
                 .copied()
@@ -797,20 +728,6 @@ impl BridgeIdentityStore {
     ) -> Rc<RefCell<StaticHandleCollectionStore>> {
         self.static_handle_collections.clone()
     }
-
-    pub(super) fn static_handle_collection_len(&self, collection_id: u32) -> Option<usize> {
-        self.static_handle_collections.borrow().len(collection_id)
-    }
-
-    pub(super) fn static_handle_collection_handle_at(
-        &self,
-        collection_id: u32,
-        index: usize,
-    ) -> Option<DomHandle> {
-        self.static_handle_collections
-            .borrow()
-            .handle_at(collection_id, index)
-    }
 }
 
 #[cfg(test)]
@@ -860,7 +777,7 @@ mod tests {
             let wrapper = v8::Object::new(scope);
             let id = store
                 .borrow_mut()
-                .register(vec![super::DomHandle::new(0), super::DomHandle::new(1)]);
+                .register([super::DomHandle::new(0), super::DomHandle::new(1)].into());
             let finalizer_store = store.clone();
             let finalizer = v8::Weak::with_guaranteed_finalizer(
                 scope,
@@ -871,21 +788,13 @@ mod tests {
         };
         isolate.low_memory_notification();
         assert_eq!(
-            store.borrow().len(id),
-            Some(2),
+            store.borrow().handles(id).unwrap().as_ref(),
+            &[super::DomHandle::new(0), super::DomHandle::new(1)],
             "live wrapper retains its snapshot"
-        );
-        assert_eq!(
-            store.borrow().handle_at(id, 1),
-            Some(super::DomHandle::new(1))
         );
         drop(wrapper);
         isolate.low_memory_notification();
-        assert_eq!(
-            store.borrow().len(id),
-            None,
-            "GC releases the handle vector"
-        );
+        assert!(store.borrow().handles(id).is_none());
         assert!(store.borrow().handles.is_empty());
         drop(finalizer);
     }

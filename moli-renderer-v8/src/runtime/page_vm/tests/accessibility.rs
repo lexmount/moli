@@ -262,13 +262,11 @@ async fn local_accessibility_requests_only_allocate_backend_ids_used_by_the_payl
             payload["backendDOMNodeId"].as_u64().expect("backend id") as u32,
         ]);
         referenced.insert(
-            payload["parentId"].as_str().expect("parent ref")
-                .strip_prefix("AX-").expect("AX ref").parse::<u32>()?,
+            payload["parentId"].as_str().expect("parent ref").parse::<u32>()?,
         );
         for child in payload["childIds"].as_array().expect("direct child refs") {
             referenced.insert(
-                child.as_str().expect("child ref")
-                    .strip_prefix("AX-").expect("AX ref").parse::<u32>()?,
+                child.as_str().expect("child ref").parse::<u32>()?,
             );
         }
         assert_eq!(

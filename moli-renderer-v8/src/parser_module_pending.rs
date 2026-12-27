@@ -29,10 +29,6 @@ impl<T> ParserPendingModuleScriptState<T> {
         self.terminal.is_some()
     }
 
-    pub(crate) fn has_ready_terminal(&self) -> bool {
-        self.watching_for_load && self.has_terminal()
-    }
-
     pub(crate) fn take_terminal(&mut self) -> Option<T> {
         self.terminal.take()
     }

@@ -295,74 +295,6 @@ impl StyloDomStyleAdapter {
         f(&binding)
     }
 
-    /// Look up the tree scope of the declaration that supplied a custom
-    /// property. Identical function tokens in different trees can resolve to
-    /// different definitions. Keep the sampled rule node and its owning lock.
-    pub fn custom_property_scope(
-        &self,
-        host: &DomHost,
-        handle: NodeId,
-        style: &ComputedValues,
-        name: &Atom,
-    ) -> Option<NodeId> {
-        use style::{
-            applicable_declarations::{CascadePriority, RevertKind},
-            properties::{CustomDeclarationValue, PropertyDeclaration, PropertyDeclarationId},
-            shared_lock::StylesheetGuards,
-        };
-        self.with_bound_host(host, |binding| {
-            let _thread = crate::StyloLayoutThreadGuard::enter();
-            let guard = binding.shared_lock().read();
-            let guards = StylesheetGuards::same(&guard);
-            let mut element = binding.element(host, handle)?;
-            let mut parent_style;
-            let mut current = style;
-            loop {
-                let mut reverted: Option<(CascadePriority, RevertKind)> = None;
-                for node in current.rules().self_and_ancestors() {
-                    let priority = node.cascade_priority();
-                    if let Some((previous, kind)) = reverted
-                        && !previous.allows_when_reverted(&priority, kind)
-                    {
-                        continue;
-                    }
-                    let level = node.cascade_level();
-                    let Some(source) = node.style_source() else {
-                        continue;
-                    };
-                    let block = source.read(level.guard(&guards));
-                    let Some((PropertyDeclaration::Custom(declaration), importance)) =
-                        block.get(PropertyDeclarationId::Custom(name))
-                    else {
-                        continue;
-                    };
-                    if importance.important() != level.is_important() {
-                        continue;
-                    }
-                    if let CustomDeclarationValue::CSSWideKeyword(keyword) = declaration.value {
-                        if let Some(kind) = keyword.revert_kind() {
-                            reverted = Some((priority, kind));
-                            continue;
-                        }
-                        // A computed token stream reached us, so an inherited
-                        // value must be looked up on its originating element.
-                        break;
-                    }
-                    return Some(
-                        level
-                            .get_shadow_root_for_scoped(element)
-                            .map_or_else(|| element.document(), |root| root.handle()),
-                    );
-                }
-                if current.pseudo().is_none() {
-                    element = element.traversal_parent()?;
-                }
-                parent_style = element.borrow_data()?.styles.primary.clone()?;
-                current = &parent_style;
-            }
-        })
-    }
-
     // Adapter-level state operations are used by invalidation and cache
     // preparation paths that do not produce lifetime-bound Stylo DOM wrappers.
     pub fn clear_element_data(&self, handle: NodeId) {
@@ -1925,6 +1857,43 @@ impl<'a> StyleElement<'a> {
         )
     }
 
+    fn measured_container_size(self) -> Option<Size2D<Option<Au>>> {
+        if let Some((document, sizes)) = self.style_state().bound_container_sizes.borrow().as_ref()
+            && *document == self.document()
+        {
+            return Some(sizes.get(&self.handle()).copied().unwrap_or_default());
+        }
+        self.style_state()
+            .query_container_sizes
+            .borrow()
+            .get(&self.document())
+            .map(|sizes| sizes.get(&self.handle()).copied().unwrap_or_default())
+    }
+
+    // Before layout, only definite dimensions are available from the cascade.
+    fn definite_container_size(style: &ComputedValues) -> Size2D<Option<Au>> {
+        use style::values::computed::length::Size;
+        let length = |size: Size| match size {
+            Size::LengthPercentage(length) => {
+                length.0.to_length().map(|px| Au::from_f32_px(px.px()))
+            }
+            _ => None,
+        };
+        Size2D::new(length(style.clone_width()), length(style.clone_height()))
+    }
+
+    /// While no layout snapshot supplies sizes, a new definite size can
+    /// change both selector matching and computed values in the subtree.
+    pub fn unmeasured_container_size_changed(
+        self,
+        old: &ComputedValues,
+        new: &ComputedValues,
+    ) -> bool {
+        new.clone_container_type().is_size_container_type()
+            && self.measured_container_size().is_none()
+            && Self::definite_container_size(old) != Self::definite_container_size(new)
+    }
+
     fn synthesize_presentational_hints<V>(&self, hints: &mut V)
     where
         V: selectors::sink::Push<style::applicable_declarations::ApplicableDeclarationBlock>,
@@ -2537,38 +2506,17 @@ impl<'a> TElement for StyleElement<'a> {
         if display.is_none() || display.is_contents() {
             return Size2D::new(None, None);
         }
-        if let Some((document, sizes)) = self.style_state().bound_container_sizes.borrow().as_ref()
-            && *document == self.document()
-        {
-            return sizes.get(&self.handle()).copied().unwrap_or_default();
+        if let Some(size) = self.measured_container_size() {
+            return size;
         }
-        if let Some(sizes) = self
-            .style_state()
-            .query_container_sizes
-            .borrow()
-            .get(&self.document())
-        {
-            return sizes
-                .get(&self.handle())
-                .copied()
-                .unwrap_or_else(|| Size2D::new(None, None));
-        }
-        // Before the first layout, definite dimensions are available from
-        // the cascade. Percentages and intrinsic sizes need actual layout.
-        use style::values::computed::length::Size;
         let Some(data) = self.borrow_data() else {
-            return Size2D::new(None, None);
+            return Size2D::default();
         };
-        let Some(style) = data.styles.get_primary() else {
-            return Size2D::new(None, None);
-        };
-        let length = |size: Size| match size {
-            Size::LengthPercentage(length) => {
-                length.0.to_length().map(|px| Au::from_f32_px(px.px()))
-            }
-            _ => None,
-        };
-        Size2D::new(length(style.clone_width()), length(style.clone_height()))
+        data.styles
+            .get_primary()
+            .map_or_else(Size2D::default, |style| {
+                Self::definite_container_size(style)
+            })
     }
 
     fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool {

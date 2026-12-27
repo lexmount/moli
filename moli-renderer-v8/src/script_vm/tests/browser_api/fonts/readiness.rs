@@ -238,7 +238,8 @@ async fn font_face_url_is_frozen_before_base_href_changes() {
     );
     vm.eval(
         r#"
-        globalThis.face=new FontFace('Relative','url(font.woff2)');
+        globalThis.face=new FontFace('Relative',
+            'url(""), url("http://["), local("Missing fallback 67FA"), url(font.woff2)');
         document.querySelector('base').href='/after/';
         globalThis.loaded=false;face.load().then(value=>loaded=value===face);
     "#,

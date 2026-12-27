@@ -349,9 +349,14 @@ fn marker_content_distinguishes_automatic_and_suppressed_numbering() {
             rule.textContent = 'li::marker { content: ' + content + '; }';
             values.push(marker.getPropertyValue('content'));
         }
+        const before = getComputedStyle(li, "::before");
+        for (const content of ['"normal"', 'normal']) {
+            rule.textContent = 'li::before { content: ' + content + '; }';
+            values.push(before.getPropertyValue('content'));
+        }
         return values.join('|');
     })()"#).unwrap();
-    assert_eq!(result, r#"normal|none|none|"count"|normal"#);
+    assert_eq!(result, r#"normal|none|none|"count"|normal|"normal"|none"#);
 }
 
 #[test]
@@ -1160,6 +1165,41 @@ fn child_computed_horizontal_margin_reads_preserve_retained_style_viewport_conte
         1,
         "nested child width resolution must preserve the iframe viewport height and screen",
     );
+}
+
+#[test]
+fn resolved_percentage_lengths_clamp_non_finite_math_after_resolving_the_basis() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-margins.test/",
+        r#"<div style="width:200px"><div id="target"></div></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+                const target = document.getElementById('target');
+                const style = getComputedStyle(target);
+                const margin = value => {
+                    target.style.marginLeft = value;
+                    return parseFloat(style.marginLeft);
+                };
+                const negative = margin('calc(-infinity * 1%)');
+                const positive = margin('calc(infinity * 1%)');
+                target.style.zoom = '2';
+                target.style.width = 'calc(infinity * 1%)';
+                const width = parseFloat(style.width);
+                target.style.cssText = '';
+                return [
+                    width === positive,
+                    Number.isFinite(negative) && negative < -1e6,
+                    Number.isFinite(positive) && positive > 1e6,
+                    margin('min(1px, -infinity * 1%)') === negative,
+                    margin('calc(NaN * 1%)'),
+                    margin('-10%')
+                ].join('|');
+            })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|true|true|0|-20");
 }
 
 #[test]

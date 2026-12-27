@@ -16,6 +16,13 @@ struct CollectionNamedItemArgs {
     name: String,
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "HTMLAllCollection.namedItem")]
+struct HtmlAllCollectionNamedItemArgs {
+    #[webidl(required)]
+    name: String,
+}
+
 pub(in crate::native_bridge::collections) fn collection_value_at<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -36,9 +43,8 @@ pub(in crate::native_bridge::collections) fn collection_value_at<'s>(
             }),
         );
     }
-    if let Ok((runtime_ptr, collection_id)) = static_handle_collection_id_from_object(scope, object)
-    {
-        let handle = static_handle_collection_handle_at(runtime_ptr, collection_id, index)?;
+    if let Some((runtime_ptr, handle)) = static_node_list_item(scope, object, index) {
+        let handle = handle?;
         return Some(wrapped_handle_value(scope, runtime_ptr, handle).unwrap_or_else(|| {
             panic!(
                 "failed to materialize handle-backed static collection handle `{handle:?}` at index `{index}`"
@@ -55,7 +61,7 @@ pub(in crate::native_bridge::collections) fn collection_value_at<'s>(
 fn collection_named_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
-    key: &str,
+    key: String,
     interface: CollectionKind,
 ) -> Option<v8::Local<'s, v8::Value>> {
     if key.is_empty() {
@@ -64,39 +70,10 @@ fn collection_named_value<'s>(
     let context = object.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     if let Ok((runtime_ptr, descriptor)) = live_collection_descriptor_from_object(scope, object) {
-        let runtime = unsafe { &mut *runtime_ptr };
-        // HTMLCollection.prototype.namedItem returns only the first hit, even
-        // when borrowed by a collection that shadows it with its own getter.
-        if interface == CollectionKind::HtmlCollection {
-            let first = descriptor
-                .resolve(runtime)
-                .iter()
-                .copied()
-                .find(|handle| matches_named_item(runtime, *handle, key))?;
-            return wrapped_handle_value(scope, runtime_ptr, first);
-        }
-        let matches = named_item_matches(runtime, &descriptor, key);
-        if interface == CollectionKind::FormControlsCollection && matches.len() > 1 {
-            let live_descriptor = LiveCollectionDescriptor {
-                collection_kind: CollectionKind::RadioNodeList,
-                query_kind: LiveCollectionQueryKind::FormControlsByName,
-                root: descriptor.root,
-                query: Some(key.to_owned()),
-                include_root: false,
-                tag_name_html_document: None,
-                resolution_cache: Default::default(),
-            };
-            return Some(build_live_collection_wrapper(scope, runtime_ptr, live_descriptor).into());
-        }
-        let handle = matches.first().copied()?;
-        return Some(
-            wrapped_handle_value(scope, runtime_ptr, handle).unwrap_or_else(|| {
-                panic!("failed to materialize named collection handle `{handle:?}`")
-            }),
-        );
+        return named_item_value(scope, runtime_ptr, &descriptor, key, interface);
     }
 
-    let key = v8_string(scope, key)?;
+    let key = v8_string(scope, &key)?;
     if !object.has_own_property(scope, key.into()).unwrap_or(false) {
         return None;
     }
@@ -161,7 +138,7 @@ pub(super) fn collection_named_item_callback<'s>(
     match collection_named_value(
         scope,
         instance.target(),
-        &parsed.name,
+        parsed.name,
         CollectionKind::HtmlCollection,
     ) {
         Some(value) => rv.set(value),
@@ -188,8 +165,50 @@ pub(super) fn form_controls_named_item_callback<'s>(
     match collection_named_value(
         scope,
         instance.target(),
-        &parsed.name,
+        parsed.name,
         CollectionKind::FormControlsCollection,
+    ) {
+        Some(value) => rv.set(value),
+        None => rv.set_null(),
+    }
+}
+
+// Both [[Call]] and item() use the same optional name-or-index argument.
+pub(super) fn html_all_collection_item_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if args.get(0).is_undefined() {
+        rv.set_null();
+        return;
+    }
+    let Some(key) = callback_arg_string(scope, &args, 0) else {
+        return;
+    };
+    let value = match array_index_property_name(&key) {
+        Some(index) => collection_value_at(scope, args.this(), index as usize),
+        None => collection_named_value(scope, args.this(), key, CollectionKind::HtmlAllCollection),
+    };
+    match value {
+        Some(value) => rv.set(value),
+        None => rv.set_null(),
+    }
+}
+
+pub(super) fn html_all_collection_named_item_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(parsed) = webidl::parse_args::<HtmlAllCollectionNamedItemArgs>(scope, &args) else {
+        return;
+    };
+    match collection_named_value(
+        scope,
+        args.this(),
+        parsed.name,
+        CollectionKind::HtmlAllCollection,
     ) {
         Some(value) => rv.set(value),
         None => rv.set_null(),

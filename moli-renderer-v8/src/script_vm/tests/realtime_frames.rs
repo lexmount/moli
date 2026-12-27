@@ -71,6 +71,39 @@ fn borrowed_scroll_methods_use_the_receiver_position_and_scrollport() {
 }
 
 #[test]
+fn scroll_results_follow_the_receiver_and_conversion_errors_follow_the_callee() {
+    let mut vm = frame_fixture(LayoutPolicy::Lazy, 200, 200);
+    vm.eval(r#"
+        globalThis.scrollCheck = 'pending';
+        (async () => {
+          for (const method of ['scroll', 'scrollTo', 'scrollBy']) {
+            for (const [callee, receiver] of [[window, child], [child, window]]) {
+              const call = options => callee[method].call(receiver, options);
+              const done = call({top: 0});
+              if (Object.getPrototypeOf(done) !== receiver.Promise.prototype)
+                return method + ' promise';
+              const result = await done;
+              if (Object.getPrototypeOf(result) !== receiver.Object.prototype || result.interrupted !== false)
+                return method + ' result';
+              const failed = call({behavior: 'invalid'});
+              if (Object.getPrototypeOf(failed) !== callee.Promise.prototype)
+                return method + ' rejection';
+              const reason = await failed.catch(error => error);
+              if (!(reason instanceof callee.TypeError)) return method + ' conversion';
+            }
+          }
+          let calls = 0;
+          const result = await window.scrollTo.call(child, {
+            get left() { frame.remove(); ++calls; return 10; },
+            get top() { ++calls; return 12; }
+          });
+          return calls === 2 && result.interrupted === false && scrollY === 0 ? 'ok' : 'removed';
+        })().then(value => scrollCheck = value, error => scrollCheck = String(error));
+    "#).unwrap();
+    assert_eq!(vm.eval("scrollCheck").unwrap(), "ok");
+}
+
+#[test]
 fn borrowed_match_media_tracks_the_receiver_across_frame_resizes() {
     let mut vm = frame_fixture(LayoutPolicy::Realtime, 320, 100);
     assert_eq!(

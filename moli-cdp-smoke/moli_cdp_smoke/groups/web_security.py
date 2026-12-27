@@ -350,14 +350,10 @@ def compare_mode(observed: dict[str, Any], oracle: dict[str, Any], disabled: boo
             for name in ('redirect-manual-invalid','redirect-error-missing'):
                 differences[name] = 'Shared Fetch redirect behavior follows the standard as documented in #2964.'
         else:
-            for kind in ('classic','module','shared'):
-                name = 'cross-worker-'+kind
-                expected[name]['result'] = {'error':'WorkerError'}
-                differences[name] = 'Existing default Worker constructor reports cross-origin startup failure asynchronously.'
+            expected['cross-worker-shared']['result'] = {'error':'WorkerError'}
+            differences['cross-worker-shared'] = 'Existing default SharedWorker constructor reports cross-origin startup failure asynchronously.'
             expected['sw-synthetic-no-cors']['result'] = {'error':'TypeError'}
             differences['sw-synthetic-no-cors'] = 'Existing default Service Worker body security rechecks synthetic no-cors text.'
-            expected['nested-worker']['result'] = {'error':'WorkerError'}
-            differences['nested-worker'] = 'Existing default Worker constructor reports cross-origin startup failure asynchronously.'
     assert_equal(sorted(observed),sorted(expected),'web-security case coverage')
     for name,value in expected.items():
         assert_equal(observed[name],value,f'web-security {"disabled" if disabled else "default"}/{name}')

@@ -1,6 +1,7 @@
 //! Worker thread — owns a V8 isolate and Tokio `LocalRuntime`, runs the
 //! worker event loop, and handles message dispatch.
 
+use super::WorkerScriptCsp;
 use super::module_runtime::worker_bootstrap_error;
 use crate::content_security_policy::ContentSecurityPolicy;
 
@@ -172,9 +173,7 @@ pub(crate) struct WorkerSpawnOptions {
     pub(crate) module_credentials_mode: RequestCredentialsMode,
     pub(crate) referrer_policy: Option<String>,
     pub(crate) module_static_import_content_security_policies: Vec<ContentSecurityPolicy>,
-    pub(crate) content_security_policies: Vec<ContentSecurityPolicy>,
-    pub(crate) content_security_report_only_policies: Vec<ContentSecurityPolicy>,
-    pub(crate) content_security_reporting_endpoints: ContentSecurityPolicyReportingEndpoints,
+    pub(crate) script_csp: WorkerScriptCsp,
     pub(crate) network_policy: WorkerNetworkPolicy,
     pub(crate) policy_context: crate::types::SubresourcePolicyContext,
     pub(crate) worker_context_runtime: RendererWorkerContextRuntime,
@@ -347,10 +346,7 @@ impl WorkerSpawnOptions {
             module_credentials_mode: RequestCredentialsMode::SameOrigin,
             referrer_policy: None,
             module_static_import_content_security_policies: Vec::new(),
-            content_security_policies: Vec::new(),
-            content_security_report_only_policies: Vec::new(),
-            content_security_reporting_endpoints: ContentSecurityPolicyReportingEndpoints::default(
-            ),
+            script_csp: WorkerScriptCsp::default(),
             network_policy: WorkerNetworkPolicy::default(),
             policy_context: Default::default(),
             worker_context_runtime: RendererWorkerContextRuntime::new(
@@ -416,11 +412,17 @@ impl WorkerSpawnOptions {
         self
     }
 
+    pub(crate) fn with_script_csp(mut self, csp: WorkerScriptCsp) -> Self {
+        self.script_csp = csp;
+        self
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_content_security_policies(
         mut self,
         policies: Vec<ContentSecurityPolicy>,
     ) -> Self {
-        self.content_security_policies = policies;
+        self.script_csp.enforce = policies;
         self
     }
 
@@ -432,19 +434,21 @@ impl WorkerSpawnOptions {
         self
     }
 
+    #[cfg(test)]
     pub(crate) fn with_content_security_report_only_policies(
         mut self,
         policies: Vec<ContentSecurityPolicy>,
     ) -> Self {
-        self.content_security_report_only_policies = policies;
+        self.script_csp.report_only = policies;
         self
     }
 
+    #[cfg(test)]
     pub(crate) fn with_content_security_reporting_endpoints(
         mut self,
         endpoints: ContentSecurityPolicyReportingEndpoints,
     ) -> Self {
-        self.content_security_reporting_endpoints = endpoints;
+        self.script_csp.endpoints = endpoints;
         self
     }
 
@@ -626,9 +630,7 @@ fn start_worker_module_graph_fetch(
     outside_origin: Option<moli_url::WebOrigin>,
     network_partition_key: Option<String>,
     module_static_import_content_security_policies: Vec<ContentSecurityPolicy>,
-    worker_global_content_security_policies: Vec<ContentSecurityPolicy>,
-    worker_global_content_security_report_only_policies: Vec<ContentSecurityPolicy>,
-    worker_global_content_security_reporting_endpoints: ContentSecurityPolicyReportingEndpoints,
+    script_csp: WorkerScriptCsp,
     completion_tx: mpsc::UnboundedSender<WorkerModuleGraphFetchCompletion>,
     installed: Option<(
         ServiceWorkerRuntimeService,
@@ -653,9 +655,9 @@ fn start_worker_module_graph_fetch(
             crate::content_security_policy::ContentSecurityPolicyResourceKind::WorkerStaticModuleImport,
         ),
         WorkerModuleGraphFetchCspSource::DynamicImportGraph => (
-            worker_global_content_security_policies,
-            worker_global_content_security_report_only_policies,
-            worker_global_content_security_reporting_endpoints,
+            script_csp.enforce,
+            script_csp.report_only,
+            script_csp.endpoints,
             crate::content_security_policy::ContentSecurityPolicyResourceKind::WorkerDynamicModuleImport,
         ),
     };
@@ -940,9 +942,7 @@ fn flush_worker_module_fetches(
                 .borrow()
                 .module_static_import_content_security_policies
                 .clone(),
-            state.borrow().content_security_policies.clone(),
-            state.borrow().content_security_report_only_policies.clone(),
-            state.borrow().content_security_reporting_endpoints.clone(),
+            state.borrow().script_csp.clone(),
             module_graph_fetch_tx.clone(),
             installed.clone(),
         );
@@ -1435,9 +1435,7 @@ pub(crate) fn spawn_worker_with_options(options: WorkerSpawnOptions) -> WorkerHa
         module_credentials_mode,
         referrer_policy,
         module_static_import_content_security_policies,
-        content_security_policies,
-        content_security_report_only_policies,
-        content_security_reporting_endpoints,
+        script_csp,
         network_policy,
         policy_context,
         worker_context_runtime,
@@ -1492,9 +1490,7 @@ pub(crate) fn spawn_worker_with_options(options: WorkerSpawnOptions) -> WorkerHa
                 module_credentials_mode,
                 referrer_policy,
                 module_static_import_content_security_policies,
-                content_security_policies,
-                content_security_report_only_policies,
-                content_security_reporting_endpoints,
+                script_csp,
                 network_policy,
                 policy_context,
                 worker_context_runtime,
@@ -1641,9 +1637,7 @@ async fn worker_main(
     module_credentials_mode: RequestCredentialsMode,
     referrer_policy: Option<String>,
     module_static_import_content_security_policies: Vec<ContentSecurityPolicy>,
-    content_security_policies: Vec<ContentSecurityPolicy>,
-    content_security_report_only_policies: Vec<ContentSecurityPolicy>,
-    content_security_reporting_endpoints: ContentSecurityPolicyReportingEndpoints,
+    script_csp: WorkerScriptCsp,
     network_policy: WorkerNetworkPolicy,
     policy_context: crate::types::SubresourcePolicyContext,
     worker_context_runtime: RendererWorkerContextRuntime,
@@ -1805,9 +1799,7 @@ async fn worker_main(
         referrer_policy,
         module_static_import_origin,
         module_static_import_content_security_policies,
-        content_security_policies,
-        content_security_report_only_policies,
-        content_security_reporting_endpoints,
+        script_csp,
         secure_context,
         permission_overrides: network_policy.permission_overrides,
         extra_http_headers: network_policy.extra_http_headers,

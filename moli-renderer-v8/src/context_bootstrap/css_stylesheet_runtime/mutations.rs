@@ -69,14 +69,12 @@ pub(crate) fn build_css_rule_object_from_native_binding<'s>(
         }
         .bind(scope)
         .ok()?,
-        CssRuleType::FontFeatureValues => {
-            build_css_font_feature_values_rule_object_from_stylo_view(
-                scope,
-                binding.font_feature_values_view()?,
-                parent_style_sheet,
-                parent_rule,
-            )
-        }
+        CssRuleType::FontFeatureValues => build_css_font_feature_values_rule_object(
+            scope,
+            binding.font_feature_values_rule()?,
+            parent_style_sheet,
+            parent_rule,
+        ),
         CssRuleType::Property => CssPropertyRuleDeclaration {
             rule_type: CSS_RULE_UNKNOWN_RULE_TYPE,
             parent_style_sheet,
@@ -142,8 +140,8 @@ pub(crate) fn apply_live_stylesheet_nested_rule_insert_mutation<'s>(
     index: u32,
     parent_style_sheet: v8::Local<'s, v8::Object>,
     parent_path: &[usize],
-    style_rule_context: StyleRuleSelectorContext,
-    containing_rule_type_bits: u32,
+    parse_relative_rule_type: Option<CssRuleType>,
+    containing_rule_types: CssRuleTypes,
 ) -> Result<(), CssRuleInsertError> {
     insert_css_style_sheet_live_nested_rule(
         scope,
@@ -151,8 +149,8 @@ pub(crate) fn apply_live_stylesheet_nested_rule_insert_mutation<'s>(
         parent_path,
         rule_text,
         index as usize,
-        containing_rule_type_bits,
-        stylo_parse_relative_rule_type(style_rule_context),
+        containing_rule_types.bits(),
+        parse_relative_rule_type,
     )?;
     insert_css_rule_list_unmaterialized_rule(scope, rules, index);
     sync_css_style_sheet_change(scope, parent_style_sheet);
@@ -215,50 +213,6 @@ pub(crate) fn apply_live_stylesheet_keyframe_rule_delete_mutation<'s>(
     Ok(())
 }
 
-pub(crate) fn css_rule_native_import_rule_read<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<CssImportRuleView> {
-    with_css_rule_native_binding(
-        scope,
-        rule,
-        crate::live_stylesheet::StylesheetRuleWrapperBinding::import_view,
-    )?
-}
-
-pub(crate) fn css_rule_native_namespace_rule_read<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<CssNamespaceRuleView> {
-    with_css_rule_native_binding(
-        scope,
-        rule,
-        crate::live_stylesheet::StylesheetRuleWrapperBinding::namespace_view,
-    )?
-}
-
-pub(crate) fn css_rule_native_property_rule_read<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<CssPropertyRuleView> {
-    with_css_rule_native_binding(
-        scope,
-        rule,
-        crate::live_stylesheet::StylesheetRuleWrapperBinding::property_view,
-    )?
-}
-
-pub(crate) fn css_rule_native_font_feature_values_rule_read<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<CssFontFeatureValuesRuleView> {
-    with_css_rule_native_binding(
-        scope,
-        rule,
-        crate::live_stylesheet::StylesheetRuleWrapperBinding::font_feature_values_view,
-    )?
-}
-
 pub(crate) fn css_style_rule_selector_text_from_live_stylesheet_rule<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -318,33 +272,22 @@ pub(crate) fn apply_css_style_rule_selector_mutation<'s>(
     rule: v8::Local<'s, v8::Object>,
     selector_text: &str,
 ) -> bool {
-    let parent_rule = get_private_value(scope, rule, CSS_RULE_PARENT_RULE_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
-    let (containing_rule_type_bits, parse_relative_rule_type) =
-        if let Some(parent_rule) = parent_rule {
-            let Some(containing_rule_type_bits) =
-                stylo_containing_rule_type_bits_for_parent_rule(scope, parent_rule)
-            else {
+    let (containing_rule_types, parse_relative_rule_type) =
+        if let Some(parent_rule) = get_private_object(scope, rule, CSS_RULE_PARENT_RULE_SLOT) {
+            let Some(nesting) = rule_nesting_for_parent(scope, parent_rule) else {
                 return false;
             };
-            let style_rule_context =
-                css_style_rule_selector_context_for_parent_rule(scope, Some(parent_rule));
-            (
-                containing_rule_type_bits,
-                stylo_parse_relative_rule_type(style_rule_context),
-            )
+            nesting
         } else {
-            (0, None)
+            (CssRuleTypes::default(), None)
         };
     if let Some(binding) = css_rule_isolated_binding(scope, rule) {
         let namespaces =
             detached_rule_namespaces(&css_style_rule_selector_namespace_context(scope, rule));
         let selectors =
             binding.detached_parser_context(CssRuleType::Style, &namespaces, |context| {
-                context.nesting_context = NestingContext::new(
-                    CssRuleTypes::from_bits(containing_rule_type_bits),
-                    parse_relative_rule_type,
-                );
+                context.nesting_context =
+                    NestingContext::new(containing_rule_types, parse_relative_rule_type);
                 rule_operations::parse_rule_selectors(context, selector_text)
             });
         return selectors
@@ -369,7 +312,7 @@ pub(crate) fn apply_css_style_rule_selector_mutation<'s>(
         parent_style_sheet,
         &rule_path,
         selector_text,
-        containing_rule_type_bits,
+        containing_rule_types.bits(),
         parse_relative_rule_type,
     ) else {
         return false;
@@ -441,23 +384,21 @@ pub(crate) fn apply_live_stylesheet_css_rule_replacement_mutation<'s>(
     else {
         return false;
     };
-    let Some(containing_rule_type_bits) =
-        stylo_containing_rule_type_bits_for_parent_rule(scope, parent_rule)
+    let Some((containing_rule_types, parse_relative_rule_type)) =
+        rule_nesting_for_parent(scope, parent_rule)
     else {
         return false;
     };
     let parent_path = &rule_path[..rule_path.len() - 1];
     let index = *rule_path.last().unwrap_or(&0);
-    let style_rule_context =
-        css_style_rule_selector_context_for_parent_rule(scope, Some(parent_rule));
     let Ok(()) = replace_css_style_sheet_live_nested_rule(
         scope,
         parent_style_sheet,
         parent_path,
         rule_text,
         index,
-        containing_rule_type_bits,
-        stylo_parse_relative_rule_type(style_rule_context),
+        containing_rule_types.bits(),
+        parse_relative_rule_type,
     ) else {
         return false;
     };

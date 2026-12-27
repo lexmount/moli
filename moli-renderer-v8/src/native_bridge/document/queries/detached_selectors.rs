@@ -2,7 +2,6 @@ use std::collections::VecDeque;
 
 use percent_encoding::percent_decode_str;
 use style::context::QuirksMode;
-use url::Url;
 
 use super::super::{XHTML_NS, normalize_namespace};
 use super::*;
@@ -15,6 +14,11 @@ use crate::native_bridge::document::{
     read_detached_native_has_attribute,
 };
 use crate::native_bridge::node::throw_native_selector_error_for_selector;
+use crate::native_bridge::{
+    collections,
+    identity::{CollectionKind, LiveCollectionQueryKind},
+    node::node_runtime_and_handle_from_object_or_detached,
+};
 use crate::util::context_host_ptr_from_global_bridge;
 use crate::webidl;
 use crate::{
@@ -22,8 +26,7 @@ use crate::{
     dom::{custom_elements::is_valid_custom_element_name, native::CustomElementState},
 };
 use moli_selector::{
-    DetachedStyloSelectorHost, detached_stylo_selector_matches,
-    detached_stylo_selector_matches_if_uses_defined_pseudo, detached_stylo_selector_query_all,
+    DetachedStyloSelectorHost, detached_stylo_selector_matches, detached_stylo_selector_query_all,
 };
 
 #[derive(webidl::WebIdlArgs)]
@@ -132,12 +135,6 @@ impl<'scope, 'pin, 'host> DetachedStyloSelectorHost
 
     fn namespace_uri(&mut self, node: Self::Node) -> Option<String> {
         detached_element_namespace_value(self.scope, node)
-    }
-
-    fn document_url(&mut self, root: Self::Node) -> Option<Url> {
-        let document = detached_query_document_for_root(self.scope, root);
-        let url = detached_document_state_string(self.scope, document, "url", "about:blank");
-        Url::parse(&url).ok()
     }
 
     fn quirks_mode(&mut self, root: Self::Node) -> QuirksMode {
@@ -313,15 +310,6 @@ fn detached_stylo_matches_selector<'s>(
 ) -> Result<bool, crate::selector::SelectorError> {
     let mut host = V8DetachedSelectorHost { scope };
     detached_stylo_selector_matches(&mut host, node, selector)
-}
-
-fn detached_stylo_matches_selector_if_uses_defined_pseudo<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-    selector: &str,
-) -> Result<Option<bool>, crate::selector::SelectorError> {
-    let mut host = V8DetachedSelectorHost { scope };
-    detached_stylo_selector_matches_if_uses_defined_pseudo(&mut host, node, selector)
 }
 
 fn detached_native_query_selector_objects<'s>(
@@ -609,17 +597,6 @@ pub(in crate::native_bridge) fn bridge_detached_matches_callback<'a>(
         rv.set(value);
         return;
     }
-    match detached_stylo_matches_selector_if_uses_defined_pseudo(scope, node, &parsed.selectors) {
-        Ok(Some(is_match)) => {
-            rv.set_bool(is_match);
-            return;
-        }
-        Ok(None) => {}
-        Err(error) => {
-            throw_native_selector_error_for_selector(scope, &parsed.selectors, &error);
-            return;
-        }
-    }
     if let Some(result) = detached_native_matches_selector(scope, node, &parsed.selectors) {
         match result {
             Ok(is_match) => rv.set_bool(is_match),
@@ -717,18 +694,49 @@ pub(in crate::native_bridge) fn bridge_detached_get_elements_by_class_name_callb
     else {
         return;
     };
+    if let Some(context) = root.get_creation_context(scope) {
+        let scope = &mut v8::ContextScope::new(scope, context);
+        if let Ok((runtime_ptr, handle)) =
+            node_runtime_and_handle_from_object_or_detached(scope, root)
+        {
+            let include_root = node_is_document(unsafe { &*runtime_ptr }, handle);
+            let collection = collections::build_live_collection_for_node(
+                scope,
+                runtime_ptr,
+                handle,
+                CollectionKind::HtmlCollection,
+                LiveCollectionQueryKind::ClassName,
+                Some(parsed.class_names),
+                include_root,
+            );
+            rv.set(collection.into());
+            return;
+        }
+    }
     let matches =
         detached_native_element_query_objects(scope, root, |dom_host, root, include_root| {
             dom_host.elements_by_class_name(root, &parsed.class_names, include_root)
         })
         .unwrap_or_else(|| {
+            let insensitive =
+                V8DetachedSelectorHost { scope }.quirks_mode(root) == QuirksMode::Quirks;
             let wanted: Vec<&str> = parsed.class_names.split_ascii_whitespace().collect();
             collect_detached_elements(scope, root, |scope, node| {
                 if detached_selector_node_type(scope, node) == Some(1) {
                     let class_attr =
                         detached_element_attribute_value(scope, node, "class").unwrap_or_default();
                     let present: Vec<&str> = class_attr.split_ascii_whitespace().collect();
-                    if !wanted.is_empty() && wanted.iter().all(|name| present.contains(name)) {
+                    if !wanted.is_empty()
+                        && wanted.iter().all(|name| {
+                            present.iter().any(|actual| {
+                                if insensitive {
+                                    actual.eq_ignore_ascii_case(name)
+                                } else {
+                                    actual == name
+                                }
+                            })
+                        })
+                    {
                         return true;
                     }
                 }

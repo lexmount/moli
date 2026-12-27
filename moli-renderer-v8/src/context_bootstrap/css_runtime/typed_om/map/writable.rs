@@ -1,5 +1,6 @@
 use super::*;
 use crate::css_style::CssPropertyInput;
+use crate::native_value::StyleSnapshot;
 use style::moli_declaration_block::TypedInput;
 
 const MAP_SLOT: &str = "__moliDeclaredStylePropertyMap";
@@ -28,13 +29,13 @@ struct RuleMapDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::StylePropertyMap, enumerable)]
 struct MapPrototypeDeclaration {
-    #[webapi(method, callback = set_callback, length = 1)]
+    #[webapi(method, resolved_callback = set_callback, length = 1)]
     set: (),
-    #[webapi(method, callback = append_callback, length = 1)]
+    #[webapi(method, resolved_callback = append_callback, length = 1)]
     append: (),
-    #[webapi(method, callback = delete_callback, length = 1)]
+    #[webapi(method, resolved_callback = delete_callback, length = 1)]
     delete: (),
-    #[webapi(method, callback = clear_callback, length = 0)]
+    #[webapi(method, resolved_callback = clear_callback, length = 0)]
     clear: (),
 }
 
@@ -78,7 +79,7 @@ fn map_getter<'s>(
 }
 
 enum StyleValueOrString<'s> {
-    Value(v8::Local<'s, v8::Object>),
+    Value(WebApiInstance<'s>),
     String(String),
 }
 
@@ -100,9 +101,10 @@ fn values_arg<'s>(
         .map(|index| {
             let value = args.get(index);
             if let Ok(object) = v8::Local::<v8::Object>::try_from(value)
-                && web_api_interfaces::CSSStyleValue::is_instance(scope, object)
+                && let Some(instance) =
+                    web_api_interfaces::CSSStyleValue::DESCRIPTOR.resolve_instance(scope, object)
             {
-                return Ok(StyleValueOrString::Value(object));
+                return Ok(StyleValueOrString::Value(instance));
             }
             // WebIDL's string arm applies to objects which do not implement the
             // interface, including author Proxies. Preserve conversion exceptions.
@@ -118,66 +120,73 @@ fn values_arg<'s>(
 
 fn set_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    mutate(scope, &args, false);
+    mutate(scope, instance, &args, false);
 }
 fn append_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    mutate(scope, &args, true);
+    mutate(scope, instance, &args, true);
 }
 fn delete_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     if let Some((MapSource::Declared(owner), property)) =
-        map_style_and_property(scope, args.this(), &args)
+        map_style_and_property(scope, instance, &args)
     {
-        owner.change(scope, Some(CssPropertyInput::cssom(&property, "", false)));
+        owner.change(
+            scope,
+            Some(CssPropertyInput::cssom_by_id(&property.id, "", false)),
+        );
     }
 }
 
 fn clear_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(MapSource::Declared(owner)) = MapSource::from_map(scope, args.this()) {
+    if let Some(MapSource::Declared(owner)) = MapSource::from_map(scope, instance) {
         owner.change(scope, None);
     }
 }
 
 fn mutate<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: &v8::FunctionCallbackArguments<'s>,
     append: bool,
 ) {
-    let Some(MapSource::Declared(owner)) = MapSource::from_map(scope, args.this()) else {
+    let Some(MapSource::Declared(owner)) = MapSource::from_map(scope, instance) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
     let Some(input) = webidl::parse_args::<SetArgs>(scope, args) else {
         return;
     };
-    let Some(name) = canonical_map_property_name(&input.property) else {
+    let Some(property) = StyleMapProperty::typed(&input.property) else {
         throw_type_error(scope, "Invalid CSS property");
         return;
     };
     if append && input.values.is_empty() {
         return;
     }
-    crate::style_engine::ensure_stylo_browser_compat_prefs();
     // Web IDL has converted all user strings. Snapshot the native objects
     // before borrowing the live block, including for reentrant append calls.
     let Some(values) = input
         .values
         .into_iter()
-        .map(|value| native_input(scope, &name, value))
+        .map(|value| native_input(scope, &property.name, value))
         .collect::<Option<Vec<_>>>()
     else {
         return;
@@ -185,7 +194,7 @@ fn mutate<'s>(
     owner.change(
         scope,
         Some(CssPropertyInput::Typed {
-            name: &name,
+            property: &property.id,
             values: &values,
             append,
         }),
@@ -197,20 +206,23 @@ fn native_input<'s>(
     name: &str,
     input: StyleValueOrString<'s>,
 ) -> Option<TypedInput> {
-    let object = match input {
+    let instance = match input {
         StyleValueOrString::String(text) => return Some(TypedInput::Text(text)),
-        StyleValueOrString::Value(object) => object,
+        StyleValueOrString::Value(instance) => instance,
     };
-    if let Some(associated) = values::associated_property(scope, object) {
-        if associated != name {
-            throw_type_error(scope, "CSSStyleValue belongs to another property");
-            return None;
+    if let Some(value) = StyleSnapshot::with(scope, instance, |snapshot| match snapshot {
+        StyleSnapshot::Opaque { property, value } => {
+            (&**property == name).then(|| TypedInput::Opaque(value.clone()))
         }
-        return Some(TypedInput::Text(
-            moli_webapi::css_values::serialize_style_value(scope, object)?,
-        ));
+        StyleSnapshot::Image(image) => Some(TypedInput::Image(image.clone())),
+    }) {
+        if value.is_none() {
+            throw_type_error(scope, "CSSStyleValue belongs to another property");
+        }
+        return value;
     }
-    if web_api_interfaces::CSSUnitValue::is_instance(scope, object) {
+    let object = instance.target();
+    if instance.implements(scope, web_api_interfaces::CSSUnitValue::DESCRIPTOR) {
         let value = values::css_unit_value_number(scope, object)?;
         if !value.is_finite() {
             return Some(TypedInput::Math(math::snapshot(scope, object)?));
@@ -218,22 +230,20 @@ fn native_input<'s>(
         let unit = values::css_unit_value_unit(scope, object)?;
         return Some(TypedInput::Unit { value, unit });
     }
-    if web_api_interfaces::CSSKeywordValue::is_instance(scope, object) {
+    if instance.implements(scope, web_api_interfaces::CSSKeywordValue::DESCRIPTOR) {
         return moli_webapi::css_values::css_keyword_value(scope, object).map(TypedInput::Keyword);
     }
     // Read internal slots only. Preserve any exception raised by a malformed
     // or cyclic value before the owner is mutated.
     Some(
-        if web_api_interfaces::CSSUnparsedValue::is_instance(scope, object) {
-            TypedInput::Unparsed(unparsed::serialize(scope, object)?)
-        } else if web_api_interfaces::CSSMathValue::is_instance(scope, object) {
+        if instance.implements(scope, web_api_interfaces::CSSUnparsedValue::DESCRIPTOR) {
+            unparsed::snapshot(scope, object)?
+        } else if instance.implements(scope, web_api_interfaces::CSSMathValue::DESCRIPTOR) {
             TypedInput::Math(math::snapshot(scope, object)?)
-        } else if web_api_interfaces::CSSTransformValue::is_instance(scope, object) {
+        } else if instance.implements(scope, web_api_interfaces::CSSColorValue::DESCRIPTOR) {
+            TypedInput::Color(Box::new(colors::snapshot(scope, instance)?))
+        } else if instance.implements(scope, web_api_interfaces::CSSTransformValue::DESCRIPTOR) {
             TypedInput::Transform(transforms::snapshot(scope, object)?)
-        } else if web_api_interfaces::CSSImageValue::is_instance(scope, object) {
-            TypedInput::Image(moli_webapi::css_values::serialize_style_value(
-                scope, object,
-            )?)
         } else {
             throw_type_error(scope, "Invalid CSSStyleValue");
             return None;

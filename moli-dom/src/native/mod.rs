@@ -22,8 +22,8 @@ pub use document::{
     Document, DocumentFragment, DocumentReadyState, DocumentTitleSetterTarget, DocumentType,
 };
 pub use element::{
-    Attribute, CustomElementState, Element, InlineStyleAttribute, SelectedFile, SvgElementRef,
-    SvgGeometryRef, html_element_interface_name, mathml_element_interface_name,
+    Attribute, CustomElementState, Element, InlineStyleAttribute, SelectedFile, SvgBaseValueWrite,
+    SvgElementRef, SvgGeometryRef, html_element_interface_name, mathml_element_interface_name,
     svg_element_interface_name,
 };
 use host::StylesheetCandidateRegistries;
@@ -39,8 +39,9 @@ pub use host::{
     html_auto_directionality_root,
 };
 pub use host::{
-    HostElementSnapshot, ShadowRootBindingSnapshot, ShadowRootInclusion, ShadowRootInit,
-    ShadowRootKind, ShadowRootMarkupProfile, ShadowRootRegistryAttributePolicy, SvgUseInstance,
+    HostElementSnapshot, LabelAssociation, ShadowRootBindingSnapshot, ShadowRootInclusion,
+    ShadowRootInit, ShadowRootKind, ShadowRootMarkupProfile, ShadowRootRegistryAttributePolicy,
+    SvgUseInstance,
 };
 pub use html_serialization::{
     HtmlEmbeddedDocument, HtmlEmbeddedDocumentProvider, HtmlInsertionPoint, HtmlSerializationError,
@@ -2026,12 +2027,43 @@ mod tests {
         assert!(host.append_child(optgroup, nested_optgroup));
         assert!(host.append_child(nested_optgroup, nested_optgroup_option));
 
+        let selectedcontent = host.create_element("selectedcontent");
+        let cloned_optgroup = host.create_element("optgroup");
+        let cloned_option = host.create_element("option");
+        assert!(host.set_attribute(div_option, "selected", ""));
+        assert!(host.set_attribute(cloned_option, "selected", ""));
+        assert!(host.append_child(child_select, selectedcontent));
+        assert!(host.append_child(selectedcontent, cloned_optgroup));
+        assert!(host.append_child(cloned_optgroup, cloned_option));
+        assert_eq!(host.optgroup_nearest_ancestor_select(cloned_optgroup), None);
+        assert_eq!(
+            host.select_selected_option_elements(child_select),
+            [div_option]
+        );
+
+        let foreign_selectedcontent = host
+            .create_element_ns(Some("urn:selectedcontent-test"), "selectedcontent")
+            .unwrap();
+        let foreign_wrapper_option = host.create_element("option");
+        assert!(host.append_child(child_select, foreign_selectedcontent));
+        assert!(host.append_child(foreign_selectedcontent, foreign_wrapper_option));
+
         assert!(host.select_option_elements(parent_select).is_empty());
         assert_eq!(
             host.select_option_elements(child_select),
-            vec![normal_option, div_option, optgroup_option]
+            vec![
+                normal_option,
+                div_option,
+                optgroup_option,
+                foreign_wrapper_option
+            ]
         );
-        for option in [normal_option, div_option, optgroup_option] {
+        for option in [
+            normal_option,
+            div_option,
+            optgroup_option,
+            foreign_wrapper_option,
+        ] {
             assert_eq!(
                 host.option_nearest_ancestor_select(option),
                 Some(child_select)
@@ -2042,6 +2074,7 @@ mod tests {
             hr_option,
             datalist_option,
             nested_optgroup_option,
+            cloned_option,
         ] {
             assert_eq!(host.option_nearest_ancestor_select(option), None);
         }
@@ -2106,6 +2139,61 @@ mod tests {
             host.select_selected_option_elements(fragment_select),
             vec![fragment_second]
         );
+    }
+
+    #[test]
+    fn manual_slot_reassignment_signals_both_roots_without_distributing_foreign_nodes() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let mut make_slot = || {
+            let parent = host.create_element("section");
+            let mut init = ShadowRootInit::new("open");
+            init.set_slot_assignment("manual");
+            let root = host.attach_shadow_root_with_init(parent, init).unwrap();
+            let slot = host.create_element("slot");
+            assert!(host.append_child(root, slot));
+            (parent, slot)
+        };
+        let (first_host, first) = make_slot();
+        let (second_host, second) = make_slot();
+        let node = host.create_text_node("text");
+        assert!(host.append_child(first_host, node));
+        host.assign_nodes_to_slot(first, vec![node]);
+        assert_eq!(host.assigned_slot_for_node(node), Some(first));
+
+        let moved = host.assign_nodes_to_slot(second, vec![node]);
+        let slots = moved.slots();
+        assert_eq!(slots.changed_slots().len(), 2);
+        assert!(slots.changed_slots().contains(&first));
+        assert!(slots.changed_slots().contains(&second));
+        assert_eq!(slots.assignment_changes().len(), 1);
+        assert_eq!(slots.assignment_changes()[0].slot(), first);
+        assert_eq!(host.assigned_slot_for_node(node), None);
+        assert!(
+            host.assigned_nodes_for_slot_with_options(second, false)
+                .is_empty()
+        );
+
+        let repeated = host.assign_nodes_to_slot(second, vec![node, node]);
+        assert!(repeated.slots().changed_slots().is_empty());
+        assert!(host.append_child(second_host, node));
+        assert_eq!(host.assigned_slot_for_node(node), Some(second));
+    }
+
+    #[test]
+    fn manual_lists_do_not_signal_detached_or_named_slots() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let node = host.create_element("span");
+        let slot = host.create_element("slot");
+        let detached = host.assign_nodes_to_slot(slot, vec![node]);
+        assert!(detached.slots().changed_slots().is_empty());
+
+        let parent = host.create_element("div");
+        let root = host.attach_shadow_root(parent, "open").unwrap();
+        assert!(host.append_child(root, slot));
+        assert!(host.append_child(parent, node));
+        let cleared = host.assign_nodes_to_slot(slot, Vec::new());
+        assert!(cleared.slots().changed_slots().is_empty());
+        assert_eq!(host.assigned_slot_for_node(node), Some(slot));
     }
 
     #[test]

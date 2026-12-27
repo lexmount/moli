@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn svg_element_members_validate_native_receivers_before_argument_conversion() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-element-receivers.test/");
+    vm.eval("document.body.innerHTML = '<iframe></iframe>'")
+        .unwrap();
+    vm.eval(include_str!("svg_element_receivers.js")).unwrap();
+    assert_eq!(vm.eval("__uiEventResults.complete").unwrap(), "true");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "10638");
+    assert_eq!(
+        vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed))")
+            .unwrap(),
+        "[]"
+    );
+}
+
+#[test]
 fn svg_geometry_getters_validate_native_receivers_and_reflect_windowless_values() {
     let mut vm = new_storage_page_task_executor_test_vm("https://svg-geometry-receivers.test/");
     vm.eval("document.body.innerHTML = '<iframe></iframe>'")

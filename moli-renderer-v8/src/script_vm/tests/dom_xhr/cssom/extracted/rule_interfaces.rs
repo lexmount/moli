@@ -70,9 +70,8 @@ __snapshotRule.cssText;
         "a detached write updates the existing independent tree"
     );
     assert_eq!(
-        crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test()
-            .recursive_rule_snapshots,
-        0
+        crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test().rule_serializations,
+        3
     );
 }
 #[test]

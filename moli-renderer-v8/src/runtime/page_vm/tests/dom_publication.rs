@@ -412,8 +412,8 @@ async fn document_snapshot_and_layout_agree_on_marker_generation() {
                 let suppressed = host.dom_host().element_handle_by_id("suppressed").unwrap();
                 let native_style = pass.primary_style(native).unwrap();
                 let suppressed_style = pass.primary_style(suppressed).unwrap();
-                let native_marker = pass.pseudo_style(native, "marker").unwrap();
-                let suppressed_marker = pass.pseudo_style(suppressed, "marker").unwrap();
+                let native_marker = pass.pseudo_style(native, &style::selector_parser::PseudoElement::Marker).unwrap();
+                let suppressed_marker = pass.pseudo_style(suppressed, &style::selector_parser::PseudoElement::Marker).unwrap();
                 assert_ne!(native_marker.get_list().list_style_type, suppressed_marker.get_list().list_style_type);
                 assert_eq!(
                     marker_style_decision(&native_style, &suppressed_marker),

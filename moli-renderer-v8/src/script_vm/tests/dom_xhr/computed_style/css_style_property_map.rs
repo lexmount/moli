@@ -1,12 +1,76 @@
 use super::*;
 
 #[test]
+fn css_style_property_maps_reify_builtin_font_palettes() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-font-palette.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm.eval(include_str!("css_typed_font_palette.js")).unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["cases"].as_array().map(Vec::len), Some(225));
+}
+
+#[test]
 fn css_style_declarations_commit_before_custom_element_reactions() {
     let mut vm = new_parsed_test_vm("https://css-style-reactions.test/", "<!doctype html><body>");
     assert_eq!(
         vm.eval(include_str!("css_style_reactions.js")).unwrap(),
         "true"
     );
+}
+
+#[test]
+fn css_style_property_maps_reify_single_grid_line_identifiers() {
+    let mut vm = new_parsed_test_vm("https://typed-grid-lines.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const keyword = (value, name) => value instanceof CSSKeywordValue && value.value === name;
+  const el = document.createElement("div");
+  document.body.append(el);
+  const inline = el.attributeStyleMap;
+  const computed = el.computedStyleMap();
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(".test {}");
+  const rule = sheet.cssRules[0].styleMap;
+  for (const property of ["grid-row-start", "grid-row-end", "grid-column-start", "grid-column-end"]) {
+    if (!keyword(computed.get(property), "auto")) return property + " initial";
+    for (const [source, name] of [["AUTO", "auto"], ["a\\75 to", "auto"],
+                                   ["TrackName", "TrackName"], ["My\\ line", "My line"]]) {
+      const parsed = CSSStyleValue.parseAll(property, source);
+      if (parsed.length !== 1 || !keyword(parsed[0], name))
+        return property + " parse " + source;
+      rule.set(property, new CSSKeywordValue(name));
+      if (!keyword(rule.get(property), name)) return property + " rule " + source;
+      inline.set(property, rule.get(property));
+      if (!keyword(inline.get(property), name) || !keyword(computed.get(property), name))
+        return property + " read " + source;
+    }
+    for (const css of ["2", "span 2", "3 TrackName", "span TrackName"]) {
+      const value = CSSStyleValue.parse(property, css);
+      inline.set(property, value);
+      if (value.constructor !== CSSStyleValue || inline.get(property).constructor !== CSSStyleValue ||
+          computed.get(property).constructor !== CSSStyleValue)
+        return property + " compound " + css;
+    }
+    const before = el.style.cssText;
+    let error;
+    try { inline.set(property, new CSSKeywordValue("span")); } catch (e) { error = e; }
+    if (!(error instanceof TypeError) || el.style.cssText !== before) return property + " invalid";
+    inline.set(property, "var(--line, auto)");
+    if (!(inline.get(property) instanceof CSSUnparsedValue) ||
+        !keyword(computed.get(property), "auto"))
+      return property + " var";
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("grid lines should expose auto and standalone names as identifiers");
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -38,6 +102,51 @@ fn css_style_property_maps_defer_percentage_ranges_until_computed_values() {
 }
 
 #[test]
+fn css_style_property_maps_reject_math_for_opaque_values() {
+    let mut vm = new_parsed_test_vm("https://typed-math-writes.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.createElement("div");
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(".test {}");
+  const rule = sheet.cssRules[0];
+  const number = new CSSMathSum(2, 3);
+  const length = new CSSMathSum(CSS.px(2), CSS.em(1));
+  for (const [map, style] of [[el.attributeStyleMap, el.style], [rule.styleMap, rule.style]]) {
+    style.cssText = "color: red";
+    for (const [property, input] of [
+      ["grid-row-start", number], ["grid-row-end", number],
+      ["grid-column-start", number], ["grid-column-end", number],
+      ["aspect-ratio", number], ["object-position", length],
+    ]) {
+      map.set(property, String(input));
+      const opaque = map.get(property);
+      if (opaque.constructor !== CSSStyleValue)
+        return "expected opaque " + property;
+      map.set(property, opaque);
+      style.setProperty(property, "inherit", "important");
+      const before = style.cssText;
+      let error;
+      try { map.set(property, input); } catch (e) { error = e; }
+      if (!(error instanceof TypeError) || style.cssText !== before)
+        return JSON.stringify([property, "invalid write", before, style.cssText]);
+    }
+    map.set("width", length);
+    map.set("column-count", number);
+    if (!map.get("width").equals(length) || !map.get("column-count").equals(number))
+      return "numeric expression changed";
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("typed writes should require a numeric value for the whole property");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_style_property_maps_share_declarations_and_validate_native_types() {
     let mut vm = new_parsed_test_vm(
         "https://css-style-map.test/",
@@ -47,6 +156,20 @@ fn css_style_property_maps_share_declarations_and_validate_native_types() {
         vm.eval(include_str!("css_style_property_map.js")).unwrap(),
         "true"
     );
+}
+
+#[test]
+fn css_style_property_maps_reify_text_size_adjust_percentages() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-text-size-adjust.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm
+        .eval(include_str!("css_typed_text_size_adjust.js"))
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["cases"].as_array().map(Vec::len), Some(325));
 }
 
 #[test]
@@ -78,6 +201,18 @@ fn css_style_property_map_uses_the_backup_reaction_queue() {
 }
 
 #[test]
+fn css_style_property_maps_reify_numeric_column_count_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-column-count.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm.eval(include_str!("css_typed_column_count.js")).unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["cases"].as_array().map(Vec::len), Some(325));
+}
+
+#[test]
 fn css_style_property_maps_retain_precise_unit_inputs_until_replacement() {
     let mut vm = new_parsed_test_vm(
         "https://declared-units.test/",
@@ -87,4 +222,56 @@ fn css_style_property_maps_retain_precise_unit_inputs_until_replacement() {
         vm.eval(include_str!("css_declared_units.js")).unwrap(),
         "true"
     );
+}
+
+#[test]
+fn css_style_property_maps_reify_scoped_names_without_splitting_lists() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-scoped-names.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm.eval(include_str!("css_typed_scoped_names.js")).unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["cases"].as_array().map(Vec::len), Some(600));
+}
+
+#[test]
+fn typed_default_keywords_and_compound_values_retain_their_category() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-typed-default-keywords.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm
+        .eval(include_str!("css_typed_default_keywords.js"))
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]));
+    assert_eq!(result["checks"], 3788);
+}
+
+#[test]
+fn step_easings_distinguish_specified_keywords_from_computed_functions() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-typed-easings.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm.eval(include_str!("css_typed_easings.js")).unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]));
+    assert_eq!(result["checks"], 1047);
+}
+
+#[test]
+fn css_style_property_maps_reject_numeric_shorthand_writes_atomically() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-typed-shorthand-writes.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm
+        .eval(include_str!("css_typed_shorthand_writes.js"))
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]));
+    assert_eq!(result["checks"], 689);
 }

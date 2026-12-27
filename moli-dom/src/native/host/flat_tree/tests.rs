@@ -38,8 +38,16 @@ fn top_layer_tracks_popover_reopening_and_implicit_removal_alongside_dialogs() {
         Some(dialog)
     );
 
+    host.set_attribute(tip, "popover", "MANUAL");
+    host.set_attribute_ns(tip, Some("urn:test"), Some("x"), "popover", "auto");
+    assert_eq!(layer(&host), [dialog, tip]);
     host.set_attribute(tip, "popover", "auto");
     assert_eq!(layer(&host), [dialog]);
+    assert!(!host.is_in_top_layer(tip));
+    host.set_popover_open(tip, true);
+    assert!(host.remove_attribute_ns(tip, None, "popover"));
+    assert_eq!(layer(&host), [dialog]);
+    host.set_attribute(tip, "popover", "auto");
     host.set_popover_open(tip, true);
     assert!(host.append_child(other, tip));
     assert_eq!(layer(&host), [dialog]);

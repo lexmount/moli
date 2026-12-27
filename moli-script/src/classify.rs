@@ -127,31 +127,20 @@ fn classify_script_kind_from_attributes(
 }
 
 fn classify_script_kind_from_type(script_type: Option<&str>) -> ScriptKind {
-    let Some(raw_script_type) = script_type else {
-        return ScriptKind::Classic;
-    };
-
-    if raw_script_type.is_empty() {
-        return ScriptKind::Classic;
-    }
-
-    let script_type = trim_ascii_whitespace(raw_script_type);
-    if script_type.is_empty() {
-        // Current WPT script-type-and-language-js.html expects a whitespace-only
-        // type attribute not to execute, while a truly empty type remains classic.
-        return ScriptKind::DataBlock;
-    }
-
-    if is_javascript_mime_essence_for_script_type(script_type) {
-        return ScriptKind::Classic;
-    }
-
+    let script_type = script_type.unwrap_or_default();
     if script_type.eq_ignore_ascii_case("module") {
         return ScriptKind::Module;
     }
 
     if script_type.eq_ignore_ascii_case("importmap") {
         return ScriptKind::ImportMap;
+    }
+
+    // Only the JavaScript MIME type comparison strips surrounding ASCII whitespace.
+    if script_type.is_empty()
+        || is_javascript_mime_essence_exact(trim_ascii_whitespace(script_type))
+    {
+        return ScriptKind::Classic;
     }
 
     ScriptKind::DataBlock
@@ -170,11 +159,6 @@ fn classify_script_kind_from_language(language: Option<&str>) -> ScriptKind {
     } else {
         ScriptKind::DataBlock
     }
-}
-
-fn is_javascript_mime_essence_for_script_type(input: &str) -> bool {
-    let essence = trim_ascii_whitespace(input).to_ascii_lowercase();
-    moli_web_mime::is_javascript_mime_essence(&essence)
 }
 
 fn is_javascript_mime_essence_exact(input: &str) -> bool {

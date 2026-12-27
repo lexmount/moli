@@ -957,7 +957,7 @@ fn exec_command_delete_text_control(
         &[],
     );
     let runtime = unsafe { &mut *runtime_ptr };
-    let changed = runtime.set_input_value_from_user_edit(handle, &next_value);
+    let changed = runtime.set_input_value_from_user_edit(handle, &next_value, from..to);
     if changed {
         runtime.mark_text_control_change_pending(handle, &value);
     }

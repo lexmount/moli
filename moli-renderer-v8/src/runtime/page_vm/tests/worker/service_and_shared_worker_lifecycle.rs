@@ -609,8 +609,8 @@ async fn shared_worker_rejects_cross_origin_redirected_script() {
                 let outcome = page_vm.vm_mut().eval("globalThis.__sharedWorkerRedirectOutcome")?;
                 assert_eq!(
                     outcome,
-                    r#"["error","Event",false,false,true]"#,
-                    "redirected cross-origin script must fail with a plain Event"
+                    r#"["error","Event",true,false,true]"#,
+                    "redirected cross-origin script must fail with a cancelable Event"
                 );
                 anyhow::Ok(())
             })

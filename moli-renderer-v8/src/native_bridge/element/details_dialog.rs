@@ -106,7 +106,7 @@ pub(super) fn details_child_participates(
     }
     let Some(content) = scope
         .read(details)
-        .pseudo_computed_values("details-content")
+        .pseudo_computed_values(&style::selector_parser::PseudoElement::DetailsContent)
     else {
         return host.has_attribute(details, "open");
     };

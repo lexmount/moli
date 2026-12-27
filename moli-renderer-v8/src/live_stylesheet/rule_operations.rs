@@ -92,18 +92,16 @@ impl NativeStylesheetRule {
             None if matches!(self, Self::Css(CssRule::Style(_))) => &empty,
             None => return Err(CssRuleInsertError::HierarchyRequest),
         };
-        rules
-            .parse_rule_for_insert(
-                lock,
-                rule_text,
-                contents,
-                index,
-                containing_rule_types,
-                parse_relative_rule_type,
-                None,
-                AllowImportRules::No,
-            )
-            .map_err(Into::into)
+        rules.parse_rule_for_insert(
+            lock,
+            rule_text,
+            contents,
+            index,
+            containing_rule_types,
+            parse_relative_rule_type,
+            None,
+            AllowImportRules::No,
+        )
     }
 
     pub(crate) fn insert_child(
@@ -155,10 +153,7 @@ impl NativeStylesheetRule {
             .nested_rules(&lock.read())
             .ok_or(CssRuleInsertError::HierarchyRequest)?;
         let mut guard = lock.write();
-        children
-            .write_with(&mut guard)
-            .remove_rule(index)
-            .map_err(Into::into)
+        children.write_with(&mut guard).remove_rule(index)
     }
 
     pub(crate) fn replace_child(
@@ -372,11 +367,6 @@ pub(crate) fn parse_rule_selectors(
     context: &ParserContext<'_>,
     text: &str,
 ) -> Result<SelectorList<SelectorImpl>, CssRuleInsertError> {
-    // Keep the CSSOM terminal-pseudo check. Stylo handles the selector list,
-    // nesting and namespace validation in the destination context.
-    if moli_selector::selector_list_has_invalid_terminal_pseudo_element_chain(text) {
-        return Err(CssRuleInsertError::Syntax);
-    }
     let selector_parser = SelectorParser {
         stylesheet_origin: context.stylesheet_origin,
         namespaces: &context.namespaces,

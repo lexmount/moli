@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn attribute_and_adjacent_methods_check_receivers_and_arguments_across_realms() {
+    let mut vm = new_parsed_test_vm(
+        "https://element-extended-bindings.test/",
+        "<!doctype html><iframe id=child></iframe>",
+    );
+    let result = vm
+        .eval(include_str!(
+            "../../../../tests/fixtures/attribute-node-arguments.js"
+        ))
+        .expect("Element argument matrix should complete");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "2208");
+    assert_eq!(
+        result,
+        "true",
+        "{}",
+        vm.eval("JSON.stringify(__uiEventResults.rows.filter(row => !row.passed))")
+            .unwrap()
+    );
+}
+
+#[test]
 fn failed_child_node_conversion_does_not_adopt_earlier_arguments() {
     let mut vm = new_parsed_test_vm(
         "https://child-node-throwing-tail.test/base.html",
@@ -68,6 +89,48 @@ fn child_node_empty_variadic_operations_only_remove_for_replace_with() {
         )
         .expect("compare zero-argument ChildNode mutation records");
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn html_and_child_replacement_preserve_ranges_and_custom_element_reaction_order() {
+    let mut vm = new_parsed_test_vm(
+        "https://bulk-child-removal-boundaries.test/",
+        "<!doctype html><iframe id=child></iframe>",
+    );
+    let result = vm
+        .eval(include_str!(
+            "../../../../tests/fixtures/bulk-child-removal-boundaries.js"
+        ))
+        .expect("bulk child removal boundary matrix should complete");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "16");
+    assert_eq!(
+        result,
+        "true",
+        "{}",
+        vm.eval("JSON.stringify(__uiEventResults.rows.filter(row => !row.passed))")
+            .unwrap(),
+    );
+}
+
+#[test]
+fn text_content_replacement_keeps_prior_independent_observer_records() {
+    let mut vm = new_parsed_test_vm(
+        "https://bulk-child-removal-record-history.test/",
+        "<!doctype html><iframe id=child></iframe>",
+    );
+    let result = vm
+        .eval(include_str!(
+            "../../../../tests/fixtures/bulk-child-removal-record-history.js"
+        ))
+        .expect("bulk child removal record history matrix should complete");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "8");
+    assert_eq!(
+        result,
+        "true",
+        "{}",
+        vm.eval("JSON.stringify(__uiEventResults.rows.filter(row => !row.passed))")
+            .unwrap(),
+    );
 }
 
 #[test]

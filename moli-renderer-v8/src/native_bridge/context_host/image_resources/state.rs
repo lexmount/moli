@@ -34,6 +34,9 @@ pub(in crate::native_bridge::context_host) struct ImageResourceStore {
 
 struct ImageResourceSlot {
     identity: ImageResourceRequestIdentity,
+    // Changing sizes=auto can change the presentation of the same bytes.
+    // Keep the fetch/decode identity and the available-image index immutable.
+    density: f64,
     state: ImageResourceState,
     scanned_preload: Option<SharedScannedImagePreloadLoad>,
 }
@@ -44,6 +47,7 @@ enum ImageResourceState {
         descriptor: ImageResponseDescriptor,
         inbox: Arc<DecodeInbox>,
         layout_size_ready: bool,
+        renderable: bool,
     },
     Ready(Arc<ReadyImageResource>),
     Failed,
@@ -112,10 +116,7 @@ impl ImageResourceSlot {
         };
         Some(LayoutImage {
             source: resource.render_source().cloned(),
-            size: LayoutImageSize::from_descriptor(
-                &resource.descriptor,
-                self.identity.request_key.density(),
-            ),
+            size: LayoutImageSize::from_descriptor(&resource.descriptor, self.density),
         })
     }
 }
@@ -127,8 +128,17 @@ pub(super) struct ReadyImageResource {
 
 enum ReadySource {
     MetadataOnly,
-    CanvasOnly(Arc<ImageSource>),
+    DecodeOnly(Arc<ImageSource>),
     Renderable(Arc<ImageSource>),
+}
+
+impl ReadySource {
+    fn decode_only(source: Arc<ImageSource>) -> Self {
+        if let ImageSource::Raster(raster) = source.as_ref() {
+            raster.encoded.request_parking();
+        }
+        Self::DecodeOnly(source)
+    }
 }
 
 impl ReadyImageResource {
@@ -142,10 +152,17 @@ impl ReadyImageResource {
         }
     }
 
+    pub(super) fn decode_source(&self) -> Option<&Arc<ImageSource>> {
+        match &self.source {
+            ReadySource::Renderable(source) | ReadySource::DecodeOnly(source) => Some(source),
+            ReadySource::MetadataOnly => None,
+        }
+    }
+
     pub(super) fn render_source(&self) -> Option<&Arc<ImageSource>> {
         match &self.source {
             ReadySource::Renderable(source) => Some(source),
-            ReadySource::MetadataOnly | ReadySource::CanvasOnly(_) => None,
+            ReadySource::MetadataOnly | ReadySource::DecodeOnly(_) => None,
         }
     }
 
@@ -329,6 +346,7 @@ impl ImageResourceStore {
         self.slots.insert(
             element,
             ImageResourceSlot {
+                density: identity.request_key.density(),
                 identity,
                 state,
                 scanned_preload: None,
@@ -359,6 +377,24 @@ impl ImageResourceStore {
         Some(&self.slots.get(&element)?.identity)
     }
 
+    pub(super) fn selection(
+        &self,
+        element: DomHandle,
+    ) -> Option<(&ImageResourceRequestIdentity, f64)> {
+        let slot = self.slots.get(&element)?;
+        Some((&slot.identity, slot.density))
+    }
+
+    pub(super) fn set_density(&mut self, element: DomHandle, density: f64) {
+        let Some(slot) = self.slots.get_mut(&element) else {
+            return;
+        };
+        slot.density = density;
+        if matches!(slot.state, ImageResourceState::Ready(_)) {
+            self.update_binding(element);
+        }
+    }
+
     pub(super) fn claim_scanned_preload(
         &mut self,
         element: DomHandle,
@@ -377,6 +413,7 @@ impl ImageResourceStore {
         &mut self,
         identity: &ImageResourceRequestIdentity,
         descriptor: ImageResponseDescriptor,
+        renderable: bool,
     ) -> Option<Weak<DecodeInbox>> {
         let slot = self.slots.get_mut(&identity.element)?;
         if slot.identity != *identity || !matches!(slot.state, ImageResourceState::Pending) {
@@ -391,6 +428,7 @@ impl ImageResourceStore {
             descriptor,
             inbox,
             layout_size_ready: false,
+            renderable,
         };
         Some(sender)
     }
@@ -474,31 +512,35 @@ impl ImageResourceStore {
         true
     }
 
-    pub(super) fn complete_metadata(
+    /// Keep the response available for explicit decode() without enabling
+    /// paint. If the resident budget is full, the caller queues the same
+    /// input for admission on a worker before publishing a load event.
+    pub(super) fn try_complete_metadata(
         &mut self,
         identity: &ImageResourceRequestIdentity,
-        descriptor: ImageResponseDescriptor,
-        encoded: crate::resource::EncodedImage,
+        descriptor: &ImageResponseDescriptor,
+        encoded: &crate::resource::EncodedImage,
     ) -> bool {
-        // Even metadata-only pages can draw a local data image. Keep the
-        // accepted response on the normal source path. Re-parsing src at
-        // draw time could bypass the request's failure or its pixel budget.
         let source = match descriptor.decode_metadata {
-            super::ImageDecodeMetadata::Raster(metadata)
-                if identity.request_key.url().starts_with("data:") =>
-            {
-                crate::resource::raster_cache::RasterSource::try_resident(
+            super::ImageDecodeMetadata::Raster(metadata) => {
+                let Some(raster) = crate::resource::raster_cache::RasterSource::try_resident(
                     self.decode.cache(),
                     &encoded.payload,
                     metadata,
-                )
-                .map_or(ReadySource::MetadataOnly, |raster| {
-                    ReadySource::CanvasOnly(Arc::new(ImageSource::Raster(raster)))
-                })
+                ) else {
+                    return false;
+                };
+                ReadySource::decode_only(Arc::new(ImageSource::Raster(raster)))
             }
-            _ => ReadySource::MetadataOnly,
+            super::ImageDecodeMetadata::Svg(_) => ReadySource::MetadataOnly,
         };
-        self.complete_ready(identity, ReadyImageResource { descriptor, source })
+        self.complete_ready(
+            identity,
+            ReadyImageResource {
+                descriptor: descriptor.clone(),
+                source,
+            },
+        )
     }
 
     pub(super) fn complete_decode(
@@ -506,15 +548,34 @@ impl ImageResourceStore {
         identity: &ImageResourceRequestIdentity,
         ready: Arc<ImageSource>,
     ) -> bool {
-        let descriptor = match self.slots.get(&identity.element) {
-            Some(ImageResourceSlot {
-                identity: current,
-                state: ImageResourceState::DecodeQueued { descriptor, .. },
-                ..
-            }) if current == identity => descriptor.clone(),
-            _ => return false,
+        let Some(ImageResourceSlot {
+            identity: current,
+            state:
+                ImageResourceState::DecodeQueued {
+                    descriptor,
+                    renderable,
+                    ..
+                },
+            ..
+        }) = self.slots.get(&identity.element)
+        else {
+            return false;
         };
-        self.complete_ready(identity, ReadyImageResource::renderable(descriptor, ready))
+        if current != identity {
+            return false;
+        }
+        let source = if *renderable {
+            ReadySource::Renderable(ready)
+        } else {
+            ReadySource::decode_only(ready)
+        };
+        self.complete_ready(
+            identity,
+            ReadyImageResource {
+                descriptor: descriptor.clone(),
+                source,
+            },
+        )
     }
 
     /// Once Fetch has returned bytes, a URL hit may belong to a different
@@ -629,12 +690,13 @@ impl ImageResourceStore {
         if !local_data && url.scheme() != "file" && (!readable || !origin.same_origin_url(&url)) {
             return None;
         }
-        let density = slot.identity.request_key.density();
+        let density = slot.density;
         let density = if density > 0.0 { density } else { 1.0 };
         Some(CanvasImageSource {
             source: match &resource.source {
-                ReadySource::CanvasOnly(source) | ReadySource::Renderable(source) => source.clone(),
-                ReadySource::MetadataOnly => return None,
+                ReadySource::Renderable(source) => source.clone(),
+                ReadySource::DecodeOnly(source) if local_data => source.clone(),
+                _ => return None,
             },
             metadata: resource.descriptor.decode_metadata,
             density,
@@ -691,10 +753,7 @@ impl ImageResourceStore {
         else {
             return None;
         };
-        Some(LayoutImageSize::from_descriptor(
-            descriptor,
-            slot.identity.request_key.density(),
-        ))
+        Some(LayoutImageSize::from_descriptor(descriptor, slot.density))
     }
 
     pub(super) fn intrinsic_dimensions(&self, element: DomHandle) -> Option<(f32, f32)> {
@@ -706,7 +765,7 @@ impl ImageResourceStore {
         let ImageResourceState::Ready(resource) = &slot.state else {
             return None;
         };
-        let density = slot.identity.request_key.density();
+        let density = slot.density;
         let (width, height) = match resource.descriptor.decode_metadata {
             super::ImageDecodeMetadata::Raster(_) => {
                 intrinsic_dimensions(&resource.descriptor, density)
@@ -1085,6 +1144,37 @@ mod tests {
     }
 
     #[test]
+    fn metadata_completion_allows_immediate_parking_without_reading_pixels() {
+        use moli_parkable_image::{ParkableImageManager, ParkableImagePolicy};
+        let manager = ParkableImageManager::new(
+            Some(moli_disk_pool::DiskPool::new(None).unwrap()),
+            ParkableImagePolicy {
+                min_size_to_park: 1,
+                ..Default::default()
+            },
+        );
+        let image = moli_image::RgbaImage::try_new(1, 1, vec![255; 4]).unwrap();
+        let bytes = moli_image::encode_png(&image).unwrap().bytes;
+        let encoded =
+            crate::resource::EncodedImage::uncached(manager.from_frozen_bytes(bytes.clone()));
+        let request = identity(11, 1, 10, 0, "https://example.test/first.png");
+        let mut store = ImageResourceStore::default();
+        store.begin(request.clone());
+        assert!(store.try_complete_metadata(&request, &one_pixel_descriptor(), &encoded));
+        // The page thread only schedules the write.
+        assert_eq!(manager.diagnostics().parked_count, 0);
+        manager.park_images();
+        assert_eq!(manager.diagnostics().parked_count, 1);
+        let resource = store.ready(request.element).unwrap();
+        assert!(resource.render_source().is_none());
+        let ImageSource::Raster(source) = resource.decode_source().unwrap().as_ref() else {
+            panic!("expected raster input");
+        };
+        assert_eq!(&*source.encoded.decode_snapshot().unwrap(), &bytes[..]);
+        assert_eq!(manager.diagnostics().retained_memory_bytes, 0);
+    }
+
+    #[test]
     fn first_decode_exposes_layout_metrics_without_publishing_pixels() {
         let mut store = ImageResourceStore::default();
         let request = identity(11, 1, 10, 0, "https://example.test/first.png");
@@ -1097,7 +1187,7 @@ mod tests {
         );
         assert!(store.layout_size(element).is_none());
         store
-            .mark_decode_queued(&request, one_pixel_descriptor())
+            .mark_decode_queued(&request, one_pixel_descriptor(), true)
             .unwrap();
 
         let stale = identity(11, 2, 10, 0, "https://example.test/other.png");
@@ -1133,7 +1223,7 @@ mod tests {
         let pixels = moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap();
         store.begin(first.clone());
         store
-            .mark_decode_queued(&first, one_pixel_descriptor())
+            .mark_decode_queued(&first, one_pixel_descriptor(), true)
             .unwrap();
         assert!(store.complete_decode(
             &first,
@@ -1182,7 +1272,7 @@ mod tests {
         store.begin(next.clone());
         check_display(&store);
         let route = store
-            .mark_decode_queued(&next, one_pixel_descriptor())
+            .mark_decode_queued(&next, one_pixel_descriptor(), true)
             .unwrap();
         store.publish_layout_size(next.element, next.sequence);
         check_display(&store);

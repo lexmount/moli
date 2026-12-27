@@ -43,21 +43,20 @@ pub(crate) use global_scope::{
     get_worker_state, park_worker_message_port_task, queue_worker_font_task,
     register_worker_blob_read_task, register_worker_broadcast_channel_wrapper,
     register_worker_message_port_wrapper, register_worker_storage_task,
-    register_worker_webcrypto_task, register_worker_websocket, reserve_nested_worker_context,
-    send_worker_websocket_binary, send_worker_websocket_blob, send_worker_websocket_text,
-    service_worker_runtime_identity, start_worker_font_face_fetch, start_worker_message_port_tasks,
-    try_worker_xhr_abort_callback, try_worker_xhr_reschedule_timeout_after_timeout_change,
-    try_worker_xhr_send_callback, worker_allows_eval_code_generation_by_csp,
-    worker_allows_trusted_type_policy_name, worker_allows_trusted_types_eval,
-    worker_allows_wasm_code_generation_by_csp, worker_broadcast_channel_registry,
-    worker_broadcast_channel_storage_key, worker_broadcast_channel_wake_sender,
-    worker_broadcast_channel_wrapper, worker_current_script_url, worker_global_is_closed,
-    worker_global_origin, worker_message_port_registry, worker_message_port_wake_sender,
-    worker_message_port_wrapper, worker_notification_permission_state,
-    worker_opfs_directory_iterator_registry, worker_opfs_handle_registry,
-    worker_realm_secure_context_available, worker_service_worker_control_state, worker_storage_key,
-    worker_storage_partition_identity, worker_termination_requested,
-    worker_trusted_types_for_script_requirements,
+    register_worker_webcrypto_task, register_worker_websocket, send_worker_websocket_binary,
+    send_worker_websocket_blob, send_worker_websocket_text, service_worker_runtime_identity,
+    start_worker_font_face_fetch, start_worker_message_port_tasks, try_worker_xhr_abort_callback,
+    try_worker_xhr_reschedule_timeout_after_timeout_change, try_worker_xhr_send_callback,
+    worker_allows_eval_code_generation_by_csp, worker_allows_trusted_type_policy_name,
+    worker_allows_trusted_types_eval, worker_allows_wasm_code_generation_by_csp,
+    worker_broadcast_channel_registry, worker_broadcast_channel_storage_key,
+    worker_broadcast_channel_wake_sender, worker_broadcast_channel_wrapper,
+    worker_current_script_url, worker_global_is_closed, worker_global_origin,
+    worker_message_port_registry, worker_message_port_wake_sender, worker_message_port_wrapper,
+    worker_notification_permission_state, worker_opfs_directory_iterator_registry,
+    worker_opfs_handle_registry, worker_realm_secure_context_available,
+    worker_service_worker_control_state, worker_storage_key, worker_storage_partition_identity,
+    worker_termination_requested, worker_trusted_types_for_script_requirements,
 };
 pub(crate) use global_scope::{cancel_worker_scheduler_task, queue_worker_scheduler_task};
 pub(crate) use handle::WorkerMessage;
@@ -75,7 +74,10 @@ pub(crate) use module_mime::{
     ensure_worker_css_module_mime, ensure_worker_json_module_mime, ensure_worker_wasm_module_mime,
 };
 pub(crate) use module_runtime::worker_wasm_instance_for_namespace;
-pub(crate) use script_loading::{WorkerScriptCsp, ensure_worker_script_redirect_chain_same_origin};
+pub(crate) use script_loading::{
+    LoadedWorkerScript, WorkerScriptCsp, dedicated_worker_script_request,
+    ensure_worker_script_redirect_chain_same_origin,
+};
 pub(crate) use script_mime::{
     ensure_worker_script_mime_acceptable, worker_response_has_webassembly_mime,
 };

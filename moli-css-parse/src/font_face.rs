@@ -1,39 +1,58 @@
 use cssparser::{Parser, Token};
 use style::{
-    font_face::Source,
+    context::QuirksMode,
+    font_face::{Source, SourceList},
+    moli_declaration_block::author_rule_context,
     moli_font_face::{parse_font_face_source_list, supports_font_source},
     parser::Parse,
     properties::{CSSWideKeyword, shorthands::font},
-    stylesheets::CssRuleType,
+    servo_arc::Arc,
+    stylesheets::{CssRuleType, UrlExtraData},
     values::{computed::font::SingleFontFamily, specified::font::FontFamily},
 };
 
-use style_traits::ToCss;
+use url::Url;
 
 use crate::{FontSelectionCapabilities, stylo_stylesheet::with_descriptor_declaration_context};
-
-pub use style::moli_font_face::{CssFontFace, normalize_font_face_src, parse_font_faces};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CssFontSource {
     Local(String),
-    Url(String),
+    Url(Arc<Url>),
 }
 
-/// Parse font sources in fallback order, leaving URL resolution to the caller.
-pub fn parse_font_face_sources(source: &str) -> Option<Vec<CssFontSource>> {
-    let sources = parse_font_face_source_list(source)?;
-    Some(
+impl CssFontSource {
+    /// Preserve local fallbacks and share the parser's resolved URLs, including
+    /// large data URLs, until a source is selected for a request.
+    pub fn from_source_list(sources: &SourceList, allow_url: impl Fn(&Url) -> bool) -> Vec<Self> {
         sources
             .0
-            .into_iter()
+            .iter()
             .filter_map(|source| match source {
-                Source::Local(name) => Some(CssFontSource::Local(name.name.to_string())),
-                Source::Url(source) => supports_font_source(&source)
-                    .then(|| CssFontSource::Url(source.url.as_specified_str().to_owned())),
+                Source::Local(name) => Some(Self::Local(name.name.to_string())),
+                Source::Url(source) if supports_font_source(source) => {
+                    let url = source.url.url()?;
+                    allow_url(url).then(|| Self::Url(url.clone()))
+                }
+                Source::Url(_) => None,
             })
-            .collect(),
-    )
+            .collect()
+    }
+}
+
+/// Parse a FontFace constructor's sources against its creation-time base.
+/// An invalid URL is an unavailable fallback, not a syntax error.
+pub fn parse_font_face_sources(source: &str, base_url: Option<Url>) -> Option<Vec<CssFontSource>> {
+    let sources = if let Some(base_url) = base_url {
+        let data = UrlExtraData::from(base_url);
+        let context = author_rule_context(&data, QuirksMode::NoQuirks, CssRuleType::FontFace);
+        Parser::new(source)
+            .parse_entirely(|input| SourceList::parse(&context, input))
+            .ok()?
+    } else {
+        parse_font_face_source_list(source)?
+    };
+    Some(CssFontSource::from_source_list(&sources, |_| true))
 }
 
 /// A decoded family name or a generic selected by the CSS parser. Quoting a
@@ -62,16 +81,6 @@ pub fn font_family_name_key(name: &str) -> String {
                 .unwrap_or(character)
         })
         .collect()
-}
-
-#[derive(Clone, Debug)]
-pub struct CssFontShorthand {
-    pub family_css: String,
-    pub families: Vec<CssFontFamily>,
-    pub size: String,
-    pub style: String,
-    pub weight: String,
-    pub stretch: String,
 }
 
 fn font_longhands(value: &str) -> Option<font::Longhands> {
@@ -109,20 +118,7 @@ fn families(family: &FontFamily) -> Vec<CssFontFamily> {
         .collect()
 }
 
-/// CSS text projection for callers that need the individual longhands.
-pub fn parse_font_shorthand(value: &str) -> Option<CssFontShorthand> {
-    let font = font_longhands(value)?;
-    Some(CssFontShorthand {
-        families: families(&font.font_family),
-        family_css: font.font_family.to_css_string(),
-        size: font.font_size.to_css_string(),
-        style: font.font_style.to_css_string(),
-        weight: font.font_weight.to_css_string(),
-        stretch: font.font_width.to_css_string(),
-    })
-}
-
-pub fn font_load_query_contains_css_wide_keyword(query: &str) -> bool {
+fn font_load_query_contains_css_wide_keyword(query: &str) -> bool {
     let mut input = Parser::new(query);
     while let Ok(token) = input.next() {
         if let Token::Ident(value) = token
@@ -163,33 +159,24 @@ pub fn parse_font_load_query(query: &str) -> Option<FontLoadQuery> {
     })
 }
 
-pub fn font_load_query_is_valid(query: &str) -> bool {
-    parse_font_load_query(query).is_some()
-}
-
-/// Return the last fallback family of a shorthand or standalone family list.
-pub fn font_load_query_family(query: &str) -> Option<String> {
-    let FontFamily::Values(values) =
-        font_longhands(query)
-            .map(|font| font.font_family)
-            .or_else(|| {
-                with_descriptor_declaration_context(CssRuleType::Style, |context| {
-                    Parser::new(query)
-                        .parse_entirely(|input| FontFamily::parse(context, input))
-                        .ok()
-                })
-            })?
-    else {
-        return None;
-    };
-    Some(match values.list.last()? {
-        SingleFontFamily::FamilyName(name) => name.name.to_string(),
-        SingleFontFamily::Generic(generic) => generic.to_css_string(),
-    })
-}
-
 #[cfg(test)]
 mod tests {
+    use super::{
+        CssFontFamily, FontLoadQuery, FontSelectionCapabilities,
+        font_load_query_contains_css_wide_keyword, parse_font_load_query,
+    };
+    use style::{
+        moli_font_face::parse_font_face_source_list, values::computed::font::GenericFontFamily,
+    };
+    use style_traits::ToCss;
+
+    fn authored_families(query: &str) -> Vec<CssFontFamily> {
+        let Some(FontLoadQuery::Authored { families, .. }) = parse_font_load_query(query) else {
+            panic!("expected an authored font query: {query}")
+        };
+        families
+    }
+
     #[test]
     fn font_name_keys_follow_chromium_case_folding_without_expansion_or_normalization() {
         use super::font_family_name_key;
@@ -222,24 +209,53 @@ mod tests {
         }
     }
 
+    fn parse_sources(source: &str) -> Option<Vec<super::CssFontSource>> {
+        super::parse_font_face_sources(
+            source,
+            Some(url::Url::parse("https://example.test/css/").unwrap()),
+        )
+    }
+
+    fn font_url(path: &str) -> super::CssFontSource {
+        super::CssFontSource::Url(style::servo_arc::Arc::new(
+            url::Url::parse(&format!("https://example.test/css/{path}")).unwrap(),
+        ))
+    }
+
+    #[test]
+    fn font_sources_resolve_once_and_skip_invalid_urls_without_rejecting_the_list() {
+        use super::*;
+        assert_eq!(
+            parse_sources(r#"url(""), url("http://["), local(First), url("fonts/A B.woff")"#),
+            Some(vec![
+                CssFontSource::Local("First".into()),
+                font_url("fonts/A%20B.woff")
+            ])
+        );
+        assert_eq!(parse_sources(r#"url("http://[")"#), Some(vec![]));
+        assert_eq!(
+            parse_font_face_sources("url(no-base), url(https://example.test/css/absolute)", None),
+            Some(vec![font_url("absolute")])
+        );
+    }
+
     #[test]
     fn font_sources_preserve_local_names_and_supported_url_fallback_order() {
         use super::*;
         assert_eq!(
-            parse_font_face_sources(
+            parse_sources(
                 "local(Missing Font), url(bad) format('unsupported'), url(good.woff2) format('woff2')"
             ),
             Some(vec![
                 CssFontSource::Local("Missing Font".into()),
-                CssFontSource::Url("good.woff2".into())
+                font_url("good.woff2")
             ])
         );
-        assert!(parse_font_face_sources("not a source").is_none());
+        assert!(parse_sources("not a source").is_none());
     }
 
     #[test]
     fn font_sources_accept_legacy_variable_formats_and_keep_unknown_fallbacks() {
-        use super::*;
         for format in [
             "woff-variations",
             "woff2-variations",
@@ -247,23 +263,22 @@ mod tests {
             "opentype-variations",
         ] {
             assert_eq!(
-                parse_font_face_sources(&format!("url(variable) format('{format}')")),
-                Some(vec![CssFontSource::Url("variable".into())]),
+                parse_sources(&format!("url(variable) format('{format}')")),
+                Some(vec![font_url("variable")]),
             );
         }
         assert_eq!(
-            parse_font_face_sources(
+            parse_sources(
                 "url(unknown) format('svg-variations'), url(empty) format(), url(fallback) format('woff2')"
             ),
-            Some(vec![CssFontSource::Url("fallback".into())]),
+            Some(vec![font_url("fallback")]),
         );
     }
 
     #[test]
     fn font_sources_filter_hints_using_renderer_capabilities() {
-        use super::*;
         assert_eq!(
-            parse_font_face_sources(
+            parse_sources(
                 r#"url(legacy) format('embedded-opentype'),
                    url(svg-color) format(woff2) tech(variations, color-svg),
                    url("fonts/Variable Font.woff2") format(WOFF2) tech(variations, features-opentype),
@@ -271,52 +286,53 @@ mod tests {
                    url(fallback) format("OTF")"#
             ),
             Some(vec![
-                CssFontSource::Url("fonts/Variable Font.woff2".into()),
-                CssFontSource::Url("aat.woff2".into()),
-                CssFontSource::Url("fallback".into()),
+                font_url("fonts/Variable Font.woff2"),
+                font_url("aat.woff2"),
+                font_url("fallback"),
             ])
         );
     }
 
     #[test]
     fn font_shorthand_distinguishes_quoted_and_escaped_generic_keywords() {
-        use super::{CssFontFamily, parse_font_shorthand};
-        use style::values::computed::font::GenericFontFamily;
         for keyword in ["serif", "SeRiF", r"s\65 rif"] {
-            let font = parse_font_shorthand(&format!("16px {keyword}")).unwrap();
-            assert_eq!(
-                font.families,
-                [CssFontFamily::Generic(GenericFontFamily::Serif)]
-            );
+            let families = authored_families(&format!("16px {keyword}"));
+            assert_eq!(families, [CssFontFamily::Generic(GenericFontFamily::Serif)]);
         }
         for name in [r#""serif""#, r#""s\65 rif""#, "Named serif"] {
-            let font = parse_font_shorthand(&format!("16px {name}")).unwrap();
+            let families = authored_families(&format!("16px {name}"));
             let expected = if name == "Named serif" {
                 "Named serif"
             } else {
                 "serif"
             };
-            assert_eq!(font.families, [CssFontFamily::Named(expected.into())]);
+            assert_eq!(families, [CssFontFamily::Named(expected.into())]);
         }
     }
 
     #[test]
     fn font_shorthand_uses_stylo_validation_and_keeps_all_families() {
-        let font =
-            super::parse_font_shorthand("italic bold 10.5px/1.2 \"A B\", Another Face, serif")
-                .unwrap();
+        let query = r#"italic bold 10.5px/1.2 "A B", Another Face, serif"#;
+        let Some(FontLoadQuery::Authored {
+            families,
+            selection,
+        }) = parse_font_load_query(query)
+        else {
+            panic!("font shorthand should parse");
+        };
         assert_eq!(
-            font.families,
+            families,
             [
-                super::CssFontFamily::Named("A B".into()),
-                super::CssFontFamily::Named("Another Face".into()),
-                super::CssFontFamily::Generic(
-                    style::values::computed::font::GenericFontFamily::Serif
-                ),
+                CssFontFamily::Named("A B".into()),
+                CssFontFamily::Named("Another Face".into()),
+                CssFontFamily::Generic(GenericFontFamily::Serif),
             ]
         );
-        assert_eq!(font.size, "10.5px");
-        assert_eq!(font.style, "italic");
+        assert_eq!(super::absolute_font_size_px(query), Some(10.5));
+        assert_eq!(
+            selection,
+            FontSelectionCapabilities::single(700., 100., 14.)
+        );
         for invalid in [
             "",
             "12px",
@@ -325,62 +341,27 @@ mod tests {
             "12px serif; color:red",
             "12px serif !important",
         ] {
-            assert!(super::parse_font_shorthand(invalid).is_none(), "{invalid}");
+            assert!(parse_font_load_query(invalid).is_none(), "{invalid}");
         }
     }
-    use super::{
-        font_load_query_contains_css_wide_keyword, font_load_query_family,
-        font_load_query_is_valid, normalize_font_face_src, parse_font_faces,
-    };
 
     #[test]
-    fn font_face_parser_uses_cssparser_rule_boundaries() {
-        let entries = parse_font_faces(
-            r#"
-            .ignored { content: "@font-face { font-family: Bad; src: url(bad.woff2); }"; }
-            @font-face {
-                font-family: "A; B";
-                src: url("data:font/woff2;base64;a;b");
-            }
-            @FONT-FACE {
-                font-family: CaseFace;
-                src: local("Case Face");
-            }
-            "#,
-        );
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].family, "A; B");
-        assert_eq!(entries[0].source, r#"url("data:font/woff2;base64;a;b")"#);
-        assert_eq!(entries[1].family, "CaseFace");
-        assert_eq!(entries[1].source, r#"local("Case Face")"#);
-    }
-
-    #[test]
-    fn font_face_parser_filters_invalid_and_incomplete_faces() {
-        let entries = parse_font_faces(
-            r#"
-            @font-face { font-family: serif; src: url(generic.woff2); }
-            @font-face { font-family: MissingSource; }
-            @font-face { src: url(missing-family.woff2); }
-            @font-face { font-family: Valid; src: url(valid.woff2); }
-            "#,
-        );
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].family, "Valid");
-        assert_eq!(entries[0].source, r#"url("valid.woff2")"#);
-    }
-
-    #[test]
-    fn font_face_src_normalizer_quotes_unquoted_urls() {
-        assert_eq!(
-            normalize_font_face_src("local(STIXGeneral), url(/stixfonts/STIXGeneral.otf)")
-                .as_deref(),
-            Some(r#"local(STIXGeneral), url("/stixfonts/STIXGeneral.otf")"#)
-        );
-        assert_eq!(
-            normalize_font_face_src("url(http://foo/bar/font.ttf)").as_deref(),
-            Some(r#"url("http://foo/bar/font.ttf")"#)
-        );
+    fn font_face_source_list_quotes_unquoted_urls() {
+        for (source, expected) in [
+            (
+                "local(STIXGeneral), url(/stixfonts/STIXGeneral.otf)",
+                r#"local(STIXGeneral), url("/stixfonts/STIXGeneral.otf")"#,
+            ),
+            (
+                "url(http://foo/bar/font.ttf)",
+                r#"url("http://foo/bar/font.ttf")"#,
+            ),
+        ] {
+            assert_eq!(
+                parse_font_face_source_list(source).unwrap().to_css_string(),
+                expected
+            );
+        }
     }
 
     #[test]
@@ -404,7 +385,7 @@ mod tests {
             "caption garbage",
             r#""caption""#,
         ] {
-            assert!(!font_load_query_is_valid(query), "{query}");
+            assert!(parse_font_load_query(query).is_none(), "{query}");
         }
         for query in [
             "12px serif",
@@ -422,7 +403,7 @@ mod tests {
             "caption/**/",
             "normal normal normal normal 12px serif",
         ] {
-            assert!(font_load_query_is_valid(query), "{query}");
+            assert!(parse_font_load_query(query).is_some(), "{query}");
         }
     }
 
@@ -466,7 +447,7 @@ mod tests {
             r"m\65 nu",
             "/*a*/ caption /**/",
         ] {
-            assert!(font_load_query_is_valid(name), "{name}");
+            assert!(parse_font_load_query(name).is_some(), "{name}");
         }
         for invalid in [
             "menu trailing",
@@ -475,7 +456,7 @@ mod tests {
             "caption, serif",
             "system-ui",
         ] {
-            assert!(!font_load_query_is_valid(invalid), "{invalid}");
+            assert!(parse_font_load_query(invalid).is_none(), "{invalid}");
         }
     }
 
@@ -506,9 +487,6 @@ mod tests {
 
     #[test]
     fn font_queries_use_decoded_families_and_computed_selection() {
-        use super::{
-            CssFontFamily, FontLoadQuery, FontSelectionCapabilities, parse_font_load_query,
-        };
         for (query, weight, width, slope) in [
             (
                 r"oblique .25turn bolder expanded 12px A\20 B",
@@ -533,10 +511,13 @@ mod tests {
             );
         }
         assert_eq!(
-            font_load_query_family(r#"12px A, Another\20 Long Family"#).as_deref(),
-            Some("Another Long Family")
+            authored_families(r"12px A, Another\20 Long Family"),
+            [
+                CssFontFamily::Named("A".into()),
+                CssFontFamily::Named("Another Long Family".into())
+            ]
         );
-        assert!(!font_load_query_is_valid("12px A revert-layer"));
+        assert!(parse_font_load_query("12px A revert-layer").is_none());
         assert!(matches!(
             parse_font_load_query("caption"),
             Some(FontLoadQuery::System)
@@ -552,12 +533,15 @@ mod tests {
             r#"16px "inheritance""#
         ));
         assert_eq!(
-            font_load_query_family(r#"italic small-caps bold 16px/2 "A B", serif"#).as_deref(),
-            Some("serif")
+            authored_families(r#"italic small-caps bold 16px/2 "A B", serif"#),
+            [
+                CssFontFamily::Named("A B".into()),
+                CssFontFamily::Generic(GenericFontFamily::Serif)
+            ]
         );
         assert_eq!(
-            font_load_query_family(r#""Standalone Family""#).as_deref(),
-            Some("Standalone Family")
+            authored_families(r#"12px "Standalone Family""#),
+            [CssFontFamily::Named("Standalone Family".into())]
         );
     }
 }

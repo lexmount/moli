@@ -172,6 +172,16 @@ fn build_intrinsic_interface_instance<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     name: &str,
 ) -> Result<v8::Local<'s, v8::Object>> {
+    intrinsic_instance_template(scope, name)?
+        .new_instance(scope)
+        .ok_or_else(|| anyhow!("failed to instantiate `{name}` instance template"))
+}
+
+/// Resolve once when binding multiple instances in the same realm.
+pub(in crate::context_bootstrap) fn intrinsic_instance_template<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    name: &str,
+) -> Result<v8::Local<'s, v8::ObjectTemplate>> {
     let _ = ensure_intrinsic_interface_constructor(scope, name)?;
     let registry = ExposedInterfaceTemplateRegistry::current(scope)
         .ok_or_else(|| anyhow!("exposed interface template registry is unavailable"))?;
@@ -181,10 +191,7 @@ fn build_intrinsic_interface_instance<'s>(
     let template = registry
         .ready_template(scope, id)
         .ok_or_else(|| anyhow!("missing FunctionTemplate for `{name}`"))?;
-    template
-        .instance_template(scope)
-        .new_instance(scope)
-        .ok_or_else(|| anyhow!("failed to instantiate `{name}` instance template"))
+    Ok(template.instance_template(scope))
 }
 
 /// A template can be shared across contexts, but each realm must finish

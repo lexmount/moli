@@ -1,9 +1,13 @@
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+};
 
 use super::{
     PageScriptHost, RuntimeObservableContextToken, WindowDocumentOwner, WindowDocumentTaskTarget,
     WindowExecutionContextIdentity, WindowExecutionContextOwner,
 };
+use crate::style_engine::media_list::media_list_matches;
 use style::media_queries::MediaList;
 use style_traits::ToCss;
 
@@ -179,6 +183,9 @@ impl PageScriptHost {
 
     /// Capture changes at the environment commit. Delivery is frame-batched.
     pub(super) fn sample_media_queries(&self, target: Option<WindowDocumentTaskTarget>) {
+        // A single commit can include interleaved listeners from multiple Documents.
+        // Resolve each viewport and its media preferences once, in listener order.
+        let mut devices = HashMap::new();
         let samples = self
             .media_queries
             .borrow()
@@ -197,7 +204,11 @@ impl PageScriptHost {
                 let matches = self
                     .window_document_handle_for_dispatch_scope(query.target.dispatch_scope())
                     .is_some_and(|document| {
-                        self.parsed_media_matches_for_document(document, &query.media)
+                        devices
+                            .entry(document)
+                            .or_insert_with(|| self.media_device_for_document(document))
+                            .as_ref()
+                            .is_some_and(|device| media_list_matches(&query.media, device))
                     });
                 (*id, matches)
             })

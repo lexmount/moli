@@ -10,7 +10,37 @@
     }
     throw new Error(`${label}: did not throw`);
   };
+  for (const [source, expected, magnitude, unit] of [
+    ['+01.2300e+2px', '123px', 123, 'px'],
+    ['1e2em', '100em', 100, 'em'],
+    ['1p\\78', '1px', 1, 'px'],
+  ]) {
+    const dimension = String(CSSStyleValue.parse('width', source));
+    equal(dimension, expected, 'serialized dimension ' + source);
+    const reparsed = CSSStyleValue.parse('width', dimension);
+    equal(reparsed.unit, unit, 'reparsed unit ' + source);
+    equal(reparsed.value, magnitude, 'reparsed magnitude ' + source);
+  }
   const {parse, parseAll} = CSSStyleValue;
+  const stringify = CSSStyleValue.prototype.toString;
+  const color = parse('color', 'red');
+  const length = CSS.px(4);
+  for (const [item, expected] of [
+    [color, 'red'], [length, '4px'], [parse('display', 'block'), 'block'],
+    [parse('background-image', 'url(pic.png)'), 'url("pic.png")'],
+    [parse('width', 'calc(100% - 4px)'), 'calc(100% - 4px)'],
+    [parse('width', 'var(--w)'), 'var(--w)'],
+    [parse('transform', 'translateX(2px)'), 'translate(2px, 0px)'],
+  ]) {
+    equal(stringify.call(item), expected, 'base stringifier on ' + item.constructor.name);
+  }
+  for (const fake of [Object.create(color), new Proxy(color, {})]) {
+    throws(() => stringify.call(fake), TypeError, 'unbranded style value');
+  }
+  Object.setPrototypeOf(color, CSSUnitValue.prototype);
+  Object.setPrototypeOf(length, CSSStyleValue.prototype);
+  equal(stringify.call(color), 'red', 'opaque value with changed prototype');
+  equal(stringify.call(length), '4px', 'unit with changed prototype');
   for (const name of ['parse', 'parseAll']) {
     const descriptor = Object.getOwnPropertyDescriptor(CSSStyleValue, name);
     equal(descriptor.writable && descriptor.enumerable && descriptor.configurable, true, name + ' descriptor');
@@ -74,6 +104,13 @@
     equal(Object.getPrototypeOf(result), CSSStyleValue.prototype, 'opaque property type');
     equal(String(result), text, 'opaque serialization');
     equal(parseAll(property, text).length, 1, 'opaque property remains one value');
+  }
+  const map = document.createElement('div').attributeStyleMap;
+  for (const value of [parse('-WEBKIT-BORDER-RADIUS', '3px'),
+                       ...parseAll('BORDER-RADIUS', '3px')]) {
+    map.set('border-radius', value);
+    equal(String(map.get('-webkit-border-radius')), '3px', 'parsed alias shares the canonical property');
+    throws(() => map.set('padding', value), TypeError, 'opaque association stays property-specific');
   }
   const durations = parseAll('transition-duration', '1s, 2s, 3s');
   equal(Array.isArray(durations), true, 'parseAll sequence is array');

@@ -1,0 +1,45 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Dedicated Worker constructor URL handling</title>
+<script src="/wpt/resources/testharness.js"></script>
+<script src="/wpt/resources/testharnessreport.js"></script>
+<script src="/wpt/resources/moli-wpt-adapter.js"></script>
+<script>
+// Derived from workers/constructors/Worker/same-origin.html. Keep the pinned
+// upstream file intact and check the synchronous HTTP(S) restriction here.
+test(() => {
+  assert_throws_dom("SyntaxError", () => new Worker("https://test:test"));
+}, "A malformed URL fails during parsing");
+
+for (const url of [
+  "http://www.example.invalid/",
+  location.protocol + "//" + location.hostname + ":81/",
+  "https://" + location.hostname + ":80/",
+  "https://" + location.hostname + ":8000/",
+  "http://" + location.hostname + ":8012/",
+]) {
+  for (const type of ["classic", "module"]) {
+    test(() => {
+      assert_throws_dom("SecurityError", () => new Worker(url, { type }));
+    }, type + " worker rejects a different origin immediately for " + url);
+  }
+}
+
+for (const url of ["unsupported:", "about:blank", 'javascript:""']) {
+  async_test(t => {
+    const worker = new Worker(url);
+    worker.onerror = t.step_func_done(event => {
+      assert_true(event instanceof Event);
+      worker.terminate();
+    });
+  }, "Unsupported worker URL reports an asynchronous error for " + url);
+}
+
+async_test(t => {
+  const worker = new Worker("data:,postMessage(1);");
+  worker.onmessage = t.step_func_done(event => {
+    assert_equals(event.data, 1);
+    worker.terminate();
+  });
+}, "A data URL worker can post a message");
+</script>

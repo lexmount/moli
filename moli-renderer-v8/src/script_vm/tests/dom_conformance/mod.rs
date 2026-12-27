@@ -1,0 +1,43 @@
+use super::*;
+
+fn check_cases(script: &str, expected: usize) {
+    let mut vm = new_storage_page_task_executor_test_vm("https://dom-cases.test/");
+    vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
+        .unwrap();
+    assert_eq!(vm.eval(script).unwrap(), expected.to_string());
+}
+
+#[test]
+fn node_replacement() {
+    check_cases(include_str!("node_replacement.js"), 6336);
+}
+
+#[test]
+fn child_node_conversion() {
+    check_cases(include_str!("child_node_conversion.js"), 440);
+}
+
+#[test]
+fn form_owner_changes() {
+    check_cases(include_str!("form_owner_changes.js"), 20);
+}
+
+#[test]
+fn option_values() {
+    check_cases(include_str!("option_values.js"), 130);
+}
+
+#[test]
+fn xml_fragments() {
+    check_cases(include_str!("xml_fragments.js"), 252);
+}
+
+#[test]
+fn invalid_input_values() {
+    check_cases(include_str!("invalid_input_values.js"), 36);
+}
+
+#[test]
+fn token_list_operations() {
+    check_cases(include_str!("token_list_operations.js"), 4848);
+}

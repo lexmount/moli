@@ -1,12 +1,7 @@
 use super::*;
 use moli_indexeddb::sqlite::{IndexId, StoreId};
-use std::collections::BTreeSet;
 
 pub(super) type StoreMap = BTreeMap<moli_indexeddb::IndexedDbName, IndexedDbObjectStoreMetadata>;
-
-pub(super) fn store_by_id(stores: &StoreMap, id: StoreId) -> Option<&IndexedDbObjectStoreMetadata> {
-    stores.values().find(|store| store.id == id)
-}
 
 // Editing a candidate keeps every previously shared snapshot immutable.
 pub(super) fn edit_shared<T: Clone>(value: &Rc<T>, edit: impl FnOnce(&mut T)) -> Rc<T> {
@@ -19,8 +14,6 @@ pub(super) fn edit_shared<T: Clone>(value: &Rc<T>, edit: impl FnOnce(&mut T)) ->
 pub(in crate::context_bootstrap::indexed_db) struct IndexedDbObjectStoreMetadata {
     pub(super) data: Rc<IndexedDbObjectStoreMetadataData>,
     pub(super) id: StoreId,
-    pub(super) created_in_upgrade: std::cell::Cell<bool>,
-    pub(super) created_indexes: RefCell<Option<Rc<BTreeSet<IndexId>>>>,
     pub(super) visible_indexes: bool,
 }
 
@@ -31,9 +24,22 @@ pub(in crate::context_bootstrap::indexed_db) struct IndexedDbObjectStoreMetadata
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct IndexedDbIndexMetadata {
-    pub(super) info: Rc<IndexInfo>,
-    pub(super) id: IndexId,
+pub(in crate::context_bootstrap::indexed_db) struct IndexedDbIndexMetadata {
+    pub(in crate::context_bootstrap::indexed_db) info: Rc<IndexInfo>,
+    pub(in crate::context_bootstrap::indexed_db) id: IndexId,
+    // A retained handle keeps its own name, but deletion affects all handles
+    // for this index on the connection, including those in finished transactions.
+    pub(super) deleted: Rc<std::cell::Cell<bool>>,
+}
+
+impl IndexedDbIndexMetadata {
+    pub(super) fn new(id: IndexId, info: IndexInfo) -> Self {
+        Self {
+            id,
+            info: Rc::new(info),
+            deleted: Rc::default(),
+        }
+    }
 }
 
 impl std::ops::Deref for IndexedDbObjectStoreMetadata {
@@ -48,8 +54,6 @@ impl IndexedDbObjectStoreMetadata {
         Self {
             data,
             id,
-            created_in_upgrade: std::cell::Cell::new(false),
-            created_indexes: RefCell::new(None),
             visible_indexes: true,
         }
     }
@@ -78,15 +82,15 @@ impl IndexedDbObjectStoreMetadata {
             .map(|(name, index)| {
                 (
                     name.clone(),
-                    IndexedDbIndexMetadata {
-                        info: Rc::new(IndexInfo {
+                    IndexedDbIndexMetadata::new(
+                        index.id,
+                        IndexInfo {
                             name: name.clone(),
                             key_path: index.options.key_path.clone(),
                             unique: index.options.unique,
                             multi_entry: index.options.multi_entry,
-                        }),
-                        id: index.id,
-                    },
+                        },
+                    ),
                 )
             })
             .collect();
@@ -114,15 +118,7 @@ impl IndexedDbObjectStoreMetadata {
         &self,
         name: &moli_indexeddb::IndexedDbName,
     ) -> Option<IndexId> {
-        self.visible_indexes
-            .then(|| self.indexes.get(name).map(|index| index.id))
-            .flatten()
-    }
-
-    pub(super) fn index_by_id(&self, id: IndexId) -> Option<&IndexedDbIndexMetadata> {
-        self.visible_indexes
-            .then(|| self.indexes.values().find(|index| index.id == id))
-            .flatten()
+        self.index_metadata(name).map(|index| index.id)
     }
 
     pub(in crate::context_bootstrap::indexed_db) fn info(&self) -> &ObjectStoreInfo {
@@ -141,16 +137,14 @@ impl IndexedDbObjectStoreMetadata {
         &self,
         name: &moli_indexeddb::IndexedDbName,
     ) -> Option<&IndexInfo> {
-        self.visible_indexes
-            .then(|| self.indexes.get(name).map(|index| &*index.info))
-            .flatten()
+        self.index_metadata(name).map(|index| index.info.as_ref())
     }
-    pub(in crate::context_bootstrap::indexed_db) fn shared_index(
+    pub(super) fn index_metadata(
         &self,
         name: &moli_indexeddb::IndexedDbName,
-    ) -> Option<Rc<IndexInfo>> {
+    ) -> Option<&IndexedDbIndexMetadata> {
         self.visible_indexes
-            .then(|| self.indexes.get(name).map(|index| Rc::clone(&index.info)))
+            .then(|| self.indexes.get(name))
             .flatten()
     }
     #[cfg(test)]
@@ -160,37 +154,16 @@ impl IndexedDbObjectStoreMetadata {
             .filter_map(|name| self.index(name).cloned())
             .collect()
     }
-    pub(super) fn index_created_in_upgrade(&self, name: &moli_indexeddb::IndexedDbName) -> bool {
-        self.created_in_upgrade.get()
-            || self.created_indexes.borrow().as_ref().is_some_and(|names| {
-                self.indexes
-                    .get(name)
-                    .is_some_and(|index| names.contains(&index.id))
-            })
-    }
-    pub(super) fn with_index(&self, id: IndexId, info: &IndexInfo) -> Self {
-        let mut markers = self
-            .created_indexes
-            .borrow()
-            .as_ref()
-            .map(|names| (**names).clone())
-            .unwrap_or_default();
-        markers.insert(id);
+    pub(super) fn with_index(&self, index: IndexedDbIndexMetadata) -> Self {
         let data = edit_shared(&self.data, |data| {
-            if !data.info.index_names.iter().any(|name| name == &info.name) {
-                data.info.index_names.push(info.name.clone());
+            let name = &index.info.name;
+            if !data.info.index_names.contains(name) {
+                data.info.index_names.push(name.clone());
             }
-            data.indexes.insert(
-                info.name.clone(),
-                IndexedDbIndexMetadata {
-                    info: Rc::new(info.clone()),
-                    id,
-                },
-            );
+            data.indexes.insert(name.clone(), index);
         });
         Self {
             data,
-            created_indexes: RefCell::new(Some(Rc::new(markers))),
             ..self.clone()
         }
     }
@@ -199,16 +172,8 @@ impl IndexedDbObjectStoreMetadata {
             data.info.index_names.retain(|candidate| candidate != name);
             data.indexes.remove(name);
         });
-        let created_indexes = self.created_indexes.borrow().as_ref().map(|markers| {
-            edit_shared(markers, |ids| {
-                if let Some(index) = self.indexes.get(name) {
-                    ids.remove(&index.id);
-                }
-            })
-        });
         Self {
             data,
-            created_indexes: RefCell::new(created_indexes),
             ..self.clone()
         }
     }
@@ -237,9 +202,6 @@ impl IndexedDbObjectStoreMetadata {
             data,
             ..self.clone()
         }
-    }
-    pub(super) fn mark_created_in_upgrade(&mut self, created: bool) {
-        self.created_in_upgrade.set(created);
     }
     pub(super) fn without_indexes(&self) -> Self {
         Self {
