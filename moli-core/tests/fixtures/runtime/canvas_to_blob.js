@@ -189,6 +189,38 @@
       (await exportCanvas(jpegCanvas, 'image/jpeg', quality)).type === 'image/jpeg',
     );
   }
+  const inert = document.implementation.createHTMLDocument('');
+  const inertCanvas = inert.createElement('canvas');
+  inertCanvas.width = 1;
+  inertCanvas.height = 1;
+  check('windowless canvas exports', (await exportCanvas(inertCanvas)) instanceof Blob);
+
+  const other = document.getElementById('child').contentWindow;
+  const childCanvas = other.document.createElement('canvas');
+  childCanvas.width = 1;
+  childCanvas.height = 1;
+  const childBlob = await new Promise((resolve) => method.call(childCanvas, resolve));
+  check('Blob uses canvas realm', childBlob instanceof other.Blob && !(childBlob instanceof Blob));
+  const parentBlob = await new Promise((resolve) => {
+    other.__canvasResolve = resolve;
+    canvas.width = 1;
+    canvas.height = 1;
+    method.call(
+      canvas,
+      new other.Function(
+        'blob',
+        'parent.__canvasCallbackRealm = globalThis === parent.document.getElementById("child").contentWindow; __canvasResolve(blob);',
+      ),
+    );
+  });
+  check(
+    'callback realm remains independent',
+    parent.__canvasCallbackRealm === true &&
+      parentBlob instanceof Blob &&
+      !(parentBlob instanceof other.Blob),
+  );
+  delete other.__canvasResolve;
+  delete globalThis.__canvasCallbackRealm;
   const failed = rows.find((row) => !row.passed);
   if (failed) throw new Error(JSON.stringify(failed));
   return rows.length;
