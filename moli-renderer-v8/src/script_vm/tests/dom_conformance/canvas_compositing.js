@@ -96,6 +96,19 @@
         }
       }
     }
+    for (const operation of ['multiply', 'screen']) {
+      for (const alpha of [0, 0.5, 1]) {
+        check(`opaque ${operation} globalAlpha=${alpha}`, () => {
+          const [, context] = make({ alpha: false });
+          upload(context, [255, 0, 0, 255]);
+          context.fillStyle = '#00ff00';
+          context.globalCompositeOperation = operation;
+          context.globalAlpha = alpha;
+          call(context, 'fillRect', 0, 0, 2, 2);
+          near(pixel(context), expected(operation, alpha, true));
+        });
+      }
+    }
     return rows;
   };
   const child = document.getElementById('child').contentWindow;
