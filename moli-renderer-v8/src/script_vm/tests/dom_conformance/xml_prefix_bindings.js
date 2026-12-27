@@ -48,6 +48,23 @@
         return [root, '<root xmlns:p="urn:a" p:a="' + e + '" xmlns:ns1="urn:b" ns1:b="' + e + '"/>'];
       },
     ],
+    [
+      'element-conflict',
+      (doc, v, e) => {
+        const root = doc.createElementNS('urn:element', 'p:root');
+        root.setAttributeNS('urn:a', 'p:v', v);
+        return [root, '<p:root xmlns:p="urn:element" xmlns:ns1="urn:a" ns1:v="' + e + '"/>'];
+      },
+    ],
+    [
+      'local-conflict',
+      (doc, v, e) => {
+        const root = doc.createElementNS(null, 'root');
+        root.setAttributeNS(xmlns, 'xmlns:p', 'urn:declared');
+        root.setAttributeNS('urn:a', 'p:v', v);
+        return [root, '<root xmlns:p="urn:declared" xmlns:ns1="urn:a" ns1:v="' + e + '"/>'];
+      },
+    ],
   ];
   const frame = document.getElementById('child');
   const realms = [
