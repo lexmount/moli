@@ -615,9 +615,40 @@ pub(crate) fn clear_context_wrapper_cache_for_teardown(
     );
 }
 
+// DOM nodes are arena-indexed, but only a subset ever reaches JavaScript.
+// Allocate slots only for touched ranges. Wrapper caches in each world
+// continue to use the compact, sequential reflector IDs.
+const NODES_PER_PAGE: usize = 128;
+type NodePage = [Option<NonZeroU64>; NODES_PER_PAGE];
+
+#[derive(Debug, Default)]
+struct NodeReflectors {
+    pages: Vec<Option<Box<NodePage>>>,
+}
+
+impl NodeReflectors {
+    fn get(&self, node: DomHandle) -> Option<ReflectorId> {
+        let page = self.pages.get(node.index() / NODES_PER_PAGE)?.as_ref()?;
+        page[node.index() % NODES_PER_PAGE].map(|raw| ReflectorId(raw.get()))
+    }
+
+    fn entry(&mut self, node: DomHandle) -> &mut Option<NonZeroU64> {
+        let index = node.index() / NODES_PER_PAGE;
+        if index >= self.pages.len() {
+            self.pages.resize_with(index + 1, || None);
+        }
+        let page = self.pages[index].get_or_insert_with(|| Box::new([None; NODES_PER_PAGE]));
+        &mut page[node.index() % NODES_PER_PAGE]
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct BridgeIdentityStore {
-    reflector_handles: IndexSet<BridgeHandle>,
+    // Keep wrapper IDs compact across all kinds. A node already has an arena
+    // index. Only compound handles need to be hashed for identity.
+    reflector_handles: Vec<BridgeHandle>,
+    node_ids: NodeReflectors,
+    other_ids: HashMap<BridgeHandle, ReflectorId>,
     live_collections: LiveCollectionStore,
     static_handle_collections: Rc<RefCell<StaticHandleCollectionStore>>,
     default_world_wrapper_cache: Rc<RefCell<BridgeContextWrapperCache>>,
@@ -679,20 +710,31 @@ impl BridgeIdentityStore {
     /// Return the stable ID and whether this handle is new to the entire bridge.
     /// Existing reflectors can still be uncached in the current world.
     pub(super) fn intern_reflector(&mut self, handle: &BridgeHandle) -> (ReflectorId, bool) {
-        let (index, inserted) = self.reflector_handles.insert_full(handle.clone());
-        (ReflectorId::from_index(index), inserted)
+        let id = ReflectorId::from_index(self.reflector_handles.len());
+        if let BridgeHandle::Node(node) = handle {
+            let slot = self.node_ids.entry(*node);
+            if let Some(existing) = *slot {
+                return (ReflectorId(existing.get()), false);
+            }
+            *slot = NonZeroU64::new(id.raw());
+        } else {
+            match self.other_ids.entry(handle.clone()) {
+                std::collections::hash_map::Entry::Occupied(entry) => return (*entry.get(), false),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(id);
+                }
+            }
+        }
+        self.reflector_handles.push(handle.clone());
+        (id, true)
     }
 
-    pub(super) fn existing_reflector_id(&self, handle: &BridgeHandle) -> Option<ReflectorId> {
-        self.reflector_handles
-            .get_index_of(handle)
-            .map(ReflectorId::from_index)
+    pub(super) fn existing_node_reflector_id(&self, node: DomHandle) -> Option<ReflectorId> {
+        self.node_ids.get(node)
     }
 
     pub(super) fn bridge_handle(&self, reflector_id: ReflectorId) -> Option<BridgeHandle> {
-        self.reflector_handles
-            .get_index(reflector_id.index()?)
-            .cloned()
+        self.reflector_handles.get(reflector_id.index()?).cloned()
     }
 
     pub(super) fn cached_wrapper<'s>(
@@ -906,6 +948,46 @@ mod tests {
     fn cached_wrapper_entry_bounds_the_handle_and_realm_metadata() {
         #[cfg(target_pointer_width = "64")]
         assert_eq!(size_of::<BridgeCachedWrapper>(), 32);
+    }
+
+    #[test]
+    fn node_ids_stay_compact_across_sparse_and_interleaved_handles() {
+        use super::DomHandle;
+        let mut ids = BridgeIdentityStore::default();
+        let high = DomHandle::new(400_000);
+        let low = DomHandle::new(1);
+        let handles = [
+            BridgeHandle::Node(high),
+            BridgeHandle::Style(high),
+            BridgeHandle::Node(low),
+            BridgeHandle::Node(DomHandle::new(400_002)),
+            BridgeHandle::Dataset(low),
+            BridgeHandle::Node(DomHandle::new(1_000_000)),
+        ];
+        assert_eq!(ids.existing_node_reflector_id(high), None);
+        for (index, handle) in handles.iter().enumerate() {
+            assert_eq!(
+                ids.intern_reflector(handle),
+                (ReflectorId::from_index(index), true)
+            );
+        }
+        for (index, handle) in handles.iter().enumerate().rev() {
+            let id = ReflectorId::from_index(index);
+            assert_eq!(ids.intern_reflector(handle), (id, false));
+            assert_eq!(ids.bridge_handle(id).as_ref(), Some(handle));
+            if let BridgeHandle::Node(node) = handle {
+                assert_eq!(ids.existing_node_reflector_id(*node), Some(id));
+            }
+        }
+        assert_eq!(ids.node_ids.pages.iter().flatten().count(), 3);
+        assert_eq!(
+            ids.existing_node_reflector_id(DomHandle::new(400_001)),
+            None
+        );
+        assert!(
+            ids.bridge_handle(ReflectorId::from_index(handles.len()))
+                .is_none()
+        );
     }
 
     #[test]
