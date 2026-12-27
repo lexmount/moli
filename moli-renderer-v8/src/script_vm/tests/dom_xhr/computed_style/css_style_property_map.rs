@@ -349,3 +349,35 @@ fn css_style_property_maps_reject_numeric_shorthand_writes_atomically() {
     assert_eq!(result["failures"], serde_json::json!([]));
     assert_eq!(result["checks"], 689);
 }
+
+#[test]
+fn css_style_property_maps_distinguish_specified_and_computed_grammars() {
+    let mut vm = new_parsed_test_vm("https://style-map.test/", "<!doctype html><body>");
+    let result = vm.eval(r#"
+(() => {
+  const el = document.body.appendChild(document.createElement("div"));
+  const inline = el.attributeStyleMap;
+  const computed = el.computedStyleMap();
+  el.style.cssText = "color: rgb(1 2 3); border-top-color: currentColor; column-rule: 2px solid green; transition-property: width";
+  if (inline.get("border-top-color").value !== "currentcolor") return "specified color";
+  const color = computed.get("border-top-color");
+  if (String(color) !== "rgb(1, 2, 3)" || color instanceof CSSKeywordValue) return "computed color";
+  el.style.color = "blue";
+  inline.set("border-top-color", color);
+  if (el.style.borderTopColor !== "rgb(1, 2, 3)") return "color writeback";
+  if (inline.get("transition-property") instanceof CSSKeywordValue ||
+      computed.get("transition-property").value !== "width") return "transition property";
+  if (inline.get("column-rule-width").value !== 2 ||
+      computed.get("column-rule-width") instanceof CSSUnitValue) return "column rule";
+  inline.set("shape-image-threshold", CSS.number(0.25));
+  try {
+    inline.set("shape-image-threshold", CSS.percent(50));
+    return "typed percentage accepted";
+  } catch (e) {
+    if (!(e instanceof TypeError)) throw e;
+  }
+  return inline.get("shape-image-threshold").value === 0.25;
+})()
+"#).unwrap();
+    assert_eq!(result, "true");
+}
