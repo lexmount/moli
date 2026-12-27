@@ -131,3 +131,8 @@ fn xml_prefix_bindings() {
 fn svg_list_operations() {
     check_cases(include_str!("svg_list_operations.js"), 5670);
 }
+
+#[test]
+fn path2d_round_rect() {
+    check_cases(include_str!("path2d_round_rect.js"), 16);
+}
