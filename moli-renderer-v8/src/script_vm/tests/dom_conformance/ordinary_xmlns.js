@@ -135,6 +135,48 @@
             owner,
           );
         }
+        const scenarios = [
+          [
+            'namespaced',
+            'urn:element',
+            'root',
+            node => {},
+            `<root xmlns="urn:element" xmlns="${escaped}"/>`,
+          ],
+          [
+            'prefixed',
+            'urn:element',
+            'p:root',
+            node => {},
+            `<p:root xmlns:p="urn:element" xmlns="${escaped}"/>`,
+          ],
+        ];
+        for (const [scenario, ns, qualifiedName, setup, expected] of scenarios) {
+          const node = doc.createElementNS(ns, qualifiedName);
+          node.setAttribute('xmlns', value);
+          const root = setup(node) || node;
+          const name = `${ownerName}/${docName}/${index}/${scenario}`;
+          for (const [calleeName, callee] of realms) {
+            record(
+              `${name}/${calleeName}/serialize`,
+              () => new callee.XMLSerializer().serializeToString(root),
+              expected,
+              callee,
+            );
+          }
+          record(
+            `${name}/ordinary-value`,
+            () => node.getAttributeNodeNS(null, 'xmlns').value,
+            value,
+            owner,
+          );
+          record(
+            `${name}/ordinary-namespace`,
+            () => node.getAttributeNodeNS(null, 'xmlns').namespaceURI,
+            null,
+            owner,
+          );
+        }
       }
     }
   }
