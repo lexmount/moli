@@ -4,7 +4,7 @@ use crate::{
         CHILD_BROWSING_CONTEXT_HANDLE_SLOT, clear_event_composed_path,
         error_event_handler_arguments, mark_event_trusted,
     },
-    dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
+    dom_parser::{DOM_PARSER_FOREIGN_NODE_SLOT, ForeignNodeKey},
     native_bridge::{IsolatedWindowWorldId, element},
     util::{context_host_ptr_from_context_slot, get_private_object, get_private_value},
 };
@@ -1002,7 +1002,11 @@ fn event_target_object<'s>(
                 .native_bridge_mut()
                 .wrap_handle(scope, host_ptr, handle)
                 .ok_or_else(|| format!("failed to resolve event target wrapper `{handle:?}`"))?;
-            Ok(get_private_object(scope, wrapper, DOM_PARSER_FOREIGN_NODE_SLOT).unwrap_or(wrapper))
+            Ok(if ForeignNodeKey::exists(scope) {
+                get_private_object(scope, wrapper, DOM_PARSER_FOREIGN_NODE_SLOT).unwrap_or(wrapper)
+            } else {
+                wrapper
+            })
         }
     }
 }

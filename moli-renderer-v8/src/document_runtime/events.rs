@@ -421,7 +421,7 @@ impl DocumentRuntime {
         event_type: &str,
         path: &mut DispatchTargets,
     ) -> Option<(DispatchStart, bool)> {
-        let mut node = self.dom_host.node(handle)?;
+        let mut node = self.dom_host.dom().node_ref(handle)?;
         let has_shadows = self.dom_host.has_shadow_roots();
         // A listenerless nested form can still stop a bubbling submit or reset.
         let mut start =
@@ -436,28 +436,32 @@ impl DocumentRuntime {
             } else if start.is_none()
                 && (!listeners.is_empty()
                     || node
+                        .value()
                         .as_element()
                         .is_some_and(|element| !element.attributes().is_empty()))
             {
                 // Prebuilt and cloned nodes can have unregistered inline handlers.
                 start = Some(DispatchStart::ForwardFrom(index));
             }
-            let Some(parent) = node.parent_node() else {
+            let Some(parent) = node.parent() else {
                 break;
             };
-            if has_shadows && self.dom_host.shadow_root_handle(parent).is_some() {
+            if has_shadows && self.dom_host.shadow_root_handle(parent.id()).is_some() {
                 return None;
             }
-            node = self.dom_host.node(parent)?;
+            node = parent;
         }
         if has_shadows && self.dom_host.is_shadow_root(node.id()) {
             return None;
         }
         let start = start.unwrap_or(DispatchStart::ForwardFrom(path.len()));
-        if node.is_connected() {
+        if node.value().is_connected() {
             path.push(EventTargetHandle::Window);
         }
-        Some((start, node.is_document() || node.is_connected()))
+        Some((
+            start,
+            node.value().is_document() || node.value().is_connected(),
+        ))
     }
 
     pub(crate) fn build_propagation_path(

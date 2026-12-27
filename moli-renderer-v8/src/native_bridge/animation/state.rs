@@ -70,6 +70,13 @@ impl AnimationService {
         RefMut::map(self.document_mut(owner), |document| &mut document.css)
     }
 
+    pub(super) fn has_inline_source_cache(&self) -> bool {
+        self.documents
+            .borrow()
+            .values()
+            .any(|document| document.css.inline_sources.is_some())
+    }
+
     #[cfg(test)]
     pub(crate) fn has_document(&self, owner: WindowDocumentOwner) -> bool {
         self.document(owner).is_some()

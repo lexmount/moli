@@ -168,7 +168,7 @@ impl FrameOwnerStore {
         subresource_policy_context: crate::types::SubresourcePolicyContext,
         service_worker_client_id: Option<crate::service_worker_runtime::ServiceWorkerClientId>,
     ) -> FrameRealmId {
-        let frame_id = main_frame_id();
+        let frame_id = main_frame_id().clone();
         let window_proxy_id = main_window_proxy_id();
         let scheduler_lane_id = main_scheduler_lane_id();
         let local_window_id = main_local_window_id();
@@ -1511,7 +1511,7 @@ impl FrameOwnerStore {
     }
 
     pub(crate) fn current_main_owner_snapshot(&self) -> Option<FrameOwnerSnapshot> {
-        self.current_frame_owner_snapshot(&main_frame_id())
+        self.current_frame_owner_snapshot(main_frame_id())
             .filter(|snapshot| snapshot.kind == FrameKind::Main)
     }
 
@@ -1528,8 +1528,7 @@ impl FrameOwnerStore {
     }
 
     pub(crate) fn current_main_document_task_owner(&self) -> Option<FrameDocumentTaskOwner> {
-        let frame_id = main_frame_id();
-        let owner = self.current_frame_owner(&frame_id)?;
+        let owner = self.current_frame_owner(main_frame_id())?;
         (owner.frame.kind == FrameKind::Main).then(|| owner.task_owner())
     }
 
@@ -4165,8 +4164,10 @@ impl FrameOwnerStore {
     }
 }
 
-fn main_frame_id() -> FrameId {
-    FrameId("main".to_owned())
+fn main_frame_id() -> &'static FrameId {
+    static ID: std::sync::LazyLock<FrameId> =
+        std::sync::LazyLock::new(|| FrameId("main".to_owned()));
+    &ID
 }
 
 fn main_window_proxy_id() -> WindowProxyId {

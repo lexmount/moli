@@ -10,10 +10,14 @@ use crate::{
 };
 
 pub(super) struct TreeInsertionPlan<'a> {
+    // Set only for structural commits with no script between planning and
+    // insertion. Post-insertion reactions can still mutate any of the roots.
+    committed_version: Option<u64>,
     pub(super) parent: DomHandle,
     pub(super) insertion_roots: &'a [DomHandle],
     pub(super) inserting_fragment_children: bool,
-    pub(super) lifecycle_connected_roots_before_insert: Vec<DomHandle>,
+    pub(super) state_preserving_move: bool,
+    pub(super) lifecycle_connected_roots_before_insert: smallvec::SmallVec<[DomHandle; 2]>,
     pub(super) adoption: TreeAdoptionPlan,
     pub(super) focus_reset_handle_before_insert: Option<DomHandle>,
     pub(super) live_range_plan: Option<LiveRangePreInsertPlan<'a>>,
@@ -45,6 +49,17 @@ pub(super) struct TreeInsertionPlanOptions {
 impl TreeInsertionPlan<'_> {
     pub(super) fn was_lifecycle_connected_before_insert(&self) -> bool {
         !self.lifecycle_connected_roots_before_insert.is_empty()
+    }
+
+    pub(super) fn note_commit_without_debugger(&mut self, dom_version: u64) {
+        // Moving a connected node can run focus handlers before the commit.
+        if !self.was_lifecycle_connected_before_insert() && dom_version != u64::MAX {
+            self.committed_version = Some(dom_version);
+        }
+    }
+
+    pub(super) fn subtree_plan_is_current(&self, dom_version: u64) -> bool {
+        self.committed_version == Some(dom_version)
     }
 }
 
@@ -86,6 +101,31 @@ impl TreeInsertionPlanOptions {
 }
 
 impl DocumentRuntime {
+    /// The parser has already attached the roots to an unpublished document.
+    /// Only the post-insertion subtree work remains.
+    pub(super) fn inert_document_insertion_plan<'a>(
+        &self,
+        document: DomHandle,
+        roots: &'a [DomHandle],
+    ) -> TreeInsertionPlan<'a> {
+        TreeInsertionPlan {
+            committed_version: None,
+            parent: document,
+            insertion_roots: roots,
+            inserting_fragment_children: false,
+            state_preserving_move: false,
+            lifecycle_connected_roots_before_insert: smallvec::SmallVec::new(),
+            adoption: Default::default(),
+            focus_reset_handle_before_insert: None,
+            live_range_plan: None,
+            node_iterator_plan: Vec::new(),
+            subtree_plan: self.insertion_subtree_plan(roots),
+            image_relevant_mutation_plan: Default::default(),
+            media_relevant_mutation_plan: Default::default(),
+            option_selectedness_before_insert: None,
+        }
+    }
+
     pub(super) fn tree_insertion_plan<'a>(
         &mut self,
         parent: DomHandle,
@@ -126,7 +166,7 @@ impl DocumentRuntime {
         // A DocumentFragment outside the shadow tree is a disconnected root.
         // Its children all share that state before the splice.
         let lifecycle_connected_roots_before_insert = if options.fragment.is_some() {
-            Vec::new()
+            smallvec::SmallVec::new()
         } else {
             insertion_roots
                 .iter()
@@ -139,6 +179,8 @@ impl DocumentRuntime {
             &lifecycle_connected_roots_before_insert,
         );
         TreeInsertionPlan {
+            committed_version: None,
+            state_preserving_move: false,
             parent,
             insertion_roots,
             inserting_fragment_children: options.fragment.is_some(),

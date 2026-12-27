@@ -61,7 +61,7 @@ mod form_lifecycle;
 mod form_lifecycle_callbacks;
 pub(crate) use form_lifecycle::{
     dispatch_form_association_callback_if_needed, dispatch_form_disabled_callback_if_needed,
-    enqueue_form_association_callback_if_needed,
+    enqueue_form_association_callback_if_needed, enqueue_form_callbacks_during_removal,
 };
 mod form_owner_mutation;
 pub(crate) use form_owner_mutation::form_owner_mutation_effects_touch_html_form;

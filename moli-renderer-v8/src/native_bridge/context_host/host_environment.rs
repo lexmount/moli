@@ -2719,7 +2719,7 @@ impl PageScriptHost {
                 })
                 && added_nodes
                     .iter()
-                    .chain(removed_nodes)
+                    .chain(removed_nodes.iter())
                     .any(|&node| dom.is_html_element_named(node, "legend"))
                 && let Some(legend) = dom.child_handles(*parent).find(|child| {
                     dom.is_html_element_named(*child, "legend") && !added_nodes.contains(child)

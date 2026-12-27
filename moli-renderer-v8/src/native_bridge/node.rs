@@ -870,13 +870,11 @@ pub(super) fn insertion_document_handle(
     runtime: &PageScriptHost,
     parent: DomHandle,
 ) -> Option<DomHandle> {
-    if node_is_document(runtime, parent) {
+    let node = runtime.dom_host().node(parent)?;
+    if node.is_document() {
         Some(parent)
     } else {
-        runtime
-            .dom_host()
-            .node(parent)
-            .and_then(Node::owner_document)
+        node.owner_document()
     }
 }
 

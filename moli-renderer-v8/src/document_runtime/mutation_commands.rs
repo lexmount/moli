@@ -2618,6 +2618,9 @@ fn trace_resource_dom_mutation(
     attr_name: Option<&str>,
     attr_value: Option<&str>,
 ) {
+    if !tracing::enabled!(tracing::Level::DEBUG) {
+        return;
+    }
     let Some(element) = dom_host.node(handle).and_then(Node::as_element) else {
         return;
     };

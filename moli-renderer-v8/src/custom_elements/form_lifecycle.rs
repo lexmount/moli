@@ -28,6 +28,15 @@ pub(crate) fn enqueue_form_association_callback_if_needed(
     }
 
     let current_form = form_associated_form_owner(unsafe { &*host_ptr }, handle);
+    update_form_owner(scope, host_ptr, handle, current_form)
+}
+
+fn update_form_owner(
+    scope: &mut v8::PinScope<'_, '_>,
+    host_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    current_form: Option<DomHandle>,
+) -> bool {
     let previous_form = unsafe { &*host_ptr }
         .custom_elements_for_node_handle(handle)
         .and_then(|store| store.form_association_state(handle));
@@ -77,6 +86,15 @@ pub(super) fn enqueue_form_disabled_callback_if_needed(
     }
 
     let disabled = form_control_is_effectively_disabled(unsafe { &*host_ptr }, handle);
+    update_form_disabled(scope, host_ptr, handle, disabled)
+}
+
+fn update_form_disabled(
+    scope: &mut v8::PinScope<'_, '_>,
+    host_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    disabled: bool,
+) -> bool {
     let previous_disabled = unsafe { &*host_ptr }
         .custom_elements_for_node_handle(handle)
         .and_then(|store| store.form_disabled_state(handle));
@@ -104,6 +122,46 @@ pub(super) fn enqueue_form_disabled_callback_if_needed(
         CustomElementReaction::FormDisabled { disabled },
     );
     true
+}
+
+/// A normal insertion commits both structural changes before processing its
+/// reaction queue. Reconstruct the state between removal and insertion from
+/// the last delivered state and the ancestors that travelled with the node.
+pub(crate) fn enqueue_form_callbacks_during_removal(
+    scope: &mut v8::PinScope<'_, '_>,
+    host_ptr: *mut PageScriptHost,
+    root: DomHandle,
+    handle: DomHandle,
+) {
+    let host = unsafe { &*host_ptr };
+    let Some(store) = host.custom_elements_for_node_handle(handle) else {
+        return;
+    };
+    let previous_owner = store.form_association_state(handle).flatten();
+    let was_disabled = store.form_disabled_state(handle) == Some(true);
+    if previous_owner.is_none() && !was_disabled {
+        return;
+    }
+    let dom = host.dom_host().dom();
+    // A nested shadow tree keeps its own form owners and fieldsets.
+    if !dom.contains(root, handle) {
+        return;
+    }
+    let lose_owner = previous_owner.is_some_and(|form| !dom.contains(root, form));
+    let lose_disabled = was_disabled
+        && !dom
+            .node(handle)
+            .and_then(crate::dom::native::Node::as_element)
+            .is_some_and(|element| element.has_attribute("disabled"))
+        && !dom
+            .disabled_fieldset_ancestor(handle)
+            .is_some_and(|fieldset| dom.contains(root, fieldset));
+    if lose_owner {
+        update_form_owner(scope, host_ptr, handle, None);
+    }
+    if lose_disabled {
+        update_form_disabled(scope, host_ptr, handle, false);
+    }
 }
 
 pub(crate) fn dispatch_form_association_callback_if_needed(
