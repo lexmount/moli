@@ -301,6 +301,40 @@ fn css_values_parse_and_mutate_without_a_document_or_style_host() {
 }
 
 #[test]
+fn css_value_accessors_use_the_registered_target_and_keep_primitive_slots() {
+    with_values(|scope| {
+        let unit = css_values::new_unit_value(scope, 25., "px".into());
+        let keyword = css_values::new_keyword_value(scope, "block".into());
+        for (name, target) in [("unitAlias", unit), ("keywordAlias", keyword)] {
+            let proxy = v8::Proxy::new(scope, target, v8::Object::new(scope)).unwrap();
+            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+            publish(scope, name, proxy.into());
+        }
+        eval(
+            scope,
+            r#"(() => {
+            const marker = {};
+            let calls = 0;
+            unitAlias.value = {valueOf() { calls++; return -0; }};
+            keywordAlias.value = {toString() { calls++; return '雪🌊'; }};
+            check(calls === 2 && keywordAlias.value === '雪🌊' && String(keywordAlias) === '雪🌊');
+            check(unitAlias.unit === 'px' && Object.is(unitAlias.value, -0) && String(unitAlias) === '0px');
+            try { keywordAlias.value = {toString() { throw marker; }}; throw Error('missing throw'); }
+            catch (error) { check(error === marker); }
+            check(keywordAlias.value === '雪🌊');
+            const {get, set} = Object.getOwnPropertyDescriptor(CSSKeywordValue.prototype, 'value');
+            for (const fake of [Object.create(keywordAlias), new Proxy(keywordAlias, {}), unitAlias]) {
+                try { get.call(fake); throw Error('accepted getter receiver'); }
+                catch (error) { check(error instanceof TypeError); }
+                try { set.call(fake, {toString() { throw marker; }}); throw Error('accepted setter receiver'); }
+                catch (error) { check(error instanceof TypeError); }
+            }
+        })()"#,
+        );
+    });
+}
+
+#[test]
 fn dom_string_list_keeps_utf16_indexed_descriptors_and_iteration() {
     with_values(|scope| {
         let values =
