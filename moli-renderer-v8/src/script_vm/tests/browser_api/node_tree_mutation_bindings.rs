@@ -113,6 +113,35 @@ fn html_and_child_replacement_preserve_ranges_and_custom_element_reaction_order(
 }
 
 #[test]
+fn node_string_setters_preserve_utf16_and_report_the_first_child_once() {
+    let mut vm = new_parsed_test_vm("https://node-write.test/", "<!doctype html><body>");
+    let result = vm.eval(r#"
+        (() => {
+            const parent = document.createElement('p');
+            const observer = new MutationObserver(() => {});
+            observer.observe(parent, {childList: true, characterData: true, subtree: true});
+            parent.nodeValue = 'ignored';
+            parent.textContent = 'A😀\uD800';
+            const child = parent.firstChild;
+            const records = observer.takeRecords();
+            if (records.length !== 1 || records[0].type !== 'childList' ||
+                records[0].addedNodes.length !== 1 || records[0].addedNodes[0] !== child ||
+                records[0].removedNodes.length !== 0 || records[0].previousSibling ||
+                records[0].nextSibling || child.nodeValue !== 'A😀\uD800') return false;
+            const range = document.createRange();
+            range.setStart(child, 3);
+            range.setEnd(child, 4);
+            child.nodeValue = 'x\uDC00';
+            if (range.startOffset || range.endOffset || parent.textContent !== 'x\uDC00') return false;
+            child.textContent = null;
+            return child.nodeValue === '' && parent.firstChild === child &&
+                observer.takeRecords().map(r => r.type).join() === 'characterData,characterData';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn text_content_replacement_keeps_prior_independent_observer_records() {
     let mut vm = new_parsed_test_vm(
         "https://bulk-child-removal-record-history.test/",
