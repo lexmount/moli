@@ -86,3 +86,8 @@ fn element_method_realms() {
 fn svg_transform_lists() {
     check_cases(include_str!("svg_transform_lists.js"), 6804);
 }
+
+#[test]
+fn svg_href_reflection() {
+    check_cases(include_str!("svg_href_reflection.js"), 264);
+}
