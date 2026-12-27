@@ -84,6 +84,43 @@ impl ParserMutationEffectSink {
     }
 }
 
+/// A text insertion decision made in a single read of the parser's tree.
+/// Return only stable identities to the mutation sink.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParserTextTarget {
+    PrependTo(NativeNodeId),
+    AppendTo(NativeNodeId),
+    CreateIn(Option<NativeNodeId>),
+}
+
+impl ParserTextTarget {
+    pub fn from_dom(
+        dom: &NativeDom,
+        parent: NativeNodeId,
+        reference: Option<NativeNodeId>,
+    ) -> Option<Self> {
+        let parent = dom.node_ref(parent)?;
+        let previous = if let Some(id) = reference {
+            let anchor = dom.node_ref(id)?;
+            if anchor.value().is_text() {
+                return Some(Self::PrependTo(id));
+            }
+            anchor.previous_sibling()
+        } else {
+            parent.last_child()
+        };
+        if let Some(text) = previous.filter(|node| node.value().is_text()) {
+            return Some(Self::AppendTo(text.id()));
+        }
+        let document = if parent.value().is_document() {
+            Some(parent.id())
+        } else {
+            parent.value().owner_document()
+        };
+        Some(Self::CreateIn(document))
+    }
+}
+
 pub trait ParserDomReadConsumer {
     /// Returns a read-only snapshot of the parser's current executable
     /// Document when the embedding runtime can provide one.
@@ -109,6 +146,30 @@ pub trait ParserDomReadConsumer {
     fn previous_sibling(&mut self, node_id: NativeNodeId) -> Option<NativeNodeId>;
 
     fn last_child(&mut self, node_id: NativeNodeId) -> Option<NativeNodeId>;
+
+    /// Consumers with access to a live DOM can follow the tree links directly
+    /// with ParserTextTarget::from_dom. Other consumers use their read hooks.
+    fn text_insertion_target(
+        &mut self,
+        parent: NativeNodeId,
+        reference: Option<NativeNodeId>,
+    ) -> Option<ParserTextTarget> {
+        if !self.node_exists(parent) {
+            return None;
+        }
+        let previous = if let Some(anchor) = reference {
+            if self.is_text_node(anchor) {
+                return Some(ParserTextTarget::PrependTo(anchor));
+            }
+            self.previous_sibling(anchor)
+        } else {
+            self.last_child(parent)
+        };
+        if let Some(text) = previous.filter(|id| self.is_text_node(*id)) {
+            return Some(ParserTextTarget::AppendTo(text));
+        }
+        Some(ParserTextTarget::CreateIn(self.owner_document(parent)))
+    }
 
     fn child_handles(&mut self, node_id: NativeNodeId) -> Vec<NativeNodeId>;
 
@@ -188,11 +249,10 @@ struct ParserDomReadSink {
     snapshot_parser_document: unsafe fn(NonNull<()>) -> Option<NativeDom>,
     node_exists: unsafe fn(NonNull<()>, NativeNodeId) -> bool,
     is_connected: unsafe fn(NonNull<()>, NativeNodeId) -> bool,
-    is_text_node: unsafe fn(NonNull<()>, NativeNodeId) -> bool,
+    text_insertion_target:
+        unsafe fn(NonNull<()>, NativeNodeId, Option<NativeNodeId>) -> Option<ParserTextTarget>,
     owner_document: unsafe fn(NonNull<()>, NativeNodeId) -> Option<NativeNodeId>,
     parent_node: unsafe fn(NonNull<()>, NativeNodeId) -> Option<NativeNodeId>,
-    previous_sibling: unsafe fn(NonNull<()>, NativeNodeId) -> Option<NativeNodeId>,
-    last_child: unsafe fn(NonNull<()>, NativeNodeId) -> Option<NativeNodeId>,
     child_handles: unsafe fn(NonNull<()>, NativeNodeId) -> Vec<NativeNodeId>,
     document_order_script_handles: unsafe fn(NonNull<()>, NativeNodeId) -> Vec<NativeNodeId>,
     document_order_stylesheet_candidate_handles_before:
@@ -240,13 +300,13 @@ impl ParserDomReadSink {
             // consumer to remain live and exclusive for the pump step.
             unsafe { data.cast::<T>().as_mut() }.is_connected(node_id)
         }
-        unsafe fn is_text_node_impl<T: ParserDomReadConsumer>(
+        unsafe fn text_insertion_target_impl<T: ParserDomReadConsumer>(
             data: NonNull<()>,
-            node_id: NativeNodeId,
-        ) -> bool {
-            // SAFETY: ParserDomReadSink::from_consumer_unchecked requires the pointed-to
-            // consumer to remain live and exclusive for the pump step.
-            unsafe { data.cast::<T>().as_mut() }.is_text_node(node_id)
+            parent: NativeNodeId,
+            reference: Option<NativeNodeId>,
+        ) -> Option<ParserTextTarget> {
+            // SAFETY: this sink has exclusive access to the consumer for the pump step.
+            unsafe { data.cast::<T>().as_mut() }.text_insertion_target(parent, reference)
         }
         unsafe fn owner_document_impl<T: ParserDomReadConsumer>(
             data: NonNull<()>,
@@ -263,22 +323,6 @@ impl ParserDomReadSink {
             // SAFETY: ParserDomReadSink::from_consumer_unchecked requires the pointed-to
             // consumer to remain live and exclusive for the pump step.
             unsafe { data.cast::<T>().as_mut() }.parent_node(node_id)
-        }
-        unsafe fn previous_sibling_impl<T: ParserDomReadConsumer>(
-            data: NonNull<()>,
-            node_id: NativeNodeId,
-        ) -> Option<NativeNodeId> {
-            // SAFETY: ParserDomReadSink::from_consumer_unchecked requires the pointed-to
-            // consumer to remain live and exclusive for the pump step.
-            unsafe { data.cast::<T>().as_mut() }.previous_sibling(node_id)
-        }
-        unsafe fn last_child_impl<T: ParserDomReadConsumer>(
-            data: NonNull<()>,
-            node_id: NativeNodeId,
-        ) -> Option<NativeNodeId> {
-            // SAFETY: ParserDomReadSink::from_consumer_unchecked requires the pointed-to
-            // consumer to remain live and exclusive for the pump step.
-            unsafe { data.cast::<T>().as_mut() }.last_child(node_id)
         }
         unsafe fn child_handles_impl<T: ParserDomReadConsumer>(
             data: NonNull<()>,
@@ -394,11 +438,9 @@ impl ParserDomReadSink {
             snapshot_parser_document: snapshot_parser_document_impl::<T>,
             node_exists: node_exists_impl::<T>,
             is_connected: is_connected_impl::<T>,
-            is_text_node: is_text_node_impl::<T>,
+            text_insertion_target: text_insertion_target_impl::<T>,
             owner_document: owner_document_impl::<T>,
             parent_node: parent_node_impl::<T>,
-            previous_sibling: previous_sibling_impl::<T>,
-            last_child: last_child_impl::<T>,
             child_handles: child_handles_impl::<T>,
             document_order_script_handles: document_order_script_handles_impl::<T>,
             document_order_stylesheet_candidate_handles_before:
@@ -434,10 +476,13 @@ impl ParserDomReadSink {
         unsafe { (self.is_connected)(self.data, node_id) }
     }
 
-    fn is_text_node(self, node_id: NativeNodeId) -> bool {
-        // SAFETY: construction ties the raw pointer and callback to the same
-        // consumer remains live for the current runtime-DOM sink step.
-        unsafe { (self.is_text_node)(self.data, node_id) }
+    fn text_insertion_target(
+        self,
+        parent: NativeNodeId,
+        reference: Option<NativeNodeId>,
+    ) -> Option<ParserTextTarget> {
+        // SAFETY: the consumer is live and exclusive for the current parser step.
+        unsafe { (self.text_insertion_target)(self.data, parent, reference) }
     }
 
     fn owner_document(self, node_id: NativeNodeId) -> Option<NativeNodeId> {
@@ -450,18 +495,6 @@ impl ParserDomReadSink {
         // SAFETY: construction ties the raw pointer and callback to the same
         // consumer remains live for the current runtime-DOM sink step.
         unsafe { (self.parent_node)(self.data, node_id) }
-    }
-
-    fn previous_sibling(self, node_id: NativeNodeId) -> Option<NativeNodeId> {
-        // SAFETY: construction ties the raw pointer and callback to the same
-        // consumer remains live for the current runtime-DOM sink step.
-        unsafe { (self.previous_sibling)(self.data, node_id) }
-    }
-
-    fn last_child(self, node_id: NativeNodeId) -> Option<NativeNodeId> {
-        // SAFETY: construction ties the raw pointer and callback to the same
-        // consumer remains live for the current runtime-DOM sink step.
-        unsafe { (self.last_child)(self.data, node_id) }
     }
 
     fn child_handles(self, node_id: NativeNodeId) -> Vec<NativeNodeId> {
@@ -1936,6 +1969,11 @@ impl ParserDomMutationConsumer for TestReadTrackingCollector<'_> {
         node_id: NativeNodeId,
         attrs: Vec<NativeAttribute>,
     ) {
+        if attrs.is_empty()
+            && let Some(events) = self.read_events
+        {
+            events.borrow_mut().push("empty-attribute-merge");
+        }
         // SAFETY: tests keep the borrowed DomHost pointer alive and route the
         // parser pump through this collector for the duration of the step.
         unsafe { &mut *self.host }.add_attrs_if_missing_for_parser(node_id, attrs);
@@ -2326,17 +2364,6 @@ impl ParserStreamHtmlTreeSinkTarget {
         }
     }
 
-    fn read_is_text_node(&self, node_id: NativeNodeId) -> bool {
-        if let Some(owner) = &self.runtime_dom_sinks {
-            owner.dom_read_sink().is_text_node(node_id)
-        } else {
-            self.dom_host()
-                .node(node_id)
-                .and_then(Node::as_text)
-                .is_some()
-        }
-    }
-
     fn read_owner_document(&self, node_id: NativeNodeId) -> Option<NativeNodeId> {
         if let Some(owner) = &self.runtime_dom_sinks {
             owner.dom_read_sink().owner_document(node_id)
@@ -2350,22 +2377,6 @@ impl ParserStreamHtmlTreeSinkTarget {
             owner.dom_read_sink().parent_node(node_id)
         } else {
             self.dom_host().node(node_id).and_then(Node::parent_node)
-        }
-    }
-
-    fn read_previous_sibling(&self, node_id: NativeNodeId) -> Option<NativeNodeId> {
-        if let Some(owner) = &self.runtime_dom_sinks {
-            owner.dom_read_sink().previous_sibling(node_id)
-        } else {
-            self.dom_host().node(node_id).and_then(Node::prev_sibling)
-        }
-    }
-
-    fn read_last_child(&self, node_id: NativeNodeId) -> Option<NativeNodeId> {
-        if let Some(owner) = &self.runtime_dom_sinks {
-            owner.dom_read_sink().last_child(node_id)
-        } else {
-            self.dom_host().node(node_id).and_then(Node::last_child)
         }
     }
 
@@ -3245,32 +3256,30 @@ impl ParserStreamHtmlTreeSinkTarget {
         reference_child: Option<NativeNodeId>,
         text: String,
     ) -> ParserMutationEffectDelivery {
-        if text.is_empty() || !self.read_node_exists(parent_id) {
+        if text.is_empty() {
             return ParserMutationEffectDelivery::none();
         }
-
-        if let Some(reference_child) = reference_child {
-            if self.read_is_text_node(reference_child) {
-                let effects = self.prepend_text_to_text_node(reference_child, text);
+        let target = if let Some(owner) = &self.runtime_dom_sinks {
+            owner
+                .dom_read_sink()
+                .text_insertion_target(parent_id, reference_child)
+        } else {
+            ParserTextTarget::from_dom(self.dom_host().dom(), parent_id, reference_child)
+        };
+        let document_handle = match target {
+            Some(ParserTextTarget::PrependTo(id)) => {
+                let effects = self.prepend_text_to_text_node(id, text);
                 return self.mutation_effect_delivery(effects);
             }
-
-            if let Some(previous) = self.read_previous_sibling(reference_child)
-                && self.read_is_text_node(previous)
-            {
-                let effects = self.append_text_to_text_node(previous, text);
+            Some(ParserTextTarget::AppendTo(id)) => {
+                let effects = self.append_text_to_text_node(id, text);
                 return self.mutation_effect_delivery(effects);
             }
-        } else if let Some(last_child) = self.read_last_child(parent_id)
-            && self.read_is_text_node(last_child)
-        {
-            let effects = self.append_text_to_text_node(last_child, text);
-            return self.mutation_effect_delivery(effects);
-        }
-
-        let document_handle = self
-            .read_owner_document(parent_id)
-            .unwrap_or_else(|| self.parser_owner_document_node_id());
+            Some(ParserTextTarget::CreateIn(owner)) => {
+                owner.unwrap_or_else(|| self.parser_owner_document_node_id())
+            }
+            None => return ParserMutationEffectDelivery::none(),
+        };
         let text_node = self.create_text_node_for_document(document_handle, text);
         if let Some(reference_child) = reference_child {
             let Some(parent) = self.read_parent_node(reference_child) else {
@@ -3411,7 +3420,11 @@ impl ParserStreamHtmlTreeSinkTarget {
         } else {
             let node = self.create_parser_element_with_name(document_handle, name.clone());
             let snapshot = needs_snapshot.then(|| attributes.clone());
-            self.add_attrs_if_missing_for_parser(node, attributes);
+            // A fresh element already has its attribute-free control and
+            // custom-element state. Only a nonempty token needs a merge.
+            if !attributes.is_empty() {
+                self.add_attrs_if_missing_for_parser(node, attributes);
+            }
             (node, snapshot)
         };
 
@@ -3426,11 +3439,11 @@ impl ParserStreamHtmlTreeSinkTarget {
             self.state
                 .script_start_positions
                 .insert(node_id, self.state.current_position);
-        }
-        if self.is_external_async_classic_candidate(node_id) {
-            self.state
-                .discovered_async_prefetch_candidates
-                .push_back(node_id);
+            if self.is_external_async_classic_candidate(node_id) {
+                self.state
+                    .discovered_async_prefetch_candidates
+                    .push_back(node_id);
+            }
         }
         if modulepreload {
             self.state
@@ -4308,10 +4321,18 @@ fn parser_stream_runtime_dom_sinks_routes_script_planning_reads_through_sink() {
     stream.restore_parser_stream_dom_host(dom_host);
 
     let events = read_events.borrow();
+    assert!(!events.contains(&"empty-attribute-merge"));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|&&event| event == "async-classic-candidate")
+            .count(),
+        1,
+        "only the script token needs a prefetch check"
+    );
     for expected in [
         "template-contents",
         "html-element-name",
-        "async-classic-candidate",
         "parser-script-read",
     ] {
         assert!(

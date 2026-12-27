@@ -281,7 +281,13 @@ impl NativeDom {
         &self,
         handle: NativeNodeId,
     ) -> Option<NativeNodeId> {
-        let mut root = self.node_ref(handle)?;
+        self.stylesheet_candidate_tree_scope_for_ref(self.node_ref(handle)?)
+    }
+
+    pub(super) fn stylesheet_candidate_tree_scope_for_ref(
+        &self,
+        mut root: crate::native::NodeRef<'_>,
+    ) -> Option<NativeNodeId> {
         while let Some(parent) = root.parent() {
             root = parent;
         }

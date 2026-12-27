@@ -180,6 +180,12 @@ impl TreeWriter for Writer<'_> {
         // SAFETY: No allocation or JS during the splice. All writes use
         // Member::set and the same lock as the tracing visitor.
         let record = unsafe { from.as_ref() };
+        if matches!(link, Link::Parent) {
+            // Fragment children were reached through strong sibling links,
+            // without resolving each ID. Publish every changed owner before
+            // dropping the fragment's incoming links, even on disconnected moves.
+            self.arena.borrow_mut().protect(record.id, true);
+        }
         store(&mut record.edges.lock()[link as usize], to);
         record.id
     }

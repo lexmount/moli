@@ -235,6 +235,22 @@ impl DomHost {
             *self.name_index.get_mut() = None;
             *self.element_query_index.get_mut() = Default::default();
             *self.svg_use_candidates.get_mut() = None;
+            // Reaping does not change the query version. A dead collection
+            // owner must not leave its last materialized results behind.
+            self.live_collection_cache.get_mut().clear();
+            let assignments = self.manual_slot_assignments.get_mut();
+            if !assignments.is_empty() {
+                // Manual assignments are weak. A slot only exposes assigned
+                // nodes that are still children of its shadow host.
+                let dead: HashSet<_> = handles.iter().copied().collect();
+                assignments.retain(|slot, children| {
+                    if dead.contains(slot) {
+                        return false;
+                    }
+                    children.retain(|child| !dead.contains(child));
+                    !children.is_empty()
+                });
+            }
             self.dom.retire_private_nodes(handles);
         }
     }
@@ -1707,10 +1723,14 @@ impl DomHost {
     ) -> DomHandle {
         let is_child_browsing_context_host_candidate =
             is_html_frame_owner_candidate(element.local_name(), element.namespace());
+        let needs_index = self.element_query_index.get_mut().has_materialized_index()
+            || element.is_svg_element("use");
         let node_id =
             self.dom
                 .allocate_element_for_document(document_handle, element, parser_created);
-        self.record_element_query_index_candidate(node_id);
+        if needs_index {
+            self.record_element_query_index_candidate(node_id);
+        }
         if is_child_browsing_context_host_candidate {
             let mut candidates = self.child_browsing_context_host_candidates.borrow_mut();
             if !candidates.contains(&node_id) {

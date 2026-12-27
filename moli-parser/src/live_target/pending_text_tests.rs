@@ -1,6 +1,45 @@
 use super::*;
 use moli_dom::native::DomMutationRecordKind;
 
+#[test]
+fn borrowed_text_targets_match_the_consumer_when_the_anchor_or_tail_is_text() {
+    let mut host = DomHost::from_dom(NativeDom::new_html(
+        Url::parse("https://example.test/").unwrap(),
+    ));
+    let document = host.create_detached_html_document();
+    let parent = host.create_document_fragment_for_document(document);
+    let text = host.create_text_node_for_document(document, "a");
+    let comment = host.create_comment_for_document(document, "x");
+    assert!(host.append_child(parent, text));
+    assert!(host.append_child(parent, comment));
+    for (reference, expected) in [
+        (Some(text), ParserTextTarget::PrependTo(text)),
+        (Some(comment), ParserTextTarget::AppendTo(text)),
+        (None, ParserTextTarget::CreateIn(Some(document))),
+    ] {
+        assert_eq!(
+            ParserTextTarget::from_dom(host.dom(), parent, reference),
+            Some(expected)
+        );
+        let mut effects = DomMutationEffects::default();
+        let mut consumer = TestMutationEffectCollector {
+            host: &mut host,
+            effects: &mut effects,
+            panic_on_mutation: false,
+            finish_texts: None,
+        };
+        assert_eq!(
+            consumer.text_insertion_target(parent, reference),
+            Some(expected)
+        );
+    }
+    assert!(host.remove_child(parent, comment));
+    assert_eq!(
+        ParserTextTarget::from_dom(host.dom(), parent, None),
+        Some(ParserTextTarget::AppendTo(text))
+    );
+}
+
 fn pump(stream: &crate::DocumentStream, host: &mut DomHost, input: &str) -> DomMutationEffects {
     let mut effects = DomMutationEffects::default();
     let mut consumer = TestMutationEffectCollector {

@@ -17,7 +17,7 @@ use html5ever::tree_builder::QuirksMode;
 use moli_parser::{
     HtmlFragmentContext, ParserDomMutation, ParserDomMutationConsumer, ParserDomReadConsumer,
     ParserElementCreationConsumer, ParserElementCreationRequest, ParserMutationEffectConsumer,
-    ParserPumpOutcome,
+    ParserPumpOutcome, ParserTextTarget,
 };
 use std::collections::HashSet;
 use tracing::debug;
@@ -109,6 +109,15 @@ impl ParserDomReadConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> {
 
     fn last_child(&mut self, node_id: DomHandle) -> Option<DomHandle> {
         self.runtime.parser_runtime_dom_last_child(node_id)
+    }
+
+    fn text_insertion_target(
+        &mut self,
+        parent: DomHandle,
+        reference: Option<DomHandle>,
+    ) -> Option<ParserTextTarget> {
+        let host = self.runtime.dom_host_mut_for_active_parser_step();
+        ParserTextTarget::from_dom(host.dom(), parent, reference)
     }
 
     fn child_handles(&mut self, node_id: DomHandle) -> Vec<DomHandle> {
