@@ -2399,9 +2399,8 @@ pub(super) struct ParserStreamHtmlTreeSinkTarget<'host> {
     /// Present only while a runtime DOM sink step is active.
     runtime_dom_sinks: Option<ParserRuntimeDomSinks>,
     suspended_runtime_dom_sinks: Vec<ParserRuntimeDomSinks>,
-    /// Set when html5ever resolves the next insertion point to template
-    /// contents. The handle also identifies the inert owner Document to use
-    /// when creating the next node.
+    /// The actual template insertion target may be an inert fragment or
+    /// a declarative shadow root with its own custom element registry.
     next_template_contents_insertion: Option<NativeNodeId>,
     next_content_patch_insertion_parent: Option<NativeNodeId>,
     active_content_patches: Vec<(NativeNodeId, ActiveContentPatch)>,
@@ -2451,6 +2450,13 @@ impl ParserSanitizer {
 struct OpenParserElement {
     node_id: NativeNodeId,
     name: QualName,
+}
+
+impl OpenParserElement {
+    fn is_html_template(&self) -> bool {
+        self.name.ns == html5ever::ns!(html)
+            && self.name.local == html5ever::local_name!("template")
+    }
 }
 
 #[cfg(test)]
@@ -3021,17 +3027,20 @@ impl<'host> ParserStreamHtmlTreeSinkTarget<'host> {
         let Some(node_id) = handle.dom_node_id() else {
             return;
         };
-        if handle.element_name.is_some()
+        if let Some(name) = &handle.element_name
             && self.pending_open_parser_element == Some(node_id)
             && self.read_node_exists(node_id)
         {
-            self.open_parser_elements.push(OpenParserElement {
+            let element = OpenParserElement {
                 node_id,
-                name: handle
-                    .element_name
-                    .clone()
-                    .expect("element handle should carry its qualified name"),
-            });
+                name: name.clone(),
+            };
+            // Only an inserted template makes its contents inert. A token
+            // consumed by shadow attachment or a content patch is never appended.
+            if element.is_html_template() {
+                self.open_template_element_depth += 1;
+            }
+            self.open_parser_elements.push(element);
             self.pending_open_parser_element = None;
             if self.state.parser_meta_csp_candidates.remove(&node_id)
                 && self.read_is_connected(node_id)
@@ -3042,11 +3051,9 @@ impl<'host> ParserStreamHtmlTreeSinkTarget<'host> {
                     .push_back(node_id);
             }
             self.note_blocking_stylesheet_pause_if_needed(node_id);
-            let is_html_link = handle.element_name.as_ref().is_some_and(|name| {
-                AsRef::<str>::as_ref(&name.ns) == "http://www.w3.org/1999/xhtml"
-                    && AsRef::<str>::as_ref(&name.local).eq_ignore_ascii_case("link")
-            });
-            if is_html_link {
+            if name.ns == html5ever::ns!(html)
+                && AsRef::<str>::as_ref(&name.local).eq_ignore_ascii_case("link")
+            {
                 // `<link>` is a void element, so html5ever does not necessarily
                 // call TreeSink::pop(). Blink still runs
                 // HTMLLinkElement::FinishParsingChildren at this token
@@ -3125,6 +3132,12 @@ impl<'host> ParserStreamHtmlTreeSinkTarget<'host> {
             .iter()
             .rposition(|candidate| candidate.node_id == node_id)
             .map(|index| self.open_parser_elements.remove(index));
+        if element
+            .as_ref()
+            .is_some_and(OpenParserElement::is_html_template)
+        {
+            self.open_template_element_depth -= 1;
+        }
         if !self.construction.is_pending(node_id) {
             return;
         }
@@ -3867,16 +3880,17 @@ impl<'host> ParserStreamHtmlTreeSinkTarget<'host> {
             .map_or(SanitizerAction::Keep, |sanitizer| {
                 sanitizer.config.element_action(&name)
             });
-        let template_contents_insertion = self.take_template_contents_insertion_hint();
-        let insertion_is_template_contents =
-            self.open_template_element_depth > 0 || template_contents_insertion.is_some();
-        let patch_parent = self.next_content_patch_insertion_parent.take();
+        let template_parent = self
+            .next_content_patch_insertion_parent
+            .take()
+            .or(self.next_template_contents_insertion.take());
         let fragment_point = self
             .next_fragment_element_insertion
             .take()
             .map(|point| self.adjusted_insertion_location(point));
         let intended_parent = fragment_point.map(|point| point.parent).or_else(|| {
-            let parent = patch_parent.or_else(|| self.intended_parent_for_next_parser_element())?;
+            let parent =
+                template_parent.or_else(|| self.intended_parent_for_next_parser_element())?;
             Some(
                 self.adjusted_insertion_location(ParserInsertionPoint {
                     parent,
@@ -3887,9 +3901,8 @@ impl<'host> ParserStreamHtmlTreeSinkTarget<'host> {
         });
         let document_handle = match &self.sanitizer {
             Some(sanitizer) if action != SanitizerAction::Keep => sanitizer.inert_document,
-            _ => template_contents_insertion
+            _ => intended_parent
                 .and_then(|handle| self.read_owner_document(handle))
-                .or_else(|| intended_parent.and_then(|handle| self.read_owner_document(handle)))
                 .unwrap_or_else(|| self.parser_owner_document_node_id()),
         };
         let dropped = self.fragment_insertion_stopped()
@@ -3940,10 +3953,6 @@ impl<'host> ParserStreamHtmlTreeSinkTarget<'host> {
         let source_location = self.parser_attribute_source_location(&attributes);
         let attributes = ParserAttributes::new(attributes, source_location);
 
-        if flags.template {
-            self.open_template_element_depth = self.open_template_element_depth.saturating_add(1);
-        }
-
         // Capture discovery results before transferring the token's attributes
         // to the DOM. Only a defined custom element needs its own snapshot.
         let preload = is_preload_link_candidate(local_name, namespace, &attributes);
@@ -3955,7 +3964,7 @@ impl<'host> ParserStreamHtmlTreeSinkTarget<'host> {
 
         let created = if !dropped
             && action == SanitizerAction::Keep
-            && !insertion_is_template_contents
+            && self.open_template_element_depth == 0
             && let Some(sink) = self
                 .runtime_dom_sinks
                 .as_ref()
@@ -4291,10 +4300,6 @@ impl<'host> ParserStreamHtmlTreeSinkTarget<'host> {
             .map(|handle| ParseHandle::new(handle, None))
     }
 
-    fn take_template_contents_insertion_hint(&mut self) -> Option<NativeNodeId> {
-        self.next_template_contents_insertion.take()
-    }
-
     fn clear_template_insertion_hints(&mut self) {
         self.next_template_contents_insertion = None;
         self.next_content_patch_insertion_parent = None;
@@ -4361,7 +4366,6 @@ impl<'host> ParserStreamHtmlTreeSinkTarget<'host> {
                 end_marker: plan.end_marker,
             },
         ));
-        self.open_template_element_depth = self.open_template_element_depth.saturating_sub(1);
         let guard = if !plan.nodes_to_remove.is_empty()
             && let Some(owner) = &self.runtime_dom_sinks
             && let Some(document) = self.read_owner_document(scope)
@@ -4548,8 +4552,6 @@ impl<'host> ParserStreamHtmlTreeSinkTarget<'host> {
             .rposition(|&(template, _)| template == node_id)
         {
             self.active_content_patches.remove(index);
-        } else if self.read_is_html_element_named(node_id, "template") {
-            self.open_template_element_depth = self.open_template_element_depth.saturating_sub(1);
         }
         self.note_parser_element_popped(node_id);
     }

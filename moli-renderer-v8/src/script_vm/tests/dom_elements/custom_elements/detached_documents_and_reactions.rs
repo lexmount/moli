@@ -2729,6 +2729,49 @@ fn child_parser_applies_null_registries_before_custom_element_construction() {
 }
 
 #[test]
+fn child_parser_constructs_in_the_declarative_shadow_registry() {
+    let mut vm = new_storage_html_test_vm("https://parser-shadow-registry.test/");
+    vm.eval(
+        r#"
+        (() => {
+          const frame = document.createElement("iframe");
+          window.parserEvents = [];
+          frame.srcdoc = `<!doctype html><body><div id="host">
+            <template shadowrootmode="open" shadowrootcustomelementregistry>
+              <script>
+                const root = document.getElementById("host").shadowRoot;
+                const registry = new CustomElementRegistry();
+                registry.define("x-probe", class extends HTMLElement {
+                  constructor() {
+                    super();
+                    parent.parserEvents.push(this.customElementRegistry === registry);
+                    try { document.write(""); } catch (e) { parent.parserEvents.push(e.name); }
+                  }
+                });
+                registry.initialize(root);
+                new MutationObserver(records => {
+                  if (records.some(r => [...r.addedNodes].some(n => n.localName === "b")))
+                    parent.parserEvents.push("observed");
+                }).observe(root, {childList: true});
+              </script>
+              <b></b><x-probe></x-probe>
+              <template><x-probe></x-probe></template>
+              <section><x-probe></x-probe></section>
+            </template>
+          </div><x-probe></x-probe><script>parent.parserEvents.push("end")</script>`;
+          document.body.append(frame);
+        })()
+        "#,
+    )
+    .unwrap();
+    vm.drain_pending_child_frame_work_for_test();
+    assert_eq!(
+        vm.eval("parserEvents.join()").unwrap(),
+        "observed,true,InvalidStateError,true,InvalidStateError,end"
+    );
+}
+
+#[test]
 fn child_parser_checkpoints_once_before_adoption_agency_custom_element_construction() {
     let mut vm = new_storage_test_vm("https://parser-checkpoint.test/");
 
