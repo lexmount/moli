@@ -128,6 +128,40 @@
           });
         }
       }
+      for (const parentKind of ["element", "fragment", "document", "text"]) {
+        for (const oldKind of ["child", "missing", "attribute", "null", "proxy", "revoked"]) {
+          run([name, borrowed, "Attr validation", parentKind, oldKind].join("/"), () => {
+            const parent = parentKind === "document" ? owner : parentKind === "text" ? owner.createTextNode("leaf") :
+              parentKind === "fragment" ? owner.createDocumentFragment() : owner.createElement("parent");
+            const child = parentKind === "document" ? owner.documentElement : owner.createComment("child");
+            if (parentKind === "element" || parentKind === "fragment") parent.appendChild(child);
+            const inputOwner = document.implementation.createHTMLDocument("");
+            const inputElement = inputOwner.createElement("input");
+            inputElement.setAttribute("x", "retained");
+            const input = inputElement.getAttributeNode("x");
+            const revoked = Proxy.revocable(child, {}); revoked.revoke();
+            let reads = 0;
+            const old = oldKind === "child" ? child : oldKind === "missing" ? owner.createComment("missing") :
+              oldKind === "attribute" ? owner.createAttribute("old") : oldKind === "null" ? null :
+                oldKind === "revoked" ? revoked.proxy : new Proxy(child, {get() { reads++; throw new Error("proxy trap"); }});
+            const expected = ["null", "proxy", "revoked"].includes(oldKind) ? "TypeError" :
+              parentKind === "text" || oldKind === "child" ? "HierarchyRequestError" : "NotFoundError";
+            const children = [...parent.childNodes];
+            const observer = new MutationObserver(() => {});
+            observer.observe(parent, {childList: true});
+            observer.observe(inputElement, {attributes: true});
+            try {
+              let error;
+              try { replace(parent, borrowed, input, old); } catch (caught) { error = caught; }
+              check(error && error.name === expected, "expected " + expected + ", got " + error?.name);
+              check(reads === 0, "conversion does not inspect a Proxy argument");
+              check(same(parent.childNodes, children), "invalid replacement preserves children");
+              check(input.ownerElement === inputElement && input.ownerDocument === inputOwner && input.value === "retained", "Attr ownership preserved");
+              check(observer.takeRecords().length === 0, "invalid replacement has no mutation records");
+            } finally { observer.disconnect(); }
+          });
+        }
+      }
     }
   }
   globalThis.__nodeReplacementResults = {cases, failures};
