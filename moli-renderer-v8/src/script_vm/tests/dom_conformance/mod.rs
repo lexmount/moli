@@ -114,5 +114,5 @@ fn canvas_gradients() {
 
 #[test]
 fn canvas_clip_arguments() {
-    check_cases(include_str!("canvas_clip_arguments.js"), 112);
+    check_cases(include_str!("canvas_clip_arguments.js"), 168);
 }
