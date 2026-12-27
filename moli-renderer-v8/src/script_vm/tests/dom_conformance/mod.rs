@@ -144,5 +144,5 @@ fn canvas_context_stack() {
 
 #[test]
 fn image_bitmap_clone_errors() {
-    check_cases(include_str!("image_bitmap_clone_errors.js"), 20);
+    check_cases(include_str!("image_bitmap_clone_errors.js"), 24);
 }

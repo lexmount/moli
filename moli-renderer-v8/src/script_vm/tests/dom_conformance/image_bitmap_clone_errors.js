@@ -99,6 +99,35 @@
       assert(reads === 0 && bitmap.width === 2);
       bitmap.close();
     });
+    check('author proxies and forged prototypes have no native brand', () => {
+      const bitmap = make();
+      let traps = 0;
+      const revoked = owner.Proxy.revocable(bitmap, {});
+      revoked.revoke();
+      for (const value of [
+        new owner.Proxy(bitmap, {
+          get() {
+            traps++;
+          },
+        }),
+        revoked.proxy,
+        Object.create(bitmap),
+        Object.create(owner.ImageBitmap.prototype),
+      ]) {
+        throws(() => callee.structuredClone(1, { transfer: [value] }));
+      }
+      throws(() =>
+        callee.structuredClone(
+          new owner.Proxy(bitmap, {
+            get() {
+              traps++;
+            },
+          }),
+        ),
+      );
+      assert(traps === 0 && bitmap.width === 2);
+      bitmap.close();
+    });
     return checks;
   };
   const child = document.getElementById('child').contentWindow;
