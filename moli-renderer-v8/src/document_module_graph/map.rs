@@ -5,7 +5,7 @@ use moli_module_script_tree as module_tree;
 
 use super::{
     ModuleCompiledRecordId, ModuleEntryId, ModuleFetchMetadata, ModuleIdentityHash,
-    ModuleLoadError, ModuleMapEntry, ModuleMapEntryState, ModuleMapFetchClient,
+    ModuleLoadError, ModuleLoadStage, ModuleMapEntry, ModuleMapEntryState, ModuleMapFetchClient,
     ModuleMapFetchDisposition, ModuleMapKey, ModuleMapTerminalNotification,
     ModuleResolvedDependency, ModuleSource, NativeModuleMapSingleModuleClient,
     NativeModulepreloadLinkClient,
@@ -50,6 +50,17 @@ impl DocumentModuleMapCore {
                 | ModuleMapEntryState::Evaluating
                 | ModuleMapEntryState::Evaluated => {
                     ModuleMapFetchDisposition::AlreadyCompiled(entry_id)
+                }
+                ModuleMapEntryState::Failed
+                    if self
+                        .entry(entry_id)
+                        .failure()
+                        .is_some_and(|error| error.stage() == ModuleLoadStage::Fetch) =>
+                {
+                    // A failed fetch produced no module script. Keep its result
+                    // available by ID for existing clients while a new fetch runs.
+                    let next = self.insert_entry(key, ModuleMapEntryState::Fetching);
+                    ModuleMapFetchDisposition::StartedFetch(next)
                 }
                 ModuleMapEntryState::Failed => ModuleMapFetchDisposition::AlreadyFailed(entry_id),
             };
@@ -363,6 +374,10 @@ impl DocumentModuleMapCore {
         if let Some(entry_id) = self.entries_by_key.get(&key) {
             return *entry_id;
         }
+        self.insert_entry(key, state)
+    }
+
+    fn insert_entry(&mut self, key: ModuleMapKey, state: ModuleMapEntryState) -> ModuleEntryId {
         let entry_id = ModuleEntryId::from_index(self.entries.len());
         self.entries.push(ModuleMapEntry::new(key.clone(), state));
         self.entries_by_key.insert(key, entry_id);

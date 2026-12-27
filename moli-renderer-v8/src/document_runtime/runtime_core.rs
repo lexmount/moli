@@ -177,7 +177,7 @@ impl DocumentRuntime {
             initial_connected_style_loads_queued: false,
             late_preload_stylesheet_handles: HashSet::new(),
             in_document_image_priority_boost_count: 0,
-            parser_discovered_modulepreloads: HashSet::new(),
+            parser_discovered_modulepreloads: HashMap::new(),
             modulepreload_invalid_as_link_errors: HashSet::new(),
             style_source_document_sync_pending: false,
             pending_devtools_dom_mutations: Vec::new(),

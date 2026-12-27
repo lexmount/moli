@@ -123,7 +123,7 @@ fn child_parser_root_clients_fan_out_from_module_map_entry() {
 }
 
 #[test]
-fn child_parser_root_already_terminal_entries_emit_owner_tasks() {
+fn child_parser_root_reuses_fetched_modules_and_retries_fetch_failures() {
     let mut store = ChildDocumentModulatorStore::default();
     let owner =
         FrameDocumentTaskOwner::new(FrameSchedulerLaneId(1), LocalWindowId(2), DocumentId(3));
@@ -231,27 +231,38 @@ fn child_parser_root_already_terminal_entries_emit_owner_tasks() {
         FrameDocumentParserRootTerminalResult::Failed(_)
     ));
 
-    let already_failed_reservation = store.reserve_parser_root_module_client(
+    let retry = store.reserve_parser_root_module_client(
         owner,
         realm_id,
         failed_key.clone(),
         parser_root_client(13, &failed_url),
     );
     assert!(matches!(
-        already_failed_reservation.fetch_disposition(),
-        FrameDocumentModuleFetchDisposition::AlreadyFailed(_)
+        retry.fetch_disposition(),
+        FrameDocumentModuleFetchDisposition::StartedFetch(_)
     ));
-    let tasks = store.take_ready_document_modulator_terminal_batches(owner, realm_id);
+    assert!(
+        store
+            .take_ready_document_modulator_terminal_batches(owner, realm_id)
+            .is_empty()
+    );
+    let tasks = store.finish_parser_root_module_fetch(
+        owner,
+        realm_id,
+        failed_key,
+        Ok(ModuleGraphFetchedSource::new(
+            failed_url,
+            ModuleSource::text("export const value = 2;".to_owned()),
+        )),
+    );
     assert_eq!(tasks.len(), 1);
-    let task = tasks.into_iter().next().expect("synthetic failed task");
+    let task = tasks.into_iter().next().expect("retry terminal task");
     let mut works = into_parser_root_terminal_works(task);
     assert_eq!(works.len(), 1);
-    let work = works
-        .pop()
-        .expect("synthetic failed parser root terminal work");
+    let work = works.pop().expect("retry parser root terminal work");
     assert!(matches!(
         work.result(),
-        FrameDocumentParserRootTerminalResult::Failed(_)
+        FrameDocumentParserRootTerminalResult::Fetched(_)
     ));
     assert_eq!(
         work.parser_root_payload().script_handle(),
