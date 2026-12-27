@@ -154,5 +154,5 @@ fn offscreen_canvas_clone_errors() {
 
 #[test]
 fn normalize_text_runs() {
-    check_cases(include_str!("normalize_text_runs.js"), 108);
+    check_cases(include_str!("normalize_text_runs.js"), 109);
 }
