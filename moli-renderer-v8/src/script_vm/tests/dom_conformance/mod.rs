@@ -66,3 +66,8 @@ fn xml_node_serialization() {
 fn bulk_removal_boundaries() {
     check_cases(include_str!("bulk_removal_boundaries.js"), 16);
 }
+
+#[test]
+fn text_content_records() {
+    check_cases(include_str!("text_content_records.js"), 8);
+}
