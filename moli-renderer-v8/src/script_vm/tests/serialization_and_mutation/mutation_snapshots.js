@@ -1,0 +1,63 @@
+(() => {
+  const checks = [];
+  const check = (name, run) => {
+    try { checks.push({ name, passed: run() === true }); }
+    catch (error) { checks.push({ name, passed: false, error: String(error) }); }
+  };
+  const equal = (actual, expected) => actual.length === expected.length &&
+    actual.every((value, index) => value === expected[index]);
+  const values = ['', 'plain', '\0', '\ufffd', '😀'];
+  const frame = document.createElement('iframe');
+  (document.body || document.documentElement).appendChild(frame);
+  const observers = [];
+  const observe = (w, element, callback = () => {}, options = { attributes: true, attributeOldValue: true }) => {
+    const observer = new w.MutationObserver(callback);
+    observers.push(observer); observer.observe(element, options); return observer;
+  };
+  try {
+    for (const [realm, w] of [['main', window], ['iframe', frame.contentWindow]]) {
+      const writers = [
+        ['setAttribute', null, 'data-value', (e, value) => e.setAttribute('data-value', value)],
+        ['setAttributeNS-null', null, 'data-value', (e, value) => e.setAttributeNS(null, 'data-value', value)],
+        ['setAttributeNS', 'urn:values', 'v:data-value', (e, value) => e.setAttributeNS('urn:values', 'v:data-value', value)],
+        ['Attr.value', null, 'data-value', (e, value) => { e.getAttributeNode('data-value').value = value; }],
+        ['Attr.nodeValue', null, 'data-value', (e, value) => { e.getAttributeNode('data-value').nodeValue = value; }],
+        ['Attr.textContent', null, 'data-value', (e, value) => { e.getAttributeNode('data-value').textContent = value; }],
+      ];
+      const documents = [
+        ['live', w.document],
+        ['createHTMLDocument', w.document.implementation.createHTMLDocument('values')],
+        ['DOMParser-HTML', new w.DOMParser().parseFromString('<p>values</p>', 'text/html')],
+        ['DOMParser-XML', new w.DOMParser().parseFromString('<root/>', 'application/xml')],
+        ['createDocument', w.document.implementation.createDocument(null, 'root')],
+      ];
+      for (const [documentKind, d] of documents) {
+        for (const [operation, namespace, qualifiedName, write] of writers) {
+          const label = `${realm}/${documentKind}/${operation}`;
+          const e = d.createElement('div');
+          e.setAttributeNS(namespace, qualifiedName, 'before');
+          const observer = observe(w, e);
+          for (const [index, value] of values.entries()) {
+            write(e, value);
+            check(`${label}/${index}/native value`, () => e.getAttributeNS(namespace, 'data-value') === value);
+          }
+          const records = observer.takeRecords();
+          check(`${label}/old values`, () => equal(records.map(r => r.oldValue), ['before', ...values.slice(0, -1)]));
+          check(`${label}/record metadata`, () => records.length === values.length && records.every(r =>
+            r.type === 'attributes' && r.target === e && r.attributeName === 'data-value' &&
+            r.attributeNamespace === namespace && r.addedNodes.length === 0 && r.removedNodes.length === 0));
+          observer.disconnect();
+        }
+      }
+    }
+  } catch (error) {
+    checks.push({ name: 'fixture completed', passed: false, error: String(error), stack: error.stack });
+  } finally {
+    for (const observer of observers) observer.disconnect();
+    frame.remove();
+  }
+  globalThis.__uiEventResults = {
+    complete: true, total: checks.length, passed: checks.filter(row => row.passed).length, checks,
+  };
+  return checks.every(row => row.passed);
+})()

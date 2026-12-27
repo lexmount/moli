@@ -46,3 +46,8 @@ fn html_serialization() {
 fn document_type_copies() {
     check_serialization_and_mutation(include_str!("document_type_copies.js"), 1680);
 }
+
+#[test]
+fn mutation_snapshots() {
+    check_serialization_and_mutation(include_str!("mutation_snapshots.js"), 420);
+}
