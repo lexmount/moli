@@ -14,6 +14,12 @@
   const htmlNS = 'http://www.w3.org/1999/xhtml';
   const escape = (value) =>
     value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  const escapeAttr = (value) =>
+    escape(value)
+      .replaceAll('"', '&quot;')
+      .replaceAll('\t', '&#9;')
+      .replaceAll('\n', '&#10;')
+      .replaceAll('\r', '&#13;');
   const values = [
     ['', true],
     ['text &<>', true],
@@ -43,6 +49,8 @@
         const node = root();
         const text = doc.createTextNode(value);
         node.appendChild(text);
+        const attribute = root();
+        attribute.setAttribute('v', value);
         const prefix = `${ownerName}/${docName}/char-${index}`;
         for (const [calleeName, callee] of realms) {
           const inner = Object.getOwnPropertyDescriptor(callee.Element.prototype, 'innerHTML').get;
@@ -54,11 +62,23 @@
             `<root>${escape(value)}</root>`,
             callee,
           );
+          check(
+            `${prefix}/${calleeName}/attribute-outer`,
+            () => outer.call(attribute),
+            `<root v="${escapeAttr(value)}"/>`,
+            callee,
+          );
         }
         check(
           `${prefix}/permissive-text`,
           () => serializer.serializeToString(node),
           `<root>${escape(value)}</root>`,
+          owner,
+        );
+        check(
+          `${prefix}/permissive-attribute`,
+          () => serializer.serializeToString(attribute),
+          `<root v="${escapeAttr(value)}"/>`,
           owner,
         );
         check(`${prefix}/preserved-data`, () => text.data, value, owner);
