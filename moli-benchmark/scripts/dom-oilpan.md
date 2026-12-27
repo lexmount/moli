@@ -163,7 +163,7 @@ uv run python scripts/dom-oilpan/run.py \
 uv run python scripts/dom-oilpan/report.py results/profiles
 ```
 
-The 53 cases cover five groups.
+The 61 cases cover six groups.
 
 * `field` runs the four-job replay and a separate instrumented version.
   The latter splits parsing, prefix check, row query, conversion to an
@@ -182,6 +182,13 @@ The 53 cases cover five groups.
 * `access` includes a plain JS control, tree links, leaf and subtree
   text, attribute hits and writes, reparenting with and without mutation
   records and event dispatch with and without an installed listener.
+* `shape` moves a closing tag across 400 rows, keeping all 2,001 nodes
+  and the source length unchanged. Compare 401 top-level roots with one
+  in a contextual fragment, an innerHTML assignment and a separate
+  insertion of a prepared fragment. Only the insertion test excludes the
+  cost of parsing. Keep a Range on an unrelated div for all three pairs.
+  The two NoRange cases repeat the innerHTML assignments without creating
+  a Range anywhere in the page. Each sample processes four trees.
 * `index` requests one, six or sixteen absent names on a 3,000-row tree,
   repeats the queries and builds another tree. Each case runs once in a
   fresh process per trial. Repeating a cold query during warmup would
