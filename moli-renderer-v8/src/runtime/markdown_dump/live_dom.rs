@@ -8,6 +8,11 @@ use crate::dom::native::{DomHost, NativeDom, NativeNodeId};
 pub(super) trait MarkdownSource: Dom<NodeId = NativeNodeId> {
     fn native(&self) -> &NativeDom;
     fn parent_node(&self, node: NativeNodeId) -> Option<NativeNodeId>;
+
+    /// The light-tree owner of a nonempty assignment. Fallback has no owner.
+    fn assigned_slot_host(&self, _slot: NativeNodeId) -> Option<NativeNodeId> {
+        None
+    }
 }
 
 /// A read-only adapter over the live page. Query caches store node IDs;
@@ -112,6 +117,13 @@ where
 impl MarkdownSource for LiveDom<'_> {
     fn native(&self) -> &NativeDom {
         self.host.dom()
+    }
+
+    fn assigned_slot_host(&self, slot: NativeNodeId) -> Option<NativeNodeId> {
+        // Named and manual assignments both consist of direct host children.
+        // Traversal has already populated the projection for this slot.
+        self.native()
+            .parent_node(*self.assigned_children(slot)?.first()?)
     }
 
     fn parent_node(&self, node: NativeNodeId) -> Option<NativeNodeId> {
