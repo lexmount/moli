@@ -6,28 +6,6 @@ use moli_webapi::events::subclasses::InputEventInit;
 
 const INPUT_EVENT_TARGET_RANGES_SLOT: &str = "__moliInputEventTargetRanges";
 
-const INPUT_EVENT_RANGE_TARGET_SLOT: &str = "__moliInputEventRangeTarget";
-
-/// Restrict the ranges to listeners seeing the original dispatch target.
-/// Keep the target with the ranges so Node dispatch releases both together.
-pub(crate) fn bind_input_event_range_target<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    event: v8::Local<'s, v8::Object>,
-    target: v8::Local<'s, v8::Object>,
-) {
-    let event = event_backing(scope, event);
-    if let Some(ranges) = get_private_value(scope, event, INPUT_EVENT_TARGET_RANGES_SLOT)
-        .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
-    {
-        set_private_value(
-            scope,
-            ranges.into(),
-            INPUT_EVENT_RANGE_TARGET_SLOT,
-            target.into(),
-        );
-    }
-}
-
 pub(crate) fn set_beforeinput_target_range<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime: &crate::native_bridge::PageScriptHost,
@@ -91,15 +69,11 @@ pub(in crate::context_bootstrap) fn input_event_get_target_ranges_callback<'s>(
     let mut snapshots = Vec::new();
     if let Some(ranges) = get_private_value(scope, event, INPUT_EVENT_TARGET_RANGES_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
+        && ranges.length() != 0
     {
-        if let Some(original) =
-            get_private_value(scope, ranges.into(), INPUT_EVENT_RANGE_TARGET_SLOT)
-            && !event_attribute(scope, event, "target")
-                .is_some_and(|target| target.strict_equals(original))
-        {
-            rv.set(v8::Array::new(scope, 0).into());
-            return;
-        }
+        let host = crate::util::context_host_ptr_from_global_bridge(scope);
+        let against =
+            host.and_then(|host| super::interaction::current_target_in_dom(scope, event, host));
         snapshots.reserve(ranges.length() as usize);
         for index in 0..ranges.length() {
             let Some(range) = ranges
@@ -108,6 +82,20 @@ pub(in crate::context_bootstrap) fn input_event_get_target_ranges_callback<'s>(
             else {
                 return;
             };
+            // A synthetic event can mix ranges from unrelated trees. Read
+            // the live endpoints again after each listener's DOM mutations.
+            if let Some(host) = host
+                && let Some(bounds) = range::native_range_boundary_handles(scope, range)
+            {
+                let dom = unsafe { &*host }.dom_host();
+                let start = bounds.start.container;
+                let end = bounds.end.container;
+                if dom.retarget(start, against) != start
+                    || (end != start && dom.retarget(end, against) != end)
+                {
+                    continue;
+                }
+            }
             let Some(snapshot) = range::static_range_snapshot(scope, range) else {
                 return;
             };

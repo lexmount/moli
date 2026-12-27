@@ -245,9 +245,6 @@ impl<'s> Propagation<'_, 's> {
         } = self.projection
         {
             let host = self.listeners.host;
-            if final_target.is_some_and(|target| target != self.original_target) {
-                crate::context_bootstrap::bind_input_event_range_target(scope, self.state.event, self.target_object);
-            }
             set_event_post_dispatch_targets(scope, host, self.state, final_target, final_related)?;
             set_event_post_dispatch_source(scope, host, self.state, final_source)?;
         }
