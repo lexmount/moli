@@ -70,6 +70,47 @@
     symbolError = caught;
   }
   check('symbol type rejected', symbolError instanceof TypeError);
+
+  canvas.width = 2;
+  canvas.height = 1;
+  const context = canvas.getContext('2d');
+  context.fillStyle = '#00ff00';
+  context.fillRect(0, 0, 2, 1);
+  const order = [];
+  let returned;
+  const exported = new Promise((resolve) => {
+    const callback = new Proxy(
+      function (blob) {
+        'use strict';
+        check('callback undefined receiver', this === undefined);
+        order.push('callback');
+        resolve(blob);
+      },
+      {
+        apply(target, receiver, args) {
+          check('callable Proxy callback', receiver === undefined && args.length === 1);
+          return Reflect.apply(target, receiver, args);
+        },
+      },
+    );
+    returned = canvas.toBlob(callback, type, {
+      valueOf() {
+        throw new Error('quality converted');
+      },
+      toString() {
+        throw new Error('quality converted');
+      },
+    });
+    order.push('return');
+    queueMicrotask(() => order.push('microtask'));
+  });
+  check('returns undefined and callback deferred', returned === undefined && order.join() === 'return');
+  check('type converted once', conversions === 1);
+  canvas.width = 9;
+  context.fillStyle = '#ff0000';
+  context.fillRect(0, 0, 9, 1);
+  const blob = await exported;
+  check('callback follows microtasks', order.join() === 'return,microtask,callback');
   const failed = rows.find((row) => !row.passed);
   if (failed) throw new Error(JSON.stringify(failed));
   return rows.length;
