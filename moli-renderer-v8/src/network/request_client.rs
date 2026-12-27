@@ -8,7 +8,10 @@ use std::{
 use anyhow::{Context, Result, anyhow, ensure};
 #[cfg(any(test, feature = "test-support"))]
 use moli_cookie_jar::new_shared_browser_cookie_store;
-use moli_cookie_jar::{BrowserCookieFacadeContext, SharedBrowserCookieStore};
+use moli_cookie_jar::{
+    BrowserCookieFacadeContext, NetworkCookieRequestContext, SharedBrowserCookieStore,
+    StoredCookieSetReport,
+};
 use moli_disk_pool::DiskPool;
 #[cfg(any(test, feature = "test-support"))]
 use moli_fetch::FetchConfig;
@@ -1296,6 +1299,34 @@ impl ResourceRequestClient {
 
     pub fn websocket_connector(&self) -> moli_fetch::CurlWebSocketConnector {
         self.resource_runtime.client().websocket_connector()
+    }
+
+    pub(crate) fn store_websocket_response_cookies(
+        &self,
+        socket_url: &url::Url,
+        headers: &[(String, Vec<u8>)],
+        request_context: &NetworkCookieRequestContext,
+    ) -> Vec<StoredCookieSetReport> {
+        let count = headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+            .count();
+        if count == 0 {
+            return Vec::new();
+        }
+        let cookie_store = self.cookie_store();
+        let mut store = match cookie_store.lock() {
+            Ok(store) => store,
+            Err(error) => {
+                tracing::warn!(%error, "WebSocket response cookies could not access storage");
+                return vec![StoredCookieSetReport::store_unavailable(); count];
+            }
+        };
+        store.store_response_headers_with_context_reports(
+            &moli_websocket::websocket_cookie_url(socket_url),
+            headers,
+            request_context,
+        )
     }
 
     pub fn tls_config(&self) -> &moli_fetch::CurlTlsConfig {
