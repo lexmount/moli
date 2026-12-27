@@ -17,6 +17,7 @@
     'email',
     'number',
     'range',
+    'color',
   ];
   const mode = type =>
     type === 'file'
