@@ -139,6 +139,12 @@
       return [Node.prototype.contains.call(select, select), Node.prototype.isSameNode.call(select, select)];
     });
   }
+  const pool = Array.from({length: 32}, (_, i) => Object.preventExtensions(document.createAttribute('a' + i)));
+  check('disconnected/stable-total-order', true, () => {
+    const sorted = pool.slice().sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1);
+    return sorted.every((a, i) => sorted.every((b, j) =>
+      a.compareDocumentPosition(b) === (i === j ? 0 : i < j ? 37 : 35)));
+  });
   const failed = rows.find(row => !row.pass);
   if (failed) throw new Error(JSON.stringify(failed));
   return rows.length;
