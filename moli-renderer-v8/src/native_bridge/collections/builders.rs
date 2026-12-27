@@ -319,14 +319,14 @@ pub(crate) fn build_static_handle_node_list_wrapper<'s>(
         .expect("failed to instantiate handle-backed static NodeList wrapper");
     let length = handles.map_or(0, |nodes| nodes.len());
     let host = unsafe { &mut *runtime_ptr };
-    let traced = handles.is_some_and(|nodes| {
-        !nodes.is_empty()
-            && Some(scope.get_current_context()) == host.page_default_context(scope)
-            && host
-                .native_bridge()
+    let traced = handles
+        .filter(|nodes| !nodes.is_empty())
+        .is_some_and(|nodes| {
+            let main_realm = Some(scope.get_current_context()) == host.page_default_context(scope);
+            host.native_bridge()
                 .identity
-                .bind_static_list(scope, wrapper, nodes)
-    });
+                .bind_static_list(scope, wrapper, nodes, main_realm)
+        });
     let payload = match handles.filter(|nodes| !nodes.is_empty()) {
         None => 0,
         Some(nodes) if length == 1 => {

@@ -51,6 +51,86 @@ fn oilpan_live_collections_keep_the_owner_then_release_the_cycle() {
 }
 
 #[test]
+fn oilpan_isolated_live_lists_trace_their_owner_until_last_use() {
+    let mut vm = detached_vm();
+    vm.eval("document.body.children.marker = 'main'").unwrap();
+    let world = vm
+        .create_isolated_world("isolated-live-lists", false)
+        .unwrap();
+    assert_eq!(
+        vm.eval_in_isolated_context(
+            world,
+            r#"(() => {
+            if (document.body.children.marker !== undefined) return false;
+            document.body.children.marker = 'isolated';
+            return true;
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    let baseline = live_nodes(&vm);
+    vm.eval_in_isolated_context(
+        world,
+        r#"(() => {
+        const owner = document.createElement('section');
+        owner.append(document.createElement('span'));
+        owner.childNodes.marker = 27;
+        globalThis.ownerRef = new WeakRef(owner);
+        globalThis.onlyList = owner.children;
+        globalThis.listRef = new WeakRef(onlyList);
+    })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval_in_isolated_context(
+            world,
+            r#"(() => {
+            const owner = onlyList[0].parentNode;
+            if (owner !== ownerRef.deref() || owner.children !== onlyList ||
+                owner.childNodes.marker !== 27) return false;
+            owner.append(document.createElement('b'));
+            if (onlyList.item(1).localName !== 'b') return false;
+            onlyList = null;
+            return document.body.children.marker === 'isolated';
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    for _ in 0..2 {
+        collect_at_boundary(&mut vm);
+    }
+    assert_eq!(
+        vm.eval_in_isolated_context(world, "!ownerRef.deref() && !listRef.deref()")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(live_nodes(&vm), baseline);
+
+    // The connected body survives the isolated world. Its cached view
+    // must release the retiring realm without touching another world's view.
+    let context = &vm
+        .page_isolated_world_contexts
+        .context(world)
+        .unwrap()
+        .context as *const _;
+    let weak = vm
+        .with_context_scope_by_ptr_and_checkpoint_for_test(context, |scope, _| {
+            let context = scope.get_current_context();
+            Ok(v8::Weak::new(scope, context))
+        })
+        .unwrap();
+    vm.destroy_isolated_world_context(world);
+    for _ in 0..2 {
+        collect_at_boundary(&mut vm);
+    }
+    assert!(weak.is_empty());
+    assert_eq!(vm.eval("document.body.children.marker").unwrap(), "main");
+}
+
+#[test]
 fn oilpan_live_queries_survive_compaction_and_slot_reuse() {
     let mut vm = detached_vm();
     vm.eval(
@@ -134,11 +214,28 @@ fn oilpan_child_lists_invalidate_single_hits_misses_and_full_snapshots() {
 
 #[test]
 fn oilpan_static_lists_retain_unread_nodes_and_release_expando_cycles() {
-    for size in [1, 2, 65] {
+    for (size, isolated) in [(1, false), (2, false), (65, false), (1, true), (65, true)] {
         let mut vm = detached_vm();
-        vm.eval("void document.body").unwrap();
+        let world = isolated.then(|| {
+            vm.create_isolated_world("isolated-snapshots", false)
+                .unwrap()
+        });
+        let eval = |vm: &mut ScriptVm, source: &str| match world {
+            Some(world) => vm.eval_in_isolated_context(world, source),
+            None => vm.eval(source),
+        };
+        eval(&mut vm, "void document.body").unwrap();
         let baseline = live_nodes(&vm);
-        vm.with_default_context_scope_and_checkpoint_for_test(|scope, host| {
+        let context = match world {
+            Some(world) => {
+                &vm.page_isolated_world_contexts
+                    .context(world)
+                    .unwrap()
+                    .context as *const _
+            }
+            None => vm.ensure_main_world().unwrap().context_ptr(),
+        };
+        vm.with_context_scope_by_ptr_and_checkpoint_for_test(context, |scope, host| {
             let dom = unsafe { &mut *host }.dom_host_mut();
             let nodes: Arc<[DomHandle]> = (0..size)
                 .map(|_| {
@@ -156,7 +253,7 @@ fn oilpan_static_lists_retain_unread_nodes_and_release_expando_cycles() {
         collect_at_boundary(&mut vm);
         assert_eq!(live_nodes(&vm), baseline + size);
         assert_eq!(
-            vm.eval(
+            eval(&mut vm,
                 r#"(() => {
                     if (!Array.from(snapshot).every(node => node.localName === 'span')) return false;
                     snapshot[0].view = snapshot;
@@ -172,9 +269,13 @@ fn oilpan_static_lists_retain_unread_nodes_and_release_expando_cycles() {
         collect_at_boundary(&mut vm);
         collect_at_boundary(&mut vm);
         assert_eq!(
-            vm.eval("!listRef.deref() && !nodeRef.deref()").unwrap(),
+            eval(&mut vm, "!listRef.deref() && !nodeRef.deref()").unwrap(),
             "true"
         );
-        assert_eq!(live_nodes(&vm), baseline, "snapshot size {size}");
+        assert_eq!(
+            live_nodes(&vm),
+            baseline,
+            "snapshot size {size}, isolated={isolated}"
+        );
     }
 }

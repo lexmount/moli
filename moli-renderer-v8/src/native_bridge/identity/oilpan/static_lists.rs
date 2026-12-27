@@ -38,17 +38,24 @@ impl BridgeIdentityStore {
         scope: &mut v8::PinScope<'_, '_>,
         wrapper: v8::Local<'_, v8::Object>,
         nodes: &[DomHandle],
+        main_realm: bool,
     ) -> bool {
         let Some(graph) = &self.oilpan else {
             return false;
         };
-        if !wrapper.is_api_wrapper()
-            || !Rc::ptr_eq(
-                &context_wrapper_cache(scope),
-                &self.default_world_wrapper_cache,
-            )
-            || crate::util::page_context_is_detached_document(scope.get_current_context())
-        {
+        if !wrapper.is_api_wrapper() {
+            return false;
+        }
+        let context = scope.get_current_context();
+        let Some(cache) = context.get_slot::<RefCell<BridgeContextWrapperCache>>() else {
+            return false;
+        };
+        let active_main = main_realm
+            && Rc::ptr_eq(&cache, &self.default_world_wrapper_cache)
+            && !crate::util::page_context_is_detached_document(context);
+        // A snapshot only has outgoing edges. It cannot retain a realm
+        // through an unrelated live node, even in an isolated world.
+        if !active_main && !self.is_active_isolated_cache(context, &cache) {
             return false;
         }
         // Pin every disconnected member before the first managed allocation.
@@ -63,7 +70,7 @@ impl BridgeIdentityStore {
             let Some(node) = graph.arena.borrow().lookup(id) else {
                 return false;
             };
-            // SAFETY: This new main-world list has no previous cppgc binding.
+            // SAFETY: This new list has no previous cppgc binding.
             // The Local now holds the node directly, with no extra object.
             unsafe { v8::Object::wrap::<SINGLETON_TAG, HeapNode>(scope, wrapper, &node) }
             return true;

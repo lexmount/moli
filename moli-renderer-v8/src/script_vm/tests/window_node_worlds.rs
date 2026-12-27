@@ -218,17 +218,20 @@ async fn retiring_one_node_world_member_releases_only_its_native_wrapper_roots()
                 Ok(crate::native_bridge::identity::retain_context_wrapper_cache_for_test(scope))
             })
             .unwrap();
-        let parent_roots = cache.strong_wrapper_entry_count_for_realm(parent_token);
-        assert!(parent_roots > 0);
+        vm.collect_renderer_document_isolate_garbage().unwrap();
+        let parent_wrappers = cache.live_wrapper_entry_count_for_realm(parent_token);
+        assert!(parent_wrappers > 0);
         assert!(
-            cache.strong_wrapper_entry_count_for_realm(child_token) > 0,
+            cache.live_wrapper_entry_count_for_realm(child_token) > 0,
             "the parent and child Contexts must observe the same world cache: {policy:?}"
         );
+        assert_eq!(cache.strong_wrapper_entry_count(), 0);
         vm.destroy_isolated_world_context(child);
-        assert_eq!(cache.strong_wrapper_entry_count_for_realm(child_token), 0);
+        vm.collect_renderer_document_isolate_garbage().unwrap();
+        assert_eq!(cache.live_wrapper_entry_count_for_realm(child_token), 0);
         assert_eq!(
-            cache.strong_wrapper_entry_count_for_realm(parent_token),
-            parent_roots
+            cache.live_wrapper_entry_count_for_realm(parent_token),
+            parent_wrappers
         );
         assert_eq!(
             vm.eval_in_isolated_context(parent, "document.parentTag")

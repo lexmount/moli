@@ -359,8 +359,8 @@ impl LiveCollectionDescriptor {
     }
 }
 
-// The main world's cached wrappers already have a weak entry in the
-// realm cache. Fresh named results and fallback worlds need their own
+// Cached wrappers already have a weak entry in their world's cache.
+// Fresh named results and untraced wrappers need their own
 // observers, since several wrappers can share a single native query.
 #[derive(Debug)]
 struct CollectionObserver {
@@ -408,7 +408,11 @@ impl LiveCollectionStore {
         }
     }
 
-    fn reap(&mut self, cache: &mut BridgeContextWrapperCache) {
+    fn reap(
+        &mut self,
+        cache: &mut BridgeContextWrapperCache,
+        mut observed: std::collections::HashSet<u32>,
+    ) {
         cache
             .live_collection_wrappers
             .retain(|_, entry| !entry.collected());
@@ -419,8 +423,7 @@ impl LiveCollectionStore {
 
         // Preserve an ID until the last wrapper in *any* realm disappears.
         // Compaction only changes its position in the dense query table.
-        let observed: std::collections::HashSet<u32> =
-            self.observers.iter().map(|view| view.id).collect();
+        observed.extend(self.observers.iter().map(|view| view.id));
         let mut position = 0;
         self.descriptors.retain(|descriptor, id| {
             if cache.live_collection_wrappers.contains_key(descriptor) || observed.contains(id) {
@@ -703,6 +706,22 @@ pub(crate) fn clear_context_wrapper_cache_for_teardown(
                 entry.restore_root(scope);
             }
         }
+        if crate::native_bridge::isolated_window_world_for_context(context).is_some()
+            && let Some(token) = realm.and_then(NonZeroU64::new)
+            && let Some(host) = crate::util::context_host_ptr_from_context_slot(context)
+        {
+            for entry in entries.live_collection_wrappers.values_mut() {
+                if entry.creation_realm == Some(token) && entry.is_detachable() {
+                    entry.restore_root(scope);
+                }
+            }
+            // Keep wrapper identity in the retiring realm for JS that still
+            // holds it, without making the native tree root the realm.
+            unsafe { &mut *host }
+                .native_bridge_mut()
+                .identity
+                .retire_isolated_views(token, &mut entries);
+        }
         for entry in entries.wrappers.values_mut() {
             if all_entries || entry.creation_realm.map(NonZeroU64::get) == realm {
                 if entry.is_detachable() {
@@ -905,6 +924,10 @@ impl BridgeIdentityStore {
                 && !crate::util::page_context_is_detached_document(scope.get_current_context())
             {
                 graph.bind(self, scope, handle, wrapper)
+            } else if self.is_active_isolated_cache(scope.get_current_context(), &cache)
+                && graph.bind_isolated_wrapper(scope, &handle, wrapper)
+            {
+                true
             } else {
                 graph.bind_in_other_realm(scope, handle, wrapper);
                 false
@@ -927,10 +950,21 @@ impl BridgeIdentityStore {
         let cache = context_wrapper_cache(scope);
         let traced = self.oilpan.as_ref().is_some_and(|graph| {
             graph.pin_member(descriptor.root);
-            main_realm
+            let context = scope.get_current_context();
+            if main_realm
                 && Rc::ptr_eq(&cache, &self.default_world_wrapper_cache)
-                && !crate::util::page_context_is_detached_document(scope.get_current_context())
-                && graph.bind_node_view(scope, descriptor.root, wrapper, cached)
+                && !crate::util::page_context_is_detached_document(context)
+            {
+                graph.bind_node_view(scope, descriptor.root, wrapper, cached)
+            } else if self.is_active_isolated_cache(context, &cache) {
+                if cached {
+                    graph.bind_isolated_view(scope, descriptor.root, wrapper)
+                } else {
+                    graph.bind_node_view(scope, descriptor.root, wrapper, false)
+                }
+            } else {
+                false
+            }
         });
         let id = self.live_collections.register(descriptor.clone());
         if !traced || !cached {
@@ -951,8 +985,32 @@ impl BridgeIdentityStore {
     }
 
     fn reap_live_collections(&mut self) {
+        // An isolated world can be the only remaining user of a query.
+        // Reap its weak cache before compacting the shared descriptor table.
+        let mut observed = std::collections::HashSet::new();
+        if let Some(worlds) = &self.isolated_world_wrapper_caches {
+            for cache in worlds.values().filter_map(Weak::upgrade) {
+                let mut cache = cache.borrow_mut();
+                cache.wrappers.retain(|_, entry| !entry.collected());
+                cache.wrappers.release_unused_capacity();
+                cache.live_collection_wrappers.retain(|descriptor, entry| {
+                    if entry.collected() {
+                        return false;
+                    }
+                    if let Some(id) = self.live_collections.descriptors.get(descriptor) {
+                        observed.insert(*id);
+                    }
+                    true
+                });
+                if cache.live_collection_wrappers.len() * 4
+                    < cache.live_collection_wrappers.capacity()
+                {
+                    cache.live_collection_wrappers.shrink_to_fit();
+                }
+            }
+        }
         self.live_collections
-            .reap(&mut self.default_world_wrapper_cache.borrow_mut());
+            .reap(&mut self.default_world_wrapper_cache.borrow_mut(), observed);
     }
 
     pub(super) fn live_collection_descriptor(

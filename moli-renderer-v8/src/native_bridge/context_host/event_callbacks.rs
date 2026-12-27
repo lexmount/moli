@@ -143,19 +143,16 @@ impl EventCallbackRegistry {
         EventCallbackId(self.next_id)
     }
 
-    fn take_matching(
-        &mut self,
+    fn matching(
+        &self,
         matches: impl Fn(WindowExecutionContextIdentity) -> bool,
     ) -> HashSet<EventCallbackId> {
-        let mut retired = HashSet::new();
-        self.records.retain(|id, record| {
-            if !record.foreign && record.relevant_identity.is_some_and(&matches) {
-                retired.insert(*id);
-                return false;
-            }
-            true
-        });
-        retired
+        self.records
+            .iter()
+            .filter_map(|(&id, record)| {
+                (!record.foreign && record.relevant_identity.is_some_and(&matches)).then_some(id)
+            })
+            .collect()
     }
 }
 
@@ -184,10 +181,9 @@ impl PageScriptHost {
         let EventTargetHandle::Node(node) = target else {
             return;
         };
-        let Some(main) = self.page_default_context(scope) else {
-            return;
-        };
-        if scope.get_current_context() != main {
+        let context = scope.get_current_context();
+        let isolated = super::isolated_window_world_for_context(context).is_some();
+        if !isolated && Some(context) != self.page_default_context(scope) {
             return;
         }
         let record = self.event_callbacks.records.get_mut(&id).unwrap();
@@ -195,8 +191,11 @@ impl PageScriptHost {
             return;
         };
         if record.foreign
-            || root.relevant_context(scope) != main
-            || root.incumbent_context(scope) != main
+            || (isolated
+                && (record.relevant_identity.is_none()
+                    || crate::util::page_context_is_detached_document(context)))
+            || root.relevant_context(scope) != context
+            || root.incumbent_context(scope) != context
             || !self
                 .bridge
                 .identity
@@ -596,13 +595,13 @@ impl PageScriptHost {
         &mut self,
         matches: impl Fn(WindowExecutionContextIdentity) -> bool,
     ) {
-        let retired = self.event_callbacks.take_matching(matches);
+        let retired = self.event_callbacks.matching(matches);
         if retired.is_empty() {
             return;
         }
         self.events.remove_callback_registrations(&retired);
-        for callback_id in retired {
-            self.unregister_abort_target_listener(callback_id);
-        }
+        // Release through the same path as removeEventListener so the
+        // owning node also drops its traced edge into the retiring realm.
+        self.release_retired_event_callbacks(retired);
     }
 }

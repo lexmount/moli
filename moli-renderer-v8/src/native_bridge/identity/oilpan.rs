@@ -5,6 +5,7 @@ mod access;
 mod collections;
 mod eligibility;
 mod static_lists;
+mod worlds;
 use super::*;
 use crate::native_bridge::EventCallbackId;
 use crate::util::{RealmObjectHandle, private_key};

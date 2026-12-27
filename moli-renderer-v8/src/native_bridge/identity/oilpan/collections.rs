@@ -2,25 +2,45 @@
 //! been materialized. Only cached views also have an edge from that owner.
 use super::*;
 
-const VIEW_OWNER_TAG: u16 = 4;
+pub(super) const VIEW_OWNER_TAG: u16 = 4;
 
 // Allocated only on the first access to each cached view. Keep the
 // mutable query cache (including its Rust Rc) off the concurrent trace path.
 pub(super) struct CachedView {
     wrapper: TracedObject,
-    next: Member<Self>,
+    pub(super) next: Mutex<Member<Self>>,
+    pub(super) realm: Option<NonZeroU64>,
 }
 
-// SAFETY: Both edges are immutable after publication. Only an owning node
-// can install a head, and it does so with a barriered Member write.
+// SAFETY: The wrapper is immutable after publication. Retiring an isolated
+// realm splices links under the same lock used by the marker.
 unsafe impl GarbageCollected for CachedView {
     fn trace(&self, visitor: &mut cppgc::Visitor) {
         visitor.trace(&self.wrapper);
-        visitor.trace(&self.next);
+        visitor.trace(&*self.next.lock());
     }
 
     fn get_name(&self) -> &'static std::ffi::CStr {
         c"MoliCachedView"
+    }
+}
+
+impl CachedView {
+    pub(super) fn attach(
+        scope: &mut v8::PinScope<'_, '_>,
+        owner: &HeapNode,
+        wrapper: v8::Local<'_, v8::Object>,
+        realm: Option<NonZeroU64>,
+    ) {
+        let view = Self {
+            wrapper: TracedObject::new(scope, wrapper),
+            next: Mutex::new(Member::new(&owner.edges.lock().views)),
+            realm,
+        };
+        // SAFETY: The wrapper traces the owner and its old head. Only the
+        // document thread mutates this chain. No lock crosses allocation.
+        let ptr = unsafe { cppgc::make_garbage_collected(scope.get_cpp_heap().unwrap(), view) };
+        owner.edges.lock().views.set(&ptr);
     }
 }
 
@@ -45,13 +65,7 @@ impl Graph {
         unsafe {
             v8::Object::wrap::<VIEW_OWNER_TAG, HeapNode>(scope, wrapper, &owner);
             if cached {
-                let edges = &owner.as_ref().edges;
-                let list = CachedView {
-                    wrapper: TracedObject::new(scope, wrapper),
-                    next: Member::new(&edges.lock().views),
-                };
-                let ptr = cppgc::make_garbage_collected(scope.get_cpp_heap().unwrap(), list);
-                edges.lock().views.set(&ptr);
+                CachedView::attach(scope, owner.as_ref(), wrapper, None);
             }
         }
         true
@@ -75,18 +89,24 @@ impl LiveCollectionDescriptor {
             .map(|child| child.id())
         };
         let identity = &host.bridge.identity;
+        let bound = |cache: &RefCell<BridgeContextWrapperCache>| {
+            let cache = cache.borrow();
+            matches!(
+                cache.live_collection_wrappers.get(self).map(|entry| &entry.wrapper),
+                Some(RealmObjectHandle::Traced(weak, WrapperLifetime::Detachable)) if *weak == wrapper
+            )
+        };
         if identity.oilpan.is_some()
-            && let Some(entry) = identity
-                .default_world_wrapper_cache
-                .borrow()
-                .live_collection_wrappers
-                .get(self)
-            && let RealmObjectHandle::Traced(weak, WrapperLifetime::Detachable) = &entry.wrapper
-            && *weak == wrapper
+            && (bound(&identity.default_world_wrapper_cache)
+                || wrapper
+                    .get_creation_context(scope)
+                    .and_then(|context| context.get_slot::<RefCell<BridgeContextWrapperCache>>())
+                    .is_some_and(|cache| bound(&cache)))
         {
-            // SAFETY: Only bind_node_view can put this exact wrapper into
-            // the cache with this lifetime. Its Local roots the native owner
-            // and its tree until the read finishes. Only the scalar ID escapes.
+            // SAFETY: bind_node_view and bind_isolated_view both install
+            // VIEW_OWNER_TAG before caching this exact traced wrapper.
+            // Its Local roots the native owner and tree until the read
+            // finishes. Only the scalar ID escapes.
             if let Some(owner) =
                 unsafe { v8::Object::unwrap::<VIEW_OWNER_TAG, HeapNode>(scope, wrapper) }
             {
