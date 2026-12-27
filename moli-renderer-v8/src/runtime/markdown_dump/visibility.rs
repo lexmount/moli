@@ -114,6 +114,7 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
             .iter()
             .filter_map(|id| targets.get(id).copied())
             .collect();
+        let mut slot_hosts = HashMap::new();
         for &(node, _) in styles {
             let panel =
                 Dom::attribute(dom, node, "role").is_some_and(|role| has_role(role, "tabpanel"));
@@ -130,8 +131,10 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                     if let Some(slot) = dom.parent_node(child)
                         && slot != node
                         && matches!(dom.node_kind(slot), NodeKind::Element("slot"))
+                        && content_context(dom, slot)
                     {
                         disclosure_roots.insert(slot);
+                        slot_hosts.insert(slot, node);
                     }
                 }
             }
@@ -147,6 +150,11 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
             let mut chain = Vec::new();
             let mut current = dom.parent_node(target);
             while let Some(node) = current {
+                // The panel has its own disclosure path. Marking it as a
+                // wrapper for a slot would suppress the panel's other content.
+                if slot_hosts.get(&target) == Some(&node) {
+                    break;
+                }
                 chain.push(node);
                 current = dom.parent_node(node);
             }
