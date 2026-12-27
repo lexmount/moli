@@ -61,6 +61,16 @@
           check(`${label}/previous records remain frozen`, () => equal(records.map(r => r.oldValue), ['before', ...values.slice(0, -1)]));
           observer.disconnect();
         }
+        const e = d.createElement('div'), observer = observe(w, e, () => {}, { attributes: true });
+        e.setAttribute('data-value', '\ud800'); e.setAttribute('data-value', '\ud801');
+        check(`${realm}/${documentKind}/attributeOldValue disabled`, () => equal(observer.takeRecords().map(r => r.oldValue), [null, null]));
+        observer.disconnect(); e.setAttribute('data-value', '\udc00');
+        check(`${realm}/${documentKind}/disconnect clears recording`, () => observer.takeRecords().length === 0);
+        const text = d.createTextNode('before');
+        const textObserver = observe(w, text, () => {}, { characterData: true, characterDataOldValue: true });
+        for (const value of values) text.data = value;
+        check(`${realm}/${documentKind}/characterData control`, () => equal(textObserver.takeRecords().map(r => r.oldValue), ['before', ...values.slice(0, -1)]));
+        textObserver.disconnect();
       }
     }
   } catch (error) {
