@@ -28,7 +28,6 @@ pub(super) fn bind<'s>(
 #[derive(Default)]
 pub(super) struct StyleValueFactory<'s> {
     binding: Option<(v8::Local<'s, v8::ObjectTemplate>, UnitValueSlots<'s>)>,
-    last_unit: Option<(Cow<'static, str>, v8::Local<'s, v8::String>)>,
 }
 
 impl<'s> StyleValueFactory<'s> {
@@ -36,27 +35,30 @@ impl<'s> StyleValueFactory<'s> {
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         value: f64,
-        unit: impl AsRef<str> + Into<Cow<'static, str>>,
+        unit: impl Into<Cow<'static, str>>,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        self.bind_unit(scope, value, unit, Into::into)
+        let name = match unit.into() {
+            Cow::Borrowed(name) => crate::util::v8str(scope, name),
+            Cow::Owned(name) => crate::util::v8_string(scope, &name)?,
+        };
+        self.bind_unit(scope, value, name)
     }
 
-    // Expressions borrow their names from a graph. Copy only on a cache miss.
     pub(super) fn borrowed_unit(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         value: f64,
         unit: &str,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        self.bind_unit(scope, value, unit, |name| Cow::Owned(name.into()))
+        let name = crate::util::v8_string(scope, unit)?;
+        self.bind_unit(scope, value, name)
     }
 
-    fn bind_unit<N: AsRef<str>>(
+    fn bind_unit(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         value: f64,
-        name: N,
-        retain: impl FnOnce(N) -> Cow<'static, str>,
+        name: v8::Local<'s, v8::String>,
     ) -> Option<v8::Local<'s, v8::Object>> {
         let (template, slots) = match self.binding {
             Some(binding) => binding,
@@ -70,19 +72,7 @@ impl<'s> StyleValueFactory<'s> {
             )),
         };
         let object = template.new_instance(scope)?;
-        let string = match &self.last_unit {
-            Some((cached, string)) if cached.as_ref() == name.as_ref() => *string,
-            _ => {
-                let unit = retain(name);
-                let string = match &unit {
-                    Cow::Borrowed(name) => crate::util::v8str(scope, name),
-                    Cow::Owned(name) => crate::util::v8_string(scope, name)?,
-                };
-                self.last_unit = Some((unit, string));
-                string
-            }
-        };
-        Some(slots.initialize(scope, object, value, string))
+        Some(slots.initialize(scope, object, value, name))
     }
 
     pub(super) fn bind(
