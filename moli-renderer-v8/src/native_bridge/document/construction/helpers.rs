@@ -24,7 +24,12 @@ pub(super) fn create_element_wrapper_for_document<'s>(
     if let Some(element) = element
         && let Ok((_, handle)) = node_runtime_and_handle_from_object(scope, element)
     {
-        unsafe { &mut *runtime_ptr }.capture_node_creation_stack_trace(scope, handle);
+        let host = unsafe { &mut *runtime_ptr };
+        host.capture_node_creation_stack_trace(scope, handle);
+        if is_name.is_none() && registry_association.is_none() && post_construction_prefix.is_none()
+        {
+            host.track_element_wrapper(scope, document_handle, handle, element);
+        }
     }
     element
 }

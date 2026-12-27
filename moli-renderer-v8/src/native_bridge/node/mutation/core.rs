@@ -38,9 +38,13 @@ fn required_tree_insertion_node_arg(
     if is_attr_node_value(scope, value) {
         return Some(TreeInsertionNodeArgument::Attribute);
     }
-    let Some(handle) =
-        node_or_foreign_arg_handle_allow_detached(scope, runtime_ptr, document_handle, value)
-    else {
+    let Some(handle) = inserting_node_argument(
+        scope,
+        runtime_ptr,
+        document_handle,
+        value,
+        NodeAccess::TreeEdit,
+    ) else {
         throw_type_error(scope, invalid_type_message);
         return None;
     };

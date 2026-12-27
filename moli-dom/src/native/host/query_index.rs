@@ -1251,6 +1251,38 @@ mod tests {
     }
 
     #[test]
+    fn retiring_detached_leaves_preserves_snapshot_and_later_query_candidates() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let root = host.create_element("section");
+        assert!(host.append_child(document, root));
+        let leaves: Vec<_> = (0..600).map(|_| host.create_element("div")).collect();
+        let kept = host.create_element("div");
+        assert!(host.append_child(root, kept));
+        let query = |host: &DomHost| {
+            host.html_elements_by_local_name_in_document_tree_order(document, "div")
+        };
+        assert_eq!(query(&host), vec![kept]);
+        assert!(!host.is_detached_element_leaf(root));
+        assert!(!host.is_detached_element_leaf(kept));
+        let snapshot = host.dom().clone();
+        host.retire_detached_element_leaves(&leaves);
+        assert_eq!(snapshot.len(), host.dom().len());
+        assert_eq!(
+            snapshot.nodes().len(),
+            host.dom().nodes().len() + leaves.len()
+        );
+        for id in leaves {
+            assert!(snapshot.node(id).is_some());
+            assert!(host.node(id).is_none());
+        }
+        let next = host.create_element("div");
+        assert!(next.index() > kept.index());
+        assert!(host.append_child(root, next));
+        assert_eq!(query(&host), vec![kept, next]);
+    }
+
+    #[test]
     fn retiring_elements_prunes_only_empty_name_buckets() {
         let mut host = test_host();
         let first = host.create_element_ns(Some("urn:a"), "p:item").unwrap();

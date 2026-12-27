@@ -1,3 +1,4 @@
+use super::helpers::NodeAccess;
 use crate::web_api_interfaces;
 use crate::{
     context_bootstrap,
@@ -761,19 +762,20 @@ pub(crate) fn node_runtime_and_handle_from_object(
     let object = v8::Local::new(scope, object);
     let object =
         node_backing_object(scope, object).context("Node receiver has no native backing")?;
-    live_node_from_target(scope, object)
+    live_node_from_target(scope, object, NodeAccess::General)
 }
 
 fn live_node_from_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
+    access: NodeAccess,
 ) -> anyhow::Result<(*mut PageScriptHost, DomHandle)> {
     if let Some(delegate) =
         crate::util::get_private_object(scope, object, super::document::DETACHED_LIVE_DELEGATE_SLOT)
     {
         return node_runtime_and_handle_from_object(scope, delegate);
     }
-    let (runtime_ptr, handle) = super::bridge_handle_from_object(scope, object)
+    let (runtime_ptr, handle) = super::helpers::resolve_bridge_handle(scope, object, access)
         .context("failed to resolve Node wrapper")?;
     match handle {
         super::BridgeHandle::Node(handle) => Ok((runtime_ptr, handle)),
@@ -802,7 +804,15 @@ fn node_runtime_and_handle_from_target_or_detached<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> anyhow::Result<(*mut PageScriptHost, DomHandle)> {
-    if let Ok(node) = live_node_from_target(scope, object) {
+    node_from_target_with_access(scope, object, NodeAccess::General)
+}
+
+fn node_from_target_with_access<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    access: NodeAccess,
+) -> anyhow::Result<(*mut PageScriptHost, DomHandle)> {
+    if let Ok(node) = live_node_from_target(scope, object, access) {
         return Ok(node);
     }
     // Detached node indices are host-local too. Borrowed bindings and

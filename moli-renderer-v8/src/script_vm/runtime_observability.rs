@@ -463,8 +463,15 @@ impl ScriptVm {
     pub(super) fn collect_renderer_document_isolate_garbage(&mut self) -> Result<()> {
         self.renderer_document_isolate
             .with_entered_renderer_document_isolate(|isolate| {
-                isolate.memory_pressure_notification(v8::MemoryPressureLevel::Critical);
-                isolate.low_memory_notification();
+                crate::native_bridge::PageScriptHost::collect_detached_elements(
+                    &self._context_host,
+                    isolate,
+                    usize::MAX,
+                    |isolate| {
+                        isolate.memory_pressure_notification(v8::MemoryPressureLevel::Critical);
+                        isolate.low_memory_notification();
+                    },
+                );
                 Ok(())
             })?;
         let mut host = self._context_host.borrow_mut();
@@ -478,7 +485,22 @@ impl ScriptVm {
         &mut self,
         now: Instant,
     ) -> Instant {
-        let next_deadline = self.renderer_document_isolate.maintain_memory_pressure(now);
+        let next_deadline =
+            self.renderer_document_isolate
+                .maintain_memory_pressure(now, |isolate, notify| {
+                    crate::native_bridge::PageScriptHost::collect_detached_elements(
+                        &self._context_host,
+                        isolate,
+                        8192,
+                        |isolate| {
+                            if notify {
+                                isolate.memory_pressure_notification(
+                                    v8::MemoryPressureLevel::Moderate,
+                                );
+                            }
+                        },
+                    );
+                });
         let mut host = self._context_host.borrow_mut();
         host.prune_collected_iframe_content_surfaces();
         host.native_bridge_mut()

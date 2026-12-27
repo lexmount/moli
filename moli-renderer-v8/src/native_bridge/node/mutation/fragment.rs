@@ -10,9 +10,13 @@ pub(super) fn value_to_inserted_handle(
         throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
         return None;
     }
-    if let Some(handle) =
-        node_or_foreign_arg_handle_allow_detached(scope, runtime_ptr, document_handle, value)
-    {
+    if let Some(handle) = inserting_node_argument(
+        scope,
+        runtime_ptr,
+        document_handle,
+        value,
+        NodeAccess::TreeEdit,
+    ) {
         return Some(handle);
     }
     let string = value.to_string(scope)?;
