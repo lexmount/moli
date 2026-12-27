@@ -118,7 +118,8 @@ pub struct StylesheetElementRead {
 }
 
 impl StylesheetElementRead {
-    pub fn from_node(node: &Node) -> Option<Self> {
+    pub fn from_dom(dom: &NativeDom, node_id: NativeNodeId) -> Option<Self> {
+        let node = dom.node(node_id)?;
         let element = node.as_element()?;
         Some(Self {
             is_html_element: element.namespace() == "http://www.w3.org/1999/xhtml",
@@ -286,8 +287,7 @@ impl StylesheetBlockingReadView for NativeDom {
     }
 
     fn stylesheet_element(&self, node_id: NativeNodeId) -> Option<StylesheetElementRead> {
-        self.node(node_id)
-            .and_then(StylesheetElementRead::from_node)
+        StylesheetElementRead::from_dom(self, node_id)
     }
 
     fn child_ids(&self, node_id: NativeNodeId) -> Vec<NativeNodeId> {
@@ -332,8 +332,7 @@ impl StylesheetBlockingReadView for DomHost {
     }
 
     fn stylesheet_element(&self, node_id: NativeNodeId) -> Option<StylesheetElementRead> {
-        self.node(node_id)
-            .and_then(StylesheetElementRead::from_node)
+        StylesheetElementRead::from_dom(self.dom(), node_id)
     }
 
     fn child_ids(&self, node_id: NativeNodeId) -> Vec<NativeNodeId> {
