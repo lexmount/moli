@@ -261,6 +261,24 @@
           callee,
         );
       }
+      const poisoned = doc.createElementNS(null, 'root');
+      poisoned.setAttribute('xmlns', 'native');
+      let reads = 0;
+      for (const name of ['attributes', 'localName', 'namespaceURI', 'prefix', 'childNodes']) {
+        Object.defineProperty(poisoned, name, {
+          get() {
+            reads++;
+            throw new Error(name);
+          },
+        });
+      }
+      record(
+        `${ownerName}/${docName}/native-serialization`,
+        () => new owner.XMLSerializer().serializeToString(poisoned),
+        '<root xmlns="native"/>',
+        owner,
+      );
+      record(`${ownerName}/${docName}/native-no-author-reads`, () => reads, 0, owner);
     }
   }
   frame.remove();
