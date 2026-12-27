@@ -5,9 +5,9 @@ use crate::document_script_scheduler::{
     FrameDocumentReadyActionRoute, FrameDocumentScriptReadyWork,
 };
 use crate::frame_owner_model::{
-    ChildDocumentScriptLoadDelay, FrameDocumentNavigationLoadBinding, FrameDocumentOwner,
-    FrameDocumentOwnerTransition, FrameDocumentScriptElementEventKind, FrameDocumentTaskOwner,
-    FrameRealmId, FrameScriptJob,
+    DocumentLoadDelay, FrameDocumentNavigationLoadBinding, FrameDocumentOwner,
+    FrameDocumentOwnerTransition, FrameDocumentTaskOwner, FrameRealmId, FrameScriptJob,
+    ScriptEventKind,
 };
 use url::Url;
 
@@ -17,7 +17,7 @@ pub(crate) struct PendingChildExternalClassicDocumentScript {
     pub(crate) owner: FrameDocumentTaskOwner,
     pub(crate) realm_id: Option<FrameRealmId>,
     pub(crate) script_handle: DomHandle,
-    pub(crate) load_delay: ChildDocumentScriptLoadDelay,
+    pub(crate) load_delay: DocumentLoadDelay,
     pub(crate) source_result: Result<String, String>,
     pub(crate) script_url: Url,
     pub(crate) script_base_url: Url,
@@ -200,7 +200,7 @@ pub(crate) struct FrameDocumentExternalClassicScriptExecutionTarget {
     task_owner: FrameDocumentTaskOwner,
     realm_id: FrameRealmId,
     script_handle: DomHandle,
-    load_delay: ChildDocumentScriptLoadDelay,
+    load_delay: DocumentLoadDelay,
 }
 
 #[derive(Debug, Clone)]
@@ -243,7 +243,7 @@ pub(crate) enum FrameDocumentScriptExecutionWork {
 pub(crate) enum FrameDocumentScriptExecutionResult {
     ExternalClassic {
         target: FrameDocumentExternalClassicScriptExecutionTarget,
-        event_kind: FrameDocumentScriptElementEventKind,
+        event_kind: ScriptEventKind,
     },
     JavascriptUrl(FrameDocumentJavascriptUrlPostExecutionAction),
     ModuleScript(
@@ -364,7 +364,7 @@ impl FrameDocumentExternalClassicScriptExecutionTarget {
         task_owner: FrameDocumentTaskOwner,
         realm_id: FrameRealmId,
         script_handle: DomHandle,
-        load_delay: ChildDocumentScriptLoadDelay,
+        load_delay: DocumentLoadDelay,
     ) -> Self {
         Self {
             child_handle,
@@ -395,7 +395,7 @@ impl FrameDocumentExternalClassicScriptExecutionTarget {
         self.script_handle
     }
 
-    pub(crate) fn load_delay(&self) -> ChildDocumentScriptLoadDelay {
+    pub(crate) fn load_delay(&self) -> DocumentLoadDelay {
         self.load_delay
     }
 }

@@ -688,7 +688,7 @@ mod tests {
             crate::document_runtime::DomHandle::new(5),
             request_key.clone(),
             moli_module_script_tree::ModuleTreeId(6),
-            crate::frame_owner_model::ChildDocumentScriptLoadDelay::Pending(
+            crate::frame_owner_model::DocumentLoadDelay::Pending(
                 crate::frame_owner_model::DocumentLoadDelayTokenId(10),
             ),
             crate::module_runtime::ModuleGraphHandle {
@@ -792,7 +792,7 @@ mod tests {
             crate::document_runtime::DomHandle::new(5),
             request_key,
             moli_module_script_tree::ModuleTreeId(6),
-            crate::frame_owner_model::ChildDocumentScriptLoadDelay::Pending(
+            crate::frame_owner_model::DocumentLoadDelay::Pending(
                 crate::frame_owner_model::DocumentLoadDelayTokenId(10),
             ),
             crate::module_runtime::ModuleGraphHandle {

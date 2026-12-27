@@ -157,8 +157,8 @@ fn parser_root_script(handle: usize, url: &Url) -> PreparedScript {
     }
 }
 
-fn parser_root_load_delay(handle: usize) -> crate::frame_owner_model::ChildDocumentScriptLoadDelay {
-    crate::frame_owner_model::ChildDocumentScriptLoadDelay::Pending(
+fn parser_root_load_delay(handle: usize) -> crate::frame_owner_model::DocumentLoadDelay {
+    crate::frame_owner_model::DocumentLoadDelay::Pending(
         crate::frame_owner_model::DocumentLoadDelayTokenId(handle as u64 + 1),
     )
 }

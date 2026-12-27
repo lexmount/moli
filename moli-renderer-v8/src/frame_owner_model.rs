@@ -66,7 +66,7 @@ pub(crate) use frame_task_sources::{
     PendingChildJavascriptUrlDocumentScript,
 };
 pub(crate) use lifecycle_tasks::{
-    ChildDocumentScriptLoadDelay, DocumentLinkEventOwner, DocumentStyleLoadEventBinding,
+    DocumentLinkEventOwner, DocumentLoadDelay, DocumentStyleLoadEventBinding,
     FrameDocumentCompleteLifecycleAction, FrameDocumentDomContentLoadedLifecycleAction,
     FrameDocumentImageLoadEventBinding, FrameDocumentInteractiveLifecycleAction,
     FrameDocumentLifecycleAction, FrameDocumentLifecycleTaskEffect,
@@ -182,9 +182,7 @@ pub(crate) use records::{
     FrameScriptJob, FrameScriptJobKind, FrameScriptSource, LocalWindowId,
     MainDocumentCompletionCheck, MainDocumentLoadCompletionState, MainDocumentOwnerTransition,
 };
-pub(crate) use script_events::{
-    FrameDocumentScriptElementEvent, FrameDocumentScriptElementEventKind,
-};
+pub(crate) use script_events::{FrameDocumentScriptElementEvent, ScriptEventKind};
 pub(crate) use store::FrameOwnerStore;
 #[cfg(test)]
 pub(crate) use task_sources::ChildFrameSemanticTurnKind;
