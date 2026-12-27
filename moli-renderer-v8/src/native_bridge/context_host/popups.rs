@@ -2,7 +2,9 @@ use crate::SharedWebStorageStore;
 mod renderer_owned;
 
 use super::{NavigationHistoryEntrySeed, PageScriptHost};
-use crate::content_security_policy::ContentSecurityPolicy;
+use crate::content_security_policy::{
+    ContentSecurityPolicy, ContentSecurityPolicyScriptElementRequest,
+};
 use crate::document_response_decoder::decode_document_response;
 use crate::{
     content_security_policy::content_security_policy_forces_opaque_origin,
@@ -3358,44 +3360,40 @@ impl PageScriptHost {
             if source.trim().is_empty() {
                 continue;
             }
-            if script_src.is_none()
-                && let Some(violation) = unsafe { &*self.document_runtime }
-                    .inline_script_csp_report_only_violation_for_document(
-                        &continuation.document_url,
-                        &continuation.response_content_security_report_only_policies,
-                        &continuation.response_content_security_reporting_endpoints,
-                    )
-            {
-                body_activity = PopupDocumentLoadBodyActivity::PageCodeOrEventDispatchAttempted;
-                self.dispatch_lightweight_popup_content_security_policy_violation_event_best_effort(
-                    scope, popup_id, &violation,
-                );
-                if !self.lightweight_popup_committed_navigation_task_is_current(task) {
-                    return LightweightPopupClassicScriptAdvance::Completed(body_activity);
-                }
-            }
-            if script_src.is_none()
-                && let Some(violation) = unsafe { &*self.document_runtime }
-                    .inline_script_csp_violation_for_document(
+            if script_src.is_none() {
+                // A violation listener can move this element or navigate the popup.
+                self.mark_child_document_native_script_already_started(script);
+                let nonce = crate::host::script_element_nonce_for_csp(self.dom_host(), script);
+                let (reports, enforced) = unsafe { &*self.document_runtime }
+                    .inline_script_element_csp_check_for_document(
                         Some(continuation.document_handle),
                         &continuation.document_url,
                         &continuation.response_content_security_policies,
+                        &continuation.response_content_security_report_only_policies,
                         &continuation.response_content_security_reporting_endpoints,
+                        &source,
+                        ContentSecurityPolicyScriptElementRequest::parser_inserted_with_nonce(
+                            nonce,
+                        ),
                     )
-            {
-                tracing::debug!(
-                    popup_id,
-                    url = %continuation.document_url,
-                    blocked_uri = violation.blocked_uri.as_str(),
-                    policy = violation.original_policy.as_str(),
-                    "lightweight popup inline script blocked by CSP"
-                );
-                continue;
+                    .into_violations();
+                let blocked = !enforced.is_empty();
+                for violation in reports.into_iter().chain(enforced) {
+                    body_activity = PopupDocumentLoadBodyActivity::PageCodeOrEventDispatchAttempted;
+                    self.dispatch_lightweight_popup_content_security_policy_violation_event_best_effort(
+                        scope, popup_id, &violation,
+                    );
+                    if !self.lightweight_popup_committed_navigation_task_is_current(task) {
+                        return LightweightPopupClassicScriptAdvance::Completed(body_activity);
+                    }
+                }
+                if blocked {
+                    continue;
+                }
             }
             if !self.lightweight_popup_committed_navigation_task_is_current(task) {
                 return LightweightPopupClassicScriptAdvance::Completed(body_activity);
             }
-            self.mark_child_document_native_script_already_started(script);
             body_activity = PopupDocumentLoadBodyActivity::PageCodeOrEventDispatchAttempted;
             self.execute_lightweight_popup_classic_script_source(
                 scope,
