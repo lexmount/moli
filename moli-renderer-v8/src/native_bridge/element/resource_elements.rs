@@ -1363,7 +1363,6 @@ pub(super) fn frame_owner_content_window_getter_function<'s>(
         return;
     }
     let runtime = unsafe { &mut *runtime_ptr };
-    runtime.refresh_child_browsing_context(scope, handle);
     let exposes_same_origin_wrapper = runtime.frame_owner_can_access_content_document(handle);
     let window = if exposes_same_origin_wrapper {
         runtime.child_browsing_context_window_wrapper(scope, handle)
