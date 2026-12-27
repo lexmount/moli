@@ -739,11 +739,14 @@ pub(crate) fn dispatch_media_load_event_phase(
             let host = unsafe { &mut *runtime_ptr };
             let start = host
                 .dom_host_mut()
-                .take_media_default_start_position(handle);
+                .take_media_default_start_position(handle)
+                .filter(|position| *position > 0.0)
+                .or_else(|| {
+                    let media = host.dom_host().node(handle)?.as_element()?;
+                    super::fragment::playback_start(media.media_current_src())
+                });
             let _ = host.set_media_ready_state(handle, 1);
-            if let Some(start) = start
-                && start > 0.0
-            {
+            if let Some(start) = start {
                 super::state::seek_media_to(scope, runtime_ptr, handle, start);
             }
         }
