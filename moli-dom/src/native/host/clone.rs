@@ -660,6 +660,9 @@ impl DomHost {
                     ),
                 };
                 self.copy_element_state(node, clone);
+                if matches!(shell, CloneShellKind::Author { .. }) && element.is_html_form() {
+                    self.refresh_tool_form_candidate(clone);
+                }
                 clone
             }
         };

@@ -20,6 +20,12 @@ pub(crate) fn note_mutation(
     dom: &DomHost,
     effects: &DomMutationEffects,
 ) {
+    // A removed form may still have a registration to retire synchronously.
+    if !dom.has_declarative_tool_form_candidates()
+        && host.native_bridge().web_mcp.documents.is_empty()
+    {
+        return;
+    }
     let mut candidates = HashMap::new();
     let mut affected = HashMap::new();
     let mut mark = |target, kind| {
@@ -90,7 +96,7 @@ pub(crate) fn note_mutation(
                     return None;
                 };
                 (was_removed(handle)
-                    || !form_registration_is_valid(dom, handle)
+                    || !dom.is_connected_declarative_tool_form(handle)
                     || dom.owner_document_handle(handle) != Some(*document))
                 .then(|| (*document, name.clone(), handle))
             })
@@ -137,22 +143,6 @@ pub(crate) fn note_mutation(
     }
 }
 
-// The native index includes closed shadow trees. Candidate order matters only
-// when synchronize_document sorts the affected forms before registration.
-fn form_handles(dom: &DomHost, root: DomHandle) -> Vec<DomHandle> {
-    dom.html_elements_by_local_name_in_shadow_including_subtree(root, "form")
-}
-
-fn form_registration_is_valid(dom: &DomHost, handle: DomHandle) -> bool {
-    dom.is_connected(handle)
-        && dom
-            .node(handle)
-            .and_then(Node::as_element)
-            .is_some_and(|element| {
-                element.has_attribute("toolname") && element.has_attribute("tooldescription")
-            })
-}
-
 enum FormMutationScope {
     Target,
     Subtree,
@@ -175,23 +165,20 @@ fn collect_affected_forms(
     };
     // Discovery is independent of successful registration: name-conflicting
     // candidates still need to retry when their controls change.
-    let candidates = candidates.entry(document).or_insert_with(|| {
-        form_handles(dom, document)
-            .into_iter()
-            .filter(|form| form_registration_is_valid(dom, *form))
-            .collect()
-    });
+    let candidates = candidates
+        .entry(document)
+        .or_insert_with(|| dom.declarative_tool_forms(document));
     if candidates.is_empty() {
         return;
     }
     let affected = affected.entry(document).or_default();
     let mut all = matches!(scope, FormMutationScope::Associations);
     let mut mark_owner = |handle| {
-        if dom.is_html_element_named(handle, "form") && form_registration_is_valid(dom, handle) {
+        if dom.is_connected_declarative_tool_form(handle) {
             affected.insert(handle);
         }
         if let Some(owner) = dom.form_control_owner(handle)
-            && form_registration_is_valid(dom, owner)
+            && dom.is_connected_declarative_tool_form(owner)
         {
             affected.insert(owner);
         }
@@ -273,17 +260,9 @@ fn schema_attribute(name: &str) -> bool {
 pub(crate) fn prepare_registration_task(host: &mut PageScriptHost) -> bool {
     let document = host.document_handle();
     let owner = document_owner(host, document);
-    let needs_initial_scan = host.native_bridge().web_mcp.initialized_form_owner != owner;
-    let initial_forms = if needs_initial_scan {
-        form_handles(host.dom_host(), document)
-            .into_iter()
-            .filter(|form| form_registration_is_valid(host.dom_host(), *form))
-            .collect::<HashSet<_>>()
-    } else {
-        HashSet::new()
-    };
-    let store = &mut host.native_bridge_mut().web_mcp;
-    if needs_initial_scan {
+    if host.native_bridge().web_mcp.initialized_form_owner != owner {
+        let initial_forms = host.dom_host().declarative_tool_forms(document);
+        let store = &mut host.native_bridge_mut().web_mcp;
         // The scheduler discards tasks owned by the previous document. Its
         // queued marker must not prevent the replacement document's scan.
         store.form_registration_task_queued = false;
@@ -296,6 +275,7 @@ pub(crate) fn prepare_registration_task(host: &mut PageScriptHost) -> bool {
                 .extend(initial_forms);
         }
     }
+    let store = &host.native_bridge().web_mcp;
     !store.form_registration_task_queued && !store.dirty_forms.is_empty()
 }
 
@@ -387,7 +367,7 @@ fn form_tools(
     let dom = host.dom_host();
     let mut result = Vec::new();
     for handle in forms {
-        if !form_registration_is_valid(dom, handle)
+        if !dom.is_connected_declarative_tool_form(handle)
             || dom.owner_document_handle(handle) != Some(document)
         {
             continue;

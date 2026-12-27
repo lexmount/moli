@@ -572,6 +572,9 @@ impl DomHost {
         namespace: Option<&str>,
         local_name: &str,
     ) {
+        if namespace.is_none() && matches!(local_name, "toolname" | "tooldescription") {
+            self.refresh_tool_form_candidate(handle);
+        }
         let changes_named_lookup = namespace.is_none() && matches!(local_name, "id" | "name");
         if changes_named_lookup {
             // Live lookup validates the current value in the monotonic candidate index.

@@ -324,6 +324,35 @@ fn web_mcp_discovery_from_toolchange_observes_the_reregistered_form() {
 }
 
 #[test]
+fn web_mcp_ordinary_form_can_become_a_tool_after_initial_discovery() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://tools.test/");
+    vm.eval("globalThis.form = document.body.appendChild(document.createElement('form'))")
+        .unwrap();
+    for (mutation, expected) in [
+        ("form.setAttribute('tooldescription', 'Search')", ""),
+        (
+            "form.setAttributeNS('urn:example', 'x:toolname', 'other')",
+            "",
+        ),
+        ("form.setAttributeNS(null, 'TOOLNAME', 'upper')", ""),
+        ("form.setAttribute('TOOLNAME', 'search')", "search"),
+        ("form.removeAttribute('tooldescription')", ""),
+        ("form.setAttribute('tooldescription', 'Updated')", "search"),
+        ("form.remove()", ""),
+        ("document.body.appendChild(form)", "search"),
+    ] {
+        vm.eval(mutation).unwrap();
+        vm.eval_after_selected_page_tasks("undefined").unwrap();
+        vm.eval("globalThis.names = 'pending'; document.modelContext.getTools().then(tools => names = tools.map(tool => tool.name).join('|'))").unwrap();
+        assert_eq!(
+            vm.eval_after_selected_page_tasks("names").unwrap(),
+            expected,
+            "{mutation}"
+        );
+    }
+}
+
+#[test]
 fn web_mcp_native_forms_in_shadow_trees_are_discovered_and_updated() {
     for mode in ["open", "closed"] {
         let mut vm = new_storage_page_task_executor_test_vm("https://tools.test/");
