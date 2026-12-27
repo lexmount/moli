@@ -8,6 +8,7 @@ use std::fmt;
 use std::num::NonZeroU32;
 
 use super::element::Element;
+use super::oilpan::{Link, Owner};
 use super::{DomStringValue, NativeDom};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -122,23 +123,91 @@ impl NodeFlags {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
+enum Links {
+    Local([Option<NativeNodeId>; 6]),
+    Traced {
+        owner: Owner,
+        // A splice never changes the document. Keep its scalar identity
+        // in the spare space of this variant, updated only on adoption.
+        // The traced Member still owns the document and feeds snapshots.
+        document: Option<NativeNodeId>,
+    },
+}
+
+#[derive(Debug)]
 pub struct Node {
     id: NativeNodeId,
-    parent_node: Option<NativeNodeId>,
-    first_child: Option<NativeNodeId>,
-    last_child: Option<NativeNodeId>,
-    prev_sibling: Option<NativeNodeId>,
-    next_sibling: Option<NativeNodeId>,
-    owner_document: Option<NativeNodeId>,
+    links: Links,
     flags: NodeFlags,
     data: NodeData,
 }
 
+impl Clone for Node {
+    fn clone(&self) -> Self {
+        self.snapshot_with_links(self.link_ids())
+    }
+}
+
 impl Node {
-    pub(super) fn retire_private(&mut self) {
-        *self = Self::new(
-            self.id,
+    /// Export the payload together with the owner's current traced edges.
+    pub fn snapshot_with_links(&self, links: [Option<NativeNodeId>; 6]) -> Self {
+        if let Links::Traced { document, .. } = self.links {
+            debug_assert_eq!(document, links[Link::Document as usize]);
+        }
+        Self {
+            id: self.id,
+            links: Links::Local(links),
+            flags: self.flags.clone(),
+            data: self.data.clone(),
+        }
+    }
+
+    pub(super) fn link(&self, link: Link) -> Option<NativeNodeId> {
+        match self.links {
+            Links::Local(ref ids) => ids[link as usize],
+            Links::Traced { owner, document } => match link {
+                Link::Document => document,
+                _ => owner.read(self.id, link),
+            },
+        }
+    }
+
+    pub(super) fn set_link(&mut self, link: Link, target: Option<NativeNodeId>) {
+        match self.links {
+            Links::Local(ref mut ids) => ids[link as usize] = target,
+            Links::Traced {
+                owner,
+                ref mut document,
+            } => {
+                owner.write(self.id, link, target);
+                if matches!(link, Link::Document) {
+                    *document = owner.read(self.id, link);
+                }
+            }
+        }
+    }
+
+    fn link_ids(&self) -> [Option<NativeNodeId>; 6] {
+        match self.links {
+            Links::Local(ids) => ids,
+            Links::Traced { owner, .. } => owner.links(self.id),
+        }
+    }
+
+    /// The heap initializes the actual traced links from the returned IDs.
+    pub fn enter_heap(&mut self, owner: Owner) -> [Option<NativeNodeId>; 6] {
+        let ids = self.link_ids();
+        self.links = Links::Traced {
+            owner,
+            document: ids[Link::Document as usize],
+        };
+        ids
+    }
+
+    pub(super) fn tombstone(id: NativeNodeId) -> Self {
+        Self::new(
+            id,
             None,
             None,
             NodeFlags {
@@ -146,7 +215,11 @@ impl Node {
                 ..Default::default()
             },
             NodeData::DocumentFragment(super::DocumentFragment::new(None)),
-        );
+        )
+    }
+
+    pub(super) fn retire_private(&mut self) {
+        *self = Self::tombstone(self.id);
     }
 
     pub const DOCUMENT_POSITION_DISCONNECTED: u16 = 0x01;
@@ -165,12 +238,7 @@ impl Node {
     ) -> Self {
         Self {
             id,
-            parent_node,
-            first_child: None,
-            last_child: None,
-            prev_sibling: None,
-            next_sibling: None,
-            owner_document,
+            links: Links::Local([parent_node, None, None, None, None, owner_document]),
             flags,
             data,
         }
@@ -230,27 +298,27 @@ impl Node {
     }
 
     pub fn parent_node(&self) -> Option<NativeNodeId> {
-        self.parent_node
+        self.link(Link::Parent)
     }
 
     pub fn first_child(&self) -> Option<NativeNodeId> {
-        self.first_child
+        self.link(Link::First)
     }
 
     pub fn last_child(&self) -> Option<NativeNodeId> {
-        self.last_child
+        self.link(Link::Last)
     }
 
     pub fn prev_sibling(&self) -> Option<NativeNodeId> {
-        self.prev_sibling
+        self.link(Link::Previous)
     }
 
     pub fn next_sibling(&self) -> Option<NativeNodeId> {
-        self.next_sibling
+        self.link(Link::Next)
     }
 
     pub fn owner_document(&self) -> Option<NativeNodeId> {
-        self.owner_document
+        self.link(Link::Document)
     }
 
     pub fn parent_node_id(&self) -> Option<NativeNodeId> {
@@ -362,7 +430,7 @@ impl Node {
     }
 
     pub fn has_child_nodes(&self) -> bool {
-        self.first_child.is_some()
+        self.first_child().is_some()
     }
 
     pub fn first_element_child(&self, dom: &NativeDom) -> Option<NativeNodeId> {
@@ -455,14 +523,7 @@ impl Node {
             return true;
         }
 
-        let mut current = dom.parent_node(other);
-        while let Some(parent) = current {
-            if parent == self.id {
-                return true;
-            }
-            current = dom.parent_node(parent);
-        }
-        false
+        dom.is_ancestor(self.id, other)
     }
 
     pub fn compare_document_position(&self, dom: &NativeDom, other: NativeNodeId) -> u16 {
@@ -635,19 +696,19 @@ impl Node {
     }
 
     pub fn set_first_child(&mut self, first_child: Option<NativeNodeId>) {
-        self.first_child = first_child;
+        self.set_link(Link::First, first_child);
     }
 
     pub fn set_last_child(&mut self, last_child: Option<NativeNodeId>) {
-        self.last_child = last_child;
+        self.set_link(Link::Last, last_child);
     }
 
     pub fn set_prev_sibling(&mut self, prev_sibling: Option<NativeNodeId>) {
-        self.prev_sibling = prev_sibling;
+        self.set_link(Link::Previous, prev_sibling);
     }
 
     pub fn set_next_sibling(&mut self, next_sibling: Option<NativeNodeId>) {
-        self.next_sibling = next_sibling;
+        self.set_link(Link::Next, next_sibling);
     }
 
     pub fn adopt_into(
@@ -656,15 +717,15 @@ impl Node {
         prev_sibling: Option<NativeNodeId>,
         next_sibling: Option<NativeNodeId>,
     ) {
-        self.parent_node = Some(parent_node);
-        self.prev_sibling = prev_sibling;
-        self.next_sibling = next_sibling;
+        self.set_link(Link::Parent, Some(parent_node));
+        self.set_link(Link::Previous, prev_sibling);
+        self.set_link(Link::Next, next_sibling);
     }
 
     pub fn clear_tree_links(&mut self) {
-        self.parent_node = None;
-        self.prev_sibling = None;
-        self.next_sibling = None;
+        self.set_link(Link::Parent, None);
+        self.set_link(Link::Previous, None);
+        self.set_link(Link::Next, None);
     }
 
     pub fn set_tree_scope(
@@ -673,7 +734,14 @@ impl Node {
         connected: bool,
         in_document_tree: bool,
     ) {
-        self.owner_document = owner_document;
+        if self.owner_document() != owner_document {
+            self.set_link(Link::Document, owner_document);
+        }
+        if let Links::Traced { owner, .. } = self.links
+            && self.flags.connected() != connected
+        {
+            owner.changed_scope(self.id);
+        }
         self.flags.set_tree_state(connected, in_document_tree);
     }
 

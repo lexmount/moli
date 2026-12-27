@@ -184,6 +184,10 @@ impl NativeDom {
     }
 
     pub fn normalized_attribute_name(&self, node_id: NativeNodeId, name: &str) -> Option<String> {
+        if !name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            self.element(node_id)?;
+            return Some(name.to_owned());
+        }
         if self.should_lowercase_attribute_name(node_id)? {
             Some(name.to_ascii_lowercase())
         } else {

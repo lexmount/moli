@@ -148,25 +148,21 @@ impl NativeDom {
     }
 
     pub(crate) fn document_tree_owner(&self, node_id: NativeNodeId) -> Option<NativeNodeId> {
-        let mut current = Some(node_id);
-        while let Some(handle) = current {
-            let node = self.node(handle)?;
-            if node.is_document() {
-                return Some(handle);
+        let mut current = self.node_ref(node_id);
+        while let Some(node) = current {
+            if node.value().is_document() {
+                return Some(node.id());
             }
-            current = node.parent_node();
+            current = node.parent();
         }
         None
     }
 
-    pub(crate) fn is_base_state_owner(&self, node_id: NativeNodeId) -> bool {
-        self.node(node_id)
-            .and_then(Node::as_element)
-            .is_some_and(|element| {
-                element.is_html_element("base")
-                    && (element.attribute("href").is_some()
-                        || element.attribute("target").is_some())
-            })
+    pub(crate) fn is_base_state_owner(node: &Node) -> bool {
+        node.as_element().is_some_and(|element| {
+            element.is_html_element("base")
+                && (element.attribute("href").is_some() || element.attribute("target").is_some())
+        })
     }
 
     pub(crate) fn base_element_attribute_owner_document(

@@ -281,12 +281,16 @@ impl NativeDom {
         &self,
         handle: NativeNodeId,
     ) -> Option<NativeNodeId> {
-        let mut root = handle;
-        while let Some(parent) = self.parent_node(root) {
+        let mut root = self.node_ref(handle)?;
+        while let Some(parent) = root.parent() {
             root = parent;
         }
-        self.is_stylesheet_candidate_tree_scope(root)
-            .then_some(root)
+        (root.value().is_document()
+            || self
+                .stylesheet_candidate_registries
+                .candidates_by_tree_scope
+                .contains_key(&root.id()))
+        .then_some(root.id())
     }
 
     fn is_stylesheet_candidate_tree_scope(&self, handle: NativeNodeId) -> bool {
@@ -297,12 +301,10 @@ impl NativeDom {
                 .contains_key(&handle)
     }
 
-    pub(super) fn is_stylesheet_candidate(&self, handle: NativeNodeId) -> bool {
-        self.node(handle)
-            .and_then(Node::as_element)
-            .is_some_and(|element| {
-                element.is_html_element("link") || element.is_inline_style_element()
-            })
+    pub(super) fn is_stylesheet_candidate(node: &Node) -> bool {
+        node.as_element().is_some_and(|element| {
+            element.is_html_element("link") || element.is_inline_style_element()
+        })
     }
 
     fn handle_precedes(&self, left: NativeNodeId, right: NativeNodeId) -> bool {
