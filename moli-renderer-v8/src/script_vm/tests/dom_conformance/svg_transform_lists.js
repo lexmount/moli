@@ -53,6 +53,9 @@
           'readonly/index':()=>{const {anim,root}=setup();return throws(()=>anim[0]=root.createSVGTransform(),window.DOMException,'NoModificationAllowedError');},
           'readonly/index-producer-caller':()=>{const {anim,root}=setup(),assign=realm.Function('list','item','list[0] = item');return throws(()=>assign(anim,root.createSVGTransform()),realm.DOMException,'NoModificationAllowedError');},
           'readonly/argument-first':()=>{const {anim}=setup();return throws(()=>anim.appendItem({}),realm.TypeError);},
+          'readonly/matrix':()=>{const {anim}=setup(),m=anim.getItem(0).matrix;return throws(()=>m.e=50,realm.DOMException,'NoModificationAllowedError') && m.e===2;},
+          'readonly/detach-mutable':()=>{const {e,anim}=setup(),t=anim.getItem(1),m=t.matrix;e.setAttribute(attribute,'translate(7 8)');return anim.length===1 && (t.setTranslate(20,30),m.e===20) && (m.a=2,t.type===1 && anim[0].matrix.e===7);},
+          'readonly/float-before-state':()=>{const {anim}=setup();return throws(()=>anim.getItem(0).setTranslate(1e40,0),realm.TypeError);},
         };
         for (const [name,fn] of Object.entries(tests)) check(label+'/'+name,fn);
       }
