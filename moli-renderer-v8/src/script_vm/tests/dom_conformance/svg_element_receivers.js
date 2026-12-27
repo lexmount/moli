@@ -9,6 +9,7 @@
     ['text', 'SVGTextContentElement', [['textLength', 'SVGAnimatedLength'], ['lengthAdjust', 'SVGAnimatedEnumeration']]],
     ['tspan', 'SVGTextContentElement', [['textLength', 'SVGAnimatedLength'], ['lengthAdjust', 'SVGAnimatedEnumeration']]],
     ['textPath', 'SVGTextContentElement', [['textLength', 'SVGAnimatedLength'], ['lengthAdjust', 'SVGAnimatedEnumeration']]],
+    ['textPath', 'SVGTextPathElement', [['startOffset', 'SVGAnimatedLength'], ...fields('method spacing side', 'SVGAnimatedEnumeration')]],
   ];
   const ns = 'http://www.w3.org/2000/svg';
   const child = document.querySelector('iframe').contentWindow;
