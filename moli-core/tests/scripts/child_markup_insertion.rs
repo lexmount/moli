@@ -437,6 +437,56 @@ async fn child_dynamic_modules_execute_in_order_after_load_without_reopening_the
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn child_dynamic_classic_and_module_scripts_share_preparation_order() -> Result<()> {
+    let result = evaluate_child_markup_probe(
+        r#"
+        const results = [];
+        for (const type of ['text/javascript', 'module']) {
+          for (const outcome of ['load', 'error']) {
+            const frame = await loadFrame('text/html', '<main>original</main>');
+            const doc = frame.contentDocument;
+            const events = frame.contentWindow.runtimeOwnedInOrderLoadOrder = [];
+            // Allocate in reverse so node ids cannot stand in for insertion order.
+            const nodes = Array.from({length: 4}, () => doc.createElement('script'));
+            function append(kind, src, async = false) {
+              const script = nodes.pop();
+              script.type = kind;
+              script.async = async;
+              script.src = src;
+              const done = new Promise(resolve => {
+                script.onload = script.onerror = e => resolve(e.type);
+              });
+              doc.head.append(script);
+              return done;
+            }
+            const url = name => 'data:text/javascript,' + encodeURIComponent(
+              'window.runtimeOwnedInOrderLoadOrder.push("' + name + '")');
+            const first = append(type, outcome === 'load'
+              ? '/assets/runtime_owned_in_order_load_after_dcl_gated.js'
+              : '/assets/missing_runtime_owned_in_order_error.js');
+            first.then(event => { if (event === 'error') events.push('error'); });
+            const classic = append('text/javascript', url('classic'));
+            const module = append('module', url('module'));
+            await append('text/javascript', url('async'), true);
+            await fetch('/compat/runtime-owned-external-in-order-' + outcome + '-after-domcontentloaded-release');
+            await Promise.all([first, classic, module]);
+            results.push(events.join(','));
+          }
+        }
+        return results;
+        "#,
+    )
+    .await?;
+    let success = "async,external-script,classic,module";
+    let failure = "async,error,classic,module";
+    assert_eq!(
+        result,
+        serde_json::json!([success, failure, success, failure])
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn child_dynamic_module_started_while_parsing_delays_the_frame_load_event() -> Result<()> {
     let result = evaluate_child_markup_probe(
         r#"
