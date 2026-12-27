@@ -78,15 +78,18 @@ pub(crate) fn parsed_color<'s>(
     })
 }
 
-/// Keep the native source available for retries until the JS components
-/// have been installed. Existing declaration snapshots own their own Arc.
+/// The installer reports when all components have been installed. Failed
+/// and partial reads leave the native source available for later channels.
 pub(crate) fn materialize_parsed_color<'s, R>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
-    install: impl FnOnce(&mut v8::PinScope<'s, '_>, &TypedColor) -> Option<R>,
+    install: impl FnOnce(&mut v8::PinScope<'s, '_>, &TypedColor) -> Option<(R, bool)>,
 ) -> Option<R> {
     let source = parsed_color(scope, instance)?;
-    let result = install(scope, &source)?;
+    let (result, complete) = install(scope, &source)?;
+    if !complete {
+        return Some(result);
+    }
     // SAFETY: parsed_color verified this exact wrapper and ended its cppgc
     // borrow. Clear the same tag with an empty pointer through V8's write
     // barrier so the source can be collected while the wrapper stays live.

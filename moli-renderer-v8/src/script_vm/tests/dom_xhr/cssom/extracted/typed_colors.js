@@ -121,6 +121,25 @@
     assert(element.style.color === expected && getComputedStyle(element).color === computed,
            'observed channel ' + text);
   }
+  const partial = CSSColorValue.parse('rgb(calc(5 + 10) 20 30)');
+  const blue = partial.b;
+  blue.value = 90;
+  element.attributeStyleMap.set('color', partial);
+  assert(element.style.color === 'rgb(15, 20, 90)', 'a non-leading edit precedes the first write');
+  partial.r.values[0].value = 35;
+  assert(element.style.color === 'rgb(15, 20, 90)' && partial.b === blue, 'first write is independent');
+  rule.styleMap.set('color', partial);
+  assert(rule.style.color === 'rgb(45, 20, 90)', 'subsequent edits preserve the other fields');
+
+  const two = CSSColorValue.parse('rgb(calc(5 + 10) calc(3 + 4) 30)');
+  const replacement = CSS.number(13);
+  two.g = replacement;
+  two.b.value = 60;
+  two.alpha = CSS.percent(50);
+  assert(String(two).includes('13 60 / 50%') && two.g === replacement, 'serialize partially observed fields');
+  element.attributeStyleMap.set('color', two);
+  assert(element.style.color === 'rgba(15, 13, 60, 0.5)', 'replaced expression is never restored');
+
   const white = CSSColorValue.parse('hwb(60 calc(5 + 5) 0%)');
   white.w.values[0].values[0].value = 15;
   element.attributeStyleMap.set('color', white);
