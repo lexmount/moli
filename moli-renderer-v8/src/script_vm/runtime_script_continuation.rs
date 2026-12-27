@@ -43,13 +43,11 @@ impl ScriptVm {
     fn publish_one_runtime_script_successor(
         &mut self,
     ) -> Option<RuntimeScriptContinuationBodyEffect> {
-        if let Some(advance) = self.send_ready_runtime_tasks() {
-            self.enqueue_runtime_script_signal_if_needed();
-            return Some(RuntimeScriptContinuationBodyEffect::AdvancedRuntimeOwner(
-                advance,
-            ));
-        }
-        None
+        let advance = self.send_ready_runtime_tasks()?;
+        self.publish_post_parse_action_runtime_followups();
+        Some(RuntimeScriptContinuationBodyEffect::AdvancedRuntimeOwner(
+            advance,
+        ))
     }
 
     /// Advance one exact current runtime-script continuation without running

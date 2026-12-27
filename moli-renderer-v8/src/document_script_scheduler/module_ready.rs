@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use moli_module_script_tree as module_tree;
 
@@ -27,7 +27,7 @@ pub(crate) enum ParserModuleGraphTerminalWork<Target, ParserModuleGraphFailure> 
 pub(super) enum ParserModulePendingScriptWatchResult<Target, ParserModuleGraphFailure> {
     Missing,
     WaitingForTree,
-    Ready(Vec<ParserModuleGraphTerminalWork<Target, ParserModuleGraphFailure>>),
+    Ready(ParserModuleGraphTerminalWork<Target, ParserModuleGraphFailure>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -538,7 +538,7 @@ pub(super) struct ParserModuleScriptRunner<
     ParserModuleGraphFailure = std::convert::Infallible,
 > {
     key_by_node: HashMap<NodeId, ParserPendingScriptKey>,
-    pending: BTreeMap<
+    pending: HashMap<
         ParserPendingScriptKey,
         DocumentParserModulePendingScript<
             ParserModuleGraphTerminalWork<Target, ParserModuleGraphFailure>,
@@ -550,7 +550,6 @@ pub(super) struct ParserModuleScriptRunner<
 struct DocumentParserModulePendingScript<T> {
     node_id: NodeId,
     state: ParserPendingModuleScriptState<T>,
-    is_async: bool,
     retained_by_parser_order: bool,
 }
 
@@ -559,7 +558,6 @@ impl<T> DocumentParserModulePendingScript<T> {
         Self {
             node_id: script.node_id,
             state: ParserPendingModuleScriptState::new(),
-            is_async: script.mode == crate::types::ScriptMode::Async,
             retained_by_parser_order: false,
         }
     }
@@ -571,7 +569,7 @@ impl<Target, ParserModuleGraphFailure> Default
     fn default() -> Self {
         Self {
             key_by_node: HashMap::new(),
-            pending: BTreeMap::new(),
+            pending: HashMap::new(),
         }
     }
 }
@@ -632,42 +630,19 @@ impl<Target, ParserModuleGraphFailure> ParserModuleScriptRunner<Target, ParserMo
             return ParserModulePendingScriptWatchResult::Missing;
         }
 
-        if self.is_retained_by_parser_order(key) {
-            return ParserModulePendingScriptWatchResult::WaitingForTree;
-        }
-
-        let ready = self.take_ready_terminals(key);
-        if ready.is_empty() {
-            ParserModulePendingScriptWatchResult::WaitingForTree
-        } else {
-            ParserModulePendingScriptWatchResult::Ready(ready)
-        }
+        self.take_watched_terminal(key)
     }
 
-    pub(super) fn notify_module_tree_load_finished(
+    pub(super) fn notify_terminal(
         &mut self,
         key: ParserPendingScriptKey,
-        work: ModuleScriptGraphReadyWork<Target>,
-    ) -> Option<Vec<ParserModuleGraphTerminalWork<Target, ParserModuleGraphFailure>>> {
-        let terminal = ParserModuleGraphTerminalWork::Ready(Box::new(work));
-        self.record_terminal(key, terminal)?;
-        if self.is_retained_by_parser_order(key) {
-            return Some(Vec::new());
-        }
-        Some(self.take_ready_terminals(key))
-    }
-
-    pub(super) fn notify_module_tree_load_failed(
-        &mut self,
-        key: ParserPendingScriptKey,
-        failure: ParserModuleGraphFailure,
-    ) -> Option<Vec<ParserModuleGraphTerminalWork<Target, ParserModuleGraphFailure>>> {
-        let terminal = ParserModuleGraphTerminalWork::Failed(failure);
-        self.record_terminal(key, terminal)?;
-        if self.is_retained_by_parser_order(key) {
-            return Some(Vec::new());
-        }
-        Some(self.take_ready_terminals(key))
+        terminal: ParserModuleGraphTerminalWork<Target, ParserModuleGraphFailure>,
+    ) -> ParserModulePendingScriptWatchResult<Target, ParserModuleGraphFailure> {
+        let Some(pending) = self.pending.get_mut(&key) else {
+            return ParserModulePendingScriptWatchResult::Missing;
+        };
+        pending.state.notify_module_tree_load_finished(terminal);
+        self.take_watched_terminal(key)
     }
 
     pub(super) fn is_retained_by_parser_order(&self, key: ParserPendingScriptKey) -> bool {
@@ -702,54 +677,21 @@ impl<Target, ParserModuleGraphFailure> ParserModuleScriptRunner<Target, ParserMo
         Some(terminal)
     }
 
-    fn record_terminal(
+    // Parser-deferred work is claimed by the parser's order queue. All
+    // other graphs report their own readiness immediately. Dynamic scripts
+    // are ordered together with classic scripts by the Document's lanes.
+    fn take_watched_terminal(
         &mut self,
         key: ParserPendingScriptKey,
-        terminal: ParserModuleGraphTerminalWork<Target, ParserModuleGraphFailure>,
-    ) -> Option<()> {
-        self.pending
-            .get_mut(&key)?
-            .state
-            .notify_module_tree_load_finished(terminal);
-        Some(())
-    }
-
-    fn take_ready_terminals(
-        &mut self,
-        key: ParserPendingScriptKey,
-    ) -> Vec<ParserModuleGraphTerminalWork<Target, ParserModuleGraphFailure>> {
-        // Async modules belong to the execute-as-soon-as-possible set, so only
-        // their own readiness controls delivery, regardless of document order.
-        if let Some(pending) = self.pending.get_mut(&key)
-            && pending.is_async
+    ) -> ParserModulePendingScriptWatchResult<Target, ParserModuleGraphFailure> {
+        let pending = self.pending.get_mut(&key).expect("registered module");
+        if !pending.retained_by_parser_order
+            && let Some(terminal) = pending.state.take_ready_terminal()
         {
-            let Some(terminal) = pending.state.take_ready_terminal() else {
-                return Vec::new();
-            };
             self.remove_pending(key);
-            return vec![terminal];
+            return ParserModulePendingScriptWatchResult::Ready(terminal);
         }
-        let mut ready = Vec::new();
-        while let Some(key) = self.next_pending_key_in_document_order() {
-            let Some(pending) = self.pending.get(&key) else {
-                break;
-            };
-            if !pending.state.has_ready_terminal() {
-                break;
-            }
-
-            let mut pending = self.remove_pending(key);
-            if let Some(terminal) = pending.state.take_ready_terminal() {
-                ready.push(terminal);
-            }
-        }
-        ready
-    }
-
-    fn next_pending_key_in_document_order(&self) -> Option<ParserPendingScriptKey> {
-        self.pending.iter().find_map(|(key, pending)| {
-            (!pending.retained_by_parser_order && !pending.is_async).then_some(*key)
-        })
+        ParserModulePendingScriptWatchResult::WaitingForTree
     }
 
     fn remove_pending(

@@ -5,7 +5,6 @@ use tracing::debug;
 use url::Url;
 
 use super::ScriptVm;
-use super::native_module::RuntimeModuleScriptGraphStart;
 use super::post_parse::dynamic_script_execute_is_runnable_before_dom_content_loaded;
 use super::runtime_bindings::perform_window_microtask_checkpoint;
 use crate::context_bootstrap::dispatch_window_error_event_with_details;
@@ -1036,14 +1035,11 @@ impl ScriptVm {
                                     network_result,
                                 );
                             }
-                            match self.start_runtime_module_script_graph_for_owner(&script, id) {
-                                RuntimeModuleScriptGraphStart::Started(actions) => {
-                                    self.commit_runtime_module_graph_start_actions(actions);
-                                    processed_runnable_this_turn = true;
-                                    continue;
-                                }
-                                RuntimeModuleScriptGraphStart::NotModuleScript => {}
-                            }
+                            let actions =
+                                self.start_runtime_module_script_graph_for_owner(&script, id);
+                            self.commit_runtime_module_graph_start_actions(actions);
+                            processed_runnable_this_turn = true;
+                            continue;
                         }
                         debug!(
                             url = %script.url,

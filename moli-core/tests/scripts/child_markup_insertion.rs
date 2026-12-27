@@ -323,6 +323,54 @@ async fn synthetic_unload_events_do_not_block_document_open() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn dynamic_classic_and_module_scripts_share_append_order_in_each_document() -> Result<()> {
+    let result = evaluate_child_markup_probe(
+        r#"
+        const frame = await loadFrame('text/html', '<main>original</main>');
+        async function run(doc, id) {
+          const events = doc.defaultView.dynamicInOrderScriptOrder = [];
+          function make(type, src) {
+            const script = doc.createElement('script');
+            script.type = type;
+            script.async = false;
+            script.src = src;
+            return script;
+          }
+          // Create in reverse order, then append all four before any fetch finishes.
+          const last = make('module', '/assets/dynamic_taxonomy_in_order_fast.js?' + id);
+          const failed = make('text/javascript', 'data:text/javascript;base64,!');
+          const middle = make('module', 'data:text/javascript,' +
+            encodeURIComponent("window.dynamicInOrderScriptOrder.push('module')"));
+          const first = make('text/javascript', '/assets/dynamic_taxonomy_in_order_slow.js?' + id);
+          await Promise.all([first, middle, failed, last].map((script, i) =>
+            new Promise(resolve => {
+              script.onload = script.onerror = event => {
+                events.push(i + ':' + event.type);
+                resolve();
+              };
+              doc.head.append(script);
+            })));
+          return events;
+        }
+        return Promise.all([run(document, 'main'), run(frame.contentDocument, 'child')]);
+        "#,
+    )
+    .await?;
+    let expected = serde_json::json!([
+        "in-order-slow",
+        "0:load",
+        "module",
+        "1:load",
+        "2:error",
+        "in-order-fast",
+        "3:load"
+    ]);
+    assert_eq!(result[0], expected, "main document");
+    assert_eq!(result[1], expected, "child document");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn child_dynamic_modules_execute_in_order_after_load_without_reopening_the_document()
 -> Result<()> {
     let result = evaluate_child_markup_probe(
