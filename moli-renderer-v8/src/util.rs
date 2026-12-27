@@ -321,13 +321,16 @@ pub(super) fn create_function_origin_with_base_url<'s>(
     context_extension_count: usize,
 ) -> Option<v8::ScriptOrigin<'s>> {
     let name = v8_string(scope, &location.resource_name)?;
+    // V8's CompileFunction cache lookup precedes its context-extension
+    // check. Distinguish the compiled scope chain without changing source.
+    let count = v8::Number::new(scope, context_extension_count as f64);
     let options = script_host_defined_options(
         scope,
         base_url,
         &crate::module_runtime::ModuleFetchMetadata::default(),
         false,
         None,
-        Some(context_extension_count),
+        Some(count.into()),
     )?;
     Some(v8::ScriptOrigin::new(
         scope,
@@ -517,13 +520,38 @@ pub(crate) fn script_host_defined_options_with_fetch_metadata<'s>(
     script_host_defined_options(scope, base_url, metadata, muted_errors, request_url, None)
 }
 
+// The optional final primitive is a number for compiled functions and a
+// string for modules. Classic scripts need neither.
+const SCRIPT_ORIGIN_EXTRA: usize = 9;
+
+pub(crate) fn module_script_host_defined_options<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    base_url: &Url,
+    metadata: &crate::module_runtime::ModuleFetchMetadata,
+    source: &Url,
+) -> Option<v8::Local<'s, v8::Data>> {
+    let anchor = crate::resource_initiator::source_anchor(scope, Some(source));
+    script_host_defined_options(scope, base_url, metadata, false, None, Some(anchor.into()))
+}
+
+pub(crate) fn module_initiator_from_host_defined_options<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    host_defined_options: v8::Local<'s, v8::Data>,
+) -> Option<v8::Local<'s, v8::String>> {
+    let options = script_host_defined_options_as_fixed_array(host_defined_options)?;
+    let anchor =
+        v8::Local::<v8::String>::try_from(options.get(scope, SCRIPT_ORIGIN_EXTRA)?).ok()?;
+    script_base_url_from_host_defined_options(scope, host_defined_options)?;
+    Some(anchor)
+}
+
 fn script_host_defined_options<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     base_url: &Url,
     metadata: &crate::module_runtime::ModuleFetchMetadata,
     muted_errors: bool,
     request_url: Option<&Url>,
-    context_extension_count: Option<usize>,
+    extra: Option<v8::Local<'s, v8::Primitive>>,
 ) -> Option<v8::Local<'s, v8::Data>> {
     let marker = v8_string(scope, SCRIPT_BASE_URL_HOST_DEFINED_OPTIONS_MARKER)?;
     let value = v8_string(scope, base_url.as_str())?;
@@ -554,7 +582,7 @@ fn script_host_defined_options<'s>(
             .unwrap_or_default(),
     )?;
     let options =
-        v8::PrimitiveArray::new(scope, 9 + usize::from(context_extension_count.is_some()));
+        v8::PrimitiveArray::new(scope, SCRIPT_ORIGIN_EXTRA + usize::from(extra.is_some()));
     options.set(scope, 0, marker.into());
     options.set(scope, 1, value.into());
     options.set(scope, 2, nonce.into());
@@ -568,12 +596,8 @@ fn script_host_defined_options<'s>(
         8,
         v8::Boolean::new(scope, metadata.render_blocking).into(),
     );
-    if let Some(count) = context_extension_count {
-        // V8's CompileFunction cache lookup precedes its context-extension
-        // check. Distinguish the compiled scope chain without changing the
-        // source text, source URL, or dynamic-import metadata.
-        let count = v8::Number::new(scope, count as f64);
-        options.set(scope, 9, count.into());
+    if let Some(extra) = extra {
+        options.set(scope, SCRIPT_ORIGIN_EXTRA, extra);
     }
     Some(options.into())
 }

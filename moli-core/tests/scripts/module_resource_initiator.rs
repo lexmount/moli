@@ -44,10 +44,20 @@ impl ModuleInitiatorServer {
                     let (mime, body) = match path {
                         "/parser" => ("text/html", r#"<!doctype html><head><base href='/wrong/'>
                             <script type='module' blocking='render' src='/root.js'></script>
-                            <script type='module'>import '/inline-leaf.js'; globalThis.inlineReady=true;</script>
+                            <script type='module'>
+                                import '/inline-leaf.js';
+                                import('./inline-dynamic.js').then(() => globalThis.inlineReady=true);
+                            </script>
                             </head><body>module initiator"#),
                         "/root.js" => ("text/javascript", "import '/leaf.js'; import('/root-dynamic-leaf.js').then(() => globalThis.rootReady=true);"),
-                        "/leaf.js" | "/inline-leaf.js" | "/nested.js" | "/root-dynamic-leaf.js" => ("text/javascript", "export const value=1;"),
+                        "/leaf.js" => ("text/javascript", r#"
+                            const script = document.createElement('script');
+                            script.type = 'module';
+                            script.src = '/from-leaf.js';
+                            document.head.appendChild(script);
+                        "#),
+                        "/from-leaf.js" => ("text/javascript", "globalThis.leafReady=true;"),
+                        "/inline-leaf.js" | "/wrong/inline-dynamic.js" | "/nested.js" | "/root-dynamic-leaf.js" | "/imported-dynamic.js" => ("text/javascript", "export const value=1;"),
                         "/dynamic" => ("text/html", "<!doctype html><body><script src='/caller.js'></script><script src='/later.js'></script>"),
                         "/caller.js" => ("text/javascript", r#"Promise.resolve().then(() => {
                             const script=document.createElement('script'); script.type='module'; script.src='/dynamic.js';
@@ -56,7 +66,10 @@ impl ModuleInitiatorServer {
                         });"#),
                         "/later.js" => ("text/javascript", "globalThis.laterRan=true;"),
                         "/dynamic.js" => ("text/javascript", "globalThis.dynamicReady=true;"),
-                        "/imported.js" => ("text/javascript", "import '/nested.js'; export const value=1;"),
+                        "/imported.js" => ("text/javascript", r#"
+                            import '/nested.js';
+                            import('./imported-dynamic.js').then(() => globalThis.nestedReady=true);
+                        "#),
                         "/frame" => ("text/html", "<!doctype html><body><iframe src='/dynamic'></iframe>"),
                         "/parser-frame" => ("text/html", "<!doctype html><body><iframe src='/parser'></iframe>"),
                         "/preload-frame" => ("text/html", "<!doctype html><body><iframe src='/preload'></iframe>"),
@@ -142,7 +155,7 @@ async fn parser_modules_attribute_roots_and_static_imports_to_their_sources() ->
         browser
             .wait_for_script_truthy(
                 &mut page,
-                &format!("(()=>{{const w={window};return !!(w.rootReady&&w.inlineReady)}})()"),
+                &format!("(()=>{{const w={window};return !!(w.rootReady&&w.inlineReady&&w.leafReady)}})()"),
                 Duration::from_secs(10),
             )
             .await?;
@@ -150,7 +163,10 @@ async fn parser_modules_attribute_roots_and_static_imports_to_their_sources() ->
         for (path, source) in [
             ("/root.js", "/parser"),
             ("/leaf.js", "/root.js"),
+            ("/root-dynamic-leaf.js", "/root.js"),
+            ("/from-leaf.js", "/leaf.js"),
             ("/inline-leaf.js", "/wrong/"),
+            ("/wrong/inline-dynamic.js", "/parser"),
         ] {
             assert_initiator(&entries, path, &format!("{}{source}", server.origin));
         }
@@ -196,13 +212,20 @@ async fn dynamic_modules_keep_the_triggering_script_in_main_and_child_documents(
         } else {
             "window"
         };
-        browser.wait_for_script_truthy(&mut page, &format!("(()=>{{const w={window};return !!(w.dynamicReady&&w.importReady&&w.laterRan)}})()"), Duration::from_secs(10)).await?;
+        browser
+            .wait_for_script_truthy(
+                &mut page,
+                &format!("(()=>{{const w={window};return !!(w.dynamicReady&&w.importReady&&w.nestedReady&&w.laterRan)}})()"),
+                Duration::from_secs(10),
+            )
+            .await?;
         let entries = initiators(&mut page, window).await?;
 
         for (path, source) in [
             ("/dynamic.js", "/caller.js"),
             ("/imported.js", "/caller.js"),
             ("/nested.js", "/imported.js"),
+            ("/imported-dynamic.js", "/imported.js"),
         ] {
             assert_initiator(&entries, path, &format!("{}{source}", server.origin));
         }

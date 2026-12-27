@@ -1,4 +1,4 @@
-//! Immutable resource attribution carried with classic-script continuations.
+//! Immutable resource attribution for script continuations and modules.
 //! Attribution uses primitive strings to avoid retaining its creating realm.
 use crate::{
     script_continuation::{base_url_value as resource_data, with_base_url as with_resource_data},
@@ -13,10 +13,16 @@ use url::Url;
 const SEPARATOR: char = '\0';
 
 pub(crate) fn anchor<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::String>> {
-    let data = v8::Local::<v8::String>::try_from(resource_data(scope)).ok()?;
-    let data = data.to_rust_string_lossy(scope);
-    let (_, anchor) = data.split_once(SEPARATOR)?;
-    v8_string(scope, anchor)
+    if let Ok(data) = v8::Local::<v8::String>::try_from(resource_data(scope))
+        && let Some((_, anchor)) = data.to_rust_string_lossy(scope).split_once(SEPARATOR)
+    {
+        return v8_string(scope, anchor);
+    }
+    // V8 evaluates the entire module graph in one call. Only the executing
+    // module knows its own source. An explicit continuation still wins, even
+    // when its source is unknown.
+    let options = scope.get_current_host_defined_options()?;
+    crate::util::module_initiator_from_host_defined_options(scope, options)
 }
 
 pub(crate) fn base_url_value<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value> {
@@ -59,6 +65,16 @@ pub(crate) fn classic_data<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: Option<&Url>,
 ) -> v8::Local<'s, v8::Value> {
+    let anchor = source_anchor(scope, source);
+    let base = base_url_value(scope);
+    let data = data_with_anchor(scope, base, anchor);
+    with_resource_data(scope, data)
+}
+
+pub(crate) fn source_anchor<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    source: Option<&Url>,
+) -> v8::Local<'s, v8::String> {
     let origin = crate::native_bridge::WindowEnvironmentSettings::for_current_realm(scope)
         .map(|settings| settings.origin().clone())
         .or_else(|| {
@@ -81,15 +97,13 @@ pub(crate) fn classic_data<'s>(
                 })
                 .or_else(|| crate::worker::worker_global_origin(scope))
         });
-    // A cross-origin classic without retained fetch metadata is explicitly
-    // unknown. Its source must not become visible through a same-origin XHR.
+    // Keep an unknown source explicit so it cannot inherit another script's URL.
     let source = source.filter(|source| {
         origin
             .as_ref()
             .is_some_and(|origin| origin.same_origin_url(source))
     });
-    let base = base_url_value(scope);
-    let anchor = v8_string(
+    v8_string(
         scope,
         &format!(
             "{}\0{}",
@@ -100,9 +114,7 @@ pub(crate) fn classic_data<'s>(
                 .unwrap_or(""),
         ),
     )
-    .expect("resource initiator URLs must fit in a V8 string");
-    let data = data_with_anchor(scope, base, anchor);
-    with_resource_data(scope, data)
+    .expect("resource initiator URLs must fit in a V8 string")
 }
 
 pub(crate) fn current_url(scope: &mut v8::PinScope<'_, '_>, origin: &WebOrigin) -> String {

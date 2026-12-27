@@ -133,7 +133,7 @@ impl ScriptVm {
                     .ok_or_else(|| anyhow::anyhow!("failed to allocate v8 module source string"))?;
                 let origin = create_module_script_origin(
                     &mut scope,
-                    source_url.as_str(),
+                    source_url,
                     fetch_metadata,
                     source_origin,
                 );

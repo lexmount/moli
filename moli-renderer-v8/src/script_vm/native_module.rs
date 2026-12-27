@@ -1222,27 +1222,20 @@ fn captured_webassembly_error_constructor<'s>(
 
 fn create_module_script_origin<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    resource_name: &str,
+    base_url: &Url,
     fetch_metadata: &crate::module_runtime::ModuleFetchMetadata,
     source_origin: Option<&crate::document_module_graph::ModuleSourceOrigin>,
 ) -> v8::ScriptOrigin<'s> {
-    let name = v8::String::new(
+    // An inline module belongs to the document even when a base element
+    // changes where its relative imports resolve.
+    let source_url = source_origin.map_or(base_url, |origin| &origin.url);
+    let name = v8::String::new(scope, source_url.as_str()).expect("v8 string allocation");
+    let host_defined_options = crate::util::module_script_host_defined_options(
         scope,
-        source_origin.map_or(resource_name, |origin| origin.url.as_str()),
-    )
-    .expect("v8 string allocation");
-    // Inline diagnostics identify the source document, while imports continue
-    // to resolve against the module's preparation-time base URL.
-    let base_url = Url::parse(resource_name).ok();
-    let host_defined_options = base_url.as_ref().and_then(|base_url| {
-        crate::util::script_host_defined_options_with_fetch_metadata(
-            scope,
-            base_url,
-            fetch_metadata,
-            false,
-            None,
-        )
-    });
+        base_url,
+        fetch_metadata,
+        source_url,
+    );
     v8::ScriptOrigin::new(
         scope,
         name.into(),
