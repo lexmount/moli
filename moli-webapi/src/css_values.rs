@@ -21,8 +21,8 @@ struct CssKeywordValueObjectDeclaration {
     value: String,
 }
 
-/// Private names shared only within the current handle scope. A color
-/// allocates several independent CSSUnitValues with the same two slots.
+/// Private names shared only within the current handle scope. Lists and color
+/// channels allocate independent CSSUnitValues with the same two slots.
 #[derive(Clone, Copy)]
 pub struct UnitValueSlots<'s> {
     value: v8::Local<'s, v8::Private>,

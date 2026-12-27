@@ -76,6 +76,14 @@
     equal(snapshot.length, 3, 'append reads the live declaration after argument conversions');
     equal(snapshot[0].value, exact, 'preserve precise existing units');
     equal(snapshot[1].unit, 'ms', 'preserve parsed list units');
+    equal(snapshot[2].unit, 's', 'restore the previous unit after a change');
+    style.transitionDuration = '2ms, 2ms, 3s';
+    for (const values of [map.getAll('transition-duration'), CSSStyleValue.parseAll('transition-duration', style.transitionDuration)]) {
+      equal(values[0] === values[1], false, 'equal units get distinct wrappers');
+      values[0].value = 9;
+      equal(values.map(String).join('|'), '9ms|2ms|3s', 'mutating a list item leaves adjacent units intact');
+    }
+    equal(map.getAll('transition-duration')[0].value, 2, 'a later read returns a fresh value');
     map.set('transition-duration', 'inherit');
     raises(() => map.append('transition-duration', CSS.s(2)));
     equal(style.transitionDuration, 'inherit', 'CSS-wide append is atomic');

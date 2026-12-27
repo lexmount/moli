@@ -2,7 +2,9 @@ use super::*;
 use crate::native_bridge::element::StyleMapValue;
 use crate::native_value::StyleSnapshot;
 use crate::web_api_interfaces;
+use moli_webapi::css_values::UnitValueSlots;
 use moli_webapi_declare::WebApiInstance;
+use std::borrow::Cow;
 use style::moli_declaration_block::SpecifiedInput;
 use style::servo_arc::Arc;
 use style::typed_om::{NumericValue, TypedValue};
@@ -18,45 +20,99 @@ pub(super) fn bind<'s>(
     item: StyleMapValue,
     property: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let value = match item {
-        StyleMapValue::Specified(SpecifiedInput::Math(nodes)) => {
-            return math::from_expression(scope, &nodes, true);
-        }
-        StyleMapValue::Specified(SpecifiedInput::Transform(ops)) => {
-            return transforms::from_specified(scope, &ops);
-        }
-        StyleMapValue::Specified(SpecifiedInput::Unit(unit)) => {
-            let calc = unit.is_calculation();
-            let object = unit_value(scope, unit.value, unit.unit);
-            return if calc {
-                math::unit_calculation(scope, object)
-            } else {
-                Some(object)
-            };
-        }
-        StyleMapValue::SpecifiedCalculation(value) => return math::from_calculation(scope, &value),
-        StyleMapValue::Typed(value) => value,
-        StyleMapValue::Opaque(value) => {
-            return StyleSnapshot::Opaque {
-                property: property.into(),
-                value: Arc::new(value),
+    StyleValueFactory::default().bind(scope, item, property)
+}
+
+/// Reuse handles within one conversion in one realm. The returned objects
+/// remain independently mutable, even for identical adjacent values.
+#[derive(Default)]
+pub(super) struct StyleValueFactory<'s> {
+    binding: Option<(v8::Local<'s, v8::ObjectTemplate>, UnitValueSlots<'s>)>,
+    last_unit: Option<(Cow<'static, str>, v8::Local<'s, v8::String>)>,
+}
+
+impl<'s> StyleValueFactory<'s> {
+    pub(super) fn unit(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        value: f64,
+        unit: impl Into<Cow<'static, str>>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let (template, slots) = match self.binding {
+            Some(binding) => binding,
+            None => *self.binding.insert((
+                crate::context_bootstrap::exposed_interfaces::intrinsic_instance_template(
+                    scope,
+                    web_api_interfaces::CSSUnitValue::DESCRIPTOR.name(),
+                )
+                .ok()?,
+                UnitValueSlots::new(scope),
+            )),
+        };
+        let object = template.new_instance(scope)?;
+        let unit = unit.into();
+        let string = match &self.last_unit {
+            Some((name, string)) if *name == unit => *string,
+            _ => {
+                let string = match &unit {
+                    Cow::Borrowed(name) => crate::util::v8str(scope, name),
+                    Cow::Owned(name) => crate::util::v8_string(scope, name)?,
+                };
+                self.last_unit = Some((unit, string));
+                string
             }
-            .bind(scope);
-        }
-    };
-    // Exhaustive so a new Stylo representation must choose a Web API binding.
-    Some(match value {
-        TypedValue::Keyword(keyword) => keyword_value(scope, keyword.0),
-        TypedValue::Numeric(NumericValue::Unit(unit)) => unit_value(
-            scope,
-            f64::from(unit.value),
-            unit.css_unit_name().to_owned(),
-        ),
-        TypedValue::Numeric(value) => math::from_native(scope, &value)?,
-        TypedValue::Unparsed(segments) => unparsed::from_native(scope, segments),
-        TypedValue::Transform(value) => transforms::from_native(scope, &value)?,
-        TypedValue::Image(image) => StyleSnapshot::Image(Arc::new(image)).bind(scope)?,
-    })
+        };
+        Some(slots.initialize(scope, object, value, string))
+    }
+
+    pub(super) fn bind(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        item: StyleMapValue,
+        property: &str,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let value = match item {
+            StyleMapValue::Specified(SpecifiedInput::Math(nodes)) => {
+                return math::from_expression(scope, &nodes, true);
+            }
+            StyleMapValue::Specified(SpecifiedInput::Transform(ops)) => {
+                return transforms::from_specified(scope, &ops);
+            }
+            StyleMapValue::Specified(SpecifiedInput::Unit(unit)) => {
+                let calc = unit.is_calculation();
+                let object = self.unit(scope, unit.value, unit.unit)?;
+                return if calc {
+                    math::unit_calculation(scope, object)
+                } else {
+                    Some(object)
+                };
+            }
+            StyleMapValue::SpecifiedCalculation(value) => {
+                return math::from_calculation(scope, &value);
+            }
+            StyleMapValue::Typed(value) => value,
+            StyleMapValue::Opaque(value) => {
+                return StyleSnapshot::Opaque {
+                    property: property.into(),
+                    value: Arc::new(value),
+                }
+                .bind(scope);
+            }
+        };
+        // Exhaustive so a new Stylo representation must choose a Web API binding.
+        Some(match value {
+            TypedValue::Keyword(keyword) => keyword_value(scope, keyword.0),
+            TypedValue::Numeric(NumericValue::Unit(unit)) => self.unit(
+                scope,
+                f64::from(unit.value),
+                unit.css_unit_name().to_owned(),
+            )?,
+            TypedValue::Numeric(value) => math::from_native(scope, &value)?,
+            TypedValue::Unparsed(segments) => unparsed::from_native(scope, segments),
+            TypedValue::Transform(value) => transforms::from_native(scope, &value)?,
+            TypedValue::Image(image) => StyleSnapshot::Image(Arc::new(image)).bind(scope)?,
+        })
+    }
 }
 
 #[derive(WebApiFunctionTemplate)]

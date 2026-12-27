@@ -94,7 +94,7 @@ fn constructor_arguments<'s>(
     };
     let scope = &mut v8::ContextScope::new(scope, realm);
     let space = arguments::keyword(scope, space);
-    let mut values = Components::default();
+    let mut values = StyleValueFactory::default();
     let components = components
         .into_iter()
         .map(|operand| values.channel(scope, operand))
@@ -151,7 +151,9 @@ fn alpha_setter<'s>(
         webidl::Context::member("CSSColor", "alpha"),
     ) {
         let scope = &mut v8::ContextScope::new(scope, realm);
-        if let Some(alpha) = Components::default().rectify(scope, alpha, ComponentType::Percent) {
+        if let Some(alpha) =
+            StyleValueFactory::default().rectify(scope, alpha, ComponentType::Percent)
+        {
             set_private_value(scope, instance.target(), ALPHA_SLOT, alpha.into());
         }
     }
@@ -175,11 +177,11 @@ impl observable_array::Element for Channel {
             webidl::Context::member("CSSColor", "channels"),
         )?;
         let scope = &mut v8::ContextScope::new(scope, realm);
-        Components::default().channel(scope, operand)
+        StyleValueFactory::default().channel(scope, operand)
     }
 }
 
-impl<'s> Components<'s> {
+impl<'s> StyleValueFactory<'s> {
     fn channel(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -222,7 +224,7 @@ fn channels_setter<'s>(
     // Web IDL converts the entire sequence before clearing the list, then
     // runs the color-specific setter for each item in order.
     if let Some(array) = components(scope, instance.target()) {
-        let mut values = Components::default();
+        let mut values = StyleValueFactory::default();
         observable_array::replace(scope, array, operands, |scope, item| {
             values.channel(scope, item)
         });
