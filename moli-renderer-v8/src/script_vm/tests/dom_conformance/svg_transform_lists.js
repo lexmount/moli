@@ -50,6 +50,9 @@
           'transform/skew':()=>{const {base,anim}=setup(),t=base.getItem(0);t.setSkewX(45);return t.type===5 && t.angle===45 && Math.abs(t.matrix.c-1)<1e-10 && anim[0].type===5 && (t.setSkewY(45),t.type===6 && Math.abs(t.matrix.b-1)<1e-10);},
           'transform/clone-reflection':()=>{const {e,base}=setup(),t=base.getItem(0);t.setRotate(90,3,4);const clone=e.cloneNode(false);return clone[attribute].baseVal[0].type===4 && near(matrices(clone[attribute].baseVal[0].matrix),[0,1,-1,0,7,1]);},
           'owner/clone-isolated':()=>{const {e,base}=setup(),clone=e.cloneNode(false);clone[attribute].baseVal.clear();return base.length===2 && clone[attribute].baseVal.length===0;},
+          'readonly/index':()=>{const {anim,root}=setup();return throws(()=>anim[0]=root.createSVGTransform(),window.DOMException,'NoModificationAllowedError');},
+          'readonly/index-producer-caller':()=>{const {anim,root}=setup(),assign=realm.Function('list','item','list[0] = item');return throws(()=>assign(anim,root.createSVGTransform()),realm.DOMException,'NoModificationAllowedError');},
+          'readonly/argument-first':()=>{const {anim}=setup();return throws(()=>anim.appendItem({}),realm.TypeError);},
         };
         for (const [name,fn] of Object.entries(tests)) check(label+'/'+name,fn);
       }
