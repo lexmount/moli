@@ -62,6 +62,28 @@
           checks.adoption = desc.get.call(node) === expected;
           return checks;
         });
+        record(`${prefix}/fallback`, () => {
+          const node = d.createElement('option'), expected = normalize(value);
+          node.appendChild(d.createTextNode('\t ' + value));
+          const span = d.createElement('span');
+          span.appendChild(d.createTextNode(' \r\n'));
+          node.appendChild(span);
+          for (const namespace of ['http://www.w3.org/1999/xhtml', 'http://www.w3.org/2000/svg']) {
+            const script = d.createElementNS(namespace, 'script');
+            script.textContent = 'ignored\uD800'; node.appendChild(script);
+          }
+          const checks = {text: node.text === expected, value: node.value === expected,
+            label: node.label === expected, clone: node.cloneNode(true).value === expected,
+            import: other.document.importNode(node, true).value === expected};
+          node.setAttribute('value', value); node.setAttribute('label', value);
+          checks.attributeValue = node.value === value;
+          checks.attributeLabel = node.label === value;
+          node.setAttribute('value', ''); node.setAttribute('label', '');
+          checks.emptyAttributes = node.value === '' && node.label === '';
+          node.removeAttribute('value'); node.removeAttribute('label');
+          checks.fallbackRestored = node.value === expected && node.label === expected;
+          return checks;
+        });
       }
     }
   }
