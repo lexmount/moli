@@ -83,6 +83,13 @@
         });
       }
     }
+    check(context + '/inherited-method-descriptors', [false, false, true, true, 0, 1, true, true], () => [
+      Object.hasOwn(a, 'cloneNode'), Object.hasOwn(a, 'lookupNamespaceURI'),
+      a.cloneNode === (context === 'iframe' ? other.Node.prototype : Node.prototype).cloneNode,
+      a.lookupNamespaceURI === (context === 'iframe' ? other.Node.prototype : Node.prototype).lookupNamespaceURI,
+      a.cloneNode.length, a.lookupNamespaceURI.length,
+      Object.getOwnPropertyDescriptor(Node.prototype, 'cloneNode').enumerable,
+      Object.getOwnPropertyDescriptor(Node.prototype, 'lookupNamespaceURI').enumerable]);
   }
   const failed = rows.find(row => !row.pass);
   if (failed) throw new Error(JSON.stringify(failed));
