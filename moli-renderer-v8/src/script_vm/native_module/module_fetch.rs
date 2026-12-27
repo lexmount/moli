@@ -495,16 +495,19 @@ impl ScriptVm {
             .document_runtime
             .take_inflight_native_module_script_fetch(load_id)
             .expect("authorized shared module-map terminal must retain its in-flight fetch");
-        let fetch_key = graph_continuation
-            .request()
-            .pending_fetch_key()
-            .cloned()
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "authorized shared module-map terminal {load_id} has no module map key"
-                )
-            })?;
-        self.dispatch_module_fetch_csp_violations(graph_continuation.request().csp_context());
+        self.settle_shared_module_request(load_id, graph_continuation.request(), result)
+    }
+
+    fn settle_shared_module_request(
+        &mut self,
+        load_id: u64,
+        request: &crate::module_runtime::NativeModuleGraphFetchRequest,
+        result: std::result::Result<ModuleGraphFetchedSource, String>,
+    ) -> Result<()> {
+        let fetch_key = request.pending_fetch_key().cloned().ok_or_else(|| {
+            anyhow::anyhow!("authorized shared module-map terminal {load_id} has no module map key")
+        })?;
+        self.dispatch_module_fetch_csp_violations(request.csp_context());
         let source = match result {
             Ok(fetched_source) => Ok(fetched_source),
             Err(error) => Err(ModuleLoadError::new(
@@ -514,13 +517,11 @@ impl ScriptVm {
         };
         match source {
             Ok(fetched_source) => {
-                let effective_key = graph_continuation
-                    .request()
+                let effective_key = request
                     .effective_key_for_fetched_source(&fetched_source)
                     .unwrap_or_else(|| fetch_key.clone());
-                let effective_fetch_metadata = graph_continuation
-                    .request()
-                    .effective_fetch_metadata_for_fetched_source(&fetched_source);
+                let effective_fetch_metadata =
+                    request.effective_fetch_metadata_for_fetched_source(&fetched_source);
                 self.document_runtime
                     .insert_native_module_source_for_request(
                         fetch_key,
@@ -1378,40 +1379,43 @@ impl ScriptVm {
     where
         Body: ScriptVmMainNativeModuleTaskBody,
     {
-        let inflight = self
+        use crate::module_runtime::MainDynamicModuleFetch;
+        assert_eq!(
+            self.main_dynamic_import_graph_fetch_target(target.load_id()),
+            Some(target),
+            "dynamic-import resolver claim must match the authorized exact import owner"
+        );
+        let fetch = self
             .document_runtime
             .take_inflight_native_dynamic_module_import_fetch(target.load_id())
             .expect("authorized main dynamic-import terminal must retain its resolver fetch claim");
-        assert_eq!(
-            inflight.owner(),
-            target.import_owner(),
-            "dynamic-import resolver claim must match the authorized exact import owner"
-        );
-        self.dispatch_module_fetch_csp_violations(inflight.csp_context());
-        let source = match result {
-            Ok(fetched_source) => Ok(fetched_source),
-            Err(error) => Err(ModuleLoadError::new(
-                ModuleLoadStage::Fetch,
-                format!(
-                    "native dynamic import fetch completion {} failed: {error}",
-                    target.load_id()
-                ),
-            )),
-        };
-        let finish = self.finish_native_dynamic_module_inflight_fetch(inflight, source);
-        let mut terminal_followup =
-            self.dynamic_module_fetch_finish_to_owner_actions_with_body(finish, body)?;
-        let mut owner_actions = NativeModuleOwnerActions::empty();
-        while self.has_ready_native_module_owner_actions() {
-            let (actions, followup) =
-                self.drain_ready_native_module_owner_actions_with_body(body)?;
-            owner_actions.merge(actions);
-            terminal_followup.merge(followup);
+        match fetch {
+            MainDynamicModuleFetch::Shared(request) => {
+                self.settle_shared_module_request(target.load_id(), &request, result)?;
+            }
+            MainDynamicModuleFetch::Import(inflight) => {
+                self.dispatch_module_fetch_csp_violations(inflight.csp_context());
+                let source = match result {
+                    Ok(fetched_source) => Ok(fetched_source),
+                    Err(error) => Err(ModuleLoadError::new(
+                        ModuleLoadStage::Fetch,
+                        format!(
+                            "native dynamic import fetch completion {} failed: {error}",
+                            target.load_id()
+                        ),
+                    )),
+                };
+                let finish = self.finish_native_dynamic_module_inflight_fetch(*inflight, source);
+                let _ =
+                    self.dynamic_module_fetch_finish_to_owner_actions_with_body(finish, body)?;
+            }
         }
-        // `terminal_followup` describes already-published child/module-owner
-        // work. The stable sources own that work; this exact Page terminal only
-        // returns main runtime actions to its caller.
-        let _ = terminal_followup;
+        let mut owner_actions = NativeModuleOwnerActions::empty();
+        // The stable task sources already own any child/module followup.
+        while self.has_ready_native_module_owner_actions() {
+            let (actions, _) = self.drain_ready_native_module_owner_actions_with_body(body)?;
+            owner_actions.merge(actions);
+        }
         Ok(owner_actions)
     }
     pub(crate) fn resume_parser_owned_module_script_joined_fetch(

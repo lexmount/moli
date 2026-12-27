@@ -94,6 +94,11 @@ pub(crate) struct DynamicModuleInflightFetch {
     owner_module_fetch_start: Option<FrameDocumentModuleFetchClientStart>,
 }
 
+pub(crate) enum MainDynamicModuleFetch {
+    Import(Box<DynamicModuleInflightFetch>),
+    Shared(Box<NativeModuleGraphFetchRequest>),
+}
+
 struct DynamicModulePendingTree {
     owner: DynamicModuleImportOwner,
     load_ids: Vec<u64>,
@@ -101,6 +106,9 @@ struct DynamicModulePendingTree {
     requests: HashMap<u64, NativeModuleGraphFetchRequest>,
     owner_module_fetch_starts: HashMap<u64, FrameDocumentModuleFetchClientStart>,
     job: Option<NativeModuleGraphJob>,
+    // A rejected import no longer owns a continuation, but its other network
+    // requests still have to settle the document's module map.
+    shared_only: bool,
 }
 
 pub(crate) struct DynamicModuleJoinedFetch {
@@ -835,8 +843,26 @@ impl DynamicModuleResolver {
                 requests,
                 owner_module_fetch_starts,
                 job: Some(job),
+                shared_only: false,
             },
         );
+    }
+
+    pub(super) fn take_main_fetch(&mut self, load_id: u64) -> Option<MainDynamicModuleFetch> {
+        let tree_id = *self.inflight_fetches.get(&load_id)?;
+        let tree = self.pending_trees.get_mut(&tree_id)?;
+        if !tree.shared_only {
+            return self
+                .take_inflight_fetch(load_id)
+                .map(|fetch| MainDynamicModuleFetch::Import(Box::new(fetch)));
+        }
+        let request = tree.requests.remove(&load_id)?;
+        self.inflight_fetches.remove(&load_id);
+        tree.load_ids.retain(|id| *id != load_id);
+        if tree.load_ids.is_empty() {
+            self.pending_trees.remove(&tree_id);
+        }
+        Some(MainDynamicModuleFetch::Shared(Box::new(request)))
     }
 
     pub(crate) fn take_inflight_fetch(
@@ -933,6 +959,7 @@ impl DynamicModuleResolver {
                     requests: HashMap::new(),
                     owner_module_fetch_starts: HashMap::new(),
                     job: Some(job),
+                    shared_only: false,
                 },
             );
         }
@@ -1000,14 +1027,21 @@ impl DynamicModuleResolver {
         let Some(mut pending_tree) = self.pending_trees.remove(&tree_id) else {
             return (active_joined_client.into_iter().collect(), job);
         };
-        for load_id in pending_tree.load_ids {
-            self.inflight_fetches.remove(&load_id);
-            pending_tree.owner_module_fetch_starts.remove(&load_id);
-        }
-        for client in &pending_tree.joined_clients {
+        let mut joined_clients = std::mem::take(&mut pending_tree.joined_clients);
+        for client in &joined_clients {
             self.joined_fetches.remove(client);
         }
-        let mut joined_clients = pending_tree.joined_clients;
+        if pending_tree.owner.child_handle().is_none() && !pending_tree.load_ids.is_empty() {
+            // Reject the import immediately. A concurrent or later graph can
+            // still join any pending sibling, even before its response arrives.
+            debug_assert!(pending_tree.job.is_none());
+            pending_tree.shared_only = true;
+            self.pending_trees.insert(tree_id, pending_tree);
+        } else {
+            for load_id in pending_tree.load_ids {
+                self.inflight_fetches.remove(&load_id);
+            }
+        }
         if let Some(active_joined_client) = active_joined_client {
             joined_clients.push(active_joined_client);
         }

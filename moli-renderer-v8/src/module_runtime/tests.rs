@@ -8,11 +8,12 @@ use moli_module_script_tree as module_tree;
 use super::graph_fetch_store::NativeModuleGraphFetchStore;
 use super::modulator::NativeDocumentModulator as NativeDocumentModulatorUnderTest;
 use super::{
-    DynamicModuleFetchOwnerAdvance, ImportMapRegistryState, ModuleGraphHandle, ModuleLoadError,
-    ModuleLoadStage, ModuleMapEntryState, ModuleMapFetchDisposition, ModuleMapKey,
-    ModuleOwnerState, ModuleSource, NativeModuleGraphFetchRequest, NativeModuleGraphJob,
-    NativeModuleGraphJobAdvance, NativeModuleMapSingleModuleClient, NativeModuleOwnerEvent,
-    NativeModulepreloadLinkClient, PendingDynamicModuleImport,
+    DynamicModuleFetchOwnerAdvance, ImportMapRegistryState, MainDynamicModuleFetch,
+    ModuleGraphHandle, ModuleLoadError, ModuleLoadStage, ModuleMapEntryState,
+    ModuleMapFetchDisposition, ModuleMapKey, ModuleOwnerState, ModuleSource,
+    NativeModuleGraphFetchRequest, NativeModuleGraphJob, NativeModuleGraphJobAdvance,
+    NativeModuleMapSingleModuleClient, NativeModuleOwnerEvent, NativeModulepreloadLinkClient,
+    PendingDynamicModuleImport,
 };
 
 #[test]
@@ -572,9 +573,12 @@ fn module_owner_clear_dynamic_import_pending_tree_detaches_pending_notification_
         job,
         Vec::new(),
     );
-    let inflight = owner
+    let MainDynamicModuleFetch::Import(inflight) = owner
         .take_inflight_native_dynamic_module_import_fetch(fetches[0].load_id())
-        .expect("dynamic fetch should expose its resume handle");
+        .expect("dynamic fetch should expose its resume handle")
+    else {
+        panic!("expected a live dynamic import");
+    };
     let continuation =
         inflight.finish_with_advance_for_test(NativeModuleGraphJobAdvance::WaitingForFetches);
     let _ = owner.continue_native_dynamic_module_import_fetch(continuation, Vec::new());
@@ -625,9 +629,12 @@ fn module_owner_dynamic_import_resume_decides_waiting_and_ready_internally() {
         Vec::new(),
     );
 
-    let first = owner
+    let MainDynamicModuleFetch::Import(first) = owner
         .take_inflight_native_dynamic_module_import_fetch(fetches[0].load_id())
-        .expect("first dynamic fetch should expose its resume handle");
+        .expect("first dynamic fetch should expose its resume handle")
+    else {
+        panic!("expected a live dynamic import");
+    };
     let first_continuation = first.finish_with_advance_for_test(
         NativeModuleGraphJobAdvance::Complete(ModuleGraphHandle {
             root_entry: first_graph_root,
@@ -644,9 +651,12 @@ fn module_owner_dynamic_import_resume_decides_waiting_and_ready_internally() {
         "owner must not expose dynamic import ready while sibling waits remain"
     );
 
-    let second = owner
+    let MainDynamicModuleFetch::Import(second) = owner
         .take_inflight_native_dynamic_module_import_fetch(fetches[1].load_id())
-        .expect("second dynamic fetch should recover the restored job");
+        .expect("second dynamic fetch should recover the restored job")
+    else {
+        panic!("expected a live dynamic import");
+    };
     let second_continuation = second.finish_with_advance_for_test(
         NativeModuleGraphJobAdvance::Complete(ModuleGraphHandle {
             root_entry: second_graph_root,

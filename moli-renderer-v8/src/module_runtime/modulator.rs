@@ -16,7 +16,6 @@ use crate::frame_owner_model::{
 };
 
 use super::NativeModuleOwnerEvent;
-use super::dynamic_resolver::DynamicModuleResolver;
 use super::dynamic_resolver::{
     DynamicModuleEvaluationTarget, DynamicModuleExecutionContextRetirement,
     DynamicModuleFetchContinuation, DynamicModuleFetchFailure, DynamicModuleFetchOwnerAdvance,
@@ -24,6 +23,7 @@ use super::dynamic_resolver::{
     DynamicModuleJoinedFetch, DynamicModuleScheduledFetch, PendingDynamicModuleEvaluationReaction,
     PendingDynamicModuleImport,
 };
+use super::dynamic_resolver::{DynamicModuleResolver, MainDynamicModuleFetch};
 use super::graph::{
     NativeDynamicModuleImportReady, NativeModuleGraphFetchRequest, NativeModuleGraphJob,
     NativeModuleGraphJobAdvance,
@@ -228,6 +228,13 @@ impl NativeDocumentModulator {
             owner_module_fetch_starts,
         );
         scheduled_fetches
+    }
+
+    pub(super) fn take_main_dynamic_module_fetch(
+        &mut self,
+        load_id: u64,
+    ) -> Option<MainDynamicModuleFetch> {
+        self.dynamic_resolver.take_main_fetch(load_id)
     }
 
     pub(crate) fn take_inflight_dynamic_module_import_fetch(
