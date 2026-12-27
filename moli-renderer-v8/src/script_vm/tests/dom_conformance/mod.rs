@@ -54,5 +54,5 @@ fn document_node_realms() {
 
 #[test]
 fn attribute_nodes() {
-    check_cases(include_str!("attribute_nodes.js"), 84);
+    check_cases(include_str!("attribute_nodes.js"), 120);
 }

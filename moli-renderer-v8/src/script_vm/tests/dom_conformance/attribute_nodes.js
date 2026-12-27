@@ -44,6 +44,18 @@
         catch (error) { return error instanceof ErrorConstructor; }
         return false;
       });
+      check(prefix + '/leaf', [false, true, true, true], () => [api.hasChildNodes.call(a),
+        api.getRootNode.call(a) === a, api.getRootNode.call(a, {composed: true}) === a,
+        api.normalize.call(a) === undefined]);
+      check(prefix + '/root-options-conversion', [true, 1], () => {
+        let reads = 0; const marker = new Error('options'); let caught;
+        try { api.getRootNode.call(a, {get composed() { reads++; throw marker; }}); } catch (error) { caught = error; }
+        return [caught === marker, reads];
+      });
+      check(prefix + '/root-invalid-options', true, () => {
+        try { api.getRootNode.call(a, 1); } catch (error) { return error instanceof ErrorConstructor; }
+        return false;
+      });
     }
   }
   const failed = rows.find(row => !row.pass);
