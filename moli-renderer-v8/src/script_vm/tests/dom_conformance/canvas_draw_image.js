@@ -225,6 +225,41 @@
       near(pixel(ctx, 0, 0), colors[0]);
       near(pixel(ctx, 7, 7), colors[0]);
     });
+    check('drawing does not change the current path', () => {
+      const [, ctx] = make();
+      call(ctx, 'rect', 6, 6, 2, 2);
+      call(ctx, 'drawImage', source(), 0, 0);
+      ctx.fillStyle = 'blue';
+      call(ctx, 'fill');
+      near(pixel(ctx, 6, 6), [0, 0, 255, 255]);
+      near(pixel(ctx, 0, 0), colors[0]);
+    });
+    check('source dimensions use native slots', () => {
+      const [, ctx] = make(),
+        image = source();
+      for (const key of ['width', 'height'])
+        Object.defineProperty(image, key, {
+          get() {
+            throw Error('author ' + key);
+          },
+        });
+      call(ctx, 'translate', 3, 2);
+      call(ctx, 'drawImage', image, 0, 0);
+      near(pixel(ctx, 3, 2), colors[0]);
+    });
+    check('HTMLCanvas source uses transformed native pixels', () => {
+      const [, ctx] = make(),
+        image = owner.document ? owner.document.createElement('canvas') : new owner.OffscreenCanvas(2, 2);
+      image.width = 2;
+      image.height = 2;
+      image
+        .getContext('2d')
+        .putImageData(new owner.ImageData(new owner.Uint8ClampedArray(colors.flat()), 2, 2), 0, 0);
+      call(ctx, 'translate', 3, 2);
+      call(ctx, 'drawImage', image, 0, 0);
+      near(pixel(ctx, 3, 2), colors[0]);
+      near(pixel(ctx, 4, 3), colors[3]);
+    });
     return rows;
   };
   const other = document.getElementById('child').contentWindow;
