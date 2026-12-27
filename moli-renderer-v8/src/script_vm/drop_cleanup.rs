@@ -9,7 +9,7 @@ impl Drop for ScriptVm {
             .borrow_mut()
             .child_document_script_schedulers_mut()
             .clear();
-        self.child_document_modulator_store.clear();
+        self.document_runtime.child_document_modulator_store.clear();
 
         if let Some(runtime) = self.main_world.current() {
             self.renderer_document_isolate

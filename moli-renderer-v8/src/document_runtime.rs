@@ -803,6 +803,9 @@ pub(super) struct DocumentRuntime {
     pending_inspector_issues: Vec<inspector_issues::PendingInspectorIssue>,
     quirks_mode_issue_reported: bool,
     script_lifecycle: DocumentScriptLifecycle,
+    // Both script tasks and import() callbacks need the current realm's module map.
+    pub(crate) child_document_modulator_store:
+        crate::frame_owner_model::ChildDocumentModulatorStore,
     parser_script_start_positions: HashMap<DomHandle, ParserScriptStartPosition>,
     timeouts: HostTimeoutScheduler,
     pub(crate) events: HostEventTargetRegistry,
