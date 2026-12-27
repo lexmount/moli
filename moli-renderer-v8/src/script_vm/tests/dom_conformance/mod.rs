@@ -79,5 +79,5 @@ fn text_control_values() {
 
 #[test]
 fn element_method_realms() {
-    check_cases(include_str!("element_method_realms.js"), 960);
+    check_cases(include_str!("element_method_realms.js"), 1428);
 }
