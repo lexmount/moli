@@ -149,6 +149,28 @@
       }
       return false;
     });
+    check('roundRect invalid radii leave the path alone', () => {
+      const p = rect();
+      for (const radii of [[], [1, 2, 3, 4, 5], [-1, NaN], { x: 1, y: -1 }]) {
+        try {
+          proto.roundRect.call(p, 40, 40, 40, 40, radii);
+          return false;
+        } catch (e) {
+          if (!(e instanceof callee.RangeError)) return false;
+        }
+      }
+      clear();
+      fill(p);
+      return pixel(20, 20) === 255 && pixel(60, 60) === 0;
+    });
+    check('roundRect resumes at origin after closing', () => {
+      const p = new P();
+      p.roundRect(20, 40, 40, 40, 20);
+      p.lineTo(20, 10);
+      clear();
+      cp.stroke.call(ctx, p);
+      return pixel(20, 25) === 255 && pixel(30, 25) === 0;
+    });
     return checks;
   };
   const child = document.getElementById('child').contentWindow;
