@@ -5,9 +5,11 @@ use super::*;
 pub(super) const VIEW_OWNER_TAG: u16 = 4;
 
 // Allocated only on the first access to each cached view. Keep the
-// mutable query cache (including its Rust Rc) off the concurrent trace path.
+// query cache off the concurrent trace path. A child list also owns a
+// traced edge to its root. Other views wrap that root directly.
 pub(super) struct CachedView {
-    wrapper: TracedObject,
+    pub(super) wrapper: TracedObject,
+    pub(super) child_list: Option<super::child_lists::ChildList>,
     pub(super) next: Mutex<Member<Self>>,
     pub(super) realm: Option<NonZeroU64>,
 }
@@ -17,6 +19,9 @@ pub(super) struct CachedView {
 unsafe impl GarbageCollected for CachedView {
     fn trace(&self, visitor: &mut cppgc::Visitor) {
         visitor.trace(&self.wrapper);
+        if let Some(list) = &self.child_list {
+            visitor.trace(&list.owner);
+        }
         visitor.trace(&*self.next.lock());
     }
 
@@ -32,8 +37,19 @@ impl CachedView {
         wrapper: v8::Local<'_, v8::Object>,
         realm: Option<NonZeroU64>,
     ) {
+        Self::attach_view(scope, owner, wrapper, realm, None);
+    }
+
+    pub(super) fn attach_view(
+        scope: &mut v8::PinScope<'_, '_>,
+        owner: &HeapNode,
+        wrapper: v8::Local<'_, v8::Object>,
+        realm: Option<NonZeroU64>,
+        child_list: Option<super::child_lists::ChildList>,
+    ) -> UnsafePtr<Self> {
         let view = Self {
             wrapper: TracedObject::new(scope, wrapper),
+            child_list,
             next: Mutex::new(Member::new(&owner.edges.lock().views)),
             realm,
         };
@@ -41,6 +57,7 @@ impl CachedView {
         // document thread mutates this chain. No lock crosses allocation.
         let ptr = unsafe { cppgc::make_garbage_collected(scope.get_cpp_heap().unwrap(), view) };
         owner.edges.lock().views.set(&ptr);
+        ptr
     }
 }
 
@@ -80,6 +97,11 @@ impl LiveCollectionDescriptor {
         host: &PageScriptHost,
     ) -> Option<UnsafePtr<HeapNode>> {
         let identity = &host.bridge.identity;
+        if let Some(graph) = &identity.oilpan
+            && let Some(owner) = self.inline_child_owner(scope, wrapper, graph)
+        {
+            return Some(owner);
+        }
         let bound = |cache: &RefCell<BridgeContextWrapperCache>| {
             let cache = cache.borrow();
             matches!(

@@ -33,9 +33,23 @@ pub(in crate::native_bridge::collections) fn callback_arg_live_collection_kind(
 pub(in crate::native_bridge::collections) fn live_collection_descriptor_from_object(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
-) -> std::result::Result<(*mut PageScriptHost, std::rc::Rc<LiveCollectionDescriptor>), String> {
+) -> std::result::Result<
+    (
+        *mut PageScriptHost,
+        std::sync::Arc<LiveCollectionDescriptor>,
+    ),
+    String,
+> {
     let runtime_ptr = runtime_ptr_from_object(scope, object)?;
-    let collection_id = object_collection_id(scope, object)?;
+    let field = object
+        .get_internal_field(scope, builders::LIVE_COLLECTION_ID_INTERNAL_FIELD)
+        .ok_or_else(|| "live collection missing descriptor field".to_owned())?;
+    let Ok(id) = v8::Local::<v8::Uint32>::try_from(field) else {
+        let descriptor = LiveCollectionDescriptor::from_child_view(scope, object, field)
+            .ok_or_else(|| "live collection has no matching native binding".to_owned())?;
+        return Ok((runtime_ptr, descriptor));
+    };
+    let collection_id = id.value();
     let descriptor = unsafe { &*runtime_ptr }
         .native_bridge()
         .live_collection_descriptor(collection_id)
@@ -85,18 +99,6 @@ pub(super) fn static_node_list_item<'s>(
 ) -> Option<(*mut PageScriptHost, Option<DomHandle>)> {
     let item = |nodes: &[DomHandle]| nodes.get(index).copied();
     read_static_node_list(scope, object, item, |nodes| item(nodes))
-}
-
-pub(in crate::native_bridge::collections) fn object_collection_id(
-    scope: &mut v8::PinScope<'_, '_>,
-    object: v8::Local<'_, v8::Object>,
-) -> std::result::Result<u32, String> {
-    let value = object
-        .get_internal_field(scope, builders::LIVE_COLLECTION_ID_INTERNAL_FIELD)
-        .ok_or_else(|| "live collection missing descriptor field".to_owned())?;
-    v8::Local::<v8::Uint32>::try_from(value)
-        .map(|id| id.value())
-        .map_err(|_| "live collection descriptor field had invalid type".to_owned())
 }
 
 pub(super) fn live_collection_has_named_properties(descriptor: &LiveCollectionDescriptor) -> bool {

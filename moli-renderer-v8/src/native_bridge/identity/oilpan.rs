@@ -2,6 +2,7 @@
 //! fields. The index supplies weak ID lookup and temporary construction
 //! roots. No node payload or parallel tree is stored in the index.
 mod access;
+mod child_lists;
 mod collections;
 mod eligibility;
 mod inline;
@@ -111,6 +112,7 @@ struct Block {
     detached: Mask,
     temporary: Mask,
     wrapped: Mask,
+    child_lists: Mask,
 }
 
 impl Block {
@@ -127,6 +129,7 @@ impl Block {
             detached: [0; 4],
             temporary: [0; 4],
             wrapped: [0; 4],
+            child_lists: [0; 4],
         }
     }
 
@@ -400,6 +403,7 @@ impl Arena {
         }
         block.live[word] &= !mask;
         block.wrapped[word] &= !mask;
+        block.child_lists[word] &= !mask;
         block.detached[word] &= !mask;
         block.temporary[word] &= !mask;
         self.retired += 1;
@@ -433,6 +437,7 @@ impl Arena {
                     debug_assert_eq!(block.temporary[word] & mask, 0);
                     block.live[word] &= !mask;
                     block.wrapped[word] &= !mask;
+                    block.child_lists[word] &= !mask;
                     block.detached[word] &= !mask;
                 }
                 dead.push_page(index, cleared);
@@ -907,7 +912,7 @@ impl PageScriptHost {
                 };
                 // The reverse edge only belongs to the primary world. Detached
                 // documents, adopted nodes and DOMParser facades need pairing.
-                if canonical
+                if let Some(context) = canonical
                     && !crate::dom_parser::ForeignNodeKey::exists(scope)
                     && let Some(record) = target.traced::<HeapNode>()
                     && target
@@ -916,7 +921,6 @@ impl PageScriptHost {
                 {
                     let wrapper = record.edges.lock().wrapper.get(scope);
                     if let Some(wrapper) = wrapper
-                        && let Some(context) = receiver.get_creation_context(scope)
                         && wrapper.get_creation_context(scope) == Some(context)
                         && !crate::util::page_context_is_detached_document(context)
                     {

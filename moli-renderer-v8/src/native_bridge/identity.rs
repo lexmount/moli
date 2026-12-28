@@ -183,8 +183,9 @@ impl LiveCollectionQueryKind {
     }
 }
 
-// Only the interned descriptor is shared. A SameObject lookup can build
-// its key on the stack, and all wrapper worlds reuse the same query state.
+// SameObject lookup keys can live on the stack. The shared state also
+// supports release by a concurrent cppgc sweeper, so it contains no
+// isolate-bound handles or thread-local reference counts.
 #[derive(Debug)]
 pub(super) struct LiveCollectionDescriptor {
     pub(super) collection_kind: CollectionKind,
@@ -198,7 +199,7 @@ pub(super) struct LiveCollectionDescriptor {
 
 #[derive(Debug, Default)]
 pub(super) struct LiveCollectionResolutionCache(
-    RefCell<Option<LiveCollectionResolutionCacheEntry>>,
+    parking_lot::Mutex<Option<LiveCollectionResolutionCacheEntry>>,
 );
 
 #[derive(Debug)]
@@ -210,7 +211,7 @@ struct LiveCollectionResolutionCacheEntry {
 #[derive(Debug)]
 enum LiveCollectionItems {
     One(usize, Option<DomHandle>),
-    All(Rc<[DomHandle]>),
+    All(Arc<[DomHandle]>),
 }
 
 impl PartialEq for LiveCollectionDescriptor {
@@ -262,7 +263,7 @@ impl LiveCollectionDescriptor {
             LiveCollectionQueryKind::Children | LiveCollectionQueryKind::ChildNodes
         ) {
             let query_version = host.dom_host().query_version();
-            let mut cache = self.resolution_cache.0.borrow_mut();
+            let mut cache = self.resolution_cache.0.lock();
             match cache
                 .as_ref()
                 .filter(|entry| entry.query_version == query_version)
@@ -286,9 +287,9 @@ impl LiveCollectionDescriptor {
         self.resolve(host).get(index).copied()
     }
 
-    pub(super) fn resolve(&self, host: &PageScriptHost) -> Rc<[DomHandle]> {
+    pub(super) fn resolve(&self, host: &PageScriptHost) -> Arc<[DomHandle]> {
         let query_version = host.dom_host().query_version();
-        if let Some(entry) = self.resolution_cache.0.borrow().as_ref()
+        if let Some(entry) = self.resolution_cache.0.lock().as_ref()
             && entry.query_version == query_version
             && let LiveCollectionItems::All(handles) = &entry.items
         {
@@ -365,8 +366,8 @@ impl LiveCollectionDescriptor {
                 )
                 .unwrap_or_default()
         };
-        let handles = Rc::<[DomHandle]>::from(handles);
-        *self.resolution_cache.0.borrow_mut() = Some(LiveCollectionResolutionCacheEntry {
+        let handles = Arc::<[DomHandle]>::from(handles);
+        *self.resolution_cache.0.lock() = Some(LiveCollectionResolutionCacheEntry {
             query_version,
             items: LiveCollectionItems::All(handles.clone()),
         });
@@ -386,18 +387,18 @@ struct CollectionObserver {
 
 #[derive(Debug, Default)]
 struct LiveCollectionStore {
-    descriptors: IndexMap<Rc<LiveCollectionDescriptor>, u32>,
+    descriptors: IndexMap<Arc<LiveCollectionDescriptor>, u32>,
     positions: Vec<usize>,
     available: Vec<u32>,
     observers: Vec<CollectionObserver>,
 }
 
 impl LiveCollectionStore {
-    fn register(&mut self, descriptor: LiveCollectionDescriptor) -> u32 {
+    fn register(&mut self, descriptor: impl Into<Arc<LiveCollectionDescriptor>>) -> u32 {
         let position = self.descriptors.len();
         *self
             .descriptors
-            .entry(Rc::new(descriptor))
+            .entry(descriptor.into())
             .or_insert_with(|| {
                 if let Some(id) = self.available.pop() {
                     self.positions[id as usize - 1] = position;
@@ -409,7 +410,7 @@ impl LiveCollectionStore {
             })
     }
 
-    fn descriptor(&self, id: u32) -> Option<&Rc<LiveCollectionDescriptor>> {
+    fn descriptor(&self, id: u32) -> Option<&Arc<LiveCollectionDescriptor>> {
         let position = *self.positions.get(id.checked_sub(1)? as usize)?;
         let (descriptor, current) = self.descriptors.get_index(position)?;
         (*current == id).then_some(descriptor)
@@ -521,7 +522,7 @@ struct BridgeContextWrapperCache {
     detached_candidates: std::collections::VecDeque<ReflectorId>,
     inline: oilpan::InlineWrappers,
     wrappers: DenseReflectorMap<BridgeCachedWrapper>,
-    live_collection_wrappers: HashMap<Rc<LiveCollectionDescriptor>, BridgeCachedWrapper>,
+    live_collection_wrappers: HashMap<Arc<LiveCollectionDescriptor>, BridgeCachedWrapper>,
 }
 
 #[derive(Debug)]
@@ -963,22 +964,28 @@ impl BridgeIdentityStore {
         cache.borrow_mut().wrappers.insert(reflector_id, entry);
     }
 
-    pub(super) fn register_live_collection(
+    pub(super) fn register_live_collection<'s>(
         &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
+        scope: &mut v8::PinScope<'s, '_>,
         descriptor: LiveCollectionDescriptor,
         wrapper: v8::Local<'_, v8::Object>,
         cached: bool,
         main_realm: bool,
-    ) -> u32 {
+    ) -> v8::Local<'s, v8::Data> {
         let cache = context_wrapper_cache(scope);
-        let traced = self.oilpan.as_ref().is_some_and(|graph| {
+        let descriptor = Arc::new(descriptor);
+        let traced = if let Some(graph) = &self.oilpan {
             graph.pin_member(descriptor.root);
             let context = scope.get_current_context();
             if main_realm
                 && Rc::ptr_eq(&cache, &self.default_world_wrapper_cache)
                 && !crate::util::page_context_is_detached_document(context)
             {
+                if cached
+                    && let Some(key) = graph.bind_child_list(scope, &descriptor, wrapper, &cache)
+                {
+                    return key.into();
+                }
                 graph.bind_node_view(scope, descriptor.root, wrapper, cached)
             } else if self.is_active_isolated_cache(context, &cache) {
                 if cached {
@@ -989,7 +996,9 @@ impl BridgeIdentityStore {
             } else {
                 false
             }
-        });
+        } else {
+            false
+        };
         let id = self.live_collections.register(descriptor);
         if !traced || !cached {
             self.live_collections.observers.push(CollectionObserver {
@@ -1010,7 +1019,7 @@ impl BridgeIdentityStore {
                 .live_collection_wrappers
                 .insert(descriptor, entry);
         }
-        id
+        v8::Integer::new_from_unsigned(scope, id).into()
     }
 
     fn reap_live_collections(&mut self) {
@@ -1045,7 +1054,7 @@ impl BridgeIdentityStore {
     pub(super) fn live_collection_descriptor(
         &self,
         collection_id: u32,
-    ) -> Option<&Rc<LiveCollectionDescriptor>> {
+    ) -> Option<&Arc<LiveCollectionDescriptor>> {
         self.live_collections.descriptor(collection_id)
     }
 
@@ -1054,11 +1063,14 @@ impl BridgeIdentityStore {
         scope: &mut v8::PinScope<'s, '_>,
         descriptor: &LiveCollectionDescriptor,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        context_wrapper_cache(scope)
-            .borrow()
-            .live_collection_wrappers
-            .get(descriptor)
-            .and_then(|entry| entry.wrapper.to_local(scope))
+        let cache = context_wrapper_cache(scope);
+        let cache = cache.borrow();
+        cache.inline.child(scope, descriptor).or_else(|| {
+            cache
+                .live_collection_wrappers
+                .get(descriptor)
+                .and_then(|entry| entry.wrapper.to_local(scope))
+        })
     }
 
     pub(super) fn retire_default_world_wrappers_for_realm(
@@ -1085,7 +1097,7 @@ impl BridgeIdentityStore {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, mem::size_of, rc::Rc};
+    use std::{cell::RefCell, mem::size_of, rc::Rc, sync::Arc};
 
     use super::{BridgeCachedWrapper, BridgeHandle, BridgeIdentityStore, ReflectorId};
 
@@ -1113,7 +1125,7 @@ mod tests {
         let original = store.descriptor(first).unwrap().clone();
         assert_eq!(store.register(group(1, "pair")), first);
         assert_eq!(store.descriptors.len(), 3);
-        assert!(Rc::ptr_eq(store.descriptor(first).unwrap(), &original));
+        assert!(Arc::ptr_eq(store.descriptor(first).unwrap(), &original));
         assert_eq!(original.as_ref(), &group(1, "pair"));
         assert!(store.descriptor(0).is_none());
         assert!(store.descriptor(4).is_none());

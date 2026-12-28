@@ -1,17 +1,17 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use super::super::{LiveCollectionDescriptor, identity::StaticHandleCollectionStore};
 use super::NativeDomBridge;
 
 impl NativeDomBridge {
-    pub(in crate::native_bridge) fn register_live_collection(
+    pub(in crate::native_bridge) fn register_live_collection<'s>(
         &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
+        scope: &mut v8::PinScope<'s, '_>,
         descriptor: LiveCollectionDescriptor,
         wrapper: v8::Local<'_, v8::Object>,
         cached: bool,
         main_realm: bool,
-    ) -> u32 {
+    ) -> v8::Local<'s, v8::Data> {
         self.identity
             .register_live_collection(scope, descriptor, wrapper, cached, main_realm)
     }
@@ -19,7 +19,7 @@ impl NativeDomBridge {
     pub(in crate::native_bridge) fn live_collection_descriptor(
         &self,
         collection_id: u32,
-    ) -> Option<&Rc<LiveCollectionDescriptor>> {
+    ) -> Option<&Arc<LiveCollectionDescriptor>> {
         self.identity.live_collection_descriptor(collection_id)
     }
 
