@@ -1,7 +1,7 @@
 use super::{ConstructorKind, ConstructorSpec};
 use crate::context_bootstrap::bridge_descriptor::node_bridge_descriptors;
 use crate::context_bootstrap::css_runtime::{
-    colors as css_colors, math as css_math, transforms as css_transforms,
+    colors as css_colors, math as css_math, parser as css_parser, transforms as css_transforms,
 };
 use crate::web_api_interfaces;
 use std::collections::HashSet;
@@ -295,6 +295,12 @@ const CONSTRUCTOR_SPECS_BEFORE_TYPED_OM: &[ConstructorSpec] = &[
         interface: web_api_interfaces::CSSStyleDeclaration::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
     },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSParserValue::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    css_parser::BLOCK,
+    css_parser::FUNCTION,
 ];
 
 /// Typed OM interfaces shared by Window and Worker. The writable map is Window-only.

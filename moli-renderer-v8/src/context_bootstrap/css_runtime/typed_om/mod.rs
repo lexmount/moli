@@ -55,6 +55,7 @@ macro_rules! class_templates {
 pub(in crate::context_bootstrap) mod colors;
 pub(in crate::context_bootstrap) mod math;
 mod parse;
+pub(in crate::context_bootstrap) mod parser;
 pub(in crate::context_bootstrap) mod transforms;
 mod unparsed;
 mod values;
@@ -77,6 +78,7 @@ pub(in crate::context_bootstrap) fn install_css_typed_om_template_bindings<'s>(
 ) {
     if profile == crate::context_bootstrap::exposed_interfaces::TemplateBuildProfile::Window {
         parse::install(scope, template, interface_name);
+        parser::install(scope, template, interface_name);
     }
     unparsed::install_template_bindings(scope, template, interface_name);
     transforms::install(scope, template, interface_name);
