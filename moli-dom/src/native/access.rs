@@ -116,6 +116,19 @@ impl<'dom> NodeRef<'dom> {
         }
     }
 
+    /// Identity for Stylo's opaque keys while this tree is borrowed. Assigning
+    /// an ID leaves the node in place. Treat this as a token only: it cannot
+    /// be dereferenced, kept across a mutation or used to distinguish shared
+    /// pages belonging to different DOM snapshots.
+    #[doc(hidden)]
+    #[inline]
+    pub fn opaque_identity(self) -> std::ptr::NonNull<()> {
+        match self.0 {
+            Location::Local(_, node) => std::ptr::NonNull::from(node).cast(),
+            Location::Heap(node) => std::ptr::NonNull::from(node).cast(),
+        }
+    }
+
     /// Compare two positions while both borrows keep their trees stable.
     /// Distinct local snapshots can still share individual COW pages.
     #[inline]

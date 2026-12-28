@@ -4,6 +4,7 @@ mod fragments;
 mod inert;
 mod inline;
 mod retirement;
+mod selectors;
 mod text;
 mod worlds;
 

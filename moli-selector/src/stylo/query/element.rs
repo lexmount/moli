@@ -27,7 +27,7 @@ use crate::{
     dom::{
         NodeId,
         custom_elements::is_valid_custom_element_name,
-        native::{CustomElementState, DomHost, Element},
+        native::{CustomElementState, DomHost, Element, NodeData},
     },
     stylo::{
         StyloElementDataStore,
@@ -84,7 +84,7 @@ impl<'a> QueryElement<'a> {
         self.0
             .position
             .owner_document()
-            .and_then(|node| node.value().as_document())
+            .and_then(|node| node.data().as_document())
             .map(|document| document.quirks_mode())
             .unwrap_or(QuirksMode::NoQuirks)
     }
@@ -92,7 +92,7 @@ impl<'a> QueryElement<'a> {
     pub(in crate::stylo) fn element(self) -> &'a Element {
         self.0
             .position
-            .value()
+            .data()
             .as_element()
             .expect("query element should wrap an element node")
     }
@@ -321,7 +321,9 @@ impl<'a> TElement for QueryElement<'a> {
     }
 
     fn shadow_root(&self) -> Option<<Self::ConcreteNode as TNode>::ConcreteShadowRoot> {
-        let root = self.host().author_shadow_root_handle(self.handle())?;
+        let root = self
+            .host()
+            .author_shadow_root_handle(self.position().existing_id()?)?;
         self.0.lookup(root).map(QueryShadowRoot)
     }
 
@@ -417,7 +419,8 @@ impl SelectorsElement for QueryElement<'_> {
         self.0
             .position
             .parent()
-            .is_some_and(|parent| self.host().is_shadow_root(parent.id()))
+            .and_then(|parent| parent.existing_id())
+            .is_some_and(|parent| self.host().is_shadow_root(parent))
     }
 
     fn containing_shadow_host(&self) -> Option<Self> {
@@ -443,7 +446,9 @@ impl SelectorsElement for QueryElement<'_> {
     }
 
     fn first_element_child_for_featureless_host_has(&self) -> Option<Self> {
-        let shadow_root = self.host().shadow_root_handle(self.handle())?;
+        let shadow_root = self
+            .host()
+            .shadow_root_handle(self.position().existing_id()?)?;
         let first = self.0.lookup(shadow_root)?.position.first_element_child()?;
         Some(Self(self.0.at(first)))
     }
@@ -454,7 +459,7 @@ impl SelectorsElement for QueryElement<'_> {
                 .0
                 .position
                 .owner_document()
-                .and_then(|document| document.value().as_document())
+                .and_then(|document| document.data().as_document())
                 .is_some_and(|document| document.is_html_document())
     }
 
@@ -642,15 +647,10 @@ impl SelectorsElement for QueryElement<'_> {
     }
 
     fn is_empty(&self) -> bool {
-        self.0.position.children().all(|child| {
-            let node = child.value();
-            if node.is_element() {
-                return false;
-            }
-            if node.is_text() {
-                return node.node_value().unwrap_or_default().is_empty();
-            }
-            true
+        self.0.position.children().all(|child| match child.data() {
+            NodeData::Element(_) => false,
+            NodeData::Text(text) => text.data().is_empty(),
+            _ => true,
         })
     }
 
@@ -658,7 +658,7 @@ impl SelectorsElement for QueryElement<'_> {
         self.0
             .position
             .parent()
-            .is_some_and(|parent| parent.value().is_document())
+            .is_some_and(|parent| parent.data().as_document().is_some())
     }
 
     fn add_element_unique_hashes(&self, _: &mut BloomFilter) -> bool {

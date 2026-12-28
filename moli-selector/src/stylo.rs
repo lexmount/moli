@@ -319,6 +319,38 @@ mod tests {
     }
 
     #[test]
+    fn query_identity_follows_the_borrowed_tree_and_distinguishes_snapshots() {
+        use std::hash::{BuildHasher, RandomState};
+        use style::dom::TNode;
+
+        let mut host = DomHost::from_dom(NativeDom::new_html(
+            url::Url::parse("https://example.test/").unwrap(),
+        ));
+        let root = host.create_element("div");
+        let left = host.create_element("span");
+        let right = host.create_element("span");
+        assert!(host.append_child(root, left));
+        assert!(host.append_child(root, right));
+
+        let query = DomQuery::new(&host);
+        let other = DomQuery::new(&host);
+        let snapshot = DomHost::from_dom(host.dom().clone());
+        let copy = DomQuery::new(&snapshot);
+        let walked = query.node(root).unwrap().first_child().unwrap();
+        let looked_up = other.node(left).unwrap();
+        let sibling = walked.next_sibling().unwrap();
+        let hashes = RandomState::new();
+        assert_eq!(walked, looked_up);
+        assert_eq!(walked.opaque(), looked_up.opaque());
+        assert_eq!(hashes.hash_one(walked), hashes.hash_one(looked_up));
+        assert_eq!(sibling, query.node(right).unwrap());
+        assert_ne!(walked, sibling);
+        assert_ne!(walked.opaque(), sibling.opaque());
+        // The handles are unchanged and COW pages may still be shared.
+        assert_ne!(walked, copy.node(left).unwrap());
+    }
+
+    #[test]
     fn detached_query_keeps_scope_and_tree_order_across_mixed_siblings() {
         let mut host = DomHost::from_dom(NativeDom::new_html(
             url::Url::parse("https://example.test/").unwrap(),
