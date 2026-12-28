@@ -1,4 +1,4 @@
-async function runResponseCloneProbe(scenario) {
+async function runResponseCloneProbe(scenario, url) {
   const errors = [];
   const check = (value, label) => { if (!value) errors.push(label); };
   const throwsTypeError = (callback, label) => {
@@ -97,6 +97,35 @@ async function runResponseCloneProbe(scenario) {
     const reader = onlyOriginal.body.getReader();
     check((await reader.read()).value === callable && (await reader.read()).done, 'cancelled second branch needs no chunk clone');
     await cancellation;
+  } else if (scenario === 'immutable') {
+    const NativeResponse = Response;
+    const NativeHeaders = Headers;
+    const descriptors = ['Response', 'Headers'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+    const factories = [
+      ['network', () => fetch(url)],
+      ['head', () => fetch(url, {method: 'HEAD'})],
+      ['error', () => NativeResponse.error()],
+    ];
+    for (const [name, make] of factories) {
+      const response = await make();
+      const headers = response.headers;
+      const body = response.body;
+      const keys = ['status', 'statusText', 'type', 'url', 'ok', 'redirected'];
+      const expected = keys.map(key => response[key]);
+      let clone;
+      for (const [name] of descriptors) Object.defineProperty(globalThis, name, {configurable: true, get() { throw new Error('public ' + name + ' accessed'); }});
+      try { clone = response.clone(); }
+      finally { for (const [name, descriptor] of descriptors) Object.defineProperty(globalThis, name, descriptor); }
+      check(Object.getPrototypeOf(clone) === NativeResponse.prototype, name + ': intrinsic Response prototype');
+      check(Object.getPrototypeOf(clone.headers) === NativeHeaders.prototype, name + ': intrinsic Headers prototype');
+      check(keys.every((key, i) => clone[key] === expected[i]), name + ': metadata');
+      check(clone.headers !== headers && JSON.stringify([...clone.headers]) === JSON.stringify([...headers]), name + ': independent headers');
+      throwsTypeError(() => headers.set('X-Value', 'changed'), name + ': immutable original headers');
+      throwsTypeError(() => clone.headers.set('X-Value', 'changed'), name + ': immutable cloned headers');
+      check((body === null) === (clone.body === null), name + ': body presence');
+      check(await response.text() === await clone.text(), name + ': body data');
+      check(response.bodyUsed === (body !== null) && clone.bodyUsed === (body !== null), name + ': consumption state');
+    }
   } else {
     throw new Error('unknown clone scenario ' + scenario);
   }
