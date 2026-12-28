@@ -1444,7 +1444,6 @@ css/css-typed-om/stylevalue-subclasses/cssOKLCH.html
 css/css-typed-om/the-stylepropertymap/properties/accent-color.html
 css/css-typed-om/the-stylepropertymap/properties/alignment-baseline.html
 css/css-typed-om/the-stylepropertymap/properties/all.html
-css/css-typed-om/the-stylepropertymap/properties/backdrop-filter.html
 css/css-typed-om/the-stylepropertymap/properties/background-color.html
 css/css-typed-om/the-stylepropertymap/properties/background-position.html
 css/css-typed-om/the-stylepropertymap/properties/background.html
@@ -1458,7 +1457,6 @@ css/css-typed-om/the-stylepropertymap/properties/column-rule-color.html
 css/css-typed-om/the-stylepropertymap/properties/column-rule-width.html
 css/css-typed-om/the-stylepropertymap/properties/fill-color.html
 css/css-typed-om/the-stylepropertymap/properties/fill.html
-css/css-typed-om/the-stylepropertymap/properties/filter.html
 css/css-typed-om/the-stylepropertymap/properties/flood-color.html
 css/css-typed-om/the-stylepropertymap/properties/font-palette.html
 css/css-typed-om/the-stylepropertymap/properties/font-presentation.html
