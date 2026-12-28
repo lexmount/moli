@@ -107,6 +107,14 @@ fn collection_value_in_realm<'s>(
         }
         snapshot.get_index(scope, index as u32)
     } else {
+        // A detached native snapshot can store handles instead of eager
+        // members. Its public length and prototype may both be replaced.
+        if let Some(length) = get_private_value(scope, object, STATIC_COLLECTION_LENGTH_SLOT)
+            .and_then(|value| v8::Local::<v8::Uint32>::try_from(value).ok())
+            && index >= length.value() as usize
+        {
+            return None;
+        }
         object.get_index(scope, index as u32)
     }?;
     (!value.is_null_or_undefined()).then_some(value)

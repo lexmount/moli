@@ -1426,3 +1426,41 @@ fn oilpan_live_child_positions_do_not_retain_removed_members_or_dropped_lists() 
     );
     assert_eq!(live_nodes(&vm), baseline);
 }
+
+#[test]
+fn detached_snapshot_item_ignores_inherited_indices_and_backing_array_properties() {
+    let mut vm = detached_vm();
+    let check = r#"
+        (() => {
+          const parsed = new DOMParser().parseFromString('<div></div>', 'text/html');
+          const offline = document.implementation.createHTMLDocument('offline');
+          for (const doc of [parsed, offline]) {
+            const owner = doc.createElement('section');
+            owner.innerHTML = '<i></i><i></i><i></i>';
+            const list = owner.querySelectorAll('i');
+            const item = NodeList.prototype.item;
+            const first = list[0];
+            let visibleReads = 0;
+            Object.defineProperty(list, 'length', {value: 16});
+            Object.setPrototypeOf(list, Object.create(Object.getPrototypeOf(list), {
+              5: {get() { ++visibleReads; return first; }}
+            }));
+            if (list[5] !== first || visibleReads !== 1) return 'visible getter';
+            if (item.call(list, 5) !== null || visibleReads !== 1) return 'item getter';
+            if (item.call(list, 0) !== first) return 'first';
+            let arrayReads = 0;
+            Object.defineProperty(Array.prototype, 8191, {
+              configurable: true, get() { ++arrayReads; return 17; }
+            });
+            try {
+              if (list[8191] !== undefined || item.call(list, 8191) !== null || arrayReads !== 0)
+                return 'array getter';
+            } finally { delete Array.prototype[8191]; }
+          }
+          return 'ok';
+        })()
+    "#;
+    assert_eq!(vm.eval(check).unwrap(), "ok");
+    let world = vm.create_isolated_world("detached-item", false).unwrap();
+    assert_eq!(vm.eval_in_isolated_context(world, check).unwrap(), "ok");
+}
