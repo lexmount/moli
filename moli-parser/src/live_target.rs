@@ -149,6 +149,19 @@ pub trait ParserDomReadConsumer {
 
     fn last_child(&mut self, node_id: NativeNodeId) -> Option<NativeNodeId>;
 
+    /// Fragment parsing starts with a form pointer for the context's
+    /// nearest inclusive HTML form ancestor. Walk ordinary DOM parents.
+    fn fragment_context_in_form(&mut self, context: NativeNodeId) -> bool {
+        let mut next = Some(context);
+        while let Some(node) = next {
+            if self.is_html_element_named(node, "form") {
+                return true;
+            }
+            next = self.parent_node(node);
+        }
+        false
+    }
+
     /// Consumers with access to a live DOM can follow the tree links directly
     /// with ParserTextTarget::from_dom. Other consumers use their read hooks.
     fn text_insertion_target(

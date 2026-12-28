@@ -54,26 +54,42 @@ pub struct HtmlParser {
 pub struct HtmlFragmentContext {
     element: Option<NativeNodeId>,
     name: QualName,
+    in_form: bool,
 }
 
 impl HtmlFragmentContext {
     pub fn new(element: Option<NativeNodeId>, namespace: &str, local_name: &str) -> Self {
+        let name = QualName::new(
+            None,
+            Namespace::from(namespace),
+            LocalName::from(local_name),
+        );
         Self {
             element,
-            name: QualName::new(
-                None,
-                Namespace::from(namespace),
-                LocalName::from(local_name),
-            ),
+            in_form: name.ns == html5ever::ns!(html)
+                && name.local == html5ever::local_name!("form"),
+            name,
         }
     }
 
-    pub(super) fn into_parse_handle(self) -> ParseHandle {
+    pub(super) fn into_parse_handles(self) -> (ParseHandle, Option<ParseHandle>) {
         let name = self.name;
-        match self.element {
+        let context = match self.element {
             Some(element) => ParseHandle::new(element, Some(name)),
             None => ParseHandle::new_synthetic_fragment_context(name),
-        }
+        };
+        // The context's form is outside the fragment's tree. Seed the
+        // parser pointer so a nested start tag is ignored and </form>
+        // can clear it. A synthetic handle cannot associate a detached
+        // control with the caller's form through the tree sink.
+        let form = self.in_form.then(|| {
+            ParseHandle::new_synthetic_fragment_context(QualName::new(
+                None,
+                html5ever::ns!(html),
+                html5ever::local_name!("form"),
+            ))
+        });
+        (context, form)
     }
 }
 
@@ -579,7 +595,7 @@ impl HtmlParser {
         let parser = HtmlParserSession::new_fragment(
             sink,
             html_parse_opts_with_scripting(scripting_enabled),
-            context.into_parse_handle(),
+            context,
             scripting_enabled,
         );
 
@@ -620,16 +636,12 @@ impl HtmlParser {
         {
             return ParserFinishDiscoverySignals::default();
         }
-        let runtime_dom_sinks =
-            // SAFETY: `consumer` remains exclusively borrowed until the
-            // constructor clears the sink bundle before returning.
-            unsafe { ParserRuntimeDomSinks::from_consumer_without_element_creation(consumer) };
         let stream = DocumentStream::new_live_fragment_root(
             final_url,
             fragment_handle,
             owner_document_handle,
             context,
-            runtime_dom_sinks,
+            consumer,
             allow_declarative_shadow_roots,
             self.scripting_enabled,
         );
@@ -676,15 +688,25 @@ impl DocumentStream {
         }
     }
 
-    fn new_live_fragment_root(
+    fn new_live_fragment_root<T>(
         final_url: Url,
         fragment_handle: NativeNodeId,
         owner_document_handle: NativeNodeId,
-        context: HtmlFragmentContext,
-        runtime_dom_sinks: ParserRuntimeDomSinks,
+        mut context: HtmlFragmentContext,
+        consumer: &mut T,
         allow_declarative_shadow_roots: bool,
         scripting_enabled: bool,
-    ) -> Self {
+    ) -> Self
+    where
+        T: ParserDomReadConsumer + ParserDomMutationConsumer + ParserMutationEffectConsumer,
+    {
+        if let Some(element) = context.element {
+            context.in_form = consumer.fragment_context_in_form(element);
+        }
+        // SAFETY: the stream constructor uses the erased callbacks only
+        // during this exclusive borrow and clears them before returning.
+        let runtime_dom_sinks =
+            unsafe { ParserRuntimeDomSinks::from_consumer_without_element_creation(consumer) };
         Self {
             inner: new_live_fragment_root_html_tree_sink_stream(
                 final_url,
@@ -730,16 +752,12 @@ impl DocumentStream {
     where
         T: ParserDomReadConsumer + ParserDomMutationConsumer + ParserMutationEffectConsumer,
     {
-        // SAFETY: this constructor consumes the erased callbacks while `consumer`
-        // is borrowed and clears them before returning the DocumentStream.
-        let runtime_dom_sinks =
-            unsafe { ParserRuntimeDomSinks::from_consumer_without_element_creation(consumer) };
         Self::new_live_fragment_root(
             final_url,
             fragment_handle,
             owner_document_handle,
             context,
-            runtime_dom_sinks,
+            consumer,
             allow_declarative_shadow_roots,
             scripting_enabled,
         )

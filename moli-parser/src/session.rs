@@ -61,11 +61,12 @@ impl EmbedderPausingTreeBuilder {
 
     fn new_for_fragment(
         sink: DocumentSink,
-        context_handle: ParseHandle,
+        context: HtmlFragmentContext,
         opts: TreeBuilderOpts,
     ) -> Self {
+        let (context_handle, form) = context.into_parse_handles();
         Self {
-            inner: TreeBuilder::new_for_fragment(sink, context_handle, None, opts),
+            inner: TreeBuilder::new_for_fragment(sink, context_handle, form, opts),
             deferred_owner_interruption: Cell::new(false),
         }
     }
@@ -292,11 +293,11 @@ impl HtmlParserSession {
     pub(super) fn new_fragment(
         sink: DocumentSink,
         opts: ParseOpts,
-        context_handle: ParseHandle,
+        context: HtmlFragmentContext,
         context_element_allows_scripting: bool,
     ) -> Self {
         let tree_builder =
-            EmbedderPausingTreeBuilder::new_for_fragment(sink, context_handle, opts.tree_builder);
+            EmbedderPausingTreeBuilder::new_for_fragment(sink, context, opts.tree_builder);
         let tokenizer_options = TokenizerOpts {
             initial_state: Some(
                 tree_builder
@@ -487,11 +488,10 @@ pub(super) fn new_fragment_html_tree_sink_session(
     scripting_enabled: bool,
 ) -> HtmlTreeSinkSession {
     let sink = DocumentSink::for_live_fragment(target);
-    let context_handle = context.into_parse_handle();
     let parser = HtmlParserSession::new_fragment(
         sink,
         html_parse_opts_with_scripting(scripting_enabled),
-        context_handle,
+        context,
         scripting_enabled,
     );
     let script_input = ParserInputQueue::default();

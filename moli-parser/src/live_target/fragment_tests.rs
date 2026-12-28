@@ -266,6 +266,36 @@ fn unsupported_fragments_fall_back_before_the_first_write() {
 }
 
 #[test]
+fn fragment_form_pointer_suppresses_nested_start_without_owning_detached_controls() {
+    let input = "<FORM><output>first</output></form><form><output>second</output></form>";
+    for context in ["form", "form-child"] {
+        for direct in [false, true] {
+            let parsed = parse(context, input, direct, false);
+            let host = &parsed.host;
+            assert_eq!(
+                host.inner_html(parsed.root).as_deref(),
+                Some("<output>first</output><form><output>second</output></form>")
+            );
+            let first = host.first_child(parsed.root).unwrap();
+            assert_eq!(host.form_control_owner(first), None);
+            assert_eq!(
+                host.node(first)
+                    .unwrap()
+                    .as_element()
+                    .unwrap()
+                    .parser_associated_form_owner(),
+                None
+            );
+            let form = host.next_sibling(first).unwrap();
+            assert_eq!(
+                host.form_control_owner(host.first_child(form).unwrap()),
+                Some(form)
+            );
+        }
+    }
+}
+
+#[test]
 fn fragments_preserve_feff_in_text_and_attributes_across_tokenizer_feeds() {
     let check = |html: &str| {
         for direct in [false, true] {
