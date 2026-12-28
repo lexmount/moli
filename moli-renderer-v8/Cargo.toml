@@ -158,6 +158,11 @@ xmlparser = "0.13.6"
 typed-num = { version = "0.3.0", default-features = false, features = ["serde"] }
 wasm_dep_analyzer = { git = "https://github.com/ldm0/wasm_dep_analyzer", branch = "moli0" }
 
+[build-dependencies]
+cc = "1"
+serde_json = "1"
+toml = "1.1"
+
 [dev-dependencies]
 moli-indexeddb = { path = "../moli-indexeddb", features = ["test-support"] }
 moli-sqlite = { path = "../moli-sqlite", features = ["test-support"] }

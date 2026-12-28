@@ -53,7 +53,9 @@ pub(super) use bridge_callbacks::{
     bridge_get_elements_by_tag_name_callback, bridge_get_elements_by_tag_name_ns_callback,
     bridge_resolve_live_collection_callback,
 };
-pub(in crate::native_bridge) use builders::STATIC_COLLECTION_LENGTH_SLOT;
+pub(in crate::native_bridge) use builders::{
+    STATIC_COLLECTION_LENGTH_SLOT, STATIC_NODE_LIST_PAYLOAD_FIELD,
+};
 pub(super) use builders::{
     build_collection_wrapper, build_live_child_node_list_for_node, build_live_collection_for_node,
     build_live_collection_for_receiver, build_live_collection_wrapper,
@@ -65,7 +67,7 @@ pub(crate) use builders::{
 };
 pub(crate) use inspector_members::serialize_collection;
 pub(in crate::native_bridge) use inspector_members::store_collection_snapshot;
-pub(in crate::native_bridge) use shared::array_index_property_name;
+pub(in crate::native_bridge) use shared::{array_index_property_name, static_node_list_length};
 // Keep these re-exports visible only inside `collections`; sibling modules use `super::*`
 // without leaking collection-private helpers to the broader native_bridge surface.
 pub(in crate::native_bridge::collections) use iteration::*;

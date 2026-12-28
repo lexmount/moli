@@ -11,7 +11,20 @@ async fn websocket_bidi_serializes_trusted_collection_members_without_a_count_ca
             document.body.innerHTML = '<img id="first">';
             const staticList = document.querySelectorAll('img');
             const liveCollection = document.images;
-            Object.defineProperty(staticList, 0, {enumerable: true, get() { throw Error('public index'); }});
+            const trap = () => { throw Error('public collection access'); };
+            // Indexed NodeList properties reject redefinition in Chromium.
+            // Poison public iteration and accessors that script can replace.
+            let rejected = false;
+            try {
+                Object.defineProperty(staticList, 0, {enumerable: true, get: trap});
+            } catch (error) {
+                if (!(error instanceof TypeError)) throw error;
+                rejected = true;
+            }
+            if (!rejected) throw Error('static NodeList index was overwritten');
+            for (const key of ['length', 'item', Symbol.iterator]) {
+                Object.defineProperty(staticList, key, {get: trap});
+            }
             const observer = new MutationObserver(() => {});
             observer.observe(document.body, {childList: true});
             document.body.insertAdjacentHTML('beforeend', '<img id="second">');

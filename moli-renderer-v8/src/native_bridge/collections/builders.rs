@@ -11,9 +11,9 @@ pub(in crate::native_bridge) const STATIC_COLLECTION_LENGTH_SLOT: &str =
 // Only live collections set this field. Snapshots leave it undefined.
 pub(super) const LIVE_COLLECTION_ID_INTERNAL_FIELD: usize = 1;
 const STATIC_COLLECTION_LENGTH_INTERNAL_FIELD: usize = 3;
-// Only the indexed static template has this field. Its immutable length
-// distinguishes no payload, one node index, and a registered slice ID.
-pub(super) const STATIC_NODE_LIST_PAYLOAD_FIELD: usize = 4;
+// Only the indexed static template has this field. A private marker
+// identifies a traced query. Numeric payloads belong to legacy snapshots.
+pub(in crate::native_bridge) const STATIC_NODE_LIST_PAYLOAD_FIELD: usize = 4;
 const STATIC_HANDLE_NODE_LIST_EAGER_LIMIT: usize = 1_000;
 
 #[derive(WebApiFunctionTemplate)]
@@ -179,41 +179,50 @@ pub(in crate::native_bridge) fn query_node_list<'s>(
     root: DomHandle,
     selector: &str,
 ) -> Result<Option<v8::Local<'s, v8::Object>>, moli_selector::SelectorError> {
-    let context = node_collection_context(scope, runtime_ptr, receiver);
-    let host = unsafe { &*runtime_ptr };
-    let primary = context
-        .as_ref()
-        .is_some_and(|context| context.owner == scope.get_current_context())
-        && host.can_read_primary_views(scope);
-    let mut handles = Vec::new();
-    let mut ready = primary.then(Vec::new);
-    host.visit_selector_all(Some(root), selector, &mut |node| {
-        handles.push(node.id());
-        if let Some(items) = &mut ready {
-            if handles.len() <= STATIC_HANDLE_NODE_LIST_EAGER_LIMIT
-                && let Some(wrapper) = host.primary_member(scope, node)
-            {
-                items.push(wrapper.into());
-            } else {
-                ready = None;
-            }
-        }
-    })?;
-    let Some(context) = context else {
+    let Some(context) = node_collection_context(scope, runtime_ptr, receiver) else {
+        // An invalid receiver realm still observes selector syntax errors.
+        unsafe { &*runtime_ptr }.visit_selector_all(Some(root), selector, &mut |_| {})?;
         return Ok(None);
     };
-    let list = if let Some(items) = ready {
-        build_local_collection_wrapper(scope, runtime_ptr, &items, CollectionKind::NodeList, None)
+    let prototype = (context.owner != context.receiver).then_some(context.receiver);
+    let list = if context.owner == scope.get_current_context() {
+        query_in_realm(scope, runtime_ptr, root, selector, prototype)?
     } else {
-        let prototype = (context.owner != context.receiver).then_some(context.receiver);
-        if context.owner == scope.get_current_context() {
-            build_node_list_from_handles(scope, runtime_ptr, &handles, prototype)
-        } else {
-            let scope = &mut v8::ContextScope::new(scope, context.owner);
-            build_node_list_from_handles(scope, runtime_ptr, &handles, prototype)
-        }
+        let scope = &mut v8::ContextScope::new(scope, context.owner);
+        query_in_realm(scope, runtime_ptr, root, selector, prototype)?
     };
     Ok(Some(list))
+}
+
+fn query_in_realm<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    root: DomHandle,
+    selector: &str,
+    prototype: Option<v8::Local<'s, v8::Context>>,
+) -> Result<v8::Local<'s, v8::Object>, moli_selector::SelectorError> {
+    if unsafe { &*runtime_ptr }.can_trace_static_query(scope) {
+        let wrapper = new_static_node_list(scope, runtime_ptr);
+        if wrapper.is_api_wrapper() {
+            let (length, key) =
+                unsafe { &*runtime_ptr }.bind_static_query(scope, wrapper, root, selector)?;
+            return Ok(finish_static_node_list(
+                scope,
+                runtime_ptr,
+                wrapper,
+                length,
+                key.into(),
+                prototype,
+            ));
+        }
+    }
+    let handles = unsafe { &*runtime_ptr }.query_selector_all(Some(root), selector)?;
+    Ok(build_node_list_from_handles(
+        scope,
+        runtime_ptr,
+        &handles,
+        prototype,
+    ))
 }
 
 /// Build a static NodeList wrapper from a slice of DOM handles.
@@ -413,6 +422,18 @@ fn build_local_collection_wrapper<'s>(
     wrapper
 }
 
+fn new_static_node_list<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+) -> v8::Local<'s, v8::Object> {
+    let template = unsafe { &mut *runtime_ptr }
+        .native_bridge_mut()
+        .static_handle_node_list_wrapper_template();
+    template
+        .new_instance(scope)
+        .expect("failed to instantiate handle-backed static NodeList wrapper")
+}
+
 pub(crate) fn build_static_handle_node_list_wrapper<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -427,12 +448,7 @@ fn build_static_handle_node_list_in_realm<'s>(
     handles: Option<&std::sync::Arc<[DomHandle]>>,
     prototype: Option<v8::Local<'s, v8::Context>>,
 ) -> v8::Local<'s, v8::Object> {
-    let template = unsafe { &mut *runtime_ptr }
-        .native_bridge_mut()
-        .static_handle_node_list_wrapper_template();
-    let wrapper = template
-        .new_instance(scope)
-        .expect("failed to instantiate handle-backed static NodeList wrapper");
+    let wrapper = new_static_node_list(scope, runtime_ptr);
     let length = handles.map_or(0, |nodes| nodes.len());
     let host = unsafe { &mut *runtime_ptr };
     let traced = handles
@@ -462,6 +478,25 @@ fn build_static_handle_node_list_in_realm<'s>(
             id
         }
     };
+    let payload = v8::Integer::new_from_unsigned(scope, payload);
+    finish_static_node_list(
+        scope,
+        runtime_ptr,
+        wrapper,
+        length,
+        payload.into(),
+        prototype,
+    )
+}
+
+fn finish_static_node_list<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    wrapper: v8::Local<'s, v8::Object>,
+    length: usize,
+    payload: v8::Local<'s, v8::Data>,
+    prototype: Option<v8::Local<'s, v8::Context>>,
+) -> v8::Local<'s, v8::Object> {
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
     assert!(wrapper.set_internal_field(
         crate::native_bridge::WRAPPER_HOST_FIELD,
@@ -471,10 +506,7 @@ fn build_static_handle_node_list_in_realm<'s>(
         STATIC_COLLECTION_LENGTH_INTERNAL_FIELD,
         v8::Number::new(scope, length as f64).into(),
     ));
-    assert!(wrapper.set_internal_field(
-        STATIC_NODE_LIST_PAYLOAD_FIELD,
-        v8::Integer::new_from_unsigned(scope, payload).into(),
-    ));
+    assert!(wrapper.set_internal_field(STATIC_NODE_LIST_PAYLOAD_FIELD, payload));
     set_collection_prototype(scope, wrapper, CollectionKind::NodeList, prototype);
     wrapper
 }

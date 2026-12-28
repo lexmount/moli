@@ -58,7 +58,7 @@ pub(in crate::native_bridge::collections) fn live_collection_descriptor_from_obj
     Ok((runtime_ptr, descriptor))
 }
 
-pub(super) fn static_node_list_length<'s>(
+pub(in crate::native_bridge) fn static_node_list_length<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     holder: v8::Local<'s, v8::Object>,
 ) -> usize {
@@ -69,36 +69,58 @@ pub(super) fn static_node_list_length<'s>(
         .value() as usize
 }
 
-/// Copy one ID or clone the shared slice before any code can reenter JS.
-pub(super) fn read_static_node_list<'s, R>(
+/// Called only by the inspector. Expand a traced query into IDs here
+/// rather than registering an off-heap array for every query.
+pub(super) fn read_static_node_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
-    inline: impl FnOnce(&[DomHandle]) -> R,
-    read: impl FnOnce(&std::sync::Arc<[DomHandle]>) -> R,
-) -> Option<(*mut PageScriptHost, R)> {
+) -> Option<(*mut PageScriptHost, std::sync::Arc<[DomHandle]>)> {
     let payload = object.get_internal_field(scope, builders::STATIC_NODE_LIST_PAYLOAD_FIELD)?;
-    let id = v8::Local::<v8::Uint32>::try_from(payload).ok()?.value();
     let runtime = wrapper_runtime_ptr(scope, object).ok()?;
-    let result = match static_node_list_length(scope, object) {
-        0 => inline(&[]),
-        1 => inline(&[DomHandle::new(id as usize)]),
-        _ => {
-            let store = unsafe { &mut *runtime }
-                .native_bridge_mut()
-                .static_handle_collection_store();
-            read(store.borrow().handles(id)?)
+    let handles = if let Ok(id) = v8::Local::<v8::Uint32>::try_from(payload) {
+        match static_node_list_length(scope, object) {
+            0 => std::sync::Arc::from([]),
+            1 => std::sync::Arc::from([DomHandle::new(id.value() as usize)]),
+            _ => {
+                let store = unsafe { &*runtime }
+                    .native_bridge()
+                    .static_handle_collection_store();
+                store.borrow().handles(id.value())?.clone()
+            }
         }
+    } else {
+        PageScriptHost::query_snapshot_ids(scope, object)?
     };
-    Some((runtime, result))
+    Some((runtime, handles))
 }
 
+/// Copy a single ID or Local before wrapper creation can reenter script.
 pub(super) fn static_node_list_item<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     index: usize,
-) -> Option<(*mut PageScriptHost, Option<DomHandle>)> {
-    let item = |nodes: &[DomHandle]| nodes.get(index).copied();
-    read_static_node_list(scope, object, item, |nodes| item(nodes))
+) -> Option<(
+    *mut PageScriptHost,
+    crate::native_bridge::node::RelatedNode<'s>,
+)> {
+    use crate::native_bridge::node::RelatedNode;
+    if let Some(item) = PageScriptHost::query_snapshot_item(scope, object, index) {
+        return Some(item);
+    }
+    let payload = object.get_internal_field(scope, builders::STATIC_NODE_LIST_PAYLOAD_FIELD)?;
+    let id = v8::Local::<v8::Uint32>::try_from(payload).ok()?.value();
+    let runtime = wrapper_runtime_ptr(scope, object).ok()?;
+    let item = match static_node_list_length(scope, object) {
+        len if index >= len => RelatedNode::Null,
+        1 => RelatedNode::Handle(DomHandle::new(id as usize)),
+        _ => {
+            let store = unsafe { &*runtime }
+                .native_bridge()
+                .static_handle_collection_store();
+            RelatedNode::Handle(*store.borrow().handles(id)?.get(index)?)
+        }
+    };
+    Some((runtime, item))
 }
 
 pub(super) fn live_collection_has_named_properties(descriptor: &LiveCollectionDescriptor) -> bool {

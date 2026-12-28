@@ -1,5 +1,32 @@
 use super::*;
 
+unsafe extern "C" {
+    fn moli_install_static_list_handlers(
+        template: &v8::ObjectTemplate,
+        getter: v8::IndexedPropertyGetterCallback,
+        query: v8::IndexedPropertyQueryCallback,
+        deleter: v8::IndexedPropertyDeleterCallback,
+        enumerator: v8::IndexedPropertyEnumeratorCallback,
+        descriptor: v8::IndexedPropertyDescriptorCallback,
+    );
+}
+
+fn install_static_list_handlers(template: &v8::ObjectTemplate) {
+    use v8::MapFnTo;
+    // SAFETY: This call is synchronous and the object template is local
+    // to the current isolate. All callbacks are typed V8 entry points.
+    unsafe {
+        moli_install_static_list_handlers(
+            template,
+            static_handle_collection_indexed_getter.map_fn_to(),
+            static_handle_collection_indexed_query.map_fn_to(),
+            static_handle_collection_indexed_deleter.map_fn_to(),
+            static_handle_collection_indexed_enumerator.map_fn_to(),
+            static_handle_collection_indexed_descriptor.map_fn_to(),
+        );
+    }
+}
+
 pub(in crate::native_bridge) fn build_collection_wrapper_template<'s, 'i>(
     scope: &mut v8::PinScope<'s, 'i, ()>,
 ) -> v8::Local<'s, v8::ObjectTemplate> {
@@ -10,16 +37,7 @@ pub(in crate::native_bridge) fn build_static_handle_node_list_wrapper_template<'
     scope: &mut v8::PinScope<'s, 'i, ()>,
 ) -> v8::Local<'s, v8::ObjectTemplate> {
     let template = moli_webapi_declare::web_api_object_template(scope, 5);
-    template.set_indexed_property_handler(
-        v8::IndexedPropertyHandlerConfiguration::new()
-            .getter(static_handle_collection_indexed_getter)
-            .setter(static_handle_collection_indexed_setter)
-            .query(static_handle_collection_indexed_query)
-            .deleter(static_handle_collection_indexed_deleter)
-            .enumerator(static_handle_collection_indexed_enumerator)
-            .definer(static_handle_collection_indexed_definer)
-            .descriptor(static_handle_collection_indexed_descriptor),
-    );
+    install_static_list_handlers(&template);
     template
 }
 
