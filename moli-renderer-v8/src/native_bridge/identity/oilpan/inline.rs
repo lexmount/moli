@@ -580,6 +580,44 @@ impl PageScriptHost {
         Some((runtime, context, graph.inline_receiver(scope, target)?))
     }
 
+    /// A successful graph marker check implies a Node, independently of
+    /// the JavaScript prototype. Never look through an author Proxy.
+    #[inline]
+    pub(in crate::native_bridge) fn inline_text_content<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        receiver: v8::Local<'s, v8::Object>,
+    ) -> Option<Option<v8::Local<'s, v8::String>>> {
+        if receiver.is_proxy() {
+            return None;
+        }
+        let (runtime, _, ptr) = Self::inline_node_target(scope, receiver, true)?;
+        // SAFETY: The active context and graph have just been checked.
+        // The receiver Local traces the node throughout the synchronous
+        // string copy. No native reference escapes or enters script.
+        let host = unsafe { &*runtime };
+        use moli_dom::native::NodeData;
+        use moli_dom::native::oilpan::TracedNode;
+        let owner = unsafe { ptr.as_ref() };
+        // A parsed, unnumbered Text has never had an out-of-line UTF-16
+        // override. A single child accounts for the entire descendant text.
+        // SAFETY: The receiver roots these strong links across the string
+        // copy. This callback cannot enter script or mutate the links.
+        if matches!(owner.data(), NodeData::Element(_))
+            && let Some(text) = unsafe { owner.edge(Link::First).get() }
+            && text.id.get().is_none()
+            && let NodeData::Text(run) = text.data()
+            && unsafe { text.edge(Link::Next).get() }.is_none()
+            && run.data().is_ascii()
+        {
+            return Some(v8::String::new_from_one_byte(
+                scope,
+                run.data().as_bytes(),
+                v8::NewStringType::Normal,
+            ));
+        }
+        Some(host.text_content_string(scope, NodeRef::from_traced(owner)))
+    }
+
     /// Read a branded, unwrapped receiver. A V8 Local roots the native
     /// node for this synchronous read, including V8 string allocation.
     /// The callback cannot return a borrowed node or run author script.
