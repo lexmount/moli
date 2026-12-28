@@ -1237,8 +1237,12 @@ impl PageScriptHost {
             Ready(RelatedNode<'s>),
             Cold(UnsafePtr<HeapNode>, v8::Local<'s, v8::Context>),
         }
-        let (runtime, selected) =
-            Self::read_node_target(scope, target, access, |host, scope, root, canonical| {
+        let (runtime, selected) = Self::read_node_target_in_context(
+            scope,
+            target,
+            access,
+            true,
+            |host, scope, root, canonical| {
                 let Some(relative) = select(root)? else {
                     return Some(Selection::Ready(RelatedNode::Null));
                 };
@@ -1247,15 +1251,26 @@ impl PageScriptHost {
                 if let Some(context) = canonical
                     && !crate::dom_parser::ForeignNodeKey::exists(scope)
                     && let Some(record) = relative.traced::<HeapNode>()
-                    && record.in_primary_document(host)
-                    && !crate::util::page_context_is_detached_document(context)
+                    && let Some(graph) = host.bridge.identity.oilpan.as_ref()
                 {
-                    let wrapper = record.edges.lock().wrapper.get(scope);
-                    if let Some(wrapper) = wrapper {
-                        if wrapper.get_creation_context(scope) == Some(context) {
+                    // The receiver Local roots this light tree. Its live
+                    // registration bits can distinguish a cold edge without
+                    // locking or opening an empty V8 TracedReference.
+                    // An unnumbered first Text cannot have a wrapper.
+                    // Delay publishing its number until all traversal
+                    // borrows have ended.
+                    let wrapped = match record.id.get() {
+                        Some(id) => graph.arena.borrow().wrapper_state(id),
+                        None => Some(false),
+                    };
+                    if wrapped == Some(true) {
+                        if let Some(wrapper) = record.primary_wrapper(scope, host)
+                            && wrapper.get_creation_context(scope) == Some(context)
+                        {
                             return Some(Selection::Ready(RelatedNode::Wrapper(wrapper)));
                         }
-                    } else if receiver == target
+                    } else if wrapped == Some(false)
+                        && receiver == target
                         && context == scope.get_current_context()
                         && host.is_page_default_context(context)
                         // SAFETY: Both selectors return only relatives along
@@ -1266,7 +1281,8 @@ impl PageScriptHost {
                     }
                 }
                 Some(Selection::Ready(RelatedNode::Handle(relative.id())))
-            })?;
+            },
+        )?;
         let related = selected.flatten().map(|selection| match selection {
             Selection::Ready(result) => result,
             Selection::Cold(node, context) => {
@@ -1276,7 +1292,7 @@ impl PageScriptHost {
                 let host = unsafe { &*runtime };
                 let graph = host.bridge.identity.oilpan.as_ref().expect("live receiver");
                 graph
-                    .member_wrapper(scope, context, host, &node)
+                    .fresh_member_wrapper(scope, context, host, &node)
                     .map_or_else(
                         || RelatedNode::Handle(graph.export_handle(&node)),
                         RelatedNode::Wrapper,
