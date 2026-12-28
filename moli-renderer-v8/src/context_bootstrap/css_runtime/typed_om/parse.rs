@@ -90,7 +90,7 @@ fn parse_values<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
     first_only: bool,
-) -> Option<Vec<v8::Local<'s, v8::Value>>> {
+) -> Option<values::StyleValueHandles<'s>> {
     let args = webidl::parse_args::<ParseArgs>(scope, args)?;
     crate::style_engine::ensure_stylo_browser_compat_prefs();
     let property = &args.property;
@@ -106,7 +106,7 @@ fn parse_values<'s>(
         .non_custom_id()
         .map(moli_css_parse::style_map_property_name)
         .unwrap_or(property);
-    let mut result = Vec::new();
+    let mut result = values::StyleValueHandles::new();
     let mut factory = values::StyleValueFactory::default();
     let visited = parsed.visit_style_values(&mut |item| {
         let value = factory.bind(scope, item, name);
