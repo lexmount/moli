@@ -4157,3 +4157,58 @@ fn exec_command_background_reuses_ancestor_color_without_repainting_other_text()
         .expect("background editing probe should evaluate");
     assert_eq!(result, r#"{"partial":true,"attributes":true,"image":true}"#);
 }
+
+#[test]
+fn exec_command_inline_style_ignores_collapsed_selection_edges() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-inline-spaces.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = getSelection();
+  const bold = () => document.execCommand("bold");
+  const all = () => selection.selectAllChildren(editor);
+  editor.innerHTML = "<p><strong>one</strong></p> <p> <strong>two</strong> </p>";
+  all();
+  const active = document.queryCommandState("bold") && !document.queryCommandIndeterm("bold");
+  const removed = bold() && editor.innerHTML === "<p>one</p> <p> two </p>";
+
+  editor.innerHTML = ' <span contenteditable="false">A</span> ; <span contenteditable="false">B</span> ';
+  all();
+  const islands = bold() && editor.firstChild.data === " " &&
+    editor.lastChild.data === " " && editor.querySelector("b")?.textContent === " ; ";
+
+  editor.textContent = "  X";
+  const text = editor.firstChild;
+  selection.setBaseAndExtent(text, 0, text, 2);
+  let events = 0;
+  editor.addEventListener("input", () => events++);
+  const collapsed = bold() && editor.firstChild === text && editor.innerHTML === "  X" && events === 0;
+
+  editor.innerHTML = "<span>A</span> <span>B</span>";
+  selection.setBaseAndExtent(editor, 1, editor, 2);
+  const separation = bold() && editor.querySelector("b")?.textContent === " ";
+
+  editor.style.whiteSpace = "pre";
+  editor.textContent = " ";
+  all();
+  const preserved = bold() && editor.querySelector("b")?.textContent === " ";
+
+  editor.style.whiteSpace = "pre-line";
+  editor.textContent = "A\n  B";
+  selection.setBaseAndExtent(editor.firstChild, 2, editor.firstChild, 4);
+  const afterBreak = bold() && editor.innerHTML === "A\n  B";
+  return JSON.stringify({active, removed, islands, collapsed, separation, preserved, afterBreak});
+})()
+"#,
+        )
+        .expect("inline editing whitespace probe should evaluate");
+    assert_eq!(
+        result,
+        r#"{"active":true,"removed":true,"islands":true,"collapsed":true,"separation":true,"preserved":true,"afterBreak":true}"#
+    );
+}
