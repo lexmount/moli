@@ -28,6 +28,33 @@ pub(crate) struct CustomElementReactionCoordinator {
 }
 
 impl CustomElementReactionCoordinator {
+    /// The per-element FIFO is authoritative even when a nested reaction
+    /// scope has already popped the queue of elements being dispatched.
+    /// A pending adoption can be the last reference to its old document.
+    pub(crate) fn extend_detached_node_roots(
+        &self,
+        roots: &mut std::collections::HashSet<DomHandle>,
+    ) {
+        for (&element, queue) in &self.element_reactions {
+            if queue.is_drained() {
+                continue;
+            }
+            roots.insert(element);
+            for reaction in queue.pending_reactions() {
+                match reaction {
+                    CustomElementReaction::Adopted {
+                        old_document,
+                        new_document,
+                    } => {
+                        roots.extend([*old_document, *new_document]);
+                    }
+                    CustomElementReaction::FormAssociated { form } => roots.extend(*form),
+                    _ => {}
+                }
+            }
+        }
+    }
+
     pub(super) fn push_element_queue(&mut self) {
         self.stack.push(ElementQueue::default());
     }
@@ -103,6 +130,45 @@ mod tests {
 
     fn handle(index: usize) -> DomHandle {
         DomHandle::new(index)
+    }
+
+    #[test]
+    fn pending_reactions_root_adopted_documents_and_forms_during_nested_delivery() {
+        use std::collections::HashSet;
+        let mut reactions = CustomElementReactionCoordinator::default();
+        let pending = |state: &CustomElementReactionCoordinator| {
+            let mut roots = std::collections::HashSet::new();
+            state.extend_detached_node_roots(&mut roots);
+            roots
+        };
+        assert!(reactions.enqueue_reaction(
+            handle(1),
+            CustomElementReaction::Adopted {
+                old_document: handle(2),
+                new_document: handle(3),
+            }
+        ));
+        reactions.push_element_queue();
+        reactions.enqueue_reaction(
+            handle(4),
+            CustomElementReaction::FormAssociated {
+                form: Some(handle(5)),
+            },
+        );
+        let mut local = reactions.pop_element_queue().unwrap();
+        assert_eq!(local.next(), Some(handle(4)));
+        assert_eq!(
+            pending(&reactions),
+            HashSet::from([1, 2, 3, 4, 5].map(handle))
+        );
+        let _ = reactions.next_reaction(handle(4));
+        assert_eq!(pending(&reactions), HashSet::from([1, 2, 3].map(handle)));
+        reactions.push_element_queue();
+        reactions.enqueue_reaction(handle(1), CustomElementReaction::Connected);
+        let _ = reactions.next_reaction(handle(1));
+        assert_eq!(pending(&reactions), HashSet::from([handle(1)]));
+        reactions.clear_reactions(handle(1));
+        assert!(pending(&reactions).is_empty());
     }
 
     #[test]

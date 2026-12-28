@@ -1285,3 +1285,33 @@ fn traversal_wrappers_own_detached_roots_and_the_current_node() {
         "0"
     );
 }
+
+#[test]
+fn form_validity_keeps_the_control_and_its_inert_document_alive() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+            const d = document.implementation.createHTMLDocument("owner");
+            const n = d.body.appendChild(d.createElement("input"));
+            n.required = true;
+            globalThis.validity = n.validity;
+            globalThis.refs = [new WeakRef(n), new WeakRef(d)];
+        })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                const [control, d] = refs.map(r => r.deref());
+                return validity.valueMissing && !!control && !!d &&
+                    control.ownerDocument === d && d.body.firstChild === control;
+            })()"#,
+        )
+        .unwrap(),
+        "true"
+    );
+    vm.eval("validity = null").unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(vm.eval("refs.every(ref => !ref.deref())").unwrap(), "true");
+}

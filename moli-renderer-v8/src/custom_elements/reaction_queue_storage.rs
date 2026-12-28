@@ -61,12 +61,13 @@ impl ElementReactionQueue {
         self.index >= self.reactions.len()
     }
 
+    pub(super) fn pending_reactions(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = &CustomElementReaction> {
+        self.reactions[self.index..].iter().flatten()
+    }
+
     pub(super) fn pending_reactions_end_with(&self, reaction: &CustomElementReaction) -> bool {
-        self.reactions
-            .iter()
-            .skip(self.index)
-            .rev()
-            .find_map(Option::as_ref)
-            == Some(reaction)
+        self.pending_reactions().next_back() == Some(reaction)
     }
 }
