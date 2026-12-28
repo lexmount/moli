@@ -30,6 +30,7 @@ moli-paint = { path = "../../moli-paint" }
 moli-protocol-server = { path = "../../moli-protocol-server", features = ["molio"] }
 moli-svg-dom = { path = "../../moli-svg-dom" }
 moli-trace = { path = "../../moli-trace" }
+moli-v8-init = { path = "../../moli-v8-init", features = ["desktop-allocator"] }
 moli-web-mime = { path = "../../moli-web-mime" }
 moli-webgl = { path = "../../moli-webgl" }
 parking_lot = "0.13.0"

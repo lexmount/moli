@@ -5066,6 +5066,7 @@ dependencies = [
  "moli-robots",
  "moli-system-locale",
  "moli-test-support",
+ "moli-v8-init",
  "moli-webgl",
  "parking_lot 0.13.0",
  "regex",
@@ -6371,6 +6372,8 @@ dependencies = [
 name = "moli-v8-init"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "tokio",
  "v8",
 ]
 
@@ -6693,6 +6696,7 @@ dependencies = [
  "moli-protocol-server",
  "moli-svg-dom",
  "moli-trace",
+ "moli-v8-init",
  "moli-web-mime",
  "moli-webgl",
  "objc2 0.6.5",
