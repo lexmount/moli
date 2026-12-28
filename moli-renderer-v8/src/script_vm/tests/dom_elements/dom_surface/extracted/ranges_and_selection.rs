@@ -5083,3 +5083,40 @@ fn exec_command_insert_html_places_list_items_and_preserves_the_caret() {
         .expect("list paste should preserve the editor and collapse after the inserted contents");
     assert_eq!(result, "7");
 }
+
+#[test]
+fn exec_command_insert_text_places_the_caret_outside_html_void_elements() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-insert-text.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+(() => {
+  const editor = document.querySelector("div");
+  function insert(html, tag, expected, text, offset) {
+    editor.innerHTML = html;
+    editor.focus();
+    const target = editor.querySelector(tag);
+    const selection = getSelection();
+    selection.collapse(target, 0);
+    if (!document.execCommand("insertText", false, "X") ||
+        editor.innerHTML !== expected || (tag !== "span" && target.hasChildNodes()) ||
+        !selection.isCollapsed || selection.anchorNode?.data !== text ||
+        selection.anchorOffset !== offset) {
+      throw new Error(editor.innerHTML + " at " + selection.anchorNode?.data +
+                      ":" + selection.anchorOffset);
+    }
+  }
+  insert("<p><br></p>", "br", "<p>X</p>", "X", 1);
+  insert("<img>after", "img", "X<img>after", "X", 1);
+  insert("<span>abc</span><input>", "input", "<span>abcX</span><input>", "abcX", 4);
+  insert("<span>abc</span><hr>", "hr", "<span>abc</span>X<hr>", "X", 1);
+  insert('<span contenteditable="false">old</span><wbr>', "wbr",
+         '<span contenteditable="false">old</span>X<wbr>', "X", 1);
+  insert("<span></span>", "span", "<span>X</span>", "X", 1);
+})()
+"#,
+    )
+    .expect("typing at a void element should stay inside the editing host");
+}
