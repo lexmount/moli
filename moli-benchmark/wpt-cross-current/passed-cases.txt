@@ -9715,6 +9715,7 @@ html/webappapis/scripting/processing-model-2/compile-error-same-origin.html
 html/webappapis/scripting/processing-model-2/compile-error.html
 html/webappapis/scripting/processing-model-2/integration-with-the-javascript-job-queue/promise-job-entry-different-function-realm.html
 html/webappapis/scripting/processing-model-2/integration-with-the-javascript-job-queue/promise-job-entry.html
+html/webappapis/scripting/processing-model-2/integration-with-the-javascript-job-queue/promise-job-incumbent.html
 html/webappapis/scripting/processing-model-2/runtime-error-cross-origin-setInterval.html
 html/webappapis/scripting/processing-model-2/runtime-error-cross-origin-setTimeout.html
 html/webappapis/scripting/processing-model-2/runtime-error-data-url.html
