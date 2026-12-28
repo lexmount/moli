@@ -96,5 +96,21 @@
   const blankHeader = new DataView(await blank.arrayBuffer());
   check('canvas without context exports default bitmap', blank.type === 'image/png' &&
     blankHeader.getUint32(16) === 300 && blankHeader.getUint32(20) === 150);
+  const jpegCanvas = document.createElement('canvas'); jpegCanvas.width = 16; jpegCanvas.height = 8;
+  const jpeg = await exportCanvas(jpegCanvas, 'IMAGE/JPEG', 0.9);
+  check('JPEG MIME selection', jpeg instanceof Blob && jpeg.type === 'image/jpeg');
+  const jpegBytes = new Uint8Array(await jpeg.arrayBuffer());
+  check('JPEG signature', jpegBytes[0] === 255 && jpegBytes[1] === 216 && jpegBytes[2] === 255);
+  const jpegBitmap = await createImageBitmap(jpeg);
+  check('JPEG dimensions', jpegBitmap.width === 16 && jpegBitmap.height === 8);
+  decodedContext.clearRect(0, 0, 2, 1); decodedContext.drawImage(jpegBitmap, 0, 0);
+  check('JPEG composites transparency on black', Array.from(decodedContext.getImageData(0, 0, 1, 1).data).join() === '0,0,0,255');
+  jpegBitmap.close();
+  for (const quality of [0, 1, NaN, Infinity, '0.2', {
+    valueOf() { throw new Error('quality converted'); }
+  }]) {
+    check('JPEG quality accepts IDL any without coercion',
+      (await exportCanvas(jpegCanvas, 'image/jpeg', quality)).type === 'image/jpeg');
+  }
   return finish();
 })()
