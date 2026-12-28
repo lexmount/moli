@@ -1590,7 +1590,6 @@ scroll-to-text-fragment/same-document-tests.html
 selection/shadow-dom/tentative/Selection-getComposedRanges-range-update.html
 service-workers/cache-storage/cache-keys-attributes-for-service-worker.https.html
 service-workers/cache-storage/sandboxed-iframes.https.html
-service-workers/service-worker/ServiceWorkerGlobalScope/update.https.html
 service-workers/service-worker/active.https.html
 service-workers/service-worker/add-routes.https.html
 service-workers/service-worker/claim-using-registration.https.html

@@ -10649,10 +10649,14 @@ service-workers/cache-storage/credentials.https.html
 service-workers/service-worker/Service-Worker-Allowed-header.https.html
 service-workers/service-worker/ServiceWorkerGlobalScope/close.https.html
 service-workers/service-worker/ServiceWorkerGlobalScope/extendable-message-event-constructor.https.html
+service-workers/service-worker/ServiceWorkerGlobalScope/extendable-message-event.https.html
 service-workers/service-worker/ServiceWorkerGlobalScope/isSecureContext.https.html
 service-workers/service-worker/ServiceWorkerGlobalScope/message-event-ports.https.html
 service-workers/service-worker/ServiceWorkerGlobalScope/postmessage.https.html
+service-workers/service-worker/ServiceWorkerGlobalScope/registration-attribute.https.html
 service-workers/service-worker/ServiceWorkerGlobalScope/service-worker-error-event.https.html
+service-workers/service-worker/ServiceWorkerGlobalScope/unregister.https.html
+service-workers/service-worker/ServiceWorkerGlobalScope/update.https.html
 service-workers/service-worker/activate-event-after-install-state-change.https.html
 service-workers/service-worker/activation-after-registration.https.html
 service-workers/service-worker/claim-affect-other-registration.https.html

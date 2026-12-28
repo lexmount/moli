@@ -57,9 +57,6 @@ scroll-to-text-fragment/find-range-from-text-directive-no-reveal.html
 secure-contexts/basic-popup-and-iframe-tests.html
 selection/crashtests/selectall-and-find-svg-text-on-selectstart.html
 service-workers/cache-storage/crashtests/cache-response-clone.https.html
-service-workers/service-worker/ServiceWorkerGlobalScope/extendable-message-event.https.html
-service-workers/service-worker/ServiceWorkerGlobalScope/registration-attribute.https.html
-service-workers/service-worker/ServiceWorkerGlobalScope/unregister.https.html
 service-workers/service-worker/client-url-creation-url.https.html
 service-workers/service-worker/clients-get-client-types.https.html
 service-workers/service-worker/clients-get.https.html
