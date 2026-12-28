@@ -3,6 +3,7 @@ mod eligibility;
 mod fragments;
 mod inert;
 mod inline;
+mod observers;
 mod retirement;
 mod selectors;
 mod text;

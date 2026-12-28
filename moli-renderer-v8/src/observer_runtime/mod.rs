@@ -217,7 +217,11 @@ impl RootlessIntersectionGeometryCache {
 }
 
 struct MutationObserverState {
-    observer: v8::Global<v8::Object>,
+    // Oilpan targets own their registration. Only hosts without a live
+    // graph need a fallback root. The pending set also owns an observer
+    // until it is copied into the delivery snapshot.
+    registration_root: Option<v8::Global<v8::Object>>,
+    pending_root: Option<v8::Global<v8::Object>>,
     callback: callback::ObserverCallback,
     registrations: Vec<MutationObserverRegistration>,
     queued_records: Vec<QueuedMutationRecord>,
@@ -227,6 +231,7 @@ struct MutationObserverState {
 #[derive(Clone)]
 struct MutationObserverRegistration {
     target: NativeNodeId,
+    traced: bool,
     options: MutationObserverOptions,
     // One subtree registration may follow several removed roots until
     // its observer's next turn. Empty sets have no heap allocation.
@@ -374,7 +379,9 @@ impl ObserverStore {
     ) {
         for observer in self.mutation_observers.values() {
             for registration in &observer.registrations {
-                roots.insert(registration.target);
+                if !registration.traced {
+                    roots.insert(registration.target);
+                }
                 roots.extend(registration.transient_roots.iter().copied());
             }
             for record in &observer.queued_records {
@@ -408,11 +415,18 @@ impl ObserverStore {
         observer: v8::Local<'_, v8::Object>,
         callback: callback::ObserverCallback,
     ) {
+        // Sweep cleared handles before growing the table. This is
+        // amortized over all creations, never a scan per observation.
+        if self.mutation_observers.len() == self.mutation_observers.capacity() {
+            self.mutation_observers
+                .retain(|_, state| !state.callback.is_dead());
+        }
         let id = self.alloc_mutation_observer_id();
         self.mutation_observers.insert(
             id,
             MutationObserverState {
-                observer: v8::Global::new(scope, observer),
+                registration_root: None,
+                pending_root: None,
                 callback,
                 registrations: Vec::new(),
                 queued_records: Vec::new(),
@@ -427,16 +441,52 @@ impl ObserverStore {
         );
     }
 
+    /// Drop weak references to retired targets. Report a registration
+    /// change so the caller only refreshes mutation recording when needed.
+    pub(crate) fn prune_mutation_observations(
+        &mut self,
+        dead: &moli_dom::native::oilpan::RetiredNodes,
+    ) -> bool {
+        let mut changed = false;
+        self.mutation_observers.retain(|_, state| {
+            let count = state.registrations.len();
+            if state.callback.is_dead() {
+                changed |= count != 0;
+                return false;
+            }
+            state
+                .registrations
+                .retain(|item| !dead.contains(item.target));
+            if count != state.registrations.len() {
+                changed = true;
+                if state.registrations.iter().all(|item| item.traced) {
+                    state.registration_root = None;
+                }
+            }
+            true
+        });
+        changed
+    }
+
+    fn retain_pending_observers(&mut self, scope: &mut v8::PinScope<'_, '_>) {
+        for state in self.mutation_observers.values_mut() {
+            if state.pending
+                && state.pending_root.is_none()
+                && let Some(observer) = state.callback.owner(scope)
+            {
+                state.pending_root = Some(v8::Global::new(scope, observer));
+            }
+        }
+    }
+
     pub(super) fn observe_mutation_target(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
-        observer: v8::Local<'_, v8::Object>,
+        id: u32,
         target: NativeNodeId,
         options: MutationObserverOptions,
+        traced: bool,
     ) -> bool {
-        let Some(id) = mutation_observer_id_from_object(scope, observer) else {
-            return false;
-        };
         let Some(state) = self.mutation_observers.get_mut(&id) else {
             return false;
         };
@@ -448,8 +498,15 @@ impl ObserverStore {
             existing.transient_roots = HashSet::new();
             existing.options = options;
         } else {
+            if !traced && state.registration_root.is_none() {
+                let Some(owner) = state.callback.owner(scope) else {
+                    return false;
+                };
+                state.registration_root = Some(v8::Global::new(scope, owner));
+            }
             state.registrations.push(MutationObserverRegistration {
                 target,
+                traced,
                 options,
                 transient_roots: HashSet::new(),
             });
@@ -492,15 +549,22 @@ impl ObserverStore {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         observer: v8::Local<'_, v8::Object>,
-    ) {
+    ) -> Vec<(NativeNodeId, u32)> {
         let Some(id) = mutation_observer_id_from_object(scope, observer) else {
-            return;
+            return Vec::new();
         };
         let Some(state) = self.mutation_observers.get_mut(&id) else {
-            return;
+            return Vec::new();
         };
-        state.registrations.clear();
+
         state.queued_records.clear();
+        state.registration_root = None;
+        state
+            .registrations
+            .drain(..)
+            .filter(|r| r.traced)
+            .map(|r| (r.target, id))
+            .collect()
     }
 
     fn take_mutation_records(
@@ -748,7 +812,10 @@ impl ObserverStore {
         let mut pending = Vec::new();
         for (&id, state) in &mut self.mutation_observers {
             if mem::take(&mut state.pending) {
-                pending.push((id, v8::Local::new(scope, &state.observer)));
+                if let Some(observer) = state.callback.owner(scope) {
+                    pending.push((id, observer));
+                }
+                state.pending_root = None;
             }
         }
         pending.sort_unstable_by_key(|&(id, _)| id);
@@ -764,7 +831,7 @@ impl ObserverStore {
     ) -> Option<MutationObserverDelivery<'s>> {
         let state = self.mutation_observers.get_mut(&id)?;
         // A callback may have discarded the store or replaced the context.
-        if !observer.strict_equals(v8::Local::new(scope, &state.observer).into()) {
+        if !observer.strict_equals(state.callback.owner(scope)?.into()) {
             return None;
         }
         // takeRecords() drains records but cannot shorten this interval.
@@ -814,24 +881,41 @@ impl ObserverStore {
     fn retire_execution_context_owner(
         &mut self,
         owner: crate::native_bridge::WindowExecutionContextOwner,
+        unlinks: &mut Vec<(NativeNodeId, u32)>,
     ) -> usize {
-        self.retain_callbacks(|callback| !callback.is_owned_by(owner))
+        self.retain_callbacks(|callback| !callback.is_owned_by(owner), unlinks)
     }
 
     fn retire_context_token(
         &mut self,
         context_token: crate::native_bridge::RuntimeObservableContextToken,
+        unlinks: &mut Vec<(NativeNodeId, u32)>,
     ) -> usize {
-        self.retain_callbacks(|callback| !callback.belongs_to_context_token(context_token))
+        self.retain_callbacks(
+            |callback| !callback.belongs_to_context_token(context_token),
+            unlinks,
+        )
     }
 
     fn retain_callbacks(
         &mut self,
         mut retain: impl FnMut(&callback::ObserverCallback) -> bool,
+        unlinks: &mut Vec<(NativeNodeId, u32)>,
     ) -> usize {
         let previous_count = self.mutation_observers.len() + self.intersection_observers.len();
-        self.mutation_observers
-            .retain(|_, state| retain(&state.callback));
+        self.mutation_observers.retain(|&id, state| {
+            if retain(&state.callback) {
+                return true;
+            }
+            unlinks.extend(
+                state
+                    .registrations
+                    .iter()
+                    .filter(|r| r.traced)
+                    .map(|r| (r.target, id)),
+            );
+            false
+        });
         self.intersection_observers
             .retain(|_, state| retain(&state.callback));
         previous_count
