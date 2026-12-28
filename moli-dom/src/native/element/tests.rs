@@ -240,6 +240,8 @@ fn html_element_interface_name_covers_replay_tags() {
     assert_eq!(html_element_interface_name("tr"), "HTMLTableRowElement");
     assert_eq!(html_element_interface_name("slot"), "HTMLSlotElement");
     assert_eq!(html_element_interface_name("applet"), "HTMLUnknownElement");
+    assert_eq!(html_element_interface_name("menubar"), "HTMLMenuBarElement");
+    assert_eq!(html_element_interface_name("submenu"), "HTMLSubMenuElement");
     assert_eq!(
         html_element_interface_name("menuitem"),
         "HTMLUnknownElement"
