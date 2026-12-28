@@ -169,7 +169,7 @@ uv run python scripts/dom-oilpan/run.py \
 uv run python scripts/dom-oilpan/report.py results/profiles
 ```
 
-The 212 cases cover thirteen groups. Select a subset with `--groups` or `--cases`.
+The 235 cases cover fourteen groups. Select a subset with `--groups` or `--cases`.
 
 * `field` runs the four-job replay and a separate instrumented version.
   The latter splits parsing, prefix check, row query, conversion to an
@@ -182,9 +182,15 @@ The 212 cases cover thirteen groups. Select a subset with `--groups` or `--cases
 * `query` measures early exits, scans, snapshots, iteration, lazy view
   creation, indexed reads and invalidation. The two snapshot probes
   keep the same tree size but change the number of matches from 1,000
-  to 1,001. Below or at 1,000 Moli currently builds indexed JS values
-  eagerly. Read `queryAndFirst` as well as `second` to see where the
-  cost moved. `staticIndex` repeatedly reads a fully prepared list.
+  to 1,001. This crosses the eager wrapper limit in older builds.
+  Traced snapshots can defer wrapping at either size. Compare
+  `queryAndFirst` and `second` to see where the cost moved.
+  `staticIndex` repeatedly reads a fully prepared list.
+* `list_access` compares a JS array, a static NodeList and a live
+  HTMLCollection with the same 400 elements. It times membership checks,
+  indexed reads, `item()`, `Array.from` and generic `indexOf`. Search
+  costs are per position examined, including misses. Separate cases
+  cover overridden lengths, inherited indices and a removed subtree.
 * `access` includes a plain JS control, tree links, leaf and subtree
   text, attribute hits and writes, reparenting with and without mutation
   records and event dispatch with and without an installed listener.
