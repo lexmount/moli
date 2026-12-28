@@ -225,26 +225,32 @@ impl Graph {
         scope: &mut v8::PinScope<'_, '_>,
         wrapper: v8::Local<'_, v8::Object>,
         id: DomHandle,
-        cache: &mut BridgeContextWrapperCache,
+        cache: &RefCell<BridgeContextWrapperCache>,
     ) {
-        self.mark_inline_wrapper(scope, wrapper, cache);
+        let marker = self.inline_marker(scope, cache);
+        assert!(wrapper.set_internal_field(1, marker.into()));
+        self.mark_wrapped(id);
+    }
+
+    fn mark_wrapped(&self, id: DomHandle) {
         let mut arena = self.arena.borrow_mut();
         let block = arena.blocks[id.index() / PAGE].as_mut().unwrap();
         let (word, mask) = bit(id);
         block.wrapped[word] |= mask;
     }
 
-    fn mark_inline_wrapper(
+    fn inline_marker<'s>(
         &self,
-        scope: &mut v8::PinScope<'_, '_>,
-        wrapper: v8::Local<'_, v8::Object>,
-        cache: &mut BridgeContextWrapperCache,
-    ) {
-        self.attach_inline_cache(scope, cache);
+        scope: &mut v8::PinScope<'s, '_>,
+        cache: &RefCell<BridgeContextWrapperCache>,
+    ) -> v8::Local<'s, v8::Symbol> {
+        // The first symbol allocation may trigger GC. End the cache
+        // borrow before touching the V8 heap, even for a single wrapper.
+        self.attach_inline_cache(scope, &mut cache.borrow_mut());
         let key = self
             .wrapper_key
             .get_or_init(|| v8::Global::new(scope, v8::Symbol::new(scope, None)));
-        assert!(wrapper.set_internal_field(1, v8::Local::new(scope, key).into()));
+        v8::Local::new(scope, key)
     }
 
     fn allocate_inline_wrapper<'s>(
@@ -253,7 +259,7 @@ impl Graph {
         context: v8::Local<'_, v8::Context>,
         host: &PageScriptHost,
         bindings: &crate::native_bridge::bindings::NativeBridgeTemplates,
-        cache: &RefCell<BridgeContextWrapperCache>,
+        marker: v8::Local<'s, v8::Symbol>,
         node: &UnsafePtr<HeapNode>,
     ) -> Option<v8::Local<'s, v8::Object>> {
         let template = {
@@ -265,23 +271,37 @@ impl Graph {
         let wrapper = bindings.allocate_primary_node(scope, context, template);
         assert!(wrapper.is_api_wrapper());
         self.bind_record(scope, wrapper, node);
+        assert!(wrapper.set_internal_field(1, marker.into()));
         // SAFETY: The wrapper now traces this very node. Re-read identity
         // after allocation, without retaining a native payload borrow.
         let record = unsafe { node.as_ref() };
         if let Some(id) = record.id.get() {
-            self.publish_wrapper(scope, wrapper, id, &mut cache.borrow_mut());
+            self.mark_wrapped(id);
         } else {
             // This node has no numeric alias. Its traced wrapper and the
             // graph's brand suffice until a caller exports a handle.
-            self.mark_inline_wrapper(scope, wrapper, &mut cache.borrow_mut());
             record.note_pending_wrapper();
         }
         Some(wrapper)
     }
 
     /// The caller validated the graph, active primary realm and document
-    /// lifetime. A local list or receiver traces this record throughout
-    /// the cache lookup and first wrapper construction.
+    /// lifetime. A batch is local to one uninterrupted read of that graph.
+    #[inline]
+    pub(super) fn members<'a, 's, 'c>(
+        &'a self,
+        context: v8::Local<'c, v8::Context>,
+        host: &'a PageScriptHost,
+    ) -> PrimaryMembers<'a, 's, 'c> {
+        PrimaryMembers {
+            graph: self,
+            host,
+            context,
+            marker: None,
+        }
+    }
+
+    #[inline]
     pub(super) fn member_wrapper<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -289,21 +309,12 @@ impl Graph {
         host: &PageScriptHost,
         node: &UnsafePtr<HeapNode>,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        // SAFETY: The source Local traces this record throughout the read.
-        let record = unsafe { node.as_ref() };
-        let wrapped = match record.id.get() {
-            Some(id) => self.arena.borrow().wrapper_state(id)?,
-            None => record.has_pending_wrapper(),
-        };
-        if wrapped {
-            return record.primary_wrapper(scope, host);
-        }
-        self.fresh_member_wrapper(scope, context, host, node)
+        self.members(context, host).get(scope, node)
     }
 
-    /// Called for a live record whose inline bit is clear. No JS entry,
-    /// allocation or tree mutation may intervene between testing that bit
-    /// and this call. A numeric registration still goes to the full cache.
+    /// The caller already established that the record has no inline
+    /// wrapper. No allocation, script or mutation may intervene.
+    #[inline]
     pub(super) fn fresh_member_wrapper<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -311,22 +322,7 @@ impl Graph {
         host: &PageScriptHost,
         node: &UnsafePtr<HeapNode>,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        // SAFETY: The caller's Local traces the record through allocation.
-        let record = unsafe { node.as_ref() };
-        let identity = &host.bridge.identity;
-        if record
-            .id
-            .get()
-            .is_some_and(|id| identity.has_numeric_reflector(id))
-            || !record.in_primary_document(host)
-        {
-            return None;
-        }
-        let cache = context.get_slot::<RefCell<BridgeContextWrapperCache>>()?;
-        if !Rc::ptr_eq(&cache, &identity.default_world_wrapper_cache) {
-            return None;
-        }
-        self.allocate_inline_wrapper(scope, context, host, &host.bridge.bindings, &cache, node)
+        self.members(context, host).fresh(scope, node)
     }
 
     /// Materialize a handle only at an ID-based native boundary. The
@@ -354,6 +350,76 @@ impl Graph {
         // this graph's private key. The caller uses the pointer on the stack
         // while the receiver is a strong Local.
         unsafe { v8::Object::unwrap::<NODE_TAG, HeapNode>(scope, receiver) }
+    }
+}
+
+// A primary query may need hundreds of wrappers in one native callback.
+// Validate its cache only on the first cold member, and use one scoped
+// copy of the graph's private marker. This holds neither a cache borrow
+// nor a native payload across allocation. Discard before any JS fallback.
+pub(super) struct PrimaryMembers<'a, 's, 'c> {
+    graph: &'a Graph,
+    host: &'a PageScriptHost,
+    context: v8::Local<'c, v8::Context>,
+    marker: Option<v8::Local<'s, v8::Symbol>>,
+}
+
+impl<'s> PrimaryMembers<'_, 's, '_> {
+    pub(super) fn get(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        node: &UnsafePtr<HeapNode>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        debug_assert_eq!(self.context, scope.get_current_context());
+        // SAFETY: A local list or receiver traces the member throughout.
+        let record = unsafe { node.as_ref() };
+        let wrapped = match record.id.get() {
+            Some(id) => self.graph.arena.borrow().wrapper_state(id)?,
+            None => record.has_pending_wrapper(),
+        };
+        if wrapped {
+            return record.primary_wrapper(scope, self.host);
+        }
+        self.fresh(scope, node)
+    }
+
+    fn fresh(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        node: &UnsafePtr<HeapNode>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        // SAFETY: The caller's Local traces the record through allocation.
+        let record = unsafe { node.as_ref() };
+        let identity = &self.host.bridge.identity;
+        if record
+            .id
+            .get()
+            .is_some_and(|id| identity.has_numeric_reflector(id))
+            || !record.in_primary_document(self.host)
+        {
+            return None;
+        }
+        let marker = if let Some(key) = self.marker {
+            key
+        } else {
+            let cache = self
+                .context
+                .get_slot::<RefCell<BridgeContextWrapperCache>>()?;
+            if !Rc::ptr_eq(&cache, &identity.default_world_wrapper_cache) {
+                return None;
+            }
+            let key = self.graph.inline_marker(scope, &cache);
+            self.marker = Some(key);
+            key
+        };
+        self.graph.allocate_inline_wrapper(
+            scope,
+            self.context,
+            self.host,
+            &self.host.bridge.bindings,
+            marker,
+            node,
+        )
     }
 }
 
@@ -401,13 +467,14 @@ impl BridgeIdentityStore {
         if Some(context) != unsafe { &*runtime }.page_default_context(scope) {
             return None;
         }
+        let marker = graph.inline_marker(scope, &cache);
         // SAFETY: The caller checked the current owning context.
         graph.allocate_inline_wrapper(
             scope,
             context,
             unsafe { &*runtime },
             bindings,
-            &cache,
+            marker,
             &node,
         )
     }

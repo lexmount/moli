@@ -1060,7 +1060,7 @@ impl BridgeIdentityStore {
                     && wrapper.internal_field_count() == 2
                     && let Some(id) = reflector_id.node_id()
                 {
-                    graph.publish_wrapper(scope, wrapper, id, &mut cache.borrow_mut());
+                    graph.publish_wrapper(scope, wrapper, id, &cache);
                     return;
                 }
                 traced
