@@ -78,6 +78,14 @@
       paint({toString() { count++; return 'blue'; }});
       return count === 1 && near([0, 0, 255, 255]);
     });
+    check('gradient color parsing is canvas-neutral', () => {
+      ctx.reset();
+      if (canvas.style) canvas.style.color = 'red';
+      const g = linear(0, 0, 4, 0);
+      stop(g, 0, 'currentColor');
+      paint(g);
+      return near([0, 0, 0, 255]);
+    });
     check('invalid color uses SyntaxError', () =>
       throws(() => stop(linear(0, 0, 4, 0), 0, 'definitely-not-a-color'), 'SyntaxError'),
     );
