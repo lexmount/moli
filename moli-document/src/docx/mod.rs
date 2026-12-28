@@ -1,5 +1,6 @@
 //! Read a fixed set of WordprocessingML parts. Hyperlink targets can be
 //! displayed, but relationships are never followed to open other resources.
+mod numbering;
 mod styles;
 mod table;
 
@@ -11,10 +12,12 @@ use roxmltree::{Document, Node, ParsingOptions};
 use zip::{ZipArchive, result::ZipError};
 
 use crate::{Id, MAX_DEPTH, MAX_NODES, MAX_STREAM, Tree, tree::ROOT};
-use styles::{Lists, Styles};
+use numbering::{Lists, Numbering};
+use styles::Styles;
 
 const WORD: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const STRICT_REL: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
 
@@ -60,6 +63,7 @@ pub(crate) fn read(bytes: &[u8], tree: &mut Tree) -> Result<()> {
     let mut reader = Reader {
         tree,
         styles: Styles::default(),
+        numbering: Numbering::default(),
         links: HashMap::new(),
     };
     part(&mut archive, "styles", |root| {
@@ -67,12 +71,13 @@ pub(crate) fn read(bytes: &[u8], tree: &mut Tree) -> Result<()> {
         Ok(())
     })?;
     part(&mut archive, "numbering", |root| {
-        reader.styles.read_numbering(root);
+        reader.numbering.read(root);
         Ok(())
     })?;
     for name in ["document", "footnotes", "endnotes"] {
         // Relationship IDs are scoped to their source part.
         reader.links.clear();
+        reader.numbering.reset();
         part(&mut archive, &format!("_rels/{name}.xml.rels"), |root| {
             for rel in root.children().filter(Node::is_element) {
                 if rel.tag_name().name() == "Relationship"
@@ -120,6 +125,7 @@ fn enabled(props: Xml<'_>, name: &str) -> bool {
 struct Reader<'a> {
     tree: &'a mut Tree,
     styles: Styles,
+    numbering: Numbering,
     links: HashMap<String, String>,
 }
 
@@ -130,7 +136,12 @@ impl Reader<'_> {
         for node in root.children().filter(Node::is_element) {
             match tag(node) {
                 "p" => {
-                    let block = lists.paragraph(self.tree, parent, node, &self.styles)?;
+                    let block = lists.paragraph(
+                        self.tree,
+                        parent,
+                        self.styles.paragraph(node),
+                        &mut self.numbering,
+                    )?;
                     self.inlines(node, block, depth + 1)?;
                 }
                 "tbl" => {
@@ -192,6 +203,10 @@ impl Reader<'_> {
                 | "customXml" => {
                     self.inlines(node, parent, depth + 1)?;
                 }
+                "drawing" | "pict" | "object" => self.textboxes(node, parent, depth + 1)?,
+                _ if node.has_tag_name((MC, "AlternateContent")) => {
+                    self.textboxes(node, parent, depth + 1)?;
+                }
                 "t" => self.tree.text(parent, node.text().unwrap_or_default())?,
                 "tab" => self.tree.text(parent, "\t")?,
                 "noBreakHyphen" => self.tree.text(parent, "‑")?,
@@ -200,6 +215,28 @@ impl Reader<'_> {
                 }
                 _ => {}
             }
+        }
+        Ok(())
+    }
+
+    // A DrawingML shape and its VML fallback often contain the same text.
+    // Pick one representation, then reuse the normal block reader inside it.
+    fn textboxes(&mut self, node: Xml<'_>, parent: Id, depth: usize) -> Result<()> {
+        ensure!(depth < MAX_DEPTH, "DOCX nesting exceeds the depth limit");
+        if tag(node) == "txbxContent" {
+            return self.blocks(node, parent, depth);
+        }
+        if node.has_tag_name((MC, "AlternateContent")) {
+            if let Some(branch) = node.children().find(|n| {
+                (n.has_tag_name((MC, "Choice")) || n.has_tag_name((MC, "Fallback")))
+                    && n.descendants().any(|child| tag(child) == "txbxContent")
+            }) {
+                self.textboxes(branch, parent, depth + 1)?;
+            }
+            return Ok(());
+        }
+        for child in node.children().filter(Node::is_element) {
+            self.textboxes(child, parent, depth + 1)?;
         }
         Ok(())
     }

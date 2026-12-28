@@ -250,3 +250,86 @@ fn notes_resolve_their_own_hyperlinks() {
         "[Main](https://example.org/main)\n\n[Note](https://example.org/note)"
     );
 }
+
+fn numbered(body: &str) -> String {
+    let nums = format!(
+        r#"<w:numbering xmlns:w="{NS}">
+        <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0">
+            <w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>
+        </w:lvl></w:abstractNum>
+        <w:num w:numId="22"><w:abstractNumId w:val="1"/></w:num>
+        <w:num w:numId="23"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#
+    );
+    convert(body, &[("numbering.xml", &nums)])
+}
+
+fn numbered_paragraph(id: u32, level: usize, name: &str, extra: &str) -> String {
+    format!(
+        r#"<w:p><w:pPr>{extra}<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{id}"/></w:numPr></w:pPr>
+        <w:r><w:t>{name}</w:t></w:r></w:p>"#
+    )
+}
+
+#[test]
+fn numbering_resumes_by_instance_after_prose_and_other_lists() {
+    let body = numbered_paragraph(22, 0, "One", "")
+        + "<w:p><w:r><w:t>Details</w:t></w:r></w:p>"
+        + &numbered_paragraph(22, 0, "Two", "")
+        + &numbered_paragraph(23, 0, "New", "")
+        + &numbered_paragraph(22, 0, "Three", "");
+    assert_eq!(
+        numbered(&body),
+        "1. One\n\nDetails\n\n2. Two\n\n1. New\n\n3. Three"
+    );
+}
+
+#[test]
+fn numbering_does_not_turn_a_heading_into_a_list_item() {
+    let heading = r#"<w:pStyle w:val="Heading1"/>"#;
+    let body = numbered_paragraph(22, 0, "Results", heading)
+        + &numbered_paragraph(22, 0, "Discussion", heading);
+    assert_eq!(numbered(&body), "# 1\\. Results\n\n# 2\\. Discussion");
+}
+
+#[test]
+fn textboxes_are_read_once_in_place_including_legacy_and_alternate_content() {
+    let legacy = r#"<w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape><v:textbox><w:txbxContent>
+       <w:p><w:r><w:t>Important</w:t></w:r></w:p>
+       </w:txbxContent></v:textbox></v:shape></w:pict>"#;
+    let alternate = format!(
+        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+        <mc:Choice Requires="wps"><w:drawing><wps:txbx><w:txbxContent>
+        <w:p><w:r><w:t>Important</w:t></w:r></w:p></w:txbxContent></wps:txbx></w:drawing></mc:Choice>
+        <mc:Fallback>{legacy}</mc:Fallback></mc:AlternateContent>"#
+    );
+    for drawing in [legacy, &alternate] {
+        let body = format!(
+            "<w:p><w:r><w:t>Before</w:t></w:r></w:p><w:p><w:r>{drawing}</w:r></w:p><w:p><w:r><w:t>After</w:t></w:r></w:p>"
+        );
+        assert_eq!(convert(&body, &[]), "Before\n\nImportant\n\nAfter");
+    }
+}
+
+#[test]
+fn nested_numbering_honors_level_restart_and_instance_starts() {
+    for (restart, last) in [("", 3), (r#"<w:lvlRestart w:val="0"/>"#, 4)] {
+        let nums = format!(
+            r#"<w:numbering xmlns:w="{NS}">
+            <w:abstractNum w:abstractNumId="1">
+            <w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+            <w:lvl w:ilvl="1"><w:numFmt w:val="decimal"/>{restart}<w:lvlText w:val="%1.%2"/></w:lvl>
+            </w:abstractNum><w:num w:numId="22"><w:abstractNumId w:val="1"/>
+              <w:lvlOverride w:ilvl="1"><w:startOverride w:val="3"/></w:lvlOverride>
+            </w:num></w:numbering>"#
+        );
+        let mut body = String::new();
+        for (level, title) in [(0, "Intro"), (1, "First"), (0, "Results"), (1, "Next")] {
+            let style = format!(r#"<w:pStyle w:val="Heading{}"/>"#, level + 1);
+            body += &numbered_paragraph(22, level, title, &style);
+        }
+        assert_eq!(
+            convert(&body, &[("numbering.xml", &nums)]),
+            format!("# 1\\. Intro\n\n## 1\\.3 First\n\n# 2\\. Results\n\n## 2\\.{last} Next")
+        );
+    }
+}
