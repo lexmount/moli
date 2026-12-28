@@ -1119,6 +1119,20 @@ pub(crate) fn scroll_window_to(
     apply_window_scroll(scope, host_ptr, document, root, x, y);
 }
 
+pub(crate) fn scroll_document_to(
+    scope: &mut v8::PinScope<'_, '_>,
+    host_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    x: f64,
+    y: f64,
+) {
+    let root = unsafe { &*host_ptr }
+        .dom_host()
+        .dom()
+        .document_element_handle_for_document(document);
+    apply_window_scroll(scope, host_ptr, Some(document), root, x, y);
+}
+
 fn apply_window_scroll(
     scope: &mut v8::PinScope<'_, '_>,
     host_ptr: *mut PageScriptHost,

@@ -17,6 +17,7 @@ struct ScrollIntoViewParams {
     horizontal: ScrollIntoViewAlignment,
     vertical: ScrollIntoViewAlignment,
     center_if_fully_hidden: bool,
+    crosses_origins: bool,
 }
 
 fn scroll_axis_to_expose(
@@ -77,6 +78,7 @@ pub(crate) fn scroll_node_into_view_if_needed(
             horizontal: ScrollIntoViewAlignment::Nearest,
             vertical: ScrollIntoViewAlignment::Nearest,
             center_if_fully_hidden: true,
+            crosses_origins: true,
         },
     )
 }
@@ -98,6 +100,7 @@ pub(super) fn scroll_node_into_view(
             horizontal,
             vertical,
             center_if_fully_hidden: false,
+            crosses_origins: true,
         },
     )
 }
@@ -151,10 +154,13 @@ pub(crate) fn scroll_node_into_view_at_center(
             horizontal: ScrollIntoViewAlignment::Center,
             vertical: ScrollIntoViewAlignment::Center,
             center_if_fully_hidden: false,
+            crosses_origins: true,
         },
     )
 }
 
+/// Scrolls to the target of a URL fragment, but never scrolls a parent page of
+/// another origin.
 pub(crate) fn scroll_node_into_view_at_start(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -169,6 +175,7 @@ pub(crate) fn scroll_node_into_view_at_start(
             horizontal: ScrollIntoViewAlignment::Nearest,
             vertical: ScrollIntoViewAlignment::Start,
             center_if_fully_hidden: false,
+            crosses_origins: false,
         },
     )
 }
@@ -291,6 +298,9 @@ fn perform_bubbling_scroll_into_view(
     let Some(frame) = runtime.child_browsing_context_host_for_document_handle(document) else {
         return Ok(changed);
     };
+    if !params.crosses_origins && !parent_shares_origin(runtime, frame) {
+        return Ok(changed);
+    }
     let Some(frame_content) = read_box_model(runtime, frame)?.map(|model| model.content) else {
         return Ok(changed);
     };
@@ -319,6 +329,15 @@ fn perform_bubbling_scroll_into_view(
         frame_depth + 1,
     )?;
     Ok(changed)
+}
+
+fn parent_shares_origin(runtime: &PageScriptHost, frame: DomHandle) -> bool {
+    let parent = runtime
+        .dom_host()
+        .owner_document_handle(frame)
+        .and_then(|document| runtime.child_browsing_context_host_for_document_handle(document));
+
+    runtime.child_browsing_context_child_is_same_origin(parent, frame)
 }
 
 /// Convert a rectangle carried by a child frame into the parent document's
