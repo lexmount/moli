@@ -4091,6 +4091,7 @@ css/css-typed-om/the-stylepropertymap/properties/text-transform.html
 css/css-typed-om/the-stylepropertymap/properties/text-underline-offset.html
 css/css-typed-om/the-stylepropertymap/properties/text-underline-position.html
 css/css-typed-om/the-stylepropertymap/properties/top.html
+css/css-typed-om/the-stylepropertymap/properties/touch-action.html
 css/css-typed-om/the-stylepropertymap/properties/transform-box.html
 css/css-typed-om/the-stylepropertymap/properties/transform-interpolated.html
 css/css-typed-om/the-stylepropertymap/properties/transform.html
