@@ -167,6 +167,49 @@ struct HtmlAllCollectionPrototypeDeclaration {
     iterator: (),
 }
 
+/// A repeated query can pass canonical wrappers straight from the tree
+/// to the JS list without reconstructing any of its members from IDs.
+/// Keep IDs for lazy large snapshots and for a cold or mixed result. If
+/// materialization could run script, finish matching the whole tree first.
+pub(in crate::native_bridge) fn query_node_list<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    receiver: v8::Local<'s, v8::Object>,
+    root: DomHandle,
+    selector: &str,
+) -> Result<Option<v8::Local<'s, v8::Object>>, moli_selector::SelectorError> {
+    let host = unsafe { &*runtime_ptr };
+    let context = receiver.get_creation_context(scope);
+    let primary =
+        context == Some(scope.get_current_context()) && host.can_read_primary_views(scope);
+    let mut handles = Vec::new();
+    let mut ready = primary.then(Vec::new);
+    host.visit_selector_all(Some(root), selector, &mut |node| {
+        handles.push(node.id());
+        if let Some(items) = &mut ready {
+            if handles.len() <= STATIC_HANDLE_NODE_LIST_EAGER_LIMIT
+                && let Some(wrapper) = host.primary_member(scope, node)
+            {
+                items.push(wrapper.into());
+            } else {
+                ready = None;
+            }
+        }
+    })?;
+    let Some(context) = context else {
+        return Ok(None);
+    };
+    let list = if let Some(items) = ready {
+        build_local_collection_wrapper(scope, runtime_ptr, &items, CollectionKind::NodeList)
+    } else if context == scope.get_current_context() {
+        build_node_list_from_handles(scope, runtime_ptr, &handles)
+    } else {
+        let scope = &mut v8::ContextScope::new(scope, context);
+        build_node_list_from_handles(scope, runtime_ptr, &handles)
+    };
+    Ok(Some(list))
+}
+
 /// Build a static NodeList wrapper from a slice of DOM handles.
 pub(in crate::native_bridge) fn build_node_list_from_handles<'s>(
     scope: &mut v8::PinScope<'s, '_>,

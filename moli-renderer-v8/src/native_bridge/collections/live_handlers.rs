@@ -12,20 +12,16 @@ pub(in crate::native_bridge::collections) fn live_collection_indexed_getter(
     else {
         return v8::Intercepted::kNo;
     };
-    let Some(handle) = descriptor.item(
-        scope,
-        args.holder(),
-        unsafe { &*runtime_ptr },
-        index as usize,
-    ) else {
-        return v8::Intercepted::kNo;
-    };
     let holder = args.holder();
     let value = if !holder.is_proxy()
         && holder.get_creation_context(scope) == Some(scope.get_current_context())
     {
-        collection_member_value(scope, runtime_ptr, handle)
+        live_member_in_realm(scope, holder, runtime_ptr, &descriptor, index as usize)
     } else {
+        let Some(handle) = descriptor.item(scope, holder, unsafe { &*runtime_ptr }, index as usize)
+        else {
+            return v8::Intercepted::kNo;
+        };
         wrapped_handle_value_for_receiver(scope, runtime_ptr, holder, handle)
     };
     let Some(node) = value else {

@@ -57,7 +57,7 @@ pub(in crate::native_bridge) use builders::STATIC_COLLECTION_LENGTH_SLOT;
 pub(super) use builders::{
     build_collection_wrapper, build_live_child_node_list_for_node, build_live_collection_for_node,
     build_live_collection_wrapper, build_live_collection_wrapper_for_receiver,
-    build_live_html_children_collection_for_node, build_node_list_from_handles,
+    build_live_html_children_collection_for_node, query_node_list,
 };
 pub(crate) use builders::{
     build_static_handle_node_list_wrapper, install_collection_template_bindings,
