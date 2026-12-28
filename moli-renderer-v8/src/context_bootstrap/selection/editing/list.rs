@@ -1,5 +1,6 @@
 use super::block_selection::{is_table_row_container, ordered_selection};
 use super::bookmarks::{SelectionBookmark, restore_editing_selection};
+use super::move_editing_nodes;
 use crate::context_bootstrap::selection::selection_range;
 use crate::context_bootstrap::selection_value_for_window;
 use crate::custom_elements::with_custom_element_reaction_scope;
@@ -40,6 +41,60 @@ impl EditingListKind {
             None
         }
     }
+}
+
+pub(super) fn matching_following_list(
+    runtime: &PageScriptHost,
+    left: DomHandle,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<DomHandle> {
+    let dom = runtime.dom_host();
+    let kind = EditingListKind::at(dom, left)?;
+    let right = dom.next_sibling(left)?;
+    (EditingListKind::at(dom, right) == Some(kind)
+        && is_editable(runtime, left)
+        && is_editable(runtime, right)
+        && is_editable(runtime, dom.parent_node(left)?))
+    .then_some(right)
+}
+
+pub(super) fn merge_adjacent_lists(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    lists: &[DomHandle],
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<()> {
+    with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+        for &left in lists {
+            while let Some(right) =
+                matching_following_list(unsafe { &*runtime_ptr }, left, is_editable)
+            {
+                let dom = unsafe { &*runtime_ptr }.dom_host();
+                let parent = dom.parent_node(right)?;
+                let children = dom.child_handles(right).collect::<Vec<_>>();
+                PageScriptHost::preserve_ranges_when_moving_editing_children(
+                    scope,
+                    runtime_ptr,
+                    right,
+                    left,
+                    &children,
+                    true,
+                    |scope| {
+                        move_editing_nodes(scope, runtime_ptr, children.iter().copied(), left, None)
+                    },
+                )?;
+                unsafe { &mut *runtime_ptr }
+                    .remove_child_appending_to_current_reaction_queue(
+                        scope,
+                        runtime_ptr,
+                        parent,
+                        right,
+                    )
+                    .then_some(())?;
+            }
+        }
+        Some(())
+    })
 }
 
 #[derive(Default)]
