@@ -991,6 +991,46 @@ async fn navigate_after_target_discovery_emits_target_info_changed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn navigate_unsafe_port_reports_the_network_failure() {
+    let mut ctx = TestContext::new();
+    load_bc_with_session(&mut ctx, "BID-1", "TID-1", "SID-1", "about:blank");
+    ctx.enable_page_events_for_test(Some("SID-1"));
+    ctx.process_async(json!({
+        "id": 1, "sessionId": "SID-1", "method": "Network.enable", "params": {}
+    }))
+    .await;
+    let url = "http://127.0.0.1:7/";
+    ctx.process_async(json!({
+        "id": 2, "sessionId": "SID-1", "method": "Page.navigate", "params": {"url": url}
+    }))
+    .await;
+    wait_until_message(
+        &mut ctx,
+        Some("SID-1"),
+        "error page stopped loading",
+        |message| message["method"] == "Page.frameStoppedLoading",
+    )
+    .await;
+
+    let response = ctx.sent.iter().find(|message| message["id"] == 2).unwrap();
+    assert_eq!(response["result"]["errorText"], "net::ERR_UNSAFE_PORT");
+    let failure = ctx
+        .sent
+        .iter()
+        .find(|message| message["method"] == "Network.loadingFailed")
+        .unwrap();
+    assert_eq!(failure["params"]["errorText"], "net::ERR_UNSAFE_PORT");
+    let navigated = ctx
+        .sent
+        .iter()
+        .find(|message| message["method"] == "Page.frameNavigated")
+        .unwrap();
+    let frame = &navigated["params"]["frame"];
+    assert_eq!(frame["unreachableUrl"], url);
+    assert_eq!(frame["loaderId"], response["result"]["loaderId"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn navigate_failure_commits_error_document_with_visible_unreachable_url() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
