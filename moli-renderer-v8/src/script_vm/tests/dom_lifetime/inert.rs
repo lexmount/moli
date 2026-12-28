@@ -179,3 +179,67 @@ fn adopted_facades_follow_the_new_document_without_pinning_the_old_one() {
         "true,true,true,42,true"
     );
 }
+
+#[test]
+fn adopting_a_factory_tree_accepts_a_second_adoption_during_delivery() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        globalThis.trace = [];
+        customElements.define("x-retarget-while-adopting", class extends HTMLElement {
+            adoptedCallback(before, after) {
+                trace.push(before.label ?? "page", after.label ?? "page");
+                if (after === document && globalThis.destination) {
+                    const target = globalThis.destination;
+                    globalThis.destination = null;
+                    target.adoptNode(this.parentNode);
+                    if (typeof gc === "function") gc();
+                    trace.push(this.ownerDocument === target, before.label);
+                }
+            }
+        });
+        const source = document.implementation.createHTMLDocument("source");
+        const next = document.implementation.createHTMLDocument("next");
+        source.label = "one";
+        next.label = "two";
+        globalThis.destination = next;
+        globalThis.held = source.body.appendChild(source.createElement("div"));
+        held.appendChild(document.createElement("x-retarget-while-adopting"));
+        held.firstChild.marker = 42;
+        globalThis.destinationRef = new WeakRef(next);
+        const result = document.adoptNode(held);
+        trace.push(result === held, held.ownerDocument === next);
+    })()"#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("trace.join()").unwrap(),
+        "page,one,one,page,page,two,true,one,true,true"
+    );
+    for _ in 0..2 {
+        collect_at_boundary(&mut vm);
+        assert_eq!(
+            vm.eval(
+                r#"[
+            held.ownerDocument === destinationRef.deref(),
+            held.firstChild.ownerDocument === held.ownerDocument,
+            held.firstChild.marker, held.ownerDocument.label
+        ].join()"#
+            )
+            .unwrap(),
+            "true,true,42,two"
+        );
+    }
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const shadow = held.attachShadow({ mode: "open" });
+        try { document.adoptNode(shadow); } catch (e) {
+            return [e.name, shadow.host === held, held.ownerDocument.label].join();
+        }
+    })()"#
+        )
+        .unwrap(),
+        "HierarchyRequestError,true,two"
+    );
+}

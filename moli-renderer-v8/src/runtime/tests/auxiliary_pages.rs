@@ -978,6 +978,25 @@ async fn check_related_page_collections(expression: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopting_a_foreign_factory_node_preserves_descendant_facades() {
+    check_related_page_collections(r#"(() => {
+        const page = open("about:blank", "_blank");
+        try {
+            const source = page.document.implementation.createHTMLDocument("source");
+            const root = source.body.appendChild(source.createElement("div"));
+            const item = root.appendChild(source.createElement("i"));
+            item.marker = 42;
+            if (document.adoptNode(root) !== root) return "adoption";
+            if (root.ownerDocument !== document || item.ownerDocument !== document) return "document";
+            if (root.firstChild !== item || root.firstChild.marker !== 42) return "child";
+            return "ok";
+        } finally {
+            page.close();
+        }
+    })()"#).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn adopted_child_lists_resolve_in_the_related_page_host() {
     check_related_page_collections(r#"(() => {
                 const popup = open("about:blank", "_blank");
