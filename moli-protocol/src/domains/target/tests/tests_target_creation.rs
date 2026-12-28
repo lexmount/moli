@@ -1953,10 +1953,15 @@ async fn popup_target_history_prunes_removed_iframe_steps_without_changing_opene
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/popup", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
-        let app = Router::new().route(
-            "/popup",
-            get(|| async { axum::response::Html("<body>popup") }),
-        );
+        let app = Router::new()
+            .route(
+                "/popup",
+                get(|| async { axum::response::Html("<body>popup") }),
+            )
+            .route(
+                "/child",
+                get(|| async { axum::response::Html("<body>child") }),
+            );
         axum::serve(listener, app).await.unwrap();
     });
     ctx.navigate_with_page_events(json!({
@@ -1978,10 +1983,17 @@ async fn popup_target_history_prunes_removed_iframe_steps_without_changing_opene
         (
             11,
             r#"
-            const frame = document.createElement('iframe');
-            document.body.append(frame);
-            frame.contentWindow.history.pushState('child', '');
-            history.length
+            (async () => {
+                // Initial empty Documents replace their entry on pushState.
+                // Commit the child first so removal has a joint step to prune.
+                const frame = document.createElement('iframe');
+                const loaded = new Promise(resolve => frame.onload = resolve);
+                frame.src = '/child';
+                document.body.append(frame);
+                await loaded;
+                frame.contentWindow.history.pushState('child', '', '#pushed');
+                return history.length;
+            })()
         "#,
             initial_length + 1,
         ),
@@ -1991,9 +2003,9 @@ async fn popup_target_history_prunes_removed_iframe_steps_without_changing_opene
             initial_length,
         ),
     ] {
-        ctx.process_async(json!({
+        ctx.process_and_wait_for_response_async(json!({
             "id": id, "method": "Runtime.evaluate", "sessionId": session,
-            "params": {"expression": expression, "returnByValue": true}
+            "params": {"expression": expression, "awaitPromise": true, "returnByValue": true}
         }))
         .await;
         let result = take_response_by_id(&mut ctx, id);
