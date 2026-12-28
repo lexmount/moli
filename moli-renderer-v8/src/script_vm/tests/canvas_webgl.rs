@@ -6260,3 +6260,27 @@ fn native_canvas_compositing_uses_registered_proxy_state_without_public_getters(
         return Array.from(context.getImageData(3,3,1,1).data).join()==='0,0,0,0';
     })()"#).unwrap(),"true");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn canvas_to_blob_validates_arguments_and_exports_a_snapshot() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://canvas-export.test/", &loader);
+    vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
+        .unwrap();
+    vm.eval(include_str!("browser_api/canvas_to_blob.js"))
+        .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "typeof __canvasToBlobResults === 'object'",
+        "true",
+        "canvas export callbacks should finish",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("JSON.stringify(__canvasToBlobResults.rows.filter(row => !row.passed))")
+            .unwrap(),
+        "[]"
+    );
+}
