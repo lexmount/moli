@@ -370,3 +370,35 @@ fn unparsed_projection_retains_empty_nested_and_non_var_fallbacks() {
         matches!(&eof[0], UnparsedSegment::VariableReference(value) if value.variable == "--eof" && !value.has_fallback)
     );
 }
+
+#[test]
+fn typed_property_parsing_uses_grammar_and_property_types() {
+    for (name, value) in [
+        ("width", "10deg"),
+        ("margin", "10deg"),
+        ("display", "block; color: red"),
+        ("width", "1px !important"),
+        ("--x", "one; two"),
+        ("--x", "!important"),
+        ("--x", ""),
+        ("--x", "/**/"),
+    ] {
+        assert!(parse(name, value).is_none(), "{name}: {value}");
+    }
+    let parsed = parse("width", "0").unwrap();
+    let TypedValue::Numeric(NumericValue::Unit(value)) = &native_values(parsed)[0] else {
+        panic!("length zero must remain a dimension");
+    };
+    assert_eq!(value.unit_str(), "px");
+    assert_eq!(value.value, 0.0);
+    assert_eq!(
+        parse("transition-duration", "1s, 2s")
+            .unwrap()
+            .values
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(parse("margin", "1px").unwrap().values.is_none());
+    assert!(parse("color", "red").unwrap().values.is_none());
+}
