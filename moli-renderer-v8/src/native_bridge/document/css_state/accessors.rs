@@ -343,7 +343,7 @@ fn get_document_style_sheets_for_receiver<'s>(
         rv.set(existing);
         return;
     }
-    let list = new_style_sheet_list_object(scope);
+    let list = new_style_sheet_list_object(scope, holder);
     let _ = holder.set(scope, slot.into(), list.into());
     let _ = sync_document_style_sheets(scope, holder, runtime.dom_host(), handle);
     rv.set(list.into());

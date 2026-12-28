@@ -271,3 +271,43 @@ fn adoption_rejects_live_and_factory_documents_without_detaching_their_contents(
         "ok"
     );
 }
+
+#[test]
+fn a_style_sheet_view_owns_its_document_or_shadow_root_until_release() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+            globalThis.styleProbes = [];
+            for (const name of ["styleSheets", "adoptedStyleSheets"]) {
+                for (const shadow of [false, true]) {
+                    const d = new DOMParser().parseFromString("<body><div></div>", "text/html");
+                    const root = shadow ? d.body.firstChild.attachShadow({mode: "open"}) : d;
+                    d.marker = 41;
+                    styleProbes.push({ name, shadow, view: root[name],
+                        owner: new WeakRef(root), doc: new WeakRef(d) });
+                }
+            }
+        })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"styleProbes.every(({ name, shadow, view, owner, doc }) => {
+                const root = owner.deref(), d = doc.deref();
+                return root && d && d.marker === 41 && root[name] === view &&
+                    view.length === 0 && (shadow ? root.host === d.body.firstChild : root === d);
+            })"#,
+        )
+        .unwrap(),
+        "true"
+    );
+    vm.eval("for (const probe of styleProbes) probe.view = null")
+        .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval("styleProbes.every(p => p.shadow || !p.doc.deref())")
+            .unwrap(),
+        "true"
+    );
+}

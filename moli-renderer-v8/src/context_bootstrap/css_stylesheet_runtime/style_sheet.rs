@@ -798,10 +798,14 @@ pub(crate) fn style_sheet_list_length<'s>(
 
 pub(crate) fn new_style_sheet_list_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
-    StyleSheetListDeclaration { length: () }
+    let list = StyleSheetListDeclaration { length: () }
         .bind(scope)
-        .expect("StyleSheetList declaration should bind")
+        .expect("StyleSheetList declaration should bind");
+    // The list can be the only surviving route to its TreeScope.
+    set_private_value(scope, list, "moli.styleSheetList.owner", owner.into());
+    list
 }
 
 pub(crate) fn set_style_sheet_list_contents<'s>(

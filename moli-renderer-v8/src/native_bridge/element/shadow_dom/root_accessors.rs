@@ -728,7 +728,7 @@ fn get_shadow_root_style_sheets_for_receiver<'s>(
     let list = get_private_value(scope, receiver, SHADOW_ROOT_STYLE_SHEETS_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
         .unwrap_or_else(|| {
-            let list = new_style_sheet_list_object(scope);
+            let list = new_style_sheet_list_object(scope, receiver);
             set_private_value(scope, receiver, SHADOW_ROOT_STYLE_SHEETS_SLOT, list.into());
             list
         });
