@@ -1,11 +1,6 @@
 use super::*;
 
 pub(crate) const WINDOW_EVENT_SLOT: &str = "__moliWindowEvent";
-pub(crate) use crate::context_bootstrap::EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT as EVENT_STOP_IMMEDIATE_SLOT;
-pub(crate) use crate::context_bootstrap::{
-    EVENT_DISPATCHING_SLOT, EVENT_PASSIVE_SLOT, EVENT_STOP_PROPAGATION_SLOT,
-};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ChildWindowEventTarget {
     child_handle: NativeNodeId,

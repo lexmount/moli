@@ -1,6 +1,7 @@
 use crate::web_api_interfaces;
 use moli_webapi::events::dispatch_init::ServiceWorkerExtendableMessageEventInitDeclaration;
 use moli_webapi::events::fallback::PlainPromiseRejectionEventDeclaration;
+use moli_webapi::events::state::EventState;
 use moli_webapi::events::subclasses::construct_native_promise_rejection_event;
 use std::{
     cell::{Cell, RefCell},
@@ -13,12 +14,10 @@ use tokio::sync::mpsc;
 use moli_webapi_declare::WebApiObject;
 
 use crate::context_bootstrap::{
-    EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT, EVENT_STOP_PROPAGATION_SLOT,
     MessagePortDeliveryRunResult, current_message_port_registry,
     dispatch_one_message_port_event_for_port, dispatch_worker_service_worker_controller_change,
     ensure_message_port_wrapper_for_id, mark_event_trusted,
-    runtime_message_allowed_for_current_target, set_event_internal_flag,
-    structured_deserialize_value_for_message_event,
+    runtime_message_allowed_for_current_target, structured_deserialize_value_for_message_event,
 };
 use crate::diagnostics::ErrorReportOutcome;
 use crate::exception_reporting::{V8ExceptionReport, log_unhandled_promise_rejection};
@@ -549,14 +548,6 @@ pub(super) fn event_bool_property(
     crate::context_bootstrap::event_backing(scope, event)
         .get(scope, key.into())
         .is_some_and(|value| value.is_true())
-}
-
-fn set_event_stop_immediate_propagation(
-    scope: &mut v8::PinScope<'_, '_>,
-    event: v8::Local<'_, v8::Object>,
-) {
-    set_event_internal_flag(scope, event, EVENT_STOP_PROPAGATION_SLOT, true);
-    set_event_internal_flag(scope, event, EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT, true);
 }
 
 fn worker_event_prevent_default_callback(
@@ -2266,7 +2257,7 @@ pub(in crate::worker) fn service_worker_respond_with_callback<'s>(
         throw_service_worker_wait_until_invalid_state(scope);
         return;
     }
-    set_event_stop_immediate_propagation(scope, event);
+    EventState::new(scope, event).stop_immediate_propagation(scope);
     let Some(settlement_promise) =
         promise_resolve_then2(scope, args.get(0), on_fulfilled, on_rejected)
     else {

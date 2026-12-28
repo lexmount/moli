@@ -1,5 +1,4 @@
-use super::{EVENT_DISPATCHING_SLOT, new_dom_exception_value};
-use crate::event_listener_args::EventType;
+use super::new_dom_exception_value;
 use crate::util::throw_type_error;
 use moli_webapi::events::state::EventState;
 
@@ -15,7 +14,7 @@ pub(crate) fn prepare_script_event<'s>(
         throw_type_error(scope, "EventTarget.dispatchEvent requires an Event.");
         return None;
     };
-    if !initialized || state.flag(scope, EVENT_DISPATCHING_SLOT) {
+    if !initialized || state.flags(scope).dispatching() {
         let error = new_dom_exception_value(
             scope,
             "The event is uninitialized or already being dispatched.",
@@ -31,14 +30,6 @@ pub(crate) fn prepare_script_event<'s>(
     Some((state, event_type))
 }
 
-pub(crate) fn prepare_script_dispatch<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: v8::Local<'s, v8::Value>,
-) -> Option<(v8::Local<'s, v8::Object>, EventType)> {
-    let (state, event_type) = prepare_script_event(scope, value)?;
-    Some((state.event, EventType::from_v8(scope, event_type)))
-}
-
 pub(crate) fn target_in_event_realm<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     state: EventState<'s>,
@@ -51,45 +42,17 @@ pub(crate) fn target_in_event_realm<'s>(
         .unwrap_or(target)
 }
 
-// Even a pre-stopped event needs finish_dispatch, but its listeners must not run.
-pub(crate) fn begin_dispatch<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-    event: v8::Local<'s, v8::Object>,
-) -> bool {
-    let state = EventState::new(scope, event);
-    let target = target_in_event_realm(scope, state, target);
-    begin_at_target(scope, target, target, state)
-}
-
-pub(crate) fn begin_at_target_dispatch<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-    current_target: v8::Local<'s, v8::Object>,
-    event: v8::Local<'s, v8::Object>,
-) -> bool {
-    let state = EventState::new(scope, event);
-    begin_at_target(scope, target, current_target, state)
-}
-
+// Even a pre-stopped event needs finish(), but its listeners must not run.
 pub(crate) fn begin_at_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
     current_target: v8::Local<'s, v8::Object>,
     state: EventState<'s>,
 ) -> bool {
-    state.set_target(scope, target.into());
-    state.set(scope, "currentTarget", current_target.into());
-    state.set(scope, "eventPhase", v8::Integer::new(scope, 2).into());
     let stopped = state.begin(scope);
+    state.set_target(scope, target.into());
+    state.set_current_target(scope, current_target.into(), 2);
     let path = v8::Array::new_with_elements(scope, &[current_target.into()]);
     state.set_path(scope, path);
     !stopped
-}
-
-pub(crate) fn finish_dispatch<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    event: v8::Local<'s, v8::Object>,
-) {
-    EventState::new(scope, event).finish(scope);
 }

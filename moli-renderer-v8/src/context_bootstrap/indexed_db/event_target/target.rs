@@ -1,4 +1,5 @@
 use super::*;
+use crate::event_listener_args::EventType;
 
 pub(crate) fn dispatch_indexed_db_event_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -8,13 +9,15 @@ pub(crate) fn dispatch_indexed_db_event_callback<'s>(
     if !require_idb_event_target(scope, args.this()) {
         return;
     }
-    let Some((event, _)) = crate::context_bootstrap::event_target_dispatch::prepare_script_dispatch(
-        scope,
-        args.get(0),
-    ) else {
+    let Some((state, key)) =
+        crate::context_bootstrap::event_target_dispatch::prepare_script_event(scope, args.get(0))
+    else {
         return;
     };
-    rv.set_bool(dispatch_idb_event_object(scope, args.this(), event));
+    let event_type = EventType::from_v8(scope, key);
+    let result =
+        dispatch_idb_event_object_with_result(scope, args.this(), &event_type, state.event);
+    rv.set_bool(result.uncanceled);
 }
 
 fn require_idb_event_target<'s>(

@@ -1,4 +1,5 @@
 use super::*;
+use moli_webapi::events::state::EventState;
 
 pub(crate) fn set_event_default_prevented(
     scope: &mut v8::PinScope<'_, '_>,
@@ -16,14 +17,10 @@ pub(in crate::context_bootstrap) fn event_prevent_default_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let event = instance.target();
-    if !crate::context_bootstrap::event_bool_attribute(scope, event, "cancelable") {
-        return;
+    let state = EventState::new(scope, instance.target());
+    if state.boolean(scope, "cancelable") && !state.flags(scope).passive() {
+        set_event_default_prevented(scope, state.event);
     }
-    if event_internal_bool_flag(scope, event, EVENT_PASSIVE_SLOT) {
-        return;
-    }
-    set_event_default_prevented(scope, event);
 }
 
 pub(in crate::context_bootstrap) fn event_return_value_getter_function<'s>(
@@ -32,15 +29,12 @@ pub(in crate::context_bootstrap) fn event_return_value_getter_function<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if event_initialized(scope, instance.target()).is_none() {
+    let state = EventState::new(scope, instance.target());
+    if state.initialized(scope).is_none() {
         throw_type_error(scope, "Illegal invocation");
         return;
     }
-    let default_prevented = crate::context_bootstrap::event_bool_attribute(
-        scope,
-        instance.target(),
-        "defaultPrevented",
-    );
+    let default_prevented = state.boolean(scope, "defaultPrevented");
     rv.set(v8::Boolean::new(scope, !default_prevented).into());
 }
 
@@ -50,18 +44,18 @@ pub(in crate::context_bootstrap) fn event_return_value_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let event = instance.target();
-    if event_initialized(scope, event).is_none() {
+    let state = EventState::new(scope, instance.target());
+    if state.initialized(scope).is_none() {
         throw_type_error(scope, "Illegal invocation");
         return;
     }
     if args.get(0).boolean_value(scope)
-        || !crate::context_bootstrap::event_bool_attribute(scope, event, "cancelable")
-        || event_internal_bool_flag(scope, event, EVENT_PASSIVE_SLOT)
+        || !state.boolean(scope, "cancelable")
+        || state.flags(scope).passive()
     {
         return;
     }
-    set_event_default_prevented(scope, event);
+    set_event_default_prevented(scope, state.event);
 }
 
 pub(in crate::context_bootstrap) fn event_cancel_bubble_getter_function<'s>(
@@ -70,11 +64,12 @@ pub(in crate::context_bootstrap) fn event_cancel_bubble_getter_function<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if event_initialized(scope, instance.target()).is_none() {
+    let state = EventState::new(scope, instance.target());
+    if state.initialized(scope).is_none() {
         throw_type_error(scope, "Illegal invocation");
         return;
     }
-    let stopped = event_internal_bool_flag(scope, instance.target(), EVENT_STOP_PROPAGATION_SLOT);
+    let stopped = state.flags(scope).propagation_stopped();
     rv.set(v8::Boolean::new(scope, stopped).into());
 }
 
@@ -84,14 +79,15 @@ pub(in crate::context_bootstrap) fn event_cancel_bubble_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if event_initialized(scope, instance.target()).is_none() {
+    let state = EventState::new(scope, instance.target());
+    if state.initialized(scope).is_none() {
         throw_type_error(scope, "Illegal invocation");
         return;
     }
     if !args.get(0).boolean_value(scope) {
         return;
     }
-    set_event_internal_flag(scope, instance.target(), EVENT_STOP_PROPAGATION_SLOT, true);
+    state.stop_propagation(scope);
 }
 
 pub(in crate::context_bootstrap) fn event_stop_propagation_callback<'s>(
@@ -100,8 +96,7 @@ pub(in crate::context_bootstrap) fn event_stop_propagation_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let event = instance.target();
-    set_event_internal_flag(scope, event, EVENT_STOP_PROPAGATION_SLOT, true);
+    EventState::new(scope, instance.target()).stop_propagation(scope);
 }
 
 pub(in crate::context_bootstrap) fn event_stop_immediate_propagation_callback<'s>(
@@ -110,9 +105,7 @@ pub(in crate::context_bootstrap) fn event_stop_immediate_propagation_callback<'s
     _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let event = instance.target();
-    set_event_internal_flag(scope, event, EVENT_STOP_PROPAGATION_SLOT, true);
-    set_event_internal_flag(scope, event, EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT, true);
+    EventState::new(scope, instance.target()).stop_immediate_propagation(scope);
 }
 
 pub(in crate::context_bootstrap) fn event_composed_path_callback<'s>(

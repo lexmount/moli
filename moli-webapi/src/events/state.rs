@@ -9,10 +9,6 @@ use moli_v8_util::{
 use moli_webapi_declare::WebApiObject;
 
 const EVENT_FLAGS_SLOT: &str = "__moliEventFlags";
-pub const EVENT_DISPATCHING_SLOT: &str = "__lmDispatching";
-pub const EVENT_STOP_PROPAGATION_SLOT: &str = "__lmSp";
-pub const EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT: &str = "__lmSip";
-pub const EVENT_PASSIVE_SLOT: &str = "__lmPassive";
 pub const EVENT_COMPOSED_PATH_SLOT: &str = "__lmCp";
 const EVENT_INITIALIZED_SLOT: &str = "__moliEventInitialized";
 const EVENT_TRUSTED_PRIVATE_SLOT: &str = "__moliEventTrusted";
@@ -59,20 +55,31 @@ pub fn event_backing<'s>(
     EventState::new(scope, event).backing()
 }
 
-// One private integer is shared by all wrappers of this Event. Keep the
-// public helper keys for other Event families that use distinct boolean slots.
+// These bits live together on the backing object. Never retain a snapshot
+// across a listener call, which can change propagation or cancellation.
 const DISPATCHING: u32 = 1;
 const STOP: u32 = 2;
 const IMMEDIATE: u32 = 4;
 const PASSIVE: u32 = 8;
 
-fn dispatch_bit(key: &str) -> Option<u32> {
-    match key {
-        EVENT_DISPATCHING_SLOT => Some(DISPATCHING),
-        EVENT_STOP_PROPAGATION_SLOT => Some(STOP),
-        EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT => Some(IMMEDIATE),
-        EVENT_PASSIVE_SLOT => Some(PASSIVE),
-        _ => None,
+#[derive(Clone, Copy)]
+pub struct DispatchFlags(u32);
+
+impl DispatchFlags {
+    pub fn dispatching(self) -> bool {
+        self.0 & DISPATCHING != 0
+    }
+
+    pub fn propagation_stopped(self) -> bool {
+        self.0 & STOP != 0
+    }
+
+    pub fn immediate_propagation_stopped(self) -> bool {
+        self.0 & IMMEDIATE != 0
+    }
+
+    pub fn passive(self) -> bool {
+        self.0 & PASSIVE != 0
     }
 }
 
@@ -142,10 +149,11 @@ impl<'s> EventState<'s> {
         set_target_on_backing(scope, self.backing, value);
     }
 
-    fn flags(self, scope: &mut v8::PinScope<'s, '_>) -> u32 {
-        Flags::get(scope, self.backing)
+    pub fn flags(self, scope: &mut v8::PinScope<'s, '_>) -> DispatchFlags {
+        let bits = Flags::get(scope, self.backing)
             .and_then(|value| value.uint32_value(scope))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        DispatchFlags(bits)
     }
 
     fn store_flags(self, scope: &mut v8::PinScope<'s, '_>, flags: u32) {
@@ -156,32 +164,42 @@ impl<'s> EventState<'s> {
         );
     }
 
-    pub fn flag(self, scope: &mut v8::PinScope<'s, '_>, key: &'static str) -> bool {
-        if let Some(bit) = dispatch_bit(key) {
-            return self.flags(scope) & bit != 0;
-        }
-        get_private_value(scope, self.backing, key).is_some_and(|value| value.is_true())
+    fn set_bits(self, scope: &mut v8::PinScope<'s, '_>, mask: u32, enabled: bool) {
+        let bits = self.flags(scope).0;
+        self.store_flags(scope, if enabled { bits | mask } else { bits & !mask });
     }
 
-    pub fn set_flag(self, scope: &mut v8::PinScope<'s, '_>, key: &'static str, value: bool) {
-        if let Some(bit) = dispatch_bit(key) {
-            let flags = self.flags(scope);
-            self.store_flags(scope, if value { flags | bit } else { flags & !bit });
-        } else {
-            set_private_value(
-                scope,
-                self.backing,
-                key,
-                v8::Boolean::new(scope, value).into(),
-            );
-        }
+    pub fn set_passive(self, scope: &mut v8::PinScope<'s, '_>, passive: bool) {
+        self.set_bits(scope, PASSIVE, passive);
+    }
+
+    pub fn stop_propagation(self, scope: &mut v8::PinScope<'s, '_>) {
+        self.set_bits(scope, STOP, true);
+    }
+
+    pub fn stop_immediate_propagation(self, scope: &mut v8::PinScope<'s, '_>) {
+        self.set_bits(scope, STOP | IMMEDIATE, true);
     }
 
     /// Start dispatch and report whether propagation was already stopped.
     pub fn begin(self, scope: &mut v8::PinScope<'s, '_>) -> bool {
         let flags = self.flags(scope);
-        self.store_flags(scope, flags | DISPATCHING);
-        flags & (STOP | IMMEDIATE) != 0
+        self.store_flags(scope, flags.0 | DISPATCHING);
+        flags.propagation_stopped()
+    }
+
+    pub fn set_current_target(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        target: v8::Local<'_, v8::Value>,
+        phase: u32,
+    ) {
+        self.set(scope, "currentTarget", target);
+        self.set(
+            scope,
+            "eventPhase",
+            v8::Integer::new_from_unsigned(scope, phase).into(),
+        );
     }
 
     pub fn set_path(self, scope: &mut v8::PinScope<'s, '_>, path: v8::Local<'s, v8::Array>) {
@@ -194,8 +212,7 @@ impl<'s> EventState<'s> {
     }
 
     pub fn finish(self, scope: &mut v8::PinScope<'s, '_>) {
-        self.set(scope, "currentTarget", v8::null(scope).into());
-        self.set(scope, "eventPhase", v8::Integer::new(scope, 0).into());
+        self.set_current_target(scope, v8::null(scope).into(), 0);
         self.store_flags(scope, 0);
         self.clear_path(scope);
     }
@@ -268,7 +285,7 @@ pub fn event_is_dispatching<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event: v8::Local<'s, v8::Object>,
 ) -> bool {
-    event_internal_bool_flag(scope, event, EVENT_DISPATCHING_SLOT)
+    EventState::new(scope, event).flags(scope).dispatching()
 }
 
 pub fn set_event_dispatching(
@@ -276,7 +293,7 @@ pub fn set_event_dispatching(
     event: v8::Local<'_, v8::Object>,
     dispatching: bool,
 ) {
-    set_event_internal_flag(scope, event, EVENT_DISPATCHING_SLOT, dispatching);
+    EventState::new(scope, event).set_bits(scope, DISPATCHING, dispatching);
 }
 
 pub fn event_initialized<'s>(
@@ -311,19 +328,10 @@ pub fn set_event_dispatch_fields_for_targets<'s>(
     current_target: v8::Local<'s, v8::Object>,
     event: v8::Local<'s, v8::Object>,
 ) {
-    let event = event_backing(scope, event);
-    set_event_target(scope, event, target.into());
-    let _ = event.set(
-        scope,
-        v8str(scope, "currentTarget").into(),
-        current_target.into(),
-    );
-    let _ = event.set(
-        scope,
-        v8str(scope, "eventPhase").into(),
-        v8::Integer::new_from_unsigned(scope, 2).into(),
-    );
-    set_event_dispatching(scope, event, true);
+    let state = EventState::new(scope, event);
+    state.begin(scope);
+    state.set_target(scope, target.into());
+    state.set_current_target(scope, current_target.into(), 2);
 }
 
 pub fn set_event_target(
@@ -364,18 +372,9 @@ pub fn clear_event_dispatch_fields(
     scope: &mut v8::PinScope<'_, '_>,
     event: v8::Local<'_, v8::Object>,
 ) {
-    let event = event_backing(scope, event);
-    let _ = event.set(
-        scope,
-        v8str(scope, "currentTarget").into(),
-        v8::null(scope).into(),
-    );
-    let _ = event.set(
-        scope,
-        v8str(scope, "eventPhase").into(),
-        v8::Integer::new_from_unsigned(scope, 0).into(),
-    );
-    set_event_dispatching(scope, event, false);
+    let state = EventState::new(scope, event);
+    state.set_current_target(scope, v8::null(scope).into(), 0);
+    state.set_bits(scope, DISPATCHING, false);
 }
 
 pub fn event_internal_bool_flag<'s>(
@@ -383,7 +382,7 @@ pub fn event_internal_bool_flag<'s>(
     event: v8::Local<'s, v8::Object>,
     key: &'static str,
 ) -> bool {
-    EventState::new(scope, event).flag(scope, key)
+    event_private_value(scope, event, key).is_some_and(|value| value.is_true())
 }
 
 pub fn set_event_internal_flag(
@@ -392,7 +391,7 @@ pub fn set_event_internal_flag(
     key: &'static str,
     value: bool,
 ) {
-    EventState::new(scope, event).set_flag(scope, key, value);
+    set_event_private_value(scope, event, key, v8::Boolean::new(scope, value).into());
 }
 
 pub fn set_event_composed_path<'s>(
@@ -667,8 +666,13 @@ mod tests {
         assert!(event_trusted(scope, backing));
         assert!(!state.begin(scope));
         assert!(event_is_dispatching(scope, backing));
-        set_event_internal_flag(scope, backing, EVENT_STOP_PROPAGATION_SLOT, true);
-        assert!(state.flag(scope, EVENT_STOP_PROPAGATION_SLOT));
+        state.set_passive(scope, true);
+        EventState::new(scope, backing).stop_immediate_propagation(scope);
+        let flags = state.flags(scope);
+        assert!(flags.dispatching() && flags.passive());
+        assert!(flags.propagation_stopped() && flags.immediate_propagation_stopped());
+        state.set_passive(scope, false);
+        assert!(state.flags(scope).propagation_stopped());
         let path = v8::Array::new(scope, 0);
         state.set_path(scope, path);
         assert!(
@@ -686,7 +690,7 @@ mod tests {
         assert!(get_private_value(scope, backing, MOUSE_EVENT_RELATIVE_POSITION_SLOT).is_none());
         state.finish(scope);
         assert!(!event_is_dispatching(scope, backing));
-        assert!(!state.flag(scope, EVENT_STOP_PROPAGATION_SLOT));
+        assert_eq!(state.flags(scope).0, 0);
         assert!(get_private_value(scope, backing, EVENT_COMPOSED_PATH_SLOT).is_none());
         assert!(event_trusted(scope, backing));
     }
