@@ -4430,6 +4430,12 @@ impl PageVm {
             vm,
             started,
         );
+        // Both initial Window reuse and full replacement arrive here with
+        // a published Document host and its isolated-world policies installed.
+        page_vm
+            .vm_mut()
+            .restore_projected_page_windows()
+            .map_err(|error| Box::new((error, page_vm.vm().document_runtime.dom_host().clone())))?;
         page_vm
             .apply_environment_config(
                 env,

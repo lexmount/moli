@@ -1103,6 +1103,13 @@ fn ensure_form_associated_target<'s>(
     internals: v8::Local<'s, v8::Object>,
 ) -> Option<(*mut PageScriptHost, DomHandle)> {
     let target = internals_target(scope, internals)?;
+    form_associated_element_binding(scope, target)
+}
+
+fn form_associated_element_binding<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+) -> Option<(*mut PageScriptHost, DomHandle)> {
     let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, target) else {
         throw_form_not_supported(scope);
         return None;
@@ -1316,18 +1323,24 @@ fn element_internals_labels_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) = ensure_form_associated_target(scope, args.this()) else {
+    let Some(target) = internals_target(scope, args.this()) else {
         return;
     };
-    let labels = collections::build_live_collection_for_node(
+    let Some(binding) = form_associated_element_binding(scope, target) else {
+        return;
+    };
+    let Some(labels) = collections::build_live_collection_for_receiver(
         scope,
-        runtime_ptr,
-        handle,
+        target,
+        binding,
         CollectionKind::NodeList,
         LiveCollectionQueryKind::Labels,
         None,
         false,
-    );
+    ) else {
+        rv.set_null();
+        return;
+    };
     rv.set(labels.into());
 }
 

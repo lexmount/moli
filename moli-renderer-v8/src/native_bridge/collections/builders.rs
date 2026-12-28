@@ -1,5 +1,6 @@
 use super::*;
 use crate::native_bridge::element::element_attribute_for_object;
+use crate::native_bridge::node::node_collection_context;
 use crate::util::throw_type_error;
 use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
@@ -178,10 +179,12 @@ pub(in crate::native_bridge) fn query_node_list<'s>(
     root: DomHandle,
     selector: &str,
 ) -> Result<Option<v8::Local<'s, v8::Object>>, moli_selector::SelectorError> {
+    let context = node_collection_context(scope, runtime_ptr, receiver);
     let host = unsafe { &*runtime_ptr };
-    let context = receiver.get_creation_context(scope);
-    let primary =
-        context == Some(scope.get_current_context()) && host.can_read_primary_views(scope);
+    let primary = context
+        .as_ref()
+        .is_some_and(|context| context.owner == scope.get_current_context())
+        && host.can_read_primary_views(scope);
     let mut handles = Vec::new();
     let mut ready = primary.then(Vec::new);
     host.visit_selector_all(Some(root), selector, &mut |node| {
@@ -200,21 +203,25 @@ pub(in crate::native_bridge) fn query_node_list<'s>(
         return Ok(None);
     };
     let list = if let Some(items) = ready {
-        build_local_collection_wrapper(scope, runtime_ptr, &items, CollectionKind::NodeList)
-    } else if context == scope.get_current_context() {
-        build_node_list_from_handles(scope, runtime_ptr, &handles)
+        build_local_collection_wrapper(scope, runtime_ptr, &items, CollectionKind::NodeList, None)
     } else {
-        let scope = &mut v8::ContextScope::new(scope, context);
-        build_node_list_from_handles(scope, runtime_ptr, &handles)
+        let prototype = (context.owner != context.receiver).then_some(context.receiver);
+        if context.owner == scope.get_current_context() {
+            build_node_list_from_handles(scope, runtime_ptr, &handles, prototype)
+        } else {
+            let scope = &mut v8::ContextScope::new(scope, context.owner);
+            build_node_list_from_handles(scope, runtime_ptr, &handles, prototype)
+        }
     };
     Ok(Some(list))
 }
 
 /// Build a static NodeList wrapper from a slice of DOM handles.
-pub(in crate::native_bridge) fn build_node_list_from_handles<'s>(
+fn build_node_list_from_handles<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
     handles: &[DomHandle],
+    prototype: Option<v8::Local<'s, v8::Context>>,
 ) -> v8::Local<'s, v8::Object> {
     if handles.len() <= STATIC_HANDLE_NODE_LIST_EAGER_LIMIT {
         let values = handles
@@ -231,9 +238,10 @@ pub(in crate::native_bridge) fn build_node_list_from_handles<'s>(
             runtime_ptr,
             &values,
             CollectionKind::NodeList,
+            prototype,
         );
     }
-    build_static_handle_node_list_wrapper(scope, runtime_ptr, Some(&handles.into()))
+    build_static_handle_node_list_in_realm(scope, runtime_ptr, Some(&handles.into()), prototype)
 }
 
 /// Build a live NodeList or HTMLCollection wrapper for a DOM node query.
@@ -246,25 +254,62 @@ pub(in crate::native_bridge) fn build_live_collection_for_node<'s>(
     query: Option<String>,
     include_root: bool,
 ) -> v8::Local<'s, v8::Object> {
+    let descriptor = node_collection_descriptor(
+        runtime_ptr,
+        root,
+        collection_kind,
+        query_kind,
+        query,
+        include_root,
+    );
+    build_live_collection_wrapper(scope, runtime_ptr, descriptor)
+}
+
+/// Keep the receiver's JS realm separate from the Page that owns the native
+/// root. A node adopted by another Page still has its original JS identity.
+pub(in crate::native_bridge) fn build_live_collection_for_receiver<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    (runtime_ptr, root): (*mut PageScriptHost, DomHandle),
+    collection_kind: CollectionKind,
+    query_kind: LiveCollectionQueryKind,
+    query: Option<String>,
+    include_root: bool,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let descriptor = node_collection_descriptor(
+        runtime_ptr,
+        root,
+        collection_kind,
+        query_kind,
+        query,
+        include_root,
+    );
+    build_live_collection_wrapper_for_receiver(scope, runtime_ptr, receiver, descriptor)
+}
+
+fn node_collection_descriptor(
+    runtime_ptr: *mut PageScriptHost,
+    root: DomHandle,
+    collection_kind: CollectionKind,
+    query_kind: LiveCollectionQueryKind,
+    query: Option<String>,
+    include_root: bool,
+) -> LiveCollectionDescriptor {
     let tag_name_html_document = (query_kind == LiveCollectionQueryKind::TagName).then(|| {
         unsafe { &*runtime_ptr }
             .dom_host()
             .node_document_is_html_document(root)
             .unwrap_or(false)
     });
-    build_live_collection_wrapper(
-        scope,
-        runtime_ptr,
-        LiveCollectionDescriptor {
-            collection_kind,
-            query_kind,
-            root,
-            query,
-            include_root,
-            tag_name_html_document,
-            resolution_cache: Default::default(),
-        },
-    )
+    LiveCollectionDescriptor {
+        collection_kind,
+        query_kind,
+        root,
+        query,
+        include_root,
+        tag_name_html_document,
+        resolution_cache: Default::default(),
+    }
 }
 
 pub(in crate::native_bridge) fn build_live_html_children_collection_for_node<'s>(
@@ -310,7 +355,7 @@ pub(in crate::native_bridge) fn build_collection_wrapper<'s>(
         .iter()
         .map(|item| v8::Local::new(scope, item))
         .collect();
-    build_local_collection_wrapper(scope, runtime_ptr, &items, kind)
+    build_local_collection_wrapper(scope, runtime_ptr, &items, kind, None)
 }
 
 // A synchronous query already returns locals in this handle scope. Keep
@@ -320,6 +365,7 @@ fn build_local_collection_wrapper<'s>(
     runtime_ptr: *mut PageScriptHost,
     items: &[v8::Local<'s, v8::Value>],
     kind: CollectionKind,
+    prototype: Option<v8::Local<'s, v8::Context>>,
 ) -> v8::Local<'s, v8::Object> {
     let template = {
         let host = unsafe { &mut *runtime_ptr };
@@ -333,7 +379,7 @@ fn build_local_collection_wrapper<'s>(
         wrapper.set_internal_field(0, runtime_external.into()),
         "static collection wrapper must expose its runtime field"
     );
-    set_collection_prototype(scope, wrapper, kind);
+    set_collection_prototype(scope, wrapper, kind, prototype);
 
     let length = items.len();
     assert!(
@@ -368,6 +414,15 @@ pub(crate) fn build_static_handle_node_list_wrapper<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
     handles: Option<&std::sync::Arc<[DomHandle]>>,
+) -> v8::Local<'s, v8::Object> {
+    build_static_handle_node_list_in_realm(scope, runtime_ptr, handles, None)
+}
+
+fn build_static_handle_node_list_in_realm<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handles: Option<&std::sync::Arc<[DomHandle]>>,
+    prototype: Option<v8::Local<'s, v8::Context>>,
 ) -> v8::Local<'s, v8::Object> {
     let template = unsafe { &mut *runtime_ptr }
         .native_bridge_mut()
@@ -414,7 +469,7 @@ pub(crate) fn build_static_handle_node_list_wrapper<'s>(
         STATIC_NODE_LIST_PAYLOAD_FIELD,
         v8::Integer::new_from_unsigned(scope, payload).into(),
     ));
-    set_collection_prototype(scope, wrapper, CollectionKind::NodeList);
+    set_collection_prototype(scope, wrapper, CollectionKind::NodeList, prototype);
     wrapper
 }
 
@@ -425,12 +480,22 @@ pub(in crate::native_bridge) fn build_live_collection_wrapper_for_receiver<'s>(
     receiver: v8::Local<'_, v8::Object>,
     descriptor: LiveCollectionDescriptor,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let context = receiver.get_creation_context(scope)?;
-    let scope = &mut v8::ContextScope::new(scope, context);
-    Some(build_live_collection_wrapper(
+    let context = node_collection_context(scope, runtime_ptr, receiver)?;
+    let prototype = (context.owner != context.receiver).then_some(context.receiver);
+    if context.owner == scope.get_current_context() {
+        return Some(build_live_collection_in_realm(
+            scope,
+            runtime_ptr,
+            descriptor,
+            prototype,
+        ));
+    }
+    let scope = &mut v8::ContextScope::new(scope, context.owner);
+    Some(build_live_collection_in_realm(
         scope,
         runtime_ptr,
         descriptor,
+        prototype,
     ))
 }
 
@@ -440,13 +505,22 @@ pub(in crate::native_bridge) fn build_live_collection_wrapper<'s>(
     runtime_ptr: *mut PageScriptHost,
     descriptor: LiveCollectionDescriptor,
 ) -> v8::Local<'s, v8::Object> {
+    build_live_collection_in_realm(scope, runtime_ptr, descriptor, None)
+}
+
+fn build_live_collection_in_realm<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    descriptor: LiveCollectionDescriptor,
+    prototype: Option<v8::Local<'s, v8::Context>>,
+) -> v8::Local<'s, v8::Object> {
     if let Some(wrapper) = unsafe { &mut *runtime_ptr }
         .native_bridge_mut()
         .cached_live_collection_wrapper(scope, &descriptor)
     {
         return wrapper;
     }
-    instantiate_live_collection_wrapper(scope, runtime_ptr, descriptor, true)
+    instantiate_live_collection_wrapper(scope, runtime_ptr, descriptor, true, prototype)
 }
 
 /// Fresh named results still keep their owner alive. The owner does not
@@ -456,7 +530,7 @@ pub(super) fn new_live_collection_wrapper<'s>(
     runtime_ptr: *mut PageScriptHost,
     descriptor: LiveCollectionDescriptor,
 ) -> v8::Local<'s, v8::Object> {
-    instantiate_live_collection_wrapper(scope, runtime_ptr, descriptor, false)
+    instantiate_live_collection_wrapper(scope, runtime_ptr, descriptor, false, None)
 }
 
 fn instantiate_live_collection_wrapper<'s>(
@@ -464,6 +538,7 @@ fn instantiate_live_collection_wrapper<'s>(
     runtime_ptr: *mut PageScriptHost,
     descriptor: LiveCollectionDescriptor,
     cached: bool,
+    prototype: Option<v8::Local<'s, v8::Context>>,
 ) -> v8::Local<'s, v8::Object> {
     let collection_kind = descriptor.collection_kind;
     let wrapper = if collection_kind == CollectionKind::HtmlAllCollection {
@@ -494,7 +569,7 @@ fn instantiate_live_collection_wrapper<'s>(
         wrapper.set_internal_field(LIVE_COLLECTION_ID_INTERNAL_FIELD, binding),
         "live collection wrapper must expose its native binding"
     );
-    set_collection_prototype(scope, wrapper, collection_kind);
+    set_collection_prototype(scope, wrapper, collection_kind, prototype);
     wrapper
 }
 
@@ -532,10 +607,18 @@ fn set_collection_prototype<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     wrapper: v8::Local<'s, v8::Object>,
     kind: CollectionKind,
+    prototype: Option<v8::Local<'s, v8::Context>>,
 ) {
     initialize_collection_identity(scope, wrapper, kind);
     let prototype_name = collection_interface_name(kind);
-    set_named_constructor_prototype(scope, wrapper, prototype_name);
+    // Install the receiver's trusted intrinsic only during creation. A cache
+    // hit must preserve any user changes to the collection's prototype.
+    if let Some(context) = prototype {
+        let scope = &mut v8::ContextScope::new(scope, context);
+        set_named_constructor_prototype(scope, wrapper, prototype_name);
+    } else {
+        set_named_constructor_prototype(scope, wrapper, prototype_name);
+    }
 }
 
 pub(crate) fn install_collection_template_bindings<'s>(

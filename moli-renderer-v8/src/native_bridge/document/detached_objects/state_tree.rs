@@ -3,10 +3,10 @@ use crate::{
     custom_elements,
     dom::native::{DomHost, DomMutationEffects},
     dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
-    native_bridge::node::node_backing_object,
+    native_bridge::node::{live_delegate, node_backing_object},
     util::{
-        context_host_ptr_from_global_bridge, get_private_object, get_private_value,
-        set_private_value,
+        context_host_ptr_from_context_slot, context_host_ptr_from_global_bridge,
+        get_private_object, get_private_value, set_private_value,
     },
 };
 use smallvec::SmallVec;
@@ -302,6 +302,20 @@ pub(crate) fn detached_native_handle_for_runtime<'s>(
     let node = node_backing_object(scope, node)?;
     let value = get_private_value(scope, node, DETACHED_NATIVE_HANDLE_SLOT)?;
     let big = v8::Local::<v8::BigInt>::try_from(value).ok()?;
+    // A detached handle belongs to its producing Page. Once this facade
+    // forwards across Pages, neither Page may use its old slot as a live
+    // handle. Resolve the delegate instead, even if the old ID exists here.
+    let producer = node.get_creation_context(scope)?;
+    if context_host_ptr_from_context_slot(producer) != Some(runtime_ptr)
+        || live_delegate(scope, node).is_some_and(|delegate| {
+            delegate
+                .get_creation_context(scope)
+                .and_then(context_host_ptr_from_context_slot)
+                != Some(runtime_ptr)
+        })
+    {
+        return None;
+    }
     let (index, lossless) = big.u64_value();
     if !lossless {
         return None;

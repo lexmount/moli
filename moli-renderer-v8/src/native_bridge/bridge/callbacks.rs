@@ -57,7 +57,17 @@ pub(crate) fn wrapped_handle_value_for_receiver<'s>(
         } else {
             receiver
         };
-    let context = receiver.get_creation_context(scope)?;
+    let mut context = receiver.get_creation_context(scope)?;
+    // For an adopted facade, resolve relatives in the same native world
+    // as its children. The generic cross-Page bridge uses the main world.
+    if crate::dom_parser::ForeignNodeKey::exists(scope)
+        && crate::util::context_host_ptr_from_context_slot(context) != Some(runtime_ptr)
+        && crate::web_api_interfaces::Node::is_instance(scope, receiver)
+    {
+        context =
+            crate::native_bridge::node::node_collection_context(scope, runtime_ptr, receiver)?
+                .owner;
+    }
     if context == scope.get_current_context() {
         return wrapped_handle_value(scope, runtime_ptr, handle);
     }

@@ -187,6 +187,16 @@ struct IsolatedChildWindowProxy {
     current_token: RuntimeObservableContextToken,
 }
 
+/// Only a WindowProxy exposed to a related Page follows the top-level
+/// browsing context across commits. Page-local inspector worlds still retire.
+struct ProjectedPageWindow;
+
+pub(crate) struct DetachedPageWindowProxy {
+    world: Rc<IsolatedWindowWorld>,
+    access_policy: WindowExecutionContextAccessPolicy,
+    proxy: v8::Weak<v8::Object>,
+}
+
 pub(crate) struct PrebootstrappedIsolatedWindowContext {
     pub(crate) world: Rc<IsolatedWindowWorld>,
     pub(crate) access_policy: WindowExecutionContextAccessPolicy,
@@ -469,9 +479,101 @@ impl PageScriptHost {
                     == Some(expected_owner),
                 "child Document changed during isolated proxy restoration"
             );
-            ensure_isolated_window_world_member(scope, host_ptr, target, world, access_policy)?;
+            ensure_isolated_window_world_member(
+                scope,
+                host_ptr,
+                target,
+                world,
+                access_policy,
+                None,
+            )?;
         }
         Ok(count)
+    }
+
+    /// The main document is still current. Freeze the outgoing global's
+    /// Document for retained closures, then detach its proxy. Only the proxy
+    /// crosses the commit, never its Context, Host, or security token.
+    pub(crate) fn detach_projected_page_windows(scope: &mut v8::PinScope<'_, '_>) {
+        let Some(host_ptr) =
+            crate::util::context_host_ptr_from_context_slot(scope.get_current_context())
+        else {
+            return;
+        };
+        let candidates = unsafe { &*host_ptr }.isolated_window_contexts_for_security_refresh();
+        if candidates.is_empty() {
+            return;
+        }
+        let Some(environment) = unsafe { &*host_ptr }.page_script_environment() else {
+            return;
+        };
+        let mut proxies = Vec::new();
+        for (token, weak) in candidates {
+            let Some(context) = weak.to_local(scope) else {
+                continue;
+            };
+            if context.get_slot::<ProjectedPageWindow>().is_none()
+                || crate::util::context_host_ptr_from_context_slot(context) != Some(host_ptr)
+            {
+                continue;
+            }
+            let Some(identity) =
+                unsafe { &*host_ptr }.window_execution_context_identity_for_access_check(context)
+            else {
+                continue;
+            };
+            if identity.realm_token() != token
+                || identity.dispatch_scope() != OwnerDispatchScope::Top
+                || !unsafe { &*host_ptr }.window_execution_context_identity_is_current(identity)
+            {
+                continue;
+            }
+            let world = context
+                .get_slot::<IsolatedWindowWorld>()
+                .expect("a projected isolated Window has a wrapper world");
+            let scope = &mut v8::ContextScope::new(scope, context);
+            crate::context_bootstrap::retain_window_document_in_retired_realm(scope);
+            let global = context.global(scope);
+            let proxy = v8::Weak::new(scope, global);
+            context.detach_global();
+            proxies.push(DetachedPageWindowProxy {
+                world,
+                access_policy: identity.access_policy(),
+                proxy,
+            });
+        }
+        environment.park_projected_page_windows(proxies);
+    }
+
+    pub(crate) fn restore_projected_page_windows(
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut Self,
+        proxies: Vec<DetachedPageWindowProxy>,
+    ) -> anyhow::Result<()> {
+        let main = scope.get_current_context();
+        let target = unsafe { &*host_ptr }
+            .window_execution_context_identity_for_access_check(main)
+            .ok_or_else(|| anyhow::anyhow!("replacement Page has no registered default Realm"))?;
+        for record in proxies {
+            let Some(proxy) = record.proxy.to_local(scope) else {
+                continue;
+            };
+            anyhow::ensure!(
+                target.dispatch_scope() == OwnerDispatchScope::Top
+                    && unsafe { &*host_ptr }.window_execution_context_identity_is_current(target),
+                "replacement Page changed during isolated WindowProxy restoration"
+            );
+            let context = ensure_isolated_window_world_member(
+                scope,
+                host_ptr,
+                target,
+                record.world,
+                record.access_policy,
+                Some(proxy),
+            )?;
+            let _ = context.set_slot(Rc::new(ProjectedPageWindow));
+        }
+        Ok(())
     }
 
     pub(crate) fn detach_isolated_proxy_after_aborted_context(
@@ -729,6 +831,7 @@ pub(crate) fn window_context_in_wrapper_world<'s>(
         target_identity,
         world,
         accessing_identity.access_policy(),
+        None,
     )
     .map(Some)
 }
@@ -744,8 +847,17 @@ pub(crate) fn window_in_wrapper_world<'s>(
     if !target.strict_equals(context.global(scope).into()) {
         return Ok(None);
     }
-    Ok(window_context_in_wrapper_world(scope, context, accessing)?
-        .map(|context| context.global(scope)))
+    let Some(view) = window_context_in_wrapper_world(scope, context, accessing)? else {
+        return Ok(None);
+    };
+    if isolated_window_world_for_context(view).is_some()
+        && crate::util::context_host_ptr_from_context_slot(view)
+            != crate::util::context_host_ptr_from_context_slot(accessing)
+        && view.get_slot::<ProjectedPageWindow>().is_none()
+    {
+        let _ = view.set_slot(Rc::new(ProjectedPageWindow));
+    }
+    Ok(Some(view.global(scope)))
 }
 
 pub(crate) enum WindowEventAccess {
@@ -824,6 +936,7 @@ fn ensure_isolated_window_world_member<'s>(
     target: WindowExecutionContextIdentity,
     world: Rc<IsolatedWindowWorld>,
     access_policy: WindowExecutionContextAccessPolicy,
+    page_proxy: Option<v8::Local<'s, v8::Object>>,
 ) -> anyhow::Result<v8::Local<'s, v8::Context>> {
     let config = unsafe { &*host_ptr }
         .child_default_context_bootstrap
@@ -853,6 +966,10 @@ fn ensure_isolated_window_world_member<'s>(
         && identity.dispatch_scope() == target.dispatch_scope()
         && unsafe { &*host_ptr }.window_execution_context_identity_is_current(identity)
     {
+        anyhow::ensure!(
+            page_proxy.is_none_or(|proxy| proxy.strict_equals(context.global(scope).into())),
+            "one Page and world cannot publish two WindowProxies"
+        );
         return Ok(context);
     }
     let (child_handle, document_owner, frame_id) = match target.dispatch_scope() {
@@ -898,6 +1015,7 @@ fn ensure_isolated_window_world_member<'s>(
         document_owner,
         world.clone(),
         access_policy,
+        page_proxy,
     )?;
     let context = v8::Local::new(scope, &runtime.context);
     store

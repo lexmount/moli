@@ -951,3 +951,432 @@ async fn adopted_same_origin_popup_wakes_opener_pending_await_promise_without_ti
     popup.close_async().await.unwrap();
     opener.close_async().await.unwrap();
 }
+
+async fn check_related_page_collections(expression: &str) {
+    let runtime = JsRuntime::initialize();
+    runtime
+        .browser_context_runtime()
+        .delegate_auxiliary_document_responses_to_browser();
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut opener = create_test_html_page_with_navigation_dispatch(
+        &runtime,
+        &loader,
+        url::Url::parse("https://example.test/related-collections").unwrap(),
+        "<!doctype html><body>opener</body>",
+        RendererTopLevelNavigationDispatch::DelegateToBrowser,
+    )
+    .await;
+    let (reply, _) = opener
+        .run_async_command(RendererPageCommand::EvaluateExpression {
+            expression: expression.to_owned(),
+            await_promise: false,
+        })
+        .await
+        .unwrap();
+    opener.close_async().await.unwrap();
+    assert_eq!(renderer_json_value(reply), Some(serde_json::json!("ok")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopted_child_lists_resolve_in_the_related_page_host() {
+    check_related_page_collections(r#"(() => {
+                const popup = open("about:blank", "_blank");
+                try {
+                    // Populate both caches over an overlapping range of host-local IDs.
+                    const decoys = Array.from({length:64}, () => {
+                        const empty = document.createElement("div");
+                        return [empty.children, empty.childNodes];
+                    });
+                    const other = popup.document;
+                    for (let i = 0; i < 16; ++i) other.createElement("div");
+                    const root = document.createElement("main");
+                    if (other.adoptNode(root) !== root) return "adoption";
+                    const children = root.children;
+                    const nodes = root.childNodes;
+                    if (decoys.some(([a,b]) => a === children || b === nodes)) return "collision";
+                    if (!(children instanceof HTMLCollection && nodes instanceof NodeList)) return "realm";
+                    const child = other.createElement("span");
+                    root.appendChild(child);
+                    if (root.children !== children || root.childNodes !== nodes) return "identity";
+                    if (children[0] !== child || nodes.item(0) !== child) return "member";
+                    const get = Object.getOwnPropertyDescriptor(popup.Node.prototype, "childNodes").get;
+                    if (get.call(root) !== nodes) return "borrowed";
+                    root.removeChild(child);
+                    if (children.length || nodes.length) return "stale";
+                    return "ok";
+                } finally {
+                    popup.close();
+                }
+            })()"#).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopted_collection_queries_use_the_live_host_and_receiver_prototype() {
+    check_related_page_collections(r#"(() => {
+        const popup = open("about:blank", "_blank");
+        try {
+            const other = popup.document;
+            const queries = el => [
+                el.getElementsByTagName("span"),
+                el.getElementsByTagNameNS("*", "span"),
+                el.getElementsByClassName("lookup"),
+            ];
+            const decoys = Array.from({length:64}, () => queries(document.createElement("div")));
+            for (let i = 0; i < 16; ++i) other.createElement("div");
+            const root = document.createElement("main");
+            other.adoptNode(root);
+            const lists = queries(root);
+            if (lists.some((list,i) => decoys.some(row => row[i] === list))) return "collision";
+            const child = other.createElement("span");
+            child.className = "lookup";
+            root.appendChild(child);
+            if (!lists.every(list => list instanceof HTMLCollection && list[0] === child)) return "member";
+            const snapshot = root.querySelectorAll("span");
+            if (!(snapshot instanceof NodeList) || snapshot[0] !== child) return "snapshot";
+            const proto = Object.create(HTMLCollection.prototype);
+            Object.setPrototypeOf(lists[0], proto);
+            if (Object.getPrototypeOf(root.getElementsByTagName("span")) !== proto) return "prototype";
+            root.removeChild(child);
+            if (lists.some(list => list.length) || snapshot[0] !== child) return "liveness";
+            for (const method of ["querySelector", "querySelectorAll", "getElementsByTagName"]) {
+                const el = document.createElement("main");
+                const item = other.createElement("span");
+                const value = el[method]({toString() {
+                    other.adoptNode(el);
+                    el.appendChild(item);
+                    return "span";
+                }});
+                if ((method === "querySelector" ? value : value[0]) !== item) return method;
+            }
+            return "ok";
+        } finally {
+            popup.close();
+        }
+    })()"#).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopted_specialized_collections_use_the_live_host() {
+    check_related_page_collections(
+        r#"(() => {
+        const popup = open("about:blank", "_blank");
+        try {
+            const other = popup.document;
+            // Offset the two arenas, but keep the target IDs inside each
+            // block of decoys by allocating in both documents in lockstep.
+            for (let i = 0; i < 16; ++i) other.createElement("div");
+            for (const [tag, keys] of [
+                ["map", ["areas"]],
+                ["datalist", ["options"]],
+                ["form", ["elements"]],
+                ["fieldset", ["elements"]],
+                ["select", ["options", "selectedOptions", "labels"]],
+                ["table", ["rows", "tBodies"]],
+            ]) {
+                const decoys = Array.from({length:48}, () => {
+                    const empty = document.createElement(tag);
+                    return keys.map(k => empty[k]);
+                });
+                const root = document.createElement(tag);
+                other.adoptNode(root);
+                for (const [i, key] of keys.entries()) {
+                    const list = root[key];
+                    if (!list || decoys.some(row => row[i] === list) || root[key] !== list) {
+                        return tag + "." + key;
+                    }
+                }
+                for (let i = 0; i < 48; ++i) other.createElement("div");
+            }
+            return "ok";
+        } finally {
+            popup.close();
+        }
+    })()"#,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopted_internals_and_borrowed_select_views_do_not_share_ids_across_pages() {
+    check_related_page_collections(
+        r#"(() => {
+            const popup = open("about:blank", "_blank");
+            try {
+                const other = popup.document;
+                for (const page of [window, popup]) {
+                    page.customElements.define("x-probe", class extends page.HTMLElement {
+                        static formAssociated = true;
+                        constructor() {
+                            super();
+                            this.state = this.attachInternals();
+                        }
+                    });
+                }
+                const decoys = Array.from({length:64}, () => {
+                    const input = document.createElement("select");
+                    const custom = document.createElement("x-probe");
+                    return [input.options, input.labels, custom.state.labels];
+                });
+                for (let i = 0; i < 16; ++i) other.createElement("div");
+                const select = other.createElement("select");
+                const getter = key => Object.getOwnPropertyDescriptor(
+                    HTMLSelectElement.prototype, key
+                ).get.call(select);
+                const options = getter("options");
+                const labels = getter("labels");
+                select.appendChild(other.createElement("option"));
+                if (options !== select.options || labels !== select.labels || options.length !== 1) {
+                    return "borrowed";
+                }
+                const el = document.createElement("x-probe");
+                const internals = el.state;
+                other.adoptNode(el);
+                const own = internals.labels;
+                if (!(own instanceof NodeList) || internals.labels !== own) return "internals";
+                if (decoys.flat().some(list => list === options || list === labels || list === own)) {
+                    return "collision";
+                }
+                return "ok";
+            } finally {
+                popup.close();
+            }
+        })()"#,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopting_a_parsed_subtree_does_not_consume_an_unrelated_page_local_handle() {
+    check_related_page_collections(
+        r#"(() => {
+            const popup = open("about:blank", "_blank");
+            try {
+                const parsed = new DOMParser().parseFromString("<main></main>", "text/html");
+                const root = parsed.querySelector("main");
+                const other = popup.document;
+                const holder = other.createElement("section");
+                const decoys = Array.from({length:48}, () => holder.appendChild(other.createElement("div")));
+                if (other.adoptNode(root) !== root || root.ownerDocument !== other) return "adoption";
+                if (decoys.some(node => node.parentNode !== holder)) return "unrelated child";
+                const lists = [
+                    root.children, root.childNodes, root.getElementsByTagName("span"),
+                    root.getElementsByClassName("match"), root.getElementsByTagNameNS("*", "span")
+                ];
+                const child = other.createElement("span");
+                child.className = "match";
+                root.appendChild(child);
+                if (!lists.every(list => list.length === 1 && list[0] === child)) return "lists";
+                if (root.querySelectorAll("span")[0] !== child) return "snapshot";
+                if (root.querySelector("span") !== child || root.firstChild !== child) return "member";
+                return "ok";
+            } finally {
+                popup.close();
+            }
+        })()"#,
+    )
+    .await;
+}
+
+#[cfg(feature = "devtools")]
+async fn check_isolated_popup_world(steps: &[(bool, &str)]) {
+    check_isolated_popup_document("https://example.test/isolated-collections", None, steps).await;
+}
+
+#[cfg(feature = "devtools")]
+async fn check_isolated_popup_document(url: &str, csp: Option<&str>, steps: &[(bool, &str)]) {
+    let runtime = JsRuntime::initialize();
+    runtime
+        .browser_context_runtime()
+        .delegate_auxiliary_document_responses_to_browser();
+    // Keep the activation alive between commands as the browser would.
+    let (tx, _output) = renderer_external_activity_test_channel();
+    runtime.set_renderer_output_transport_sender(tx);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let url = url::Url::parse(url).unwrap();
+    let mut headers = vec![("content-type".to_owned(), b"text/html".to_vec())];
+    if let Some(policy) = csp {
+        headers.push((
+            "content-security-policy".to_owned(),
+            policy.as_bytes().to_vec(),
+        ));
+    }
+    let (mut opener, _, _, _, _) = runtime
+        .start_create_html_page_from_response(
+            runtime.reserve_page_for_creation(),
+            url.clone(),
+            url,
+            None,
+            false,
+            0,
+            200,
+            headers,
+            &loader,
+            crate::RendererWebStorageHandles::ephemeral(),
+            "<!doctype html><body>opener</body>".to_owned(),
+            None,
+            RendererTopLevelNavigationDispatch::DelegateToBrowser,
+            crate::RendererDocumentOptions::default(),
+        )
+        .unwrap()
+        .await_ready()
+        .await
+        .unwrap();
+    let (world, _) = opener
+        .run_async_command(RendererPageCommand::DevTools(
+            RendererDevToolsPageCommand::CreateIsolatedWorld {
+                name: "collection-world".to_owned(),
+                grant_universal_access: false,
+                frame_id: None,
+            },
+        ))
+        .await
+        .unwrap();
+    let RendererPageReply::DevTools(RendererDevToolsPageReply::ExecutionContextId(
+        execution_context_id,
+    )) = world
+    else {
+        panic!("expected an isolated world");
+    };
+    for &(isolated, expression) in steps {
+        let command = if isolated {
+            RendererPageCommand::EvaluateExpressionInExecutionContext {
+                execution_context_id,
+                expression: expression.to_owned(),
+                await_promise: false,
+            }
+        } else {
+            RendererPageCommand::EvaluateExpression {
+                expression: expression.to_owned(),
+                await_promise: false,
+            }
+        };
+        let (reply, _) = opener.run_async_command(command).await.unwrap();
+        assert_eq!(renderer_json_value(reply), Some(serde_json::json!("ok")));
+    }
+    opener.close_async().await.unwrap();
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopted_collections_and_relatives_share_the_isolated_popup_world() {
+    check_isolated_popup_world(&[(true, r#"(() => {
+            const popup = open("about:blank", "_blank");
+            try {
+                const other = popup.document;
+                for (let i = 0; i < 16; ++i) other.createElement("div");
+                const root = document.createElement("main");
+                if (other.adoptNode(root) !== root || root.ownerDocument !== other) return "adoption";
+                const lists = [root.children, root.childNodes, root.getElementsByTagName("span")];
+                const child = other.createElement("span");
+                child.localValue = "isolated";
+                root.appendChild(child);
+                lists.push(root.querySelectorAll("span"));
+                if (!lists.every(list => list[0] === child && list.item(0) === child)) return "collection";
+                if (root.firstChild !== child || root.querySelector("span") !== child) return "relative";
+                if (child.parentNode !== root || root.children[0].localValue !== "isolated") return "identity";
+                return "ok";
+            } finally {
+                popup.close();
+            }
+        })()"#)]).await;
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn named_popup_shares_dom_but_keeps_window_and_collection_wrappers_per_world() {
+    check_isolated_popup_world(&[
+        (
+            false,
+            r#"(() => {
+            const page = globalThis.popup = open("about:blank", "related-test");
+            const body = page.document.body;
+            body.id = "shared";
+            page.localValue = body.localValue = body.children.localValue = "main";
+            return page.opener === window ? "ok" : "initial opener";
+        })()"#,
+        ),
+        (
+            true,
+            r#"(() => {
+            const page = open("", "related-test");
+            const body = page.document.body;
+            if (page.opener !== window || body.id !== "shared") return "isolated opener";
+            if ([page, body, body.children].some(value => value.localValue !== undefined)) {
+                return "shared wrapper";
+            }
+            page.localValue = body.localValue = body.children.localValue = "isolated";
+            const child = body.appendChild(page.document.createElement("span"));
+            return body.children[0] === child ? "ok" : "isolated child";
+        })()"#,
+        ),
+        (
+            false,
+            r#"(() => {
+            try {
+                const body = popup.document.body;
+                if (body.children.length !== 1) return "shared DOM";
+                if ([popup, body, body.children].some(value => value.localValue !== "main")) {
+                    return "modified wrapper";
+                }
+                return popup.opener === window ? "ok" : "changed opener world";
+            } finally {
+                popup.close();
+            }
+        })()"#,
+        ),
+    ])
+    .await;
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fresh_isolated_popup_inherits_the_opener_opaque_origin() {
+    check_isolated_popup_document(
+        "about:blank",
+        None,
+        &[(
+            true,
+            r#"(() => {
+        const page = open("about:blank", "opaque-child");
+        try {
+            const doc = page.document;
+            const parent = document.createElement("main");
+            doc.adoptNode(parent);
+            const child = doc.createElement("span");
+            parent.appendChild(child);
+            if (parent.ownerDocument !== doc || parent.children[0] !== child) return "member";
+            if (open("", "opaque-child") !== page) return "reused";
+            return parent.querySelectorAll("span")[0] === child ? "ok" : "snapshot";
+        } finally {
+            page.close();
+        }
+    })()"#,
+        )],
+    )
+    .await;
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn propagated_origin_sandbox_keeps_isolated_popup_document_separate() {
+    check_isolated_popup_document(
+        "https://example.test/sandboxed",
+        Some("sandbox allow-scripts allow-popups"),
+        &[(
+            true,
+            r#"(() => {
+            const page = open("about:blank", "_blank");
+            if (!page) return "popup blocked";
+            try {
+                void page.document;
+                return "unexpected access";
+            } catch (error) {
+                return error.name === "SecurityError" ? "ok" : error.name;
+            } finally {
+                page.close();
+            }
+        })()"#,
+        )],
+    )
+    .await;
+}
