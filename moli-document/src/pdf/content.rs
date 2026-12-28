@@ -3,11 +3,12 @@
 use std::{collections::HashMap, rc::Rc};
 
 use anyhow::{Result, ensure};
-use kurbo::Affine;
+use kurbo::{Affine, Rect};
 use lopdf::{Dictionary, Document, Object, ObjectId, content::Content, decode_text_string};
 
 use super::{
     Mark, Span,
+    encoding::Collections,
     font::{Font, Spacing},
 };
 use crate::{MAX_DEPTH, MAX_FILE, MAX_NODES, MAX_STREAM, MAX_TEXT};
@@ -29,6 +30,7 @@ struct MarkedContent {
 
 struct Replacement {
     start: usize,
+    clipped: usize,
     text: String,
     mark: Option<Mark>,
 }
@@ -51,12 +53,50 @@ impl<'a> Scope<'a> {
             .ok()
     }
 
-    fn font(self, doc: &'a Document, name: &[u8]) -> Result<Option<Rc<Font<'a>>>> {
+    fn font(
+        self,
+        doc: &'a Document,
+        name: &[u8],
+        maps: &mut Collections,
+    ) -> Result<Option<Rc<Font<'a>>>> {
         let Some(obj) = self.resource(doc, b"Font", name) else {
             return Ok(None);
         };
         let font = doc.dereference(obj)?.1.as_dict()?;
-        Ok(Some(Rc::new(Font::read(doc, font)?)))
+        Ok(Some(Rc::new(Font::read(doc, font, maps)?)))
+    }
+}
+
+struct Form {
+    id: ObjectId,
+    // Compare in the form's own coordinate system, including for rotated or nested forms.
+    clip: Option<(Affine, Rect)>,
+}
+
+impl Form {
+    fn new(id: ObjectId, transform: Affine, bbox: Option<&[Object]>) -> Result<Self> {
+        let clip = match bbox {
+            Some([x0, y0, x1, y1]) => {
+                let bounds = Rect::new(
+                    x0.as_float()?.into(),
+                    y0.as_float()?.into(),
+                    x1.as_float()?.into(),
+                    y1.as_float()?.into(),
+                )
+                .abs();
+                Some((transform.inverse(), bounds))
+            }
+            _ => None,
+        };
+        Ok(Self { id, clip })
+    }
+
+    fn visible(&self, transform: Affine, run: Rect) -> bool {
+        self.clip.is_none_or(|(inverse, bounds)| {
+            bounds.width() > 0.
+                && bounds.height() > 0.
+                && bounds.overlaps((inverse * transform).transform_rect_bbox(run))
+        })
     }
 }
 
@@ -64,8 +104,10 @@ pub(super) struct Reader<'a> {
     doc: &'a Document,
     pub spans: Vec<Span>,
     text_bytes: usize,
+    clipped: usize,
     form_bytes: usize,
-    forms: Vec<ObjectId>,
+    forms: Vec<Form>,
+    collections: Collections,
 }
 
 impl<'a> Reader<'a> {
@@ -74,8 +116,10 @@ impl<'a> Reader<'a> {
             doc,
             spans: Vec::new(),
             text_bytes: 0,
+            clipped: 0,
             form_bytes: 0,
             forms: Vec::new(),
+            collections: Collections::new(),
         }
     }
 
@@ -144,7 +188,7 @@ impl<'a> Reader<'a> {
                     if let Some(font) = fonts.get(name) {
                         state.font = Some(Rc::clone(font));
                     } else {
-                        state.font = scope.font(self.doc, name)?;
+                        state.font = scope.font(self.doc, name, &mut self.collections)?;
                         if let Some(font) = &state.font {
                             fonts.insert(name.clone(), Rc::clone(font));
                         }
@@ -249,6 +293,7 @@ impl<'a> Reader<'a> {
         self.count(text.len())?;
         Ok(Some(Replacement {
             start: self.spans.len(),
+            clipped: self.clipped,
             text,
             mark: marked.mark,
         }))
@@ -258,7 +303,12 @@ impl<'a> Reader<'a> {
     // supplies the start and the last supplies the final text cursor.
     fn replace(
         &mut self,
-        Replacement { start, text, mark }: Replacement,
+        Replacement {
+            start,
+            clipped,
+            text,
+            mark,
+        }: Replacement,
         transform: Affine,
         size: f64,
     ) -> Result<()> {
@@ -269,8 +319,9 @@ impl<'a> Reader<'a> {
             runs[0].mark = mark;
             let keep = usize::from(!runs[0].text.is_empty());
             self.spans.truncate(start + keep);
-        } else if !text.is_empty() {
-            // ActualText can also describe geometry with no text operators.
+        } else if !text.is_empty() && self.clipped == clipped {
+            // ActualText may describe geometry alone, but must not reintroduce
+            // a run that was entirely clipped by a nested form.
             self.show(text, mark, transform, size, 0.)?;
         }
         Ok(())
@@ -293,6 +344,14 @@ impl<'a> Reader<'a> {
         font_size: f64,
         width: f64,
     ) -> Result<()> {
+        // Reject only runs wholly outside a form. A partially clipped word
+        // can start before the left edge and still be readable.
+        let em = font_size.abs();
+        let run = Rect::new(0., -0.25 * em, width, em).abs();
+        if self.forms.iter().any(|form| !form.visible(transform, run)) {
+            self.clipped += 1;
+            return Ok(());
+        }
         ensure!(self.spans.len() < MAX_NODES, "PDF exceeds the span limit");
         let [a, b, c, d, x, y] = transform.as_coeffs();
         let size = (font_size.abs() * c.hypot(d)).max(1.);
@@ -331,7 +390,7 @@ impl<'a> Reader<'a> {
             return Ok(());
         }
         ensure!(
-            self.forms.len() < 24 && !self.forms.contains(id),
+            self.forms.len() < 24 && !self.forms.iter().any(|form| form.id == *id),
             "invalid PDF form nesting"
         );
         let resources = stream
@@ -350,7 +409,13 @@ impl<'a> Reader<'a> {
         let bytes =
             stream.get_plain_content_with_limit(MAX_STREAM.min(MAX_FILE - self.form_bytes))?;
         self.form_bytes += bytes.len();
-        self.forms.push(*id);
+        let bbox = stream
+            .dict
+            .get_deref(b"BBox", self.doc)
+            .and_then(Object::as_array)
+            .ok()
+            .map(Vec::as_slice);
+        self.forms.push(Form::new(*id, state.transform, bbox)?);
         self.visit(
             Scope {
                 stream: *id,
