@@ -42,6 +42,7 @@ pub(super) enum TextClipMaskScope {
 /// resulting rectangles cross the owned snapshot boundary.
 pub(super) fn project_text<N>(
     layout_box: &LayoutBox<N>,
+    published: bool,
     transform: LayoutTransform2D,
     local_cull: Option<LayoutRect>,
     metrics: &mut PaintProjectionMetrics,
@@ -55,6 +56,7 @@ pub(super) fn project_text<N>(
         snapshot,
         TextPaintPhase::Foreground,
         None,
+        published,
     );
 }
 
@@ -80,6 +82,7 @@ pub(super) fn project_text_clip_mask<N>(
         snapshot,
         TextPaintPhase::ClipMask,
         Some(scope),
+        false,
     );
 }
 
@@ -91,8 +94,9 @@ fn project_text_phase<N>(
     snapshot: &mut PaintSnapshot,
     phase: TextPaintPhase,
     mask_scope: Option<TextClipMaskScope>,
+    published: bool,
 ) {
-    let Some(context) = layout_box.inline_layout.as_ref() else {
+    let Some(context) = layout_box.inline_layout.as_deref() else {
         return;
     };
     let Some(text_layout) = context.laid_out.as_ref() else {
@@ -177,7 +181,15 @@ fn project_text_phase<N>(
                 .unwrap_or_default();
             let brush =
                 context.paint_brush(glyph_run.style_index() as usize, &glyph_run.style().brush);
-            paint.project_run(&glyph_run, brush, vertical_offset, clusters, snapshot);
+            let record = published.then_some((context, line_index, item_index));
+            paint.project_run(
+                &glyph_run,
+                brush,
+                vertical_offset,
+                clusters,
+                record,
+                snapshot,
+            );
         }
         if line_index + 1 == visible_lines
             && !matches!(mask_scope, Some(TextClipMaskScope::InlineBox(_)))
@@ -195,7 +207,7 @@ fn project_text_phase<N>(
             let brush = layout_box.style.parley_text_style().brush;
             for item in line.items() {
                 if let PositionedLayoutItem::GlyphRun(run) = item {
-                    marker_paint.project_run(&run, &brush, 0.0, Vec::new(), snapshot);
+                    marker_paint.project_run(&run, &brush, 0.0, Vec::new(), None, snapshot);
                 }
             }
         }
@@ -217,16 +229,27 @@ impl TextRunPaint {
         brush: &TextBrush,
         vertical_offset: f32,
         clusters: Vec<std::ops::Range<usize>>,
+        record: Option<(&InlineFormattingContext, usize, usize)>,
         snapshot: &mut PaintSnapshot,
     ) {
-        let glyphs = glyph_run
-            .positioned_glyphs()
-            .map(|glyph| PaintGlyph {
-                id: glyph.id,
-                x: self.origin_x + glyph.x,
-                y: self.origin_y + glyph.y + vertical_offset,
-            })
-            .collect::<Vec<_>>();
+        let position = || {
+            glyph_run
+                .positioned_glyphs()
+                .map(|glyph| PaintGlyph {
+                    id: glyph.id,
+                    x: self.origin_x + glyph.x,
+                    y: self.origin_y + glyph.y + vertical_offset,
+                })
+                .collect::<Vec<_>>()
+        };
+        let glyphs = match record {
+            Some((context, line, item)) => context.fragments.positioned_glyphs(
+                (line, item),
+                [self.origin_x, self.origin_y, vertical_offset],
+                position,
+            ),
+            None => position().into(),
+        };
         if glyphs.is_empty() {
             return;
         }
@@ -335,6 +358,7 @@ impl TextRunPaint {
 /// shaping iteration or copy the complete semantic text for every run.
 pub(super) struct InlineTextPaint<'a> {
     context: &'a InlineFormattingContext,
+    published: bool,
     text: Option<std::sync::Arc<str>>,
     lines: std::collections::HashMap<usize, InlineTextLine<'a>>,
 }
@@ -345,9 +369,14 @@ struct InlineTextLine<'a> {
 }
 
 impl<'a> InlineTextPaint<'a> {
-    pub(super) fn new(context: &'a InlineFormattingContext, retain_text: bool) -> Self {
+    pub(super) fn new(
+        context: &'a InlineFormattingContext,
+        retain_text: bool,
+        published: bool,
+    ) -> Self {
         Self {
             context,
+            published,
             text: retain_text.then(|| std::sync::Arc::from(context.text.as_str())),
             lines: std::collections::HashMap::new(),
         }
@@ -456,6 +485,7 @@ impl<'a> InlineTextPaint<'a> {
             } else {
                 Vec::new()
             },
+            self.published.then_some((context, line_index, item_index)),
             snapshot,
         );
     }

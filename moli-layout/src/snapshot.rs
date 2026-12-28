@@ -811,6 +811,40 @@ pub struct PaintGlyph {
     pub y: f32,
 }
 
+/// Positioned glyphs of one paint record. Repainting a retained line shares
+/// the allocation across snapshots, masks and text shadows. A writer detaches
+/// from earlier versions, including the weak handle held by layout.
+#[derive(Clone, Debug)]
+pub struct PaintGlyphs(pub(crate) std::sync::Arc<Vec<PaintGlyph>>);
+
+impl From<Vec<PaintGlyph>> for PaintGlyphs {
+    fn from(glyphs: Vec<PaintGlyph>) -> Self {
+        Self(std::sync::Arc::new(glyphs))
+    }
+}
+
+impl std::ops::Deref for PaintGlyphs {
+    type Target = [PaintGlyph];
+
+    fn deref(&self) -> &[PaintGlyph] {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for PaintGlyphs {
+    fn deref_mut(&mut self) -> &mut [PaintGlyph] {
+        std::sync::Arc::make_mut(&mut self.0).as_mut_slice()
+    }
+}
+
+impl PartialEq for PaintGlyphs {
+    fn eq(&self, other: &Self) -> bool {
+        // The immutable allocation identifies one exact version. Independent
+        // captures still compare by value, without trusting a hash or row ID.
+        std::sync::Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
 /// Minimal owned output of Parley shaping needed by the paint backend.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaintGlyphRun {
@@ -827,7 +861,7 @@ pub struct PaintGlyphRun {
     /// Synthetic weight expansion in CSS pixels, or zero for a real face.
     pub glyph_embolden: PaintPoint,
     /// Fully positioned glyphs.
-    pub glyphs: Vec<PaintGlyph>,
+    pub glyphs: PaintGlyphs,
     /// Logical text and UTF-8 cluster ranges, shared with other runs in this paragraph.
     /// Masks and other purely visual glyphs have no text semantics.
     pub text: Option<PaintTextSemantics>,

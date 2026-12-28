@@ -769,7 +769,7 @@ pub(super) fn visible_cluster_bounds(
     probe.fonts = snapshot.fonts.clone();
     probe.fragments = clips.to_vec();
     let mut run = run.clone();
-    run.glyphs = run.glyphs[range].to_vec();
+    run.glyphs = run.glyphs[range].to_vec().into();
     run.text = None;
     if whitespace {
         probe.fragments.push(PaintFragment::Fill {

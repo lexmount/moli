@@ -822,9 +822,48 @@ impl InlineFormattingContext {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct InlineFragments {
+    /// A line/item pair belongs to this exact accepted Parley layout. Reflow
+    /// replaces InlineFragments along with the lines, even at the same width.
+    glyph_records: std::cell::OnceCell<Box<GlyphRecords>>,
     pub(crate) lines: Vec<InlineLineFragment>,
     pub(crate) text: InlineTextFragments,
     pub(crate) boxes: Vec<InlineBoxFragment>,
+}
+
+type GlyphRecords = std::cell::RefCell<HashMap<(usize, usize), GlyphRecord>>;
+
+#[derive(Clone, Debug)]
+struct GlyphRecord {
+    offset: [f32; 3],
+    positions: std::sync::Weak<Vec<crate::PaintGlyph>>,
+}
+
+impl InlineFragments {
+    pub(crate) fn positioned_glyphs(
+        &self,
+        key: (usize, usize),
+        offset: [f32; 3],
+        build: impl FnOnce() -> Vec<crate::PaintGlyph>,
+    ) -> crate::PaintGlyphs {
+        // Hold only the version handle. Scrolling past a paragraph does not
+        // pin its glyph buffer once no snapshot references it.
+        let mut records = self.glyph_records.get_or_init(Box::default).borrow_mut();
+        if let Some(record) = records.get(&key)
+            && record.offset == offset
+            && let Some(positions) = record.positions.upgrade()
+        {
+            return crate::PaintGlyphs(positions);
+        }
+        let positions = std::sync::Arc::new(build());
+        records.insert(
+            key,
+            GlyphRecord {
+                offset,
+                positions: std::sync::Arc::downgrade(&positions),
+            },
+        );
+        crate::PaintGlyphs(positions)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3901,6 +3940,26 @@ fn bidi_controls(bidi: InlineUnicodeBidi, direction: InlineDirection) -> Vec<(ch
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn positioned_glyphs_follow_the_origin_without_pinning_old_snapshots() {
+        let fragments = InlineFragments::default();
+        let at = |x| {
+            fragments.positioned_glyphs((2, 3), [x, 0., 0.], || {
+                vec![crate::PaintGlyph { id: 7, x, y: 10. }]
+            })
+        };
+        let first = at(1.);
+        let moved = at(9.);
+        assert_eq!(first[0].x, 1.);
+        assert_eq!(moved[0].x, 9.);
+        let owner = std::sync::Arc::downgrade(&moved.0);
+        drop(moved);
+        assert!(owner.upgrade().is_none());
+        let again = at(9.);
+        assert_eq!(again[0].x, 9.);
+        assert!(std::sync::Arc::ptr_eq(&again.0, &at(9.).0));
+    }
 
     #[test]
     fn carriage_returns_separate_space_styles_at_atomic_and_float_objects() {

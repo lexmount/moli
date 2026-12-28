@@ -49,7 +49,7 @@ fn text(snapshot: &mut PaintSnapshot, text: &str, baseline: f32, cjk: bool) -> P
         color: PaintColor::BLACK,
         glyph_skew_radians: None,
         glyph_embolden: PaintPoint::ZERO,
-        glyphs,
+        glyphs: glyphs.into(),
         text: Some(PaintTextSemantics {
             text: Arc::from(text),
             clusters,
@@ -681,7 +681,7 @@ fn path_clips_test_ink_instead_of_only_the_clip_bounding_box() {
     });
     let visible = text(&mut snapshot, "Hi", 30.0, false);
     let mut hidden = text(&mut snapshot, "No", 90.0, false);
-    for glyph in &mut hidden.glyphs {
+    for glyph in hidden.glyphs.iter_mut() {
         glyph.x += 70.0;
     }
     snapshot.push_fragment(PaintFragment::GlyphRun(visible));
@@ -1373,7 +1373,7 @@ fn expanded_pdf_contours_are_cached_across_runs_and_pages() {
         let mut surface = page.surface();
         for y in [60.0, 160.0] {
             let mut run = run.clone();
-            for glyph in &mut run.glyphs {
+            for glyph in run.glyphs.iter_mut() {
                 glyph.y = page_index as f32 * 300.0 + y;
             }
             draw_cached_text(&mut surface, &snapshot, &run, &mut fonts, page_index, false);
@@ -1748,7 +1748,7 @@ fn filtered_wide_text_stroke_retains_all_rasterized_ink() {
             filters: Box::new([PaintFilter::Opacity(0.5)]),
         });
         let mut run = text(&mut snapshot, label, 150.0, label == "中");
-        for glyph in &mut run.glyphs {
+        for glyph in run.glyphs.iter_mut() {
             glyph.x += 140.0;
         }
         run.glyph_skew_radians = skew;
@@ -1788,7 +1788,7 @@ fn filtered_wide_text_stroke_retains_all_rasterized_ink() {
         ];
         if label == "A A" {
             let mut empty = run.clone();
-            empty.glyphs = vec![run.glyphs[1]];
+            empty.glyphs = vec![run.glyphs[1]].into();
             empty.text = None;
             snapshot.push_fragment(PaintFragment::GlyphRun(empty));
         }

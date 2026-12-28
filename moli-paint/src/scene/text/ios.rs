@@ -27,7 +27,7 @@ pub(super) fn outline(
     };
     let transform = glyph_transform.unwrap_or(Affine::IDENTITY) * Affine::FLIP_Y;
     let mut run_path = BezPath::new();
-    for glyph in &run.glyphs {
+    for glyph in run.glyphs.iter() {
         let Ok(id) = u16::try_from(glyph.id) else {
             continue;
         };
