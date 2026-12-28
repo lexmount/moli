@@ -1597,7 +1597,8 @@ async fn main_media_network_terminal_drives_readiness_on_later_event_turns() {
   globalThis.__networkMediaEvents = [];
   const media = document.createElement("video");
   media.id = "network-media";
-  for (const type of ["loadstart", "loadedmetadata", "loadeddata", "canplay", "error"]) {{
+  for (const type of ["loadstart", "loadedmetadata", "loadeddata", "canplay",
+                      "canplaythrough", "progress", "suspend", "error"]) {{
     media.addEventListener(type, () => __networkMediaEvents.push(type));
   }}
   media.src = {media_url:?};
@@ -1621,11 +1622,13 @@ async fn main_media_network_terminal_drives_readiness_on_later_event_turns() {
     );
     run_next_page_media_element_event_for_test(&mut vm, &loader, "network media loadstart turn")
         .await;
+    let snapshot = r#"(() => {
+      const media = document.getElementById('network-media');
+      return JSON.stringify({events: __networkMediaEvents, ready: media.readyState, network: media.networkState});
+    })()"#;
     assert_eq!(
-        vm.eval(
-            "JSON.stringify({events: __networkMediaEvents, ready: document.getElementById('network-media').readyState, network: document.getElementById('network-media').networkState})"
-        )
-        .expect("pre-terminal media state should evaluate"),
+        vm.eval(snapshot)
+            .expect("pre-terminal media state should evaluate"),
         r#"{"events":["loadstart"],"ready":0,"network":2}"#,
         "loadstart must not synthesize media readiness before the network terminal"
     );
@@ -1650,11 +1653,17 @@ async fn main_media_network_terminal_drives_readiness_on_later_event_turns() {
     run_next_page_media_element_event_for_test(&mut vm, &loader, "network media canplay turn")
         .await;
     assert_eq!(
-        vm.eval(
-            "JSON.stringify({events: __networkMediaEvents, ready: document.getElementById('network-media').readyState, network: document.getElementById('network-media').networkState})"
-        )
-        .expect("terminal media state should evaluate"),
-        r#"{"events":["loadstart","loadedmetadata","loadeddata","canplay"],"ready":4,"network":1}"#
+        vm.eval(snapshot)
+            .expect("playable media state should evaluate"),
+        r#"{"events":["loadstart","loadedmetadata","loadeddata","canplay"],"ready":4,"network":2}"#
+    );
+    for phase in ["canplaythrough", "progress", "suspend"] {
+        run_next_page_media_element_event_for_test(&mut vm, &loader, phase).await;
+    }
+    assert_eq!(
+        vm.eval(snapshot)
+            .expect("terminal media state should evaluate"),
+        r#"{"events":["loadstart","loadedmetadata","loadeddata","canplay","canplaythrough","progress","suspend"],"ready":4,"network":1}"#
     );
     server.await.expect("media server should finish");
 }

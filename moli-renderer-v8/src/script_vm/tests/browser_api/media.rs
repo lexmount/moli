@@ -424,7 +424,14 @@ async fn media_report_only_csp_reports_without_blocking_load() {
     .await
     .expect("local MP4 should decode");
 
-    for phase in ["loadedmetadata", "loadeddata", "canplay"] {
+    for phase in [
+        "loadedmetadata",
+        "loadeddata",
+        "canplay",
+        "canplaythrough",
+        "progress",
+        "suspend",
+    ] {
         run_next_page_media_element_event_for_test(
             &mut vm,
             &loader,
