@@ -18,7 +18,8 @@ pub(super) fn create_element_with_owner_document(
     let handle = runtime
         .dom_host_mut()
         .create_element_with_parts(Some(XHTML_NS), None, local_name);
-    if runtime.dom_host().owner_document_handle(handle) != Some(owner_document) {
+    // create_element_with_parts initializes the owner to the main document.
+    if runtime.dom_host().document_handle() != owner_document {
         runtime.initialize_new_native_node_owner_document(owner_document, handle)?;
     }
     Some(handle)

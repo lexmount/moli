@@ -16,44 +16,50 @@ pub(crate) fn create_element_for_document_local_name_is_and_registry<'s>(
     explicit_registry_association: Option<CustomElementRegistryAssociation>,
     post_construction_prefix: Option<&str>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let lookup_registry_association = explicit_registry_association.unwrap_or_else(|| {
-        unsafe { &*host_ptr }.effective_custom_element_registry_association(owner_document)
-    });
-    if let CustomElementRegistryAssociation::Registry(registry_key) = lookup_registry_association {
-        match is_name {
-            Some(is_name)
-                if unsafe { &*host_ptr }
+    // An autonomous custom element name must contain a hyphen. Customized
+    // built-ins are the only other candidates and require the is option.
+    if is_name.is_some() || local_name.contains('-') {
+        let lookup_registry_association = explicit_registry_association.unwrap_or_else(|| {
+            unsafe { &*host_ptr }.effective_custom_element_registry_association(owner_document)
+        });
+        if let CustomElementRegistryAssociation::Registry(registry_key) =
+            lookup_registry_association
+        {
+            match is_name {
+                Some(is_name)
+                    if unsafe { &*host_ptr }
+                        .custom_elements_for_registry_key(registry_key)
+                        .and_then(|store| store.definition_extends_local_name(is_name))
+                        .is_some_and(|extends_local_name| extends_local_name == local_name) =>
+                {
+                    return create_custom_element_for_registry_key(
+                        scope,
+                        host_ptr,
+                        registry_key,
+                        owner_document,
+                        explicit_registry_association,
+                        is_name,
+                        local_name,
+                        post_construction_prefix,
+                    );
+                }
+                _ if unsafe { &*host_ptr }
                     .custom_elements_for_registry_key(registry_key)
-                    .and_then(|store| store.definition_extends_local_name(is_name))
-                    .is_some_and(|extends_local_name| extends_local_name == local_name) =>
-            {
-                return create_custom_element_for_registry_key(
-                    scope,
-                    host_ptr,
-                    registry_key,
-                    owner_document,
-                    explicit_registry_association,
-                    is_name,
-                    local_name,
-                    post_construction_prefix,
-                );
+                    .is_some_and(|store| store.has_autonomous_definition(local_name)) =>
+                {
+                    return create_custom_element_for_registry_key(
+                        scope,
+                        host_ptr,
+                        registry_key,
+                        owner_document,
+                        explicit_registry_association,
+                        local_name,
+                        local_name,
+                        post_construction_prefix,
+                    );
+                }
+                _ => {}
             }
-            _ if unsafe { &*host_ptr }
-                .custom_elements_for_registry_key(registry_key)
-                .is_some_and(|store| store.has_autonomous_definition(local_name)) =>
-            {
-                return create_custom_element_for_registry_key(
-                    scope,
-                    host_ptr,
-                    registry_key,
-                    owner_document,
-                    explicit_registry_association,
-                    local_name,
-                    local_name,
-                    post_construction_prefix,
-                );
-            }
-            _ => {}
         }
     }
     if let Some(registry_association) = explicit_registry_association {

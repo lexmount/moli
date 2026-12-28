@@ -21,13 +21,22 @@ pub(super) fn create_element_wrapper_for_document<'s>(
         registry_association,
         post_construction_prefix,
     );
-    if let Some(element) = element
-        && let Ok((_, handle)) = node_runtime_and_handle_from_object(scope, element)
+    // Ordinary Oilpan nodes need neither a second wrapper resolution
+    // nor the legacy detached-candidate walk. Check inspector demand after
+    // construction because a custom element constructor may have run JS.
+    let host = unsafe { &*runtime_ptr };
+    let track = is_name.is_none()
+        && registry_association.is_none()
+        && post_construction_prefix.is_none()
+        && host.native_bridge().identity.tracks_detached_candidates();
+    if (track || host.captures_node_creation_stacks())
+        && let Some(element) = element
+        && let Ok((owner, handle)) = node_runtime_and_handle_from_object(scope, element)
+        && owner == runtime_ptr
     {
         let host = unsafe { &mut *runtime_ptr };
         host.capture_node_creation_stack_trace(scope, handle);
-        if is_name.is_none() && registry_association.is_none() && post_construction_prefix.is_none()
-        {
+        if track {
             host.track_element_wrapper(scope, document_handle, handle, element);
         }
     }

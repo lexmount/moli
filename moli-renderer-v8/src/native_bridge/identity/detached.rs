@@ -42,8 +42,12 @@ impl BridgeCachedWrapper {
 }
 
 impl BridgeIdentityStore {
+    pub(in crate::native_bridge) fn tracks_detached_candidates(&self) -> bool {
+        self.oilpan.is_none() && self.isolated_world_wrapper_caches.is_none()
+    }
+
     pub(in crate::native_bridge) fn track_candidate(&self, id: ReflectorId) {
-        if self.oilpan.is_some() || self.isolated_world_wrapper_caches.is_some() {
+        if !self.tracks_detached_candidates() {
             return;
         }
         let mut cache = self.default_world_wrapper_cache.borrow_mut();

@@ -12,7 +12,8 @@ pub(in crate::native_bridge) fn node_create_element_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(kind) = detached_document_receiver_kind(scope, &args) {
+    let receiver = ConstructionReceiver::resolve(scope, &args);
+    if let ConstructionReceiver::Detached(kind) = receiver {
         match kind {
             DetachedDocumentReceiverKind::Html => {
                 detached_create_html_element_method_callback(scope, args, rv)
@@ -26,7 +27,7 @@ pub(in crate::native_bridge) fn node_create_element_callback<'s>(
     let Some(parsed) = webidl::parse_args::<DocumentCreateElementArgs>(scope, &args) else {
         return;
     };
-    let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_args(scope, &args) else {
+    let Some((runtime_ptr, handle)) = receiver.after_string_conversion(scope, &args, 1) else {
         rv.set_null();
         return;
     };
@@ -34,15 +35,20 @@ pub(in crate::native_bridge) fn node_create_element_callback<'s>(
         return;
     }
     let runtime = unsafe { &*runtime_ptr };
-    if !node_is_document(runtime, handle) {
+    let Some(html_document) = runtime
+        .dom_host()
+        .node(handle)
+        .and_then(moli_dom::native::Node::as_document)
+        .map(|document| document.is_html_document())
+    else {
         rv.set_null();
         return;
-    }
+    };
     let Some(options) = flatten_create_element_options(parsed.options, scope, runtime_ptr, handle)
     else {
         return;
     };
-    if !is_html_document(runtime, handle) {
+    if !html_document {
         let namespace = runtime
             .dom_host()
             .document_content_type_for_handle(handle)
@@ -69,7 +75,8 @@ pub(in crate::native_bridge) fn node_create_element_callback<'s>(
         );
         return;
     }
-    let local_name = parsed.local_name.to_ascii_lowercase();
+    let mut local_name = parsed.local_name;
+    local_name.make_ascii_lowercase();
     match create_element_wrapper_for_document(
         scope,
         args.this(),
@@ -90,7 +97,8 @@ pub(in crate::native_bridge) fn node_create_element_ns_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(kind) = detached_document_receiver_kind(scope, &args) {
+    let receiver = ConstructionReceiver::resolve(scope, &args);
+    if let ConstructionReceiver::Detached(kind) = receiver {
         match kind {
             DetachedDocumentReceiverKind::Html => {
                 detached_create_html_element_ns_method_callback(scope, args, rv)
@@ -104,7 +112,7 @@ pub(in crate::native_bridge) fn node_create_element_ns_callback<'s>(
     let Some(parsed) = webidl::parse_args::<DocumentCreateElementNsArgs>(scope, &args) else {
         return;
     };
-    let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_args(scope, &args) else {
+    let Some((runtime_ptr, handle)) = receiver.after_string_conversion(scope, &args, 2) else {
         rv.set_null();
         return;
     };
