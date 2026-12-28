@@ -5409,3 +5409,35 @@ fn exec_command_lists_use_first_paragraph_direction_for_markers() {
 "#).unwrap();
     assert_eq!(result, "[]");
 }
+
+#[test]
+fn exec_command_insert_paragraph_wraps_inline_styled_paragraphs_in_divs() {
+    let mut vm = new_parsed_test_vm(
+        "https://paragraph-inline-block.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const host = document.querySelector("div");
+  host.focus();
+  document.execCommand("defaultParagraphSeparator", false, "p");
+  for (const [tag, display] of [["p", "inline"], ["div", "inline-block"]]) {
+    const wrap = text => '<' + tag + ' style="display:' + display + '">' + text + '</' + tag + '>';
+    for (const offset of [0, 1, 2]) {
+      host.innerHTML = "<p>before</p>" + wrap("ab") + "<p>after</p>";
+      const before = host.firstChild, after = host.lastChild;
+      getSelection().collapse(host.children[1].firstChild, offset);
+      const left = wrap("ab".slice(0, offset) || "<br>");
+      const right = wrap("ab".slice(offset) || "<br>");
+      if (!document.execCommand("insertParagraph") || before !== host.firstChild || after !== host.lastChild ||
+          host.innerHTML !== "<p>before</p><div>" + left + "</div><div>" + right + "</div><p>after</p>")
+        return [tag, offset, host.innerHTML].join(" ");
+      if (!host.children[2].firstChild.contains(getSelection().anchorNode))
+        return "caret outside continuation at " + offset;
+    }
+  }
+  return "ok";
+})()
+"#).expect("a split inline paragraph should get a block wrapper");
+    assert_eq!(result, "ok");
+}
