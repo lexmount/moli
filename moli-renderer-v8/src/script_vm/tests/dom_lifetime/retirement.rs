@@ -276,6 +276,7 @@ fn oilpan_first_text_receives_no_id_until_observed_and_keeps_real_tree_order() {
         assert_eq!(pending, 0);
         let pages = host.oilpan_active_pages_for_test();
         let count = old.nodes().len();
+        let before = crate::script_vm::moli_dom_memory_counters(host);
         parse.parse(|| {
             assert!(ParserFragment::build(
                 host.dom_host_mut(),
@@ -304,7 +305,10 @@ fn oilpan_first_text_receives_no_id_until_observed_and_keeps_real_tree_order() {
         assert_eq!(dom.nodes().len(), count + 7);
         assert_eq!(dom.indexed_nodes().count(), count + 4);
         assert_eq!(dom.nodes().next().unwrap().id(), dom.document_node_id());
-        assert_eq!(dom.unissued_text_stats(), (3, 16));
+        let after = crate::script_vm::moli_dom_memory_counters(host);
+        assert_eq!(after.text_node_count, before.text_node_count + 3);
+        assert_eq!(after.text_bytes, before.text_bytes + 16);
+        assert_eq!(host.oilpan_number_counts_for_test(), expected);
         assert_eq!(host.oilpan_active_pages_for_test(), pages);
         assert!(dom.node(DomHandle::new(high)).is_none());
         let mut forward = dom.nodes();
@@ -387,6 +391,7 @@ fn oilpan_first_text_receives_no_id_until_observed_and_keeps_real_tree_order() {
 fn oilpan_snapshot_never_reanimates_unissued_text_after_gc_before_reap() {
     let mut vm = detached_vm();
     collect_at_boundary(&mut vm);
+    let before = vm.moli_memory_counters().dom;
     vm.eval(
         r#"globalThis.batch = Array.from({length: 128}, () => {
         const box = document.createElement("div");
@@ -416,7 +421,10 @@ fn oilpan_snapshot_never_reanimates_unissued_text_after_gc_before_reap() {
         let host = vm._context_host.borrow();
         let dom = host.dom_host().dom();
         let live = dom.nodes().len();
-        let (survivors, bytes) = dom.unissued_text_stats();
+        let visible = crate::script_vm::moli_dom_memory_counters(&host);
+        let survivors = visible.text_node_count - before.text_node_count;
+        let bytes = visible.text_bytes - before.text_bytes;
+        assert_eq!(visible.node_count, live);
         assert!(survivors < pending);
         assert_eq!(bytes, survivors * 7);
         assert_eq!(dom.len(), high);
@@ -576,6 +584,7 @@ fn oilpan_snapshot_with_open_parser_and_unwind_preserves_each_publication() {
         let document = host.document_handle();
         let parse = host.fragment_nodes(document);
         let root = host.dom_host_mut().create_document_fragment();
+        let before = crate::script_vm::moli_dom_memory_counters(host);
         let mut first = None;
         let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             parse.parse(|| {
@@ -595,7 +604,10 @@ fn oilpan_snapshot_with_open_parser_and_unwind_preserves_each_publication() {
         let old = first.first_child(root).unwrap();
         let first_id = first.first_child(old).unwrap();
         let dom = host.dom_host().dom();
-        assert_eq!(dom.unissued_text_stats(), (1, 1));
+        let mixed = crate::script_vm::moli_dom_memory_counters(host);
+        assert_eq!(mixed.text_node_count, before.text_node_count + 2);
+        assert_eq!(mixed.text_bytes, before.text_bytes + 2);
+        assert_eq!(host.oilpan_number_counts_for_test().1, 1);
         let second = dom.clone();
         assert_eq!(second.text_content(root).as_deref(), Some("ab"));
         assert_eq!(first.text_content(root).as_deref(), Some("a"));
@@ -606,7 +618,10 @@ fn oilpan_snapshot_with_open_parser_and_unwind_preserves_each_publication() {
         assert!(first.node(new_text).is_none());
         assert_eq!(second.len(), first.len() + 2);
         assert_eq!(dom.nodes().len(), second.nodes().len());
-        assert_eq!(dom.unissued_text_stats(), (0, 0));
+        let published = crate::script_vm::moli_dom_memory_counters(host);
+        assert_eq!(published.text_node_count, mixed.text_node_count);
+        assert_eq!(published.text_bytes, mixed.text_bytes);
+        assert_eq!(host.oilpan_number_counts_for_test().1, 0);
         let fresh = host.dom_host_mut().create_text_node("outside");
         assert_eq!(fresh.index(), second.len());
         Ok(())

@@ -84,7 +84,7 @@ impl Clone for NativeNodeStorage {
         // Publish before taking a snapshot-cache or page lock. A complete
         // value snapshot, unlike a borrowed walk, needs every surviving ID.
         if let Some(live) = &self.live {
-            live.export_texts();
+            live.export_pending();
         }
         let len = self.len();
         let (chunks, pending) = match &self.live {
@@ -299,9 +299,9 @@ impl<'a> NativeDomNodes<'a> {
         let live = self.storage.live.as_ref().expect("live tail");
         if reverse {
             // A reverse traversal needs the last issued number first.
-            live.export_texts();
+            live.export_pending();
             self.tail = None;
-        } else if live.numbers.issued() == self.back && !live.export_next_text(cursor) {
+        } else if live.numbers.issued() == self.back && !live.export_next_pending(cursor) {
             self.tail = None;
         }
         let end = live.numbers.issued();
@@ -326,7 +326,7 @@ impl<'a> NativeDomNodes<'a> {
             .map_or(0, |dead| dead.len());
         let tail = self.tail.map_or(0, |_| {
             let live = self.storage.live.as_ref().expect("live tail");
-            live.numbers.issued() - self.back + live.readable_texts()
+            live.numbers.issued() - self.back + live.readable_pending()
         });
         self.remaining + tail - cleared
     }
@@ -529,16 +529,6 @@ impl NativeDom {
         range
             .map(NativeNodeId::new)
             .filter(|&id| self.node(id).is_some_and(|node| !node.id_was_deferred()))
-    }
-
-    /// Counts and bytes for text outside the index. No transient root,
-    /// ID assignment or wrapper is needed for memory diagnostics.
-    #[doc(hidden)]
-    pub fn unissued_text_stats(&self) -> (usize, usize) {
-        self.nodes
-            .live
-            .as_ref()
-            .map_or((0, 0), |live| live.unissued_text_stats())
     }
 
     pub fn is_empty(&self) -> bool {

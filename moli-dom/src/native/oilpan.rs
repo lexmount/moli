@@ -53,10 +53,9 @@ pub type FragmentBuild<'a> = dyn FnMut(&mut dyn FragmentCursor) + 'a;
 /// Only scalar IDs and function pointers can escape into ordinary DOM values.
 pub struct NodeHeap {
     pub numbers: fn(u64) -> Arc<LiveNumbers>,
-    pub export_texts: fn(u64),
-    pub export_next_text: fn(u64, &mut usize) -> bool,
-    pub readable_texts: fn(u64) -> usize,
-    pub unissued_text_stats: fn(u64) -> (usize, usize),
+    pub export_pending: fn(u64),
+    pub export_next_pending: fn(u64, &mut usize) -> bool,
+    pub readable_pending: fn(u64) -> usize,
     pub lookup: fn(u64, Id) -> *mut Node,
     pub insert: fn(u64, Node),
     pub build_fragment: fn(u64, Id, &mut FragmentBuild<'_>),
@@ -285,28 +284,21 @@ impl Live {
         }
     }
 
-    pub(super) fn export_texts(&self) {
+    pub(super) fn export_pending(&self) {
         if self.numbers.unissued() != 0 {
-            (self.owner.api.export_texts)(self.owner.key);
+            (self.owner.api.export_pending)(self.owner.key);
         }
     }
 
-    pub(super) fn export_next_text(&self, cursor: &mut usize) -> bool {
-        self.numbers.unissued() != 0 && (self.owner.api.export_next_text)(self.owner.key, cursor)
+    pub(super) fn export_next_pending(&self, cursor: &mut usize) -> bool {
+        self.numbers.unissued() != 0 && (self.owner.api.export_next_pending)(self.owner.key, cursor)
     }
 
-    pub(super) fn readable_texts(&self) -> usize {
+    pub(super) fn readable_pending(&self) -> usize {
         if self.numbers.unissued() == 0 {
             return 0;
         }
-        (self.owner.api.readable_texts)(self.owner.key)
-    }
-
-    pub(super) fn unissued_text_stats(&self) -> (usize, usize) {
-        if self.numbers.unissued() == 0 {
-            return (0, 0);
-        }
-        (self.owner.api.unissued_text_stats)(self.owner.key)
+        (self.owner.api.readable_pending)(self.owner.key)
     }
 
     pub(super) fn changed(&mut self, index: usize) {

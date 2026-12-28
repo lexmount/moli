@@ -114,29 +114,10 @@ impl Arena {
         Some(id)
     }
 
-    pub(super) fn unissued_text_stats(&self) -> (usize, usize) {
-        let mut count = 0;
-        let mut bytes = 0;
-        for &page in &self.pending_pages {
-            let block = self.blocks[page].as_ref().unwrap();
-            for parent in members(page, block.unissued) {
-                let Some(source) = self.lookup(parent) else {
-                    continue;
-                };
-                // SAFETY: No allocation, script or mutation between the
-                // weak read and the end of this borrowed inspection.
-                let text = unsafe { source.as_ref().edge(Link::First).get() }.unwrap();
-                count += 1;
-                bytes += unsafe { &*text.payload.get() }.data_value().unwrap().len();
-            }
-        }
-        (count, bytes)
-    }
-
     /// An iterator over all nodes may stop after any one result. Never
     /// issue an entire page just to yield a single item. Empty entries
     /// stay in the cursor list until the next exclusive maintenance pass.
-    pub(super) fn export_next_text(&mut self, cursor: &mut usize) -> bool {
+    pub(super) fn export_next_pending(&mut self, cursor: &mut usize) -> bool {
         while let Some(&page) = self.pending_pages.get(*cursor / PAGE) {
             let offset = *cursor % PAGE;
             let word = offset / 64;
@@ -158,8 +139,8 @@ impl Arena {
         false
     }
 
-    pub(super) fn export_texts(&mut self) {
+    pub(super) fn export_pending(&mut self) {
         let mut cursor = 0;
-        while self.numbers.unissued() != 0 && self.export_next_text(&mut cursor) {}
+        while self.numbers.unissued() != 0 && self.export_next_pending(&mut cursor) {}
     }
 }

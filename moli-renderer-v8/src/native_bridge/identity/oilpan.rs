@@ -694,11 +694,10 @@ fn with_arena<T>(key: u64, op: impl FnOnce(&mut Arena) -> T) -> T {
 }
 
 static API: NodeHeap = NodeHeap {
-    unissued_text_stats: |key| with_arena(key, |arena| arena.unissued_text_stats()),
     numbers: |key| with_arena(key, |arena| arena.numbers.clone()),
-    export_texts: |key| with_arena(key, Arena::export_texts),
-    export_next_text: |key, cursor| with_arena(key, |arena| arena.export_next_text(cursor)),
-    readable_texts: |key| {
+    export_pending: |key| with_arena(key, Arena::export_pending),
+    export_next_pending: |key, cursor| with_arena(key, |arena| arena.export_next_pending(cursor)),
+    readable_pending: |key| {
         with_arena(key, |arena| {
             arena.pending_clears();
             arena.numbers.unissued() - arena.observed_unissued_dead
