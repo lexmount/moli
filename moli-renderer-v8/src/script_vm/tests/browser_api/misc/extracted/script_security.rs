@@ -377,7 +377,7 @@ fn runtime_evaluate_code_generation_policy_matches_inspector_scope() {
 }
 #[test]
 fn webassembly_compile_obeys_document_csp_wasm_eval() {
-    let mut vm = new_storage_test_vm("https://wasm-csp.test/");
+    let mut vm = new_storage_html_test_vm("https://wasm-csp.test/");
     let result = vm
         .eval(
             r#"
@@ -385,7 +385,7 @@ fn webassembly_compile_obeys_document_csp_wasm_eval() {
               const meta = document.createElement("meta");
               meta.setAttribute("http-equiv", "Content-Security-Policy");
               meta.setAttribute("content", "script-src 'self' 'unsafe-inline'");
-              (document.head || document.documentElement || document).appendChild(meta);
+              document.head.appendChild(meta);
 
               const events = [];
               self.addEventListener("securitypolicyviolation", event => {
@@ -428,7 +428,7 @@ fn webassembly_compile_obeys_document_csp_wasm_eval() {
 }
 #[test]
 fn document_csp_violation_event_survives_mutated_event_globals() {
-    let mut vm = new_storage_test_vm("https://wasm-csp-mutated-event.test/");
+    let mut vm = new_storage_html_test_vm("https://wasm-csp-mutated-event.test/");
     let result = vm
         .eval(
             r#"
@@ -444,7 +444,7 @@ fn document_csp_violation_event_survives_mutated_event_globals() {
               const meta = document.createElement("meta");
               meta.setAttribute("http-equiv", "Content-Security-Policy");
               meta.setAttribute("content", "script-src 'self' 'unsafe-inline'");
-              (document.head || document.documentElement || document).appendChild(meta);
+              document.head.appendChild(meta);
 
               const events = [];
               self.addEventListener("securitypolicyviolation", event => {
@@ -530,7 +530,7 @@ fn document_csp_report_only_wasm_eval_dispatches_without_blocking() {
 }
 #[test]
 fn webassembly_compile_allows_wasm_unsafe_eval_source() {
-    let mut vm = new_storage_test_vm("https://wasm-csp-allowed.test/");
+    let mut vm = new_storage_html_test_vm("https://wasm-csp-allowed.test/");
     let result = vm
         .eval(
             r#"
@@ -541,7 +541,7 @@ fn webassembly_compile_allows_wasm_unsafe_eval_source() {
                 "content",
                 "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'"
               );
-              (document.head || document.documentElement || document).appendChild(meta);
+              document.head.appendChild(meta);
 
               const events = [];
               self.addEventListener("securitypolicyviolation", () => events.push("event"));

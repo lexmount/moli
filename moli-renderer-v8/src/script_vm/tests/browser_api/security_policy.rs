@@ -557,6 +557,78 @@ fn inline_style_csp_checks_inert_documents_before_cssom_mutation() {
 }
 
 #[test]
+fn iframe_meta_csp_starts_in_the_document_head_and_survives_removal() {
+    let mut vm = new_storage_html_test_vm("https://meta-csp-child.test/");
+    let result = vm
+        .eval(r#"(() => {
+            const runScript = (realm) => {
+                realm.__cspScriptRan = false;
+                const script = realm.document.createElement("script");
+                script.textContent = "window.__cspScriptRan = true";
+                realm.document.body.appendChild(script);
+                script.remove();
+                return realm.__cspScriptRan;
+            };
+            const frame = document.createElement('iframe');
+            document.body.appendChild(frame);
+            const owner = frame.contentWindow;
+            const doc = owner.document;
+            const meta = doc.createElement('meta');
+            meta.httpEquiv = 'Content-Security-Policy';
+            meta.content = "script-src 'none'";
+            const host = doc.createElement('div');
+            doc.body.appendChild(host);
+            const shadow = host.attachShadow({mode: 'open'});
+            const results = [];
+            for (const parent of [doc.createDocumentFragment(), doc.createElement('head'), doc.body, shadow.appendChild(doc.createElement('head'))]) {
+                parent.appendChild(meta);
+                results.push(runScript(owner));
+            }
+            const container = doc.createElement('span');
+            container.appendChild(meta);
+            doc.head.appendChild(container);
+            results.push(runScript(owner));
+            meta.remove();
+            results.push(runScript(owner));
+            results.push(runScript(window));
+            return JSON.stringify(results);
+        })()"#)
+        .unwrap();
+    assert_eq!(result, "[true,true,true,true,false,false,true]");
+}
+
+#[test]
+fn inserted_meta_policy_precedes_inline_style_checks_for_the_whole_batch() {
+    let mut vm = new_parsed_test_vm(
+        "https://inserted-meta-policy.test/",
+        "<!doctype html><head></head><body></body>",
+    );
+    vm.eval(
+        r#"
+        document.head.innerHTML =
+            '<title style="color:red">title</title>' +
+            '<meta http-equiv="Content-Security-Policy" content="style-src \'none\'">';
+    "#,
+    )
+    .unwrap();
+    let host = vm._context_host.borrow();
+    let title = host
+        .dom_host()
+        .dom()
+        .nodes()
+        .find(|node| node.is_html_element_named("title"))
+        .unwrap();
+    assert!(
+        title
+            .as_element()
+            .unwrap()
+            .find_attribute("style")
+            .unwrap()
+            .style_is_blocked()
+    );
+}
+
+#[test]
 fn inline_style_csp_blocks_cascade_preserves_text_and_targets_source_elements() {
     let mut vm = new_storage_test_vm("https://inline-style-csp.test/page.html");
     let policies = [

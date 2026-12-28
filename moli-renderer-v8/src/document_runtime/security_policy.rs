@@ -1845,16 +1845,16 @@ impl DocumentRuntime {
     }
 
     pub(crate) fn process_connected_meta_content_security_policies(&self, roots: &[DomHandle]) {
-        let mut stack = Vec::new();
-        for &root in roots {
+        let mut stack = smallvec::SmallVec::<[_; 8]>::new();
+        for root in self.dom_host.dom().root_refs(roots) {
             stack.push(root);
-            while let Some(handle) = stack.pop() {
-                if self.dom_host.is_html_element_named(handle, "meta")
-                    && let Some(document) = self.dom_host.owner_document_handle(handle)
+            while let Some(node) = stack.pop() {
+                if node.value().is_html_element_named("meta")
+                    && let Some(document) = node.owner_document()
                 {
-                    self.process_meta_content_security_policy_handle(document, handle);
+                    self.process_meta_content_security_policy_node(document.id(), node);
                 }
-                stack.extend(self.dom_host.child_handles(handle));
+                stack.extend(node.children());
             }
         }
     }
@@ -1868,20 +1868,26 @@ impl DocumentRuntime {
         document_handle: DomHandle,
         handle: DomHandle,
     ) {
-        if self.dom_host.owner_document_handle(handle) != Some(document_handle)
-            || self
-                .processed_meta_content_security_policy_handles
-                .borrow()
-                .contains(&(document_handle, handle))
+        if let Some(node) = self.dom_host.dom().node_ref(handle) {
+            self.process_meta_content_security_policy_node(document_handle, node);
+        }
+    }
+
+    fn process_meta_content_security_policy_node(
+        &self,
+        document_handle: DomHandle,
+        node: moli_dom::native::NodeRef<'_>,
+    ) {
+        let handle = node.id();
+        if self
+            .processed_meta_content_security_policy_handles
+            .borrow()
+            .contains(&(document_handle, handle))
         {
             return;
         }
         let policy = {
-            let Some(element) = self
-                .dom_host
-                .node(handle)
-                .and_then(|node| node.as_element())
-            else {
+            let Some(element) = node.value().as_element() else {
                 return;
             };
             if element.namespace() != "http://www.w3.org/1999/xhtml"
@@ -1892,11 +1898,28 @@ impl DocumentRuntime {
             {
                 return;
             }
-            element
-                .attribute("content")
-                .map(str::trim_ascii)
-                .filter(|content| !content.is_empty())
-                .map(str::to_owned)
+            let Some(content) = element.attribute("content") else {
+                return;
+            };
+            // A meta element is delivered in its document's head. A detached
+            // head, a shadow tree and the body must not consume the one-time
+            // delivery. Follow light-tree parents all the way to the owning
+            // Document, including documents without a browsing context.
+            let mut in_head = false;
+            let mut current = node;
+            while let Some(parent) = current.parent() {
+                in_head |= parent.value().is_html_element_named("head");
+                current = parent;
+            }
+            if !in_head
+                || current.id() != document_handle
+                || !current.value().is_document()
+                || node.value().owner_document() != Some(document_handle)
+            {
+                return;
+            }
+            let content = content.trim_ascii();
+            (!content.is_empty()).then(|| content.to_owned())
         };
         if !self
             .processed_meta_content_security_policy_handles
@@ -2560,6 +2583,48 @@ mod tests {
     }
 
     #[test]
+    fn meta_policy_is_first_delivered_under_a_document_head() {
+        let mut runtime = runtime_for_html("<!doctype html><head></head><body></body>");
+        let document = runtime.document_handle();
+        let head = runtime.dom_host().document_head_handle().unwrap();
+        let body = runtime.dom_host().document_body_handle().unwrap();
+        let detached = runtime.dom_host_mut().create_element("head");
+        let meta = runtime.dom_host_mut().create_element("meta");
+        assert!(runtime.dom_host_mut().set_attribute(
+            meta,
+            "http-equiv",
+            "Content-Security-Policy"
+        ));
+        assert!(
+            runtime
+                .dom_host_mut()
+                .set_attribute(meta, "content", "img-src 'none'")
+        );
+        for parent in [detached, body] {
+            assert!(runtime.dom_host_mut().append_child(parent, meta));
+            runtime.process_connected_meta_content_security_policies(&[parent]);
+            assert!(
+                runtime
+                    .meta_content_security_policies_for_document(document)
+                    .is_empty()
+            );
+        }
+        assert!(
+            runtime
+                .dom_host_mut()
+                .set_attribute(meta, "content", "style-src 'none'")
+        );
+        let container = runtime.dom_host_mut().create_element("div");
+        assert!(runtime.dom_host_mut().append_child(container, meta));
+        assert!(runtime.dom_host_mut().append_child(head, container));
+        runtime.process_connected_meta_content_security_policies(&[container]);
+        assert!(runtime.dom_host_mut().append_child(body, meta));
+        let policies = runtime.meta_content_security_policies_for_document(document);
+        assert_eq!(policies.len(), 1);
+        assert_eq!(policies[0].as_str(), "style-src 'none'");
+    }
+
+    #[test]
     fn delivered_meta_csp_policy_ignores_later_content_attribute_changes() {
         let mut runtime = runtime_for_html(
             r#"<!doctype html>
@@ -2619,11 +2684,11 @@ mod tests {
             "content",
             "require-trusted-types-for 'script'"
         ));
-        assert!(
-            runtime
-                .dom_host_mut()
-                .append_child(child_document, child_meta)
-        );
+        let html = runtime.dom_host_mut().create_element("html");
+        let head = runtime.dom_host_mut().create_element("head");
+        assert!(runtime.dom_host_mut().append_child(child_document, html));
+        assert!(runtime.dom_host_mut().append_child(html, head));
+        assert!(runtime.dom_host_mut().append_child(head, child_meta));
         let reporting_endpoints = ContentSecurityPolicyReportingEndpoints::default();
 
         assert!(
@@ -2694,11 +2759,11 @@ mod tests {
             "content",
             "img-src 'none'; report-to csp; report-uri /ignored-meta-report"
         ));
-        assert!(
-            runtime
-                .dom_host_mut()
-                .append_child(child_document, child_meta)
-        );
+        let html = runtime.dom_host_mut().create_element("html");
+        let head = runtime.dom_host_mut().create_element("head");
+        assert!(runtime.dom_host_mut().append_child(child_document, html));
+        assert!(runtime.dom_host_mut().append_child(html, head));
+        assert!(runtime.dom_host_mut().append_child(head, child_meta));
 
         let child_url = Url::parse("https://child.example.test/page").unwrap();
         let request_url = child_url.join("image.png").unwrap();
