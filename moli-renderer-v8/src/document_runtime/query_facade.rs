@@ -21,11 +21,20 @@ impl DocumentRuntime {
         root: Option<DomHandle>,
         selector: &str,
     ) -> Result<Option<DomHandle>, SelectorError> {
+        self.map_query_selector(root, selector, |node| node.id())
+    }
+
+    pub(crate) fn map_query_selector<R>(
+        &self,
+        root: Option<DomHandle>,
+        selector: &str,
+        map: impl FnOnce(moli_dom::native::NodeRef<'_>) -> R,
+    ) -> Result<Option<R>, SelectorError> {
         self.selector_debug.record_query_selector();
         trace_hot_selector_api("querySelector", root, selector);
         let root = root.unwrap_or_else(|| self.document_handle());
         self.selector_engine
-            .query_selector_in_host(&self.dom_host, root, selector)
+            .map_selector_in_host(&self.dom_host, root, selector, map)
     }
 
     pub(crate) fn query_selector_all(

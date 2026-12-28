@@ -47,13 +47,16 @@ pub(in crate::stylo) struct QueryNode<'a> {
 
 impl fmt::Debug for QueryNode<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "QueryNode({})", self.handle().index())
+        match self.position.existing_id() {
+            Some(id) => write!(f, "QueryNode({})", id.index()),
+            None => f.write_str("QueryNode(unissued)"),
+        }
     }
 }
 
 impl PartialEq for QueryNode<'_> {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self.host, other.host) && self.handle() == other.handle()
+        std::ptr::eq(self.host, other.host) && self.position.same_node(other.position)
     }
 }
 
@@ -62,7 +65,7 @@ impl Eq for QueryNode<'_> {}
 impl Hash for QueryNode<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         std::ptr::hash(self.host, state);
-        self.handle().hash(state);
+        self.opaque_ptr().hash(state);
     }
 }
 
@@ -97,14 +100,13 @@ impl<'a> QueryNode<'a> {
     }
 
     pub(super) fn as_element(self) -> Option<QueryElement<'a>> {
-        self.position
-            .value()
-            .is_element()
-            .then_some(QueryElement(self))
+        self.position.is_element().then_some(QueryElement(self))
     }
 
     fn opaque_ptr(self) -> NonNull<()> {
-        NonNull::from(self.position.value()).cast()
+        // Both adapters must use this same key for :scope and sibling caches.
+        // QueryNode equality and hashing also account for the owning host.
+        self.position.opaque_identity()
     }
 }
 
@@ -137,7 +139,7 @@ impl<'a> TDocument for QueryDocument<'a> {
     fn is_html_document(&self) -> bool {
         self.0
             .position
-            .value()
+            .data()
             .as_document()
             .is_some_and(|document| document.is_html_document())
     }
@@ -145,7 +147,7 @@ impl<'a> TDocument for QueryDocument<'a> {
     fn quirks_mode(&self) -> QuirksMode {
         self.0
             .position
-            .value()
+            .data()
             .as_document()
             .map(|document| document.quirks_mode())
             .unwrap_or(QuirksMode::NoQuirks)
@@ -193,7 +195,7 @@ impl<'a> TNode for QueryNode<'a> {
     }
 
     fn is_in_document(&self) -> bool {
-        self.position.value().flags().in_document_tree()
+        self.position.flags().in_document_tree()
     }
 
     fn traversal_parent(&self) -> Option<Self::ConcreteElement> {
@@ -218,14 +220,15 @@ impl<'a> TNode for QueryNode<'a> {
 
     fn as_document(&self) -> Option<Self::ConcreteDocument> {
         self.position
-            .value()
-            .is_document()
-            .then_some(QueryDocument(*self))
+            .data()
+            .as_document()
+            .map(|_| QueryDocument(*self))
     }
 
     fn as_shadow_root(&self) -> Option<Self::ConcreteShadowRoot> {
+        // Registered roots and their hosts already have stable IDs.
         self.host
-            .is_shadow_root(self.handle())
+            .is_shadow_root(self.position.existing_id()?)
             .then_some(QueryShadowRoot(*self))
     }
 }
