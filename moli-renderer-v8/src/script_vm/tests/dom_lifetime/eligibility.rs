@@ -96,3 +96,48 @@ async fn oilpan_queued_toggle_only_keeps_its_own_target_alive() {
         "true"
     );
 }
+
+#[test]
+fn adopted_ordinary_nodes_release_document_facades_and_registry_entries() {
+    let mut vm = detached_vm();
+    vm.eval("void document.implementation; void customElements")
+        .unwrap();
+    let registrations = |vm: &ScriptVm| {
+        vm._context_host
+            .borrow()
+            .custom_element_registry_associations_in_order()
+            .count()
+    };
+    let initial = registrations(&vm);
+    let baseline = live_nodes(&vm);
+    vm.eval(
+        r#"(() => {
+        const d = document.implementation.createHTMLDocument("source");
+        const tree = d.body.appendChild(d.createElement("div"));
+        const leaf = tree.appendChild(d.createElement("i"));
+        leaf.marker = 42;
+        globalThis.refs = [d, tree, leaf].map(node => new WeakRef(node));
+        globalThis.held = document.adoptNode(tree);
+    })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"[
+        held.ownerDocument === document, held.firstChild.ownerDocument === document,
+        held.customElementRegistry === customElements, held.firstChild.marker
+    ].join()"#
+        )
+        .unwrap(),
+        "true,true,true,42"
+    );
+    vm.eval("held = null").unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval("refs.map(r=>!!r.deref()).join()").unwrap(),
+        "false,false,false"
+    );
+    assert_eq!(registrations(&vm), initial);
+    assert_eq!(live_nodes(&vm), baseline);
+}

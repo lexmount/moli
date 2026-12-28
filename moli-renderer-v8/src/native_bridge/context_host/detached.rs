@@ -30,8 +30,21 @@ impl PageScriptHost {
     // locked. Inspect host metadata only. Hover matching requires a
     // connected node, so there is no hover root here.
     pub(in crate::native_bridge) fn oilpan_detached_owner(&self, node: DomHandle) -> bool {
+        use crate::custom_elements::{CustomElementRegistryAssociation, CustomElementRegistryKey};
+        // Adoption can leave an ordinary node explicitly associated with
+        // the page's registry. The association records lookup order, not an
+        // upgrade candidate. Keep scoped and child registries conservative.
         self.custom_element_registry_associations
-            .contains_key(&node)
+            .get(&node)
+            .is_some_and(|association| {
+                !matches!(
+                    association,
+                    CustomElementRegistryAssociation::Null
+                        | CustomElementRegistryAssociation::Registry(
+                            CustomElementRegistryKey::Global
+                        )
+                )
+            })
             || self.dom_host().shadow_root_handle(node).is_some()
     }
 
@@ -134,9 +147,23 @@ impl PageScriptHost {
             self.form_past_named_items
                 .retain(|(form, _), item| !dead.contains(*form) && !dead.contains(*item));
         }
+        // An adopted node can outlive its original Document. Remove its
+        // ordered registration independently of the factory document set.
+        let associations = &mut self.custom_element_registry_associations;
+        if !associations.is_empty() {
+            if associations.capacity() <= dead.len() {
+                associations.retain(|&node, _| !dead.contains(node));
+            } else {
+                for id in dead.ids() {
+                    associations.remove(&id);
+                }
+            }
+            if associations.capacity() > 1024 && associations.len() < associations.capacity() / 4 {
+                associations.shrink_to_fit();
+            }
+        }
         if self.bridge.identity.has_inert_html_documents() {
             for id in dead.ids() {
-                self.custom_element_registry_associations.remove(&id);
                 if self.bridge.identity.forget_inert_html_document(id) {
                     self.forget_inert_document_execution_context(id);
                     self.dom_host_mut().forget_retired_document(id);
