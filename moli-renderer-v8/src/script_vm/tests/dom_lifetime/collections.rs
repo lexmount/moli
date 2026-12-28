@@ -1115,3 +1115,91 @@ fn oilpan_cold_relations_and_child_lists_use_their_own_intrinsic_prototypes() {
         assert_eq!(eval(&mut vm, "checkColdViews()").unwrap(), "ok");
     }
 }
+
+#[test]
+fn oilpan_primary_child_lists_survive_interleaved_views_and_isolated_retirement() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"document.body.innerHTML = '<section id="a">one<i></i></section>' +
+            '<section id="b">two<i></i></section>'"#,
+    )
+    .unwrap();
+    let install = r#"(() => {
+        const records = new Map();
+        globalThis.installMixedViews = (name, world, elementsFirst) => {
+            const root = document.getElementById(name);
+            const tag = root.getElementsByTagName('i');
+            const first = elementsFirst ? root.children : root.childNodes;
+            const classes = root.getElementsByClassName('item');
+            const second = elementsFirst ? root.childNodes : root.children;
+            const elements = elementsFirst ? first : second;
+            const nodes = elementsFirst ? second : first;
+            if (elements.marker || nodes.marker) return false;
+            const lists = [elements, nodes, tag, classes];
+            for (let i = 0; i < lists.length; ++i) lists[i].marker = world + i;
+            records.set(name, lists.map(list => new WeakRef(list)));
+            for (let i = 0; i < 32; ++i) root.getElementsByClassName('other' + i);
+            root.dataset.key = name;
+            return true;
+        };
+        globalThis.verifyMixedViews = (world, changed) => {
+            for (const [name, refs] of records) {
+                const root = document.getElementById(name);
+                const current = [root.children, root.childNodes,
+                    root.getElementsByTagName('i'), root.getElementsByClassName('item')];
+                if (!current.every((list, i) => list === refs[i].deref() &&
+                    list.marker === world + i)) return false;
+                const [elements, nodes, tag, classes] = current;
+                if (elements.length !== 1 + changed || nodes.length !== 2 + changed ||
+                    elements[0] !== tag[0] || elements[0] !== nodes.item(1) ||
+                    tag.length !== 1 + changed || classes.length !== changed) return false;
+                if (changed && (classes[0] !== elements[1] || nodes[2] !== tag.item(1))) return false;
+            }
+            return true;
+        };
+    })()"#;
+    vm.eval(install).unwrap();
+    assert_eq!(
+        vm.eval("installMixedViews('a', 'main', true)").unwrap(),
+        "true"
+    );
+    let world = vm.create_isolated_world("mixed-views", false).unwrap();
+    vm.eval_in_isolated_context(world, install).unwrap();
+    assert_eq!(
+        vm.eval_in_isolated_context(
+            world,
+            "installMixedViews('a', 'other', false) && installMixedViews('b', 'other', true)"
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        vm.eval("installMixedViews('b', 'main', false)").unwrap(),
+        "true"
+    );
+    collect_at_boundary(&mut vm);
+    assert_eq!(vm.eval("verifyMixedViews('main', 0)").unwrap(), "true");
+    assert_eq!(
+        vm.eval_in_isolated_context(world, "verifyMixedViews('other', 0)")
+            .unwrap(),
+        "true"
+    );
+    vm.eval_in_isolated_context(
+        world,
+        r#"['a', 'b'].forEach(name => {
+        const child = document.createElement('i');
+        child.className = 'item';
+        document.getElementById(name).appendChild(child);
+    })"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval_in_isolated_context(world, "verifyMixedViews('other', 1)")
+            .unwrap(),
+        "true"
+    );
+    vm.destroy_isolated_world_context(world);
+    collect_at_boundary(&mut vm);
+    assert_eq!(vm.eval("verifyMixedViews('main', 1)").unwrap(), "true");
+}

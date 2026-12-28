@@ -122,29 +122,20 @@ impl HeapNode {
         &self,
         mut visit: impl FnMut(&Arc<LiveCollectionDescriptor>, &TracedObject),
     ) {
-        let _: Option<()> = self.find_child_list(|list, view| {
-            visit(list.descriptor(), view);
-            None
-        });
+        self.for_each_child_list(|list, wrapper| visit(list.descriptor(), wrapper));
     }
 
-    fn find_child_list<T>(
-        &self,
-        mut find: impl FnMut(&ChildList, &TracedObject) -> Option<T>,
-    ) -> Option<T> {
+    fn for_each_child_list(&self, mut visit: impl FnMut(&ChildList, &TracedObject)) {
         // SAFETY: The owner is on the stack throughout this synchronous
         // traversal. No script, managed allocation or edge mutation is permitted.
         let mut link = unsafe { UnsafePtr::new(&self.edges.lock().views) };
         while let Some(ptr) = link {
             let view = unsafe { ptr.as_ref() };
-            if let Some(list) = &view.child_list
-                && let Some(result) = find(list, &view.wrapper)
-            {
-                return Some(result);
+            if let Some(list) = &view.child_list {
+                visit(list, &view.wrapper);
             }
             link = unsafe { UnsafePtr::new(&*view.next.lock()) };
         }
-        None
     }
 }
 
@@ -172,20 +163,30 @@ impl InlineWrappers {
 }
 
 impl HeapNode {
+    #[inline]
     pub(super) fn cached_child<'s>(
         &self,
         scope: &v8::PinScope<'s, '_>,
         kind: LiveCollectionQueryKind,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        // Each primary owner has at most one list of each kind. A hit
-        // needs neither the next link's lock nor any older cached views.
-        self.find_child_list(|list, view| {
-            if list.kind == kind {
-                view.get(scope)
-            } else {
-                None
+        // SAFETY: As for HeapNode::edge, the sole mutator holds the
+        // owner live and cannot enter script or splice a view during
+        // this read. The concurrent visitor reads these strong Members
+        // by shared reference. All writes and marking still take locks.
+        // Do not extend this protocol to weak slots or a mutable JS edge.
+        let mut slot = unsafe { &(*self.edges.data_ptr()).views };
+        while let Some(view) = unsafe { slot.get() } {
+            // attach_view puts every primary child list before all other
+            // views. Removing a realm only unlinks non-primary entries.
+            let list = view.child_list.as_ref()?;
+            if list.kind == kind
+                && let Some(wrapper) = view.wrapper.get(scope)
+            {
+                return Some(wrapper);
             }
-        })
+            slot = unsafe { &*view.next.data_ptr() };
+        }
+        None
     }
 }
 
@@ -495,10 +496,9 @@ impl PageScriptHost {
         let owner = graph.arena.borrow().lookup(root).unwrap();
         let mut counts = (0, 0);
         // SAFETY: the test holds the root in JS throughout this read.
-        let _: Option<()> = unsafe { owner.as_ref() }.find_child_list(|list, _| {
+        unsafe { owner.as_ref() }.for_each_child_list(|list, _| {
             counts.0 += 1;
             counts.1 += usize::from(list.descriptor.get().is_some());
-            None
         });
         counts
     }
