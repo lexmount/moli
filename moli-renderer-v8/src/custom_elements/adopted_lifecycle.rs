@@ -80,7 +80,11 @@ pub(crate) fn enqueue_adopted_callbacks(
     host_ptr: *mut PageScriptHost,
     targets: &[AdoptionCallbackTarget],
 ) -> bool {
-    if unsafe { &*host_ptr }.custom_elements_subtree_lifecycle_quiescent() {
+    // The adoption plan covers every node that crossed documents, even
+    // when none have an adoptedCallback. Refresh before script can run.
+    let host = unsafe { &*host_ptr };
+    host.refresh_inert_owner_documents(scope, targets);
+    if host.custom_elements_subtree_lifecycle_quiescent() {
         return false;
     }
     let mut enqueued = false;

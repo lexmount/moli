@@ -137,3 +137,45 @@ fn detached_static_lists_retain_unread_members_only_while_reachable() {
         "false,false,false"
     );
 }
+
+#[test]
+fn adopted_facades_follow_the_new_document_without_pinning_the_old_one() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        const source = document.implementation.createHTMLDocument("source");
+        const destination = document.implementation.createHTMLDocument("next");
+        destination.tag = 23;
+        globalThis.previous = new WeakRef(source);
+        globalThis.next = new WeakRef(destination);
+        globalThis.held = source.body.appendChild(source.createElement("div"));
+        const child = held.appendChild(source.createElement("i"));
+        child.marker = 42;
+        destination.body.appendChild(held);
+    })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"[
+        !previous.deref(), held.ownerDocument === next.deref(), held.ownerDocument.tag,
+        held.firstChild.marker, held.firstChild.ownerDocument === held.ownerDocument
+    ].join()"#
+        )
+        .unwrap(),
+        "true,true,23,42,true"
+    );
+    vm.eval("document.adoptNode(held); void 0").unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"[
+        !next.deref(), held.ownerDocument === document, held.firstChild.ownerDocument === document,
+        held.firstChild.marker, held.parentNode === null
+    ].join()"#
+        )
+        .unwrap(),
+        "true,true,true,42,true"
+    );
+}
