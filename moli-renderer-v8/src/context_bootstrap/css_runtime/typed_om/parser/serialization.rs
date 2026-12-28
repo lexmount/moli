@@ -38,6 +38,9 @@ impl Writer {
             } else {
                 item.to_rust_string_lossy(scope)
             };
+            if token.is_empty() {
+                continue;
+            }
             let mut parser = Parser::new(&token);
             self.separate(
                 parser
@@ -50,6 +53,48 @@ impl Writer {
         Some(())
     }
 
+    fn rule<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        object: v8::Local<'s, v8::Object>,
+        depth: u8,
+    ) -> Option<()> {
+        self.previous = TokenSerializationType::Nothing;
+        let body = get_private_value(scope, object, ITEMS)?;
+        if web_api_interfaces::CSSParserDeclaration::is_instance(scope, object) {
+            let name = get_private_value(scope, object, NAME)?.to_rust_string_lossy(scope);
+            cssparser::serialize_identifier(&name, &mut self.text).ok()?;
+            self.text.push(':');
+            self.list(scope, body.try_into().ok()?, depth + 1)?;
+            self.previous = TokenSerializationType::Nothing;
+            return Some(());
+        }
+        if web_api_interfaces::CSSParserAtRule::is_instance(scope, object) {
+            self.text.push('@');
+            let name = get_private_value(scope, object, NAME)?.to_rust_string_lossy(scope);
+            cssparser::serialize_identifier(&name, &mut self.text).ok()?;
+            self.previous = TokenSerializationType::AtKeywordOrHash;
+        }
+        let prelude = get_private_value(scope, object, rules::objects::PRELUDE)?;
+        self.list(scope, prelude.try_into().ok()?, depth + 1)?;
+        if body.is_null() {
+            self.text.push(';');
+        } else {
+            self.text.push('{');
+            let items = v8::Local::<v8::Array>::try_from(body).ok()?;
+            for index in 0..items.length() {
+                let item = items.get_index(scope, index)?.try_into().ok()?;
+                self.component(scope, item, depth + 1)?;
+                if web_api_interfaces::CSSParserDeclaration::is_instance(scope, item) {
+                    self.text.push(';');
+                }
+            }
+            self.text.push('}');
+        }
+        self.previous = TokenSerializationType::Nothing;
+        Some(())
+    }
+
     fn component<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -57,10 +102,13 @@ impl Writer {
         depth: u8,
     ) -> Option<()> {
         // Constructors can share children and build deeper trees than parseValue.
-        if depth >= MAX_DEPTH || self.visited >= 131_072 {
+        if depth >= MAX_DEPTH || self.visited >= MAX_NODES {
             return None;
         }
         self.visited += 1;
+        if web_api_interfaces::CSSParserRule::is_instance(scope, object) {
+            return self.rule(scope, object, depth);
+        }
         let name = get_private_value(scope, object, NAME)?.to_rust_string_lossy(scope);
         let items =
             v8::Local::<v8::Array>::try_from(get_private_value(scope, object, ITEMS)?).ok()?;
