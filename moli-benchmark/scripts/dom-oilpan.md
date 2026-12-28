@@ -169,13 +169,24 @@ uv run python scripts/dom-oilpan/run.py \
 uv run python scripts/dom-oilpan/report.py results/profiles
 ```
 
-The 235 cases cover fourteen groups. Select a subset with `--groups` or `--cases`.
+The 285 cases cover seventeen groups. Select a subset with `--groups` or `--cases`.
 
 * `field` runs the four-job replay and a separate instrumented version.
   The latter splits parsing, prefix check, row query, conversion to an
   array, first reads, cached reads and verification. `queryAndMaterialize`
   and `throughColdReads` take differences **within each sample**. The
   second read and extra validation are absent from `fieldBatch`.
+* `documents` contrasts direct reads with calling the corresponding
+  Document getter. Factory documents also exercise doctype access and
+  alternating body replacements. Each read checks object identity.
+  Cases ending in `WithFactory` repeat primary reads while another
+  document is alive. The other primary controls never construct it.
+* `views_hot` compares first and repeated live view reads, with one or
+  both child lists, extra named queries and getters borrowed from an iframe.
+  It also covers indexed search and reads interleaved with tree edits.
+* `views_cursor` times long-list access in forward, reverse, fixed and
+  pseudorandom order. The same workload rotates across two or eight lists.
+  Expected members are held before timing to isolate traversal costs.
 * `parser` compares JS creation, cloning, contextual fragments, markup
   shapes, replacement in detached and connected containers, and JS
   insertion individually or through a document fragment.
