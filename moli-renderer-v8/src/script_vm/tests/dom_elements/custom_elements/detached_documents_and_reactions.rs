@@ -2711,3 +2711,61 @@ fn custom_element_registry_marker_changes_deliver_attribute_reactions() {
         })
     );
 }
+
+#[test]
+fn detached_reparent_keeps_mutation_records_and_ordinary_reactions() {
+    let mut vm = new_storage_test_vm("https://detached-relink.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const reactions = [];
+          customElements.define("x-relink", class extends HTMLElement {
+            connectedCallback() { reactions.push("connect"); }
+            disconnectedCallback() { reactions.push("disconnect"); }
+            connectedMoveCallback() { reactions.push("move"); }
+          });
+          const doc = document.implementation.createHTMLDocument("");
+          const fragment = doc.createDocumentFragment();
+          const prev = fragment.appendChild(doc.createElement("i"));
+          const tree = fragment.appendChild(doc.createElement("section"));
+          const child = tree.appendChild(document.createElement("x-relink"));
+          const next = fragment.appendChild(doc.createElement("b"));
+          const host = doc.createElement("div");
+          const shadow = host.attachShadow({mode: "closed"});
+          const anchor = shadow.appendChild(doc.createElement("span"));
+          const observer = new MutationObserver(() => {});
+          for (const target of [fragment, shadow]) observer.observe(target, {childList: true});
+          try {
+            shadow.insertBefore(tree, prev);
+            return "invalid reference accepted";
+          } catch (e) {
+            if (e.name !== "NotFoundError") return e.name;
+          }
+          try {
+            child.appendChild(tree);
+            return "cycle accepted";
+          } catch (e) {
+            if (e.name !== "HierarchyRequestError") return e.name;
+          }
+          if (observer.takeRecords().length || tree.parentNode !== fragment ||
+              prev.nextSibling !== tree || next.previousSibling !== tree ||
+              shadow.firstChild !== anchor) return "partial mutation";
+          shadow.insertBefore(tree, anchor);
+          const records = observer.takeRecords();
+          if (records.length !== 2 || records[0].target !== fragment ||
+              records[0].removedNodes[0] !== tree || records[0].previousSibling !== prev ||
+              records[0].nextSibling !== next || records[1].target !== shadow ||
+              records[1].addedNodes[0] !== tree || records[1].previousSibling !== null ||
+              records[1].nextSibling !== anchor) return "mutation records";
+          if (reactions.length || child.isConnected || tree.getRootNode() !== shadow ||
+              prev.nextSibling !== next || tree.nextSibling !== anchor) return "detached links";
+          doc.body.appendChild(host);
+          doc.body.appendChild(tree);
+          return reactions.join(",");
+        })()
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "connect,disconnect,connect");
+}

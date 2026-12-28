@@ -296,10 +296,11 @@ impl NativeDom {
         };
         let parent_connected = target.is_connected();
         let mut changes = if let Some(from) = self.parent_node(child) {
-            if parent_connected
-                && let Some(document) = owner_document
-                && self.can_relink_in_document(child, document)
+            if let Some(document) = owner_document
+                && self.can_relink_in_document(child, document, parent_connected)
             {
+                // Only combine the link writes. Ordinary moves still deliver
+                // removal and insertion effects, even in a windowless document.
                 self.splice(
                     parent,
                     child,
@@ -344,10 +345,18 @@ impl NativeDom {
     // would have work to do. Host mutation effects still run in full. Keep
     // both phases for candidates, base processing, referrer delivery, image
     // connection steps, modal teardown and changes of document or scope.
-    fn can_relink_in_document(&self, root: NativeNodeId, document: NativeNodeId) -> bool {
+    fn can_relink_in_document(
+        &self,
+        root: NativeNodeId,
+        document: NativeNodeId,
+        parent_connected: bool,
+    ) -> bool {
+        // Check the flags the insertion would install on each light descendant.
+        // A detached shadow tree can still have a stylesheet registry, so the
+        // exclusions below apply regardless of connectivity.
         self.light_subtree_nodes(root, true).all(|node| {
-            node.is_connected()
-                && node.flags().in_document_tree()
+            node.is_connected() == parent_connected
+                && node.flags().in_document_tree() == parent_connected
                 && node.owner_document() == Some(document)
                 && !Self::is_stylesheet_candidate(node)
                 && !Self::is_base_state_owner(node)
@@ -692,5 +701,76 @@ impl NativeDom {
                 push((contents, Some(document), false, false, false));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native::DomHost;
+
+    fn test_host() -> DomHost {
+        DomHost::from_dom(NativeDom::new_html(
+            url::Url::parse("https://relink.test/").unwrap(),
+        ))
+    }
+
+    #[test]
+    fn detached_relink_checks_the_whole_light_tree_but_not_its_siblings() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let fragment = host.create_document_fragment();
+        let root = host.create_element("section");
+        let inner = host.create_element("p");
+        let text = host.create_text_node("text");
+        let outside = host.create_element("style");
+        assert!(host.append_child(inner, text));
+        assert!(host.append_child(root, inner));
+        assert!(host.append_child(fragment, root));
+        assert!(host.append_child(fragment, outside));
+        assert!(host.dom().can_relink_in_document(root, document, false));
+        assert!(!host.dom().can_relink_in_document(root, document, true));
+        for tag in ["style", "link", "meta", "img"] {
+            let special = host.create_element(tag);
+            assert!(host.append_child(inner, special));
+            assert!(!host.dom().can_relink_in_document(root, document, false));
+            assert!(host.remove_child(inner, special));
+        }
+        let other = host.create_detached_html_document();
+        assert!(!host.dom().can_relink_in_document(root, other, false));
+        let target = host.create_document_fragment_for_document(other);
+        assert!(host.append_child(target, root));
+        for node in [root, inner, text] {
+            assert_eq!(host.owner_document_handle(node), Some(other));
+        }
+        assert_eq!(host.first_child(fragment), Some(outside));
+        assert_eq!(host.owner_document_handle(outside), Some(document));
+    }
+
+    #[test]
+    fn detached_reparent_transfers_nested_styles_between_shadow_scopes() {
+        let mut host = test_host();
+        let left = host.create_element("div");
+        let right = host.create_element("div");
+        let first = host.attach_shadow_root(left, "closed").unwrap();
+        let second = host.attach_shadow_root(right, "open").unwrap();
+        let root = host.create_element("section");
+        let style = host.create_element("style");
+        assert!(host.append_child(root, style));
+        assert!(host.append_child(first, root));
+        let before = host.stylesheet_candidate_handles_for_tree_scope(first);
+        assert_eq!(before.as_slice(), [style]);
+        assert!(host.append_child(second, root));
+        assert!(!host.is_connected(style));
+        assert!(
+            host.stylesheet_candidate_handles_for_tree_scope(first)
+                .is_empty()
+        );
+        assert_eq!(
+            host.stylesheet_candidate_handles_for_tree_scope(second)
+                .as_slice(),
+            [style]
+        );
+        assert_eq!(before.as_slice(), [style]);
     }
 }
