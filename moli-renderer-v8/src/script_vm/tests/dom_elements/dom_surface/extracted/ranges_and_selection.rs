@@ -5449,3 +5449,33 @@ fn exec_command_insert_paragraph_wraps_inline_styled_paragraphs_in_divs() {
 "#).expect("a split inline paragraph should get a block wrapper");
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn design_mode_deletion_beside_the_body_leaves_it_connected() {
+    let mut vm = new_parsed_test_vm(
+        "https://design-mode-body-edge.test/",
+        "<!doctype html><body><p>unchanged</p></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+    const root = document.documentElement;
+    const body = document.body;
+    const index = Array.from(root.childNodes).indexOf(body);
+    document.designMode = "on";
+    let inputs = 0;
+    document.addEventListener("input", () => ++inputs);
+    for (const [command, offset] of [["delete", index + 1], ["forwardDelete", index]]) {
+        getSelection().collapse(root, offset);
+        document.execCommand(command);
+        if (document.body !== body || body.innerHTML !== "<p>unchanged</p>" || inputs)
+            return command + " " + root.innerHTML + " inputs " + inputs;
+    }
+    return "ok";
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
