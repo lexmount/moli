@@ -5078,6 +5078,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "v8",
  "wait-timeout",
  "zip",
 ]

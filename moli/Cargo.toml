@@ -9,6 +9,9 @@ name = "moli"
 path = "src/main.rs"
 
 [features]
+# For the standalone CLI. Pass MOLI_PA_THREAD_CACHE=1 at startup with a
+# matching archive built as described in moli_v8/tools/moli/partition-alloc.md.
+pa-thread-cache = ["dep:v8", "tokio/time"]
 webgl = ["moli-core/webgl", "dep:moli-webgl"]
 webgpu = ["moli-core/webgpu"]
 default = ["jemalloc"]
@@ -17,6 +20,7 @@ jemalloc = ["dep:tikv-jemalloc-sys", "dep:tikv-jemallocator"]
 media-ext = ["moli-core/media-ext", "dep:moli-audio"]
 
 [dependencies]
+v8 = { workspace = true, optional = true, features = ["v8_enable_pointer_compression", "moli_pa_thread_cache"] }
 moli-webgl = { path = "../moli-webgl", optional = true }
 anyhow = "1.0.100"
 axum = { version = "0.8.6", features = ["ws"] }

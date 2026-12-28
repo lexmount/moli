@@ -25,7 +25,42 @@ use std::process::ExitCode;
 ))]
 mod allocator;
 
+#[cfg(feature = "pa-thread-cache")]
+async fn maintain_thread_cache(mut cache: v8::partition_alloc::ThreadCache) {
+    use std::time::Duration;
+
+    // Delay the first maintenance pass during startup. Honor PA's adaptive
+    // rescheduling and always yield between runs.
+    let mut delay = cache.next_purge_delay().max(Duration::from_secs(60));
+    loop {
+        tokio::time::sleep(delay).await;
+        cache.run_periodic_purge();
+        delay = cache.next_purge_delay().max(Duration::from_secs(1));
+    }
+}
+
 fn run() -> Result<()> {
+    #[cfg(feature = "pa-thread-cache")]
+    let cache =
+        if std::env::var_os("MOLI_PA_THREAD_CACHE").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            // SAFETY: This standalone executable exclusively owns the malloc
+            // shim and is still on its startup thread before WebGL, Tokio or V8.
+            Some(
+                unsafe { v8::partition_alloc::enable_thread_cache() }.map_err(|why| match why {
+                    v8::partition_alloc::EnableError::Unavailable => anyhow::anyhow!(
+                        "PA thread cache unavailable. Set RUSTY_V8_ARCHIVE to a matching \
+                         moli_v8 release directory at build time or unset MOLI_PA_THREAD_CACHE."
+                    ),
+                    v8::partition_alloc::EnableError::AlreadyConfigured => {
+                        anyhow::anyhow!("PartitionAlloc was already configured")
+                    }
+                })?,
+            )
+        } else {
+            None
+        };
+    #[cfg(feature = "webgl")]
+    moli_webgl::enable();
     let cli = Cli::parse_from(normalize_args_for_compat(std::env::args_os()));
     #[cfg(unix)]
     let transport = match &cli.command {
@@ -39,12 +74,14 @@ fn run() -> Result<()> {
     let transport = ServeTransport::Tcp;
     moli_process_signal::install_immediate_exit_handlers()?;
     let runtime_thread_budget = moli::runtime_thread_budget::tokio_runtime_thread_budget();
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(runtime_thread_budget)
         .max_blocking_threads(runtime_thread_budget)
         .enable_all()
-        .build()?
-        .block_on(moli::app::run_with_transport(cli, transport))
+        .build()?;
+    #[cfg(feature = "pa-thread-cache")]
+    let _maintenance = cache.map(|cache| runtime.spawn(maintain_thread_cache(cache)));
+    runtime.block_on(moli::app::run_with_transport(cli, transport))
 }
 
 /// Claims the launcher's inherited CDP endpoints once, before starting Tokio
@@ -70,8 +107,6 @@ fn take_inherited_pipe_descriptors() -> Result<(std::os::fd::OwnedFd, std::os::f
 }
 
 fn main() -> ExitCode {
-    #[cfg(feature = "webgl")]
-    moli_webgl::enable();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
