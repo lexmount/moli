@@ -467,14 +467,8 @@ impl<'s> RelatedNode<'s> {
     ) {
         match self {
             Self::Null => rv.set_null(),
-            Self::Wrapper(live) => {
-                let original = crate::util::get_private_object(
-                    scope,
-                    live,
-                    crate::dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
-                );
-                rv.set(original.unwrap_or(live).into());
-            }
+            // read_related_node has already excluded foreign aliases.
+            Self::Wrapper(live) => rv.set(live.into()),
             Self::Handle(id) => {
                 set_wrapped_handle_or_null_for_receiver(scope, rv, runtime_ptr, receiver, Some(id))
             }
@@ -487,9 +481,12 @@ fn parent_node_children_getter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
+    let Some((runtime_ptr, handle)) = node_backing_object(scope, args.this()).and_then(|target| {
+        PageScriptHost::read_node_target(scope, target, NodeAccess::General, |_, _, node, _| {
+            node.value().can_have_children().then(|| node.id())
+        })
+        .ok()
+    }) else {
         if let Some(value) =
             detached_bridge_value_for_this(scope, args.this(), "__detachedChildren")
         {
@@ -500,14 +497,11 @@ fn parent_node_children_getter_function<'s>(
         rv.set_null();
         return;
     };
-    if unsafe { &*runtime_ptr }.read_receiver_node(scope, args.this(), handle, |node| {
-        node.value().can_have_children()
-    }) != Some(true)
-    {
+    let Some(handle) = handle.flatten() else {
         throw_incompatible_getter_receiver(scope, "ParentNode", "children");
         rv.set_null();
         return;
-    }
+    };
     let Some(context) = args.this().get_creation_context(scope) else {
         rv.set_null();
         return;
@@ -548,9 +542,36 @@ fn element_relation_getter<'s>(
     } else {
         "NonDocumentTypeChildNode"
     };
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
+    let Some((runtime_ptr, target)) = node_backing_object(scope, args.this()).and_then(|target| {
+        PageScriptHost::read_related_node(scope, target, NodeAccess::General, |node| {
+            let kind = node.value().node_type();
+            let valid = if parent {
+                matches!(
+                    kind,
+                    NodeType::Document | NodeType::DocumentFragment | NodeType::Element
+                )
+            } else {
+                matches!(
+                    kind,
+                    NodeType::Element
+                        | NodeType::Text
+                        | NodeType::CDataSection
+                        | NodeType::Comment
+                        | NodeType::ProcessingInstruction
+                )
+            };
+            if !valid {
+                return None;
+            }
+            Some(match relation {
+                FirstChild => node.first_element_child(),
+                LastChild => node.last_element_child(),
+                PreviousSibling => node.previous_element_sibling(),
+                NextSibling => node.next_element_sibling(),
+            })
+        })
+        .ok()
+    }) else {
         if let Some(value) = detached_bridge_value_for_this(scope, args.this(), detached) {
             rv.set(value);
             return;
@@ -559,33 +580,7 @@ fn element_relation_getter<'s>(
         rv.set_null();
         return;
     };
-    let target = unsafe { &*runtime_ptr }.read_related_node(scope, args.this(), handle, |node| {
-        let kind = node.value().node_type();
-        let valid = if parent {
-            matches!(
-                kind,
-                NodeType::Document | NodeType::DocumentFragment | NodeType::Element
-            )
-        } else {
-            matches!(
-                kind,
-                NodeType::Element
-                    | NodeType::Text
-                    | NodeType::CDataSection
-                    | NodeType::Comment
-                    | NodeType::ProcessingInstruction
-            )
-        };
-        if !valid {
-            return None;
-        }
-        Some(match relation {
-            FirstChild => node.first_element_child(),
-            LastChild => node.last_element_child(),
-            PreviousSibling => node.previous_element_sibling(),
-            NextSibling => node.next_element_sibling(),
-        })
-    });
+
     let Some(target) = target else {
         throw_incompatible_getter_receiver(scope, interface, member);
         rv.set_null();
@@ -631,9 +626,14 @@ fn parent_node_child_element_count_getter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
+    let Some((_, count)) = node_backing_object(scope, args.this()).and_then(|target| {
+        PageScriptHost::read_node_target(scope, target, NodeAccess::General, |_, _, node, _| {
+            node.value()
+                .can_have_children()
+                .then(|| node.element_children().count())
+        })
+        .ok()
+    }) else {
         if let Some(value) =
             detached_bridge_value_for_this(scope, args.this(), "__detachedChildElementCount")
         {
@@ -644,14 +644,7 @@ fn parent_node_child_element_count_getter_function<'s>(
         rv.set(v8::Integer::new(scope, 0).into());
         return;
     };
-    let count = unsafe { &*runtime_ptr }
-        .read_receiver_node(scope, args.this(), handle, |node| {
-            node.value()
-                .can_have_children()
-                .then(|| node.element_children().count())
-        })
-        .flatten();
-    let Some(count) = count else {
+    let Some(count) = count.flatten() else {
         throw_incompatible_getter_receiver(scope, "ParentNode", "childElementCount");
         rv.set_int32(0);
         return;
@@ -755,7 +748,7 @@ fn node_runtime_and_handle_from_target_or_detached<'s>(
     node_from_target_with_access(scope, object, NodeAccess::General)
 }
 
-fn node_from_target_with_access<'s>(
+pub(super) fn node_from_target_with_access<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     access: NodeAccess,

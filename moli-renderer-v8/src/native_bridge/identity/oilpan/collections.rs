@@ -135,26 +135,19 @@ impl PageScriptHost {
         }
         let identity = &self.bridge.identity;
         identity.oilpan.as_ref()?;
-        let reflector = identity.existing_reflector_id(&BridgeHandle::Node(id))?;
-        let wrapper = {
-            let cache = identity.default_world_wrapper_cache.borrow();
-            let entry = cache.wrappers.get(&reflector)?;
-            let RealmObjectHandle::Traced(weak, WrapperLifetime::Detachable) = &entry.wrapper
-            else {
-                return None;
-            };
-            weak.to_local(scope)?
-        };
         let context = scope.get_current_context();
-        if wrapper.get_creation_context(scope) != Some(context)
-            || self.page_default_context(scope) != Some(context)
+        if self.page_default_context(scope) != Some(context)
             || crate::util::page_context_is_detached_document(context)
         {
             return None;
         }
-        // SAFETY: Only Graph::bind publishes a detachable canonical Node
-        // under this reflector in the main world. Its Local roots the node.
-        let owner = unsafe { v8::Object::unwrap::<NODE_TAG, HeapNode>(scope, wrapper) }?;
+        let wrapper = identity
+            .default_world_wrapper_cache
+            .borrow()
+            .inline
+            .get(scope, id)?;
+        let owner = identity.oilpan.as_ref()?.inline_receiver(scope, wrapper)?;
+        // SAFETY: The active main-world wrapper roots this exact node.
         let node = unsafe { owner.as_ref() };
         debug_assert_eq!(node.id, id);
         if NodeRef::from_traced(node).owner_document()?.id() != self.dom_host().document_handle() {

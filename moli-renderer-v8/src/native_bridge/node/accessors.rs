@@ -9,22 +9,15 @@ pub(super) fn node_node_type_getter_function<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, receiver, "nodeType") else {
-        return;
-    };
-    let kind = match node {
-        NativeNodeReference::Attr(_) => 2,
-        NativeNodeReference::Tree { node, object } => {
-            let Some(kind) =
-                unsafe { &*node.runtime_ptr }
-                    .read_receiver_node(scope, object, node.handle, |n| n.value().node_type())
-            else {
-                return;
-            };
-            kind as i32
-        }
-    };
-    rv.set_int32(kind);
+    if let Some(kind) = NativeNodeReference::read(
+        scope,
+        receiver,
+        "nodeType",
+        |_, _| 2,
+        |_, _, node| node.value().node_type() as i32,
+    ) {
+        rv.set_int32(kind);
+    }
 }
 
 pub(super) fn node_node_name_getter_function<'s>(
@@ -33,14 +26,14 @@ pub(super) fn node_node_name_getter_function<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, receiver, "nodeName") else {
-        return;
-    };
-    let name = match node {
-        NativeNodeReference::Attr(attr) => attr.name(scope),
-        NativeNodeReference::Tree { node, object } => unsafe { &*node.runtime_ptr }
-            .read_receiver_node(scope, object, node.handle, element_name_for_owner_document),
-    };
+    let name = NativeNodeReference::read(
+        scope,
+        receiver,
+        "nodeName",
+        |scope, attr| attr.name(scope),
+        |_, _, node| Some(element_name_for_owner_document(node)),
+    )
+    .flatten();
     if let Some(name) = name.and_then(|name| v8_string(scope, &name)) {
         rv.set(name.into());
     }
@@ -52,18 +45,14 @@ pub(super) fn node_node_value_getter_function<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, receiver, "nodeValue") else {
+    let Some(value) = NativeNodeReference::read(
+        scope,
+        receiver,
+        "nodeValue",
+        |scope, attr| attribute_value_string(&attr.value(scope), scope),
+        |host, scope, node| host.character_data_string(scope, node.value()),
+    ) else {
         return;
-    };
-    let value = match node {
-        NativeNodeReference::Attr(attr) => attribute_value_string(&attr.value(scope), scope),
-        NativeNodeReference::Tree { node, object } => {
-            let host = unsafe { &*node.runtime_ptr };
-            host.with_receiver(scope, object, node.handle, |n, scope, _| {
-                host.character_data_string(scope, n.value())
-            })
-            .flatten()
-        }
     };
     match value {
         Some(value) => rv.set(value.into()),
@@ -238,15 +227,14 @@ fn node_tree_relation_getter<'s>(
     mut rv: v8::ReturnValue<'s, v8::Value>,
     relation: NodeTreeRelation,
 ) {
-    let Some(node) = NativeNodeReference::tree_receiver(scope, receiver, "tree relation") else {
+    if receiver.ty().name() == web_api_interfaces::Attr::NAME {
+        if NativeNodeReference::tree_receiver(scope, receiver, "tree relation").is_some() {
+            rv.set_null();
+        }
         return;
-    };
-    let NativeNodeReference::Tree { node, object } = node else {
-        rv.set_null();
-        return;
-    };
-    let related =
-        unsafe { &*node.runtime_ptr }.read_related_node(scope, object, node.handle, |node| {
+    }
+    let Ok((runtime, related)) =
+        PageScriptHost::read_related_node(scope, receiver.target(), NodeAccess::Tree, |node| {
             Some(match relation {
                 NodeTreeRelation::Parent => node.parent(),
                 NodeTreeRelation::ParentElement => node.parent().filter(|p| p.value().is_element()),
@@ -255,10 +243,14 @@ fn node_tree_relation_getter<'s>(
                 NodeTreeRelation::PreviousSibling => node.previous_sibling(),
                 NodeTreeRelation::NextSibling => node.next_sibling(),
             })
-        });
+        })
+    else {
+        throw_incompatible_method_receiver(scope, "Node", "tree relation");
+        return;
+    };
     related
         .unwrap_or(RelatedNode::Null)
-        .set(scope, &mut rv, node.runtime_ptr, args.this());
+        .set(scope, &mut rv, runtime, args.this());
 }
 
 pub(super) fn node_parent_node_getter_function<'s>(
@@ -350,19 +342,14 @@ pub(in crate::native_bridge) fn node_text_content_getter_function<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, instance, "textContent") else {
+    let Some(value) = NativeNodeReference::read(
+        scope,
+        instance,
+        "textContent",
+        |scope, attr| attribute_value_string(&attr.value(scope), scope),
+        |host, scope, node| host.text_content_string(scope, node),
+    ) else {
         return;
-    };
-    let value = match node {
-        NativeNodeReference::Attr(attr) => attribute_value_string(&attr.value(scope), scope),
-        NativeNodeReference::Tree { node, object } => {
-            let runtime = unsafe { &*node.runtime_ptr };
-            runtime
-                .with_receiver(scope, object, node.handle, |root, scope, _| {
-                    runtime.text_content_string(scope, root)
-                })
-                .flatten()
-        }
     };
     match value {
         Some(value) => rv.set(value.into()),

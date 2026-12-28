@@ -24,17 +24,15 @@ pub(in crate::native_bridge) fn node_has_child_nodes_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, instance, "hasChildNodes")
-    else {
-        return;
-    };
-    let has_children = match node {
-        NativeNodeReference::Attr(_) => false,
-        NativeNodeReference::Tree { node, object } => unsafe { &*node.runtime_ptr }
-            .read_receiver_node(scope, object, node.handle, |n| n.first_child().is_some())
-            .unwrap_or(false),
-    };
-    rv.set_bool(has_children);
+    if let Some(has_children) = NativeNodeReference::read(
+        scope,
+        instance,
+        "hasChildNodes",
+        |_, _| false,
+        |_, _, node| node.first_child().is_some(),
+    ) {
+        rv.set_bool(has_children);
+    }
 }
 
 pub(in crate::native_bridge) fn node_is_same_node_callback<'s>(

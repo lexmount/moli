@@ -7,7 +7,7 @@ pub(in crate::native_bridge) const NATIVE_BRIDGE_OWNER_SLOT: &str = "__moliNativ
 fn object_reflector(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
-) -> anyhow::Result<(ReflectorId, bool)> {
+) -> anyhow::Result<(Option<ReflectorId>, bool)> {
     let field_index = match object.internal_field_count() {
         1 => 0,
         // Field zero holds the host pointer on Window and the type ID on
@@ -18,6 +18,10 @@ fn object_reflector(
     let value = object
         .get_internal_field(scope, field_index)
         .with_context(|| format!("wrapper is missing reflector field {field_index}"))?;
+    if field_index == 1 && v8::Local::<v8::Symbol>::try_from(value).is_ok() {
+        // Only the owning host can validate the binding marker.
+        return Ok((None, true));
+    }
     // The bridge stores a Number. Read it without a context-dependent ToNumber.
     let number = v8::Local::<v8::Number>::try_from(value)
         .context("wrapper reflector field is not numeric")?
@@ -30,7 +34,7 @@ fn object_reflector(
     // The two-field Node interface template always creates its wrapper
     // in the owner's context. Single-field instances can carry an explicit
     // producer even when they describe the very same Node.
-    Ok((id, field_index == 1 && id.is_node()))
+    Ok((Some(id), field_index == 1 && id.is_node()))
 }
 
 pub(in crate::native_bridge) fn bridge_handle_from_object(
@@ -72,6 +76,14 @@ pub(in crate::native_bridge) fn resolve_bridge_handle(
     .context("native wrapper has no creation context")?;
     let runtime_ptr = context_host_ptr_from_context_slot(context)
         .context("native wrapper's creation context has no PageScriptHost")?;
+    let Some(reflector_id) = reflector_id else {
+        let id = unsafe { &*runtime_ptr }
+            .native_bridge()
+            .identity
+            .inline_node_id(scope, object)
+            .context("node wrapper does not belong to this active graph")?;
+        return Ok((runtime_ptr, BridgeHandle::Node(id)));
+    };
     let handle = unsafe { &*runtime_ptr }
         .native_bridge()
         .bridge_handle(reflector_id)

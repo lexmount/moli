@@ -131,6 +131,17 @@ impl NativeDomBridge {
             return Some(wrapper);
         }
 
+        let main_realm = identity == BridgeWrapperIdentity::Canonical
+            && Some(scope.get_current_context())
+                == unsafe { &*host_ptr }.page_default_context(scope);
+        if main_realm
+            && let BridgeHandle::Node(id) = handle
+            && let Some(wrapper) =
+                self.identity
+                    .create_inline_wrapper(scope, host_ptr, &self.bindings, id)
+        {
+            return Some(wrapper);
+        }
         let parser_node = match handle {
             BridgeHandle::Node(node)
                 if inserted
@@ -159,7 +170,6 @@ impl NativeDomBridge {
             // The default-world cache spans multiple realms. An Oilpan edge
             // from a retained child Document would outlive its retired realm.
             let host = unsafe { &*host_ptr };
-            let main_realm = Some(scope.get_current_context()) == host.page_default_context(scope);
             self.identity
                 .cache_wrapper(scope, reflector_id, wrapper, main_realm);
             if let Some(node) = parser_node {
