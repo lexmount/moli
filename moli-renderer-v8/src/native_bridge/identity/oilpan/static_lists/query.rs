@@ -1,0 +1,476 @@
+//! querySelectorAll owns a fixed set of nodes, independent of subsequent
+//! mutations. Index each group of 32 leaves with another block. Even a
+//! full u32 index needs at most six branch reads and one leaf read.
+use super::*;
+use crate::native_bridge::{
+    collections::STATIC_NODE_LIST_PAYLOAD_FIELD, node::RelatedNode, runtime_ptr_from_object,
+};
+
+const QUERY_TAG: u16 = 8;
+const BITS: u32 = BLOCK_SIZE.trailing_zeros();
+const MASK: usize = BLOCK_SIZE - 1;
+const _: () = assert!(BLOCK_SIZE.is_power_of_two());
+
+// A marker belongs to one isolate. It is installed on a fresh template
+// only after its exact binding has been published. It is never a JS
+// property. It remains useful when a retained document leaves the graph.
+struct QueryKeys {
+    tree: v8::Global<v8::Symbol>,
+    single: v8::Global<v8::Symbol>,
+    empty: v8::Global<v8::Symbol>,
+}
+
+enum Kind {
+    Tree,
+    Single,
+    Empty,
+}
+
+impl QueryKeys {
+    fn marker<'s>(scope: &mut v8::PinScope<'s, '_>, len: usize) -> v8::Local<'s, v8::Symbol> {
+        fn key(scope: &mut v8::PinScope<'_, '_>) -> v8::Global<v8::Symbol> {
+            let marker = v8::Symbol::new(scope, None);
+            v8::Global::new(scope, marker)
+        }
+        if scope.get_slot::<Self>().is_none() {
+            let keys = Self {
+                tree: key(scope),
+                single: key(scope),
+                empty: key(scope),
+            };
+            scope.set_slot(keys);
+        }
+        let keys = scope.get_slot::<Self>().unwrap();
+        v8::Local::new(
+            scope,
+            match len {
+                0 => &keys.empty,
+                1 => &keys.single,
+                _ => &keys.tree,
+            },
+        )
+    }
+
+    fn kind(scope: &mut v8::PinScope<'_, '_>, wrapper: v8::Local<'_, v8::Object>) -> Option<Kind> {
+        let field = wrapper.get_internal_field(scope, STATIC_NODE_LIST_PAYLOAD_FIELD)?;
+        let keys = scope.get_slot::<Self>()?;
+        if keys.tree == field {
+            Some(Kind::Tree)
+        } else if keys.single == field {
+            Some(Kind::Single)
+        } else if keys.empty == field {
+            Some(Kind::Empty)
+        } else {
+            None
+        }
+    }
+}
+
+enum Edges {
+    Nodes([Member<HeapNode>; BLOCK_SIZE]),
+    Branches([Member<QueryBlock>; BLOCK_SIZE]),
+}
+
+struct QueryBlock {
+    graph: u64,
+    shift: u32,
+    edges: Mutex<Edges>,
+}
+
+// SAFETY: Every populated edge lives inside this managed block and is
+// traced under the construction lock. The published tree is immutable.
+unsafe impl GarbageCollected for QueryBlock {
+    fn trace(&self, visitor: &mut cppgc::Visitor) {
+        match &*self.edges.lock() {
+            Edges::Nodes(slots) => slots.iter().for_each(|node| visitor.trace(node)),
+            Edges::Branches(slots) => slots.iter().for_each(|child| visitor.trace(child)),
+        }
+    }
+
+    fn get_name(&self) -> &'static std::ffi::CStr {
+        c"MoliSelectorNodeList"
+    }
+}
+
+impl QueryBlock {
+    fn allocate(heap: &cppgc::Heap, graph: u64, shift: u32) -> UnsafePtr<Self> {
+        let edges = if shift == 0 {
+            Edges::Nodes(std::array::from_fn(|_| Member::empty()))
+        } else {
+            Edges::Branches(std::array::from_fn(|_| Member::empty()))
+        };
+        let block = Self {
+            graph,
+            shift,
+            edges: Mutex::new(edges),
+        };
+        // SAFETY: All callers immediately use the result on the owner
+        // stack until a traced branch or the result wrapper owns it.
+        unsafe { cppgc::make_garbage_collected(heap, block) }
+    }
+
+    fn attach(&self, slot: usize, child: &UnsafePtr<Self>) {
+        let Edges::Branches(children) = &mut *self.edges.lock() else {
+            unreachable!("only a branch can point to another block");
+        };
+        children[slot].set(child);
+    }
+
+    fn append_leaf(&self, heap: &cppgc::Heap, index: usize, leaf: &UnsafePtr<Self>) {
+        let slot = (index >> self.shift) & MASK;
+        if self.shift == BITS {
+            self.attach(slot, leaf);
+            return;
+        }
+        let child = {
+            let Edges::Branches(children) = &*self.edges.lock() else {
+                unreachable!("inserting a leaf below another leaf");
+            };
+            // SAFETY: The root and leaf stay on the stack. The parent
+            // traces this slot, and construction never removes an edge.
+            unsafe { UnsafePtr::new(&children[slot]) }
+        };
+        // No block lock may span a managed allocation.
+        let child = child.unwrap_or_else(|| {
+            let child = Self::allocate(heap, self.graph, self.shift - BITS);
+            self.attach(slot, &child);
+            child
+        });
+        // SAFETY: The parent already owns this branch.
+        unsafe { child.as_ref() }.append_leaf(heap, index, leaf);
+    }
+
+    /// # Safety
+    /// Only on an already published tree. Its wrapper Local must stay
+    /// alive through the whole read, including use of the returned node.
+    unsafe fn published_item(&self, index: usize) -> Option<&HeapNode> {
+        // High bits must never alias a supported index. Null slots in the
+        // final partially filled leaf also denote out-of-range indices.
+        if index >> self.shift >= BLOCK_SIZE {
+            return None;
+        }
+        let mut block = self;
+        loop {
+            let slot = (index >> block.shift) & MASK;
+            // SAFETY: Construction finished before the marker was installed.
+            // There are no weak edges or post-publication stores. Concurrent
+            // tracing shares immutable Member reads, as for HeapNode::edge.
+            unsafe {
+                match &*block.edges.data_ptr() {
+                    Edges::Nodes(nodes) => return nodes[slot].get(),
+                    Edges::Branches(children) => block = children[slot].get()?,
+                }
+            }
+        }
+    }
+
+    /// # Safety
+    /// The containing snapshot and target must stay rooted throughout this
+    /// read of the immutable published edges.
+    unsafe fn find_published(&self, target: &HeapNode, range: std::ops::Range<u32>) -> Option<u32> {
+        // SAFETY: No writer exists after publication. The range is bounded by
+        // the actual snapshot size, with no empty nodes between its endpoints.
+        unsafe {
+            let mut base = range.start;
+            while base < range.end {
+                let mut block = self;
+                let nodes = loop {
+                    match &*block.edges.data_ptr() {
+                        Edges::Nodes(nodes) => break nodes,
+                        Edges::Branches(children) => {
+                            block = children[(base as usize >> block.shift) & MASK].get()?;
+                        }
+                    }
+                };
+                let offset = base as usize & MASK;
+                let count = (BLOCK_SIZE - offset).min((range.end - base) as usize);
+                for (i, member) in nodes[offset..offset + count].iter().enumerate() {
+                    if std::ptr::eq(member.get()?, target) {
+                        return Some(base + i as u32);
+                    }
+                }
+                base += count as u32;
+            }
+        }
+        None
+    }
+
+    // Inspector serialization needs the entire sequence. Extract only IDs
+    // before creating V8 objects, without using any script-visible property.
+    fn append_ids(&self, ids: &mut Vec<DomHandle>) {
+        // SAFETY: The list roots this immutable tree for the synchronous
+        // traversal. Never call script or allocate managed objects here.
+        unsafe {
+            match &*self.edges.lock() {
+                Edges::Nodes(nodes) => {
+                    for node in nodes.iter().map_while(|node| node.get()) {
+                        ids.push(node.id);
+                    }
+                }
+                Edges::Branches(children) => {
+                    for child in children.iter().map_while(|child| child.get()) {
+                        child.append_ids(ids);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Stack only. A selector holds a shared DOM borrow and the receiver roots
+// the queried tree. Native resolution pins any detached root until the
+// next exclusive publish. No managed pointer enters an off-heap vector.
+#[derive(Default)]
+struct Matches {
+    root: Option<UnsafePtr<QueryBlock>>,
+    pending: [Option<UnsafePtr<HeapNode>>; BLOCK_SIZE],
+    len: usize,
+}
+
+impl Matches {
+    fn push(&mut self, heap: &cppgc::Heap, graph: &Graph, node: NodeRef<'_>) {
+        // A NodeRef names the Rust payload, not cppgc's object header.
+        // Copy a traced incoming edge, never reconstruct a header pointer.
+        let record = node
+            .traced::<HeapNode>()
+            .and_then(|record| {
+                // SAFETY: The selector's read-only walk protects both endpoints.
+                // No mutation or allocation occurs while following these edges.
+                unsafe {
+                    let incoming = if let Some(prev) = record.edge(Link::Previous).get() {
+                        prev.edge(Link::Next)
+                    } else {
+                        record.edge(Link::Parent).get()?.edge(Link::First)
+                    };
+                    UnsafePtr::new(incoming)
+                }
+            })
+            .unwrap_or_else(|| {
+                // A scope root need not have an incoming tree edge.
+                graph
+                    .arena
+                    .borrow_mut()
+                    .resolve(node.id())
+                    .expect("live selector match")
+            });
+        // SAFETY: The match is held by the current read-only tree walk.
+        debug_assert_eq!(unsafe { record.as_ref() }.id, node.id());
+        self.pending[self.len & MASK] = Some(record);
+        self.len += 1;
+        if self.len & MASK == 0 {
+            self.flush(heap, graph.key);
+        }
+    }
+
+    fn flush(&mut self, heap: &cppgc::Heap, graph: u64) {
+        let index = (self.len - 1) & !MASK;
+        let leaf = QueryBlock::allocate(heap, graph, 0);
+        {
+            // SAFETY: The stack holds the fresh leaf. Install each traced
+            // member at its final location with the cppgc write barrier.
+            let Edges::Nodes(nodes) = &mut *unsafe { leaf.as_ref() }.edges.lock() else {
+                unreachable!("fresh leaf");
+            };
+            for (slot, pending) in nodes.iter_mut().zip(&mut self.pending[..self.len - index]) {
+                slot.set(&pending.take().expect("contiguous query matches"));
+            }
+        }
+        let Some(root) = &self.root else {
+            self.root = Some(leaf);
+            return;
+        };
+        // SAFETY: Old root and fresh leaf remain on the owner stack through
+        // any intervening allocations, including root expansion.
+        let shift = unsafe { root.as_ref() }.shift;
+        if index >> shift >= BLOCK_SIZE {
+            let branch = QueryBlock::allocate(heap, graph, shift + BITS);
+            unsafe { branch.as_ref() }.attach(0, root);
+            self.root = Some(branch);
+        }
+        let root = self.root.as_ref().unwrap();
+        unsafe { root.as_ref() }.append_leaf(heap, index, &leaf);
+    }
+}
+
+impl PageScriptHost {
+    pub(in crate::native_bridge) fn can_trace_static_query(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+    ) -> bool {
+        let identity = &self.bridge.identity;
+        let context = scope.get_current_context();
+        if identity.oilpan.is_none()
+            || crate::util::page_context_is_detached_document(context)
+            || crate::dom_parser::ForeignNodeKey::exists(scope)
+        {
+            return false;
+        }
+        let Some(cache) = context.get_slot::<RefCell<BridgeContextWrapperCache>>() else {
+            return false;
+        };
+        (Rc::ptr_eq(&cache, &identity.default_world_wrapper_cache)
+            && self.page_default_context(scope) == Some(context))
+            || identity.is_active_isolated_cache(context, &cache)
+    }
+
+    /// Called on the fresh static template, in the receiver's own active
+    /// context. Only cppgc allocation can interrupt the native traversal.
+    pub(in crate::native_bridge) fn bind_static_query<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        wrapper: v8::Local<'s, v8::Object>,
+        root: DomHandle,
+        selector: &str,
+    ) -> Result<(usize, v8::Local<'s, v8::Symbol>), moli_selector::SelectorError> {
+        let graph = self
+            .bridge
+            .identity
+            .oilpan
+            .as_ref()
+            .expect("live query graph");
+        let heap = scope.get_cpp_heap().expect("installed node heap");
+        let mut matches = Matches::default();
+        self.visit_selector_all(Some(root), selector, &mut |node| {
+            matches.push(heap, graph, node)
+        })?;
+        if matches.len > 1 && matches.len & MASK != 0 {
+            matches.flush(heap, graph.key);
+        }
+        // SAFETY: The fresh API wrapper has no prior binding. It takes over
+        // the stack root before any script can observe this result. The
+        // private marker installed next identifies the exact tag.
+        unsafe {
+            if let Some(tree) = &matches.root {
+                v8::Object::wrap::<QUERY_TAG, QueryBlock>(scope, wrapper, tree);
+            } else if let Some(single) = &matches.pending[0] {
+                v8::Object::wrap::<SINGLETON_TAG, HeapNode>(scope, wrapper, single);
+            }
+        }
+        Ok((matches.len, QueryKeys::marker(scope, matches.len)))
+    }
+
+    pub(in crate::native_bridge) fn query_snapshot_ids<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        wrapper: v8::Local<'s, v8::Object>,
+    ) -> Option<Arc<[DomHandle]>> {
+        let snapshot = Snapshot::open(scope, wrapper)?;
+        // SAFETY: The wrapper Local holds this tree until the ID copy ends.
+        unsafe {
+            match snapshot {
+                Snapshot::Empty => Some(Arc::from([])),
+                Snapshot::Single(node) => Some(Arc::from([node.as_ref().id])),
+                Snapshot::Tree(root) => {
+                    let length =
+                        crate::native_bridge::collections::static_node_list_length(scope, wrapper);
+                    let mut ids = Vec::with_capacity(length);
+                    root.as_ref().append_ids(&mut ids);
+                    debug_assert_eq!(ids.len(), length);
+                    Some(ids.into())
+                }
+            }
+        }
+    }
+
+    pub(in crate::native_bridge) fn static_query_index_of<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        holder: v8::Local<'s, v8::Object>,
+        needle: v8::Local<'s, v8::Object>,
+        range: std::ops::Range<u32>,
+    ) -> Option<u32> {
+        if holder.get_creation_context(scope)? != scope.get_current_context() {
+            return None;
+        }
+        let Snapshot::Tree(snapshot) = Snapshot::open(scope, holder)? else {
+            return None;
+        };
+        let runtime = runtime_ptr_from_object(scope, holder).ok()?;
+        // SAFETY: The holder roots its immutable query and the needle
+        // roots its node. No callback, payload borrow or allocation while
+        // comparing native identities. Do not use a different world's cache.
+        unsafe {
+            let host = &*runtime;
+            let graph = host.bridge.identity.oilpan.as_ref()?;
+            let root = snapshot.as_ref();
+            if root.graph != graph.key || !host.can_read_primary_views(scope) {
+                return None;
+            }
+            let target = graph.inline_receiver(scope, needle)?;
+            let node = target.as_ref();
+            let wrapper = host.primary_member(scope, NodeRef::from_traced(node))?;
+            if wrapper != needle {
+                return None;
+            }
+            Some(root.find_published(node, range).unwrap_or(u32::MAX))
+        }
+    }
+
+    pub(in crate::native_bridge) fn query_snapshot_item<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        wrapper: v8::Local<'s, v8::Object>,
+        index: usize,
+    ) -> Option<(*mut Self, RelatedNode<'s>)> {
+        let snapshot = Snapshot::open(scope, wrapper)?;
+        let runtime = runtime_ptr_from_object(scope, wrapper).ok()?;
+        // SAFETY: This fresh or retained list holds the original graph's
+        // nodes. Its Local is live for the entire read. Only a verified
+        // query template's host is used, in its own creation context.
+        let (member, graph) = unsafe {
+            match &snapshot {
+                Snapshot::Empty => (None, None),
+                Snapshot::Single(node) => ((index == 0).then(|| node.as_ref()), None),
+                Snapshot::Tree(root) => {
+                    let root = root.as_ref();
+                    (root.published_item(index), Some(root.graph))
+                }
+            }
+        };
+        let Some(node) = member else {
+            return Some((runtime, RelatedNode::Null));
+        };
+        let host = unsafe { &*runtime };
+        // A retired or foreign list can still read immutable IDs. Only
+        // consult native wrappers in the original live primary context.
+        if let Some(graph) = graph
+            && host
+                .bridge
+                .identity
+                .oilpan
+                .as_ref()
+                .is_some_and(|active| active.key == graph)
+            && host.can_read_primary_views(scope)
+            && let Some(cached) = host.primary_member(scope, NodeRef::from_traced(node))
+        {
+            return Some((runtime, RelatedNode::Wrapper(cached)));
+        }
+        Some((runtime, RelatedNode::Handle(node.id)))
+    }
+}
+
+enum Snapshot {
+    Empty,
+    Single(UnsafePtr<HeapNode>),
+    Tree(UnsafePtr<QueryBlock>),
+}
+
+impl Snapshot {
+    fn open(scope: &mut v8::PinScope<'_, '_>, wrapper: v8::Local<'_, v8::Object>) -> Option<Self> {
+        let kind = QueryKeys::kind(scope, wrapper)?;
+        if !wrapper.is_api_wrapper() {
+            return None;
+        }
+        // SAFETY: The exact holder carries a private symbol set only by
+        // bind_static_query after publication. Neither script nor the
+        // caller can supply the tag, and no public length is consulted.
+        unsafe {
+            Some(match kind {
+                Kind::Empty => Self::Empty,
+                Kind::Single => Self::Single(v8::Object::unwrap::<SINGLETON_TAG, HeapNode>(
+                    scope, wrapper,
+                )?),
+                Kind::Tree => {
+                    Self::Tree(v8::Object::unwrap::<QUERY_TAG, QueryBlock>(scope, wrapper)?)
+                }
+            })
+        }
+    }
+}

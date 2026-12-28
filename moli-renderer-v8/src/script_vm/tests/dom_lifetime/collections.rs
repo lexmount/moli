@@ -329,3 +329,240 @@ fn oilpan_child_lists_follow_the_owner_without_global_descriptor_slots() {
     collect_at_boundary(&mut vm);
     assert_eq!(registered(&mut vm), before);
 }
+
+#[test]
+fn oilpan_selector_snapshot_defers_wrappers_and_owns_no_registered_slice() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"globalThis.root = document.createElement('section');
+           root.innerHTML = '<i class="small"></i>'.repeat(63) + '<i></i>'.repeat(2049);
+           void 0"#,
+    )
+    .unwrap();
+    let counts = |vm: &mut ScriptVm| {
+        vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+            let cache =
+                crate::native_bridge::identity::retain_context_wrapper_cache_for_test(scope);
+            let runtime = crate::common_runtime::CommonRuntimeState::from_scope(scope).unwrap();
+            Ok((cache.inline_node_count(), runtime.finalizer_count()))
+        })
+        .unwrap()
+    };
+    let baseline = counts(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+              globalThis.empty = root.querySelectorAll('span');
+              globalThis.single = root.querySelectorAll(':first-child');
+              globalThis.small = root.querySelectorAll('.small');
+              globalThis.large = root.querySelectorAll('i');
+              return [empty.length, single.length, small.length, large.length].join();
+            })()"#,
+        )
+        .unwrap(),
+        "0,1,63,2112"
+    );
+    assert_eq!(counts(&mut vm), baseline);
+    assert_eq!(
+        vm.eval(
+            r#"single[0] === small[0] && large.item(0) === small[0] &&
+               small[32] === large[32] && small[32] !== large[0]"#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(counts(&mut vm).0, baseline.0 + 2);
+    // Searching for a materialized node does not materialize other items.
+    let before = counts(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"Array.prototype.indexOf.call(large, small[32]) === 32 &&
+               Array.prototype.indexOf.call(large, small[32], 33) === -1"#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(counts(&mut vm), before);
+}
+
+#[test]
+fn oilpan_selector_snapshot_keeps_unread_radix_blocks_across_gc_and_releases_cycles() {
+    for isolated in [false, true] {
+        let mut vm = detached_vm();
+        let world = isolated.then(|| vm.create_isolated_world("selector-blocks", false).unwrap());
+        let eval = |vm: &mut ScriptVm, source: &str| match world {
+            Some(world) => vm.eval_in_isolated_context(world, source),
+            None => vm.eval(source),
+        };
+        eval(&mut vm, "void document.body").unwrap();
+        let baseline = live_nodes(&vm);
+        eval(
+            &mut vm,
+            r#"(() => {
+                const root = document.createElement('section');
+                root.innerHTML = Array.from({length: 2057}, (_, i) =>
+                    '<i data-pos="' + i + '"></i>').join('');
+                globalThis.snapshot = root.querySelectorAll(':scope > i');
+                snapshot[32].expando = snapshot;
+                globalThis.listRef = new WeakRef(snapshot);
+                globalThis.nodeRef = new WeakRef(snapshot[32]);
+                root.replaceChildren();
+            })()"#,
+        )
+        .unwrap();
+        collect_at_boundary(&mut vm);
+        assert_eq!(live_nodes(&vm), baseline + 2057);
+        assert_eq!(
+            eval(&mut vm, r#"(() => {
+                for (const index of [2056, 2048, 2047, 1025, 1024, 1023, 1000, 64, 33, 32, 31, 1, 0]) {
+                    const node = snapshot[index];
+                    if (!node || node.getAttribute('data-pos') !== String(index) ||
+                        node.parentNode !== null || node !== snapshot.item(index) ||
+                        node !== Object.getOwnPropertyDescriptor(snapshot, index).value)
+                        return 'index ' + index;
+                }
+                if (snapshot.length !== 2057 || snapshot.item(2057) !== null ||
+                    snapshot[2057] !== undefined || snapshot[32] !== nodeRef.deref() ||
+                    snapshot[32].expando !== snapshot) return 'identity';
+                snapshot = null;
+                return 'ok';
+            })()"#).unwrap(),
+            "ok"
+        );
+        collect_at_boundary(&mut vm);
+        collect_at_boundary(&mut vm);
+        assert_eq!(
+            eval(&mut vm, "!nodeRef.deref() && !listRef.deref()").unwrap(),
+            "true"
+        );
+        assert_eq!(live_nodes(&vm), baseline, "isolated={isolated}");
+    }
+}
+
+#[test]
+fn oilpan_selector_snapshot_rejects_index_writes_without_executing_getters() {
+    let mut vm = detached_vm();
+    let result = vm.eval(r#"(() => {
+        const root = document.createElement('section');
+        const throws = callback => {
+            try { callback(); } catch (error) { return error instanceof TypeError; }
+            return false;
+        };
+        let traps = 0;
+        const trap = () => { ++traps; throw Error('public property'); };
+        for (const size of [0, 1, 2, 31, 32, 33, 1024, 1025]) {
+            root.innerHTML = '<i></i>'.repeat(size);
+            const list = root.querySelectorAll(':scope > i');
+            const first = root.firstChild;
+            const descriptor = Object.getOwnPropertyDescriptor(list, '0');
+            if (size ? (!descriptor || descriptor.value !== first || descriptor.writable ||
+                        !descriptor.enumerable || !descriptor.configurable) : descriptor !== undefined)
+                return 'descriptor ' + size;
+            // Silent operations leave the immutable list unchanged and
+            // never invoke a user-provided descriptor or prototype setter.
+            if (!Reflect.set(list, 0, null) || !Reflect.set(list, 2048, null) ||
+                !Reflect.defineProperty(list, 0, {get: trap}) ||
+                !Reflect.defineProperty(list, 2048, {value: null})) return 'silent ' + size;
+            if (!throws(() => { 'use strict'; list[0] = null; }) ||
+                !throws(() => Object.defineProperty(list, 0, {get: trap}))) return 'strict ' + size;
+            list[0] = null;
+            if (Reflect.deleteProperty(list, '0') !== (size === 0) ||
+                !Reflect.deleteProperty(list, 2048) || Object.keys(list).length !== size ||
+                (0 in list) !== (size !== 0) || 2048 in list) return 'keys ' + size;
+            if (list[0] !== (first || undefined) || list.item(0) !== first ||
+                list[2048] !== undefined || list.item(2048) !== null) return 'read ' + size;
+            Object.defineProperty(list, 'length', { get: trap });
+            Object.defineProperty(list, 'item', { get: trap });
+            const item = NodeList.prototype.item;
+            const actual = item.call(list, {valueOf() { root.replaceChildren(); return 0; }});
+            if (actual !== first || item.call(list, 2048) !== null || traps) return 'reentry ' + size;
+        }
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn oilpan_selector_snapshot_keeps_the_receiver_realm_after_frame_removal() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const other = frame.contentWindow;
+        const owner = other.document.body;
+        owner.innerHTML = '<i></i>'.repeat(33);
+        globalThis.retained = Element.prototype.querySelectorAll.call(owner, 'i');
+        globalThis.retainedPrototype = other.NodeList.prototype;
+        globalThis.first = retained[0];
+        first.expando = 39;
+        owner.replaceChildren();
+        frame.remove();
+    })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"Object.getPrototypeOf(retained) === retainedPrototype &&
+        retained.length === 33 && retained[0] === first && first.expando === 39 &&
+        retained[32].parentNode === null && retained[32].localName === "i" &&
+        NodeList.prototype.item.call(retained, 32) === retained[32] &&
+        Array.prototype.indexOf.call(retained, first) === 0 &&
+        Array.prototype.indexOf.call(retained, retained[32], 1) === 32 &&
+        Array.prototype.indexOf.call(retained, new Proxy(first, {})) === -1"#
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn oilpan_index_of_respects_start_length_and_inherited_properties() {
+    let mut vm = detached_vm();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const root = document.createElement('section');
+            const indexOf = Array.prototype.indexOf;
+            for (const n of [0, 1, 31, 32, 33, 1023, 1024, 1025]) {
+                root.innerHTML = '<i></i>'.repeat(n);
+                const list = root.querySelectorAll('i');
+                const last = root.lastElementChild;
+                root.replaceChildren();
+                if (indexOf.call(list, last) !== n - 1 ||
+                    indexOf.call(list, last, -1) !== n - 1 ||
+                    indexOf.call(list, last, n) !== -1 ||
+                    indexOf.call(list, last, -Infinity) !== n - 1 ||
+                    indexOf.call(list, last, Infinity) !== -1 ||
+                    indexOf.call(list, undefined) !== -1) return 'range ' + n;
+                if (last && indexOf.call(list, new Proxy(last, {})) !== -1) return 'proxy ' + n;
+                let trace = '';
+                Object.defineProperty(list, 'length', {configurable: true,
+                    get() { trace += 'L'; return Math.floor(n / 2); }});
+                const start = {valueOf() { trace += 'I'; return -1; }};
+                if (indexOf.call(list, last, start) !== -1 ||
+                    trace !== (n < 2 ? 'L' : 'LI')) return 'order ' + n;
+                const proto = Object.create(NodeList.prototype);
+                Object.setPrototypeOf(list, proto);
+                Object.defineProperty(list, 'length', {value: n + 5});
+                Object.defineProperty(proto, n + 1, {
+                    get() { trace += 'P'; return 'tail'; }
+                });
+                trace = '';
+                if (indexOf.call(list, 'tail') !== n + 1 ||
+                    indexOf.call(list, 'tail', n + 3) !== -1 ||
+                    trace !== 'P') return 'tail ' + n;
+            }
+            const doc = document.implementation.createHTMLDocument('detached');
+            doc.body.innerHTML = '<b></b><b></b><b></b>';
+            const other = doc.querySelectorAll('b'), second = other[1];
+            const child = Object.create(other);
+            Object.defineProperty(child, 'length', {value: 3});
+            return [indexOf.call(other, second), indexOf.call(other, second, 2),
+                    indexOf.call(child, second)].join();
+        })()"#,
+        )
+        .unwrap(),
+        "1,-1,1"
+    );
+}

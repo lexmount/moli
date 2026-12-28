@@ -47,9 +47,7 @@ fn collection_members_for_inspector<'s>(
         let handles = query.resolve(unsafe { &*runtime });
         return Some(InspectorCollectionMembers::Handles(runtime, handles));
     }
-    if let Some((runtime, handles)) =
-        read_static_node_list(scope, object, |nodes| nodes.into(), Clone::clone)
-    {
+    if let Some((runtime, handles)) = read_static_node_list(scope, object) {
         return Some(InspectorCollectionMembers::Handles(runtime, handles));
     }
     if let Some(handles) = get_private_value(scope, object, DETACHED_NATIVE_NODE_LIST_HANDLES_SLOT)

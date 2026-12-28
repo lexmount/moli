@@ -74,22 +74,33 @@ fn collection_value_in_realm<'s>(
     object: v8::Local<'s, v8::Object>,
     index: usize,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    if let Ok(member) = live_member_in_realm(scope, object, index) {
+    if let Some(member) = static_member_in_realm(scope, object, index) {
         return member;
     }
-    if let Some((runtime_ptr, handle)) = static_node_list_item(scope, object, index) {
-        let handle = handle?;
-        return Some(collection_member_value(scope, runtime_ptr, handle).unwrap_or_else(|| {
-            panic!(
-                "failed to materialize handle-backed static collection handle `{handle:?}` at index `{index}`"
-            )
-        }));
+    if let Ok(member) = live_member_in_realm(scope, object, index) {
+        return member;
     }
 
     match object.get_index(scope, index as u32) {
         Some(value) if value.is_null_or_undefined() => None,
         other => other,
     }
+}
+
+/// A recognized static list can have a missing index. Do not fall
+/// through to a user-defined property for NodeList.prototype.item.
+pub(super) fn static_member_in_realm<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    index: usize,
+) -> Option<Option<v8::Local<'s, v8::Value>>> {
+    use crate::native_bridge::node::RelatedNode;
+    let (runtime, member) = static_node_list_item(scope, object, index)?;
+    Some(match member {
+        RelatedNode::Null => None,
+        RelatedNode::Wrapper(wrapper) => Some(wrapper.into()),
+        RelatedNode::Handle(handle) => collection_member_value(scope, runtime, handle),
+    })
 }
 
 fn collection_named_value<'s>(

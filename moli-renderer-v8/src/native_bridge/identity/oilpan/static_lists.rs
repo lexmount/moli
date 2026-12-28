@@ -1,7 +1,9 @@
 //! A static NodeList keeps the original nodes alive, independent of their
-//! current tree. Its Rust snapshot stores IDs for reads and inspector output;
-//! only the wrapper's traced edges determine node liveness.
+//! current tree. Handle-backed lists also store IDs for native reads.
+//! Only the wrapper's traced edges determine node liveness.
 use super::*;
+
+mod query;
 
 const SINGLETON_TAG: u16 = 5;
 const SNAPSHOT_TAG: u16 = 6;

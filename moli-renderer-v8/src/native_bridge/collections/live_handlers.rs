@@ -383,13 +383,17 @@ fn live_collection_named_value<'s>(
     )
 }
 
-fn indexed_node_list_item<'s>(
+fn indexed_node_list_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::PropertyCallbackArguments<'s>,
+    holder: v8::Local<'s, v8::Object>,
     index: u32,
-) -> Option<(*mut PageScriptHost, DomHandle)> {
-    let (runtime, handle) = static_node_list_item(scope, args.holder(), index as usize)?;
-    Some((runtime, handle?))
+) -> Option<v8::Local<'s, v8::Value>> {
+    let context = holder.get_creation_context(scope)?;
+    if context == scope.get_current_context() {
+        return static_member_in_realm(scope, holder, index as usize)?;
+    }
+    let scope = &mut v8::ContextScope::new(scope, context);
+    static_member_in_realm(scope, holder, index as usize)?
 }
 
 pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_getter<'s>(
@@ -398,18 +402,9 @@ pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_ge
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    let Some((runtime_ptr, handle)) = indexed_node_list_item(scope, &args, index) else {
+    let Some(node) = indexed_node_list_value(scope, args.holder(), index) else {
         return v8::Intercepted::kNo;
     };
-    let holder = args.holder();
-    let node = if holder.get_creation_context(scope) == Some(scope.get_current_context()) {
-        collection_member_value(scope, runtime_ptr, handle)
-    } else {
-        wrapped_handle_value_for_receiver(scope, runtime_ptr, holder, handle)
-    }
-    .unwrap_or_else(|| {
-        panic!("failed to materialize handle-backed static NodeList index `{index}`")
-    });
     rv.set(node);
     v8::Intercepted::kYes
 }
@@ -428,15 +423,48 @@ pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_qu
     v8::Intercepted::kYes
 }
 
-pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_setter(
-    _scope: &mut v8::PinScope<'_, '_>,
-    _index: u32,
-    _value: v8::Local<'_, v8::Value>,
-    _args: v8::PropertyCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_, v8::Boolean>,
-) -> v8::Intercepted {
-    rv.set_bool(false);
-    v8::Intercepted::kYes
+// V8 has already applied ToLength and ToIntegerOrInfinity to the observable
+// properties. Search only the intersection with the actual NodeList. Report
+// the end of our range so V8 can still inspect an inherited numeric tail.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn moli_static_list_index_of(
+    info: &v8::PropertyCallbackInfo<()>,
+    holder: v8::SealedLocal<v8::Object>,
+    needle: v8::SealedLocal<v8::Value>,
+    start: u32,
+    end: u32,
+    actual_length: &mut u32,
+) -> u32 {
+    // SAFETY: Only the static template's V8 indexOf callback calls here.
+    // Its holder and search value are both live handles in this isolate.
+    v8::callback_scope!(unsafe scope, info);
+    // SAFETY: Both handles come from this call and are consumed before
+    // the callback scope exits. No local escapes back into C++.
+    let (holder, needle) = unsafe { (scope.unseal(holder), scope.unseal(needle)) };
+    let length = static_node_list_length(scope, holder) as u32;
+    *actual_length = length.max(start);
+    let stop = end.min(length);
+    if start >= stop || !needle.is_object() {
+        return u32::MAX;
+    }
+    let range = start..stop;
+    if let Ok(object) = v8::Local::<v8::Object>::try_from(needle)
+        && let Some(hit) =
+            PageScriptHost::static_query_index_of(scope, holder, object, range.clone())
+    {
+        return hit;
+    }
+    // A non-canonical wrapper, retained document or numeric snapshot can
+    // only be compared reliably using the holder's own realm and getter.
+    for index in range {
+        v8::scope!(let iteration, scope);
+        if indexed_node_list_value(iteration, holder, index)
+            .is_some_and(|item| item.strict_equals(needle))
+        {
+            return index;
+        }
+    }
+    u32::MAX
 }
 
 pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_deleter<'s>(
@@ -459,29 +487,14 @@ pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_de
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    let Some((runtime_ptr, handle)) = indexed_node_list_item(scope, &args, index) else {
+    let Some(value) = indexed_node_list_value(scope, args.holder(), index) else {
         return v8::Intercepted::kNo;
     };
-    let value = wrapped_handle_value_for_receiver(scope, runtime_ptr, args.holder(), handle)
-        .unwrap_or_else(|| {
-            panic!("failed to materialize handle-backed static NodeList index `{index}`")
-        });
     let Ok(descriptor) = DataPropertyDescriptorDeclaration::new(value, false, true).bind(scope)
     else {
         return v8::Intercepted::kNo;
     };
     rv.set(descriptor.into());
-    v8::Intercepted::kYes
-}
-
-pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_definer(
-    _scope: &mut v8::PinScope<'_, '_>,
-    _index: u32,
-    _descriptor: &v8::PropertyDescriptor,
-    _args: v8::PropertyCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_, v8::Boolean>,
-) -> v8::Intercepted {
-    rv.set_bool(false);
     v8::Intercepted::kYes
 }
 
