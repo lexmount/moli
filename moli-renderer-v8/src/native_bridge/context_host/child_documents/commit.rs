@@ -183,14 +183,6 @@ impl PageScriptHost {
         navigation_loader: Option<crate::network::navigation::NavigationResourceLoader>,
         is_xml_document: bool,
     ) -> Option<ChildDocumentInstallResult> {
-        let source = if is_xml_document {
-            std::borrow::Cow::Borrowed(snapshot.markup.as_str())
-        } else {
-            crate::dom_parser::preserve_decoded_bom_only_browsing_context_body(
-                &snapshot.markup,
-                snapshot.content_type.as_deref(),
-            )
-        };
         let document_handle = if is_xml_document {
             self.create_empty_child_xml_document_from_snapshot(snapshot)
         } else {
@@ -251,7 +243,7 @@ impl PageScriptHost {
             owner_local_window_id,
             owner_document_id,
             parser_base_url,
-            source.as_ref(),
+            &snapshot.markup,
             is_xml_document,
             snapshot.content_type.as_deref(),
         );
