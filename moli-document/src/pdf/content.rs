@@ -8,7 +8,6 @@ use lopdf::{Dictionary, Document, Object, ObjectId, content::Content, decode_tex
 
 use super::{
     Mark, Span,
-    encoding::Collections,
     font::{Font, Spacing},
 };
 use crate::{MAX_DEPTH, MAX_FILE, MAX_NODES, MAX_STREAM, MAX_TEXT};
@@ -53,17 +52,12 @@ impl<'a> Scope<'a> {
             .ok()
     }
 
-    fn font(
-        self,
-        doc: &'a Document,
-        name: &[u8],
-        maps: &mut Collections,
-    ) -> Result<Option<Rc<Font<'a>>>> {
+    fn font(self, doc: &'a Document, name: &[u8]) -> Result<Option<Rc<Font<'a>>>> {
         let Some(obj) = self.resource(doc, b"Font", name) else {
             return Ok(None);
         };
         let font = doc.dereference(obj)?.1.as_dict()?;
-        Ok(Some(Rc::new(Font::read(doc, font, maps)?)))
+        Ok(Some(Rc::new(Font::read(doc, font)?)))
     }
 }
 
@@ -107,7 +101,6 @@ pub(super) struct Reader<'a> {
     clipped: usize,
     form_bytes: usize,
     forms: Vec<Form>,
-    collections: Collections,
 }
 
 impl<'a> Reader<'a> {
@@ -119,7 +112,6 @@ impl<'a> Reader<'a> {
             clipped: 0,
             form_bytes: 0,
             forms: Vec::new(),
-            collections: Collections::new(),
         }
     }
 
@@ -188,7 +180,7 @@ impl<'a> Reader<'a> {
                     if let Some(font) = fonts.get(name) {
                         state.font = Some(Rc::clone(font));
                     } else {
-                        state.font = scope.font(self.doc, name, &mut self.collections)?;
+                        state.font = scope.font(self.doc, name)?;
                         if let Some(font) = &state.font {
                             fonts.insert(name.clone(), Rc::clone(font));
                         }
