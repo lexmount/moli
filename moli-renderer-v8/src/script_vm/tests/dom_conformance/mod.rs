@@ -99,7 +99,7 @@ fn token_list_receivers() {
 
 #[test]
 fn attribute_mutation_snapshots() {
-    check_cases(include_str!("attribute_mutation_snapshots.js"), 1020);
+    check_cases(include_str!("attribute_mutation_snapshots.js"), 1022);
 }
 
 #[test]
