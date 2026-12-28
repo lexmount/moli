@@ -395,6 +395,26 @@ impl RendererPageScriptEnvironment {
 
     pub(super) fn bind_document_host(&self, host: &Rc<RefCell<PageScriptHost>>) {
         *self.inner.document_host.borrow_mut() = Rc::downgrade(host);
+        host.borrow().register_node_publication(self);
+    }
+
+    /// Only a shared renderer needs to publish another Page's temporary
+    /// pins. The local VM already publishes its own host on turn exit.
+    pub(crate) fn enqueue_node_publication(&self, host: &Weak<RefCell<PageScriptHost>>) {
+        let renderer = &self.inner.renderer_document_isolate;
+        if renderer
+            .related_pages
+            .try_borrow()
+            .is_ok_and(|pages| pages.len() < 2)
+            || self.browsing_context_is_closed()
+            || !self.inner.document_host.borrow().ptr_eq(host)
+        {
+            return;
+        }
+        renderer
+            .pending_node_publications
+            .borrow_mut()
+            .insert(host.as_ptr() as usize, host.clone());
     }
 
     pub(crate) fn document_host(&self) -> Option<Rc<RefCell<PageScriptHost>>> {
@@ -693,11 +713,11 @@ pub(crate) struct RendererIsolateHandle {
     deferred_context_host_releases: RendererDeferredContextHostReleaseQueue,
     related_pages:
         Rc<RefCell<std::collections::BTreeMap<u64, Weak<RendererPageScriptEnvironmentInner>>>>,
-    pending_page_turn_completions: Rc<RefCell<PendingRelatedPageTurnCompletions>>,
+    pending_page_turn_completions: Rc<RefCell<WeakDocumentHosts>>,
+    pending_node_publications: Rc<RefCell<WeakDocumentHosts>>,
 }
 
-type PendingRelatedPageTurnCompletions =
-    std::collections::BTreeMap<usize, Weak<RefCell<PageScriptHost>>>;
+type WeakDocumentHosts = std::collections::BTreeMap<usize, Weak<RefCell<PageScriptHost>>>;
 
 impl std::fmt::Debug for RendererIsolateHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -762,6 +782,7 @@ impl RendererIsolateHandle {
             inner: Rc::new(RefCell::new(renderer_document_isolate)),
             related_pages: Rc::new(RefCell::new(Default::default())),
             pending_page_turn_completions: Rc::new(RefCell::new(Default::default())),
+            pending_node_publications: Rc::new(RefCell::new(Default::default())),
         };
         let isolate_backend = renderer_document_isolate.inspector_isolate_backend_handle();
         let isolate_backend =
@@ -837,6 +858,53 @@ impl RendererIsolateHandle {
                 .drain_on_entered_isolate(isolate);
             result
         })
+    }
+
+    /// Publish only after leaving the outer script entry. While another
+    /// entry owns the isolate (including nested Window callbacks), retain
+    /// every pin and leave this queue for its outermost turn.
+    pub(super) fn publish_node_edges(&self, local: &Rc<RefCell<PageScriptHost>>) {
+        let publish_local = local
+            .try_borrow()
+            .is_ok_and(|host| host.has_pending_node_publication());
+        if !publish_local && self.pending_node_publications.borrow().is_empty() {
+            return;
+        }
+        let Ok(mut holder) = self.inner.try_borrow_mut() else {
+            return;
+        };
+        let pending = std::mem::take(&mut *self.pending_node_publications.borrow_mut());
+        with_entered_owned_isolate(&mut holder.isolate, |isolate| {
+            if publish_local {
+                local.borrow_mut().publish_node_edges();
+            }
+            for (key, weak) in pending {
+                let Some(owner) = weak.upgrade() else {
+                    continue;
+                };
+                if Rc::ptr_eq(local, &owner) && publish_local {
+                    continue;
+                }
+                let Ok(mut host) = owner.try_borrow_mut() else {
+                    self.pending_node_publications
+                        .borrow_mut()
+                        .insert(key, weak);
+                    continue;
+                };
+                // A closed or replaced Document cannot authorize work on
+                // its successor. Unfinished parser streams retain their pins
+                // until their own VM reaches a safe completion boundary.
+                if host.has_pending_node_publication()
+                    && let Some(page) = host.page_script_environment()
+                    && !page.browsing_context_is_closed()
+                    && page.inner.document_host.borrow().ptr_eq(&weak)
+                {
+                    host.publish_node_edges();
+                }
+            }
+            self.deferred_context_host_releases
+                .drain_on_entered_isolate(isolate);
+        });
     }
 
     pub(super) fn with_renderer_document_isolate_mut<T>(

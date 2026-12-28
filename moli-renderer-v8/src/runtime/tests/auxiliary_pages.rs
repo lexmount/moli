@@ -1442,3 +1442,91 @@ async fn adopted_subtree_preserves_existing_wrappers_in_both_worlds() {
     ])
     .await;
 }
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opener_publishes_edits_to_idle_auxiliary_documents() {
+    crate::script_vm::ScriptVm::initialize_for_dom_lifetime_tests();
+    let runtime = JsRuntime::initialize();
+    runtime
+        .browser_context_runtime()
+        .delegate_auxiliary_document_responses_to_browser();
+    let (tx, _output) = renderer_external_activity_test_channel();
+    runtime.set_renderer_output_transport_sender(tx);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut opener = create_test_html_page_with_navigation_dispatch(
+        &runtime,
+        &loader,
+        url::Url::parse("https://example.test/idle-views").unwrap(),
+        "<!doctype html><body>opener</body>",
+        RendererTopLevelNavigationDispatch::DelegateToBrowser,
+    )
+    .await;
+    let evaluate = |expression: &str| RendererPageCommand::EvaluateExpression {
+        expression: expression.to_owned(),
+        await_promise: false,
+    };
+    // All commands run on the opener. Neither receiving Page performs a
+    // turn of its own. Exercise removal of a listener during the nested edit.
+    let (created, _) = opener
+        .run_async_command(evaluate(
+            r#"(() => {
+        const pages = globalThis.pages = [open('about:blank'), open('about:blank')];
+        globalThis.refs = pages.map((page, i) => {
+            const doc = page.document;
+            const root = doc.createElement('section');
+            const first = root.appendChild(doc.createElement('span'));
+            const elements = root.children, nodes = root.childNodes;
+            let last;
+            function nested() {
+                last = root.appendChild(doc.createElement('span'));
+                root.removeEventListener('edit', nested);
+            }
+            root.addEventListener('edit', nested);
+            const result = elements.item({valueOf() {
+                root.dispatchEvent(new Event('edit'));
+                return 1;
+            }});
+            if (!last || result !== last || nodes.length !== 2) throw Error('nested edit');
+            if (!i) globalThis.keep = nodes;
+            return [root, first, elements, nodes, last].map(v => new WeakRef(v));
+        });
+        // Neither auxiliary document gets another edit or script turn.
+        const marker = document.body.appendChild(document.createElement('span'));
+        return document.body.lastChild === marker;
+    })()"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(renderer_json_value(created), Some(serde_json::json!(true)));
+    for check in [
+        r#"(() => {
+            const [root, first, elements, nodes, last] = refs[0].map(r => r.deref());
+            const live = root && keep === nodes && root.children === elements &&
+                elements[0] === first && nodes[1] === last;
+            keep = null;
+            return live && refs[1].every(r => !r.deref());
+        })()"#,
+        "refs.every(row => row.every(r => !r.deref())) && pages.every(p => !p.closed)",
+    ] {
+        for _ in 0..4 {
+            // The opener has returned from script. A conservative scan may
+            // retain an entire idle page's detached tree via a stale stack slot.
+            opener
+                .run_async_command(RendererPageCommand::CollectAtTurnBoundaryForTesting)
+                .await
+                .unwrap();
+        }
+        let (reply, _) = opener.run_async_command(evaluate(check)).await.unwrap();
+        assert_eq!(
+            renderer_json_value(reply),
+            Some(serde_json::json!(true)),
+            "{check}"
+        );
+    }
+    opener
+        .run_async_command(evaluate("pages.forEach(p => p.close())"))
+        .await
+        .unwrap();
+    opener.close_async().await.unwrap();
+}

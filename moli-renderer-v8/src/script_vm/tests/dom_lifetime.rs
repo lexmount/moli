@@ -117,7 +117,7 @@ fn collect_at_boundary(vm: &mut ScriptVm) {
                     crate::native_bridge::DomGcTrigger::Explicit,
                     |isolate| {
                         if let Some(heap) = isolate.get_cpp_heap() {
-                            // SAFETY: called only between turns in a standalone VM.
+                            // SAFETY: called only between turns in quiescent test VMs.
                             // All scopes and DOM borrows have ended. Native owners
                             // have been published by collect_detached_elements. No
                             // live node depends on the stack. A conservative scan
@@ -136,19 +136,29 @@ fn collect_at_boundary(vm: &mut ScriptVm) {
     vm.collect_renderer_document_isolate_garbage().unwrap();
 }
 
+impl ScriptVm {
+    pub(crate) fn initialize_for_dom_lifetime_tests() {
+        PRECISE_GC.get_or_init(|| {
+            let mut enabled = false;
+            moli_v8_test_util::ensure_v8_with_flags_and_platform(
+                Some(crate::v8_platform::initialization_flags()),
+                || {
+                    v8::V8::set_flags_from_string("--expose-gc");
+                    enabled = true;
+                    crate::v8_platform::create_platform()
+                },
+            );
+            enabled
+        });
+    }
+
+    pub(crate) fn collect_at_turn_boundary_for_test(&mut self) {
+        collect_at_boundary(self);
+    }
+}
+
 fn detached_vm() -> StandaloneScriptVmHarness {
-    PRECISE_GC.get_or_init(|| {
-        let mut enabled = false;
-        moli_v8_test_util::ensure_v8_with_flags_and_platform(
-            Some(crate::v8_platform::initialization_flags()),
-            || {
-                v8::V8::set_flags_from_string("--expose-gc");
-                enabled = true;
-                crate::v8_platform::create_platform()
-            },
-        );
-        enabled
-    });
+    ScriptVm::initialize_for_dom_lifetime_tests();
     new_parsed_test_vm("https://detached.test/", "<!doctype html><body></body>")
 }
 

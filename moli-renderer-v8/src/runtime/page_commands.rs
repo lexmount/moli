@@ -442,6 +442,11 @@ impl PageVm {
                 panic!("renderer page command panicked for testing")
             }
             #[cfg(test)]
+            RendererPageCommand::CollectAtTurnBoundaryForTesting => {
+                self.vm_mut().collect_at_turn_boundary_for_test();
+                Ok(RendererPageReply::Unit)
+            }
+            #[cfg(test)]
             RendererPageCommand::ObserveStylesheetTimingForTesting { url, completed } => {
                 self.vm_mut().document_runtime.observe_stylesheet_timing_for_test(url, completed);
                 Ok(RendererPageReply::Unit)

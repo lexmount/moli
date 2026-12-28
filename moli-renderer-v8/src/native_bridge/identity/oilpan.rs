@@ -142,6 +142,21 @@ fn bit(id: DomHandle) -> (usize, u64) {
     (id.index() % PAGE / 64, 1 << (id.index() % 64))
 }
 
+// The arena can outlive a Page's current Document. A weak registration
+// identifies the exact published host without rooting either end.
+struct Publication {
+    environment: crate::script_vm::WeakRendererPageScriptEnvironment,
+    host: Weak<RefCell<PageScriptHost>>,
+}
+
+impl Publication {
+    fn enqueue(&self) {
+        if let Some(page) = self.environment.upgrade() {
+            page.enqueue_node_publication(&self.host);
+        }
+    }
+}
+
 #[derive(Default)]
 struct Arena {
     heap: *const cppgc::Heap,
@@ -152,6 +167,7 @@ struct Arena {
     // only populated blocks on the sweep path, regardless of older gaps.
     active_pages: Vec<usize>,
     pins: Vec<DomHandle>,
+    publication: Option<Publication>,
     immediate: usize,
     allocated: usize,
     retired: usize,
@@ -257,6 +273,16 @@ enum ConstructionRoot {
 }
 
 impl Arena {
+    #[inline]
+    fn record_pin(&mut self, id: DomHandle) {
+        if self.pins.is_empty()
+            && let Some(publication) = &self.publication
+        {
+            publication.enqueue();
+        }
+        self.pins.push(id);
+    }
+
     fn allocate_record(
         &mut self,
         key: u64,
@@ -304,7 +330,7 @@ impl Arena {
         block.live[word] |= mask;
         if root == ConstructionRoot::Index {
             block.temporary[word] |= mask;
-            self.pins.push(id);
+            self.record_pin(id);
         } else {
             // Treat the record as published immediately. Any subsequent
             // ID resolution, removal or scope change must protect it.
@@ -421,7 +447,7 @@ impl Arena {
             slot.pin.set(&record);
         }
         block.temporary[word] |= mask;
-        self.pins.push(id);
+        self.record_pin(id);
     }
 
     // Construction and edit pins already point to the records. Resolve
@@ -971,6 +997,11 @@ impl BridgeIdentityStore {
         key: EventCallbackId,
     ) {
         if let Some(graph) = &mut self.oilpan {
+            if graph.removed.is_empty()
+                && let Some(publication) = &graph.arena.borrow().publication
+            {
+                publication.enqueue();
+            }
             graph.removed.push((node, key));
         }
     }
@@ -1168,6 +1199,31 @@ impl PageScriptHost {
             .map(|root| read(root, scope, false))
     }
 
+    /// Main-world bootstrap can precede or follow binding the Document.
+    pub(crate) fn register_node_publication(
+        &self,
+        environment: &crate::script_vm::RendererPageScriptEnvironment,
+    ) {
+        let Some(graph) = &self.bridge.identity.oilpan else {
+            return;
+        };
+        let Some(host) = environment.document_host() else {
+            return;
+        };
+        if !std::ptr::eq(host.as_ptr(), self) {
+            return;
+        }
+        let publication = Publication {
+            environment: environment.downgrade(),
+            host: Rc::downgrade(&host),
+        };
+        let mut arena = graph.arena.borrow_mut();
+        if !arena.pins.is_empty() || !graph.removed.is_empty() {
+            publication.enqueue();
+        }
+        arena.publication = Some(publication);
+    }
+
     pub(crate) fn install_oilpan(&mut self, isolate: &mut v8::Isolate) {
         if self.bridge.identity.oilpan.is_some() {
             return;
@@ -1214,6 +1270,9 @@ impl PageScriptHost {
             fallback: RefCell::default(),
             removed: Vec::new(),
         }));
+        if let Some(environment) = self.page_script_environment() {
+            self.register_node_publication(&environment);
+        }
     }
 
     fn oilpan_roots(&mut self) -> HashSet<DomHandle> {
