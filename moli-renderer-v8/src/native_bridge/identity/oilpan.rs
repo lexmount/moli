@@ -120,7 +120,7 @@ struct Block {
     wrapped: Mask,
     child_lists: Mask,
     unissued: Mask,
-    additional_depth: Option<Box<[u32; PAGE]>>,
+    additional_depth: unissued::Depths,
     pending_page: bool,
 }
 
@@ -140,7 +140,7 @@ impl Block {
             wrapped: [0; 4],
             child_lists: [0; 4],
             unissued: [0; 4],
-            additional_depth: None,
+            additional_depth: Default::default(),
             pending_page: false,
         }
     }
@@ -634,6 +634,9 @@ impl Arena {
                 return false;
             };
             block.pending_page = block.unissued != Mask::default();
+            if !block.pending_page {
+                block.additional_depth = Default::default();
+            }
             block.pending_page
         });
         self.numbers

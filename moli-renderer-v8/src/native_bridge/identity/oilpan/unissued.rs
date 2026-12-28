@@ -54,29 +54,64 @@ impl HeapNode {
     }
 }
 
+/// The owner's first unissued child already has a bit in Block::unissued.
+/// For every additional binary digit of the deepest suffix on a page, add
+/// one 256-bit plane. Single-child pages need no extra allocation.
+#[derive(Default)]
+pub(super) struct Depths(Box<[Mask]>);
+
+impl Depths {
+    fn store(&mut self, word: usize, mask: u64, value: usize) {
+        let required = (usize::BITS - value.leading_zeros()) as usize;
+        if self.0.len() < required {
+            let mut planes = vec![Mask::default(); required].into_boxed_slice();
+            planes[..self.0.len()].copy_from_slice(&self.0);
+            self.0 = planes;
+        }
+        for (shift, plane) in self.0.iter_mut().enumerate() {
+            if value & (1 << shift) == 0 {
+                plane[word] &= !mask;
+            } else {
+                plane[word] |= mask;
+            }
+        }
+    }
+
+    fn get(&self, word: usize, mask: u64) -> usize {
+        self.0.iter().rev().fold(0, |value, plane| {
+            2 * value + usize::from(plane[word] & mask != 0)
+        })
+    }
+
+    // Sum depths of the selected owners without looking at dead nodes.
+    fn sum(&self, selected: Mask) -> usize {
+        self.0.iter().rev().fold(0, |value, plane| {
+            let hits = selected
+                .iter()
+                .zip(plane)
+                .map(|(mask, bits)| (mask & bits).count_ones() as usize)
+                .sum::<usize>();
+            2 * value + hits
+        })
+    }
+}
+
 impl Block {
     pub(super) fn pending_depth(&self, id: DomHandle) -> usize {
         let (word, mask) = bit(id);
         if self.unissued[word] & mask == 0 {
             return 0;
         }
-        1 + self
-            .additional_depth
-            .as_ref()
-            .map_or(0, |extra| extra[id.index() % PAGE] as usize)
+        1 + self.additional_depth.get(word, mask)
     }
 
     pub(super) fn pending_deaths(&self, cleared: Mask) -> usize {
         let affected: Mask = std::array::from_fn(|i| self.unissued[i] & cleared[i]);
-        let Some(extra) = &self.additional_depth else {
-            return affected
-                .into_iter()
-                .map(|word| word.count_ones() as usize)
-                .sum();
-        };
-        members(0, affected)
-            .map(|id| 1 + extra[id.index()] as usize)
-            .sum()
+        let owners = affected
+            .iter()
+            .map(|word| word.count_ones() as usize)
+            .sum::<usize>();
+        owners + self.additional_depth.sum(affected)
     }
 
     /// Each unnumbered record has exactly one owning first-child edge.
@@ -117,14 +152,7 @@ impl Arena {
             block.pending_page = true;
         }
         let (word, mask) = bit(id);
-        if depth > 1 {
-            block
-                .additional_depth
-                .get_or_insert_with(|| Box::new([0; PAGE]))[id.index() % PAGE] =
-                u32::try_from(depth - 1).expect("DOM size limit");
-        } else if let Some(extra) = &mut block.additional_depth {
-            extra[id.index() % PAGE] = 0;
-        }
+        block.additional_depth.store(word, mask, depth - 1);
         block.unissued[word] |= mask;
     }
 
@@ -305,5 +333,50 @@ impl Arena {
     pub(super) fn export_pending(&mut self) {
         let mut cursor = 0;
         while self.numbers.unissued() != 0 && self.export_next_pending(&mut cursor) {}
+    }
+}
+
+#[cfg(test)]
+mod depth_tests {
+    use super::*;
+
+    #[test]
+    fn sparse_depths_grow_with_the_largest_suffix_and_sum_only_cleared_owners() {
+        let mut depths = Depths::default();
+        let mut selected = Mask::default();
+        let mut values = [0usize; PAGE];
+        for (index, expected) in values.iter_mut().enumerate() {
+            let (word, mask) = bit(DomHandle::new(index));
+            depths.store(word, mask, 0);
+            assert!(depths.0.is_empty());
+            if index % 3 != 1 {
+                selected[word] |= mask;
+            }
+            *expected = index;
+        }
+        for (index, &value) in values.iter().enumerate() {
+            let (word, mask) = bit(DomHandle::new(index));
+            depths.store(word, mask, value);
+            if index == 1 {
+                assert_eq!(std::mem::size_of_val(&*depths.0), 32);
+            }
+        }
+        assert_eq!(depths.0.len(), 8);
+        for (index, replacement) in [(0, 1024), (63, 0), (64, 3), (127, 0), (255, 1)] {
+            let (word, mask) = bit(DomHandle::new(index));
+            depths.store(word, mask, replacement);
+            values[index] = replacement;
+        }
+        for (index, &value) in values.iter().enumerate() {
+            let (word, mask) = bit(DomHandle::new(index));
+            assert_eq!(depths.get(word, mask), value);
+        }
+        assert_eq!(
+            depths.sum(selected),
+            members(0, selected)
+                .map(|id| values[id.index()])
+                .sum::<usize>()
+        );
+        assert_eq!(depths.sum(Mask::default()), 0);
     }
 }
