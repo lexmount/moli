@@ -2362,3 +2362,32 @@ fn computed_decoration_paints_preserve_named_colors_through_explicit_inheritance
         "match-text|match-text;red|green;rgb(0, 0, 255)|green"
     );
 }
+
+#[test]
+fn computed_math_tracks_font_size_and_sibling_insertions() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-math-serialization.test/",
+        r#"<!doctype html>
+           <style>#target { orphans: pow(2, sign(1em - 18px)); }</style>
+           <div id="target" style="font-size: 20px"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const rule = document.styleSheets[0].cssRules[0];
+  const values = [getComputedStyle(target).orphans];
+  target.style.fontSize = '18px';
+  values.push(getComputedStyle(target).orphans);
+  target.style.widows = 'calc(pow(2, sibling-index()))';
+  values.push(getComputedStyle(target).widows);
+  target.before(document.createElement('b'));
+  values.push(getComputedStyle(target).widows);
+  return values.join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "2|1|2|4");
+}
