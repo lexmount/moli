@@ -4905,11 +4905,14 @@ fn labels_include_shadow_tree_and_implicit_reference_targets() {
 
   implicitHost.shadowRoot.referenceTarget = null;
   const afterNull = Array.from(implicitInput.labels).length;
-  const beforeDisconnectedInsert = Array.from(disconnectedInput.labels).length;
+  const labels = disconnectedInput.labels;
+  const beforeDisconnectedInsert = labels.length;
   container.append(disconnectedLabel, disconnectedInput);
-  const afterDisconnectedInsert = Array.from(disconnectedInput.labels).map(label => label.id).join(',');
+  const afterDisconnectedInsert = labels.length;
+  document.body.appendChild(container);
+  const afterConnection = Array.from(labels).map(label => label.id).join(',');
 
-  return `${initial};${afterNull};${beforeDisconnectedInsert};${afterDisconnectedInsert}`;
+  return [initial, afterNull, beforeDisconnectedInsert, afterDisconnectedInsert, afterConnection].join(';');
 })()
 "#,
         )
@@ -4917,9 +4920,40 @@ fn labels_include_shadow_tree_and_implicit_reference_targets() {
 
     assert_eq!(
         result,
-        "implicit-label|outer-label,middle-label,deep-label,tail-label|true;0;0;disconnected-label"
+        "implicit-label|outer-label,middle-label,deep-label,tail-label|true;0;0;0;disconnected-label"
     );
 }
+
+#[test]
+fn implicit_label_reflects_a_closed_shadow_host_and_follows_light_dom() {
+    let mut vm = new_parsed_test_vm("https://labels.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const label = document.createElement('label');
+  const host = label.appendChild(document.createElement('div'));
+  const light = host.appendChild(document.createElement('input'));
+  const shadow = host.attachShadow({mode: 'closed'});
+  shadow.innerHTML = '<input id="target">';
+  const target = shadow.firstChild;
+  const labels = target.labels;
+  if (label.control !== light) throw Error('implicit association skips light DOM');
+  shadow.referenceTarget = 'target';
+  if (label.control !== host || labels.length !== 0) throw Error('detached reflection');
+  document.body.appendChild(label);
+  if (label.control !== host || labels.length !== 1 || labels[0] !== label)
+    throw Error('closed shadow reflection');
+  shadow.referenceTarget = null;
+  if (label.control !== light) throw Error('reference reset');
+  return 'ok';
+})()
+"#,
+        )
+        .expect("implicit labels must not expose a shadow control");
+    assert_eq!(result, "ok");
+}
+
 #[test]
 fn form_and_list_idrefs_follow_shadow_root_reference_target_chain() {
     let mut vm = new_streamed_parser_test_vm(
