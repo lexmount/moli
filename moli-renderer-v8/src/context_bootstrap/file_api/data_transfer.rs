@@ -419,65 +419,50 @@ impl<'s> DataTransferItemStore<'s> {
     }
 
     fn set_string_data(self, scope: &mut v8::PinScope<'s, '_>, mime_type: &str, data: &str) {
-        let _ = self.mutate(scope, |scope, item_array| {
-            for index in 0..item_array.length() {
-                let Some(existing) = item_array.get_index(scope, index) else {
-                    continue;
-                };
-                let Ok(existing) = v8::Local::<v8::Object>::try_from(existing) else {
-                    continue;
-                };
-                if item_kind(scope, existing).as_deref() != Some("string")
-                    || item_type(scope, existing).as_deref() != Some(mime_type)
-                {
-                    continue;
-                }
-                set_private_string(scope, existing, DATA_TRANSFER_ITEM_STRING_SLOT, data);
-                // Author replacement supplies a new string, not the native
-                // source's URL label or HTML provenance.
-                for slot in [
-                    DATA_TRANSFER_ITEM_TITLE_SLOT,
-                    DATA_TRANSFER_ITEM_BASE_URL_SLOT,
-                ] {
-                    set_private_value(scope, existing, slot, v8::undefined(scope).into());
-                }
-                return DataTransferItemListMutation::Changed(());
-            }
-
-            if append_string_item(scope, item_array, mime_type, data).is_some() {
-                DataTransferItemListMutation::Changed(())
-            } else {
-                DataTransferItemListMutation::Unchanged(())
-            }
+        let _ = self.mutate(scope, |scope, items| {
+            let Some(record) = build_data_transfer_item_for_string(scope, mime_type, data) else {
+                return DataTransferItemListMutation::Unchanged(());
+            };
+            // setData removes the old item and appends a fresh one. Publish the
+            // list once so retained views of other records keep their identity.
+            self.update_string_items(scope, items, Some(mime_type), Some(record))
         });
     }
 
     fn clear_string_data(self, scope: &mut v8::PinScope<'s, '_>, target_type: Option<&str>) {
-        let _ = self.mutate(scope, |scope, item_array| {
-            let next = v8::Array::new(scope, 0);
-            let mut next_index = 0u32;
-            let mut removed_item = false;
-            for index in 0..item_array.length() {
-                let Some(value) = item_array.get_index(scope, index) else {
-                    continue;
-                };
-                let Ok(item) = v8::Local::<v8::Object>::try_from(value) else {
-                    continue;
-                };
-                if clear_data_removes_item(&item_summary(scope, item), target_type) {
-                    disable_data_transfer_item(scope, item);
-                    removed_item = true;
-                    continue;
-                }
-                define_index_data_property(scope, next.into(), next_index, item.into());
-                next_index += 1;
-            }
-            if !removed_item {
-                return DataTransferItemListMutation::Unchanged(());
-            }
-            set_item_list_records(scope, self.item_list, next);
-            DataTransferItemListMutation::Changed(())
+        let _ = self.mutate(scope, |scope, items| {
+            self.update_string_items(scope, items, target_type, None)
         });
+    }
+
+    fn update_string_items(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        items: v8::Local<'s, v8::Array>,
+        target_type: Option<&str>,
+        replacement: Option<v8::Local<'s, v8::Object>>,
+    ) -> DataTransferItemListMutation<()> {
+        let mut retained = Vec::with_capacity(items.length() as usize + 1);
+        for index in 0..items.length() {
+            let Some(value) = items.get_index(scope, index) else {
+                continue;
+            };
+            if let Ok(item) = v8::Local::<v8::Object>::try_from(value)
+                && clear_data_removes_item(&item_summary(scope, item), target_type)
+            {
+                disable_data_transfer_item(scope, item);
+            } else {
+                retained.push(value);
+            }
+        }
+        if let Some(record) = replacement {
+            retained.push(record.into());
+        } else if retained.len() == items.length() as usize {
+            return DataTransferItemListMutation::Unchanged(());
+        }
+        let next = v8::Array::new_with_elements(scope, &retained);
+        set_item_list_records(scope, self.item_list, next);
+        DataTransferItemListMutation::Changed(())
     }
 
     fn remove(self, scope: &mut v8::PinScope<'s, '_>, index: u32) {
