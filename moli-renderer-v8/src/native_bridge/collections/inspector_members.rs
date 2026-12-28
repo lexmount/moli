@@ -31,6 +31,12 @@ pub(super) fn original_members<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Array>> {
+    if let Some(payload) =
+        object.get_internal_field(scope, builders::STATIC_NODE_LIST_PAYLOAD_FIELD)
+        && let Ok(members) = v8::Local::<v8::Array>::try_from(payload)
+    {
+        return Some(members);
+    }
     let snapshot = get_private_value(scope, object, COLLECTION_SNAPSHOT_SLOT)?;
     v8::Local::<v8::Array>::try_from(snapshot).ok()
 }

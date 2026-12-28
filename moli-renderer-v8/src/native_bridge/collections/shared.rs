@@ -116,8 +116,20 @@ pub(super) fn static_node_list_item<'s>(
         return Some(item);
     }
     let payload = object.get_internal_field(scope, builders::STATIC_NODE_LIST_PAYLOAD_FIELD)?;
-    let id = v8::Local::<v8::Uint32>::try_from(payload).ok()?.value();
     let runtime = runtime_ptr_from_object(scope, object).ok()?;
+    let Ok(id) = v8::Local::<v8::Uint32>::try_from(payload) else {
+        // Never look through the backing array's prototype. These dense
+        // entries already belong to the holder's original wrapper world.
+        let members = v8::Local::<v8::Array>::try_from(payload).ok()?;
+        let item = if index < members.length() as usize {
+            let member = members.get_index(scope, index as u32)?;
+            RelatedNode::Wrapper(v8::Local::<v8::Object>::try_from(member).ok()?)
+        } else {
+            RelatedNode::Null
+        };
+        return Some((runtime, item));
+    };
+    let id = id.value();
     let item = match static_node_list_length(scope, object) {
         len if index >= len => RelatedNode::Null,
         1 => RelatedNode::Handle(DomHandle::new(id as usize)),

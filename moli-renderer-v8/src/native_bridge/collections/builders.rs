@@ -8,11 +8,12 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 // Detached collections do not have the native snapshot fields.
 pub(in crate::native_bridge) const STATIC_COLLECTION_LENGTH_SLOT: &str =
     "__lmStaticCollectionLength";
-// Only live collections set this field. Snapshots leave it undefined.
+// Live collections store their descriptor or child-view identity here.
+// Traced static queries may reuse this field for a primary-world marker.
 pub(in crate::native_bridge) const LIVE_COLLECTION_ID_INTERNAL_FIELD: usize = 1;
 const STATIC_COLLECTION_LENGTH_INTERNAL_FIELD: usize = 2;
-// Only the indexed static template has this field. A private marker
-// identifies a traced query. Numeric payloads belong to legacy snapshots.
+// The indexed static template stores a traced-query symbol, a numeric
+// snapshot ID, or the dense array of an eagerly resolved foreign result.
 pub(in crate::native_bridge) const STATIC_NODE_LIST_PAYLOAD_FIELD: usize = 3;
 const STATIC_HANDLE_NODE_LIST_EAGER_LIMIT: usize = 1_000;
 
@@ -242,11 +243,18 @@ fn build_node_list_from_handles<'s>(
                 })
             })
             .collect::<Vec<_>>();
-        return build_local_collection_wrapper(
+        // Keep the receiver world's actual wrappers. A cross-Page adoption
+        // can replace their native identities even before the first read.
+        // The private, fully populated array is the only copy. Use the
+        // regular indexed handlers, never a public Set during construction.
+        let members = v8::Array::new_with_elements(scope, &values);
+        let wrapper = new_static_node_list(scope, runtime_ptr);
+        return finish_static_node_list(
             scope,
             runtime_ptr,
-            &values,
-            CollectionKind::NodeList,
+            wrapper,
+            values.len(),
+            members.into(),
             prototype,
         );
     }

@@ -903,3 +903,62 @@ fn oilpan_static_item_ignores_inherited_indices_while_index_of_observes_them() {
     })()"#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn oilpan_static_foreign_results_ignore_inherited_setters_and_retain_their_members() {
+    let mut vm = detached_vm();
+    let result = vm
+        .eval(
+            r#"(() => {
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const query = frame.contentWindow.Element.prototype.querySelectorAll;
+        const root = document.createElement('section');
+        root.innerHTML = '<i></i><i></i>';
+        const first = root.firstChild;
+        let traps = 0;
+        const trap = () => ++traps;
+        Object.defineProperty(NodeList.prototype, 0, {get: trap, set: trap, configurable: true});
+        Object.defineProperty(Array.prototype, 2, {get: trap, configurable: true});
+        try {
+            const list = query.call(root, 'i');
+            if (traps || Object.getPrototypeOf(list) !== NodeList.prototype) return 'creation';
+            if (list.item(2) !== null || list[2] !== undefined || traps) return 'bounds';
+            if (Object.keys(list).join() !== '0,1' || !Reflect.set(list, 0, null) ||
+                !Reflect.defineProperty(list, 0, {get: trap}) ||
+                Reflect.deleteProperty(list, 0)) return 'keys';
+            const desc = Object.getOwnPropertyDescriptor(list, '0');
+            if (desc.value !== first || desc.writable || !desc.enumerable ||
+                !desc.configurable || list[0] !== first || traps) return 'descriptor';
+            first.extra = list;
+            globalThis.savedQuery = list;
+            globalThis.queryMember = new WeakRef(first);
+            root.replaceChildren();
+            frame.remove();
+            return 'ok';
+        } finally {
+            delete NodeList.prototype[0];
+            delete Array.prototype[2];
+        }
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const first = queryMember.deref();
+            if (!first || first.extra !== savedQuery || savedQuery[0] !== first ||
+                savedQuery.item(1).parentNode !== null ||
+                Array.prototype.indexOf.call(savedQuery, first) !== 0) return false;
+            savedQuery = null;
+            return true;
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    collect_at_boundary(&mut vm);
+    collect_at_boundary(&mut vm);
+    assert_eq!(vm.eval("!queryMember.deref()").unwrap(), "true");
+}
