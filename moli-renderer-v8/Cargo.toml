@@ -5,6 +5,8 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
+# Compile per-thread Oilpan access counters into diagnostic builds only.
+dom-access-stats = []
 audio-ext = ["dep:moli-audio", "moli-webapi/audio-ext"]
 webgl = ["dep:moli-webgl"]
 webgpu = ["dep:moli-webgpu", "moli-webgpu/webgpu"]

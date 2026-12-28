@@ -28,6 +28,7 @@ impl HeapNode {
 
     #[inline]
     pub(super) fn export_id(&self) -> DomHandle {
+        count_access!(export_id);
         self.id.get().unwrap_or_else(|| self.issue_id())
     }
 
@@ -412,6 +413,7 @@ impl Arena {
         self.numbers.set_unissued(self.numbers.unissued() - 1);
         if cfg!(test) || self.gc_stats {
             self.late_issued += 1;
+            count_access!(late_id);
         }
         self.numbers.publish(id);
         Some(id)

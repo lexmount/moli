@@ -201,6 +201,7 @@ impl Graph {
             node.as_ref().edges.lock().wrapper = reference;
             v8::Object::wrap::<NODE_TAG, HeapNode>(scope, wrapper, node);
         }
+        count_access!(bind_wrapper);
         self.arena.borrow_mut().bound += 1;
     }
 
@@ -346,6 +347,7 @@ impl Graph {
         if *key != receiver.get_internal_field(scope, 1)? || !receiver.is_api_wrapper() {
             return None;
         }
+        count_access!(receiver);
         // SAFETY: Only a successful main-world NODE_TAG binding can install
         // this graph's private key. The caller uses the pointer on the stack
         // while the receiver is a strong Local.

@@ -1,6 +1,16 @@
 //! One object per live node. The DOM and GC read the same six Member
 //! fields. The index supplies weak ID lookup and temporary construction
 //! roots. No node payload or parallel tree is stored in the index.
+#[cfg(feature = "dom-access-stats")]
+mod access_stats;
+
+macro_rules! count_access {
+    ($counter:ident) => {
+        #[cfg(feature = "dom-access-stats")]
+        $crate::native_bridge::identity::oilpan::access_stats::$counter();
+    };
+}
+
 mod access;
 mod child_lists;
 mod collections;
@@ -206,6 +216,12 @@ struct Arena {
 
 impl HeapNode {
     fn new(id: Option<DomHandle>, node: Node, fragment: Option<&FragmentLinks<'_>>) -> Self {
+        #[cfg(feature = "dom-access-stats")]
+        if id.is_some() {
+            count_access!(issued_new);
+        } else {
+            count_access!(deferred_new);
+        }
         Self {
             id: std::cell::Cell::new(id),
             pending_wrapper: std::cell::Cell::new(false),
@@ -447,6 +463,7 @@ impl Arena {
 
     #[inline]
     fn lookup(&self, id: DomHandle) -> Option<UnsafePtr<HeapNode>> {
+        count_access!(lookup);
         let block = self.blocks.get(id.index() / PAGE)?.as_ref()?;
         let (word, mask) = bit(id);
         if block.temporary[word] & mask != 0 {
@@ -455,10 +472,12 @@ impl Arena {
             // Concurrent tracing shares this strong slot read-only. Do not
             // extend this to weak slots, which the collector can clear.
             let slots = block.page().0.data_ptr();
+            count_access!(pin);
             // SAFETY: The rooted page is stable for this arena borrow. No
             // safepoint, slot write or re-entry until the stack copy is made.
             return unsafe { UnsafePtr::new(&(*slots)[id.index() % PAGE].pin) };
         }
+        count_access!(weak_slot);
         // SAFETY: Always used on the owner stack. A cleared weak slot is None.
         unsafe { UnsafePtr::new(&block.page().0.lock()[id.index() % PAGE].weak) }
     }
@@ -1253,6 +1272,10 @@ impl PendingCollection {
                 DomGcTrigger::Explicit => "DOM",
                 DomGcTrigger::Scheduled => "DOM_MAINTENANCE",
             };
+            #[cfg(feature = "dom-access-stats")]
+            if matches!(trigger, DomGcTrigger::Explicit) {
+                access_stats::report(graph.key);
+            }
             let mut arena = graph.arena.borrow_mut();
             eprintln!(
                 "{prefix}_GC,{},{},{},{},{},{},{},{}",
