@@ -818,6 +818,10 @@ fn worker_css_namespace_exposes_only_typed_om_factories() {
                 if (name in CSS) return name;
               if ('parse' in CSSNumericValue || 'parseAll' in CSSStyleValue)
                 return 'Window parsing';
+              if (typeof StylePropertyMapReadOnly !== 'function' ||
+                  typeof StylePropertyMapReadOnly.prototype.getAll !== 'function' ||
+                  'StylePropertyMap' in globalThis)
+                return 'property maps';
               const {px, kHz} = CSS;
               if (!(px(3) instanceof CSSUnitValue) || px(3) === px(3) ||
                   px(3).add(px(4)).value !== 7 || kHz(2).to('Hz').value !== 2000)

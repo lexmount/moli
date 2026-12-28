@@ -6,7 +6,7 @@ use crate::context_bootstrap::css_runtime::{
 use crate::web_api_interfaces;
 use std::collections::HashSet;
 
-const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
+const CONSTRUCTOR_SPECS_BEFORE_TYPED_OM: &[ConstructorSpec] = &[
     ConstructorSpec {
         interface: web_api_interfaces::BatteryManager::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
@@ -295,6 +295,10 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
         interface: web_api_interfaces::CSSStyleDeclaration::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
     },
+];
+
+/// Typed OM interfaces shared by Window and Worker. The writable map is Window-only.
+pub(in crate::context_bootstrap) const SHARED_TYPED_OM_SPECS: &[ConstructorSpec] = &[
     ConstructorSpec {
         interface: web_api_interfaces::StylePropertyMapReadOnly::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
@@ -370,12 +374,15 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
     css_transforms::PERSPECTIVE,
     css_transforms::MATRIX_COMPONENT,
     ConstructorSpec {
-        interface: web_api_interfaces::StylePropertyMap::DESCRIPTOR,
-        kind: ConstructorKind::Illegal,
-    },
-    ConstructorSpec {
         interface: web_api_interfaces::CSSUnitValue::DESCRIPTOR,
         kind: ConstructorKind::CssUnitValue,
+    },
+];
+
+const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
+    ConstructorSpec {
+        interface: web_api_interfaces::StylePropertyMap::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
         interface: web_api_interfaces::CSSStyleProperties::DESCRIPTOR,
@@ -1923,8 +1930,10 @@ pub(in crate::context_bootstrap) fn constructor_specs() -> Vec<ConstructorSpec> 
             interface,
             kind: ConstructorKind::WebGpu,
         });
-    CONSTRUCTOR_SPECS_BEFORE_STREAMS
+    CONSTRUCTOR_SPECS_BEFORE_TYPED_OM
         .iter()
+        .chain(SHARED_TYPED_OM_SPECS)
+        .chain(CONSTRUCTOR_SPECS_BEFORE_STREAMS)
         .copied()
         .chain(gpu)
         .chain(crate::context_bootstrap::streams::stream_constructor_specs())
