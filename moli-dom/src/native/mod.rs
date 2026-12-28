@@ -82,14 +82,14 @@ struct NativeNodeStorage {
 impl Clone for NativeNodeStorage {
     fn clone(&self) -> Self {
         let (chunks, pending) = match &self.live {
-            Some(live) => live.snapshot(self.len),
+            Some(live) => live.snapshot(self.len()),
             None => (self.chunks.clone(), 0),
         };
         Self {
             live: None,
             stamp_owner: None,
             chunks,
-            len: self.len,
+            len: self.len(),
             retired: self.retired + pending,
             write_revision: self.write_revision.wrapping_add(pending as u64),
         }
@@ -141,11 +141,13 @@ impl NativeNodeStorage {
     }
 
     fn len(&self) -> usize {
-        self.len
+        self.live
+            .as_ref()
+            .map_or(self.len, |live| live.numbers.issued())
     }
 
     fn is_empty(&self) -> bool {
-        self.len == 0
+        self.len() == 0
     }
 
     fn has_chunk(&self, chunk: usize) -> bool {
@@ -157,7 +159,7 @@ impl NativeNodeStorage {
 
     fn get(&self, index: usize) -> Option<&Node> {
         if let Some(live) = &self.live {
-            if index >= self.len {
+            if index >= live.numbers.issued() {
                 return None;
             }
             // SAFETY: the heap pins this ID until the next exclusive
@@ -179,7 +181,7 @@ impl NativeNodeStorage {
     fn get_mut(&mut self, index: usize) -> Option<&mut Node> {
         self.write_revision = self.write_revision.wrapping_add(1);
         if let Some(live) = &mut self.live {
-            if index >= self.len {
+            if index >= live.numbers.issued() {
                 return None;
             }
             live.changed(index);
@@ -200,9 +202,8 @@ impl NativeNodeStorage {
         #[cfg(any(test, feature = "test-support"))]
         serialization_probe::record(serialization_probe::Access::Mutation);
         if let Some(live) = &mut self.live {
-            live.changed(self.len);
+            live.changed(node.id().index());
             live.owner.insert(node);
-            self.len += 1;
             return;
         }
         let chunks = Arc::make_mut(&mut self.chunks);
@@ -219,8 +220,8 @@ impl NativeNodeStorage {
         NativeDomNodes {
             storage: self,
             front: 0,
-            back: self.len,
-            remaining: self.len - self.retired,
+            back: self.len(),
+            remaining: self.len() - self.retired,
         }
     }
 

@@ -260,14 +260,11 @@ fn next_in_subtree<T: Copy>(
 }
 
 impl NativeDom {
-    /// The cursor installed the links in a fresh staging tree. Keep
-    /// allocation order and the same three writes as a plain append.
-    pub(super) fn record_fragment_allocation(&mut self, child: Id, root: Id, first: usize) {
-        debug_assert_eq!(child.index(), self.nodes.len());
+    /// Account for the splice even when the payload has no ID yet.
+    pub(super) fn record_fragment_append(&mut self, root: Id, first: usize) {
         #[cfg(any(test, feature = "test-support"))]
         super::serialization_probe::record(super::serialization_probe::Access::Mutation);
-        debug_assert!(root.index() < first && first <= child.index());
-        self.nodes.len += 1;
+        debug_assert!(root.index() < first && first <= self.nodes.len());
         self.nodes.write_revision = self.nodes.write_revision.wrapping_add(3);
         self.nodes
             .live

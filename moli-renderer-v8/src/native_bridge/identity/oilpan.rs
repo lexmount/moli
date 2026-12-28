@@ -14,7 +14,8 @@ use crate::util::{RealmObjectHandle, private_key};
 use eligibility::ordinary;
 pub(super) use inline::InlineWrappers;
 use moli_dom::native::oilpan::{
-    LINKS, Link, NodeHeap, Owner, PageMask as Mask, RetiredNodes, page_members as members,
+    LINKS, Link, LiveNumbers, NodeHeap, Owner, PageMask as Mask, RetiredNodes,
+    page_members as members,
 };
 use moli_dom::native::{Node, NodeRef};
 use parking_lot::Mutex;
@@ -166,6 +167,7 @@ struct Arena {
     // Allocations and initial import visit IDs in increasing order. Keep
     // only populated blocks on the sweep path, regardless of older gaps.
     active_pages: Vec<usize>,
+    numbers: Arc<LiveNumbers>,
     pins: Vec<DomHandle>,
     publication: Option<Publication>,
     immediate: usize,
@@ -337,6 +339,9 @@ impl Arena {
             block.detached[word] |= mask;
         }
         self.allocated += 1;
+        if !self.importing {
+            self.numbers.publish(id);
+        }
         (record, links)
     }
 
@@ -633,6 +638,7 @@ fn with_arena<T>(key: u64, op: impl FnOnce(&mut Arena) -> T) -> T {
 }
 
 static API: NodeHeap = NodeHeap {
+    numbers: |key| with_arena(key, |arena| arena.numbers.clone()),
     lookup: |key, id| {
         let Some(ptr) = access::lookup(key, id) else {
             return std::ptr::null_mut();
@@ -1283,6 +1289,7 @@ impl PageScriptHost {
         let arena = Rc::new(RefCell::new(Arena {
             heap,
             importing: true,
+            numbers: Arc::new(LiveNumbers::new(self.dom_host().dom().len())),
             ..Default::default()
         }));
         ARENAS.with_borrow_mut(|all| all.pages.insert(key, Rc::downgrade(&arena)));
