@@ -1487,7 +1487,6 @@ css/css-typed-om/the-stylepropertymap/properties/text-decoration-skip.html
 css/css-typed-om/the-stylepropertymap/properties/text-emphasis-color.html
 css/css-typed-om/the-stylepropertymap/properties/text-overflow.html
 css/css-typed-om/the-stylepropertymap/properties/text-size-adjust.html
-css/css-typed-om/the-stylepropertymap/properties/touch-action.html
 css/css-typed-om/the-stylepropertymap/properties/transform-style.html
 css/css-typed-om/the-stylepropertymap/properties/transition-property.html
 css/css-typed-om/the-stylepropertymap/properties/transition.html
