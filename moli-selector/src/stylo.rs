@@ -144,9 +144,9 @@ impl<'a> DomQuery<'a> {
         Some(root.descendants().filter(move |node| {
             #[cfg(test)]
             self.type_candidates.set(self.type_candidates.get() + 1);
-            node.value()
-                .local_name()
-                .is_some_and(|name| any || name == selector)
+            node.data()
+                .as_element()
+                .is_some_and(|element| any || element.local_name() == selector)
         }))
     }
 

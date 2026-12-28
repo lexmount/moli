@@ -312,7 +312,7 @@ impl ChildList {
             let Some(child) = (unsafe { edge.get() }) else {
                 return Some(Nearby::Ready(RelatedNode::Null));
             };
-            if !elements_only || child.value().is_element() {
+            if !elements_only || child.data().as_element().is_some() {
                 if index == 0 {
                     return Some(if let Some(wrapper) = child.primary_wrapper(scope, host) {
                         Nearby::Ready(RelatedNode::Wrapper(wrapper))

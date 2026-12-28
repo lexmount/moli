@@ -1,12 +1,15 @@
 //! Native traversal borrows the tree. Only IDs may survive a mutation.
 use super::oilpan::Link;
-use super::{NativeDom, NativeNodeId as Id, Node};
+use super::{NativeDom, NativeNodeId as Id, Node, NodeData, NodeFlags};
 
 /// Internal implementation of a borrowed reference on the renderer heap.
 /// The owner guarantees a stable graph for the duration of the DOM borrow.
 #[doc(hidden)]
 pub trait TracedNode: std::any::Any {
     fn id(&self) -> Id;
+    fn existing_id(&self) -> Option<Id>;
+    fn data(&self) -> &NodeData;
+    fn flags(&self) -> &NodeFlags;
     fn value(&self) -> &Node;
     fn follow(&self, link: Link) -> Option<&dyn TracedNode>;
 }
@@ -43,6 +46,48 @@ impl<'dom> NodeRef<'dom> {
         (node as &dyn std::any::Any).downcast_ref()
     }
 
+    /// Return a previously assigned ID, never requesting a new one.
+    #[inline]
+    pub fn existing_id(self) -> Option<Id> {
+        match self.0 {
+            Location::Local(_, node) => Some(node.id()),
+            Location::Heap(node) => node.existing_id(),
+        }
+    }
+
+    /// Read-only payload without exposing stable handle operations.
+    #[inline]
+    pub fn data(self) -> &'dom NodeData {
+        match self.0 {
+            Location::Local(_, node) => node.data(),
+            Location::Heap(node) => node.data(),
+        }
+    }
+
+    #[inline]
+    pub fn flags(self) -> &'dom NodeFlags {
+        match self.0 {
+            Location::Local(_, node) => node.flags(),
+            Location::Heap(node) => node.flags(),
+        }
+    }
+
+    #[inline]
+    pub fn is_element(self) -> bool {
+        self.data().as_element().is_some()
+    }
+
+    #[inline]
+    pub fn is_text(self) -> bool {
+        self.data().as_text().is_some()
+    }
+
+    #[inline]
+    pub fn can_have_children(self) -> bool {
+        self.data().can_have_children()
+    }
+
+    /// Request a Node with stable identity for legacy handle operations.
     #[inline]
     pub fn value(self) -> &'dom Node {
         match self.0 {
@@ -56,6 +101,19 @@ impl<'dom> NodeRef<'dom> {
         match self.0 {
             Location::Local(_, node) => node.id(),
             Location::Heap(node) => node.id(),
+        }
+    }
+
+    /// Compare two positions while both borrows keep their trees stable.
+    /// Distinct local snapshots can still share individual COW pages.
+    #[inline]
+    pub fn same_node(self, other: NodeRef<'_>) -> bool {
+        match (self.0, other.0) {
+            (Location::Local(a, left), Location::Local(b, right)) => {
+                std::ptr::eq(a, b) && std::ptr::eq(left, right)
+            }
+            (Location::Heap(left), Location::Heap(right)) => std::ptr::addr_eq(left, right),
+            _ => false,
         }
     }
 
@@ -79,7 +137,7 @@ impl<'dom> NodeRef<'dom> {
     }
     #[inline]
     pub fn node_document(self) -> Option<Self> {
-        if self.value().is_document() {
+        if self.data().as_document().is_some() {
             Some(self)
         } else {
             self.owner_document()
@@ -109,13 +167,13 @@ impl<'dom> NodeRef<'dom> {
 
     #[inline]
     pub fn element_children(self) -> impl Iterator<Item = Self> {
-        self.children().filter(|node| node.value().is_element())
+        self.children().filter(|node| node.is_element())
     }
 
     #[inline]
     fn find_element(mut cursor: Option<Self>, step: Link) -> Option<Self> {
         while let Some(node) = cursor {
-            if node.value().is_element() {
+            if node.is_element() {
                 return Some(node);
             }
             cursor = node.follow(step);
@@ -146,9 +204,8 @@ impl<'dom> NodeRef<'dom> {
     /// Preorder traversal bounded by this node's light tree. The cursor
     /// keeps the actual node across steps, including on the way back up.
     pub fn descendants(self) -> impl Iterator<Item = Self> {
-        let root = self.id();
         std::iter::successors(self.first_child(), move |&node| {
-            next_in_subtree(node, root, Self::id, Self::follow)
+            next_in_subtree(node, |n| n.same_node(self), Self::follow)
         })
     }
 }
@@ -175,14 +232,13 @@ impl<T, L: Iterator<Item = T>, H: Iterator<Item = T>> Iterator for Walk<L, H> {
 #[inline]
 fn next_in_subtree<T: Copy>(
     mut current: T,
-    root: Id,
-    id: impl Fn(T) -> Id,
+    at_root: impl Fn(T) -> bool,
     follow: impl Fn(T, Link) -> Option<T>,
 ) -> Option<T> {
     if let Some(child) = follow(current, Link::First) {
         return Some(child);
     }
-    while id(current) != root {
+    while !at_root(current) {
         if let Some(next) = follow(current, Link::Next) {
             return Some(next);
         }
@@ -216,7 +272,7 @@ impl NativeDom {
         roots.iter().filter_map(move |&id| {
             previous = previous
                 .and_then(NodeRef::next_sibling)
-                .filter(|node| node.id() == id)
+                .filter(|node| node.existing_id() == Some(id))
                 .or_else(|| self.node_ref(id));
             previous
         })
@@ -253,13 +309,20 @@ impl NativeDom {
         include_root: bool,
     ) -> impl Iterator<Item = &Node> {
         if let Some(live) = &self.nodes.live {
-            let mut first = live.owner.resolve(root);
-            if !include_root {
-                first = first.and_then(|node| node.follow(Link::First));
-            }
+            let boundary = live.owner.resolve(root);
+            let first = if include_root {
+                boundary
+            } else {
+                boundary.and_then(|node| node.follow(Link::First))
+            };
             return Walk::Heap(
                 std::iter::successors(first, move |&node| {
-                    next_in_subtree(node, root, TracedNode::id, |n, link| n.follow(link))
+                    let root = boundary?;
+                    next_in_subtree(
+                        node,
+                        |n| std::ptr::addr_eq(n, root),
+                        |n, link| n.follow(link),
+                    )
                 })
                 .map(TracedNode::value),
             );
@@ -270,7 +333,7 @@ impl NativeDom {
             first = first.and_then(Node::first_child).and_then(local);
         }
         Walk::Local(std::iter::successors(first, move |&node| {
-            next_in_subtree(node, root, Node::id, |n, link| local(n.link(link)?))
+            next_in_subtree(node, |n| n.id() == root, |n, link| local(n.link(link)?))
         }))
     }
 

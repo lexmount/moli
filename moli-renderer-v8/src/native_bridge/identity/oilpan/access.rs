@@ -4,12 +4,28 @@ use super::*;
 use moli_dom::native::oilpan::{
     AppendCheck, FragmentBuild, FragmentCursor, Splice, SpliceChanges, TracedNode, TreeWriter,
 };
+use moli_dom::native::{NodeData, NodeFlags};
 
 type Handle = UnsafePtr<HeapNode>;
 
 impl TracedNode for HeapNode {
     fn id(&self) -> DomHandle {
         self.id
+    }
+
+    fn existing_id(&self) -> Option<DomHandle> {
+        Some(self.id)
+    }
+
+    fn data(&self) -> &NodeData {
+        // SAFETY: NodeRef borrows the DOM. Publication initializes only
+        // the number, without mutating or moving this read-only payload.
+        unsafe { &*self.payload.get() }.data()
+    }
+
+    fn flags(&self) -> &NodeFlags {
+        // SAFETY: The NodeRef borrow excludes a concurrent DOM write.
+        unsafe { &*self.payload.get() }.flags()
     }
 
     fn value(&self) -> &Node {
