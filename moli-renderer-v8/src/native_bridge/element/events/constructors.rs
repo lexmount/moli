@@ -58,6 +58,7 @@ pub(crate) enum TextEditInputType {
     #[cfg(feature = "molio")]
     InsertCompositionText,
     InsertLineBreak,
+    InsertLink,
     InsertParagraph,
     #[cfg(feature = "devtools")]
     InsertFromDrop,
@@ -81,6 +82,7 @@ impl TextEditInputType {
             #[cfg(feature = "molio")]
             Self::InsertCompositionText => "insertCompositionText",
             Self::InsertLineBreak => "insertLineBreak",
+            Self::InsertLink => "insertLink",
             Self::InsertParagraph => "insertParagraph",
             #[cfg(feature = "devtools")]
             Self::InsertFromDrop => "insertFromDrop",
@@ -99,7 +101,7 @@ impl TextEditInputType {
 
     pub(crate) fn data(self, text: &str) -> Option<&str> {
         match self {
-            Self::InsertText => Some(text),
+            Self::InsertText | Self::InsertLink => Some(text),
             #[cfg(feature = "molio")]
             Self::InsertCompositionText | Self::InsertFromPaste => Some(text),
             #[cfg(feature = "devtools")]

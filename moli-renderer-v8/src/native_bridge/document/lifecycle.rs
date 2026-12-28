@@ -1,4 +1,5 @@
 use super::super::node::{node_is_document, node_runtime_and_handle_from_object_or_detached};
+use super::create_link::{create_link_command_target, exec_command_create_link};
 use super::delete::exec_command_delete;
 use super::insert_break::exec_command_insert_break;
 use super::insert_html::{exec_command_insert_html, insert_html_command_target};
@@ -444,6 +445,7 @@ fn normalized_editing_command<'s>(
 #[strum(serialize_all = "lowercase")]
 enum EditingCommand {
     Copy,
+    CreateLink,
     DefaultParagraphSeparator,
     Delete,
     ForwardDelete,
@@ -515,6 +517,13 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
             let active =
                 unsafe { &*runtime_ptr }.document_has_transient_user_activation(document_handle);
             rv.set(v8::Boolean::new(scope, active).into());
+        }
+        EditingCommand::CreateLink => {
+            let Some(value) = editing_command_value(scope, &args) else {
+                return;
+            };
+            let applied = exec_command_create_link(scope, runtime_ptr, document_handle, &value);
+            rv.set(v8::Boolean::new(scope, applied).into());
         }
         EditingCommand::InsertText => {
             let Some(value) = editing_command_value(scope, &args) else {
@@ -657,6 +666,9 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
         }
         Ok(EditingCommand::InsertHtml) => {
             insert_html_command_target(runtime, document_handle).is_some()
+        }
+        Ok(EditingCommand::CreateLink) => {
+            create_link_command_target(runtime, document_handle).is_some()
         }
         Ok(EditingCommand::SelectAll) => {
             exec_command_select_all_target(runtime, document_handle).is_some()

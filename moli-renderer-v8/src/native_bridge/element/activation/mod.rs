@@ -18,6 +18,8 @@ pub(in crate::native_bridge) use click::{
 pub(crate) use default_action::activate_handle_via_click_with_detail_and_modifiers;
 pub(crate) use default_action::activate_handle_via_keyboard;
 pub(in crate::native_bridge) use default_action::navigate_form_target_browsing_context;
+#[cfg(feature = "molio")]
+pub(crate) use default_action::replace_contenteditable_selection_after_beforeinput;
 #[cfg(feature = "devtools")]
 pub(crate) use default_action::{
     accepts_drop_default_action, activate_handle_after_pointer_release,
@@ -30,8 +32,7 @@ pub(crate) use default_action::{
     finish_legacy_activation_for_dispatched_click,
     perform_click_default_action_for_dispatched_event,
     prepare_legacy_activation_for_dispatched_click, replace_contenteditable_selection,
-    replace_contenteditable_selection_after_beforeinput, scroll_to_document_fragment_target,
-    scroll_to_url_fragment_or_top,
+    scroll_to_document_fragment_target, scroll_to_url_fragment_or_top,
 };
 pub(crate) use targets::{
     SpecialBrowsingContextTarget, navigate_existing_browsing_context_target,

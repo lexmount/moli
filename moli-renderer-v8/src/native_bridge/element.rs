@@ -190,6 +190,8 @@ pub(crate) use activation::activate_handle_via_click_with_detail_and_modifiers;
 use activation::navigate_form_target_browsing_context;
 #[cfg(feature = "devtools")]
 pub(crate) use activation::perform_text_input;
+#[cfg(feature = "molio")]
+pub(crate) use activation::replace_contenteditable_selection_after_beforeinput;
 pub(crate) use activation::{
     SpecialBrowsingContextTarget, navigate_existing_browsing_context_target,
     navigate_named_iframe_target,
@@ -206,8 +208,7 @@ pub(crate) use activation::{
     finish_legacy_activation_for_dispatched_click,
     perform_click_default_action_for_dispatched_event,
     prepare_legacy_activation_for_dispatched_click, replace_contenteditable_selection,
-    replace_contenteditable_selection_after_beforeinput, scroll_to_document_fragment_target,
-    scroll_to_url_fragment_or_top,
+    scroll_to_document_fragment_target, scroll_to_url_fragment_or_top,
 };
 pub(super) use activation::{
     input_show_picker_callback, node_click_callback, select_show_picker_callback,
@@ -321,7 +322,6 @@ pub(crate) use focus::{perform_mouse_focus_default_action, update_focus_preservi
 pub(crate) use forms::cache_input_files_from_selected_files;
 #[cfg(feature = "devtools")]
 pub(crate) use forms::perform_implicit_submission_from_control;
-#[cfg(feature = "molio")]
 pub(crate) use forms::replace_text_control_selection_after_beforeinput;
 #[cfg(feature = "devtools")]
 pub(crate) use forms::text_control_set_selection_range_with_direction_internal;
