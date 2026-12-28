@@ -6,6 +6,7 @@ use moli_webapi::intersection_observer_entry::options::IntersectionObserverInitM
 use moli_webapi::mutation_record::{MutationObserverInit, MutationObserverOptions};
 
 mod callback;
+mod child_list;
 mod dom_access;
 mod intersection;
 mod mutation_record;
@@ -20,9 +21,9 @@ pub(crate) use dom_access::{
 pub(crate) use mutation_record::install_template_bindings as install_mutation_record_template_bindings;
 
 pub(crate) use dom_access::{
-    ObserverStoreAccessToken, coalesce_child_list_replacement_records, flush_slotchange_microtask,
-    observes_attribute_old_value, queue_intersection_checks, queue_mutation_records,
-    retire_context_token, retire_execution_context_owner,
+    ObserverStoreAccessToken, flush_slotchange_microtask, observes_attribute_old_value,
+    queue_intersection_checks, queue_mutation_records, retire_context_token,
+    retire_execution_context_owner, with_child_list_scope,
 };
 pub(crate) use dom_access::{
     activate_resize_observer, begin_realtime_resize_observer_sampling, deactivate_resize_observer,
@@ -102,6 +103,7 @@ pub(super) struct ObserverStore {
     next_mutation_observer_id: u32,
     mutation_observers: HashMap<u32, MutationObserverState>,
     mutation_delivery_scheduled: bool,
+    child_list_scopes: Vec<child_list::ChildListScope>,
     next_intersection_observer_id: u32,
     intersection_observers: HashMap<u32, IntersectionObserverState>,
     intersection_check_scheduled: bool,
@@ -387,6 +389,9 @@ impl ObserverStore {
                 }
             }
         }
+        for scope in &self.child_list_scopes {
+            scope.extend_detached_node_roots(roots);
+        }
         for observer in self.intersection_observers.values() {
             roots.extend(observer.options.root);
             roots.extend(observer.observed_targets.iter().copied());
@@ -446,9 +451,13 @@ impl ObserverStore {
     }
 
     pub(crate) fn has_active_mutation_observation(&self) -> bool {
-        self.mutation_observers
-            .values()
-            .any(|state| !state.registrations.is_empty())
+        // A reentrant disconnect clears registrations and previously queued
+        // records, but an open accumulator keeps its original recipients.
+        !self.child_list_scopes.is_empty()
+            || self
+                .mutation_observers
+                .values()
+                .any(|state| !state.registrations.is_empty())
     }
 
     fn observes_attribute_old_value(
@@ -510,6 +519,12 @@ impl ObserverStore {
         let records = effects.observer_records().records();
         let mut queued_any = false;
         for record in records {
+            if !self.child_list_scopes.is_empty()
+                && let Some(queued) = self.accumulate_child_list(record)
+            {
+                queued_any |= queued;
+                continue;
+            }
             for state in self.mutation_observers.values_mut() {
                 if let Some(queued) = state.matching_record(dom_host, record) {
                     state.queued_records.push(queued);
@@ -576,25 +591,6 @@ impl ObserverStore {
                             .any(|target| is_ancestor_or_self(dom_host, *connected_root, *target))
                     })
                 })
-    }
-
-    pub(super) fn coalesce_child_list_replacement_records(
-        &mut self,
-        target: NativeNodeId,
-        added_nodes: &[NativeNodeId],
-        removed_nodes: &[NativeNodeId],
-        previous_sibling: Option<NativeNodeId>,
-        next_sibling: Option<NativeNodeId>,
-    ) {
-        for state in self.mutation_observers.values_mut() {
-            state.coalesce_child_list_replacement_records(
-                target,
-                added_nodes,
-                removed_nodes,
-                previous_sibling,
-                next_sibling,
-            );
-        }
     }
 
     fn init_intersection_observer(
@@ -872,72 +868,6 @@ impl MutationObserverState {
             .find(|registration| registration.matches(dom_host, record))?;
         Some(registration.project_record(record))
     }
-
-    fn coalesce_child_list_replacement_records(
-        &mut self,
-        target: NativeNodeId,
-        added_nodes: &[NativeNodeId],
-        removed_nodes: &[NativeNodeId],
-        previous_sibling: Option<NativeNodeId>,
-        next_sibling: Option<NativeNodeId>,
-    ) {
-        let mut next_records = Vec::with_capacity(self.queued_records.len());
-        let mut replacement_index = None;
-        for record in self.queued_records.drain(..) {
-            if child_list_record_belongs_to_replacement(&record, target, added_nodes, removed_nodes)
-            {
-                replacement_index.get_or_insert(next_records.len());
-                continue;
-            }
-            next_records.push(record);
-        }
-        if let Some(index) = replacement_index {
-            next_records.insert(
-                index,
-                QueuedMutationRecord {
-                    target,
-                    kind: QueuedMutationRecordKind::ChildList {
-                        added_nodes: Arc::from(added_nodes),
-                        removed_nodes: Arc::from(removed_nodes),
-                        previous_sibling,
-                        next_sibling,
-                    },
-                },
-            );
-        }
-        self.queued_records = next_records;
-    }
-}
-
-fn child_list_record_belongs_to_replacement(
-    record: &QueuedMutationRecord,
-    target: NativeNodeId,
-    added_nodes: &[NativeNodeId],
-    removed_nodes: &[NativeNodeId],
-) -> bool {
-    if record.target != target {
-        return false;
-    }
-    let QueuedMutationRecordKind::ChildList {
-        added_nodes: record_added_nodes,
-        removed_nodes: record_removed_nodes,
-        ..
-    } = &record.kind
-    else {
-        return false;
-    };
-    if !added_nodes.is_empty()
-        && record_added_nodes.as_ref() == added_nodes
-        && record_removed_nodes.is_empty()
-    {
-        return true;
-    }
-    record_added_nodes.is_empty()
-        && !record_removed_nodes.is_empty()
-        && (record_removed_nodes.as_ref() == removed_nodes
-            || record_removed_nodes
-                .iter()
-                .all(|node| removed_nodes.contains(node)))
 }
 
 impl MutationObserverRegistration {

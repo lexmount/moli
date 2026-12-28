@@ -1,6 +1,6 @@
 use super::fragment::{
     build_insertion_fragment_from_handles, insert_fragment_with_validation,
-    value_to_inserted_handle,
+    validate_document_sequence, value_to_inserted_handle,
 };
 use super::*;
 use crate::custom_elements;
@@ -201,14 +201,41 @@ pub(in crate::native_bridge) fn node_replace_with_callback<'s>(
                 );
                 return None;
             };
-            let added_children = unsafe { &*runtime_ptr }
-                .dom_host()
-                .child_handles(fragment)
-                .collect::<Vec<_>>();
-            let records_enabled = unsafe { &*runtime_ptr }
-                .dom_host()
-                .mutation_records_enabled();
-            if !insert_fragment_with_validation(
+            let runtime = unsafe { &*runtime_ptr };
+            // Conversion can move the receiver. Replace atomically when it
+            // remains a child so post-insertion script observes one record.
+            if runtime.dom_host().dom().parent_node(handle) == Some(parent) {
+                if !validate_document_sequence(
+                    runtime,
+                    parent,
+                    reference_child,
+                    &inserted_handles,
+                    &[handle],
+                ) {
+                    return Some(false);
+                }
+                if runtime.dom_host().first_child(fragment).is_none() {
+                    return Some(
+                        unsafe { &mut *runtime_ptr }
+                            .remove_child_appending_to_current_reaction_queue(
+                                scope,
+                                runtime_ptr,
+                                parent,
+                                handle,
+                            ),
+                    );
+                }
+                return Some(
+                    unsafe { &mut *runtime_ptr }.replace_child_appending_to_current_reaction_queue(
+                        scope,
+                        runtime_ptr,
+                        parent,
+                        fragment,
+                        handle,
+                    ),
+                );
+            }
+            Some(insert_fragment_with_validation(
                 scope,
                 runtime_ptr,
                 parent,
@@ -216,42 +243,7 @@ pub(in crate::native_bridge) fn node_replace_with_callback<'s>(
                 &[handle],
                 fragment,
                 &inserted_handles,
-            ) {
-                return Some(false);
-            }
-            let removes_replaced_child = !inserted_handles.contains(&handle);
-            if removes_replaced_child {
-                let runtime = unsafe { &mut *runtime_ptr };
-                let _ = runtime.remove_child_appending_to_current_reaction_queue(
-                    scope,
-                    runtime_ptr,
-                    parent,
-                    handle,
-                );
-            }
-            if removes_replaced_child && records_enabled && !added_children.is_empty() {
-                let previous_sibling = added_children.first().and_then(|child| {
-                    unsafe { &*runtime_ptr }
-                        .dom_host()
-                        .node(*child)
-                        .and_then(Node::prev_sibling)
-                });
-                let next_sibling = added_children.last().and_then(|child| {
-                    unsafe { &*runtime_ptr }
-                        .dom_host()
-                        .node(*child)
-                        .and_then(Node::next_sibling)
-                });
-                crate::observer_runtime::coalesce_child_list_replacement_records(
-                    runtime_ptr,
-                    parent,
-                    &added_children,
-                    std::slice::from_ref(&handle),
-                    previous_sibling,
-                    next_sibling,
-                );
-            }
-            Some(true)
+            ))
         })
     else {
         return;

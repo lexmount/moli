@@ -183,23 +183,39 @@ pub(crate) fn queue_mutation_records(
     }
 }
 
-pub(crate) fn coalesce_child_list_replacement_records(
+/// Keep replacement child-list records private until the outermost scope
+/// closes. Each store borrow ends before script entry or task scheduling.
+pub(crate) fn with_child_list_scope<'s, 'i, T>(
+    scope: &mut v8::PinScope<'s, 'i>,
     host_ptr: *mut PageScriptHost,
     target: NativeNodeId,
-    added_nodes: &[NativeNodeId],
-    removed_nodes: &[NativeNodeId],
-    previous_sibling: Option<NativeNodeId>,
-    next_sibling: Option<NativeNodeId>,
-) {
-    ObserverHostAccess::new(host_ptr).store(|store| {
-        store.coalesce_child_list_replacement_records(
-            target,
-            added_nodes,
-            removed_nodes,
-            previous_sibling,
-            next_sibling,
-        );
+    enabled: bool,
+    replace: impl FnOnce(&mut v8::PinScope<'s, 'i>) -> T,
+) -> T {
+    if !enabled {
+        return replace(scope);
+    }
+    let mut access = ObserverHostAccess::new(host_ptr);
+    let Some(interested) = access.read(|host| {
+        host.observers(&OBSERVER_STORE_ACCESS)
+            .child_list_interest(host.dom_host(), target)
+    }) else {
+        return replace(scope);
+    };
+    access.store(|store| store.begin_child_list_scope(target, interested));
+    let result = replace(scope);
+    let (queued, enabled) = access.store(|store| {
+        let queued = store.end_child_list_scope(target);
+        (queued, store.has_active_mutation_observation())
     });
+    access.read(|host| {
+        host.dom_host()
+            .set_mutation_observer_records_enabled(enabled)
+    });
+    if queued {
+        request_task_with_access(&mut access, scope, ObserverTask::MutationDelivery);
+    }
+    result
 }
 
 pub(super) fn flush_mutation_observers(

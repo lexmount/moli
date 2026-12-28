@@ -944,11 +944,18 @@ impl DocumentRuntime {
         };
         let added_children = self.dom_host().child_handles(fragment).collect::<Vec<_>>();
         let records_enabled = self.dom_host().mutation_records_enabled();
-        let removes_existing_children = !existing_children.is_empty();
-        self.remove_children_for_replacement(scope, host_ptr, target, &existing_children);
-        let changed = self.append_html_fragment_child_appending_to_current_reaction_queue(
-            scope, host_ptr, target, fragment,
-        ) || removes_existing_children;
+        let changed = crate::observer_runtime::with_child_list_scope(
+            scope,
+            host_ptr,
+            target,
+            records_enabled,
+            |scope| {
+                self.remove_children_for_replacement(scope, host_ptr, target, &existing_children);
+                self.append_html_fragment_child_appending_to_current_reaction_queue(
+                    scope, host_ptr, target, fragment,
+                ) || !existing_children.is_empty()
+            },
+        );
         if changed
             && !self.upgrade_inserted_html_fragment_custom_elements(
                 scope,
@@ -958,16 +965,6 @@ impl DocumentRuntime {
             )
         {
             return false;
-        }
-        if changed && records_enabled {
-            crate::observer_runtime::coalesce_child_list_replacement_records(
-                host_ptr,
-                target,
-                &added_children,
-                &existing_children,
-                None,
-                None,
-            );
         }
         changed
     }
@@ -1038,57 +1035,54 @@ impl DocumentRuntime {
         let Some(document_handle) = self.inner_html_document_handle(handle) else {
             return false;
         };
-        let previous_sibling = self.dom_host().node(handle).and_then(Node::prev_sibling);
         let next_sibling = self.dom_host().node(handle).and_then(Node::next_sibling);
-        let records_enabled = self.dom_host().mutation_records_enabled();
-        let removed =
-            self.remove_child_appending_to_current_reaction_queue(scope, host_ptr, parent, handle);
-        if !removed {
-            return false;
-        }
-        if html.is_empty() {
-            return true;
-        }
-        let Some(fragment) = self.build_fragment_from_html(
-            scope,
-            host_ptr,
-            document_handle,
-            parent,
-            html,
-            true,
-            HtmlFragmentCustomElementUpgradeTiming::AfterInsertion,
-        ) else {
-            return false;
-        };
-        let added_children = self.dom_host().child_handles(fragment).collect::<Vec<_>>();
-        let changed = self.insert_html_fragment_child_appending_to_current_reaction_queue(
+        crate::observer_runtime::with_child_list_scope(
             scope,
             host_ptr,
             parent,
-            fragment,
-            next_sibling,
-        );
-        if changed
-            && !self.upgrade_inserted_html_fragment_custom_elements(
-                scope,
-                host_ptr,
-                parent,
-                &added_children,
-            )
-        {
-            return false;
-        }
-        if changed && records_enabled {
-            crate::observer_runtime::coalesce_child_list_replacement_records(
-                host_ptr,
-                parent,
-                &added_children,
-                std::slice::from_ref(&handle),
-                previous_sibling,
-                next_sibling,
-            );
-        }
-        changed
+            self.dom_host().mutation_records_enabled(),
+            |scope| {
+                let removed = self.remove_child_appending_to_current_reaction_queue(
+                    scope, host_ptr, parent, handle,
+                );
+                if !removed {
+                    return false;
+                }
+                if html.is_empty() {
+                    return true;
+                }
+                let Some(fragment) = self.build_fragment_from_html(
+                    scope,
+                    host_ptr,
+                    document_handle,
+                    parent,
+                    html,
+                    true,
+                    HtmlFragmentCustomElementUpgradeTiming::AfterInsertion,
+                ) else {
+                    return false;
+                };
+                let added_children = self.dom_host().child_handles(fragment).collect::<Vec<_>>();
+                let changed = self.insert_html_fragment_child_appending_to_current_reaction_queue(
+                    scope,
+                    host_ptr,
+                    parent,
+                    fragment,
+                    next_sibling,
+                );
+                if changed
+                    && !self.upgrade_inserted_html_fragment_custom_elements(
+                        scope,
+                        host_ptr,
+                        parent,
+                        &added_children,
+                    )
+                {
+                    return false;
+                }
+                changed
+            },
+        )
     }
 
     pub(crate) fn insert_adjacent_html(
