@@ -39,6 +39,8 @@ mod detached_surface;
 mod hit_test;
 mod insert_html;
 mod insert_text;
+#[cfg(feature = "devtools")]
+pub(crate) use insert_text::is_plaintext_editing_host;
 mod lifecycle;
 mod live_collections;
 mod queries;

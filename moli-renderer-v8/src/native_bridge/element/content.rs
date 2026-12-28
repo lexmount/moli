@@ -1168,6 +1168,72 @@ pub(in crate::native_bridge) fn node_outer_text_setter_function<'s>(
     rv.set_undefined();
 }
 
+fn append_rendered_text_node(
+    runtime: &mut PageScriptHost,
+    document: DomHandle,
+    fragment: DomHandle,
+    value: &[u16],
+) -> bool {
+    let text = runtime.create_text_node_for_document(document, &String::from_utf16_lossy(value));
+    runtime
+        .dom_host_mut()
+        .append_child_without_mutation_effects(fragment, text)
+}
+
+fn append_rendered_break_node(
+    runtime: &mut PageScriptHost,
+    document: DomHandle,
+    fragment: DomHandle,
+) -> bool {
+    let line_break = runtime.create_element("br");
+    if runtime.dom_host().owner_document_handle(line_break) != Some(document)
+        && runtime
+            .initialize_new_native_node_owner_document(document, line_break)
+            .is_none()
+    {
+        return false;
+    }
+    runtime
+        .dom_host_mut()
+        .append_child_without_mutation_effects(fragment, line_break)
+}
+
+pub(in crate::native_bridge) fn rendered_text_fragment(
+    runtime: &mut PageScriptHost,
+    document: DomHandle,
+    value: &[u16],
+) -> Option<DomHandle> {
+    let fragment = runtime.create_document_fragment_for_document(document);
+    let mut text_start = 0;
+    let mut position = 0;
+    while position < value.len() {
+        let unit = value[position];
+        if unit != u16::from(b'\r') && unit != u16::from(b'\n') {
+            position += 1;
+            continue;
+        }
+        if text_start < position
+            && !append_rendered_text_node(runtime, document, fragment, &value[text_start..position])
+        {
+            return None;
+        }
+        if !append_rendered_break_node(runtime, document, fragment) {
+            return None;
+        }
+        position += 1;
+        if unit == u16::from(b'\r') && value.get(position) == Some(&u16::from(b'\n')) {
+            position += 1;
+        }
+        text_start = position;
+    }
+    if text_start < value.len()
+        && !append_rendered_text_node(runtime, document, fragment, &value[text_start..])
+    {
+        return None;
+    }
+    Some(fragment)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{InnerTextTransform, InnerTextWhiteSpace, InnerTextWriter};
