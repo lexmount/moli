@@ -1,16 +1,37 @@
 use super::super::window_accessors::window_host_ptr;
 use crate::{native_bridge::WindowOperationReceiver, webidl};
 use moli_page_types::ViewportSurface;
-use moli_window_features::WindowOpenGeometry;
+use moli_window_features::{WindowOpenFeatures, WindowOpenGeometry};
 
-pub(super) fn window_open_viewport(
-    surface: ViewportSurface,
-    mut geometry: WindowOpenGeometry,
-) -> ViewportSurface {
-    // Only window.open treats zero as an omitted dimension.
-    geometry.width = geometry.width.filter(|&width| width != 0);
-    geometry.height = geometry.height.filter(|&height| height != 0);
-    adjusted_viewport(surface, geometry)
+/// Presentation requested for a newly created window. Reusing a named
+/// browsing context preserves both its viewport and its bar visibility.
+#[derive(Clone, Copy)]
+pub(crate) struct WindowOpenPresentation {
+    pub(crate) viewport: ViewportSurface,
+    pub(crate) is_popup: bool,
+}
+
+impl WindowOpenPresentation {
+    pub(crate) fn new(
+        host: &crate::native_bridge::PageScriptHost,
+        source: crate::native_bridge::OwnerDispatchScope,
+        features: &WindowOpenFeatures,
+    ) -> Self {
+        let surface = match host.auxiliary_page_navigation_owner() {
+            Some(crate::runtime::AuxiliaryNavigationOwner::Browser) => {
+                host.browser_context_runtime().default_viewport_surface()
+            }
+            _ => host.window_viewport_surface(source),
+        };
+        let mut geometry = features.geometry();
+        // Zero in a window feature string means an omitted dimension.
+        geometry.width = geometry.width.filter(|&width| width != 0);
+        geometry.height = geometry.height.filter(|&height| height != 0);
+        Self {
+            viewport: adjusted_viewport(surface.unwrap_or_default(), geometry),
+            is_popup: features.is_popup(),
+        }
+    }
 }
 
 fn adjusted_viewport(

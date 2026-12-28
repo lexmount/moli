@@ -232,6 +232,7 @@ pub(crate) mod viewport_edit;
 pub(crate) mod web_locks;
 
 pub(crate) use self::storage_access::request_storage_access_with_types;
+pub(crate) use self::window_runtime::geometry::WindowOpenPresentation;
 pub(crate) use self::window_runtime::{
     LegacyStorageQuotaCallbackOutcome, LegacyStorageQuotaCallbackTask,
     LegacyStorageQuotaCallbackTaskEffect, WindowOpenArgs, open_window, window_close_callback,

@@ -50,8 +50,8 @@ use super::super::{
     submit_form_with_submit_event, update_focus,
 };
 use super::targets::{
-    SpecialBrowsingContextTarget, browsing_context_window_for_dispatch_scope,
-    hyperlink_navigation_target_name, named_iframe_target_handle_for_navigation,
+    ElementNavigationTarget, SpecialBrowsingContextTarget,
+    browsing_context_window_for_dispatch_scope, named_iframe_target_handle_for_navigation,
     navigate_element_target_browsing_context,
 };
 
@@ -1859,13 +1859,12 @@ fn anchor_click_default_action(
         return anchor_download_activation(scope, runtime_ptr, handle, url, user_initiated, None);
     }
     let resolved = url.as_str();
-    let (target_name, popup_disposition) = match navigation_policy {
+    let target = match navigation_policy {
         HyperlinkNavigationPolicy::Auxiliary(disposition) => {
-            (Some("_blank".to_owned()), disposition)
+            ElementNavigationTarget::blank(disposition)
         }
         HyperlinkNavigationPolicy::Current => {
-            let target = hyperlink_navigation_target_name(runtime, handle);
-            (target, RendererPopupDisposition::Foreground)
+            ElementNavigationTarget::resolve(runtime, handle, None)
         }
         HyperlinkNavigationPolicy::Download => {
             unreachable!("download hyperlink policy returned before target selection")
@@ -1875,7 +1874,7 @@ fn anchor_click_default_action(
         scope,
         runtime_ptr,
         handle,
-        target_name.as_deref(),
+        target.name.as_deref(),
         resolved,
         pending_child_navigations_before_default,
     ) {
@@ -1885,10 +1884,9 @@ fn anchor_click_default_action(
         scope,
         runtime_ptr,
         handle,
-        target_name.as_deref(),
+        target,
         resolved,
         user_initiated,
-        popup_disposition,
     );
     None
 }

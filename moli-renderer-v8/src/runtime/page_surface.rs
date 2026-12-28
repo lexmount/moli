@@ -705,6 +705,15 @@ pub struct RendererPendingWindowOpenEvent {
 
 impl RendererPendingWindowOpenEvent {
     pub fn browser_window(url: &str, window_name: &str, user_gesture: bool) -> Self {
+        Self::from_features(url, window_name, user_gesture, &Default::default())
+    }
+
+    pub(crate) fn from_features(
+        url: &str,
+        window_name: &str,
+        user_gesture: bool,
+        features: &moli_window_features::WindowOpenFeatures,
+    ) -> Self {
         Self {
             url: url.to_owned(),
             window_name: if window_name.is_empty() {
@@ -712,10 +721,7 @@ impl RendererPendingWindowOpenEvent {
             } else {
                 window_name.to_owned()
             },
-            window_features: ["menubar", "toolbar", "status", "scrollbars", "resizable"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
+            window_features: features.enabled_feature_strings(),
             user_gesture,
         }
     }

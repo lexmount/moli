@@ -956,7 +956,7 @@ impl PageScriptHost {
         creator_base_url: Url,
         creator_policy_container: DocumentPolicyContainer,
         update_existing_opener: bool,
-        initial_viewport: Option<moli_page_types::ViewportSurface>,
+        presentation: Option<crate::context_bootstrap::WindowOpenPresentation>,
     ) -> Option<OpenedLightweightPopup<'s>> {
         let creator_scope =
             source_scope.unwrap_or_else(|| self.entered_owner_dispatch_scope(scope));
@@ -989,7 +989,7 @@ impl PageScriptHost {
             creator_policy_container,
             creator_is_secure_context,
             receiver,
-            initial_viewport,
+            presentation,
         )?;
         Some(OpenedLightweightPopup {
             window,
@@ -1102,7 +1102,7 @@ impl PageScriptHost {
         creator_policy_container: DocumentPolicyContainer,
         creator_is_secure_context: bool,
         response: Option<crate::runtime::AuxiliaryDocumentResponseReceiver>,
-        initial_viewport: Option<moli_page_types::ViewportSurface>,
+        presentation: Option<crate::context_bootstrap::WindowOpenPresentation>,
     ) -> Option<(v8::Local<'s, v8::Object>, u64)> {
         let parsed_url = Url::parse(href).ok()?;
         // A pending navigation starts with an about:blank Document that
@@ -1153,7 +1153,13 @@ impl PageScriptHost {
             .set(trackable_lightweight_popup_window_name(target_name).unwrap_or_default());
         let auxiliary_window = self
             .browser_context_runtime
-            .new_auxiliary_window_with_sandbox(initial_policy_container.sandbox, initial_viewport);
+            .new_auxiliary_window_with_sandbox(
+                initial_policy_container.sandbox,
+                presentation.map(|p| p.viewport),
+            );
+        if let Some(presentation) = presentation {
+            auxiliary_window.set_is_popup(presentation.is_popup);
+        }
         let popup_id = auxiliary_window.id();
         let (window, facade_context) = self.bridge.bindings.instantiate_window_proxy_shell(scope);
         let initial_document_owner = self.allocate_lightweight_popup_document_owner(popup_id);
@@ -1968,12 +1974,6 @@ impl PageScriptHost {
                         PendingLightweightPopupHistory::Traversal(_)
                     )
             })
-    }
-
-    pub(crate) fn set_lightweight_popup_is_popup(&self, popup_id: u64, is_popup: bool) {
-        if let Some(record) = self.lightweight_popup_record(popup_id) {
-            record.auxiliary_window.set_is_popup(is_popup);
-        }
     }
 
     pub(crate) fn lightweight_popup_bar_props_visible(&self, popup_id: u64) -> bool {

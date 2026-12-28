@@ -4,6 +4,8 @@ use crate::{
 };
 
 use super::super::super::PageScriptHost;
+use crate::context_bootstrap::WindowOpenPresentation;
+use moli_window_features::WindowOpenFeatures;
 
 /// A browsing-context keyword whose meaning is fixed by HTML.
 ///
@@ -74,31 +76,69 @@ fn sanitize_navigation_target_name(target: Option<String>) -> Option<String> {
         .filter(|target| !target.is_empty())
 }
 
-/// Preserve the empty-link-target base fallback used by browsers and
-/// html/semantics/document-metadata/the-base-element/base_multiple.html.
-/// Form targets distinguish an empty value from absence below.
-pub(super) fn hyperlink_navigation_target_name(
-    runtime: &PageScriptHost,
-    element: DomHandle,
-) -> Option<String> {
-    let target = super::super::reflected_attribute(runtime, element, "target")
-        .filter(|target| !target.is_empty())
-        .or_else(|| document_base_navigation_target_name(runtime, element));
-    sanitize_navigation_target_name(target).filter(|name| !SpecialBrowsingContextTarget::names_top_level_source(runtime, element, name))
+pub(in crate::native_bridge) struct ElementNavigationTarget {
+    pub(in crate::native_bridge) name: Option<String>,
+    features: WindowOpenFeatures,
+    disposition: RendererPopupDisposition,
 }
 
-/// An explicitly empty form target or submitter override selects the current
-/// navigable. Only absent attributes inherit the owning Document's base target.
-/// https://html.spec.whatwg.org/multipage/semantics.html#get-an-element's-target
-pub(in crate::native_bridge) fn form_navigation_target_name(
-    runtime: &PageScriptHost,
-    form: DomHandle,
-    override_target: Option<String>,
-) -> Option<String> {
-    let target = override_target
-        .or_else(|| super::super::reflected_attribute(runtime, form, "target"))
-        .or_else(|| document_base_navigation_target_name(runtime, form));
-    sanitize_navigation_target_name(target).filter(|name| !SpecialBrowsingContextTarget::names_top_level_source(runtime, form, name))
+impl ElementNavigationTarget {
+    pub(super) fn blank(disposition: RendererPopupDisposition) -> Self {
+        Self {
+            name: Some("_blank".to_owned()),
+            features: WindowOpenFeatures::default(),
+            disposition,
+        }
+    }
+
+    /// Resolve a declarative request before consulting the Document's base
+    /// target. A submitter override and an explicit target take precedence.
+    pub(in crate::native_bridge) fn resolve(
+        runtime: &PageScriptHost,
+        element: DomHandle,
+        override_target: Option<String>,
+    ) -> Self {
+        let source = runtime.dom_host().element(element);
+        let features = source
+            .filter(|e| {
+                e.is_html_element("a") || e.is_html_element("area") || e.is_html_element("form")
+            })
+            .and_then(|e| e.attribute_ns("", "windowfeatures"))
+            .map(WindowOpenFeatures::parse_attribute)
+            .unwrap_or_default();
+        let target = override_target
+            .or_else(|| super::super::reflected_attribute(runtime, element, "target"))
+            .or_else(|| features.implies_blank_target().then(|| "_blank".to_owned()));
+        // Empty link targets fall back to the base target. Empty form and
+        // submitter targets explicitly select the current navigable.
+        let target = target
+            .filter(|name| !name.is_empty() || source.is_some_and(|e| e.is_html_element("form")))
+            .or_else(|| document_base_navigation_target_name(runtime, element));
+        Self {
+            name: sanitize_navigation_target_name(target).filter(|name| {
+                !SpecialBrowsingContextTarget::names_top_level_source(runtime, element, name)
+            }),
+            features,
+            disposition: RendererPopupDisposition::Foreground,
+        }
+    }
+
+    fn disposition(&self, created: bool) -> RendererPopupDisposition {
+        if created && self.features.is_popup() {
+            RendererPopupDisposition::NewWindow
+        } else {
+            self.disposition
+        }
+    }
+
+    fn presentation(
+        &self,
+        runtime: &PageScriptHost,
+        source: crate::native_bridge::OwnerDispatchScope,
+    ) -> Option<WindowOpenPresentation> {
+        (self.features.is_popup() || self.features.geometry() != Default::default())
+            .then(|| WindowOpenPresentation::new(runtime, source, &self.features))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,8 +149,7 @@ struct ElementPopupRelations {
 
 pub(crate) struct NamedHyperlinkPopup {
     source_handle: DomHandle,
-    target_name: String,
-    disposition: RendererPopupDisposition,
+    target: ElementNavigationTarget,
     user_initiated: bool,
 }
 
@@ -126,9 +165,8 @@ impl NamedHyperlinkPopup {
             scope,
             runtime_ptr,
             self.source_handle,
-            &self.target_name,
+            &self.target,
             href,
-            self.disposition,
             source_element,
             self.user_initiated,
         );
@@ -275,12 +313,14 @@ fn navigate_element_popup_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
     source_handle: DomHandle,
-    target_name: &str,
+    requested: &ElementNavigationTarget,
     resolved_url: &str,
-    disposition: RendererPopupDisposition,
     source_element: Option<v8::Local<'s, v8::Object>>,
     user_initiated: bool,
 ) -> bool {
+    let Some(target_name) = requested.name.as_deref() else {
+        return false;
+    };
     let Some(dispatch_scope) =
         unsafe { &*runtime_ptr }.owner_dispatch_scope_for_node(source_handle)
     else {
@@ -300,10 +340,20 @@ fn navigate_element_popup_target<'s>(
         return false;
     };
     let user_gesture = unsafe { &*runtime_ptr }.scope_has_transient_user_activation(dispatch_scope);
+    let new_disposition = requested.disposition(true);
+    let disposition = requested.disposition;
+    let features = &requested.features;
+    let window_open_event = || {
+        RendererPendingWindowOpenEvent::from_features(
+            resolved_url,
+            target_name,
+            user_gesture,
+            features,
+        )
+    };
     let Some(mut creator) = element_popup_creator(scope, runtime_ptr, source_handle) else {
         let runtime = unsafe { &mut *runtime_ptr };
-        let window_open_event =
-            RendererPendingWindowOpenEvent::browser_window(resolved_url, target_name, user_gesture);
+        let window_open_event = window_open_event();
         runtime.record_pending_popup_activation(
             RendererPendingPopupActivation::window(
                 root_document,
@@ -312,7 +362,7 @@ fn navigate_element_popup_target<'s>(
                 None,
                 resolved_url.to_owned(),
                 target_name.to_owned(),
-                disposition,
+                new_disposition,
             )
             .with_initial_auxiliary_state(None, None),
             Some(window_open_event),
@@ -340,6 +390,7 @@ fn navigate_element_popup_target<'s>(
     let opener_child_handle = opener.and(source_child_handle);
     let runtime = unsafe { &mut *runtime_ptr };
     let navigation_owner = runtime.auxiliary_page_navigation_owner();
+    let presentation = requested.presentation(runtime, dispatch_scope);
     if navigation_owner.is_some() {
         let child_handle = match dispatch_scope {
             crate::native_bridge::OwnerDispatchScope::Child(handle) => Some(handle),
@@ -352,12 +403,12 @@ fn navigate_element_popup_target<'s>(
             child_handle,
             target_name,
             resolved_url,
-            disposition,
+            new_disposition,
             &navigation_initiator.origin(),
             creator.base_url,
             creator.policy_container,
             false,
-            None,
+            presentation,
         ) {
             Ok(opened) => opened,
             Err(error) => {
@@ -365,17 +416,14 @@ fn navigate_element_popup_target<'s>(
                 return false;
             }
         };
-        let disposition = if opened.pending_page.is_some()
-            || user_gesture
-            || runtime.current_input_event().is_some()
-        {
+        let disposition = if opened.pending_page.is_some() {
+            new_disposition
+        } else if user_gesture || runtime.current_input_event().is_some() {
             disposition
         } else {
             RendererPopupDisposition::Background
         };
-        let window_open_event = opened.pending_page.is_some().then(|| {
-            RendererPendingWindowOpenEvent::browser_window(resolved_url, target_name, user_gesture)
-        });
+        let window_open_event = opened.pending_page.is_some().then(window_open_event);
         let javascript_navigation = opened.queue_navigation(
             scope,
             resolved_url,
@@ -420,10 +468,9 @@ fn navigate_element_popup_target<'s>(
         creator.base_url,
         creator.policy_container,
         false,
-        None,
+        presentation,
     ) else {
-        let window_open_event =
-            RendererPendingWindowOpenEvent::browser_window(resolved_url, target_name, user_gesture);
+        let window_open_event = window_open_event();
         runtime.record_pending_popup_activation(
             RendererPendingPopupActivation::window(
                 root_document,
@@ -432,7 +479,7 @@ fn navigate_element_popup_target<'s>(
                 None,
                 resolved_url.to_owned(),
                 target_name.to_owned(),
-                disposition,
+                new_disposition,
             )
             .with_navigation_initiator(navigation_initiator)
             .with_initial_auxiliary_state(None, None),
@@ -444,10 +491,9 @@ fn navigate_element_popup_target<'s>(
         return true;
     }
     let popup_id = opened_popup.popup_id;
-    let disposition = if opened_popup.created_new_browsing_context
-        || user_gesture
-        || runtime.current_input_event().is_some()
-    {
+    let disposition = if opened_popup.created_new_browsing_context {
+        new_disposition
+    } else if user_gesture || runtime.current_input_event().is_some() {
         disposition
     } else {
         RendererPopupDisposition::Background
@@ -455,9 +501,9 @@ fn navigate_element_popup_target<'s>(
     let session_storage_store = runtime.lightweight_popup_session_storage_store(popup_id);
     let initial_empty_document_storage_key =
         runtime.lightweight_popup_initial_empty_document_storage_key(popup_id);
-    let window_open_event = opened_popup.created_new_browsing_context.then(|| {
-        RendererPendingWindowOpenEvent::browser_window(resolved_url, target_name, user_gesture)
-    });
+    let window_open_event = opened_popup
+        .created_new_browsing_context
+        .then(window_open_event);
     runtime.record_pending_popup_activation(
         RendererPendingPopupActivation::window(
             root_document,
@@ -542,10 +588,11 @@ pub(in crate::native_bridge) fn choose_form_navigation_target(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     form: DomHandle,
-    target_name: Option<&str>,
+    requested: &ElementNavigationTarget,
     destination: &url::Url,
 ) -> Option<FormNavigationTarget> {
     use crate::native_bridge::OwnerDispatchScope;
+    let target_name = requested.name.as_deref();
     let runtime = unsafe { &mut *runtime_ptr };
     let source = runtime.owner_dispatch_scope_for_node(form)?;
     let special = target_name.and_then(SpecialBrowsingContextTarget::parse);
@@ -612,6 +659,8 @@ pub(in crate::native_bridge) fn choose_form_navigation_target(
         _ => None,
     };
     let opener_child_handle = opener.and(source_child_handle);
+    let features = &requested.features;
+    let presentation = requested.presentation(runtime, source);
     if runtime.auxiliary_page_navigation_owner()
         == Some(crate::runtime::AuxiliaryNavigationOwner::Browser)
         && !matches!(named_target, Some(OwnerDispatchScope::LightweightPopup(_)))
@@ -625,12 +674,12 @@ pub(in crate::native_bridge) fn choose_form_navigation_target(
                 source_child_handle,
                 target_name,
                 "about:blank",
-                RendererPopupDisposition::Foreground,
+                requested.disposition(true),
                 &initiator.origin(),
                 creator.base_url,
                 creator.policy_container,
                 false,
-                None,
+                presentation,
             )
             .ok()?;
         if !opened.prepare_navigation_activation(scope) {
@@ -640,10 +689,11 @@ pub(in crate::native_bridge) fn choose_form_navigation_target(
             crate::util::context_host_ptr_from_window_object(scope, opened.window_proxy)?;
         let target = unsafe { &*target_host }.page_script_environment()?;
         let event = opened.pending_page.is_some().then(|| {
-            RendererPendingWindowOpenEvent::browser_window(
+            RendererPendingWindowOpenEvent::from_features(
                 destination.as_str(),
                 target_name,
                 runtime.scope_has_transient_user_activation(source),
+                features,
             )
         });
         runtime.record_pending_popup_activation(
@@ -654,7 +704,7 @@ pub(in crate::native_bridge) fn choose_form_navigation_target(
                 opened.window.as_ref().map(|window| window.id()),
                 "about:blank".to_owned(),
                 target_name.to_owned(),
-                RendererPopupDisposition::Foreground,
+                requested.disposition(opened.pending_page.is_some()),
             )
             .with_navigation_requested(false)
             .with_browsing_context_name(opened.name)
@@ -687,7 +737,7 @@ pub(in crate::native_bridge) fn choose_form_navigation_target(
             creator.base_url,
             creator.policy_container,
             false,
-            None,
+            presentation,
         ),
     }?;
     if !opened.allows_navigation_activation(scope, runtime) {
@@ -701,17 +751,18 @@ pub(in crate::native_bridge) fn choose_form_navigation_target(
         Some(id),
         destination.to_string(),
         target_name.to_owned(),
-        RendererPopupDisposition::Foreground,
+        requested.disposition(opened.created_new_browsing_context),
     )
     .with_initial_auxiliary_state(
         runtime.lightweight_popup_session_storage_store(id),
         runtime.lightweight_popup_initial_empty_document_storage_key(id),
     );
     let event = opened.created_new_browsing_context.then(|| {
-        RendererPendingWindowOpenEvent::browser_window(
+        RendererPendingWindowOpenEvent::from_features(
             destination.as_str(),
             target_name,
             runtime.scope_has_transient_user_activation(source),
+            features,
         )
     });
     runtime.record_pending_popup_activation(activation, event);
@@ -882,10 +933,9 @@ pub(in crate::native_bridge) fn navigate_element_target_browsing_context(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     source_handle: DomHandle,
-    target_name: Option<&str>,
+    requested: ElementNavigationTarget,
     resolved_url: &str,
     user_initiated: bool,
-    popup_disposition: RendererPopupDisposition,
 ) -> bool {
     use crate::{context_bootstrap::LocationNavigationKind, native_bridge::OwnerDispatchScope};
     if !element_javascript_url_allowed_by_csp(scope, runtime_ptr, source_handle, resolved_url) {
@@ -894,6 +944,7 @@ pub(in crate::native_bridge) fn navigate_element_target_browsing_context(
     let Some(source) = unsafe { &*runtime_ptr }.owner_dispatch_scope_for_node(source_handle) else {
         return false;
     };
+    let target_name = requested.name.as_deref();
     let target = existing_hyperlink_target(scope, runtime_ptr, source, source_handle, target_name);
     #[cfg(feature = "molio")]
     let target = target.filter(|target| {
@@ -904,19 +955,16 @@ pub(in crate::native_bridge) fn navigate_element_target_browsing_context(
                 != Some(crate::runtime::AuxiliaryNavigationOwner::Renderer)
     });
     let Some(target) = target else {
-        return target_name.is_some_and(|name| {
-            let source_element = crate::util::node_wrapper_from_handle(scope, source_handle);
-            navigate_element_popup_target(
-                scope,
-                runtime_ptr,
-                source_handle,
-                name,
-                resolved_url,
-                popup_disposition,
-                source_element,
-                user_initiated,
-            )
-        });
+        let source_element = crate::util::node_wrapper_from_handle(scope, source_handle);
+        return navigate_element_popup_target(
+            scope,
+            runtime_ptr,
+            source_handle,
+            &requested,
+            resolved_url,
+            source_element,
+            user_initiated,
+        );
     };
     let runtime = unsafe { &mut *runtime_ptr };
     if let ExistingHyperlinkTarget::Local(target) = &target
@@ -1048,16 +1096,15 @@ pub(in crate::native_bridge) fn navigate_element_target_browsing_context(
             source_can_access_target: can_access,
             initiator,
             named_popup: target_name
-                .filter(|name| {
+                .is_some_and(|name| {
                     matches!(
                         target,
                         ExistingHyperlinkTarget::Local(OwnerDispatchScope::LightweightPopup(_))
                     ) && SpecialBrowsingContextTarget::parse(name).is_none()
                 })
-                .map(|name| NamedHyperlinkPopup {
+                .then_some(NamedHyperlinkPopup {
                     source_handle,
-                    target_name: name.to_owned(),
-                    disposition: popup_disposition,
+                    target: requested,
                     user_initiated,
                 }),
         },

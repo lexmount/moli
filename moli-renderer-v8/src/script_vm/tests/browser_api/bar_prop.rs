@@ -97,6 +97,35 @@ fn bar_props_follow_child_window_lifetime() {
 }
 
 #[tokio::test]
+async fn bar_props_and_size_only_apply_to_new_declarative_windows() {
+    let loader = static_http_loader([]);
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://barprop.test/link",
+        "<!doctype html><a href='about:blank' target='viewer' windowfeatures='popup,width=421,height=317'>Open</a>",
+        &loader,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const link = document.querySelector('a');
+  link.click();
+  const viewer = window.open('', 'viewer');
+  const first = [viewer.locationbar.visible, viewer.innerWidth, viewer.innerHeight];
+  link.windowFeatures = 'split,width=700';
+  link.click();
+  const again = window.open('', 'viewer');
+  const second = [again === viewer, again.locationbar.visible, again.innerWidth, again.innerHeight];
+  viewer.close();
+  return JSON.stringify([first, second]);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "[[false,421,317],[true,false,421,317]]");
+}
+
+#[tokio::test]
 async fn bar_props_follow_popup_features_and_close() {
     let loader = static_http_loader([]);
     let mut vm =

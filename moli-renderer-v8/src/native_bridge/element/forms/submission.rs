@@ -672,11 +672,15 @@ pub(in crate::native_bridge) fn submit_form_default_action(
     }
     // Entry construction fires formdata. Read the selected attributes and the
     // owning Document's first base target only after its listeners finish.
-    let target_name = {
+    let requested = {
         let runtime = unsafe { &*runtime_ptr };
         let override_target =
             submitter.and_then(|handle| reflected_attribute(runtime, handle, "formtarget"));
-        super::super::activation::form_navigation_target_name(runtime, form_handle, override_target)
+        super::super::activation::ElementNavigationTarget::resolve(
+            runtime,
+            form_handle,
+            override_target,
+        )
     };
     // formdata may update the policy after the submitting document was captured.
     let runtime = unsafe { &*runtime_ptr };
@@ -689,7 +693,7 @@ pub(in crate::native_bridge) fn submit_form_default_action(
     let suppress_referrer = super::super::activation::form_navigation_suppresses_referrer(
         runtime,
         form_handle,
-        target_name.as_deref(),
+        requested.name.as_deref(),
     );
     if suppress_referrer {
         policy.referrer_policy = Some("no-referrer".to_owned());
@@ -713,7 +717,7 @@ pub(in crate::native_bridge) fn submit_form_default_action(
         scope,
         runtime_ptr,
         form_handle,
-        target_name.as_deref(),
+        &requested,
         request.url(),
     ) else {
         return false;

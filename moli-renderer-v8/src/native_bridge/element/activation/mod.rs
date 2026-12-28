@@ -39,8 +39,8 @@ pub(crate) use default_action::{
     scroll_to_url_fragment_or_top,
 };
 pub(in crate::native_bridge) use targets::{
-    FormNavigationTarget, choose_form_navigation_target, form_blocked_ancestor_targets,
-    form_navigation_suppresses_referrer, form_navigation_target_name,
+    ElementNavigationTarget, FormNavigationTarget, choose_form_navigation_target,
+    form_blocked_ancestor_targets, form_navigation_suppresses_referrer,
 };
 pub(crate) use targets::{
     NamedHyperlinkPopup, SpecialBrowsingContextTarget, navigate_existing_browsing_context_target,

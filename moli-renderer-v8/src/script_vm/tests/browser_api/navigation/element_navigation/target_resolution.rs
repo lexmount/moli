@@ -102,6 +102,66 @@ async fn element_navigation_targets_follow_owning_document_and_attribute_presenc
 }
 
 #[test]
+fn element_window_features_respect_explicit_targets_and_override_base() {
+    use crate::RendererPopupDisposition::{Foreground, NewWindow};
+
+    for (tag, features, target, submitter, expected) in [
+        ("a", "split", None, None, Some(Foreground)),
+        ("area", "popup", None, None, Some(NewWindow)),
+        ("form", "split, popup", None, None, Some(NewWindow)),
+        ("a", "width=300,toolbar=0", None, None, None),
+        ("area", "popup=0,split=no", None, None, None),
+        ("a", "popup", Some("_self"), None, None),
+        ("form", "split", Some("_blank"), Some("_self"), None),
+        ("form", "popup", None, Some(""), None),
+    ] {
+        let mut vm = new_storage_test_vm("https://target-features.test/source");
+        vm.eval(&format!(
+            r#"
+            const html = document.createElement('html');
+            const head = document.createElement('head'), body = document.createElement('body');
+            html.append(head, body); document.append(html);
+            const base = document.createElement('base'); base.target = '_self'; head.append(base);
+            const el = document.createElement({tag:?});
+            if (el.windowFeatures !== '') throw new Error('missing reflection');
+            el.setAttribute('windowfeatures', 'popup');
+            if (el.windowFeatures !== 'popup') throw new Error('stale getter');
+            el.windowFeatures = {features:?};
+            if (el.getAttribute('windowfeatures') !== {features:?}) throw new Error('stale setter');
+            const target = {}, submitter = {};
+            if (target !== null) el.target = target;
+            body.append(el);
+            if (el.localName === 'form') {{
+                el.action = 'about:blank';
+                if (submitter === null) el.submit();
+                else {{
+                    const button = document.createElement('button');
+                    button.formTarget = submitter; el.append(button); button.click();
+                }}
+            }} else {{
+                el.href = 'about:blank'; el.click();
+            }}
+        "#,
+            serde_json::json!(target),
+            serde_json::json!(submitter)
+        ))
+        .unwrap();
+        let activations = vm.take_pending_popup_activations();
+        let actual = activations
+            .iter()
+            .map(|a| (a.target_name(), a.disposition()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actual,
+            expected
+                .map(|disposition| ("_blank", disposition))
+                .as_slice(),
+            "{tag} {features} target={target:?} formtarget={submitter:?}"
+        );
+    }
+}
+
+#[test]
 fn empty_targets_preserve_link_fallback_and_form_overrides() {
     for kind in ["a", "area", "form", "button", "input"] {
         let mut vm = new_storage_test_vm("https://target-presence.test/source");

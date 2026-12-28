@@ -174,7 +174,7 @@ impl PageScriptHost {
         creator_base_url: Url,
         mut policy: DocumentPolicyContainer,
         update_existing_opener: bool,
-        initial_viewport: Option<moli_page_types::ViewportSurface>,
+        presentation: Option<crate::context_bootstrap::WindowOpenPresentation>,
     ) -> Result<OpenedRendererWindow<'s>> {
         let environment = self
             .page_script_environment()
@@ -302,9 +302,13 @@ impl PageScriptHost {
         let loader = source_loader
             .request_client()
             .fork_with_isolated_page_network_policy();
+        let initial_viewport = presentation.map(|p| p.viewport);
         let window = self
             .browser_context_runtime
             .new_auxiliary_window_with_sandbox(policy.sandbox, initial_viewport);
+        if let Some(presentation) = presentation {
+            window.set_is_popup(presentation.is_popup);
+        }
         let name = if exposes_opener {
             crate::runtime::RendererBrowsingContextName::new_auxiliary(self.browsing_context_name())
         } else {

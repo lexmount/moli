@@ -2,7 +2,7 @@ use super::super::{
     location_navigation::{LocationNavigationKind, navigate_location_object_with_source_element},
     navigation_cancellation::stop_navigation_for_window_and_descendants,
 };
-use super::geometry::window_open_viewport;
+use super::geometry::WindowOpenPresentation;
 use crate::{
     context_bootstrap::{CHILD_BROWSING_CONTEXT_HANDLE_SLOT, is_window_receiver},
     document_runtime::{DocumentPolicyContainer, DomHandle},
@@ -471,16 +471,12 @@ pub(crate) fn open_window<'s>(
     // about:blank. Reusing a target must preserve its current document and any
     // navigation already in flight.
     let popup_url = url.as_deref().unwrap_or("about:blank");
-    let window_open_event = RendererPendingWindowOpenEvent {
-        url: popup_url.to_owned(),
-        window_name: if parsed.target_name.is_empty() {
-            "_blank".to_owned()
-        } else {
-            parsed.target_name.clone()
-        },
-        window_features: parsed_features.enabled_feature_strings(),
+    let window_open_event = RendererPendingWindowOpenEvent::from_features(
+        popup_url,
+        &parsed.target_name,
         user_gesture,
-    };
+        &parsed_features,
+    );
     let Some((_, root_document, source)) =
         host.renderer_window_document_source_for_dispatch_scope(source_scope)
     else {
@@ -495,13 +491,7 @@ pub(crate) fn open_window<'s>(
         .map(OwnerDispatchScope::Child)
         .unwrap_or(source_scope);
     let navigation_owner = host.auxiliary_page_navigation_owner();
-    let viewport = match navigation_owner {
-        Some(crate::runtime::AuxiliaryNavigationOwner::Browser) => {
-            host.browser_context_runtime().default_viewport_surface()
-        }
-        _ => host.window_viewport_surface(popup_source_scope),
-    };
-    let viewport = window_open_viewport(viewport.unwrap_or_default(), parsed_features.geometry());
+    let presentation = WindowOpenPresentation::new(host, popup_source_scope, &parsed_features);
     let opener = (!suppress_opener).then_some(entered_window);
     let opener_child_handle = opener.and(source_child_handle);
     let popup_disposition = match host
@@ -529,14 +519,11 @@ pub(crate) fn open_window<'s>(
             entered_base_url,
             creator_policy_container,
             true,
-            Some(viewport),
+            Some(presentation),
         ) {
             Ok(opened) => {
                 if opened.pending_page.is_some() {
                     host.consume_transient_user_activation(source_scope);
-                    if let Some(window) = opened.window.as_ref() {
-                        window.set_is_popup(parsed_features.is_popup());
-                    }
                 }
                 let disposition = if opened.pending_page.is_some() || user_gesture {
                     popup_disposition
@@ -619,7 +606,7 @@ pub(crate) fn open_window<'s>(
                 entered_base_url,
                 creator_policy_container,
                 true,
-                Some(viewport),
+                Some(presentation),
             ),
         }
     } else {
@@ -635,7 +622,6 @@ pub(crate) fn open_window<'s>(
         let popup_id = opened_popup.popup_id;
         if opened_popup.created_new_browsing_context {
             host.consume_transient_user_activation(source_scope);
-            host.set_lightweight_popup_is_popup(popup_id, parsed_features.is_popup());
         } else if (url.is_none() && host.lightweight_popup_has_pending_document_load(popup_id))
             || !opened_popup.allows_navigation_activation(scope, host)
         {
