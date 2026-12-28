@@ -28,11 +28,10 @@ pub(crate) fn enqueue_form_reset_callbacks_for_form(
 ) {
     let handles = unsafe { &*host_ptr }
         .dom_host()
-        .nodes()
-        .iter()
-        .enumerate()
-        .filter_map(|(index, _)| {
-            let handle = DomHandle::new(index);
+        .indexed_nodes()
+        .filter(|node| node.is_element())
+        .filter_map(|node| {
+            let handle = node.id();
             (is_form_associated_custom_element_handle(unsafe { &*host_ptr }, handle)
                 && form_associated_form_owner(unsafe { &*host_ptr }, handle) == Some(form))
             .then_some(handle)

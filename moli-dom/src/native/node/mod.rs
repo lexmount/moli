@@ -125,9 +125,13 @@ impl NodeFlags {
 
 #[derive(Debug)]
 enum Links {
-    Local([Option<NativeNodeId>; 6]),
+    Local {
+        ids: [Option<NativeNodeId>; 6],
+        late: bool,
+    },
     Traced {
         owner: Owner,
+        late: bool,
         // A splice never changes the document. Keep its scalar identity
         // in the spare space of this variant, updated only on adoption.
         // The traced Member still owns the document and feeds snapshots.
@@ -137,7 +141,10 @@ enum Links {
 
 #[derive(Debug)]
 pub struct Node {
-    id: NativeNodeId,
+    // The zero niche denotes an absent ID for an unpublished live text.
+    // Only the owner thread assigns it, once, without moving borrowed
+    // character data. Immutable snapshots always have a published ID.
+    id: std::sync::atomic::AtomicU32,
     links: Links,
     flags: NodeFlags,
     data: NodeData,
@@ -156,8 +163,11 @@ impl Node {
             debug_assert_eq!(document, links[Link::Document as usize]);
         }
         Self {
-            id: self.id,
-            links: Links::Local(links),
+            id: std::sync::atomic::AtomicU32::new(self.id().encoded()),
+            links: Links::Local {
+                ids: links,
+                late: self.id_was_deferred(),
+            },
             flags: self.flags.clone(),
             data: self.data.clone(),
         }
@@ -165,24 +175,28 @@ impl Node {
 
     pub(super) fn link(&self, link: Link) -> Option<NativeNodeId> {
         match self.links {
-            Links::Local(ref ids) => ids[link as usize],
-            Links::Traced { owner, document } => match link {
+            Links::Local { ref ids, .. } => ids[link as usize],
+            Links::Traced {
+                owner, document, ..
+            } => match link {
                 Link::Document => document,
-                _ => owner.read(self.id, link),
+                _ => owner.read(self.id(), link),
             },
         }
     }
 
     pub(super) fn set_link(&mut self, link: Link, target: Option<NativeNodeId>) {
+        let id = self.id();
         match self.links {
-            Links::Local(ref mut ids) => ids[link as usize] = target,
+            Links::Local { ref mut ids, .. } => ids[link as usize] = target,
             Links::Traced {
                 owner,
                 ref mut document,
+                ..
             } => {
-                owner.write(self.id, link, target);
+                owner.write(id, link, target);
                 if matches!(link, Link::Document) {
-                    *document = owner.read(self.id, link);
+                    *document = owner.read(id, link);
                 }
             }
         }
@@ -190,8 +204,8 @@ impl Node {
 
     fn link_ids(&self) -> [Option<NativeNodeId>; 6] {
         match self.links {
-            Links::Local(ids) => ids,
-            Links::Traced { owner, .. } => owner.links(self.id),
+            Links::Local { ids, .. } => ids,
+            Links::Traced { owner, .. } => owner.links(self.id()),
         }
     }
 
@@ -201,6 +215,7 @@ impl Node {
         self.links = Links::Traced {
             owner,
             document: ids[Link::Document as usize],
+            late: self.id_was_deferred(),
         };
         ids
     }
@@ -219,7 +234,7 @@ impl Node {
     }
 
     pub(super) fn retire_private(&mut self) {
-        *self = Self::tombstone(self.id);
+        *self = Self::tombstone(self.id());
     }
 
     pub const DOCUMENT_POSITION_DISCONNECTED: u16 = 0x01;
@@ -237,15 +252,68 @@ impl Node {
         data: NodeData,
     ) -> Self {
         Self {
-            id,
-            links: Links::Local([parent_node, None, None, None, None, owner_document]),
+            id: std::sync::atomic::AtomicU32::new(id.encoded()),
+            links: Links::Local {
+                ids: [parent_node, None, None, None, None, owner_document],
+                late: false,
+            },
             flags,
             data,
         }
     }
 
+    #[inline]
     pub fn id(&self) -> NativeNodeId {
+        let value = self.id.load(std::sync::atomic::Ordering::Relaxed);
+        NativeNodeId(NonZeroU32::new(value).expect("published node"))
+    }
+
+    /// Numeric issuance may occur during a later operation. Consumers
+    /// tracking a synchronous creation range must exclude those numbers.
+    #[doc(hidden)]
+    pub(super) fn id_was_deferred(&self) -> bool {
+        match self.links {
+            Links::Local { late, .. } | Links::Traced { late, .. } => late,
+        }
+    }
+
+    /// The owner can expose a borrowed NodeData before publishing an ID.
+    /// No ordinary Node reference can be handed out until publication.
+    #[doc(hidden)]
+    pub fn unissued(
+        owner: Owner,
+        document: NativeNodeId,
+        flags: NodeFlags,
+        data: NodeData,
+    ) -> Self {
+        Self {
+            id: std::sync::atomic::AtomicU32::new(0),
+            links: Links::Traced {
+                owner,
+                document: Some(document),
+                late: true,
+            },
+            flags,
+            data,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn unissued_owner(&self) -> u64 {
+        let Links::Traced { owner, .. } = self.links else {
+            unreachable!("heap record only")
+        };
+        owner.key()
+    }
+
+    /// The owner already installed the weak member in the final page.
+    #[doc(hidden)]
+    pub fn publish_id(&self, id: NativeNodeId) {
+        use std::sync::atomic::Ordering;
+        assert!(self.id_was_deferred());
         self.id
+            .compare_exchange(0, id.encoded(), Ordering::Relaxed, Ordering::Relaxed)
+            .expect("a node receives one stable ID");
     }
 
     pub fn node_type(&self) -> NodeType {
@@ -415,7 +483,7 @@ impl Node {
     }
 
     pub fn child_ids<'a>(&self, dom: &'a NativeDom) -> impl Iterator<Item = NativeNodeId> + 'a {
-        dom.child_ids(self.id)
+        dom.child_ids(self.id())
     }
 
     pub fn has_child_nodes(&self) -> bool {
@@ -508,19 +576,19 @@ impl Node {
     }
 
     pub fn contains(&self, dom: &NativeDom, other: NativeNodeId) -> bool {
-        if self.id == other {
+        if self.id() == other {
             return true;
         }
 
-        dom.is_ancestor(self.id, other)
+        dom.is_ancestor(self.id(), other)
     }
 
     pub fn compare_document_position(&self, dom: &NativeDom, other: NativeNodeId) -> u16 {
-        if self.id == other {
+        if self.id() == other {
             return 0;
         }
 
-        let left_root = root_node_id(dom, self.id);
+        let left_root = root_node_id(dom, self.id());
         let right_root = root_node_id(dom, other);
         if left_root != right_root {
             let bits = Self::DOCUMENT_POSITION_DISCONNECTED
@@ -533,7 +601,7 @@ impl Node {
                 };
         }
 
-        let left_chain = ancestor_chain(dom, self.id);
+        let left_chain = ancestor_chain(dom, self.id());
         let right_chain = ancestor_chain(dom, other);
         let max_shared = left_chain.len().min(right_chain.len());
         let mut index = 0;
@@ -729,7 +797,7 @@ impl Node {
         if let Links::Traced { owner, .. } = self.links
             && self.flags.connected() != connected
         {
-            owner.changed_scope(self.id);
+            owner.changed_scope(self.id());
         }
         self.flags.set_tree_state(connected, in_document_tree);
     }

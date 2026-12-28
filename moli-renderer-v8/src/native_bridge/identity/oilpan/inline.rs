@@ -263,12 +263,15 @@ impl Graph {
         let record = unsafe { node.as_ref() };
         // Read only the registration bits. Do not open the weak slot or
         // touch an empty TracedReference when this is the first read.
-        let wrapped = self.arena.borrow().wrapper_state(record.id)?;
+        // Export outside the arena borrow. A first read may need a
+        // new weak page, while the source Local still owns this record.
+        let id = record.export_id();
+        let wrapped = self.arena.borrow().wrapper_state(id)?;
         if wrapped {
             return record.primary_wrapper(scope, host);
         }
         let identity = &host.bridge.identity;
-        if identity.has_numeric_reflector(record.id) || !record.in_primary_document(host) {
+        if identity.has_numeric_reflector(id) || !record.in_primary_document(host) {
             return None;
         }
         let cache = context.get_slot::<RefCell<BridgeContextWrapperCache>>()?;
@@ -285,7 +288,7 @@ impl Graph {
     pub(super) fn export_handle(&self, node: &UnsafePtr<HeapNode>) -> DomHandle {
         // SAFETY: Only a traced member or a verified receiver in this
         // graph may be exported. The handle is immutable while live.
-        let id = unsafe { node.as_ref().id };
+        let id = unsafe { node.as_ref() }.export_id();
         self.pin_member(id);
         id
     }

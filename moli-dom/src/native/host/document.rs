@@ -561,7 +561,8 @@ impl DomHost {
         self.child_browsing_context_host_candidates
             .borrow_mut()
             .retain(|handle| !range.contains(&handle.index()));
-        self.retire_private_nodes(&range.map(DomHandle::new).collect::<Vec<_>>());
+        let private = self.dom.created_in(range).collect::<Vec<_>>();
+        self.retire_private_nodes(&private);
     }
 
     pub(super) fn retire_private_nodes(&mut self, retired: &[DomHandle]) {

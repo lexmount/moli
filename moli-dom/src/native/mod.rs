@@ -82,15 +82,21 @@ struct NativeNodeStorage {
 
 impl Clone for NativeNodeStorage {
     fn clone(&self) -> Self {
+        // Publish before taking a snapshot-cache or page lock. A complete
+        // value snapshot, unlike a borrowed walk, needs every surviving ID.
+        if let Some(live) = &self.live {
+            live.export_pending();
+        }
+        let len = self.len();
         let (chunks, pending) = match &self.live {
-            Some(live) => live.snapshot(self.len()),
+            Some(live) => live.snapshot(len),
             None => (self.chunks.clone(), 0),
         };
         Self {
             live: None,
             stamp_owner: None,
             chunks,
-            len: self.len(),
+            len,
             retired: self.retired + pending,
             write_revision: self.write_revision.wrapping_add(pending as u64),
         }
@@ -223,6 +229,11 @@ impl NativeNodeStorage {
             front: 0,
             back: self.len(),
             remaining: self.len() - self.retired,
+            tail: self
+                .live
+                .as_ref()
+                .filter(|l| l.numbers.unissued() != 0)
+                .map(|_| 0),
         }
     }
 
@@ -273,6 +284,9 @@ pub struct NativeDomNodes<'a> {
     front: usize,
     back: usize,
     remaining: usize,
+    // Position in the pending-parent pages. Forward prefix queries
+    // never force unrelated Text IDs. An exclusive edit cannot overlap.
+    tail: Option<usize>,
 }
 
 impl<'a> NativeDomNodes<'a> {
@@ -281,10 +295,25 @@ impl<'a> NativeDomNodes<'a> {
         self.clone()
     }
 
+    fn extend_tail(&mut self, reverse: bool) {
+        let Some(cursor) = &mut self.tail else { return };
+        let live = self.storage.live.as_ref().expect("live tail");
+        if reverse {
+            // A reverse traversal needs the last issued number first.
+            live.export_pending();
+            self.tail = None;
+        } else if live.numbers.issued() == self.back && !live.export_next_pending(cursor) {
+            self.tail = None;
+        }
+        let end = live.numbers.issued();
+        self.remaining += end - self.back;
+        self.back = end;
+    }
+
     /// Number of nodes readable now. Collection may reduce this count
     /// before the next call, even when the cursor has not advanced.
     pub fn len(&self) -> usize {
-        if self.front == self.back || self.remaining == 0 {
+        if self.tail.is_none() && (self.front == self.back || self.remaining == 0) {
             return 0;
         }
         // Yielded nodes are pinned through this borrow. Every weak death
@@ -296,7 +325,11 @@ impl<'a> NativeDomNodes<'a> {
             .as_ref()
             .and_then(|live| live.pending_clears())
             .map_or(0, |dead| dead.len());
-        self.remaining - cleared
+        let tail = self.tail.map_or(0, |_| {
+            let live = self.storage.live.as_ref().expect("live tail");
+            live.numbers.issued() - self.back + live.readable_pending()
+        });
+        self.remaining + tail - cleared
     }
 
     /// Whether this cursor currently has no readable nodes left.
@@ -309,27 +342,33 @@ impl<'a> Iterator for NativeDomNodes<'a> {
     type Item = &'a Node;
 
     fn next(&mut self) -> Option<Self::Item> {
-        while self.front < self.back && self.remaining > 0 {
-            let index = self.front;
-            let chunk = index / NATIVE_DOM_NODE_CHUNK_CAPACITY;
-            if !self.storage.has_chunk(chunk) {
-                self.front = ((chunk + 1) * NATIVE_DOM_NODE_CHUNK_CAPACITY).min(self.back);
-                continue;
+        loop {
+            while self.front < self.back && self.remaining > 0 {
+                let index = self.front;
+                let chunk = index / NATIVE_DOM_NODE_CHUNK_CAPACITY;
+                if !self.storage.has_chunk(chunk) {
+                    self.front = ((chunk + 1) * NATIVE_DOM_NODE_CHUNK_CAPACITY).min(self.back);
+                    continue;
+                }
+                self.front += 1;
+                if let Some(node) = self.storage.get(index) {
+                    self.remaining -= 1;
+                    return Some(node);
+                }
             }
-            self.front += 1;
-            if let Some(node) = self.storage.get(index) {
-                self.remaining -= 1;
-                return Some(node);
-            }
+            self.tail?;
+            self.extend_tail(false);
         }
-        None
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        if self.storage.live.is_some() {
+        if let Some(live) = &self.storage.live {
             // Never scan or pin weak slots for an allocation hint. The
             // cursor bounds tighten even when next skips an entire page.
-            (0, Some(self.remaining.min(self.back - self.front)))
+            let tail = self.tail.map_or(0, |_| {
+                live.numbers.issued() - self.back + live.numbers.unissued()
+            });
+            (0, Some(self.remaining.min(self.back - self.front) + tail))
         } else {
             (self.remaining, Some(self.remaining))
         }
@@ -338,6 +377,7 @@ impl<'a> Iterator for NativeDomNodes<'a> {
 
 impl<'a> DoubleEndedIterator for NativeDomNodes<'a> {
     fn next_back(&mut self) -> Option<Self::Item> {
+        self.extend_tail(true);
         while self.front < self.back && self.remaining > 0 {
             self.back -= 1;
             let chunk = self.back / NATIVE_DOM_NODE_CHUNK_CAPACITY;
@@ -434,6 +474,8 @@ impl NativeDom {
         }
     }
 
+    /// High-water mark of issued handles, including retired numbers.
+    /// Use `nodes().len()` for the number of currently readable nodes.
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
@@ -465,6 +507,29 @@ impl NativeDom {
 
     pub fn nodes(&self) -> NativeDomNodes<'_> {
         self.nodes.iter()
+    }
+
+    /// Currently issued records, including every element. Element-only
+    /// callers must not export unrelated text when walking to the end.
+    #[doc(hidden)]
+    pub fn indexed_nodes(&self) -> impl Iterator<Item = &Node> {
+        let mut iter = self.nodes.iter();
+        iter.tail = None;
+        iter
+    }
+
+    /// IDs allocated eagerly during a synchronous operation. This is
+    /// restricted to producers that create no unnumbered nodes themselves
+    /// (inspector capture and XML resource parsing). A preexisting node
+    /// might acquire its first number in a nested callback.
+    #[doc(hidden)]
+    pub fn created_in(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = NativeNodeId> + '_ {
+        range
+            .map(NativeNodeId::new)
+            .filter(|&id| self.node(id).is_some_and(|node| !node.id_was_deferred()))
     }
 
     pub fn is_empty(&self) -> bool {

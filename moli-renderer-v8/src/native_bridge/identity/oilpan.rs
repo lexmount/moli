@@ -7,6 +7,7 @@ mod collections;
 mod eligibility;
 mod inline;
 mod static_lists;
+mod unissued;
 mod worlds;
 use super::*;
 use crate::native_bridge::EventCallbackId;
@@ -33,7 +34,7 @@ type TracedObject = v8::TracedReference<v8::Object>;
 // load the element payload or the JS wrapper.
 #[repr(C)]
 struct HeapNode {
-    id: DomHandle,
+    id: std::cell::Cell<Option<DomHandle>>,
     edges: Mutex<NodeEdges>,
     // Only the owning live store can borrow the payload. GC traces the
     // links separately, never reading the Rust data during an edit.
@@ -114,6 +115,8 @@ struct Block {
     temporary: Mask,
     wrapped: Mask,
     child_lists: Mask,
+    unissued: Mask,
+    pending_page: bool,
 }
 
 impl Block {
@@ -131,6 +134,8 @@ impl Block {
             temporary: [0; 4],
             wrapped: [0; 4],
             child_lists: [0; 4],
+            unissued: [0; 4],
+            pending_page: false,
         }
     }
 
@@ -162,12 +167,16 @@ impl Publication {
 struct Arena {
     heap: *const cppgc::Heap,
     importing: bool,
+    gc_stats: bool,
     initial: Vec<(DomHandle, [Option<DomHandle>; 6])>,
     blocks: Vec<Option<Box<Block>>>,
     // Allocations and initial import visit IDs in increasing order. Keep
     // only populated blocks on the sweep path, regardless of older gaps.
     active_pages: Vec<usize>,
     numbers: Arc<LiveNumbers>,
+    pending_pages: Vec<usize>,
+    late_issued: usize,
+    observed_unissued_dead: usize,
     pins: Vec<DomHandle>,
     publication: Option<Publication>,
     immediate: usize,
@@ -179,6 +188,19 @@ struct Arena {
 }
 
 impl HeapNode {
+    fn new(id: Option<DomHandle>, node: Node) -> Self {
+        Self {
+            id: std::cell::Cell::new(id),
+            payload: UnsafeCell::new(node),
+            edges: Mutex::new(NodeEdges {
+                tree: std::array::from_fn(|_| Member::empty()),
+                wrapper: TracedObject::empty(),
+                listeners: Member::empty(),
+                views: Member::empty(),
+            }),
+        }
+    }
+
     /// Read a strong slot on the sole mutator. Only the tracer can run
     /// concurrently with this read. It takes the write/trace lock but
     /// reads strong slots by shared reference. Keep weak slots separate:
@@ -225,7 +247,7 @@ impl HeapNode {
     fn links(&self) -> [Option<DomHandle>; 6] {
         let edges = self.edges.lock();
         // SAFETY: each field is traced, and the caller holds the source live.
-        std::array::from_fn(|i| unsafe { edges.tree[i].get().map(|target| target.id) })
+        std::array::from_fn(|i| unsafe { edges.tree[i].get().map(HeapNode::issued) })
     }
 }
 
@@ -285,6 +307,18 @@ impl Arena {
         self.pins.push(id);
     }
 
+    fn ensure_page(&mut self, id: DomHandle, heap: &cppgc::Heap) -> &mut Block {
+        let index = id.index() / PAGE;
+        if self.blocks.len() <= index {
+            self.blocks.resize_with(index + 1, || None);
+        }
+        self.blocks[index].get_or_insert_with(|| {
+            debug_assert!(self.active_pages.last().is_none_or(|&page| page < index));
+            self.active_pages.push(index);
+            Box::new(Block::new(heap))
+        })
+    }
+
     fn allocate_record(
         &mut self,
         key: u64,
@@ -297,27 +331,10 @@ impl Arena {
         let id = node.id();
         // SAFETY: this node belongs to this registered page until teardown.
         let links = node.enter_heap(unsafe { Owner::new(key, &API) });
-        let index = id.index() / PAGE;
-        if self.blocks.len() <= index {
-            self.blocks.resize_with(index + 1, || None);
-        }
-        let block = self.blocks[index].get_or_insert_with(|| {
-            debug_assert!(self.active_pages.last().is_none_or(|&page| page < index));
-            self.active_pages.push(index);
-            Box::new(Block::new(heap))
-        });
+        let block = self.ensure_page(id, heap);
         let (word, mask) = bit(id);
         assert_eq!(block.live[word] & mask, 0);
-        let record = HeapNode {
-            id,
-            payload: UnsafeCell::new(node),
-            edges: Mutex::new(NodeEdges {
-                tree: std::array::from_fn(|_| Member::empty()),
-                wrapper: TracedObject::empty(),
-                listeners: Member::empty(),
-                views: Member::empty(),
-            }),
-        };
+        let record = HeapNode::new(Some(id), node);
         // SAFETY: Held on the stack until registered in the strong index
         // or linked into the rooted fragment. In the latter case append_new
         // performs the splice before the next allocation or script entry.
@@ -511,6 +528,13 @@ impl Arena {
             self.observed_gc = None;
             self.observed_dead = None;
         }
+        // Private retirement consumes an entire unreachable component.
+        // Never export its unnumbered child into an orphaned weak slot.
+        if block.unissued[word] & mask != 0 {
+            block.unissued[word] &= !mask;
+            self.numbers.set_unissued(self.numbers.unissued() - 1);
+            self.retired += 1;
+        }
         block.live[word] &= !mask;
         block.wrapped[word] &= !mask;
         block.child_lists[word] &= !mask;
@@ -529,9 +553,16 @@ impl Arena {
         let epoch = GC_EPOCH.get();
         if self.observed_gc != Some(epoch) {
             let mut dead = RetiredNodes::default();
+            self.observed_unissued_dead = 0;
             for &index in &self.active_pages {
                 let block = self.blocks[index].as_ref().expect("active index page");
-                dead.push_page(index, block.cleared_detached());
+                let cleared = block.cleared_detached();
+                if block.pending_page {
+                    for (parents, mask) in block.unissued.iter().zip(cleared) {
+                        self.observed_unissued_dead += (parents & mask).count_ones() as usize;
+                    }
+                }
+                dead.push_page(index, cleared);
             }
             if dead.is_empty() {
                 self.observed_dead = None;
@@ -548,6 +579,8 @@ impl Arena {
         self.observed_gc = Some(GC_EPOCH.get());
         self.observed_dead = None;
         let mut dead = RetiredNodes::default();
+        self.observed_unissued_dead = 0;
+        let mut unissued_dead = 0;
         self.active_pages.retain(|&index| {
             let entry = &mut self.blocks[index];
             let block = entry.as_mut().expect("active index page");
@@ -555,6 +588,8 @@ impl Arena {
             if cleared != Mask::default() {
                 for (word, &mask) in cleared.iter().enumerate() {
                     debug_assert_eq!(block.temporary[word] & mask, 0);
+                    unissued_dead += (block.unissued[word] & mask).count_ones() as usize;
+                    block.unissued[word] &= !mask;
                     block.live[word] &= !mask;
                     block.wrapped[word] &= !mask;
                     block.child_lists[word] &= !mask;
@@ -570,7 +605,18 @@ impl Arena {
             }
             true
         });
-        self.retired += dead.len();
+        // Exclusive maintenance is the only place allowed to compact
+        // these pages. Borrowed iterators keep cursors into this array.
+        self.pending_pages.retain(|&page| {
+            let Some(block) = self.blocks[page].as_mut() else {
+                return false;
+            };
+            block.pending_page = block.unissued != Mask::default();
+            block.pending_page
+        });
+        self.numbers
+            .set_unissued(self.numbers.unissued() - unissued_dead);
+        self.retired += dead.len() + unissued_dead;
         dead
     }
 }
@@ -587,6 +633,16 @@ impl PageScriptHost {
         let graph = self.bridge.identity.oilpan.as_ref().unwrap();
         let arena = graph.arena.borrow();
         arena.allocated - arena.retired
+    }
+
+    pub(crate) fn oilpan_number_counts_for_test(&self) -> (usize, usize, usize) {
+        let graph = self.bridge.identity.oilpan.as_ref().unwrap();
+        let arena = graph.arena.borrow();
+        (
+            arena.numbers.issued(),
+            arena.numbers.unissued(),
+            arena.late_issued,
+        )
     }
 
     pub(crate) fn oilpan_active_pages_for_test(&self) -> Vec<usize> {
@@ -645,6 +701,14 @@ fn with_arena<T>(key: u64, op: impl FnOnce(&mut Arena) -> T) -> T {
 
 static API: NodeHeap = NodeHeap {
     numbers: |key| with_arena(key, |arena| arena.numbers.clone()),
+    export_pending: |key| with_arena(key, Arena::export_pending),
+    export_next_pending: |key, cursor| with_arena(key, |arena| arena.export_next_pending(cursor)),
+    readable_pending: |key| {
+        with_arena(key, |arena| {
+            arena.pending_clears();
+            arena.numbers.unissued() - arena.observed_unissued_dead
+        })
+    },
     lookup: |key, id| {
         let Some(ptr) = access::lookup(key, id) else {
             return std::ptr::null_mut();
@@ -680,19 +744,21 @@ static API: NodeHeap = NodeHeap {
         });
     },
     links: |key, id| {
-        with_arena(key, |arena| {
-            let ptr = arena.lookup(id).expect("snapshot of live node");
-            // SAFETY: the caller holds a reference to the live node.
-            unsafe { ptr.as_ref().links() }
-        })
+        let ptr = access::lookup(key, id).expect("snapshot of live node");
+        // SAFETY: This individual Node clone holds a DOM borrow. Do not
+        // take an edge lock or an arena borrow over late publication.
+        LINKS.map(|link| unsafe { ptr.as_ref().edge(link).get().map(HeapNode::export_id) })
     },
     read: |key, id, link| {
         let ptr = access::lookup(key, id)?;
         // SAFETY: Read a traced edge on the owner stack without a safepoint.
-        unsafe { ptr.as_ref().edge(link).get().map(|n| n.id) }
+        unsafe { ptr.as_ref().edge(link).get().map(HeapNode::export_id) }
     },
     write: |key, id, link, target| {
         with_arena(key, |arena| {
+            if matches!(link, Link::First | Link::Last) {
+                arena.export_first(id, None);
+            }
             if matches!(link, Link::Parent | Link::Document) {
                 arena.protect(id, true);
             }
@@ -934,7 +1000,12 @@ impl Graph {
 
     fn reap(&mut self, host: &mut PageScriptHost) -> usize {
         host.bridge.identity.reap_live_collections();
-        let dead = self.arena.borrow_mut().take_dead();
+        let (dead, retired) = {
+            let mut arena = self.arena.borrow_mut();
+            let before = arena.retired;
+            let dead = arena.take_dead();
+            (dead, arena.retired - before)
+        };
         if dead.is_empty() {
             return 0;
         }
@@ -946,7 +1017,9 @@ impl Graph {
         host.retire_oilpan_listeners(&dead);
         host.dom_host_mut().reap_oilpan_nodes(&dead);
         host.clear_retired_node_caches(&dead);
-        dead.len()
+        // Include never-numbered leaves in physical GC statistics. Host
+        // caches only have entries for the handles in the retirement mask.
+        retired
     }
 
     // A conservative stack root can keep the native tree alive after the
@@ -1102,7 +1175,7 @@ impl PendingCollection {
         } = self;
         let mut owner = host.borrow_mut();
         let dead = delayed + graph.reap(&mut owner);
-        if std::env::var_os("MOLI_DOM_GC_STATS").is_some() {
+        if graph.arena.borrow().gc_stats {
             let elapsed = after.elapsed().as_micros();
             let prefix = match trigger {
                 DomGcTrigger::Explicit => "DOM",
@@ -1119,6 +1192,14 @@ impl PendingCollection {
                 (before - started).as_micros(),
                 (after - before).as_micros(),
                 elapsed
+            );
+            eprintln!(
+                "{prefix}_INDEX,{},{},{},{},{}",
+                arena.allocated,
+                arena.numbers.issued(),
+                arena.late_issued,
+                std::mem::size_of::<Slot>(),
+                std::mem::size_of::<HeapNode>()
             );
             eprintln!(
                 "{prefix}_ALLOC,{},{},{},{}",
@@ -1224,7 +1305,7 @@ impl PageScriptHost {
             // SAFETY: The receiver roots this node through the read.
             // A paired or adopted facade may describe a different handle.
             let node = unsafe { ptr.as_ref() };
-            if node.id == id {
+            if node.issued() == id {
                 return Some(read(NodeRef::from_traced(node), scope, true));
             }
         }
@@ -1281,6 +1362,17 @@ impl PageScriptHost {
                         unsafe { &*parent.payload.get() }.is_html_element_named("script")
                     });
                 tally.record(node, script_parent);
+                if block.pending_page {
+                    let (word, mask) = bit(node.id());
+                    if block.unissued[word] & mask != 0 {
+                        let first =
+                            unsafe { record.edge(Link::First).get() }.expect("pending first child");
+                        tally.record(
+                            unsafe { &*first.payload.get() },
+                            node.is_html_element_named("script"),
+                        );
+                    }
+                }
             });
         }
         true
@@ -1310,6 +1402,7 @@ impl PageScriptHost {
         let arena = Rc::new(RefCell::new(Arena {
             heap,
             importing: true,
+            gc_stats: std::env::var_os("MOLI_DOM_GC_STATS").is_some(),
             numbers: Arc::new(LiveNumbers::new(self.dom_host().dom().len())),
             ..Default::default()
         }));

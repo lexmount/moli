@@ -336,3 +336,77 @@ async fn document_open_keeps_capture_enabled_and_retains_replacement_node_stacks
     assert_eq!(frames[0]["functionName"], json!("createAfterOpen"));
     assert_eq!(frames[0]["url"], json!("document-open-stack.js"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn node_creation_capture_excludes_an_older_text_first_observed_during_upgrade() {
+    let mut ctx = TestContext::new();
+    load_bc(&mut ctx, "BID-A");
+    navigate_to_data_html_async(&mut ctx, 1, "<!doctype html><html><body></body></html>").await;
+    ctx.process_async(json!({"id": 2, "method": "DOM.enable"}))
+        .await;
+    ctx.expect_result(2, json!({}), None);
+    document_root_node_id(&mut ctx, 3, None).await;
+
+    ctx.process_async(json!({
+        "id": 4,
+        "method": "Runtime.evaluate",
+        "params": {
+            "expression": r#"
+                globalThis.saved = document.createElement('div');
+                saved.innerHTML = '<span>before</span>';
+                customElements.define('issue-text', class extends HTMLElement {
+                    constructor() {
+                        super();
+                        globalThis.oldText = saved.firstElementChild.firstChild;
+                    }
+                });
+                true"#,
+            "returnByValue": true
+        }
+    }))
+    .await;
+    assert_eq!(
+        take_response_by_id(&mut ctx, 4)["result"]["result"]["value"],
+        true
+    );
+    set_capture(&mut ctx, 5, None, true).await;
+    // A synchronous upgrade can first read a preexisting text within
+    // the fresh fragment's range of numbers. Both wrappers must survive,
+    // but only the current creation site can acquire a stack.
+    ctx.process_async(json!({
+        "id": 6,
+        "method": "Runtime.evaluate",
+        "params": {
+            "expression": r#"
+                function makeDuringCapture() {
+                    const box = document.createElement('div');
+                    box.innerHTML = '<issue-text></issue-text><span>during</span>';
+                    globalThis.newText = box.lastElementChild.firstChild;
+                    if (!globalThis.oldText) return false;
+                    document.body.append(saved, box);
+                    return oldText.data === 'before' && newText.data === 'during';
+                }
+                makeDuringCapture()
+                //# sourceURL=late-capture.js"#,
+            "returnByValue": true
+        }
+    }))
+    .await;
+    assert_eq!(
+        take_response_by_id(&mut ctx, 6)["result"]["result"]["value"],
+        true
+    );
+    let old = runtime_node_id(&mut ctx, 7, 8, "oldText").await;
+    let new = runtime_node_id(&mut ctx, 9, 10, "newText").await;
+    assert_ne!(old, new);
+    assert_eq!(creation_stack(&mut ctx, 11, None, old).await, json!({}));
+    let captured = creation_stack(&mut ctx, 12, None, new).await;
+    let frames = captured["creation"]["callFrames"]
+        .as_array()
+        .expect("new Text stack");
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame["functionName"] == "makeDuringCapture")
+    );
+}
