@@ -22,6 +22,15 @@
     analyser.getFloatTimeDomainData(history);
     assert(history.slice(-128, -112).every((sample, frame) => sample === expected(frame)), 'analyser receives filtered input in both pull modes');
   });
+  await check('IIR/disconnected filter does not block silence', async () => {
+    const context = new OfflineAudioContext(1, 16, 44100), node = new IIRFilterNode(context, {feedforward: [1], feedback: [1, -.5]});
+    assert((await context.startRendering()).getChannelData(0).every(value => value === 0), 'unreachable filter is silent');
+  });
+  await check('IIR/inactive connected graph is silent', async () => {
+    const context = new OfflineAudioContext(1, 16, 44100), source = context.createOscillator(), node = new IIRFilterNode(context, {feedforward: [1], feedback: [1, -.5]});
+    source.start(1); source.connect(node).connect(context.destination);
+    assert((await context.startRendering()).getChannelData(0).every(value => value === 0), 'future source is provably silent');
+  });
   globalThis.__nodeReplacementResults = {rows, passed:rows.filter(row => row.pass).length, total:rows.length, failures:rows.filter(row => !row.pass)};
   return rows.every(row => row.pass);
 })()
