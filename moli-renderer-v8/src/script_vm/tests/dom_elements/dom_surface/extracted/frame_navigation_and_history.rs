@@ -4139,3 +4139,33 @@ child.location.href = 'external-app:open';
     assert_eq!(vm.eval("child.location.pathname").unwrap(), "/next");
     assert_eq!(server.finish_targets().await, vec!["/child", "/next"]);
 }
+
+#[tokio::test]
+async fn popup_document_location_forwards_hash_changes_to_its_own_window() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_page_task_executor_test_vm_with_loader(
+        "https://popup-document-location.test/",
+        &loader,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const popup = open();
+  const d = popup.document;
+  const descriptor = Object.getOwnPropertyDescriptor(d, 'location');
+  const initial = [d.location === popup.location, typeof descriptor.get,
+    typeof descriptor.set, descriptor.enumerable, descriptor.configurable];
+  d.location.hash = 'document';
+  const hash = popup.location.hash;
+  popup.close();
+  return JSON.stringify({initial, hash, openerHash:location.hash});
+})()
+"#,
+        )
+        .expect("popup document Location should forward to its Window");
+    assert_eq!(
+        result,
+        r##"{"initial":[true,"function","function",true,false],"hash":"#document","openerHash":""}"##
+    );
+}
