@@ -197,14 +197,24 @@ struct Arena {
 }
 
 impl HeapNode {
-    fn new(id: Option<DomHandle>, node: Node) -> Self {
+    fn new(id: Option<DomHandle>, node: Node, fragment: Option<&FragmentLinks<'_>>) -> Self {
         Self {
             id: std::cell::Cell::new(id),
             pending_wrapper: std::cell::Cell::new(false),
             pending_size: std::cell::Cell::new(1),
             payload: UnsafeCell::new(node),
             edges: Mutex::new(NodeEdges {
-                tree: std::array::from_fn(|_| Member::empty()),
+                // The parser owns a rooted path to all initial targets.
+                // Construct the edges once, before publishing this object.
+                tree: LINKS.map(|link| match (fragment, link) {
+                    (Some(links), Link::Document) => Member::new(&links.document.1),
+                    (Some(links), Link::Parent) => Member::new(links.parent),
+                    (Some(links), Link::Previous) => links
+                        .previous
+                        .as_ref()
+                        .map_or_else(Member::empty, Member::new),
+                    _ => Member::empty(),
+                }),
                 wrapper: TracedObject::empty(),
                 listeners: Member::empty(),
                 views: Member::empty(),
@@ -301,10 +311,13 @@ impl Block {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ConstructionRoot {
-    Index,
-    Fragment,
+/// Stack-only endpoints for an append to an unpublished staging tree.
+/// The document and open parent stay rooted across cppgc allocation.
+/// The parent's last-child edge retains the preceding sibling, if any.
+struct FragmentLinks<'a> {
+    document: &'a (DomHandle, UnsafePtr<HeapNode>),
+    parent: &'a UnsafePtr<HeapNode>,
+    previous: Option<UnsafePtr<HeapNode>>,
 }
 
 impl Arena {
@@ -334,7 +347,7 @@ impl Arena {
         &mut self,
         key: u64,
         mut node: Node,
-        root: ConstructionRoot,
+        fragment: Option<&FragmentLinks<'_>>,
     ) -> (UnsafePtr<HeapNode>, [Option<DomHandle>; LINKS.len()]) {
         // SAFETY: only the registered document owner enters this method,
         // from installation until the page releases its graph before teardown.
@@ -345,20 +358,20 @@ impl Arena {
         let block = self.ensure_page(id, heap);
         let (word, mask) = bit(id);
         assert_eq!(block.live[word] & mask, 0);
-        let record = HeapNode::new(Some(id), node);
+        let record = HeapNode::new(Some(id), node, fragment);
         // SAFETY: Held on the stack until registered in the strong index
         // or linked into the rooted fragment. In the latter case append_new
         // performs the splice before the next allocation or script entry.
         let record = unsafe { cppgc::make_garbage_collected(heap, record) };
         {
             let slot = &mut block.page().0.lock()[id.index() % PAGE];
-            if root == ConstructionRoot::Index {
+            if fragment.is_none() {
                 slot.pin.set(&record);
             }
             slot.weak.set(&record);
         }
         block.live[word] |= mask;
-        if root == ConstructionRoot::Index {
+        if fragment.is_none() {
             block.temporary[word] |= mask;
             self.record_pin(id);
         } else {
@@ -380,7 +393,7 @@ impl Arena {
         document: Option<&(DomHandle, UnsafePtr<HeapNode>)>,
     ) -> UnsafePtr<HeapNode> {
         let id = node.id();
-        let (record, mut links) = self.allocate_record(key, node, ConstructionRoot::Index);
+        let (record, mut links) = self.allocate_record(key, node, None);
         if self.importing {
             // Parser IDs may point forward. Keep everything pinned for the
             // two-pass import and discard the input links immediately after.

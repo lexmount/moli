@@ -264,7 +264,7 @@ impl Arena {
         key: u64,
         parent: DomHandle,
         count: usize,
-        document: DomHandle,
+        links: &FragmentLinks<'_>,
         flags: moli_dom::native::NodeFlags,
         data: moli_dom::native::NodeData,
     ) -> UnsafePtr<HeapNode> {
@@ -272,9 +272,10 @@ impl Arena {
         // owner and roots the staging tree. The stack handle is linked
         // on return before any allocation, callback or DOM observation.
         let owner = unsafe { Owner::new(key, &API) };
-        let payload = Node::unissued(owner, document, flags, data);
-        let record =
-            unsafe { cppgc::make_garbage_collected(&*self.heap, HeapNode::new(None, payload)) };
+        let payload = Node::unissued(owner, links.document.0, flags, data);
+        let record = unsafe {
+            cppgc::make_garbage_collected(&*self.heap, HeapNode::new(None, payload, Some(links)))
+        };
         self.set_pending_count(parent, count + 1);
         self.numbers.set_unissued(self.numbers.unissued() + 1);
         self.immediate += 1;

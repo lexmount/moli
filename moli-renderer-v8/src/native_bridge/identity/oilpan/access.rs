@@ -179,23 +179,24 @@ impl Drop for OpenElement<'_> {
 }
 
 impl OpenElement<'_> {
-    /// All four tree endpoints are known at construction time. Install the
-    /// child's document, parent and sibling under one trace lock. The first
-    /// child also updates both ends of the parent under a single lock.
-    fn link_new(&mut self, child: Handle, document: &Handle, descend: bool) {
-        // SAFETY: The staging tree and document are rooted throughout the
-        // parse. The fresh child is on the stack until publication. No JS,
-        // payload borrow, allocation or nested lock during these writes.
-        let (parent, record) = unsafe { (self.parent.as_ref(), child.as_ref()) };
-        let previous = unsafe { UnsafePtr::new(parent.edge(Link::Last)) };
-        {
-            let mut edges = record.edges.lock();
-            edges.tree[Link::Document as usize].set(document);
-            edges.tree[Link::Parent as usize].set(&self.parent);
-            if let Some(previous) = previous.as_ref() {
-                edges.tree[Link::Previous as usize].set(previous);
-            }
+    fn initial_links<'a>(&'a self, document: &'a (DomHandle, Handle)) -> FragmentLinks<'a> {
+        // SAFETY: The open parent remains in the rooted staging tree.
+        // No writes or JS can intervene before the append. The temporary
+        // slot borrow ends here, before allocation or locking.
+        let previous = unsafe { UnsafePtr::new(self.parent.as_ref().edge(Link::Last)) };
+        FragmentLinks {
+            document,
+            parent: &self.parent,
+            previous,
         }
+    }
+
+    /// Only existing objects need updates. Publish the child through
+    /// barriered slots under their respective trace locks.
+    fn link_new(&mut self, child: Handle, previous: Option<Handle>, descend: bool) {
+        // SAFETY: The staging tree protects the parent, the child is on
+        // this stack, and no allocations or callbacks run during the splice.
+        let parent = unsafe { self.parent.as_ref() };
         if let Some(previous) = previous.as_ref() {
             // SAFETY: Still linked from this parent.
             let previous = unsafe { previous.as_ref() };
@@ -263,8 +264,7 @@ impl FragmentCursor for OpenElement<'_> {
             .edit
             .document
             .as_ref()
-            .filter(|(id, _)| self.edit.primary_fragment && *id == document)
-            .map(|(_, owner)| owner);
+            .filter(|(id, _)| self.edit.primary_fragment && *id == document);
         let mut arena = self.edit.arena.borrow_mut();
         debug_assert!(!arena.importing);
 
@@ -283,17 +283,13 @@ impl FragmentCursor for OpenElement<'_> {
                     .or(self.pending_owner)
                     .unwrap_or_else(|| parent.nearest_owner());
                 if let Some(count) = arena.available_group(anchor) {
-                    let child = arena.allocate_unissued(
-                        self.edit.key,
-                        anchor,
-                        count,
-                        document,
-                        flags,
-                        data,
-                    );
+                    let links = self.initial_links(owner);
+                    let child =
+                        arena.allocate_unissued(self.edit.key, anchor, count, &links, flags, data);
+                    let previous = links.previous;
                     drop(arena);
                     self.pending_owner = Some(anchor);
-                    self.link_new(child, owner, descend);
+                    self.link_new(child, previous, descend);
                     return;
                 }
             }
@@ -304,8 +300,9 @@ impl FragmentCursor for OpenElement<'_> {
         if let Some(owner) = owner
             && ordinary(&node)
         {
-            let (child, links) =
-                arena.allocate_record(self.edit.key, node, ConstructionRoot::Fragment);
+            let initial = self.initial_links(owner);
+            let (child, links) = arena.allocate_record(self.edit.key, node, Some(&initial));
+            let previous = initial.previous;
             arena.immediate += 1;
             drop(arena);
             debug_assert!(
@@ -314,7 +311,7 @@ impl FragmentCursor for OpenElement<'_> {
                     .enumerate()
                     .all(|(slot, target)| slot == Link::Document as usize || target.is_none())
             );
-            self.link_new(child, owner, descend);
+            self.link_new(child, previous, descend);
             return;
         }
         let child = arena.allocate(self.edit.key, node, self.edit.document.as_ref());

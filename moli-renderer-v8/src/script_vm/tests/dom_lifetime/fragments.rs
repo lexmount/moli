@@ -811,3 +811,61 @@ fn oilpan_fragment_children_do_not_number_filtered_text() {
     );
     assert_eq!(pending(&vm), 0);
 }
+
+#[test]
+fn oilpan_fragment_retains_reciprocal_links_from_one_new_text_wrapper() {
+    let mut vm = detached_vm();
+    // Keep only the wrapper for a Text whose parent was appended after a
+    // numbered sibling. The two neighbouring elements have no attributes.
+    vm.eval(
+        r#"
+        globalThis.kept = (() => {
+            const box = document.createElement("div");
+            box.innerHTML = '<li><i>a</i><b class="named">b</b><i>c</i>d</li>'.repeat(271);
+            return box.lastChild.lastChild.previousSibling.firstChild;
+        })();
+        void 0
+        "#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const item = kept.parentNode;
+            const row = item.parentNode;
+            const box = row.parentNode;
+            if (kept.data !== "c" || item.firstChild !== kept || item.lastChild !== kept ||
+                item.previousSibling.className !== "named" || item.nextSibling.data !== "d" ||
+                row !== box.lastChild || row.nextSibling !== null) return "retention";
+            let count = 0;
+            let next = null;
+            for (let li = row; li; li = li.previousSibling) {
+                if (li.parentNode !== box || li.nextSibling !== next ||
+                    li.ownerDocument !== document || li.textContent !== "abcd") return "row";
+                let previous = null;
+                for (let child = li.firstChild; child; child = child.nextSibling) {
+                    if (child.ownerDocument !== document || child.parentNode !== li ||
+                        child.previousSibling !== previous) return "child";
+                    previous = child;
+                }
+                if (li.lastChild !== previous) return "end";
+                next = li;
+                ++count;
+            }
+            if (count !== 271 || box.firstChild !== next) return "start";
+            row.insertBefore(item, row.firstChild);
+            return row.firstChild === item && item.previousSibling === null &&
+                row.textContent === "cabd" && kept.ownerDocument === document;
+        })()
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval("kept.parentNode.nextSibling.textContent").unwrap(),
+        "a"
+    );
+}
