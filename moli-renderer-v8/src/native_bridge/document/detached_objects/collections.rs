@@ -245,10 +245,21 @@ pub(in crate::native_bridge::document) fn build_detached_native_node_list<'s>(
     let wrapper = object_template.new_instance(scope)?;
     if let Some(host) = crate::util::context_host_ptr_from_context_slot(scope.get_current_context())
     {
-        unsafe { &mut *host }
-            .native_bridge_mut()
-            .identity
-            .retain_snapshot_nodes(scope, handles);
+        // The indexed interceptor stores numeric IDs. Let this fresh wrapper
+        // own their snapshot, just like the ordinary static NodeList. A list
+        // may outlive any of the original subtrees after an adoption.
+        let host = unsafe { &mut *host };
+        let main = host.is_page_default_context(scope.get_current_context());
+        if !handles.is_empty()
+            && !host
+                .native_bridge()
+                .identity
+                .bind_static_list(scope, wrapper, handles, main)
+        {
+            host.native_bridge_mut()
+                .identity
+                .retain_snapshot_nodes(scope, handles);
+        }
     }
     let length = handles.len();
     let handle_values = handles

@@ -92,3 +92,48 @@ fn inert_list_range_and_template_keep_their_nodes_available() {
         "1,31,29,true,true,35,true"
     );
 }
+
+#[test]
+fn detached_static_lists_retain_unread_members_only_while_reachable() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        const d = document.implementation.createHTMLDocument("sample");
+        d.tag = 11;
+        for (let i=0;i<65;i++) {
+            const n = d.body.appendChild(d.createElement("span"));
+            n.id = "c" + i;
+            n.ordinal = i;
+        }
+        globalThis.one = d.querySelectorAll('#c0');
+        globalThis.many = d.querySelectorAll("span");
+        globalThis.probes = [d, d.body.firstChild, d.body.lastChild].map(n => new WeakRef(n));
+        d.body.replaceChildren();
+    })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"[
+        one.length, one[0].ordinal, one.item(0)===one[0], one[0]===many[0],
+        one[0].ownerDocument.tag, many.length, many[64].ordinal, many.item(64)===many[64],
+        many[64].parentNode===null
+    ].join()"#
+        )
+        .unwrap(),
+        "1,0,true,true,11,65,64,true,true"
+    );
+    vm.eval("many = null").unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval("probes.map(r=>!!r.deref()).join()").unwrap(),
+        "true,true,false"
+    );
+    vm.eval("one = null").unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval("probes.map(r=>!!r.deref()).join()").unwrap(),
+        "false,false,false"
+    );
+}
