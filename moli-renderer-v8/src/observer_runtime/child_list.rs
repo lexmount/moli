@@ -60,7 +60,7 @@ impl ChildListScope {
         let mut queued = false;
         for id in &self.interested {
             if let Some(state) = observers.get_mut(id) {
-                state.queued_records.push(record.clone());
+                state.enqueue_record(record.clone());
                 queued = true;
             }
         }

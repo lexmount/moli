@@ -17,7 +17,7 @@ use super::{
     build_mutation_records_array,
     callback::ObserverCallback,
     intersection::{self, IntersectionCheckBatch},
-    invoke_intersection_deliveries, invoke_mutation_deliveries, node_is_intersection_root,
+    invoke_intersection_deliveries, invoke_mutation_delivery, node_is_intersection_root,
     node_is_intersection_target,
     schedule::{self, ObserverTask},
     target_is_intersection_observable,
@@ -253,16 +253,22 @@ pub(super) fn flush_mutation_observers(
     host_ptr: *mut PageScriptHost,
 ) {
     let mut access = ObserverHostAccess::new(host_ptr);
-    let deliveries = access.mutate(|host| {
+    let pending = access.mutate(|host| {
         host.begin_mutation_observer_delivery();
         let store = host.observers_mut(&OBSERVER_STORE_ACCESS);
         store.begin_task(ObserverTask::MutationDelivery);
-        store.collect_mutation_deliveries(scope, host_ptr)
+        store.pending_mutation_observers(scope)
     });
 
     // `access` holds no host reference here. The callback can safely call
     // observe(), disconnect(), takeRecords(), or mutate the DOM reentrantly.
-    invoke_mutation_deliveries(scope, host_ptr, deliveries);
+    for (id, observer) in pending {
+        if let Some(delivery) =
+            access.store(|store| store.take_mutation_delivery(scope, host_ptr, id, observer))
+        {
+            invoke_mutation_delivery(scope, host_ptr, delivery);
+        }
+    }
 
     access.mutate(PageScriptHost::end_mutation_observer_delivery);
     dispatch_pending_slotchange_events(&mut access, scope, host_ptr);

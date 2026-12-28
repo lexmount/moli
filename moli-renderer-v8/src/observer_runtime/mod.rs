@@ -221,6 +221,7 @@ struct MutationObserverState {
     callback: callback::ObserverCallback,
     registrations: Vec<MutationObserverRegistration>,
     queued_records: Vec<QueuedMutationRecord>,
+    pending: bool,
 }
 
 #[derive(Clone)]
@@ -414,6 +415,7 @@ impl ObserverStore {
                 callback,
                 registrations: Vec::new(),
                 queued_records: Vec::new(),
+                pending: false,
             },
         );
         set_private_value(
@@ -530,7 +532,7 @@ impl ObserverStore {
             }
             for state in self.mutation_observers.values_mut() {
                 if let Some(queued) = state.matching_record(dom_host, record) {
-                    state.queued_records.push(queued);
+                    state.enqueue_record(queued);
                     queued_any = true;
                 }
             }
@@ -710,33 +712,45 @@ impl ObserverStore {
         self.next_intersection_observer_id
     }
 
-    fn collect_mutation_deliveries<'s>(
+    // Snapshot the observer list, leaving every observer's records and
+    // registrations in the store until its turn. Earlier callbacks can
+    // enqueue more records, takeRecords() or disconnect a later observer.
+    fn pending_mutation_observers<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Vec<(u32, v8::Local<'s, v8::Object>)> {
+        let mut pending = Vec::new();
+        for (&id, state) in &mut self.mutation_observers {
+            if mem::take(&mut state.pending) {
+                pending.push((id, v8::Local::new(scope, &state.observer)));
+            }
+        }
+        pending.sort_unstable_by_key(|&(id, _)| id);
+        pending
+    }
+
+    fn take_mutation_delivery<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         host_ptr: *mut PageScriptHost,
-    ) -> Vec<MutationObserverDelivery<'s>> {
-        let mut deliveries = Vec::new();
-        let mut ids: Vec<_> = self.mutation_observers.keys().copied().collect();
-        ids.sort_unstable();
-        for id in ids {
-            let Some(state) = self.mutation_observers.get_mut(&id) else {
-                continue;
-            };
-            if state.queued_records.is_empty() {
-                continue;
-            }
-            let records = mem::take(&mut state.queued_records);
-            let Some(callback) = state.callback.prepare(scope, host_ptr) else {
-                continue;
-            };
-            let observer = v8::Local::new(scope, &state.observer);
-            deliveries.push(MutationObserverDelivery {
-                observer,
-                callback,
-                records,
-            });
+        id: u32,
+        observer: v8::Local<'s, v8::Object>,
+    ) -> Option<MutationObserverDelivery<'s>> {
+        let state = self.mutation_observers.get_mut(&id)?;
+        // A callback may have discarded the store or replaced the context.
+        if !observer.strict_equals(v8::Local::new(scope, &state.observer).into()) {
+            return None;
         }
-        deliveries
+        if state.queued_records.is_empty() {
+            return None;
+        }
+        let records = mem::take(&mut state.queued_records);
+        let callback = state.callback.prepare(scope, host_ptr)?;
+        Some(MutationObserverDelivery {
+            observer,
+            callback,
+            records,
+        })
     }
 
     fn collect_intersection_deliveries<'s>(
@@ -805,29 +819,27 @@ struct IntersectionObserverDelivery<'s> {
     options: IntersectionObserverOptions,
 }
 
-fn invoke_mutation_deliveries<'s>(
+fn invoke_mutation_delivery<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut PageScriptHost,
-    deliveries: Vec<MutationObserverDelivery<'s>>,
+    delivery: MutationObserverDelivery<'s>,
 ) {
-    for delivery in deliveries {
-        if !delivery.callback.is_current(scope) {
-            continue;
-        }
-        let callback_context = delivery.callback.relevant_context(scope);
-        let records_array = {
-            let scope = &mut v8::ContextScope::new(scope, callback_context);
-            build_mutation_records_array(scope, host_ptr, &delivery.records)
-        };
-        let observer_value: v8::Local<'_, v8::Value> = delivery.observer.into();
-        delivery.callback.invoke_and_report(
-            scope,
-            "mutationobserver",
-            "MutationObserver callback",
-            observer_value,
-            &[records_array.into(), observer_value],
-        );
+    if !delivery.callback.is_current(scope) {
+        return;
     }
+    let callback_context = delivery.callback.relevant_context(scope);
+    let records_array = {
+        let scope = &mut v8::ContextScope::new(scope, callback_context);
+        build_mutation_records_array(scope, host_ptr, &delivery.records)
+    };
+    let observer_value: v8::Local<'_, v8::Value> = delivery.observer.into();
+    delivery.callback.invoke_and_report(
+        scope,
+        "mutationobserver",
+        "MutationObserver callback",
+        observer_value,
+        &[records_array.into(), observer_value],
+    );
 }
 
 fn invoke_intersection_deliveries<'s>(
@@ -859,6 +871,11 @@ fn invoke_intersection_deliveries<'s>(
 }
 
 impl MutationObserverState {
+    fn enqueue_record(&mut self, record: QueuedMutationRecord) {
+        self.queued_records.push(record);
+        self.pending = true;
+    }
+
     fn matching_record(
         &self,
         dom_host: &DomHost,

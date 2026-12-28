@@ -1397,3 +1397,25 @@ fn attribute_setters_convert_arguments_before_validation_and_mutation() {
         "[]"
     );
 }
+
+#[test]
+fn earlier_observer_callback_can_drain_and_disconnect_later_observers() {
+    let mut vm = new_storage_html_test_vm("https://observer-delivery-order.test/");
+    vm.eval(
+        r#"(() => {
+        const target=document.body;
+        globalThis.deliveries=[];
+        const first=new MutationObserver(()=>{
+            deliveries.push("first",second.takeRecords().length);
+            third.disconnect();
+        });
+        const second=new MutationObserver(()=>deliveries.push("second"));
+        const third=new MutationObserver(()=>deliveries.push("third"));
+        // Register in reverse order. Delivery follows construction order.
+        for (const observer of [third,second,first]) observer.observe(target,{childList:true});
+        target.appendChild(document.createElement("div"));
+    })()"#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("deliveries.join()").unwrap(), "first,1");
+}
