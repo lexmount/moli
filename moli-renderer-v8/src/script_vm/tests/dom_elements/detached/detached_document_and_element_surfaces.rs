@@ -2101,3 +2101,32 @@ fn rendered_text_replacements_keep_utf16_and_apply_legacy_null_conversion() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn domparser_preserves_the_requested_xml_content_type() {
+    let mut vm = new_storage_test_vm("https://domparser-xml-content-type.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parser = new DOMParser();
+  return JSON.stringify([
+    "text/xml",
+    "application/xml",
+    "application/xhtml+xml",
+    "image/svg+xml"
+  ].map(contentType => {
+    const valid = parser.parseFromString("<root/>", contentType);
+    return [valid.contentType, parser.parseFromString('<span x:test="testing">1</span>', contentType).contentType];
+  }));
+})()
+"#,
+        )
+        .expect("DOMParser XML content type probe should evaluate");
+
+    assert_eq!(
+        result,
+        r#"[["text/xml","text/xml"],["application/xml","application/xml"],["application/xhtml+xml","application/xhtml+xml"],["image/svg+xml","image/svg+xml"]]"#
+    );
+}
