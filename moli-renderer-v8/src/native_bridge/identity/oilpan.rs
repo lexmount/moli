@@ -480,6 +480,7 @@ static API: NodeHeap = NodeHeap {
         unsafe { ptr.as_ref().payload.get() }
     },
     insert: access::insert,
+    append_new: access::append_new,
     has_page: |key, page| {
         with_arena(key, |arena| {
             arena.blocks.get(page).is_some_and(Option::is_some)

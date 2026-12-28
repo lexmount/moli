@@ -192,6 +192,25 @@ fn next_in_subtree<T: Copy>(
 }
 
 impl NativeDom {
+    /// Append a fresh leaf to an unexposed parser tree. The builder owns
+    /// all parents and guarantees a single document and tree scope.
+    pub(super) fn append_new_fragment_child(&mut self, parent: Id, node: Node) {
+        let child = node.id();
+        debug_assert_eq!(child.index(), self.nodes.len());
+        if let Some(owner) = self.edit_owner() {
+            #[cfg(any(test, feature = "test-support"))]
+            super::serialization_probe::record(super::serialization_probe::Access::Mutation);
+            let changes = owner.append_new(parent, node);
+            self.nodes.len += 1;
+            // Includes the page containing the allocation, even at a page
+            // boundary. No snapshot can observe the node before this point.
+            self.record_live_splice(child, changes);
+        } else {
+            self.nodes.push(node);
+            self.splice(parent, child, Splice::InsertBefore(None));
+        }
+    }
+
     /// Roots inserted from a fragment are consecutive siblings both before
     /// and after the splice. Keep the caller's exact list authoritative for
     /// independent or nonconsecutive roots.

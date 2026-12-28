@@ -25,6 +25,8 @@ use crate::html::{
 };
 
 #[cfg(test)]
+mod fragment_tests;
+#[cfg(test)]
 mod pending_text_tests;
 
 #[allow(unused_imports)]
@@ -634,6 +636,12 @@ impl ParserDomMutation {
 
 pub trait ParserDomMutationConsumer {
     fn apply_parser_dom_mutation(&mut self, mutation: ParserDomMutation);
+
+    /// Opt in only for an unpublished staging fragment where ordinary
+    /// construction needs no callbacks, effects or parser suspension.
+    fn detached_fragment_host(&mut self) -> Option<&mut DomHost> {
+        None
+    }
 
     /// A fragment owner may validate and append a new, parentless parser
     /// element in one borrow. Return true only for a successful append that
@@ -1769,8 +1777,26 @@ fn append_text_to_text_node_in_host(
 }
 
 #[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+enum FragmentEvent {
+    TryAppend(NativeNodeId, NativeNodeId),
+    Mutation(ParserDomMutation),
+    DiscardedEffects(Box<DomMutationEffects>),
+}
+
+#[cfg(test)]
+enum TestTarget<'a> {
+    Live,
+    Fragment {
+        direct: bool,
+        events: &'a mut Vec<FragmentEvent>,
+    },
+}
+
+#[cfg(test)]
 struct TestReadTrackingCollector<'a> {
     host: *mut DomHost,
+    target: TestTarget<'a>,
     effects: &'a mut DomMutationEffects,
     read_calls: &'a std::cell::Cell<usize>,
     read_events: Option<&'a std::cell::RefCell<Vec<&'static str>>>,
@@ -1950,11 +1976,22 @@ impl ParserDomReadConsumer for TestReadTrackingCollector<'_> {
 
 #[cfg(test)]
 impl ParserDomMutationConsumer for TestReadTrackingCollector<'_> {
+    fn detached_fragment_host(&mut self) -> Option<&mut DomHost> {
+        if matches!(self.target, TestTarget::Fragment { direct: true, .. }) {
+            // SAFETY: the collector exclusively borrows the fixture for this call.
+            return Some(unsafe { &mut *self.host });
+        }
+        None
+    }
+
     fn try_append_detached_parser_child(
         &mut self,
         parent: NativeNodeId,
         child: NativeNodeId,
     ) -> bool {
+        if let TestTarget::Fragment { events, .. } = &mut self.target {
+            events.push(FragmentEvent::TryAppend(parent, child));
+        }
         // SAFETY: The test sink exclusively borrows the host for this step.
         unsafe { &mut *self.host }.try_append_detached_parser_child(parent, child)
     }
@@ -1962,8 +1999,14 @@ impl ParserDomMutationConsumer for TestReadTrackingCollector<'_> {
     fn apply_parser_dom_mutation(&mut self, mutation: ParserDomMutation) {
         // SAFETY: tests keep the borrowed DomHost pointer alive and route the
         // parser pump through this collector for the duration of the step.
-        let effects = mutation.apply_to_dom_host(unsafe { &mut *self.host });
-        self.effects.merge(effects);
+        let host = unsafe { &mut *self.host };
+        match &mut self.target {
+            TestTarget::Live => self.effects.merge(mutation.apply_to_dom_host(host)),
+            TestTarget::Fragment { events, .. } => {
+                events.push(FragmentEvent::Mutation(mutation));
+                let _ = mutation.apply_to_detached_dom_host(host);
+            }
+        }
     }
 
     fn create_element_for_document_without_attributes(
@@ -2143,7 +2186,14 @@ impl ParserDomMutationConsumer for TestReadTrackingCollector<'_> {
 #[cfg(test)]
 impl ParserMutationEffectConsumer for TestReadTrackingCollector<'_> {
     fn consume_parser_mutation_effects(&mut self, effects: DomMutationEffects) {
-        self.effects.merge(effects);
+        // A detached fragment consumer never publishes the effects of
+        // coalescing text across chunks or completing a parser element.
+        match &mut self.target {
+            TestTarget::Live => self.effects.merge(effects),
+            TestTarget::Fragment { events, .. } => {
+                events.push(FragmentEvent::DiscardedEffects(Box::new(effects)));
+            }
+        }
     }
 }
 
@@ -4316,6 +4366,7 @@ fn parser_stream_runtime_dom_sinks_routes_tree_adjacency_reads_through_sink() {
     {
         let mut collector = TestReadTrackingCollector {
             host: ptr,
+            target: TestTarget::Live,
             effects: &mut effects,
             read_calls: &read_calls,
             read_events: None,
@@ -4356,6 +4407,7 @@ fn parser_stream_runtime_dom_sinks_routes_script_planning_reads_through_sink() {
     {
         let mut collector = TestReadTrackingCollector {
             host: ptr,
+            target: TestTarget::Live,
             effects: &mut effects,
             read_calls: &read_calls,
             read_events: Some(&read_events),
@@ -4427,6 +4479,7 @@ fn parser_stream_runtime_dom_sinks_routes_stylesheet_blocking_reads_through_sink
     {
         let mut collector = TestReadTrackingCollector {
             host: ptr,
+            target: TestTarget::Live,
             effects: &mut effects,
             read_calls: &read_calls,
             read_events: Some(&read_events),

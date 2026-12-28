@@ -1,5 +1,104 @@
 use super::*;
-use crate::native::NodeRef;
+use crate::native::{Attribute, NodeFlags, NodeRef, Text};
+
+/// A single synchronous build of a fresh, unpublished fragment. Only this
+/// builder can modify the tree until it drops. Its stack can contain only
+/// the staging root and elements freshly allocated in the same document.
+pub struct ParserFragment<'a> {
+    host: &'a mut DomHost,
+    document: DomHandle,
+    parents: Vec<DomHandle>,
+}
+
+impl<'a> ParserFragment<'a> {
+    pub fn new(host: &'a mut DomHost, root: DomHandle, document: DomHandle) -> Option<Self> {
+        let cursor = host.dom.node_ref(root)?;
+        let node = cursor.value();
+        if node.as_document_fragment()?.host().is_some()
+            || node.owner_document() != Some(document)
+            || node.is_connected()
+            || node.flags().in_document_tree()
+            || cursor.parent().is_some()
+            || cursor.first_child().is_some()
+            || host.is_shadow_root(root)
+            || host
+                .dom
+                .stylesheet_candidate_registries
+                .tree_scope_for_ref(cursor)
+                .is_some()
+            || !cursor
+                .owner_document()?
+                .value()
+                .as_document()?
+                .is_html_document()
+        {
+            return None;
+        }
+        let mut parents = Vec::with_capacity(8);
+        parents.push(root);
+        Some(Self {
+            host,
+            document,
+            parents,
+        })
+    }
+
+    fn parent(&self) -> DomHandle {
+        *self.parents.last().expect("fragment root")
+    }
+
+    fn append_new(&mut self, data: NodeData, parser_created: bool) -> DomHandle {
+        let id = NativeNodeId::new(self.host.dom.len());
+        let mut flags = NodeFlags::new(false);
+        flags.set_parser_created(parser_created);
+        let child = Node::new(id, None, Some(self.document), flags, data);
+        self.host
+            .dom
+            .append_new_fragment_child(self.parent(), child);
+        id
+    }
+
+    /// For ordinary HTML tokens only. The full parser owns templates,
+    /// scripts, stylesheet completion, form association and callbacks.
+    pub fn start(&mut self, name: html5ever::LocalName, attrs: Vec<Attribute>, void: bool) {
+        let name = html5ever::QualName::new(None, html5ever::ns!(html), name);
+        let mut element = Element::parser_token(name);
+        assert!(!element.begin_parsing_children() && !element.is_html_element("template"));
+        let child = if !attrs.is_empty()
+            || self
+                .host
+                .element_query_index
+                .get_mut()
+                .records_element(&element)
+            || is_html_frame_owner_candidate(element.local_name(), element.namespace())
+        {
+            // Keep index registration and attribute repair before insertion.
+            let child = self
+                .host
+                .allocate_element_for_document(self.document, element, true);
+            if !attrs.is_empty() {
+                self.host.add_attrs_if_missing_for_parser(child, attrs);
+            }
+            self.host.dom.link_child_before(self.parent(), child, None);
+            child
+        } else {
+            self.append_new(NodeData::Element(element), true)
+        };
+        if !void {
+            self.parents.push(child);
+        }
+    }
+
+    pub fn end(&mut self) {
+        assert!(self.parents.len() > 1);
+        self.parents.pop();
+    }
+
+    /// The scanner emits a single run per insertion point.
+    pub fn text(&mut self, data: &str) {
+        self.append_new(NodeData::Text(Text::from(data)), false);
+    }
+}
 
 impl DomHost {
     /// Append to a parser staging tree. Creation and parser attribute repair
@@ -338,6 +437,29 @@ mod tests {
         DomHost::from_dom(NativeDom::new_html(
             url::Url::parse("https://parser-element.test/").expect("test url"),
         ))
+    }
+
+    #[test]
+    fn parser_fragment_requires_an_empty_unhosted_html_fragment_with_matching_owner() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let other = host.create_detached_html_document();
+        let xml = host.create_detached_xml_document();
+        let xml_fragment = host.create_document_fragment_for_document(xml);
+        let fragment = host.create_document_fragment();
+        let owner = host.create_element("div");
+        let shadow = host.attach_shadow_root(owner, "open").unwrap();
+        let template = host.create_element("template");
+        let contents = host.parser_template_contents_handle(template).unwrap();
+        let inert = host.owner_document_handle(contents).unwrap();
+        assert!(ParserFragment::new(&mut host, owner, document).is_none());
+        assert!(ParserFragment::new(&mut host, shadow, document).is_none());
+        assert!(ParserFragment::new(&mut host, contents, inert).is_none());
+        assert!(ParserFragment::new(&mut host, xml_fragment, xml).is_none());
+        assert!(ParserFragment::new(&mut host, fragment, other).is_none());
+        assert!(ParserFragment::new(&mut host, fragment, document).is_some());
+        assert!(host.append_child(fragment, owner));
+        assert!(ParserFragment::new(&mut host, fragment, document).is_none());
     }
 
     #[test]

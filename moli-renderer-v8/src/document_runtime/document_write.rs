@@ -193,6 +193,13 @@ impl ParserDomReadConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> {
 }
 
 impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> {
+    fn detached_fragment_host(&mut self) -> Option<&mut crate::dom::native::DomHost> {
+        if self.publishes_dom_mutations() {
+            return None;
+        }
+        Some(self.runtime.dom_host_mut_for_active_parser_step())
+    }
+
     fn try_append_detached_parser_child(&mut self, parent: DomHandle, child: DomHandle) -> bool {
         !self.publishes_dom_mutations()
             && self

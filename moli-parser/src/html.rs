@@ -35,6 +35,7 @@ use super::{
     stream::HtmlTreeSinkStream,
 };
 
+mod fragment;
 mod pending_text;
 use pending_text::PendingText;
 
@@ -594,7 +595,8 @@ impl HtmlParser {
     /// The HTML tree builder's synthetic root has no DOM node. Parsed children
     /// are direct children of the supplied detached fragment.
     ///
-    /// The parser mutates only through the scoped consumer callbacks. Custom
+    /// A consumer can lend its detached host for a synchronous build of
+    /// ordinary content. All other input uses the scoped callbacks. Custom
     /// elements are intentionally left unconstructed so the caller can apply
     /// the fragment API's required upgrade timing after normalization or
     /// insertion.
@@ -612,6 +614,12 @@ impl HtmlParser {
     where
         T: ParserDomReadConsumer + ParserDomMutationConsumer + ParserMutationEffectConsumer,
     {
+        if !allow_declarative_shadow_roots
+            && let Some(host) = consumer.detached_fragment_host()
+            && fragment::try_parse(host, fragment_handle, owner_document_handle, &context, html)
+        {
+            return ParserFinishDiscoverySignals::default();
+        }
         let runtime_dom_sinks =
             // SAFETY: `consumer` remains exclusively borrowed until the
             // constructor clears the sink bundle before returning.
