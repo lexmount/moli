@@ -8,7 +8,14 @@ extern "C" uint32_t moli_static_list_index_of(
     const v8::Object* holder, const v8::Value* needle,
     uint32_t start, uint32_t end, uint32_t* actual_length);
 
+extern "C" void moli_static_list_to_array(
+    const v8::PropertyCallbackInfo<v8::Value>* info,
+    const v8::Object* holder);
+
 namespace {
+void ToArray(const v8::PropertyCallbackInfo<v8::Value>& info) {
+  moli_static_list_to_array(&info, *info.Holder());
+}
 
 uint32_t IndexOf(v8::Local<v8::Value> value, uint32_t start, uint32_t end,
                  uint32_t* actual_length,
@@ -34,7 +41,7 @@ v8::Intercepted Define(uint32_t, const v8::PropertyDescriptor&,
 }  // namespace
 
 extern "C" void moli_install_static_list_handlers(
-    const v8::ObjectTemplate* instance,
+    const v8::ObjectTemplate* instance, bool iterable,
     v8::IndexedPropertyGetterCallback getter,
     v8::IndexedPropertyQueryCallback query,
     v8::IndexedPropertyDeleterCallback deleter,
@@ -43,5 +50,6 @@ extern "C" void moli_install_static_list_handlers(
   support::ptr_to_local(instance)->SetHandler(
       v8::IndexedPropertyHandlerConfiguration(
           getter, Set, query, deleter, enumerator, Define, descriptor, IndexOf,
-          nullptr, v8::Local<v8::Value>(), v8::PropertyHandlerFlags::kNone));
+          iterable ? ToArray : nullptr, v8::Local<v8::Value>(),
+          v8::PropertyHandlerFlags::kNone));
 }

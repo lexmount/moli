@@ -145,27 +145,34 @@ impl QueryBlock {
     }
 
     /// # Safety
-    /// Only on an already published tree. Its wrapper Local must stay
-    /// alive through the whole read, including use of the returned node.
-    unsafe fn published_item(&self, index: usize) -> Option<UnsafePtr<HeapNode>> {
-        // High bits must never alias a supported index. Null slots in the
-        // final partially filled leaf also denote out-of-range indices.
+    /// Only read a published tree. Its wrapper must stay rooted through
+    /// every access to the returned slice, including uses of its members.
+    #[inline]
+    unsafe fn published_leaf(&self, index: usize) -> Option<&[Member<HeapNode>; BLOCK_SIZE]> {
         if index >> self.shift >= BLOCK_SIZE {
             return None;
         }
         let mut block = self;
         loop {
-            let slot = (index >> block.shift) & MASK;
-            // SAFETY: Construction finished before the marker was installed.
-            // There are no weak edges or post-publication stores. Concurrent
-            // tracing shares immutable Member reads, as for HeapNode::edge.
+            // SAFETY: No writes or weak edges after publication. Tracing
+            // only reads these members, as for HeapNode::edge.
             unsafe {
                 match &*block.edges.data_ptr() {
-                    Edges::Nodes(nodes) => return UnsafePtr::new(&nodes[slot]),
-                    Edges::Branches(children) => block = children[slot].get()?,
+                    Edges::Nodes(nodes) => return Some(nodes),
+                    Edges::Branches(children) => {
+                        block = children[(index >> block.shift) & MASK].get()?;
+                    }
                 }
             }
         }
+    }
+
+    /// # Safety
+    /// Same rooting requirement as published_leaf.
+    unsafe fn published_item(&self, index: usize) -> Option<UnsafePtr<HeapNode>> {
+        // SAFETY: The caller retains the wrapper. Empty slots in a partial
+        // final leaf produce None, just like an index beyond the last leaf.
+        unsafe { UnsafePtr::new(&self.published_leaf(index)?[index & MASK]) }
     }
 
     /// # Safety
@@ -177,15 +184,7 @@ impl QueryBlock {
         unsafe {
             let mut base = range.start;
             while base < range.end {
-                let mut block = self;
-                let nodes = loop {
-                    match &*block.edges.data_ptr() {
-                        Edges::Nodes(nodes) => break nodes,
-                        Edges::Branches(children) => {
-                            block = children[(base as usize >> block.shift) & MASK].get()?;
-                        }
-                    }
-                };
+                let nodes = self.published_leaf(base as usize)?;
                 let offset = base as usize & MASK;
                 let count = (BLOCK_SIZE - offset).min((range.end - base) as usize);
                 for (i, member) in nodes[offset..offset + count].iter().enumerate() {
@@ -313,7 +312,7 @@ impl PageScriptHost {
     pub(in crate::native_bridge) fn bind_static_query<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
-        wrapper: v8::Local<'s, v8::Object>,
+        holder: &mut v8::Local<'s, v8::Object>,
         root: DomHandle,
         selector: &str,
     ) -> Result<(usize, v8::Local<'s, v8::Symbol>), moli_selector::SelectorError> {
@@ -331,6 +330,16 @@ impl PageScriptHost {
         if matches.len > 1 && matches.len & MASK != 0 {
             matches.flush(heap, graph.key);
         }
+        // V8 requires a fast JSArray from the bulk conversion callback.
+        // Bound its temporary handle count by the result size, independent
+        // of the page's allocation history or the number of issued IDs.
+        // Use the plain indexed template for oversized results. This never
+        // runs script, and matches remains on the stack until publication.
+        const MAX_BULK_MEMBERS: usize = 1 << 16;
+        if matches.len > MAX_BULK_MEMBERS {
+            *holder = self.bridge.bindings.new_static_node_list(scope);
+        }
+        let wrapper = *holder;
         // SAFETY: The fresh API wrapper has no prior binding. It takes over
         // the stack root before any script can observe this result. The
         // private marker installed next identifies the exact tag.
@@ -359,15 +368,21 @@ impl PageScriptHost {
         Ok((matches.len, QueryKeys::marker(scope, matches.len)))
     }
 
-    /// Resolve both initial publication and repeat reads from the immutable
-    /// snapshot. The generic wrapper factory only needs an ID when a member
-    /// requires a different binding or is registered in another realm.
+    // Only a Local to the holder can keep all the nodes rooted. Keep the
+    // unwrapped tree inside this call and return handles or owned results.
     #[inline]
-    pub(in crate::native_bridge) fn primary_query_member<'s>(
+    fn with_primary_query<'s, R>(
         scope: &mut v8::PinScope<'s, '_>,
         wrapper: v8::Local<'s, v8::Object>,
-        index: usize,
-    ) -> Option<(*mut Self, RelatedNode<'s>)> {
+        visit: impl FnOnce(
+            &mut v8::PinScope<'s, '_>,
+            v8::Local<'s, v8::Context>,
+            *mut Self,
+            &Self,
+            &Graph,
+            &QueryBlock,
+        ) -> R,
+    ) -> Option<R> {
         let context = scope.get_current_context();
         let runtime = crate::util::active_document_host_from_context_slot(context)?;
         // SAFETY: The current active context keeps this host alive. There
@@ -389,15 +404,64 @@ impl PageScriptHost {
         if tree.graph != graph.key {
             return None;
         }
-        let result = match unsafe { tree.published_item(index) } {
-            None => RelatedNode::Null,
-            Some(node) => match graph.member_wrapper(scope, context, host, &node) {
-                Some(wrapper) => RelatedNode::Wrapper(wrapper),
-                // SAFETY: The holder retains the record through this copy.
-                None => RelatedNode::Handle(unsafe { node.as_ref().id }),
+        Some(visit(scope, context, runtime, host, graph, tree))
+    }
+
+    /// Resolve both initial publication and repeat reads from the immutable
+    /// snapshot. The generic wrapper factory only needs an ID when a member
+    /// requires a different binding or is registered in another realm.
+    #[inline]
+    pub(in crate::native_bridge) fn primary_query_member<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        wrapper: v8::Local<'s, v8::Object>,
+        index: usize,
+    ) -> Option<(*mut Self, RelatedNode<'s>)> {
+        Self::with_primary_query(
+            scope,
+            wrapper,
+            |scope, context, runtime, host, graph, tree| {
+                // SAFETY: The holder roots the published snapshot.
+                let result = match unsafe { tree.published_item(index) } {
+                    None => RelatedNode::Null,
+                    Some(node) => match graph.member_wrapper(scope, context, host, &node) {
+                        Some(wrapper) => RelatedNode::Wrapper(wrapper),
+                        // SAFETY: The holder retains the record through this copy.
+                        None => RelatedNode::Handle(unsafe { node.as_ref().id }),
+                    },
+                };
+                (runtime, result)
             },
-        };
-        Some((runtime, result))
+        )
+    }
+
+    /// Fill a prefix without resolving the holder, context or tree for
+    /// every element. Stop at the first special binding. Only the caller
+    /// may enter script through the usual indexed fallback.
+    pub(in crate::native_bridge) fn append_primary_query_values<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        wrapper: v8::Local<'s, v8::Object>,
+        length: usize,
+        entries: &mut Vec<v8::Local<'s, v8::Value>>,
+    ) {
+        Self::with_primary_query(scope, wrapper, |scope, context, _, host, graph, tree| {
+            for base in (0..length).step_by(BLOCK_SIZE) {
+                // SAFETY: The holder Local roots these immutable edges
+                // throughout allocation and publication of each wrapper.
+                let Some(leaf) = (unsafe { tree.published_leaf(base) }) else {
+                    return;
+                };
+                for member in &leaf[..(length - base).min(BLOCK_SIZE)] {
+                    // SAFETY: The published leaf is rooted by the same holder.
+                    let Some(node) = (unsafe { UnsafePtr::new(member) }) else {
+                        return;
+                    };
+                    let Some(item) = graph.member_wrapper(scope, context, host, &node) else {
+                        return;
+                    };
+                    entries.push(item.into());
+                }
+            }
+        });
     }
 
     pub(in crate::native_bridge) fn query_snapshot_ids<'s>(

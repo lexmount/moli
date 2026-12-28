@@ -6,6 +6,7 @@ use std::rc::Rc;
 unsafe extern "C" {
     fn moli_install_static_list_handlers(
         template: &v8::ObjectTemplate,
+        iterable: bool,
         getter: v8::IndexedPropertyGetterCallback,
         query: v8::IndexedPropertyQueryCallback,
         deleter: v8::IndexedPropertyDeleterCallback,
@@ -14,13 +15,14 @@ unsafe extern "C" {
     );
 }
 
-fn install_static_list_handlers(template: &v8::ObjectTemplate) {
+pub(super) fn install_static_list_handlers(template: &v8::ObjectTemplate, iterable: bool) {
     use v8::MapFnTo;
     // SAFETY: This call is synchronous and the object template is local
     // to the current isolate. All callbacks are typed V8 entry points.
     unsafe {
         moli_install_static_list_handlers(
             template,
+            iterable,
             static_handle_collection_indexed_getter.map_fn_to(),
             static_handle_collection_indexed_query.map_fn_to(),
             static_handle_collection_indexed_deleter.map_fn_to(),
@@ -46,7 +48,7 @@ pub(in crate::native_bridge) fn build_static_handle_node_list_wrapper_template<'
         template.set_internal_field_count(4),
         "handle-backed static NodeList template must expose four internal fields"
     );
-    install_static_list_handlers(&template);
+    install_static_list_handlers(&template, false);
     template
 }
 

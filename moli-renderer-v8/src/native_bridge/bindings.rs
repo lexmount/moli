@@ -550,11 +550,13 @@ impl NativeBridgeTemplates {
         open_object_template(&mut self.isolate_ptr, &self.collection_wrapper_template)
     }
 
-    pub(super) fn static_handle_node_list_wrapper_template(&mut self) -> &v8::ObjectTemplate {
-        open_object_template(
-            &mut self.isolate_ptr,
-            &self.static_handle_node_list_wrapper_template,
-        )
+    pub(super) fn new_static_node_list<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> v8::Local<'s, v8::Object> {
+        v8::Local::new(scope, &self.static_handle_node_list_wrapper_template)
+            .new_instance(scope)
+            .expect("static NodeList template must produce an API wrapper")
     }
 
     pub(super) fn live_collection_wrapper_template(&mut self) -> &v8::ObjectTemplate {

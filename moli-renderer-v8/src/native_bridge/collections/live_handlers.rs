@@ -412,6 +412,33 @@ pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_qu
     v8::Intercepted::kYes
 }
 
+// V8 enters this callback only after checking the original iterator,
+// length getter and map. The result must be a dense JSArray or a pending
+// exception, even for a retired document.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn moli_static_list_to_array(
+    info: &v8::PropertyCallbackInfo<v8::Value>,
+    holder: v8::SealedLocal<v8::Object>,
+) {
+    // SAFETY: The callback runs in the active isolate. The holder is a
+    // local handle supplied by V8 for the duration of this call.
+    v8::callback_scope!(unsafe scope, info);
+    let holder = unsafe { scope.unseal(holder) };
+    let length = static_node_list_length(scope, holder);
+    let mut entries = Vec::with_capacity(length);
+    PageScriptHost::append_primary_query_values(scope, holder, length, &mut entries);
+    for index in entries.len() as u32..length as u32 {
+        let Some(item) = indexed_node_list_value(scope, holder, index)
+            .or_else(|| holder.get_index(scope, index))
+        else {
+            return;
+        };
+        entries.push(item);
+    }
+    let array = v8::Array::new_with_elements(scope, &entries);
+    v8::ReturnValue::from_property_callback_info(info).set(array.into());
+}
+
 // V8 has already applied ToLength and ToIntegerOrInfinity to the observable
 // properties. Search only the intersection with the actual NodeList. Report
 // the end of our range so V8 can still inspect an inherited numeric tail.

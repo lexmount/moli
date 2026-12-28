@@ -962,3 +962,91 @@ fn oilpan_static_foreign_results_ignore_inherited_setters_and_retain_their_membe
     collect_at_boundary(&mut vm);
     assert_eq!(vm.eval("!queryMember.deref()").unwrap(), "true");
 }
+
+#[test]
+fn oilpan_array_conversion_keeps_unread_snapshot_members_and_array_realms() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        const owner = document.createElement('div');
+        owner.innerHTML = '<i>x</i>'.repeat(1025);
+        globalThis.selected = owner.querySelectorAll('i');
+        globalThis.middle = new WeakRef(selected[32]);
+        owner.replaceChildren();
+    })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const first = Array.from(selected);
+        const second = [...selected];
+        if (first === second || first.length !== 1025 || second.length !== 1025 ||
+            first[32] !== middle.deref() || first[1024].textContent !== 'x' ||
+            first.some((node, i) => node !== second[i] || node !== selected[i] ||
+                node.parentNode !== null)) return 'snapshot';
+        first[32] = null;
+        if (second[32] !== selected[32]) return 'alias';
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const foreign = frame.contentWindow.Array;
+        frame.contentDocument.body.innerHTML = '<b></b><b></b>';
+        const list = frame.contentDocument.querySelectorAll('b');
+        const node = list[1];
+        for (let i = 0; i < 2; ++i) {
+            const local = Array.from(list), remote = foreign.from(list);
+            if (Object.getPrototypeOf(local) !== Array.prototype ||
+                Object.getPrototypeOf(remote) !== foreign.prototype ||
+                local[1] !== node || remote[1] !== node) return 'realm';
+            frame.remove();
+        }
+        selected = null;
+        return 'ok';
+    })()"#
+        )
+        .unwrap(),
+        "ok"
+    );
+    collect_at_boundary(&mut vm);
+    collect_at_boundary(&mut vm);
+    assert_eq!(vm.eval("!middle.deref()").unwrap(), "true");
+}
+
+#[test]
+fn oilpan_array_conversion_observes_iterator_length_and_mapper_overrides() {
+    let mut vm = detached_vm();
+    assert_eq!(vm.eval(r#"(() => {
+        const owner = document.createElement('div');
+        owner.innerHTML = '<b></b>'.repeat(33);
+        const list = owner.querySelectorAll('b');
+        if (Array.from(list).length !== 33) return 'before';
+        let reads = 0;
+        Object.defineProperty(list, 'length', {configurable:true, get() {
+            ++reads;
+            return 1;
+        }});
+        if (Array.from(list).length !== 1 || [...list].length !== 1 || reads !== 4)
+            return 'own length';
+        delete list.length;
+        let calls = 0;
+        const mapped = Array.from(list, (item, i) => {
+            if (++calls === 1) owner.replaceChildren();
+            return item === list[i];
+        });
+        if (calls !== 33 || !mapped.every(Boolean)) return 'mapper';
+        const proto = NodeList.prototype;
+        const original = Object.getOwnPropertyDescriptor(proto, 'length');
+        Object.defineProperty(proto, 'length', { configurable:true, get() {throw Error('length');}});
+        try {
+            try { [...list]; return 'missing throw'; }
+            catch (e) { if (e.message !== 'length') return 'exception'; }
+        } finally {
+            Object.defineProperty(proto, 'length', original);
+        }
+        const fresh = document.querySelectorAll('i');
+        if (Array.from(fresh).length !== 0) return 'empty';
+        proto[Symbol.iterator] = function* () { yield 7; yield 8; };
+        return Array.from(fresh).join() === '7,8' && [...list].join() === '7,8'
+            ? 'ok' : 'iterator';
+    })()"#).unwrap(), "ok");
+}

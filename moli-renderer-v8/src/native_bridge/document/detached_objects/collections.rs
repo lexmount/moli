@@ -220,7 +220,12 @@ pub(in crate::native_bridge::document) fn build_detached_node_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     values: &[v8::Local<'s, v8::Object>],
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let wrapper = DetachedNodeListDeclaration::new().bind(scope).ok()?;
+    // Detached eager lists store actual own indexed properties, separate
+    // from the traced selector template's immutable indexed interceptor.
+    let wrapper = v8::Object::new(scope);
+    DetachedNodeListDeclaration::new()
+        .bind_into(scope, wrapper)
+        .ok()?;
     install_detached_collection_state(scope, wrapper, CollectionKind::NodeList, values.len());
     install_detached_collection_members(scope, wrapper, values, None)?;
     Some(wrapper)
