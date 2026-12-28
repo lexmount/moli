@@ -264,3 +264,8 @@ fn attribute_observer_delivery_drains_the_old_value_queue() {
 fn active_frame_target_dispatch() {
     check_cases(include_str!("active_frame_target_dispatch.js"), 22);
 }
+
+#[test]
+fn popup_window_handler_ownership() {
+    check_cases(include_str!("popup_window_handler_ownership.js"), 128);
+}
