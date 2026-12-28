@@ -5,14 +5,12 @@ use crate::{
     content_security_policy::{
         ContentSecurityPolicyDisposition, ContentSecurityPolicyNonUrlKind,
         ContentSecurityPolicyRedirectStatus, ContentSecurityPolicyScriptElementRequest,
-        ContentSecurityPolicyStyleElementRequest, ContentSecurityPolicyViolationEventFields,
         IsolatedWorldTrustedTypesPolicy, TrustedTypesForScriptRequirements,
     },
     context_bootstrap::CHILD_BROWSING_CONTEXT_HANDLE_SLOT,
     document_runtime::{
         DocumentContentSecurityPolicyCheck, DocumentContentSecurityPolicyViolation,
         DocumentPolicyContainer, DocumentSubresourceCspKind, DomHandle,
-        create_content_security_policy_violation_event,
     },
     native_bridge::{
         active_child_window_handle, active_lightweight_popup_id,
@@ -30,11 +28,13 @@ pub(crate) enum DocumentCspOutcome {
     SkippedNonTopContext,
 }
 
-#[derive(Debug, Clone)]
-struct OwnerDocumentPolicySnapshot {
-    document_handle: Option<DomHandle>,
-    document_url: url::Url,
-    policy_container: DocumentPolicyContainer,
+/// Borrow the committed policy for synchronous checks. Only consumers that outlive
+/// the check (navigation, workers and requests) need to freeze their own copy.
+pub(crate) struct OwnerDocumentPolicy<'a> {
+    pub(crate) owner: OwnerDispatchScope,
+    pub(crate) document_handle: Option<DomHandle>,
+    pub(crate) document_url: url::Url,
+    pub(crate) policy_container: &'a DocumentPolicyContainer,
 }
 
 const JAVASCRIPT_URL_TRUSTED_TYPES_SINK: &str = "Location href";
@@ -98,32 +98,43 @@ impl PageScriptHost {
         }))
     }
 
-    fn owner_document_policy_snapshot(
+    fn owner_document_policy(&self, owner: OwnerDispatchScope) -> Option<OwnerDocumentPolicy<'_>> {
+        // The committed container already includes inherited policy. Keep
+        // its source address with the snapshot for subsequent notifications.
+        let (document_handle, document_url) = match owner {
+            OwnerDispatchScope::Top => (Some(self.document_handle()), self.document_url().clone()),
+            OwnerDispatchScope::Child(handle) => (
+                self.child_browsing_context_document_handle(handle),
+                self.child_browsing_context_current_url(handle)?,
+            ),
+            OwnerDispatchScope::LightweightPopup(id) => (
+                self.lightweight_popup_document_handle(id),
+                self.lightweight_popup_document_url(id)?,
+            ),
+        };
+        Some(OwnerDocumentPolicy {
+            owner,
+            document_handle,
+            document_url,
+            policy_container: self.policy_container_for_owner(owner)?,
+        })
+    }
+
+    pub(crate) fn policy_for_node(&self, node: DomHandle) -> Option<OwnerDocumentPolicy<'_>> {
+        self.owner_document_policy(self.csp_owner_for_node(node)?)
+    }
+
+    pub(crate) fn policy_container_for_owner(
         &self,
         owner: OwnerDispatchScope,
-    ) -> Option<OwnerDocumentPolicySnapshot> {
+    ) -> Option<&DocumentPolicyContainer> {
         match owner {
-            OwnerDispatchScope::Top => {
-                // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
-                let runtime = unsafe { &*self.document_runtime };
-                Some(OwnerDocumentPolicySnapshot {
-                    document_handle: Some(runtime.document_handle()),
-                    document_url: runtime.document_url().clone(),
-                    policy_container: runtime.document_policy_container().clone(),
-                })
-            }
-            // Local documents already captured their creator's policies on creation.
-            // Combining them with the live parent here would report policies twice.
-            OwnerDispatchScope::Child(handle) => Some(OwnerDocumentPolicySnapshot {
-                document_handle: self.child_browsing_context_document_handle(handle),
-                document_url: self.child_browsing_context_current_url(handle)?,
-                policy_container: self.child_browsing_context_policy_container_snapshot(handle)?,
-            }),
-            OwnerDispatchScope::LightweightPopup(popup_id) => Some(OwnerDocumentPolicySnapshot {
-                document_handle: self.lightweight_popup_document_handle(popup_id),
-                document_url: self.lightweight_popup_document_url(popup_id)?,
-                policy_container: self.lightweight_popup_policy_container(popup_id)?.clone(),
-            }),
+            OwnerDispatchScope::Top => Some(self.document_policy_container()),
+            OwnerDispatchScope::Child(handle) => self
+                .child_browsing_contexts
+                .get(&handle)
+                .map(|entry| entry.document_policy_container()),
+            OwnerDispatchScope::LightweightPopup(id) => self.lightweight_popup_policy_container(id),
         }
     }
 
@@ -134,27 +145,53 @@ impl PageScriptHost {
         unsafe { &*self.document_runtime }.document_policy_container()
     }
 
+    fn capture_meta_policies(
+        &self,
+        policy: &OwnerDocumentPolicy<'_>,
+    ) -> Vec<crate::content_security_policy::ContentSecurityPolicy> {
+        let Some(document) = policy.document_handle else {
+            return Vec::new();
+        };
+        let meta = unsafe { &*self.document_runtime }
+            .meta_content_security_policies_for_document(document);
+        if meta.is_empty() {
+            return meta;
+        }
+        let origin = self
+            .window_document_origin(policy.owner)
+            .and_then(|origin| url::Url::parse(&origin).ok());
+        meta.into_iter()
+            .map(|policy_text| {
+                policy_text.with_self_origin(origin.as_ref().unwrap_or(&policy.document_url))
+            })
+            .collect()
+    }
+
+    pub(crate) fn enforced_policies_for_owner(
+        &self,
+        owner: OwnerDispatchScope,
+    ) -> Option<Vec<crate::content_security_policy::ContentSecurityPolicy>> {
+        let document = self.owner_document_policy(owner)?;
+        let mut enforce = document
+            .policy_container
+            .response_content_security_policies
+            .clone();
+        enforce.extend(self.capture_meta_policies(&document));
+        Some(enforce)
+    }
+
     pub(crate) fn document_policy_container_for_inheritance(
         &self,
         owner: OwnerDispatchScope,
-    ) -> Option<crate::document_runtime::DocumentPolicyContainer> {
-        let snapshot = self.owner_document_policy_snapshot(owner)?;
-        let mut policy = snapshot.policy_container;
+    ) -> Option<DocumentPolicyContainer> {
+        let snapshot = self.owner_document_policy(owner)?;
+        let mut policy = snapshot.policy_container.clone();
+        // Capture meta policies at creation. Later creator mutations cannot
+        // change the policy of the newly created Document.
+        policy
+            .response_content_security_policies
+            .extend(self.capture_meta_policies(&snapshot));
         if let Some(document) = snapshot.document_handle {
-            // Capture the creator's effective meta policy at Document creation.
-            // Subsequent mutations of the creator must not change the child.
-            let meta = unsafe { &*self.document_runtime }
-                .meta_content_security_policies_for_document(document);
-            if !meta.is_empty() {
-                let origin = self
-                    .window_document_origin(owner)
-                    .and_then(|origin| url::Url::parse(&origin).ok());
-                policy
-                    .response_content_security_policies
-                    .extend(meta.into_iter().map(|policy| {
-                        policy.with_self_origin(origin.as_ref().unwrap_or(&snapshot.document_url))
-                    }));
-            }
             policy.referrer_policy =
                 crate::context_bootstrap::document_referrer_policy_for_native_document(
                     self, document,
@@ -167,10 +204,11 @@ impl PageScriptHost {
         &self,
         owner: OwnerDispatchScope,
     ) -> Option<crate::document_runtime::DocumentConnectPolicySnapshot> {
-        let snapshot = self.owner_document_policy_snapshot(owner)?;
+        let snapshot = self.owner_document_policy(owner)?;
         Some(
             crate::document_runtime::DocumentConnectPolicySnapshot::from_policy_container(
-                &snapshot.policy_container,
+                snapshot.policy_container,
+                self.capture_meta_policies(&snapshot),
             ),
         )
     }
@@ -179,7 +217,7 @@ impl PageScriptHost {
         &self,
         owner: OwnerDispatchScope,
     ) -> Option<crate::content_security_policy::StylesheetFetchCspContext> {
-        let snapshot = self.owner_document_policy_snapshot(owner)?;
+        let snapshot = self.owner_document_policy(owner)?;
         // about:blank/srcdoc (and blob Documents) can have a tuple origin
         // despite their URL. A live <base> must never redefine CSP's 'self'.
         let origin_url = (!matches!(snapshot.document_url.scheme(), "http" | "https" | "file"))
@@ -197,7 +235,7 @@ impl PageScriptHost {
             unsafe { &*self.document_runtime }.stylesheet_fetch_csp_context_for_document(
                 snapshot.document_handle,
                 &snapshot.document_url,
-                &snapshot.policy_container,
+                snapshot.policy_container,
                 origin_url,
             ),
         )
@@ -210,12 +248,12 @@ impl PageScriptHost {
         kind: crate::module_runtime::ModuleKind,
         metadata: &crate::module_runtime::ModuleFetchMetadata,
     ) -> Option<crate::content_security_policy::ModuleFetchCspContext> {
-        let snapshot = self.owner_document_policy_snapshot(owner)?;
+        let snapshot = self.owner_document_policy(owner)?;
         Some(
             unsafe { &*self.document_runtime }.module_fetch_csp_context_for_document(
                 snapshot.document_handle,
                 &snapshot.document_url,
-                &snapshot.policy_container,
+                snapshot.policy_container,
                 kind,
                 metadata,
                 request_url,
@@ -228,35 +266,27 @@ impl PageScriptHost {
         &self,
         owner: OwnerDispatchScope,
     ) -> Option<crate::permissions_policy::DocumentPermissionsPolicy> {
-        match owner {
-            OwnerDispatchScope::Top => {
-                Some(self.document_policy_container().permissions_policy.clone())
-            }
-            OwnerDispatchScope::Child(handle) => self
+        if let OwnerDispatchScope::Child(handle) = owner {
+            // The frame owner has already intersected the embedding policy.
+            return self
                 .frame_owner_current_child_snapshot(handle)
                 .map(|snapshot| {
                     snapshot
                         .settings
                         .document_policy_container
                         .permissions_policy
-                }),
-            OwnerDispatchScope::LightweightPopup(popup_id) => self
-                .lightweight_popup_policy_container(popup_id)
-                .map(|policy| policy.permissions_policy.clone()),
+                });
         }
+        Some(
+            self.policy_container_for_owner(owner)?
+                .permissions_policy
+                .clone(),
+        )
     }
 
     pub(crate) fn owner_allows_downloads(&self, owner: OwnerDispatchScope) -> bool {
-        match owner {
-            OwnerDispatchScope::Top => self.document_policy_container().sandbox.allows_downloads,
-            OwnerDispatchScope::Child(handle) => self
-                .child_browsing_contexts
-                .get(&handle)
-                .is_some_and(|entry| entry.document_sandbox_policy().allows_downloads),
-            OwnerDispatchScope::LightweightPopup(id) => self
-                .lightweight_popup_policy_container(id)
-                .is_some_and(|policy| policy.sandbox.allows_downloads),
-        }
+        self.policy_container_for_owner(owner)
+            .is_some_and(|policy| policy.sandbox.allows_downloads)
     }
 
     pub(crate) fn current_document_allows_downloads(
@@ -275,22 +305,17 @@ impl PageScriptHost {
         &self,
         document: DomHandle,
     ) -> Option<crate::permissions_policy::DocumentPermissionsPolicy> {
-        if document == self.document_handle() {
-            return Some(self.document_policy_container().permissions_policy.clone());
+        let owner = self.owner_dispatch_scope_for_node(document)?;
+        if let OwnerDispatchScope::Child(handle) = owner {
+            let snapshot = self.frame_owner_current_child_snapshot(handle)?;
+            return (snapshot.document_handle == document).then_some(
+                snapshot
+                    .settings
+                    .document_policy_container
+                    .permissions_policy,
+            );
         }
-        if let Some(popup_id) = self.lightweight_popup_id_for_document_handle(document) {
-            return self
-                .lightweight_popup_policy_container(popup_id)
-                .map(|policy| policy.permissions_policy.clone());
-        }
-        let child_handle = self.child_browsing_context_host_for_document_handle(document)?;
-        let snapshot = self.frame_owner_current_child_snapshot(child_handle)?;
-        (snapshot.document_handle == document).then_some(
-            snapshot
-                .settings
-                .document_policy_container
-                .permissions_policy,
-        )
+        self.document_permissions_policy_for_owner(owner)
     }
 
     // Read the committed owner's security origin, including inherited blank
@@ -343,7 +368,7 @@ impl PageScriptHost {
         &self,
         owner: OwnerDispatchScope,
     ) -> Option<TrustedTypesForScriptRequirements> {
-        let snapshot = self.owner_document_policy_snapshot(owner)?;
+        let snapshot = self.owner_document_policy(owner)?;
         // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
         Some(
             unsafe { &*self.document_runtime }.trusted_types_for_script_requirements_for_document(
@@ -365,7 +390,7 @@ impl PageScriptHost {
         sink: &str,
         sample: &str,
     ) -> Vec<DocumentContentSecurityPolicyViolation> {
-        let Some(snapshot) = self.owner_document_policy_snapshot(owner) else {
+        let Some(snapshot) = self.owner_document_policy(owner) else {
             return Vec::new();
         };
         // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
@@ -450,31 +475,22 @@ impl PageScriptHost {
         if runtime.bypass_content_security_policy() {
             return Some(Default::default());
         }
-        let Some(document) = self.owner_document_policy_snapshot(owner) else {
+        let Some(document) = self.owner_document_policy(owner) else {
             return Some(Default::default());
         };
         let policy = document.policy_container;
-        let mut enforce = policy.response_content_security_policies;
-        if let Some(handle) = document.document_handle {
-            let origin = self
-                .window_document_origin(owner)
-                .and_then(|origin| url::Url::parse(&origin).ok());
-            enforce.extend(
-                runtime
-                    .meta_content_security_policies_for_document(handle)
-                    .into_iter()
-                    .map(|policy| {
-                        policy.with_self_origin(origin.as_ref().unwrap_or(&document.document_url))
-                    }),
-            );
-        }
+        let mut enforce = policy.response_content_security_policies.clone();
+        enforce.extend(self.capture_meta_policies(&document));
         let csp = crate::worker::WorkerScriptCsp {
             enforce,
-            report_only: policy.response_content_security_report_only_policies,
-            endpoints: policy.content_security_reporting_endpoints,
+            report_only: policy
+                .response_content_security_report_only_policies
+                .clone(),
+            endpoints: policy.content_security_reporting_endpoints.clone(),
         };
+        let document_url = document.document_url;
         let host_ptr: *mut Self = self;
-        let allowed = csp.allows_worker_script(&document.document_url, script_url, |violation| {
+        let allowed = csp.allows_worker_script(&document_url, script_url, |violation| {
             self.dispatch_content_security_policy_violation_event_for_owner_best_effort(
                 scope, host_ptr, owner, &violation,
             );
@@ -519,7 +535,7 @@ impl PageScriptHost {
         let Some(owner) = self.owner_dispatch_scope_for_node(element) else {
             return DocumentCspOutcome::Allowed;
         };
-        let Some(snapshot) = self.owner_document_policy_snapshot(owner) else {
+        let Some(snapshot) = self.owner_document_policy(owner) else {
             return DocumentCspOutcome::Allowed;
         };
         // The element's Document owns this request even when a different
@@ -529,7 +545,7 @@ impl PageScriptHost {
             .document_subresource_csp_check_for_document(
                 snapshot.document_handle,
                 &snapshot.document_url,
-                &snapshot.policy_container,
+                snapshot.policy_container,
                 request_url,
                 kind,
             )
@@ -553,26 +569,6 @@ impl PageScriptHost {
             );
         }
         DocumentCspOutcome::Blocked(violation)
-    }
-
-    pub(crate) fn owner_dispatch_scope_for_node(
-        &self,
-        handle: DomHandle,
-    ) -> Option<OwnerDispatchScope> {
-        let node = self.dom_host().node(handle)?;
-        let owner_document = if node.is_document() {
-            handle
-        } else {
-            node.owner_document()?
-        };
-        if let Some(popup_id) = self.lightweight_popup_id_for_document_handle(owner_document) {
-            return Some(OwnerDispatchScope::LightweightPopup(popup_id));
-        }
-        if owner_document == self.document_handle() {
-            return Some(OwnerDispatchScope::Top);
-        }
-        self.child_browsing_context_host_for_document_handle(owner_document)
-            .map(OwnerDispatchScope::Child)
     }
 
     pub(crate) fn allows_inline_event_handler_by_csp<'s>(
@@ -679,7 +675,7 @@ impl PageScriptHost {
         source: &str,
     ) -> Option<DocumentContentSecurityPolicyCheck<Vec<DocumentContentSecurityPolicyViolation>>>
     {
-        let snapshot = self.owner_document_policy_snapshot(owner)?;
+        let snapshot = self.owner_document_policy(owner)?;
         // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
         Some(
             unsafe { &*self.document_runtime }.inline_source_csp_check_for_document(
@@ -705,7 +701,7 @@ impl PageScriptHost {
         request: ContentSecurityPolicyScriptElementRequest<'_>,
     ) -> Option<DocumentContentSecurityPolicyCheck<Vec<DocumentContentSecurityPolicyViolation>>>
     {
-        let snapshot = self.owner_document_policy_snapshot(owner)?;
+        let snapshot = self.owner_document_policy(owner)?;
         // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
         Some(
             unsafe { &*self.document_runtime }.inline_script_element_csp_check_for_document(
@@ -718,25 +714,6 @@ impl PageScriptHost {
                 &snapshot
                     .policy_container
                     .content_security_reporting_endpoints,
-                source,
-                request,
-            ),
-        )
-    }
-
-    pub(crate) fn inline_style_element_csp_check_for_owner(
-        &self,
-        owner: OwnerDispatchScope,
-        source: &str,
-        request: ContentSecurityPolicyStyleElementRequest<'_>,
-    ) -> Option<DocumentContentSecurityPolicyCheck<Vec<DocumentContentSecurityPolicyViolation>>>
-    {
-        let snapshot = self.owner_document_policy_snapshot(owner)?;
-        Some(
-            unsafe { &*self.document_runtime }.inline_style_element_csp_check_for_document(
-                snapshot.document_handle,
-                &snapshot.document_url,
-                &snapshot.policy_container,
                 source,
                 request,
             ),
@@ -852,7 +829,7 @@ impl PageScriptHost {
                 )
             }
             OwnerDispatchScope::Child(_) | OwnerDispatchScope::LightweightPopup(_) => {
-                let snapshot = self.owner_document_policy_snapshot(owner)?;
+                let snapshot = self.owner_document_policy(owner)?;
                 let document_origin = self
                     .window_document_origin(owner)
                     .and_then(|origin| url::Url::parse(&origin).ok());
@@ -865,7 +842,7 @@ impl PageScriptHost {
                             snapshot.document_handle,
                             document_url,
                             document_origin.as_ref(),
-                            &snapshot.policy_container,
+                            snapshot.policy_container,
                             request_url,
                             redirect_status,
                         ),
@@ -897,7 +874,7 @@ impl PageScriptHost {
         request_url: &url::Url,
     ) -> Option<DocumentContentSecurityPolicyViolation> {
         let owner = self.owner_dispatch_scope_for_node(frame_handle)?;
-        let snapshot = self.owner_document_policy_snapshot(owner)?;
+        let snapshot = self.owner_document_policy(owner)?;
         // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
         unsafe { &*self.document_runtime }.document_frame_csp_violation_for_document(
             snapshot.document_handle,
@@ -916,7 +893,7 @@ impl PageScriptHost {
         request_url: &url::Url,
     ) -> Option<DocumentContentSecurityPolicyViolation> {
         let owner = self.owner_dispatch_scope_for_node(frame_handle)?;
-        let snapshot = self.owner_document_policy_snapshot(owner)?;
+        let snapshot = self.owner_document_policy(owner)?;
         // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
         unsafe { &*self.document_runtime }.document_frame_csp_report_only_violation_for_document(
             &snapshot.document_url,
@@ -972,7 +949,7 @@ impl PageScriptHost {
         kind: ContentSecurityPolicyNonUrlKind,
         source: Option<&str>,
     ) -> Option<DocumentContentSecurityPolicyCheck> {
-        let snapshot = self.owner_document_policy_snapshot(owner)?;
+        let snapshot = self.owner_document_policy(owner)?;
         // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
         Some(
             unsafe { &*self.document_runtime }.non_url_csp_check_for_document(
@@ -1077,9 +1054,7 @@ impl PageScriptHost {
                 policy_name,
             );
         }
-        let Some(snapshot) =
-            self.owner_document_policy_snapshot(policy_owner_dispatch_scope(scope))
-        else {
+        let Some(snapshot) = self.owner_document_policy(policy_owner_dispatch_scope(scope)) else {
             return true;
         };
         // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
@@ -1120,9 +1095,7 @@ impl PageScriptHost {
         {
             return moli_csp::content_security_policy_allows_trusted_types_eval(&policy.0);
         }
-        let Some(snapshot) =
-            self.owner_document_policy_snapshot(policy_owner_dispatch_scope(scope))
-        else {
+        let Some(snapshot) = self.owner_document_policy(policy_owner_dispatch_scope(scope)) else {
             return false;
         };
         // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
@@ -1239,32 +1212,81 @@ impl PageScriptHost {
         handle: DomHandle,
         violation: &DocumentContentSecurityPolicyViolation,
     ) {
-        self.dispatch_child_content_security_policy_violation_event_with_target_best_effort(
-            scope, handle, None, violation, true,
+        self.dispatch_window_csp_violation_best_effort(
+            scope,
+            OwnerDispatchScope::Child(handle),
+            None,
+            violation,
+            true,
         );
     }
 
-    fn dispatch_child_content_security_policy_violation_event_with_target_best_effort<'s>(
+    pub(crate) fn dispatch_lightweight_popup_content_security_policy_violation_event_best_effort(
         &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        handle: DomHandle,
-        target: Option<DomHandle>,
+        scope: &mut v8::PinScope<'_, '_>,
+        popup: u64,
+        violation: &DocumentContentSecurityPolicyViolation,
+    ) {
+        self.dispatch_window_csp_violation_best_effort(
+            scope,
+            OwnerDispatchScope::LightweightPopup(popup),
+            None,
+            violation,
+            true,
+        );
+    }
+
+    fn dispatch_window_csp_violation_best_effort(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        owner: OwnerDispatchScope,
+        element: Option<DomHandle>,
         violation: &DocumentContentSecurityPolicyViolation,
         send_report: bool,
     ) {
-        if let Err(error) = self.dispatch_child_content_security_policy_violation_event(
-            scope,
-            handle,
-            target,
-            violation,
-            send_report,
+        if let Some(target) = self.current_window_document_task_target_for_dispatch_scope(owner)
+            && let Err(error) =
+                self.deliver_window_csp_violation(scope, target, element, violation, send_report)
+        {
+            tracing::error!(blocked_uri = violation.blocked_uri.as_str(), %error, "securitypolicyviolation dispatch failed");
+        }
+    }
+
+    /// The caller has validated the exact Document generation. Resolve the
+    /// realm only now, and never route a stale violation to a replacement.
+    pub(crate) fn deliver_window_csp_violation<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        target: super::WindowDocumentTaskTarget,
+        element: Option<DomHandle>,
+        violation: &DocumentContentSecurityPolicyViolation,
+        send_report: bool,
+    ) -> anyhow::Result<()> {
+        // Popup Audits belong to their own DevTools target, not the opener.
+        if !matches!(
+            target.dispatch_scope(),
+            OwnerDispatchScope::LightweightPopup(_)
         ) {
-            tracing::error!(
-                blocked_uri = violation.blocked_uri.as_str(),
-                message = error.to_string().as_str(),
-                "child securitypolicyviolation dispatch failed"
+            self.record_content_security_policy_inspector_issue(element, violation);
+        }
+        if send_report {
+            crate::network_host::send_content_security_policy_reports_for_window(
+                scope, self, target, violation,
             );
         }
+        let Some(window) = self.resolve_authorized_window_document_task_context(scope, target)
+        else {
+            return Ok(());
+        };
+        let scope = &mut v8::ContextScope::new(scope, window.context);
+        let host_ptr = self as *mut Self;
+        self.dispatch_csp_violation_in_document(
+            scope,
+            host_ptr,
+            window.document_handle,
+            element,
+            violation,
+        )
     }
 
     pub(crate) fn dispatch_document_connect_csp_violation_event_for_exact_owner_without_report_best_effort<
@@ -1276,10 +1298,7 @@ impl PageScriptHost {
         identity: crate::native_bridge::WindowDocumentNetworkRequestIdentity,
         violation: &DocumentContentSecurityPolicyViolation,
     ) {
-        if !self.window_document_owner_is_current_for_dispatch_scope(
-            identity.owner(),
-            identity.dispatch_scope(),
-        ) {
+        if !self.window_document_target_is_current(identity) {
             tracing::debug!(
                 document_owner = ?identity.owner(),
                 dispatch_scope = ?identity.dispatch_scope(),
@@ -1296,14 +1315,13 @@ impl PageScriptHost {
                         scope, host_ptr, violation,
                     );
             }
-            OwnerDispatchScope::Child(handle) => self
-                .dispatch_child_content_security_policy_violation_event_with_target_best_effort(
-                    scope, handle, None, violation, false,
-                ),
-            OwnerDispatchScope::LightweightPopup(popup_id) => self
-                .dispatch_lightweight_popup_content_security_policy_violation_event_without_report_best_effort(
-                    scope, popup_id, violation,
-                ),
+            _ => {
+                if let Err(error) =
+                    self.deliver_window_csp_violation(scope, identity, None, violation, false)
+                {
+                    tracing::error!(%error, "securitypolicyviolation dispatch failed");
+                }
+            }
         }
     }
 
@@ -1336,9 +1354,7 @@ impl PageScriptHost {
         );
     }
 
-    pub(crate) fn dispatch_content_security_policy_violation_event_for_owner_with_target_best_effort<
-        's,
-    >(
+    fn dispatch_content_security_policy_violation_event_for_owner_with_target_best_effort<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         host_ptr: *mut PageScriptHost,
@@ -1360,25 +1376,8 @@ impl PageScriptHost {
                     );
                 }
             }
-            OwnerDispatchScope::Child(handle) => {
-                // Child documents share this renderer PageVM and its Audits
-                // issue storage even though their DOM event targets differ.
-                unsafe { &mut *self.document_runtime }
-                    .record_content_security_policy_inspector_issue(target, violation);
-                self.dispatch_child_content_security_policy_violation_event_with_target_best_effort(
-                    scope, handle, target, violation, true,
-                );
-            }
-            OwnerDispatchScope::LightweightPopup(popup_id) => {
-                // A lightweight popup shares this renderer owner only until it
-                // is projected as its own DevTools target. Publishing through
-                // the opener PageVM would leak the popup issue to the wrong
-                // target; popup-owned Audits delivery needs an explicit owner
-                // handoff alongside popup activation.
-                self.dispatch_lightweight_popup_content_security_policy_violation_event_best_effort(
-                    scope, popup_id, violation,
-                );
-            }
+            _ => self
+                .dispatch_window_csp_violation_best_effort(scope, owner, target, violation, true),
         }
     }
 
@@ -1388,78 +1387,16 @@ impl PageScriptHost {
         frame_handle: DomHandle,
         violation: &DocumentContentSecurityPolicyViolation,
     ) {
-        match self.owner_dispatch_scope_for_node(frame_handle) {
-            Some(OwnerDispatchScope::Child(source_child)) => {
-                self.dispatch_child_content_security_policy_violation_event_best_effort(
-                    scope,
-                    source_child,
-                    violation,
-                );
-            }
-            Some(OwnerDispatchScope::Top) => {
-                let host_ptr: *mut PageScriptHost = self;
-                // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
-                unsafe { &mut *self.document_runtime }
-                    .queue_content_security_policy_violation_event_best_effort(
-                        scope, host_ptr, violation,
-                    );
-            }
-            Some(OwnerDispatchScope::LightweightPopup(popup_id)) => {
-                self.dispatch_lightweight_popup_content_security_policy_violation_event_best_effort(
-                    scope, popup_id, violation,
-                );
-            }
-            None => {
-                tracing::error!(
-                    blocked_uri = violation.blocked_uri.as_str(),
-                    "frame navigation CSP violation had no source document"
-                );
-            }
-        }
-    }
-
-    fn dispatch_child_content_security_policy_violation_event<'s>(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        handle: DomHandle,
-        target: Option<DomHandle>,
-        violation: &DocumentContentSecurityPolicyViolation,
-        send_report: bool,
-    ) -> anyhow::Result<()> {
-        let document_handle = self
-            .child_browsing_context_document_handle(handle)
-            .ok_or_else(|| anyhow::anyhow!("child document is unavailable"))?;
-        // A queued violation still belongs to the captured Document if
-        // the element has since been removed or adopted by another Document.
-        let target = target.filter(|&node| {
-            self.dom_host().owner_document_handle(node) == Some(document_handle)
-                && self.dom_host().is_connected_to_document(node)
-        });
-        let event_target =
-            crate::document_runtime::EventTargetHandle::Node(target.unwrap_or(document_handle));
-        let host_ptr = self as *mut Self;
-        let value = crate::host::event_target_value(scope, host_ptr, event_target)
-            .map_err(anyhow::Error::msg)?;
-        let event = create_content_security_policy_violation_event(scope, value, value, violation)?;
-        if send_report {
-            let fields = ContentSecurityPolicyViolationEventFields::from(violation);
-            let document_owner =
-                self.current_child_document_task_owner(handle)
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("child CSP violation document owner is unavailable")
-                    })?;
-            crate::network_host::send_content_security_policy_reports_for_window(
-                scope,
-                self,
-                document_owner,
-                Some(handle),
-                &fields,
-                &violation.report_uri_endpoints,
-                &violation.report_to_endpoints,
+        if let Some(owner) = self.owner_dispatch_scope_for_node(frame_handle) {
+            let host_ptr = self as *mut Self;
+            self.dispatch_content_security_policy_violation_event_for_owner_best_effort(
+                scope, host_ptr, owner, violation,
+            );
+        } else {
+            tracing::error!(
+                blocked_uri = violation.blocked_uri.as_str(),
+                "frame navigation CSP violation had no source document"
             );
         }
-        self.dispatch_public_event(scope, host_ptr, event_target, event)
-            .map(|_| ())
-            .map_err(anyhow::Error::msg)
     }
 }

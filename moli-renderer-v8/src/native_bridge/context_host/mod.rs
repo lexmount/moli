@@ -198,7 +198,7 @@ mod security_policy;
 
 mod selection_records;
 mod service_workers;
-pub(crate) use service_workers::{ServiceWorkerWindowOwner, ServiceWorkerWindowRequestContext};
+pub(crate) use service_workers::ServiceWorkerWindowRequestContext;
 mod document_execution_context;
 mod font_face_loads;
 mod shared_workers;

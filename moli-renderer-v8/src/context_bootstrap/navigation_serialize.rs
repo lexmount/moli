@@ -6,7 +6,6 @@ use super::navigation_window::{
     runtime_window_owner, window_history_for_holder,
 };
 use super::*;
-use crate::content_security_policy::ContentSecurityPolicy;
 use crate::native_bridge::{
     NavigationActivationSeed, NavigationHistoryDocumentId, NavigationHistoryEntryId,
     NavigationHistoryEntryKey, NavigationHistoryEntrySeed, NavigationHistorySerializedEntry,
@@ -263,33 +262,6 @@ pub(crate) fn document_referrer_policy_for_native_document(
                 .lightweight_popup_referrer_policy_for_document_handle(document_handle)
                 .map(ToOwned::to_owned)
         })
-}
-
-pub(super) fn current_document_content_security_policies<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    owner: v8::Local<'s, v8::Object>,
-) -> Vec<ContentSecurityPolicy> {
-    let Some(document) = get_own_static_property(scope, owner, "document")
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return Vec::new();
-    };
-    if let Ok((runtime_ptr, document_handle)) = node_runtime_and_handle_from_object(scope, document)
-    {
-        return unsafe { &*runtime_ptr }
-            .meta_content_security_policies_for_document(document_handle);
-    }
-    let Some(runtime_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        return Vec::new();
-    };
-    let Some(document_handle) = crate::native_bridge::document::detached_native_handle_for_runtime(
-        scope,
-        runtime_ptr,
-        document,
-    ) else {
-        return Vec::new();
-    };
-    unsafe { &*runtime_ptr }.meta_content_security_policies_for_document(document_handle)
 }
 
 fn current_entry_referrer_policy<'s>(

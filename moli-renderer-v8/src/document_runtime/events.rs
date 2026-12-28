@@ -25,7 +25,7 @@ impl DocumentRuntime {
         let dom_host = &self.dom_host;
         self.events.clear_targets_matching(|target| match target {
             ListenerTarget::Window => clear_window,
-            ListenerTarget::ChildWindow(..) => false,
+            ListenerTarget::ChildWindow(..) | ListenerTarget::PopupWindow(_) => false,
             ListenerTarget::Node(handle) => {
                 handle == document_handle
                     || (dom_host.owner_document_handle(handle) == Some(document_handle)
@@ -359,7 +359,7 @@ impl DocumentRuntime {
         } else {
             self.build_propagation_path(dispatch_target, composed)
         };
-        self.append_child_document_window_to_path(scope, host_ptr, &mut path);
+        self.resolve_document_window_on_path(host_ptr, &mut path);
         trim_window_from_subresource_load_path(dispatch_target, event_type.as_deref(), &mut path);
         dispatch_public_event(scope, host_ptr, dispatch_target, &path, event)
     }
@@ -416,18 +416,11 @@ impl DocumentRuntime {
         path
     }
 
-    fn append_child_document_window_to_path(
+    fn resolve_document_window_on_path(
         &self,
-        scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         path: &mut Vec<EventTargetHandle>,
     ) {
-        if path
-            .iter()
-            .any(|target| matches!(target, EventTargetHandle::ChildWindow(_)))
-        {
-            return;
-        }
         let trailing_main_window = path.last() == Some(&EventTargetHandle::Window);
         let document_target = if trailing_main_window {
             path.get(path.len().saturating_sub(2)).copied()
@@ -445,15 +438,22 @@ impl DocumentRuntime {
             return;
         }
         let host = unsafe { &*host_ptr };
-        if let Some(child_handle) =
-            host.child_browsing_context_handle_by_document_handle(scope, document_handle)
-            && let Some(target) = host.current_child_window_event_target(child_handle)
-        {
-            if trailing_main_window {
-                path.pop();
-            }
-            path.push(EventTargetHandle::ChildWindow(target));
+        use crate::native_bridge::OwnerDispatchScope;
+        let window = match host.owner_dispatch_scope_for_node(document_handle) {
+            Some(OwnerDispatchScope::Top) => return,
+            Some(OwnerDispatchScope::Child(child)) => host
+                .current_child_window_event_target(child)
+                .map(EventTargetHandle::ChildWindow),
+            Some(OwnerDispatchScope::LightweightPopup(id)) => host
+                .current_lightweight_popup_document_owner(id)
+                .map(EventTargetHandle::PopupWindow),
+            None => None,
+        };
+        // A detached document or a popup must never bubble into the opener.
+        if trailing_main_window {
+            path.pop();
         }
+        path.extend(window);
     }
 
     fn build_source_scoped_propagation_path(
@@ -475,9 +475,9 @@ impl DocumentRuntime {
         let mut filtered = Vec::new();
         for entry in full_path {
             let include = match entry {
-                EventTargetHandle::Window | EventTargetHandle::ChildWindow(_) => {
-                    source_root_is_document
-                }
+                EventTargetHandle::Window
+                | EventTargetHandle::ChildWindow(_)
+                | EventTargetHandle::PopupWindow(_) => source_root_is_document,
                 EventTargetHandle::Node(handle) => {
                     self.dom_host.root_node_handle(handle) == Some(source_root)
                         || self.flat_tree_contains_for_event_path(handle, target_handle)

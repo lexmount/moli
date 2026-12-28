@@ -278,6 +278,25 @@ impl Element {
         })
     }
 
+    pub(super) fn copy_attributes_from(&mut self, source: &Self) {
+        debug_assert!(self.attributes.is_empty());
+        for attribute in source.attributes() {
+            if attribute.namespace().is_empty() && attribute.local_name() == "style" {
+                // Cloning copies the raw value and the admitted declarations.
+                // Replaying setAttribute would check a later policy and lose
+                // the last accepted declarations after a rejected write.
+                self.attributes.push(attribute.clone());
+            } else {
+                let _ = self.set_attribute_ns(
+                    attribute.local_name().to_owned(),
+                    attribute.namespace().to_owned(),
+                    attribute.prefix().map(str::to_owned),
+                    attribute.value().to_owned(),
+                );
+            }
+        }
+    }
+
     pub(super) fn set_cssom_style_attribute(&mut self, source: Box<CssomStyleAttribute>) {
         if let Some(attribute) = self.style_attribute_mut() {
             attribute.set_cssom_style(source);

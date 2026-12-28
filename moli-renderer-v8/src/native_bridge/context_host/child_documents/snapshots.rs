@@ -37,8 +37,7 @@ impl PageScriptHost {
             LocalUrlAccess::Resource(key),
         )?;
         if ChildBrowsingContextBootstrap::Url(url.clone()).content_security_policy_inherited() {
-            snapshot.policy_container =
-                self.initial_child_about_blank_policy_container_from_parent(handle);
+            snapshot.policy_container = self.inherited_child_policy_container(handle);
         }
         let snapshot = self.apply_page_csp_bypass_to_child_snapshot(snapshot);
         if moli_url::is_about_blank(&snapshot.url) {
@@ -108,40 +107,20 @@ impl PageScriptHost {
         handle: DomHandle,
         bootstrap: &ChildBrowsingContextBootstrap,
     ) -> Option<ChildBrowsingContextSnapshot> {
-        match bootstrap {
-            ChildBrowsingContextBootstrap::AboutBlank => {
-                let policy_container =
-                    self.initial_child_about_blank_policy_container_from_parent(handle);
-                Some(
-                    self.apply_page_csp_bypass_to_child_snapshot(
-                        ChildBrowsingContextSnapshot::about_blank(
-                            self.document_base_url_for_child_context(handle),
-                        )
-                        .with_policy_container(policy_container),
-                    ),
-                )
-            }
+        let snapshot = match bootstrap {
+            ChildBrowsingContextBootstrap::AboutBlank => ChildBrowsingContextSnapshot::about_blank(
+                self.document_base_url_for_child_context(handle),
+            ),
             ChildBrowsingContextBootstrap::Srcdoc { base_url, markup } => {
-                let inherited = self.initial_child_about_blank_policy_container_from_parent(handle);
-                let mut snapshot =
-                    ChildBrowsingContextSnapshot::srcdoc(base_url.clone(), markup.clone());
-                snapshot.policy_container.response_content_security_policies =
-                    inherited.response_content_security_policies;
-                snapshot
-                    .policy_container
-                    .response_content_security_report_only_policies =
-                    inherited.response_content_security_report_only_policies;
-                snapshot
-                    .policy_container
-                    .content_security_reporting_endpoints =
-                    inherited.content_security_reporting_endpoints;
-                Some(self.apply_page_csp_bypass_to_child_snapshot(snapshot))
+                ChildBrowsingContextSnapshot::srcdoc(base_url.clone(), markup.clone())
             }
             ChildBrowsingContextBootstrap::Url(url) => {
-                self.materialize_local_child_snapshot_for_navigation_url(handle, url)
+                return self.materialize_local_child_snapshot_for_navigation_url(handle, url);
             }
-            ChildBrowsingContextBootstrap::Request(_) => None,
-        }
+            ChildBrowsingContextBootstrap::Request(_) => return None,
+        };
+        let policy = self.inherited_child_policy_container(handle);
+        Some(self.apply_page_csp_bypass_to_child_snapshot(snapshot.with_policy_container(policy)))
     }
 }
 

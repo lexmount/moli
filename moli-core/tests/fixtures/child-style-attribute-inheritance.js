@@ -7,14 +7,15 @@ async function() {
   document.body.append(srcdoc);
   await loaded;
 
-  // Neither child should pick up a policy delivered after its creation.
+  const popup = window.open();
+  // Existing documents retain the policies captured at creation.
   const meta = document.createElement('meta');
   meta.httpEquiv = 'Content-Security-Policy';
   meta.content = "style-src-attr 'none'";
   document.head.append(meta);
 
-  const rows = [blank, srcdoc].map(frame => {
-    const doc = frame.contentDocument;
+  const rows = [blank.contentWindow, srcdoc.contentWindow, popup].map(w => {
+    const doc = w.document;
     const violations = [];
     doc.addEventListener('securitypolicyviolation', event => {
       violations.push([event.disposition, event.target === doc ? 'document' : event.target.id]);
@@ -25,13 +26,14 @@ async function() {
     const removed = doc.body.appendChild(doc.createElement('div'));
     removed.setAttribute('style', 'padding: 1px');
     removed.remove();
-    return {margin: frame.contentWindow.getComputedStyle(target).marginLeft, violations};
+    return {margin: w.getComputedStyle(target).marginLeft, violations};
   });
 
-  // A later violation on the same task queue lets both child queues drain.
+  // A later violation on the same task queue fences earlier notifications.
   const reported = new Promise(resolve =>
     document.addEventListener('securitypolicyviolation', resolve, {once:true}));
   document.body.setAttribute('style', 'padding: 1px');
   await reported;
+  popup.close();
   return rows;
 }

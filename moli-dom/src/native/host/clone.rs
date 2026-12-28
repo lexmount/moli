@@ -680,14 +680,7 @@ impl DomHost {
         else {
             return;
         };
-        for attribute in element.attributes() {
-            let _ = clone_element.set_attribute_ns(
-                attribute.local_name().to_owned(),
-                attribute.namespace().to_owned(),
-                attribute.prefix().map(str::to_owned),
-                attribute.value().to_owned(),
-            );
-        }
+        clone_element.copy_attributes_from(element);
         let _ =
             clone_element.set_cryptographic_nonce(element.cryptographic_nonce().map(str::to_owned));
         let _ = clone_element

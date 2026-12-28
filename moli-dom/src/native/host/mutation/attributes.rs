@@ -192,6 +192,15 @@ impl DomHost {
         DomMutationEffects::default()
     }
 
+    /// Resolve the pending style write without mutating its DOM text or
+    /// emitting an additional attribute mutation.
+    pub fn finish_inline_style_admission(&mut self, handle: DomHandle, allowed: bool) -> bool {
+        self.node_mut(handle)
+            .and_then(|node| node.data_mut().as_element_mut())
+            .and_then(Element::style_attribute_mut)
+            .is_some_and(|attribute| attribute.finish_style_admission(allowed))
+    }
+
     /// Install a declaration source with the same text as the committed attribute.
     pub fn replace_style_attribute_source(
         &mut self,

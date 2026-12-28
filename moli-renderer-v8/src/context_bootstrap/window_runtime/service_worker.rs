@@ -408,7 +408,7 @@ pub(in crate::context_bootstrap) fn navigator_service_worker_register_callback<'
     }
     let host = unsafe { &mut *host_ptr };
     let Some(request_client) = host
-        .document_resource_loader_for_window_owner(request_context.owner().window_document_owner())
+        .document_resource_loader_for_window_owner(request_context.target().owner())
         .map(|loader| loader.request_client().clone())
     else {
         reject_service_worker_promise(
@@ -446,7 +446,7 @@ pub(in crate::context_bootstrap) fn navigator_service_worker_register_callback<'
         .register_pending_service_worker_registration(
             scope,
             resolver,
-            request_context.owner(),
+            request_context.target(),
             args.this(),
         );
     host.start_service_worker_runtime(
@@ -796,9 +796,9 @@ fn service_worker_client_message_callback_dispatch_effect<'s>(
 pub(crate) fn dispatch_service_worker_controller_change(
     scope: &mut v8::PinScope<'_, '_>,
     host_ptr: *mut crate::native_bridge::PageScriptHost,
-    owner: crate::native_bridge::ServiceWorkerWindowOwner,
+    owner: crate::native_bridge::WindowDocumentTaskTarget,
 ) -> ServiceWorkerInternalEventCallbackDispatchEffect {
-    let window = owner.window_document_owner().window_identity();
+    let window = owner.owner().window_identity();
     let host = unsafe { &*host_ptr };
     let containers = host.service_worker_containers_for_window(scope, window);
     let mut effect = ServiceWorkerInternalEventCallbackDispatchEffect::NoCallbackBodyDispatched;
@@ -1192,7 +1192,7 @@ fn navigator_service_worker_update_callback<'s>(
         return;
     };
     let Some(request_client) = host
-        .document_resource_loader_for_window_owner(request_context.owner().window_document_owner())
+        .document_resource_loader_for_window_owner(request_context.target().owner())
         .map(|loader| loader.request_client().clone())
     else {
         reject_service_worker_promise_with_type_error(
@@ -1218,7 +1218,7 @@ fn navigator_service_worker_update_callback<'s>(
         .register_pending_service_worker_registration(
             scope,
             resolver,
-            request_context.owner(),
+            request_context.target(),
             container,
         );
     host.update_service_worker_registration(
@@ -1256,7 +1256,7 @@ fn navigator_service_worker_unregister_callback<'s>(
         return;
     };
     let (request_id, document_owner, completion_tx) =
-        host.register_pending_service_worker_unregister(scope, resolver, request_context.owner());
+        host.register_pending_service_worker_unregister(scope, resolver, request_context.target());
     let start = match (scope_url.as_ref(), objects::binding(scope, args.this())) {
         (Some(scope_url), Some(Binding::Registration(registration))) => host
             .unregister_service_worker_scope(
@@ -2619,7 +2619,7 @@ pub(in crate::context_bootstrap) fn refresh_lightweight_popup_service_worker_con
     let Some(context) = host.service_worker_window_request_context(owner) else {
         return;
     };
-    let window = context.owner().window_document_owner().window_identity();
+    let window = context.target().owner().window_identity();
     let Some(bound) = objects::container_objects(scope, container) else {
         rebind_service_worker_container(scope, container);
         return;

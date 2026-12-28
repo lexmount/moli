@@ -121,9 +121,12 @@ impl DocumentConnectPolicySnapshot {
         )
     }
 
-    pub(crate) fn from_policy_container(policy: &DocumentPolicyContainer) -> Self {
+    pub(crate) fn from_policy_container(
+        policy: &DocumentPolicyContainer,
+        meta: impl IntoIterator<Item = ContentSecurityPolicy>,
+    ) -> Self {
         let mut enforce_policies = policy.response_content_security_policies.clone();
-        enforce_policies.extend(policy.document_content_security_policies.iter().cloned());
+        enforce_policies.extend(meta);
         Self {
             enforce_policies,
             report_only_policies: policy
@@ -194,7 +197,6 @@ impl DocumentPolicyContainer {
                 crate::cross_origin_isolation::response_headers_enable_cross_origin_isolation(
                     final_url, headers,
                 ),
-            document_content_security_policies: response_content_security_policies.clone(),
             sandbox,
             response_content_security_policies,
             response_content_security_report_only_policies:
@@ -248,7 +250,6 @@ impl DocumentPolicyContainer {
     }
 
     pub(crate) fn clear_content_security_policy_for_bypass(&mut self) {
-        self.document_content_security_policies.clear();
         self.response_content_security_policies.clear();
         self.response_content_security_report_only_policies.clear();
         self.content_security_reporting_endpoints = Default::default();
@@ -264,49 +265,18 @@ impl DocumentPolicyContainer {
 }
 
 impl DocumentRuntime {
-    #[inline]
-    pub(super) fn apply_style_csp_mutation_followups<'s>(
+    /// Apply native style effects before resource admission or script.
+    /// A Window realm is needed only to deliver the queued violations.
+    pub(super) fn apply_style_csp_mutation_followups(
         &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
         host_ptr: *mut PageScriptHost,
-        attribute_mutations: &[super::mutation_commands::InlineStyleAttributeCspMutation],
-        connected_roots: &[DomHandle],
-        stylesheet_owner_changes: &[crate::dom::native::DomStylesheetOwnerChange],
-    ) {
-        if attribute_mutations.is_empty()
-            && connected_roots.is_empty()
-            && stylesheet_owner_changes.is_empty()
-        {
-            return;
-        }
-        self.apply_nonempty_style_csp_mutation_followups(
-            scope,
-            host_ptr,
-            attribute_mutations,
-            connected_roots,
-            stylesheet_owner_changes,
-        );
-    }
-
-    fn apply_nonempty_style_csp_mutation_followups<'s>(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        host_ptr: *mut PageScriptHost,
-        attribute_mutations: &[super::mutation_commands::InlineStyleAttributeCspMutation],
+        attribute_targets: impl Iterator<Item = DomHandle>,
         connected_roots: &[DomHandle],
         stylesheet_owner_changes: &[crate::dom::native::DomStylesheetOwnerChange],
     ) {
         self.process_connected_meta_content_security_policies(connected_roots);
-        let mut checked_attributes = HashSet::new();
-        for mutation in attribute_mutations {
-            let target = mutation.target();
-            checked_attributes.insert(target);
-            self.apply_inline_style_attribute_csp_check(
-                scope,
-                host_ptr,
-                target,
-                mutation.new_value(),
-            );
+        for target in attribute_targets {
+            self.admit_inline_style_attribute(host_ptr, target);
         }
 
         let mut stylesheet_owners = Vec::new();
@@ -349,9 +319,7 @@ impl DocumentRuntime {
             stack.push(root);
             while let Some(handle) = stack.pop() {
                 if self.dom_host.node(handle).is_some_and(Node::is_element) {
-                    if !checked_attributes.contains(&handle) {
-                        self.check_connected_inline_style_attribute(scope, host_ptr, handle);
-                    }
+                    self.admit_inline_style_attribute(host_ptr, handle);
                     if (self.dom_host.is_inline_style_sheet_owner(handle)
                         || self.dom_host.is_html_element_named(handle, "link"))
                         && !stylesheet_owners.contains(&handle)
@@ -372,9 +340,9 @@ impl DocumentRuntime {
 
         for owner in stylesheet_owners {
             if self.dom_host.is_inline_style_sheet_owner(owner) {
-                self.apply_inline_style_element_csp_check(scope, host_ptr, owner);
+                self.apply_inline_style_element_csp_check(host_ptr, owner);
             } else {
-                self.apply_link_style_element_csp_check(scope, host_ptr, owner);
+                self.apply_link_style_element_csp_check(host_ptr, owner);
             }
         }
     }
@@ -399,72 +367,79 @@ impl DocumentRuntime {
             .is_blocked()
     }
 
-    pub(crate) fn check_connected_inline_style_attribute(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        host_ptr: *mut PageScriptHost,
-        target: DomHandle,
-    ) {
-        if unsafe { &*host_ptr }.element_inline_style_csp_state(target)
-            == crate::style_engine::InlineStyleCspState::Unchecked
-            && let Some(source) = self.dom_host.get_attribute(target, "style")
-        {
-            self.apply_inline_style_attribute_csp_check(scope, host_ptr, target, Some(&source));
-        }
-    }
-
-    fn apply_inline_style_attribute_csp_check<'s>(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        host_ptr: *mut PageScriptHost,
-        target: DomHandle,
-        source: Option<&str>,
-    ) {
-        let Some(source) = source else {
-            unsafe { &mut *host_ptr }.set_element_inline_style_csp_state(
-                target,
-                crate::style_engine::InlineStyleCspState::Unchecked,
-            );
+    fn admit_inline_style_attribute(&mut self, host_ptr: *mut PageScriptHost, target: DomHandle) {
+        let Some(attribute) = self
+            .dom_host
+            .dom()
+            .find_attribute(target, "style")
+            .filter(|attribute| attribute.style_needs_admission())
+        else {
             return;
         };
         let host = unsafe { &*host_ptr };
-        let check = host.csp_owner_for_node(target).and_then(|owner| {
-            host.inline_source_csp_check_for_owner(
-                owner,
-                ContentSecurityPolicyNonUrlKind::DocumentInlineStyleAttribute,
-                source,
-            )
-        });
-        let Some(check) = check else {
-            // No active document owns the node yet; connecting it checks it again.
-            unsafe { &mut *host_ptr }.set_element_inline_style_csp_state(
-                target,
-                crate::style_engine::InlineStyleCspState::Unchecked,
-            );
+        let Some(policy) = host.policy_for_node(target) else {
+            // An ownerless node can acquire a policy when it is connected.
             return;
         };
-        let (report_only_violations, enforced_violations) = check.into_violations();
-        unsafe { &mut *host_ptr }.set_element_inline_style_csp_state(
-            target,
-            if !enforced_violations.is_empty() {
-                crate::style_engine::InlineStyleCspState::BlockedAttribute
-            } else {
-                crate::style_engine::InlineStyleCspState::AllowedAttribute
-            },
-        );
-        for violation in report_only_violations
-            .into_iter()
-            .chain(enforced_violations)
+        let (reported, enforced) = self
+            .inline_source_csp_check_for_document(
+                policy.document_handle,
+                &policy.document_url,
+                &policy.policy_container.response_content_security_policies,
+                &policy
+                    .policy_container
+                    .response_content_security_report_only_policies,
+                &policy.policy_container.content_security_reporting_endpoints,
+                ContentSecurityPolicyNonUrlKind::DocumentInlineStyleAttribute,
+                attribute.value(),
+            )
+            .into_violations();
+        let dispatch_scope = policy.owner;
+        if self
+            .dom_host
+            .finish_inline_style_admission(target, enforced.is_empty())
+            && !enforced.is_empty()
         {
-            self.queue_content_security_policy_violation_event_for_element_best_effort(
-                scope, host_ptr, target, &violation,
+            unsafe { &mut *host_ptr }.note_element_inline_style_subtree_activity(target);
+        }
+        self.queue_style_violations(
+            host_ptr,
+            dispatch_scope,
+            target,
+            reported.into_iter().chain(enforced),
+        );
+    }
+
+    fn queue_style_violations(
+        &mut self,
+        host_ptr: *mut PageScriptHost,
+        owner: crate::native_bridge::OwnerDispatchScope,
+        target: DomHandle,
+        violations: impl Iterator<Item = DocumentContentSecurityPolicyViolation>,
+    ) {
+        let mut violations = violations.peekable();
+        if violations.peek().is_none() {
+            return;
+        }
+        let host = unsafe { &*host_ptr };
+        let Some((root, window)) = host
+            .current_main_document_task_owner()
+            .zip(host.current_window_document_task_target_for_dispatch_scope(owner))
+        else {
+            return;
+        };
+        for violation in violations {
+            self.enqueue_content_security_policy_violation_event_task(
+                crate::page_task_queue::ContentSecurityPolicyViolationEventTask::for_window(
+                    root, window, violation,
+                )
+                .with_element(target),
             );
         }
     }
 
-    pub(crate) fn apply_inline_style_element_csp_check<'s>(
+    fn apply_inline_style_element_csp_check(
         &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
         host_ptr: *mut PageScriptHost,
         owner: DomHandle,
     ) {
@@ -481,38 +456,43 @@ impl DocumentRuntime {
         let is_declarative_css_module =
             super::stylesheet_runtime::is_declarative_css_module_style_element(element);
         let host = unsafe { &*host_ptr };
-        let Some(policy_owner) = host.owner_dispatch_scope_for_node(owner) else {
+        let Some(policy) = host.policy_for_node(owner) else {
             return;
         };
-        let Some(style_check) = host.inline_style_element_csp_check_for_owner(
-            policy_owner,
-            &source,
-            ContentSecurityPolicyStyleElementRequest {
-                nonce: nonce.as_deref(),
-            },
-        ) else {
-            return;
-        };
-        let (style_report_only_violations, style_enforced_violations) =
-            style_check.into_violations();
+        let (style_report_only_violations, style_enforced_violations) = self
+            .inline_style_element_csp_check_for_document(
+                policy.document_handle,
+                &policy.document_url,
+                policy.policy_container,
+                &source,
+                ContentSecurityPolicyStyleElementRequest {
+                    nonce: nonce.as_deref(),
+                },
+            )
+            .into_violations();
         let (script_report_only_violations, script_enforced_violations) =
             if is_declarative_css_module {
                 // A declarative CSS module is not a script element and carries no
                 // creator-script trust to propagate through `strict-dynamic`.
                 // Use the parser-inserted request shape even when script created.
-                let Some(check) = host.inline_script_element_csp_check_for_owner(
-                    policy_owner,
+                self.inline_script_element_csp_check_for_document(
+                    policy.document_handle,
+                    &policy.document_url,
+                    &policy.policy_container.response_content_security_policies,
+                    &policy
+                        .policy_container
+                        .response_content_security_report_only_policies,
+                    &policy.policy_container.content_security_reporting_endpoints,
                     &source,
                     ContentSecurityPolicyScriptElementRequest::parser_inserted_with_nonce(
                         nonce.as_deref(),
                     ),
-                ) else {
-                    return;
-                };
-                check.into_violations()
+                )
+                .into_violations()
             } else {
                 (Vec::new(), Vec::new())
             };
+        let dispatch_scope = policy.owner;
         self.set_stylesheet_owner_csp_disposition(
             host_ptr,
             owner,
@@ -520,21 +500,20 @@ impl DocumentRuntime {
                 !style_enforced_violations.is_empty() || !script_enforced_violations.is_empty(),
             ),
         );
-        for violation in style_report_only_violations
-            .into_iter()
-            .chain(style_enforced_violations)
-            .chain(script_report_only_violations)
-            .chain(script_enforced_violations)
-        {
-            self.queue_content_security_policy_violation_event_for_element_best_effort(
-                scope, host_ptr, owner, &violation,
-            );
-        }
+        self.queue_style_violations(
+            host_ptr,
+            dispatch_scope,
+            owner,
+            style_report_only_violations
+                .into_iter()
+                .chain(style_enforced_violations)
+                .chain(script_report_only_violations)
+                .chain(script_enforced_violations),
+        );
     }
 
-    fn apply_link_style_element_csp_check<'s>(
+    fn apply_link_style_element_csp_check(
         &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
         host_ptr: *mut PageScriptHost,
         owner: DomHandle,
     ) {
@@ -566,27 +545,42 @@ impl DocumentRuntime {
             );
             return;
         };
+        let Some(policy) = unsafe { &*host_ptr }.policy_for_node(owner) else {
+            return;
+        };
+        // The child stylesheet fetcher admits the initial request and its
+        // redirects together, and owns the reports for that request.
+        if matches!(
+            policy.owner,
+            crate::native_bridge::OwnerDispatchScope::Child(_)
+        ) {
+            return;
+        }
         let (report_only_violation, enforced_violation) = self
-            .style_element_request_csp_check(
+            .style_element_request_csp_check_for_document(
+                policy.document_handle,
+                &policy.document_url,
+                policy.policy_container,
                 &request_url,
                 ContentSecurityPolicyStyleElementRequest {
                     nonce: nonce.as_deref(),
                 },
             )
             .into_violations();
+        let dispatch_scope = policy.owner;
         self.set_stylesheet_owner_csp_disposition(
             host_ptr,
             owner,
             super::StylesheetOwnerCspDisposition::from_blocked(enforced_violation.is_some()),
         );
-        for violation in [report_only_violation, enforced_violation]
-            .into_iter()
-            .flatten()
-        {
-            self.queue_content_security_policy_violation_event_for_element_best_effort(
-                scope, host_ptr, owner, &violation,
-            );
-        }
+        self.queue_style_violations(
+            host_ptr,
+            dispatch_scope,
+            owner,
+            [report_only_violation, enforced_violation]
+                .into_iter()
+                .flatten(),
+        );
     }
 
     pub(crate) fn document_policy_container(&self) -> &DocumentPolicyContainer {
@@ -620,12 +614,6 @@ impl DocumentRuntime {
         self.bypass_content_security_policy
     }
 
-    pub(crate) fn document_content_security_policies(&self) -> &[ContentSecurityPolicy] {
-        self.policy_container
-            .document_content_security_policies
-            .as_slice()
-    }
-
     #[cfg(test)]
     pub(crate) fn set_response_content_security_policies(&mut self, policies: &[String]) {
         self.policy_container.response_content_security_policies = policies
@@ -639,10 +627,6 @@ impl DocumentRuntime {
             DocumentSandboxPolicy::from_response_content_security_policies(
                 &self.policy_container.response_content_security_policies,
             );
-    }
-
-    pub(crate) fn response_content_security_policies(&self) -> &[ContentSecurityPolicy] {
-        &self.policy_container.response_content_security_policies
     }
 
     #[cfg(test)]
@@ -700,14 +684,6 @@ impl DocumentRuntime {
 
     pub(crate) fn document_sandbox_policy(&self) -> DocumentSandboxPolicy {
         self.policy_container.sandbox
-    }
-
-    pub(crate) fn response_content_security_report_only_policies(
-        &self,
-    ) -> &[ContentSecurityPolicy] {
-        &self
-            .policy_container
-            .response_content_security_report_only_policies
     }
 
     #[cfg(test)]
@@ -1080,11 +1056,27 @@ impl DocumentRuntime {
         request_url: &Url,
         request: ContentSecurityPolicyStyleElementRequest<'_>,
     ) -> DocumentContentSecurityPolicyCheck {
-        let document_url = self.document_url();
-        let enforced_policies = self.document_content_security_policies_for_optional_document(
+        self.style_element_request_csp_check_for_document(
             Some(self.document_handle()),
-            &self.policy_container.response_content_security_policies,
-            &self.policy_container.content_security_reporting_endpoints,
+            self.document_url(),
+            &self.policy_container,
+            request_url,
+            request,
+        )
+    }
+
+    fn style_element_request_csp_check_for_document(
+        &self,
+        document_handle: Option<DomHandle>,
+        document_url: &Url,
+        policy: &DocumentPolicyContainer,
+        request_url: &Url,
+        request: ContentSecurityPolicyStyleElementRequest<'_>,
+    ) -> DocumentContentSecurityPolicyCheck {
+        let enforced_policies = self.document_content_security_policies_for_optional_document(
+            document_handle,
+            &policy.response_content_security_policies,
+            &policy.content_security_reporting_endpoints,
         );
         let enforced_violation = document_style_element_url_policy_violation_from_document_policies(
             &enforced_policies,
@@ -1095,10 +1087,8 @@ impl DocumentRuntime {
             request,
         );
         let report_only_policies = document_response_content_security_policies(
-            &self
-                .policy_container
-                .response_content_security_report_only_policies,
-            &self.policy_container.content_security_reporting_endpoints,
+            &policy.response_content_security_report_only_policies,
+            &policy.content_security_reporting_endpoints,
         );
         let report_only_violation =
             document_style_element_url_policy_violation_from_document_policies(
@@ -1726,55 +1716,25 @@ impl DocumentRuntime {
         let document_owner = host
             .current_main_document_task_owner()
             .ok_or_else(|| anyhow::anyhow!("main CSP violation document owner is unavailable"))?;
-        if send_report
-            && let Some(element) = target
-            && let Some(owner) = host.csp_owner_for_node(element)
-            && !matches!(owner, crate::native_bridge::OwnerDispatchScope::Top)
-        {
-            let window_target = host
-                .current_window_document_task_target_for_dispatch_scope(owner)
-                .ok_or_else(|| {
-                    anyhow::anyhow!("element CSP violation document owner is unavailable")
-                })?;
-            // Parser admission cannot run author code. Reuse the queued exact
-            // Window target so a retired child cannot receive this event later.
-            self.enqueue_content_security_policy_violation_event_task(
-                crate::page_task_queue::ContentSecurityPolicyViolationEventTask::for_element(
-                    document_owner,
-                    Some(window_target),
-                    element,
-                    violation.clone(),
-                ),
-            );
-            return Ok(());
-        }
         self.record_content_security_policy_inspector_issue(target, violation);
         if send_report {
-            let fields = ContentSecurityPolicyViolationEventFields::from(violation);
             crate::network_host::send_content_security_policy_reports_for_window(
                 scope,
                 host,
-                document_owner,
-                None,
-                &fields,
-                &violation.report_uri_endpoints,
-                &violation.report_to_endpoints,
+                crate::native_bridge::WindowDocumentTaskTarget::new(
+                    crate::native_bridge::WindowDocumentOwner::Frame(document_owner),
+                    crate::native_bridge::OwnerDispatchScope::Top,
+                ),
+                violation,
             );
         }
-        let event_task = match target {
-            Some(target) => {
-                crate::page_task_queue::ContentSecurityPolicyViolationEventTask::for_element(
-                    document_owner,
-                    None,
-                    target,
-                    violation.clone(),
-                )
-            }
-            None => crate::page_task_queue::ContentSecurityPolicyViolationEventTask::new(
-                document_owner,
-                violation.clone(),
-            ),
-        };
+        let mut event_task = crate::page_task_queue::ContentSecurityPolicyViolationEventTask::new(
+            document_owner,
+            violation.clone(),
+        );
+        if let Some(element) = target {
+            event_task = event_task.with_element(element);
+        }
         self.enqueue_content_security_policy_violation_event_task(event_task);
         Ok(())
     }
@@ -1797,19 +1757,16 @@ impl DocumentRuntime {
         }
     }
 
-    pub(crate) fn dispatch_content_security_policy_violation_event_page_task<'s>(
+    pub(crate) fn dispatch_csp_violation_in_document<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         host_ptr: *mut PageScriptHost,
-        task: &crate::page_task_queue::ContentSecurityPolicyViolationEventTask,
+        document: DomHandle,
+        element: Option<DomHandle>,
+        violation: &DocumentContentSecurityPolicyViolation,
     ) -> anyhow::Result<()> {
-        if unsafe { &*host_ptr }.current_main_document_task_owner() != Some(task.owner()) {
-            return Ok(());
-        }
-        let violation = task.violation();
-        let document = self.document_handle();
         // The element can leave the violation's document while the event is queued.
-        let target = task.target().filter(|&target| {
+        let target = element.filter(|&target| {
             self.dom_host.owner_document_handle(target) == Some(document)
                 && self.dom_host.is_connected_to_document(target)
         });
@@ -2397,7 +2354,7 @@ pub(crate) fn document_content_security_policy_error_message(
     )
 }
 
-pub(crate) fn create_content_security_policy_violation_event<'s>(
+fn create_content_security_policy_violation_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     current_target: v8::Local<'s, v8::Value>,
     target: v8::Local<'s, v8::Value>,
@@ -3404,6 +3361,35 @@ mod tests {
     }
 
     #[test]
+    fn connect_snapshot_includes_each_delivered_policy_once() {
+        let url = Url::parse("https://example.test/page").unwrap();
+        let header = (
+            "Content-Security-Policy".to_owned(),
+            b"connect-src 'self'".to_vec(),
+        );
+        let policy = DocumentPolicyContainer::from_navigation_response_headers(
+            &[header.clone(), header],
+            &url,
+        );
+        let snapshot = DocumentConnectPolicySnapshot::from_policy_container(
+            &policy,
+            ["connect-src 'none'".into()],
+        );
+        assert_eq!(
+            snapshot
+                .enforce_policies
+                .iter()
+                .map(|policy| policy.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "connect-src 'self'",
+                "connect-src 'self'",
+                "connect-src 'none'"
+            ],
+        );
+    }
+
+    #[test]
     fn navigation_response_headers_build_one_complete_document_policy_container() {
         let final_url = Url::parse("https://example.test/page").unwrap();
         let headers: Vec<(String, Vec<u8>)> = vec![
@@ -3433,10 +3419,6 @@ mod tests {
         let policy =
             DocumentPolicyContainer::from_navigation_response_headers(&headers, &final_url);
 
-        assert_eq!(
-            policy.document_content_security_policies,
-            policy.response_content_security_policies
-        );
         assert_eq!(
             policy
                 .response_content_security_policies

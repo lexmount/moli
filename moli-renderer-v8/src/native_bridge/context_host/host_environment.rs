@@ -1,5 +1,4 @@
 use crate::SharedWebStorageStore;
-use crate::content_security_policy::ContentSecurityPolicy;
 use crate::native_bridge::{OwnerDispatchScope, WindowDocumentOwner};
 use crate::style_engine::media_list::{DocumentMedia, media_list_matches};
 use std::rc::Rc;
@@ -901,10 +900,6 @@ impl PageScriptHost {
 
     pub(crate) fn extra_http_headers(&self) -> &moli_fetch::RequestHeaders {
         &self.extra_http_headers
-    }
-
-    pub(crate) fn document_content_security_policies(&self) -> &[ContentSecurityPolicy] {
-        unsafe { &*self.document_runtime }.document_content_security_policies()
     }
 
     pub(crate) fn set_permission_overrides(
@@ -2861,40 +2856,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn clear_element_inline_style_base_url(&mut self, handle: DomHandle) {
-        let dom_host = self.dom_host() as *const _;
-        self.style_engine
-            .clear_inline_style_base_url_with_host(unsafe { &*dom_host }, handle);
-    }
-
-    pub(crate) fn set_element_inline_style_csp_state(
-        &mut self,
-        handle: DomHandle,
-        state: crate::style_engine::InlineStyleCspState,
-    ) -> bool {
-        let dom_host = self.dom_host() as *const _;
-        let changed = self.style_engine.set_inline_style_csp_state_with_host(
-            unsafe { &*dom_host },
-            handle,
-            state,
-        );
-        if changed {
-            self.note_element_inline_style_subtree_activity(handle);
-        }
-        changed
-    }
-
-    pub(crate) fn element_inline_style_csp_state(
-        &self,
-        handle: DomHandle,
-    ) -> crate::style_engine::InlineStyleCspState {
-        if self
-            .element_cssom_style(handle)
-            .is_some_and(crate::css_style::CssomStyleAttribute::is_cssom_authored)
-        {
-            return crate::style_engine::InlineStyleCspState::Cssom;
-        }
-        self.style_engine
-            .inline_style_csp_state_with_host(self.dom_host(), handle)
+        self.style_engine.clear_inline_style_base_url(handle);
     }
 
     pub(crate) fn element_cssom_style(
@@ -2925,11 +2887,6 @@ impl PageScriptHost {
         parking_lot::MappedRwLockReadGuard<'_, crate::css_style::CssInlineStyleDeclarationState>,
     > {
         let source = self.element_cssom_style(handle)?;
-        if self.element_inline_style_csp_state(handle)
-            == crate::style_engine::InlineStyleCspState::BlockedAttribute
-        {
-            return None;
-        }
         let document = self.dom_host().owner_document_handle(handle)?;
         Some(
             source.read_in_document(document, self.inline_style_quirks_mode(document), || {

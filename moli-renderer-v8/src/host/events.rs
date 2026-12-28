@@ -296,6 +296,11 @@ impl ListenerDispatch {
         event_type: &str,
         filter: Option<ListenerFilter>,
     ) -> bool {
+        // Lightweight Window registrations live on the Window wrapper. The
+        // simple-target dispatcher snapshots them when this phase is reached.
+        if matches!(path_target, EventTargetHandle::PopupWindow(_)) {
+            return true;
+        }
         let (host_ptr, target) = self.location(path_target);
         if filter != Some(ListenerFilter::Capturing) {
             unsafe { &mut *host_ptr }.ensure_inline_handlers(target);
@@ -352,6 +357,16 @@ fn invoke_listener_phase<'s>(
     let (host_ptr, target) = dispatch.location(path_target);
     if !event_target_is_current(host_ptr, target) {
         return DispatchStatus::StopPropagation;
+    }
+    if let EventTargetHandle::PopupWindow(owner) = target {
+        unsafe { &mut *host_ptr }.invoke_popup_window_event_phase(
+            scope,
+            owner,
+            event_type,
+            event,
+            filter == ListenerFilter::Capturing,
+        );
+        return event_dispatch_status(scope, event);
     }
     if filter != ListenerFilter::Capturing {
         unsafe { &mut *host_ptr }.ensure_inline_handlers(target);
@@ -538,6 +553,10 @@ fn event_target_is_current(host_ptr: *mut PageScriptHost, target: EventTargetHan
     match target {
         EventTargetHandle::ChildWindow(target) => {
             unsafe { &*host_ptr }.child_window_event_target_is_current(target)
+        }
+        EventTargetHandle::PopupWindow(owner) => {
+            unsafe { &*host_ptr }.current_lightweight_popup_document_owner(owner.popup_id())
+                == Some(owner)
         }
         EventTargetHandle::Window | EventTargetHandle::Node(_) => true,
     }
@@ -764,6 +783,9 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
         match dispatch_target {
             EventTargetHandle::Node(handle) => host.dom_host().owner_document_handle(handle),
             EventTargetHandle::Window => Some(host.document_handle()),
+            EventTargetHandle::PopupWindow(owner) => {
+                host.lightweight_popup_document_handle(owner.popup_id())
+            }
             EventTargetHandle::ChildWindow(window) => {
                 host.child_browsing_context_document_handle(window.child_handle())
             }
@@ -1336,6 +1358,9 @@ fn event_target_object<'s>(
 ) -> std::result::Result<v8::Local<'s, v8::Object>, String> {
     match target {
         EventTargetHandle::Window => Ok(scope.get_current_context().global(scope)),
+        EventTargetHandle::PopupWindow(owner) => unsafe { &*host_ptr }
+            .lightweight_popup_window(scope, owner.popup_id())
+            .ok_or_else(|| format!("stale popup Window event target {owner:?}")),
         EventTargetHandle::ChildWindow(target) => unsafe { &mut *host_ptr }
             .child_window_event_target_wrapper(scope, target)
             .ok_or_else(|| format!("stale child Window event target `{target:?}`")),
@@ -1354,15 +1379,7 @@ pub(crate) fn event_target_value<'s>(
     host_ptr: *mut PageScriptHost,
     target: EventTargetHandle,
 ) -> std::result::Result<v8::Local<'s, v8::Value>, String> {
-    Ok(match target {
-        EventTargetHandle::Window => scope.get_current_context().global(scope).into(),
-        EventTargetHandle::ChildWindow(target) => {
-            event_target_object(scope, host_ptr, EventTargetHandle::ChildWindow(target))?.into()
-        }
-        EventTargetHandle::Node(handle) => {
-            event_target_object(scope, host_ptr, EventTargetHandle::Node(handle))?.into()
-        }
-    })
+    Ok(event_target_object(scope, host_ptr, target)?.into())
 }
 
 fn event_target_receiver<'s>(
@@ -1377,7 +1394,7 @@ fn event_target_receiver<'s>(
             .child_window_event_target_wrapper(scope, target)
             .map(Into::into)
             .unwrap_or_else(|| v8::undefined(scope).into()),
-        EventTargetHandle::Node(_) => {
+        EventTargetHandle::Node(_) | EventTargetHandle::PopupWindow(_) => {
             let key = v8str(scope, "currentTarget");
             crate::context_bootstrap::event_backing(scope, event)
                 .get(scope, key.into())
@@ -1455,7 +1472,6 @@ fn set_event_composed_path_for_current_target<'s>(
                 host_ptr,
                 propagation_path,
             )),
-            EventTargetHandle::ChildWindow(_) => event_target_value(scope, host_ptr, handle),
             _ => event_target_value(scope, host_ptr, handle),
         })
         .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1749,7 +1765,9 @@ fn current_target_can_access_shadow_root(
 ) -> bool {
     let runtime = unsafe { &*host_ptr };
     match current_target {
-        EventTargetHandle::Window | EventTargetHandle::ChildWindow(_) => false,
+        EventTargetHandle::Window
+        | EventTargetHandle::ChildWindow(_)
+        | EventTargetHandle::PopupWindow(_) => false,
         EventTargetHandle::Node(handle) => {
             shadow_including_tree_contains(runtime.dom_host(), shadow_root, handle)
         }

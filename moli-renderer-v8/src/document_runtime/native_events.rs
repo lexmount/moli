@@ -60,7 +60,7 @@ impl DocumentRuntime {
                 };
                 body
             }
-            EventTargetHandle::ChildWindow(_) => return false,
+            EventTargetHandle::ChildWindow(_) | EventTargetHandle::PopupWindow(_) => return false,
         };
         self.dom_host
             .node(handle)
