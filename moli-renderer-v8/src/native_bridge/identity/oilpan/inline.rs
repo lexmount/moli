@@ -6,7 +6,7 @@ use super::*;
 
 #[derive(Debug, Default)]
 pub(in crate::native_bridge::identity) struct InlineWrappers {
-    owner: Weak<RefCell<Arena>>,
+    pub(super) owner: Weak<RefCell<Arena>>,
     realm: Option<NonZeroU64>,
 }
 
@@ -93,10 +93,21 @@ impl BridgeContextWrapperCache {
             return;
         };
         let mut wrappers = Vec::new();
+        let mut lists = Vec::new();
         {
             let arena = owner.borrow();
             for &page in &arena.active_pages {
                 let block = arena.blocks[page].as_ref().expect("active index page");
+                for id in members(page, block.child_lists) {
+                    if let Some(node) = arena.lookup(id) {
+                        // SAFETY: A Local is made before any allocation.
+                        unsafe { node.as_ref() }.visit_child_lists(|descriptor, view| {
+                            if let Some(wrapper) = view.get(scope) {
+                                lists.push((descriptor.clone(), wrapper));
+                            }
+                        });
+                    }
+                }
                 for id in members(page, block.wrapped) {
                     let Some(node) = arena.lookup(id) else {
                         continue;
@@ -111,6 +122,13 @@ impl BridgeContextWrapperCache {
             }
         }
         let creation_realm = std::mem::take(&mut self.inline).realm;
+        for (descriptor, wrapper) in lists {
+            let entry = BridgeCachedWrapper {
+                wrapper: RealmObjectHandle::new(scope, wrapper),
+                creation_realm,
+            };
+            self.live_collection_wrappers.insert(descriptor, entry);
+        }
         for (id, wrapper) in wrappers {
             let key = ReflectorId::node(id);
             assert!(wrapper.set_internal_field(1, v8::Number::new(scope, key.raw() as f64).into()));
@@ -140,11 +158,9 @@ impl Graph {
         self.arena.borrow_mut().bound += 1;
     }
 
-    pub(in crate::native_bridge::identity) fn publish_wrapper(
+    pub(super) fn attach_inline_cache(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
-        wrapper: v8::Local<'_, v8::Object>,
-        id: DomHandle,
         cache: &mut BridgeContextWrapperCache,
     ) {
         if cache.inline.owner.strong_count() == 0 {
@@ -156,6 +172,16 @@ impl Graph {
                     .and_then(|token| NonZeroU64::new(token.as_u64())),
             };
         }
+    }
+
+    pub(in crate::native_bridge::identity) fn publish_wrapper(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        wrapper: v8::Local<'_, v8::Object>,
+        id: DomHandle,
+        cache: &mut BridgeContextWrapperCache,
+    ) {
+        self.attach_inline_cache(scope, cache);
         let key = self
             .wrapper_key
             .get_or_init(|| v8::Global::new(scope, v8::Symbol::new(scope, None)));
@@ -291,15 +317,19 @@ impl PageScriptHost {
     pub(in crate::native_bridge) fn read_node_target<'s, R>(
         scope: &mut v8::PinScope<'s, '_>,
         target: v8::Local<'s, v8::Object>,
-        read: impl FnOnce(&Self, &v8::PinScope<'s, '_>, NodeRef<'_>, bool) -> R,
+        read: impl FnOnce(
+            &Self,
+            &v8::PinScope<'s, '_>,
+            NodeRef<'_>,
+            Option<v8::Local<'s, v8::Context>>,
+        ) -> R,
     ) -> anyhow::Result<(*mut Self, Option<R>)> {
         use crate::native_bridge::node;
         // An adopted facade can have its own binding and still forward
         // reads to a different host. Check that forwarding first.
         if node::live_delegate(scope, target).is_none()
-            && let Some(runtime) = target
-            .get_creation_context(scope)
-            .and_then(crate::util::context_host_ptr_from_context_slot)
+            && let Some(context) = target.get_creation_context(scope)
+            && let Some(runtime) = crate::util::context_host_ptr_from_context_slot(context)
             // SAFETY: The owner slot has verified the host is still available.
             && let Some(graph) = &unsafe { &*runtime }.bridge.identity.oilpan
             && let Some(ptr) = graph.inline_receiver(scope, target)
@@ -308,7 +338,7 @@ impl PageScriptHost {
             // the wrapper traces exactly this graph's HeapNode.
             let node = NodeRef::from_traced(unsafe { ptr.as_ref() });
             let host = unsafe { &*runtime };
-            return Ok((runtime, Some(read(host, scope, node, true))));
+            return Ok((runtime, Some(read(host, scope, node, Some(context)))));
         }
         let (runtime, id) = node::node_runtime_and_handle_from_target_or_detached(scope, target)?;
         let host = unsafe { &*runtime };
@@ -316,7 +346,7 @@ impl PageScriptHost {
             .dom_host()
             .dom()
             .node_ref(id)
-            .map(|node| read(host, scope, node, false));
+            .map(|node| read(host, scope, node, None));
         Ok((runtime, value))
     }
 }

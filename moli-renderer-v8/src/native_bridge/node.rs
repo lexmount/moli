@@ -474,43 +474,86 @@ impl<'s> RelatedNode<'s> {
     }
 }
 
+/// A direct primary wrapper already identifies the owner and its world.
+/// Only a miss or a different realm needs the descriptor-based factory.
+fn child_list_for_receiver<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    target: v8::Local<'s, v8::Object>,
+    kind: LiveCollectionQueryKind,
+) -> anyhow::Result<Option<v8::Local<'s, v8::Object>>> {
+    enum Source<'s> {
+        Cached(v8::Local<'s, v8::Object>),
+        Root(DomHandle),
+    }
+
+    let (runtime, source) =
+        PageScriptHost::read_node_target(scope, target, |_, scope, node, canonical| {
+            if kind == LiveCollectionQueryKind::Children && !node.value().can_have_children() {
+                return None;
+            }
+            if receiver == target
+                && let Some(context) = canonical
+                && !crate::util::page_context_is_detached_document(context)
+                && let Some(view) = PageScriptHost::cached_child_list(scope, node, kind)
+            {
+                return Some(Source::Cached(view));
+            }
+            Some(Source::Root(node.id()))
+        })?;
+    let root = match source.flatten() {
+        None => return Ok(None),
+        Some(Source::Cached(wrapper)) => return Ok(Some(wrapper)),
+        Some(Source::Root(root)) => root,
+    };
+    let context = receiver
+        .get_creation_context(scope)
+        .context("missing child list realm")?;
+    let build = |scope: &mut v8::PinScope<'s, '_>| match kind {
+        LiveCollectionQueryKind::Children => {
+            super::collections::build_live_html_children_collection_for_node(scope, runtime, root)
+        }
+        LiveCollectionQueryKind::ChildNodes => {
+            super::collections::build_live_child_node_list_for_node(scope, runtime, root)
+        }
+        _ => unreachable!("only child lists have this binding"),
+    };
+    Ok(Some(if scope.get_current_context() == context {
+        build(scope)
+    } else {
+        let scope = &mut v8::ContextScope::new(scope, context);
+        build(scope)
+    }))
+}
+
 fn parent_node_children_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) = node_backing_object(args.this()).and_then(|target| {
-        PageScriptHost::read_node_target(scope, target, |_, _, node, _| {
-            node.value().can_have_children().then(|| node.id())
-        })
-        .ok()
-    }) else {
-        if let Some(value) =
-            detached_bridge_value_for_this(scope, args.this(), "__detachedChildren")
-        {
-            rv.set(value);
+    let receiver = args.this();
+    let list = node_backing_object(receiver)
+        .context("Node receiver has no backing")
+        .and_then(|target| {
+            child_list_for_receiver(scope, receiver, target, LiveCollectionQueryKind::Children)
+        });
+    match list {
+        Ok(Some(wrapper)) => {
+            rv.set(wrapper.into());
             return;
         }
-        throw_incompatible_getter_receiver(scope, "ParentNode", "children");
-        rv.set_null();
-        return;
-    };
-    let Some(handle) = handle.flatten() else {
-        throw_incompatible_getter_receiver(scope, "ParentNode", "children");
-        rv.set_null();
-        return;
-    };
-    let Some(context) = args.this().get_creation_context(scope) else {
-        rv.set_null();
-        return;
-    };
-    let collection = if scope.get_current_context() == context {
-        super::collections::build_live_html_children_collection_for_node(scope, runtime_ptr, handle)
-    } else {
-        let scope = &mut v8::ContextScope::new(scope, context);
-        super::collections::build_live_html_children_collection_for_node(scope, runtime_ptr, handle)
-    };
-    rv.set(collection.into());
+        Err(_) => {
+            if let Some(value) =
+                detached_bridge_value_for_this(scope, receiver, "__detachedChildren")
+            {
+                rv.set(value);
+                return;
+            }
+        }
+        Ok(None) => {}
+    }
+    throw_incompatible_getter_receiver(scope, "ParentNode", "children");
+    rv.set_null();
 }
 
 #[derive(Clone, Copy)]

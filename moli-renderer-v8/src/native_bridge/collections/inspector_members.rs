@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::*;
 use crate::{
@@ -25,8 +25,7 @@ pub(in crate::native_bridge) fn store_collection_snapshot<'s>(
 }
 
 enum InspectorCollectionMembers<'s> {
-    Handles(*mut PageScriptHost, Rc<[DomHandle]>),
-    Snapshot(*mut PageScriptHost, std::sync::Arc<[DomHandle]>),
+    Handles(*mut PageScriptHost, Arc<[DomHandle]>),
     Objects(v8::Local<'s, v8::Array>),
 }
 
@@ -51,7 +50,7 @@ fn collection_members_for_inspector<'s>(
     if let Some((runtime, handles)) =
         read_static_node_list(scope, object, |nodes| nodes.into(), Clone::clone)
     {
-        return Some(InspectorCollectionMembers::Snapshot(runtime, handles));
+        return Some(InspectorCollectionMembers::Handles(runtime, handles));
     }
     if let Some(handles) = get_private_value(scope, object, DETACHED_NATIVE_NODE_LIST_HANDLES_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
@@ -99,7 +98,6 @@ fn serialize_members<'s>(
     let members = collection_members_for_inspector(scope, object)?;
     let (runtime_ptr, handles): (_, &[DomHandle]) = match &members {
         InspectorCollectionMembers::Handles(runtime, handles) => (*runtime, handles),
-        InspectorCollectionMembers::Snapshot(runtime, handles) => (*runtime, handles),
         InspectorCollectionMembers::Objects(objects) => {
             let mut entries = Vec::with_capacity(objects.length() as usize);
             for index in 0..objects.length() {

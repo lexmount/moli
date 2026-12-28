@@ -308,31 +308,20 @@ pub(super) fn node_child_nodes_getter_function<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, receiver, "childNodes") else {
+    if receiver.ty().name() == web_api_interfaces::Attr::NAME {
+        if let Some(NativeNodeReference::Attr(attr)) =
+            NativeNodeReference::resolved_receiver(scope, receiver, "childNodes")
+            && let Some(list) = attr.child_nodes(scope)
+        {
+            rv.set(list.into());
+        }
         return;
-    };
-    match node {
-        NativeNodeReference::Attr(attr) => {
-            if let Some(list) = attr.child_nodes(scope) {
-                rv.set(list.into());
-            }
-        }
-        NativeNodeReference::Tree { object, node } => {
-            let Some(context) = object.get_creation_context(scope) else {
-                return;
-            };
-            let scope = &mut v8::ContextScope::new(scope, context);
-            let collection = super::super::collections::build_live_collection_for_node(
-                scope,
-                node.runtime_ptr,
-                node.handle,
-                CollectionKind::NodeList,
-                LiveCollectionQueryKind::ChildNodes,
-                None,
-                false,
-            );
-            rv.set(collection.into());
-        }
+    }
+    let target = receiver.target();
+    match child_list_for_receiver(scope, target, target, LiveCollectionQueryKind::ChildNodes) {
+        Ok(Some(list)) => rv.set(list.into()),
+        Ok(None) => {}
+        Err(_) => throw_incompatible_method_receiver(scope, "Node", "childNodes"),
     }
 }
 

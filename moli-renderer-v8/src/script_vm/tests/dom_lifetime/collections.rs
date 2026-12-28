@@ -279,3 +279,53 @@ fn oilpan_static_lists_retain_unread_nodes_and_release_expando_cycles() {
         );
     }
 }
+
+#[test]
+fn oilpan_child_lists_follow_the_owner_without_global_descriptor_slots() {
+    let mut vm = detached_vm();
+    let registered = |vm: &mut ScriptVm| {
+        vm.with_default_context_scope_and_checkpoint_for_test(|_, host| {
+            Ok(unsafe { &*host }.registered_live_collections_for_test())
+        })
+        .unwrap()
+    };
+    let before = registered(&mut vm);
+    vm.eval(
+        r#"
+        globalThis.rows = Array.from({length: 160}, (_, index) => {
+            const owner = document.createElement("div");
+            owner.innerHTML = "<i>abc</i><b>def</b>";
+            const a = owner.children, b = owner.childNodes;
+            a.mark = b.mark = index;
+            return [owner, a, b];
+        });
+        void 0
+    "#,
+    )
+    .unwrap();
+    assert_eq!(registered(&mut vm), before);
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(r#"rows.every(([owner, a, b], i) => {
+            if (owner.children !== a || owner.childNodes !== b || a.mark !== i || b.mark !== i) return false;
+            const last = owner.lastChild;
+            if (a[1] !== last || b.item(1) !== last || a.length !== 2 || b.length !== 2) return false;
+            const gap = Array.from({length: 16}, () => document.createTextNode("gap"));
+            owner.prepend(...gap);
+            if (a.item(1) !== last || b[17] !== last || a[2] !== undefined || b[2] !== gap[2]) return false;
+            last.id = "chosen";
+            if (a.chosen !== last || a.namedItem("chosen") !== last) return false;
+            owner.replaceChildren(last);
+            return a.item(0) === last && b[0] === last && a.item(1) === null && b.length === 1;
+        })"#).unwrap(),
+        "true"
+    );
+    assert_eq!(registered(&mut vm), before);
+    vm.eval("globalThis.classView = rows[0][0].getElementsByClassName('x'); void 0")
+        .unwrap();
+    assert_eq!(registered(&mut vm), (before.0 + 1, before.1 + 1));
+    vm.eval("rows = classView = null").unwrap();
+    collect_at_boundary(&mut vm);
+    collect_at_boundary(&mut vm);
+    assert_eq!(registered(&mut vm), before);
+}

@@ -488,7 +488,7 @@ fn instantiate_live_collection_wrapper<'s>(
     .expect("failed to instantiate live collection wrapper");
     let host = unsafe { &mut *runtime_ptr };
     let main_realm = Some(scope.get_current_context()) == host.page_default_context(scope);
-    let collection_id = host
+    let binding = host
         .native_bridge_mut()
         .register_live_collection(scope, descriptor, wrapper, cached, main_realm);
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
@@ -500,11 +500,8 @@ fn instantiate_live_collection_wrapper<'s>(
         "live collection wrapper must expose its runtime field"
     );
     assert!(
-        wrapper.set_internal_field(
-            LIVE_COLLECTION_ID_INTERNAL_FIELD,
-            v8::Integer::new_from_unsigned(scope, collection_id).into(),
-        ),
-        "live collection wrapper must expose its descriptor id field"
+        wrapper.set_internal_field(LIVE_COLLECTION_ID_INTERNAL_FIELD, binding),
+        "live collection wrapper must expose its native binding"
     );
     set_collection_prototype(scope, wrapper, collection_kind);
     wrapper

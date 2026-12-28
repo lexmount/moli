@@ -5,9 +5,11 @@ use super::*;
 pub(super) const VIEW_OWNER_TAG: u16 = 4;
 
 // Allocated only on the first access to each cached view. Keep the
-// mutable query cache (including its Rust Rc) off the concurrent trace path.
+// query cache off the concurrent trace path. A child list also owns a
+// traced edge to its root. Other views wrap that root directly.
 pub(super) struct CachedView {
-    wrapper: TracedObject,
+    pub(super) wrapper: TracedObject,
+    pub(super) child_list: Option<super::child_lists::ChildList>,
     pub(super) next: Mutex<Member<Self>>,
     pub(super) realm: Option<NonZeroU64>,
 }
@@ -17,6 +19,9 @@ pub(super) struct CachedView {
 unsafe impl GarbageCollected for CachedView {
     fn trace(&self, visitor: &mut cppgc::Visitor) {
         visitor.trace(&self.wrapper);
+        if let Some(list) = &self.child_list {
+            visitor.trace(&list.owner);
+        }
         visitor.trace(&*self.next.lock());
     }
 
@@ -32,8 +37,19 @@ impl CachedView {
         wrapper: v8::Local<'_, v8::Object>,
         realm: Option<NonZeroU64>,
     ) {
+        Self::attach_view(scope, owner, wrapper, realm, None);
+    }
+
+    pub(super) fn attach_view(
+        scope: &mut v8::PinScope<'_, '_>,
+        owner: &HeapNode,
+        wrapper: v8::Local<'_, v8::Object>,
+        realm: Option<NonZeroU64>,
+        child_list: Option<super::child_lists::ChildList>,
+    ) -> UnsafePtr<Self> {
         let view = Self {
             wrapper: TracedObject::new(scope, wrapper),
+            child_list,
             next: Mutex::new(Member::new(&owner.edges.lock().views)),
             realm,
         };
@@ -41,6 +57,7 @@ impl CachedView {
         // document thread mutates this chain. No lock crosses allocation.
         let ptr = unsafe { cppgc::make_garbage_collected(scope.get_cpp_heap().unwrap(), view) };
         owner.edges.lock().views.set(&ptr);
+        ptr
     }
 }
 
@@ -80,6 +97,11 @@ impl LiveCollectionDescriptor {
         host: &PageScriptHost,
     ) -> Option<UnsafePtr<HeapNode>> {
         let identity = &host.bridge.identity;
+        if let Some(graph) = &identity.oilpan
+            && let Some(owner) = self.inline_child_owner(scope, wrapper, graph)
+        {
+            return Some(owner);
+        }
         let bound = |cache: &RefCell<BridgeContextWrapperCache>| {
             let cache = cache.borrow();
             matches!(
@@ -100,48 +122,6 @@ impl LiveCollectionDescriptor {
             return unsafe { v8::Object::unwrap::<VIEW_OWNER_TAG, HeapNode>(scope, wrapper) };
         }
         None
-    }
-
-    /// Resolve short child walks directly from the live owner. Cap the
-    /// number of links (including text and comments) so sparse elements
-    /// and long indexed walks still use the versioned snapshot cache.
-    pub(in crate::native_bridge) fn nearby_child<'s>(
-        &self,
-        scope: &mut v8::PinScope<'s, '_>,
-        wrapper: v8::Local<'_, v8::Object>,
-        host: &PageScriptHost,
-        mut index: usize,
-    ) -> Option<crate::native_bridge::node::RelatedNode<'s>> {
-        use crate::native_bridge::node::RelatedNode;
-        const MAX_LINKS: usize = 8;
-        let elements_only = match self.query_kind {
-            LiveCollectionQueryKind::Children => true,
-            LiveCollectionQueryKind::ChildNodes => false,
-            _ => return None,
-        };
-        if index >= MAX_LINKS || !host.can_read_primary_views(scope) {
-            return None;
-        }
-        let owner = self.owner(scope, wrapper, host)?;
-        // SAFETY: The live view traces the owner until all Locals are made.
-        let root = NodeRef::from_traced(unsafe { owner.as_ref() });
-        debug_assert_eq!(self.root, root.id());
-        for (steps, child) in root.children().enumerate() {
-            if steps == MAX_LINKS {
-                return None;
-            }
-            if elements_only && !child.value().is_element() {
-                continue;
-            }
-            if index == 0 {
-                return Some(match host.primary_member(scope, child) {
-                    Some(wrapper) => RelatedNode::Wrapper(wrapper),
-                    None => RelatedNode::Handle(child.id()),
-                });
-            }
-            index -= 1;
-        }
-        Some(RelatedNode::Null)
     }
 
     pub(in crate::native_bridge::identity) fn child_at(
