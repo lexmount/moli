@@ -156,6 +156,21 @@ pub(super) fn request_owner_key(owner_key: &[u8]) -> Result<String, IndexedDbErr
 }
 
 impl DatabaseClient {
+    /// Deleting the database outlives the requesting realm. Keep its FIFO
+    /// slot until the catalog has published the outcome, even if the Window
+    /// or Worker discards its request before the SQL completion arrives.
+    pub fn delete_database(
+        &self,
+        request: &crate::ConnectionRequestLease,
+        completion: impl FnOnce(Completion) + Send + 'static,
+    ) -> Result<(), DispatchError> {
+        let lease = request.clone();
+        self.submit(Command::DeleteDatabase, move |reply| {
+            drop(lease);
+            completion(reply);
+        })
+    }
+
     pub fn open_connection(
         &self,
         wake: VersionChangeWake,
