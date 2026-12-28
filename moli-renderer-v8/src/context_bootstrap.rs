@@ -257,11 +257,12 @@ pub(crate) use navigation_result::{
 pub(crate) use navigation_traversal_coordinator::abort_history_traversal_admissions;
 pub(crate) use navigation_traversal_execution::apply_authorized_history_traversal_task;
 pub(crate) use selection::{
-    EditingListKind, EditingListState, delete_editable_selection, editable_selection_list_state,
-    link_editable_selection, replace_editable_selection_fragment,
-    replace_editable_selection_horizontal_rule, replace_editable_selection_line_break,
-    replace_editable_selection_paragraph, replace_editable_selection_text,
-    toggle_editable_selection_list, unlink_editable_selection,
+    EditingListKind, EditingListState, FormatBlockState, delete_editable_selection,
+    editable_selection_format_block_state, editable_selection_list_state,
+    format_block_host_allows_children, format_editable_selection, link_editable_selection,
+    replace_editable_selection_fragment, replace_editable_selection_horizontal_rule,
+    replace_editable_selection_line_break, replace_editable_selection_paragraph,
+    replace_editable_selection_text, toggle_editable_selection_list, unlink_editable_selection,
 };
 pub(crate) use selection_callbacks::{delete_editing_host_selection, select_all_children};
 #[cfg(feature = "devtools")]
