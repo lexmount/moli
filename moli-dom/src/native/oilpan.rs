@@ -224,3 +224,168 @@ impl Live {
         cached.clone()
     }
 }
+
+/// The node heap and the snapshot cache use the same ID pages.
+pub type PageMask = [u64; PAGE / 64];
+
+pub fn page_members(page: usize, mask: PageMask) -> impl Iterator<Item = Id> {
+    mask.into_iter()
+        .enumerate()
+        .flat_map(move |(word, mut bits)| {
+            std::iter::from_fn(move || {
+                if bits == 0 {
+                    return None;
+                }
+                let id = Id::new(page * PAGE + word * 64 + bits.trailing_zeros() as usize);
+                bits &= bits - 1;
+                Some(id)
+            })
+        })
+}
+
+/// Cleared IDs from one maintenance pass, in allocation order. Keep a mask
+/// only for pages that lost nodes. Neither holes in the ID space nor the
+/// number of surviving nodes increase the size of the batch.
+#[derive(Default)]
+pub struct RetiredNodes {
+    pages: Vec<(usize, PageMask)>,
+    count: usize,
+}
+
+impl RetiredNodes {
+    pub fn push_page(&mut self, page: usize, mask: PageMask) {
+        if mask == PageMask::default() {
+            return;
+        }
+        assert!(self.pages.last().is_none_or(|&(last, _)| last < page));
+        self.count += mask
+            .iter()
+            .map(|word| word.count_ones() as usize)
+            .sum::<usize>();
+        self.pages.push((page, mask));
+    }
+
+    /// Explicit deletion outside the managed heap can supply tree order.
+    pub fn from_ids(ids: &[Id]) -> Self {
+        let mut ids = ids.to_vec();
+        ids.sort_unstable_by_key(|id| id.index());
+        let mut batch = Self::default();
+        for group in ids.chunk_by(|a, b| a.index() / PAGE == b.index() / PAGE) {
+            let mut mask = PageMask::default();
+            for id in group {
+                mask[id.index() % PAGE / 64] |= 1 << (id.index() % 64);
+            }
+            batch.push_page(group[0].index() / PAGE, mask);
+        }
+        batch
+    }
+
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pages.is_empty()
+    }
+
+    pub fn contains(&self, id: Id) -> bool {
+        let page = id.index() / PAGE;
+        let Ok(index) = self.pages.binary_search_by_key(&page, |&(page, _)| page) else {
+            return false;
+        };
+        let word = self.pages[index].1[id.index() % PAGE / 64];
+        word & (1 << (id.index() % 64)) != 0
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = Id> + '_ {
+        self.pages
+            .iter()
+            .flat_map(|&(page, mask)| page_members(page, mask))
+    }
+
+    /// The registration bitmap can end in the middle of a page or before
+    /// the first cleared ID when no wrapper has been created for those nodes.
+    pub fn clear_bits(&self, registrations: &mut [u64]) {
+        for &(page, mask) in &self.pages {
+            let Some(words) = registrations.get_mut(page * mask.len()..) else {
+                break;
+            };
+            for (word, retired) in words.iter_mut().zip(mask) {
+                *word &= !retired;
+            }
+        }
+    }
+}
+
+impl super::NativeDom {
+    /// The managed heap already cleared these weak slots. Explicit private
+    /// deletions still call owner.discard to unlink a live slot. Here we
+    /// only invalidate affected snapshot pages and advance storage counters.
+    pub(super) fn reap_oilpan_nodes(&mut self, dead: &RetiredNodes) {
+        #[cfg(any(test, feature = "test-support"))]
+        super::serialization_probe::record(super::serialization_probe::Access::Mutation);
+        let nodes = &mut self.nodes;
+        let live = nodes
+            .live
+            .as_mut()
+            .expect("reaping requires a live node heap");
+        for &(page, _) in &dead.pages {
+            live.changed(page * PAGE);
+        }
+        nodes.retired += dead.len();
+        nodes.write_revision = nodes.write_revision.wrapping_add(dead.len() as u64);
+    }
+}
+
+#[cfg(test)]
+mod retirement_tests {
+    use super::{Id, PAGE, PageMask, RetiredNodes};
+
+    #[test]
+    fn sparse_deaths_keep_only_affected_pages_and_clear_partial_registration_words() {
+        let far = 1_000_000 * PAGE;
+        let ids = [far + 1, 256, 65, 63, 64, 255, 65, 320, far + 255].map(Id::new);
+        let dead = RetiredNodes::from_ids(&ids);
+        assert_eq!(dead.pages.len(), 3);
+        assert_eq!(dead.len(), 8);
+        assert!(
+            dead.ids()
+                .map(Id::index)
+                .eq([63, 64, 65, 255, 256, 320, far + 1, far + 255])
+        );
+        for id in ids {
+            assert!(dead.contains(id));
+        }
+        for other in [0, 62, 66, 254, 257, 319, 321, 512, far, far + 256] {
+            assert!(!dead.contains(Id::new(other)));
+        }
+        let mut registrations = [u64::MAX; 5];
+        dead.clear_bits(&mut registrations);
+        assert_eq!(
+            registrations,
+            [u64::MAX >> 1, !3, u64::MAX, u64::MAX >> 1, !1]
+        );
+    }
+
+    #[test]
+    fn dense_deaths_preserve_unaffected_pages() {
+        let mut dead = RetiredNodes::default();
+        dead.push_page(0, PageMask::default());
+        assert!(dead.is_empty());
+        for page in 1..=128 {
+            dead.push_page(page, [u64::MAX; PAGE / 64]);
+        }
+        assert_eq!(dead.len(), 128 * PAGE);
+        assert!(dead.ids().map(Id::index).eq(PAGE..129 * PAGE));
+        let mut registrations = vec![u64::MAX; 130 * PAGE / 64];
+        dead.clear_bits(&mut registrations);
+        for (page, words) in registrations.chunks(PAGE / 64).enumerate() {
+            let expected = if page == 0 || page == 129 {
+                u64::MAX
+            } else {
+                0
+            };
+            assert!(words.iter().all(|word| *word == expected));
+        }
+    }
+}

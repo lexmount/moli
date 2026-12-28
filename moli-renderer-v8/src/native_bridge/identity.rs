@@ -848,10 +848,8 @@ impl BridgeIdentityStore {
         (ReflectorId::from_index(index), inserted)
     }
 
-    pub(super) fn retire_node_reflector(&mut self, id: DomHandle) {
-        if let Some(word) = self.node_reflectors.get_mut(id.index() / 64) {
-            *word &= !(1 << (id.index() % 64));
-        }
+    pub(super) fn retire_node_reflectors(&mut self, dead: &moli_dom::native::oilpan::RetiredNodes) {
+        dead.clear_bits(&mut self.node_reflectors);
     }
 
     pub(super) fn existing_reflector_id(&self, handle: &BridgeHandle) -> Option<ReflectorId> {
@@ -1177,7 +1175,8 @@ mod tests {
             let (view_id, _) = store.intern_reflector(&view);
             assert!(!view_id.is_node());
             assert_eq!(store.bridge_handle(view_id), Some(view));
-            store.retire_node_reflector(node);
+            store
+                .retire_node_reflectors(&moli_dom::native::oilpan::RetiredNodes::from_ids(&[node]));
             assert_eq!(store.bridge_handle(id), None);
         }
         assert_eq!(store.reflector_handles.len(), 7);

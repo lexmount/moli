@@ -1,6 +1,25 @@
 use super::user_interaction_tasks::PendingUserInteractionTaskPayload;
 use super::*;
 use crate::document_runtime::EventTargetHandle;
+use moli_dom::native::oilpan::RetiredNodes;
+
+// A large detached tree can die without ever requesting layout. Scan a
+// small cache once. For a few deaths on a large page, remove just those IDs.
+fn remove_retired<V>(cache: &mut HashMap<DomHandle, V>, dead: &RetiredNodes) {
+    if cache.is_empty() {
+        return;
+    }
+    if cache.capacity() <= dead.len() {
+        cache.retain(|&node, _| !dead.contains(node));
+    } else {
+        for node in dead.ids() {
+            cache.remove(&node);
+        }
+    }
+    if cache.capacity() > 1024 && cache.len() < cache.capacity() / 4 {
+        cache.shrink_to_fit();
+    }
+}
 
 impl PageScriptHost {
     pub(in crate::native_bridge) fn refresh_oilpan_ranges(&mut self) {
@@ -89,34 +108,27 @@ impl PageScriptHost {
             return;
         }
         self.dom_host_mut().retire_detached_element_leaves(nodes);
-        self.clear_retired_node_caches(nodes);
+        self.clear_retired_node_caches(&RetiredNodes::from_ids(nodes));
     }
 
     pub(in crate::native_bridge) fn retire_detached_subtree(&mut self, nodes: &[DomHandle]) {
         self.dom_host_mut().retire_detached_element_subtree(nodes);
-        self.clear_retired_node_caches(nodes);
+        self.clear_retired_node_caches(&RetiredNodes::from_ids(nodes));
     }
 
-    pub(in crate::native_bridge) fn clear_retired_node_caches(&mut self, nodes: &[DomHandle]) {
+    pub(in crate::native_bridge) fn clear_retired_node_caches(&mut self, dead: &RetiredNodes) {
         // Past names are only observable while the item still belongs to
         // its form. Forget stale IDs without turning this cache into a root.
         if !self.form_past_named_items.is_empty() {
-            let dead: HashSet<_> = nodes.iter().copied().collect();
             self.form_past_named_items
-                .retain(|(form, _), item| !dead.contains(form) && !dead.contains(item));
+                .retain(|(form, _), item| !dead.contains(*form) && !dead.contains(*item));
         }
-        for node in nodes {
-            self.bridge.identity.retire_node_reflector(*node);
-            self.character_data_utf16_overrides.remove(node);
-            self.layout_rect_cache.get_mut().remove(node);
-            self.layout_flow_top_cache.get_mut().remove(node);
-            self.layout_mock_rendered_element_cache
-                .get_mut()
-                .remove(node);
-            self.layout_preceding_flow_count_cache
-                .get_mut()
-                .remove(node);
-            self.layout_flow_prefix_cursor_cache.get_mut().remove(node);
-        }
+        self.bridge.identity.retire_node_reflectors(dead);
+        remove_retired(&mut self.character_data_utf16_overrides, dead);
+        remove_retired(self.layout_rect_cache.get_mut(), dead);
+        remove_retired(self.layout_flow_top_cache.get_mut(), dead);
+        remove_retired(self.layout_mock_rendered_element_cache.get_mut(), dead);
+        remove_retired(self.layout_preceding_flow_count_cache.get_mut(), dead);
+        remove_retired(self.layout_flow_prefix_cursor_cache.get_mut(), dead);
     }
 }

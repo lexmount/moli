@@ -1,6 +1,7 @@
 use super::{PageScriptHost, WindowExecutionContextIdentity};
 use crate::document_runtime::{DomHandle, EventTargetHandle};
 use crate::util::context_host_ptr_from_context_slot;
+use moli_dom::native::oilpan::RetiredNodes;
 use moli_webidl_callback::{PreparedWebIdlCallbackInterface, WebIdlCallbackInterface};
 use std::collections::{HashMap, HashSet};
 
@@ -157,12 +158,10 @@ impl EventCallbackRegistry {
 }
 
 impl PageScriptHost {
-    pub(in crate::native_bridge) fn retire_oilpan_listeners(&mut self, dead: &[DomHandle]) {
-        for &node in dead {
-            for id in self.events.retire_node(node) {
-                self.unregister_abort_target_listener(id);
-                self.event_callbacks.records.remove(&id);
-            }
+    pub(in crate::native_bridge) fn retire_oilpan_listeners(&mut self, dead: &RetiredNodes) {
+        for id in self.events.retire_nodes(dead) {
+            self.unregister_abort_target_listener(id);
+            self.event_callbacks.records.remove(&id);
         }
         self.events.release_unused_capacity();
         let records = &mut self.event_callbacks.records;

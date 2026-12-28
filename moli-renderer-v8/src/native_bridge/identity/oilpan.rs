@@ -10,7 +10,9 @@ use super::*;
 use crate::native_bridge::EventCallbackId;
 use crate::util::{RealmObjectHandle, private_key};
 use eligibility::ordinary;
-use moli_dom::native::oilpan::{LINKS, Link, NodeHeap, Owner};
+use moli_dom::native::oilpan::{
+    LINKS, Link, NodeHeap, Owner, PageMask as Mask, RetiredNodes, page_members as members,
+};
 use moli_dom::native::{Node, NodeRef};
 use parking_lot::Mutex;
 use std::cell::UnsafeCell;
@@ -21,7 +23,6 @@ use v8::cppgc::{self, GarbageCollected, Member, Persistent, UnsafePtr, WeakMembe
 
 const NODE_TAG: u16 = 3;
 const PAGE: usize = 256;
-type Mask = [u64; PAGE / 64];
 type TracedObject = v8::TracedReference<v8::Object>;
 
 // Keep identity and tree links adjacent so following an edge need not
@@ -134,27 +135,15 @@ fn bit(id: DomHandle) -> (usize, u64) {
     (id.index() % PAGE / 64, 1 << (id.index() % 64))
 }
 
-fn members(page: usize, mask: Mask) -> impl Iterator<Item = DomHandle> {
-    mask.into_iter()
-        .enumerate()
-        .flat_map(move |(word, mut bits)| {
-            std::iter::from_fn(move || {
-                if bits == 0 {
-                    return None;
-                }
-                let id = DomHandle::new(page * PAGE + word * 64 + bits.trailing_zeros() as usize);
-                bits &= bits - 1;
-                Some(id)
-            })
-        })
-}
-
 #[derive(Default)]
 struct Arena {
     heap: *const cppgc::Heap,
     importing: bool,
     initial: Vec<(DomHandle, [Option<DomHandle>; 6])>,
     blocks: Vec<Option<Box<Block>>>,
+    // Allocations and initial import visit IDs in increasing order. Keep
+    // only populated blocks on the sweep path, regardless of older gaps.
+    active_pages: Vec<usize>,
     pins: Vec<DomHandle>,
     immediate: usize,
     allocated: usize,
@@ -226,7 +215,11 @@ impl Arena {
         if self.blocks.len() <= index {
             self.blocks.resize_with(index + 1, || None);
         }
-        let block = self.blocks[index].get_or_insert_with(|| Box::new(Block::new(heap)));
+        let block = self.blocks[index].get_or_insert_with(|| {
+            debug_assert!(self.active_pages.last().is_none_or(|&page| page < index));
+            self.active_pages.push(index);
+            Box::new(Block::new(heap))
+        });
         let (word, mask) = bit(id);
         assert_eq!(block.live[word] & mask, 0);
         let record = HeapNode {
@@ -410,31 +403,52 @@ impl Arena {
         slot.weak.set(&std::ptr::null_mut());
     }
 
-    fn take_dead(&mut self) -> Vec<DomHandle> {
-        let mut dead = Vec::new();
-        for (index, entry) in self.blocks.iter_mut().enumerate() {
-            let Some(block) = entry else { continue };
-            if block.detached == [0; 4] {
-                continue;
-            }
-            {
+    fn take_dead(&mut self) -> RetiredNodes {
+        let mut dead = RetiredNodes::default();
+        self.active_pages.retain(|&index| {
+            let entry = &mut self.blocks[index];
+            let block = entry.as_mut().expect("active index page");
+            if block.detached != Mask::default() {
+                let mut cleared = Mask::default();
                 let slots = block.root.get().unwrap().0.lock();
-                for id in members(index, block.detached) {
-                    // SAFETY: All weak members are traced by the rooted page.
-                    if unsafe { slots[id.index() % PAGE].weak.get() }.is_none() {
-                        let (word, mask) = bit(id);
-                        block.live[word] &= !mask;
-                        block.detached[word] &= !mask;
-                        dead.push(id);
+                // Stay in page coordinates while checking weak slots. Only
+                // consumers that need individual IDs expand the bit mask.
+                for (word, mut pending) in block.detached.into_iter().enumerate() {
+                    while pending != 0 {
+                        let bit = pending.trailing_zeros() as usize;
+                        // SAFETY: All weak members are traced by the rooted page.
+                        if unsafe { slots[word * 64 + bit].weak.get() }.is_none() {
+                            cleared[word] |= 1 << bit;
+                        }
+                        pending &= pending - 1;
                     }
                 }
+                drop(slots);
+                for (word, &mask) in cleared.iter().enumerate() {
+                    debug_assert_eq!(block.temporary[word] & mask, 0);
+                    block.live[word] &= !mask;
+                    block.detached[word] &= !mask;
+                }
+                dead.push_page(index, cleared);
             }
-            if block.live == [0; 4] {
+            // Explicit discard can also empty a page. Drop the persistent
+            // root and its active index together, even without weak deaths.
+            if block.live == Mask::default() {
                 *entry = None;
+                return false;
             }
-        }
+            true
+        });
         self.retired += dead.len();
         dead
+    }
+}
+
+#[cfg(test)]
+impl PageScriptHost {
+    pub(crate) fn oilpan_active_pages_for_test(&self) -> Vec<usize> {
+        let graph = self.bridge.identity.oilpan.as_ref().unwrap();
+        graph.arena.borrow().active_pages.clone()
     }
 }
 
@@ -495,7 +509,8 @@ static API: NodeHeap = NodeHeap {
     },
     inspect_elements: |key, visit| {
         with_arena(key, |arena| {
-            for block in arena.blocks.iter().flatten() {
+            for &page in &arena.active_pages {
+                let block = arena.blocks[page].as_ref().expect("active index page");
                 block.inspect(|_, node| {
                     if let Some(element) = node.as_element() {
                         visit(node.id(), element);
@@ -1060,7 +1075,7 @@ impl PageScriptHost {
                 arena.immediate,
                 arena.allocated,
                 writes,
-                arena.blocks.iter().flatten().count()
+                arena.active_pages.len()
             );
         }
         owner.bridge.identity.oilpan = Some(graph);

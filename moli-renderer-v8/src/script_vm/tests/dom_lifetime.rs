@@ -1,6 +1,7 @@
 mod collections;
 mod eligibility;
 mod fragments;
+mod retirement;
 mod text;
 mod worlds;
 

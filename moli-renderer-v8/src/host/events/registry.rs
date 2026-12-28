@@ -3,6 +3,7 @@
 use super::{DomHandle, EventTargetHandle, IsolatedWindowWorldId};
 use crate::{frame_owner_model::LocalWindowId, native_bridge::EventCallbackId};
 use indexmap::IndexMap;
+use moli_dom::native::oilpan::RetiredNodes;
 use smallvec::SmallVec;
 use std::collections::{HashMap, HashSet};
 
@@ -107,16 +108,36 @@ impl HostEventTargetRegistry {
         }
     }
 
-    pub(crate) fn retire_node(
-        &mut self,
-        node: DomHandle,
-    ) -> impl Iterator<Item = EventCallbackId> + use<> {
-        self.targets
-            .remove(&ListenerTarget::Node(node))
-            .into_iter()
-            .flat_map(|target| target.types.into_values())
-            .flatten()
-            .filter_map(|entry| entry.callback_id())
+    // A page with just a Window listener should never probe the registry
+    // once per dead DOM node. Only callback IDs require further cleanup.
+    pub(crate) fn retire_nodes(&mut self, dead: &RetiredNodes) -> Vec<EventCallbackId> {
+        let mut callbacks = Vec::new();
+        if self.targets.is_empty() {
+            return callbacks;
+        }
+        let mut collect = |listeners: TargetListeners| {
+            callbacks.extend(
+                listeners
+                    .types
+                    .values()
+                    .flatten()
+                    .filter_map(Registration::callback_id),
+            );
+        };
+        if self.targets.capacity() <= dead.len() {
+            for (_, listeners) in self.targets.extract_if(
+                |target, _| matches!(*target, ListenerTarget::Node(node) if dead.contains(node)),
+            ) {
+                collect(listeners);
+            }
+        } else {
+            for node in dead.ids() {
+                if let Some(listeners) = self.targets.remove(&ListenerTarget::Node(node)) {
+                    collect(listeners);
+                }
+            }
+        }
+        callbacks
     }
 
     pub(crate) fn contains_target(&self, target: EventTargetHandle) -> bool {
