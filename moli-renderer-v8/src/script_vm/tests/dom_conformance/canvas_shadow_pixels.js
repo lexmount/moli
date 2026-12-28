@@ -36,6 +36,22 @@
         near(ctx, 4, 8, [0, 0, 0, 0]);
       });
     }
+    check('conversion exceptions do not draw either image', () => {
+      const [, ctx] = make();
+      ctx.fillStyle = 'red';
+      call(ctx, 'fillRect', 0, 0, 32, 16);
+      const sentinel = new Error('sentinel');
+      let caught;
+      try {
+        call(ctx, 'fillRect', {
+          valueOf() { ctx.shadowColor = 'blue'; ctx.shadowOffsetX = 8; return -8; }
+        }, {valueOf() { throw sentinel; }}, 8, 16);
+      } catch (error) {
+        caught = error;
+      }
+      if (caught !== sentinel) throw Error('lost conversion exception');
+      near(ctx, 4, 8, [255, 0, 0, 255]);
+    });
     return rows;
   };
   const other = document.getElementById('child').contentWindow;
