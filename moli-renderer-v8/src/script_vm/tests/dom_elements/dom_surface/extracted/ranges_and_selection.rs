@@ -4361,3 +4361,65 @@ fn exec_command_delete_preserves_visible_whitespace_and_live_boundaries() {
         .expect("editing should preserve the visible spaces at the deletion point");
     assert_eq!(result, "[true,true,true,true,true,true]");
 }
+
+#[test]
+fn exec_command_insert_text_preserves_visible_spaces_and_live_ranges() {
+    let mut vm = new_storage_html_test_vm("https://exec-command-insert-visible-spaces.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.createElement("div");
+  host.contentEditable = "true";
+  document.body.append(host);
+  host.focus();
+  const selection = getSelection();
+  const payloads = [];
+  host.addEventListener("input", event => payloads.push(event.data));
+
+  host.innerHTML = "foo bar";
+  const text = host.firstChild;
+  const range = document.createRange();
+  range.setStart(text, 5);
+  range.setEnd(text, 7);
+  selection.collapse(text, 4);
+  document.execCommand("insertText", false, " ");
+  const tracked = host.innerHTML === "foo&nbsp; bar" &&
+    selection.anchorNode === text && selection.anchorOffset === 5 &&
+    range.startContainer === text && range.startOffset === 6 && range.toString() === "ar";
+
+  host.innerHTML = "foo<br>";
+  selection.collapse(host, 2);
+  document.execCommand("insertText", false, " ");
+  const terminal = host.innerHTML === "foo&nbsp;";
+
+  host.innerHTML = "<!--keep--><br>";
+  selection.collapse(host, 0);
+  document.execCommand("insertText", false, " ");
+  const commented = host.innerHTML === "&nbsp;<!--keep-->";
+
+  host.contentEditable = "plaintext-only";
+  host.textContent = "";
+  selection.collapse(host, 0);
+  document.execCommand("insertText", false, "a  b   c");
+  const multiple = host.innerHTML === "a&nbsp; b &nbsp; c";
+
+  host.innerHTML = "<pre>ab</pre>";
+  selection.collapse(host.firstChild.firstChild, 1);
+  document.execCommand("insertText", false, "  ");
+  const preformatted = host.innerHTML === "<pre>a  b</pre>";
+
+  host.textContent = "ab";
+  selection.collapse(host.firstChild, 1);
+  document.execCommand("insertText", false, "    ");
+  const interior = host.innerHTML === "a&nbsp; &nbsp; b";
+  return JSON.stringify([tracked, terminal, commented, multiple, preformatted, interior, payloads]);
+})()
+"#,
+        )
+        .expect("insertText should retain visible spaces and range offsets");
+    assert_eq!(
+        result,
+        r#"[true,true,true,true,true,true,[" "," "," ","a  b   c","  ","    "]]"#
+    );
+}
