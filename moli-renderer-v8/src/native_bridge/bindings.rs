@@ -1,5 +1,10 @@
 use crate::web_api_interfaces;
-use std::{cell::OnceCell, collections::HashMap, ffi::c_void, rc::Rc};
+use std::{
+    cell::{Cell, OnceCell},
+    collections::HashMap,
+    ffi::c_void,
+    rc::Rc,
+};
 
 use moli_webapi_declare::WebApiObjectTemplate;
 
@@ -98,10 +103,12 @@ impl NodeWrapperTemplates {
         }
         let entries = node_bridge_descriptors()
             .iter()
-            .map(|descriptor| {
+            .enumerate()
+            .map(|(index, descriptor)| {
                 (
                     descriptor.interface.name(),
                     NodeWrapperTemplate {
+                        index,
                         descriptor,
                         factory: OnceCell::new(),
                     },
@@ -115,6 +122,7 @@ impl NodeWrapperTemplates {
 }
 
 pub(super) struct NodeWrapperTemplate {
+    index: usize,
     descriptor: &'static BridgeDescriptor,
     factory: OnceCell<NodeFactory>,
 }
@@ -181,15 +189,23 @@ impl NodeWrapperTemplate {
         })
     }
 
-    pub(super) fn allocate<'s>(
+    fn allocate<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
+        ready: Option<&Cell<bool>>,
     ) -> v8::Local<'s, v8::Object> {
         let factory = self.factory(scope);
-        if let Some(interface) = factory.interface {
+        if let Some(interface) = factory.interface
+            && !ready.is_some_and(Cell::get)
+        {
             interface
                 .ensure_ready(scope)
                 .expect("node interface must be initialized in the current realm");
+            // Ready is terminal in IntrinsicInterfaceRegistry. Publish only
+            // after the realm has completed its own interface installation.
+            if let Some(ready) = ready {
+                ready.set(true);
+            }
         }
         factory
             .objects
@@ -203,7 +219,7 @@ impl NodeWrapperTemplate {
         reflector_id: ReflectorId,
     ) -> v8::Local<'s, v8::Object> {
         let prototype_name = self.descriptor.interface.name();
-        let wrapper = self.allocate(scope);
+        let wrapper = self.allocate(scope, None);
         let linked = self.uses_interface_template();
         set_reflector_id(scope, wrapper, usize::from(linked), reflector_id);
         if !linked {
@@ -241,7 +257,16 @@ fn set_reflector_id(
     );
 }
 
+// The isolate shares native templates. Each host remembers readiness for
+// only its initial primary realm, without retaining that realm or a JS
+// prototype. Other realms continue through their own intrinsic registry.
+struct ReadyNodeInterfaces {
+    realm: v8::Weak<v8::Context>,
+    entries: Box<[Cell<bool>]>,
+}
+
 pub(crate) struct NativeBridgeTemplates {
+    ready_nodes: OnceCell<ReadyNodeInterfaces>,
     isolate_ptr: v8::UnsafeRawIsolatePtr,
     window_global_template: v8::Global<v8::ObjectTemplate>,
     cross_origin_window_global_template: v8::Global<v8::ObjectTemplate>,
@@ -316,6 +341,21 @@ fn node_prototype_name(host: &PageScriptHost, node: &crate::dom::native::Node) -
 }
 
 impl NativeBridgeTemplates {
+    pub(super) fn allocate_primary_node<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        context: v8::Local<'_, v8::Context>,
+        template: &NodeWrapperTemplate,
+    ) -> v8::Local<'s, v8::Object> {
+        debug_assert_eq!(scope.get_current_context(), context);
+        let ready = self.ready_nodes.get_or_init(|| ReadyNodeInterfaces {
+            realm: v8::Weak::new(scope, context),
+            entries: vec![Cell::new(false); node_bridge_descriptors().len()].into_boxed_slice(),
+        });
+        let entry = (ready.realm == context).then(|| &ready.entries[template.index]);
+        template.allocate(scope, entry)
+    }
+
     /// Resolve the template during the native borrow. Only ordinary
     /// interface instances can be published directly after allocation.
     /// Documents, interceptors and instance cleanup use the full factory.
@@ -368,6 +408,7 @@ impl NativeBridgeTemplates {
             document::build_named_node_map_wrapper_template(scope);
 
         Self {
+            ready_nodes: OnceCell::new(),
             isolate_ptr,
             window_global_template: v8::Global::new(scope, window_global_template),
             cross_origin_window_global_template: v8::Global::new(

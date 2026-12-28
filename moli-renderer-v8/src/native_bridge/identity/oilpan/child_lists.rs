@@ -47,14 +47,17 @@ impl ChildList {
 }
 
 impl LiveCollectionDescriptor {
-    fn for_child_list(root: DomHandle, query_kind: LiveCollectionQueryKind) -> Self {
-        let collection_kind = match query_kind {
+    fn child_kind(query_kind: LiveCollectionQueryKind) -> CollectionKind {
+        match query_kind {
             LiveCollectionQueryKind::Children => CollectionKind::HtmlCollection,
             LiveCollectionQueryKind::ChildNodes => CollectionKind::NodeList,
             _ => unreachable!("only fixed child lists use a deferred descriptor"),
-        };
+        }
+    }
+
+    fn for_child_list(root: DomHandle, query_kind: LiveCollectionQueryKind) -> Self {
         Self {
-            collection_kind,
+            collection_kind: Self::child_kind(query_kind),
             query_kind,
             root,
             query: None,
@@ -208,7 +211,9 @@ impl PageScriptHost {
         {
             return Err(descriptor);
         }
-        let cache = context_wrapper_cache(scope);
+        let Some(cache) = context.get_slot::<RefCell<BridgeContextWrapperCache>>() else {
+            return Err(descriptor);
+        };
         if !Rc::ptr_eq(&cache, &identity.default_world_wrapper_cache) {
             return Err(descriptor);
         }
@@ -218,7 +223,9 @@ impl PageScriptHost {
             return Err(descriptor);
         };
         // SAFETY: The arena pin covers the allocation in this graph.
-        Ok(unsafe { graph.bind_primary_child(scope, owner, descriptor.query_kind, &cache) })
+        Ok(unsafe {
+            graph.bind_primary_child(scope, context, owner, descriptor.query_kind, &cache)
+        })
     }
 }
 
@@ -229,6 +236,7 @@ impl Graph {
     unsafe fn bind_primary_child<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
+        context: v8::Local<'s, v8::Context>,
         owner: UnsafePtr<HeapNode>,
         kind: LiveCollectionQueryKind,
         cache: &RefCell<BridgeContextWrapperCache>,
@@ -239,8 +247,9 @@ impl Graph {
         // ObjectTemplate does not call script or expose the new holder.
         // SAFETY: Only the CHILD_LIST_TAG binding below can be installed
         // on this holder. The holder is private until that step completes.
-        let (wrapper, linked) =
-            unsafe { crate::native_bridge::collections::new_primary_child_holder(scope, kind) };
+        let (wrapper, linked) = unsafe {
+            crate::native_bridge::collections::new_primary_child_holder(scope, context, kind)
+        };
         assert!(wrapper.is_api_wrapper());
         let marker = if let Some(key) = scope.get_slot::<ChildListKey>() {
             v8::Local::new(scope, &key.0)
@@ -447,28 +456,32 @@ impl PageScriptHost {
             return None;
         }
         let identity = &host.bridge.identity;
-        let cache = context_wrapper_cache(scope);
+        let cache = context.get_slot::<RefCell<BridgeContextWrapperCache>>()?;
         if !Rc::ptr_eq(&cache, &identity.default_world_wrapper_cache) {
             return None;
         }
-        let descriptor = LiveCollectionDescriptor::for_child_list(root, kind);
         {
-            // A prior non-inline binding still wins. The ordinary factory
-            // handles stale entries and any required realm transitions.
+            // Check for prior non-inline bindings. A page using only
+            // primary lists needs no temporary descriptor or hash.
             let cache = cache.borrow();
-            if cache.live_collection_wrappers.contains_key(&descriptor) {
+            if !cache.live_collection_wrappers.is_empty()
+                && cache
+                    .live_collection_wrappers
+                    .contains_key(&LiveCollectionDescriptor::for_child_list(root, kind))
+            {
                 return None;
             }
         }
         let graph = identity.oilpan.as_ref()?;
         // SAFETY: The canonical target Local traces this exact HeapNode.
         // No operation above can call script or replace its graph.
-        let (wrapper, linked) = unsafe { graph.bind_primary_child(scope, owner, kind, &cache) };
+        let (wrapper, linked) =
+            unsafe { graph.bind_primary_child(scope, context, owner, kind, &cache) };
         if !linked {
             crate::native_bridge::collections::finish_primary_child_list(
                 scope,
                 wrapper,
-                descriptor.collection_kind,
+                LiveCollectionDescriptor::child_kind(kind),
             );
         }
         Some(wrapper)

@@ -154,14 +154,14 @@ pub(super) fn link_primary_child_template(scope: &mut v8::PinScope<'_, '_>, kind
 /// # Safety
 /// The caller must install the primary child-list binding before publishing
 /// this object. Its indexed getter relies on that exact binding type.
+/// The supplied context must be the currently entered one.
 pub(in crate::native_bridge) unsafe fn new_primary_child_holder<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Context>,
     kind: LiveCollectionQueryKind,
 ) -> (v8::Local<'s, v8::Object>, bool) {
-    if let Some(realm) = scope
-        .get_current_context()
-        .get_slot::<RealmChildTemplates>()
-    {
+    debug_assert_eq!(context, scope.get_current_context());
+    if let Some(realm) = context.get_slot::<RealmChildTemplates>() {
         let linked = match kind {
             LiveCollectionQueryKind::Children => realm.children.get(),
             LiveCollectionQueryKind::ChildNodes => realm.child_nodes.get(),

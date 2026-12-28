@@ -227,6 +227,7 @@ impl Graph {
     fn allocate_inline_wrapper<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
+        context: v8::Local<'_, v8::Context>,
         host: &PageScriptHost,
         bindings: &crate::native_bridge::bindings::NativeBridgeTemplates,
         cache: &RefCell<BridgeContextWrapperCache>,
@@ -242,7 +243,7 @@ impl Graph {
                 bindings.inline_node_template(host, root.value())?,
             )
         };
-        let wrapper = template.allocate(scope);
+        let wrapper = bindings.allocate_primary_node(scope, context, template);
         assert!(wrapper.is_api_wrapper());
         self.bind_record(scope, wrapper, node);
         self.publish_wrapper(scope, wrapper, id, &mut cache.borrow_mut());
@@ -278,7 +279,7 @@ impl Graph {
         if !Rc::ptr_eq(&cache, &identity.default_world_wrapper_cache) {
             return None;
         }
-        self.allocate_inline_wrapper(scope, host, &host.bridge.bindings, &cache, node)
+        self.allocate_inline_wrapper(scope, context, host, &host.bridge.bindings, &cache, node)
     }
 
     /// Materialize a handle only at an ID-based native boundary. The
@@ -354,7 +355,14 @@ impl BridgeIdentityStore {
             return None;
         }
         // SAFETY: The caller checked the current owning context.
-        graph.allocate_inline_wrapper(scope, unsafe { &*runtime }, bindings, &cache, &node)
+        graph.allocate_inline_wrapper(
+            scope,
+            context,
+            unsafe { &*runtime },
+            bindings,
+            &cache,
+            &node,
+        )
     }
 
     pub(in crate::native_bridge) fn inline_node_id(

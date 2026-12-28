@@ -1050,3 +1050,68 @@ fn oilpan_array_conversion_observes_iterator_length_and_mapper_overrides() {
             ? 'ok' : 'iterator';
     })()"#).unwrap(), "ok");
 }
+
+#[test]
+fn oilpan_cold_relations_and_child_lists_use_their_own_intrinsic_prototypes() {
+    for isolated in [false, true] {
+        let mut vm = detached_vm();
+        let world = isolated.then(|| vm.create_isolated_world("cold-views", false).unwrap());
+        let eval = |vm: &mut ScriptVm, source: &str| match world {
+            Some(world) => vm.eval_in_isolated_context(world, source),
+            None => vm.eval(source),
+        };
+        let result = eval(&mut vm, r#"(() => {
+            const create = () => {
+                const owner = document.createElement('section');
+                owner.innerHTML = 'start<!--a--><i></i> gap <span></span><!--b-->end';
+                return owner;
+            };
+            const initial = create();
+            const spanProto = Object.getPrototypeOf(initial.lastElementChild);
+            const views = [initial.children, initial.childNodes];
+            const html = HTMLCollection.prototype;
+            const nodes = NodeList.prototype;
+            const names = ['HTMLSpanElement', 'HTMLCollection', 'NodeList'];
+            const globals = names.map(name => Object.getOwnPropertyDescriptor(window, name));
+            let owner, elements, all, last;
+            try {
+                for (const name of names) Object.defineProperty(window, name, {
+                    configurable: true, get() { throw Error('global lookup ' + name); }
+                });
+                for (let pass = 0; pass < 3; ++pass) {
+                    owner = create();
+                    elements = owner.children;
+                    all = owner.childNodes;
+                    last = pass === 0 ? owner.lastElementChild :
+                        pass === 1 ? elements[1] : all.item(4);
+                    if (Object.getPrototypeOf(elements) !== html || Object.getPrototypeOf(all) !== nodes ||
+                        Object.getPrototypeOf(last) !== spanProto || elements === views[0] ||
+                        all === views[1]) return 'prototype';
+                    if (elements.item(1) !== last || last !== owner.lastElementChild ||
+                        last !== all[4] || elements[2] !== undefined ||
+                        last.previousElementSibling !== owner.firstElementChild ||
+                        owner.firstElementChild.nextElementSibling !== last ||
+                        last.parentNode !== owner || last.nextSibling !== all[5]) return 'relation';
+                    for (const [method, value] of [[nodes.item, elements], [html.item, all]]) {
+                        try { method.call(value, 0); return 'brand'; }
+                        catch (error) { if (!(error instanceof TypeError)) return 'error'; }
+                    }
+                }
+            } finally {
+                names.forEach((name, index) => Object.defineProperty(window, name, globals[index]));
+            }
+            last.extra = 73;
+            globalThis.checkColdViews = () => {
+                if (elements !== owner.children || all !== owner.childNodes ||
+                    owner.lastElementChild !== last || last.extra !== 73) return 'identity';
+                last.remove();
+                return owner.lastElementChild === elements[0] && elements.item(1) === null &&
+                    all[4].nodeType === 8 && owner.lastChild === all[5] ? 'ok' : 'stale';
+            };
+            return 'ok';
+        })()"#).unwrap();
+        assert_eq!(result, "ok", "isolated={isolated}");
+        collect_at_boundary(&mut vm);
+        assert_eq!(eval(&mut vm, "checkColdViews()").unwrap(), "ok");
+    }
+}
