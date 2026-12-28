@@ -108,11 +108,37 @@ impl<'s> V8TracedWebIdlCallbackFunction<'s> {
         scope: &mut v8::PinScope<'s, '_>,
         callback: &WebIdlCallbackFunction,
     ) -> Self {
+        Self::from_anchors(scope, callback, false)
+    }
+
+    /// Retained observers can be invoked after a navigation detached a
+    /// WindowProxy. Extras objects, like those used by callback interfaces,
+    /// keep the original contexts even if their window proxy is reused.
+    pub(crate) fn for_observer(
+        scope: &mut v8::PinScope<'s, '_>,
+        callback: WebIdlCallbackFunction,
+    ) -> Self {
+        Self::from_anchors(scope, &callback, true)
+    }
+
+    fn from_anchors(
+        scope: &mut v8::PinScope<'s, '_>,
+        callback: &WebIdlCallbackFunction,
+        exact: bool,
+    ) -> Self {
         let carrier = v8::Object::new(scope);
         let callback_value = v8::Local::<v8::Object>::try_from(callback.value(scope))
             .expect("a Web IDL callback function must be a callable object");
-        let relevant_global = callback.relevant_context(scope).global(scope);
-        let incumbent_global = callback.incumbent_context(scope).global(scope);
+        let relevant = callback.relevant_context(scope);
+        let incumbent = callback.incumbent_context(scope);
+        let (relevant_global, incumbent_global) = if exact {
+            (
+                relevant.get_extras_binding_object(scope),
+                incumbent.get_extras_binding_object(scope),
+            )
+        } else {
+            (relevant.global(scope), incumbent.global(scope))
+        };
         let resource_initiator =
             crate::resource_initiator::CallbackInitiator::capture(scope).value(scope);
         set_private_value(

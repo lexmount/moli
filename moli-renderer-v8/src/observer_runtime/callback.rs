@@ -12,12 +12,19 @@ use crate::{
         PageScriptHost, RuntimeObservableContextToken, WindowExecutionContextIdentity,
         WindowExecutionContextOwner,
     },
+    util::{get_private_object, set_private_value},
+    v8_traced_webidl_callback::V8TracedWebIdlCallbackFunction,
     webidl_callback_execution::PreparedWebIdlCallbackExecution,
-    window_webidl_callback::WindowWebIdlCallbackFunction,
 };
 
+const CALLBACK_SLOT: &str = "__lmObserverCallback";
+
+/// The object owns the callback and its realm anchors. Holding the ID
+/// and the weak reference here cannot keep an observer closure alive.
+/// Active registrations root their object separately from this metadata.
 pub(super) struct ObserverCallback {
-    callback: WindowWebIdlCallbackFunction,
+    observer: v8::Weak<v8::Object>,
+    relevant_identity: Option<WindowExecutionContextIdentity>,
     observer_identity: Option<WindowExecutionContextIdentity>,
 }
 
@@ -27,7 +34,7 @@ impl ObserverCallback {
         host: &PageScriptHost,
     ) -> Option<crate::native_bridge::WindowDocumentTaskTarget> {
         let observer = self.observer_identity?;
-        let callback = self.callback.relevant_identity()?;
+        let callback = self.relevant_identity?;
         if !host.window_execution_context_identity_is_current(observer)
             || !host.window_execution_context_identity_is_current(callback)
         {
@@ -45,10 +52,27 @@ impl ObserverCallback {
         let observer_identity = observer.get_creation_context(scope).and_then(|context| {
             host.window_execution_context_identity_for_v8_context(scope, context)
         });
+        let relevant = callback.relevant_context(scope);
+        let relevant_identity =
+            host.window_execution_context_identity_for_v8_context(scope, relevant);
+        let carrier = V8TracedWebIdlCallbackFunction::for_observer(scope, callback).into_object();
+        set_private_value(scope, observer, CALLBACK_SLOT, carrier.into());
         Self {
-            callback: WindowWebIdlCallbackFunction::new(scope, host, callback),
+            observer: v8::Weak::new(scope, observer),
+            relevant_identity,
             observer_identity,
         }
+    }
+
+    pub(super) fn is_dead(&self) -> bool {
+        self.observer.is_empty()
+    }
+
+    pub(super) fn owner<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        self.observer.to_local(scope)
     }
 
     pub(super) fn prepare(
@@ -56,14 +80,29 @@ impl ObserverCallback {
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
     ) -> Option<PreparedWebIdlCallbackExecution> {
-        self.callback
-            .prepare_execution(scope, host_ptr, Some(self.observer_identity?))
+        let observer_identity = self.observer_identity?;
+        let relevant_identity = self.relevant_identity?;
+        let observer = self.observer.to_local(scope)?;
+        let carrier = get_private_object(scope, observer, CALLBACK_SLOT)?;
+        let traced = V8TracedWebIdlCallbackFunction::from_object(carrier);
+        let initiator = traced.resource_initiator(scope);
+        let callback = traced.prepare(scope);
+        PreparedWebIdlCallbackExecution::window(
+            scope,
+            callback,
+            host_ptr,
+            Some(observer_identity),
+            relevant_identity,
+        )
+        .map(|execution| execution.with_resource_initiator(initiator))
     }
 
     pub(super) fn is_owned_by(&self, owner: WindowExecutionContextOwner) -> bool {
         self.observer_identity
             .is_some_and(|identity| identity.owner() == owner)
-            || self.callback.is_owned_by(owner)
+            || self
+                .relevant_identity
+                .is_some_and(|identity| identity.owner() == owner)
     }
 
     pub(super) fn belongs_to_context_token(
@@ -72,6 +111,8 @@ impl ObserverCallback {
     ) -> bool {
         self.observer_identity
             .is_some_and(|identity| identity.realm_token() == context_token)
-            || self.callback.belongs_to_context_token(context_token)
+            || self
+                .relevant_identity
+                .is_some_and(|identity| identity.realm_token() == context_token)
     }
 }

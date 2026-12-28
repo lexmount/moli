@@ -217,7 +217,9 @@ impl RootlessIntersectionGeometryCache {
 }
 
 struct MutationObserverState {
-    observer: v8::Global<v8::Object>,
+    // A target must keep its observer alive until disconnect. An idle
+    // observer and its closure can instead die as one unit in V8.
+    registration_root: Option<v8::Global<v8::Object>>,
     callback: callback::ObserverCallback,
     registrations: Vec<MutationObserverRegistration>,
     queued_records: Vec<QueuedMutationRecord>,
@@ -408,11 +410,17 @@ impl ObserverStore {
         observer: v8::Local<'_, v8::Object>,
         callback: callback::ObserverCallback,
     ) {
+        // Sweep cleared handles before growing the table. This is
+        // amortized over all creations, never a scan per observation.
+        if self.mutation_observers.len() == self.mutation_observers.capacity() {
+            self.mutation_observers
+                .retain(|_, state| !state.callback.is_dead());
+        }
         let id = self.alloc_mutation_observer_id();
         self.mutation_observers.insert(
             id,
             MutationObserverState {
-                observer: v8::Global::new(scope, observer),
+                registration_root: None,
                 callback,
                 registrations: Vec::new(),
                 queued_records: Vec::new(),
@@ -440,6 +448,12 @@ impl ObserverStore {
         let Some(state) = self.mutation_observers.get_mut(&id) else {
             return false;
         };
+        if state.registration_root.is_none() {
+            let Some(owner) = state.callback.owner(scope) else {
+                return false;
+            };
+            state.registration_root = Some(v8::Global::new(scope, owner));
+        }
         if let Some(existing) = state
             .registrations
             .iter_mut()
@@ -501,6 +515,7 @@ impl ObserverStore {
         };
         state.registrations.clear();
         state.queued_records.clear();
+        state.registration_root = None;
     }
 
     fn take_mutation_records(
@@ -747,8 +762,10 @@ impl ObserverStore {
     ) -> Vec<(u32, v8::Local<'s, v8::Object>)> {
         let mut pending = Vec::new();
         for (&id, state) in &mut self.mutation_observers {
-            if mem::take(&mut state.pending) {
-                pending.push((id, v8::Local::new(scope, &state.observer)));
+            if mem::take(&mut state.pending)
+                && let Some(observer) = state.callback.owner(scope)
+            {
+                pending.push((id, observer));
             }
         }
         pending.sort_unstable_by_key(|&(id, _)| id);
@@ -764,7 +781,7 @@ impl ObserverStore {
     ) -> Option<MutationObserverDelivery<'s>> {
         let state = self.mutation_observers.get_mut(&id)?;
         // A callback may have discarded the store or replaced the context.
-        if !observer.strict_equals(v8::Local::new(scope, &state.observer).into()) {
+        if !observer.strict_equals(state.callback.owner(scope)?.into()) {
             return None;
         }
         // takeRecords() drains records but cannot shorten this interval.
