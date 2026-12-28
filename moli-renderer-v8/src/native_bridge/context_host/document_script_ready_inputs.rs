@@ -328,9 +328,9 @@ impl PageScriptHost {
             return true;
         }
 
-        if let Some(work) = self.child_document_script_ready_tasks.remove_exact(target) {
-            self.settle_child_document_script_ready_task_without_execution(work);
-        }
+        // A closed Page route cannot accept successors. Retire the whole
+        // Document queue, including scripts waiting behind an earlier load.
+        self.retire_child_document_script_ready_tasks_for_owner(target.document_owner());
         tracing::debug!(
             ?target,
             "retired child DocumentScriptReady payload after stable route closure"
@@ -730,4 +730,90 @@ fn report_child_document_ready_owner_mismatch(
         script_handle = ?route.script_handle(),
         "dropping child document script ready work queued under mismatched owner"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame_owner_model::{
+        DocumentId, FrameRealmId, FrameSchedulerLaneId, LocalWindowId,
+        PendingChildExternalClassicDocumentScript,
+    };
+
+    fn owner(document: u64) -> FrameDocumentTaskOwner {
+        FrameDocumentTaskOwner::new(
+            FrameSchedulerLaneId(1),
+            LocalWindowId(2),
+            DocumentId(document),
+        )
+    }
+
+    fn work(owner: FrameDocumentTaskOwner, node: DomHandle) -> FrameDocumentScriptReadyTaskWork {
+        FrameDocumentRealmBoundScriptWork::ExternalClassic(
+            PendingChildExternalClassicDocumentScript {
+                child_handle: DomHandle::new(1),
+                owner,
+                realm_id: Some(FrameRealmId(2)),
+                script_handle: node,
+                load_delay: crate::frame_owner_model::DocumentLoadDelay::AlreadyUnblocked,
+                source_result: Ok(String::new()),
+                script_url: url::Url::parse("https://example.test/script.js").unwrap(),
+                script_base_url: url::Url::parse("https://example.test/").unwrap(),
+            },
+        )
+        .into()
+    }
+
+    fn task(
+        ledger: &mut ChildDocumentScriptReadyTaskLedger,
+        owner: FrameDocumentTaskOwner,
+        node: DomHandle,
+    ) -> PendingChildDocumentScriptReadyTask {
+        let work = work(owner, node);
+        let target = RendererPageChildDocumentScriptReadyTarget::new(
+            work.route().child_handle(),
+            owner,
+            FrameRealmId(2),
+            ledger.allocate_task_id(),
+        );
+        PendingChildDocumentScriptReadyTask { target, work }
+    }
+
+    #[test]
+    fn retiring_a_child_script_owner_releases_waiting_work_and_keeps_other_owners_runnable() {
+        let mut ledger = ChildDocumentScriptReadyTaskLedger::default();
+        let (old, current) = (owner(10), owner(11));
+        let (first, last) = (DomHandle::new(1), DomHandle::new(3));
+        for node in [first, last] {
+            let position = ledger.next_dynamic_position(DomHandle::new(1), old);
+            ledger.register_dynamic_script(
+                old,
+                node,
+                position,
+                ScriptMode::InOrder,
+                ScriptKind::Classic,
+            );
+        }
+        let waiting = task(&mut ledger, old, last);
+        ledger.dynamic_script_mut(old, last).unwrap().ready = Some(waiting);
+        assert!(ledger.take_ready_dynamic_script(old).is_none());
+
+        let rejected = task(&mut ledger, old, DomHandle::new(2));
+        let target = rejected.target;
+        ledger.insert(rejected);
+        let other = task(&mut ledger, current, first);
+        let other_target = other.target;
+        ledger.insert(other);
+
+        let retired = ledger.remove_owner(target.document_owner());
+        assert_eq!(retired.len(), 2);
+        assert!(
+            retired
+                .iter()
+                .any(|work| work.route().script_handle() == last)
+        );
+        assert!(ledger.remove_exact(target).is_none());
+        assert!(ledger.remove_exact(other_target).is_some());
+        assert!(ledger.dynamic.is_empty());
+    }
 }
