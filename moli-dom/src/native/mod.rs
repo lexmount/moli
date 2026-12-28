@@ -1532,10 +1532,49 @@ mod tests {
             size_of::<NodeData>()
         );
         assert!(
-            size_of::<Node>() <= 80,
+            size_of::<Node>() <= 72,
             "Node grew to {} bytes",
             size_of::<Node>()
         );
+    }
+
+    #[test]
+    fn local_tree_flags_and_owner_remain_independent_across_snapshots() {
+        let id = NativeNodeId::new(11);
+        let document = NativeNodeId::new(7);
+        let parent = NativeNodeId::new(9);
+        let sibling = NativeNodeId::new(12);
+        let mut node = Node::new(
+            id,
+            Some(parent),
+            Some(document),
+            NodeFlags::new(true),
+            NodeData::Text(Text::from("text")),
+        );
+        node.set_link(oilpan::Link::Next, Some(sibling));
+        node.set_parser_created(true);
+        let snapshot = node.clone();
+        for connected in [false, true] {
+            for in_document in [false, true] {
+                node.set_tree_scope(None, connected, in_document);
+                assert_eq!(node.owner_document(), None);
+                assert_eq!(node.flags().connected(), connected);
+                assert_eq!(node.flags().in_document_tree(), in_document);
+                assert!(node.flags().parser_created());
+                assert_eq!(node.parent_node(), Some(parent));
+                assert_eq!(node.next_sibling(), Some(sibling));
+            }
+        }
+        node.set_parser_created(false);
+        assert!(!node.flags().parser_created());
+        assert_eq!(snapshot.owner_document(), Some(document));
+        assert_eq!(snapshot.parent_node(), Some(parent));
+        assert_eq!(snapshot.next_sibling(), Some(sibling));
+        assert!(snapshot.flags().connected());
+        assert!(snapshot.flags().in_document_tree());
+        assert!(snapshot.flags().parser_created());
+        assert!(!snapshot.flags().retired_private());
+        assert!(Node::tombstone(id).flags().retired_private());
     }
 
     #[test]
