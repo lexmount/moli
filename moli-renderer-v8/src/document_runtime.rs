@@ -44,9 +44,9 @@ use super::{
     context_bootstrap, custom_elements,
     document_cookie::DocumentCookieFacade,
     host::{
-        HostEventTargetRegistry, HostScriptScheduler, HostTimeoutRunResult, HostTimeoutScheduler,
-        SelectorDebugCounters, SelectorDebugSnapshot, create_host_event, dispatch_public_event,
-        dispatch_public_event_with_original_target, event_target_value, host_event_defaults,
+        EventPath, HostEventTargetRegistry, HostScriptScheduler, HostTimeoutRunResult,
+        HostTimeoutScheduler, SelectorDebugCounters, SelectorDebugSnapshot, create_host_event,
+        event_target_value, host_event_defaults,
     },
     mutation_coordinator::{MutationCoordinator, RuntimeMutationOptions},
     native_bridge::{self, PageScriptHost},

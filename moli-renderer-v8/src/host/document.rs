@@ -1,6 +1,7 @@
 use super::*;
 
 pub(crate) const WINDOW_EVENT_SLOT: &str = "__moliWindowEvent";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ChildWindowEventTarget {
     child_handle: NativeNodeId,
@@ -45,20 +46,20 @@ impl EventTargetHandle {
 }
 
 pub(crate) struct EventPath<'a> {
+    pub(crate) dispatch_target: EventTargetHandle,
+    pub(crate) original_target: EventTargetHandle,
     pub(crate) targets: &'a [EventTargetHandle],
-    pub(crate) light_tree: Option<LightTreePath>,
+    pub(crate) light_tree: Option<DispatchStart>,
 }
 
-/// A single tree scope has one target and one visible path. Only skip a
-/// prefix of invocations proven empty *before* the first callback. Later
-/// phases must still see listeners installed by earlier ones.
+/// Only the prefix before the first callback can be skipped. Later phases
+/// must observe listeners added during dispatch. Index zero is the target.
 #[derive(Clone, Copy)]
-pub(crate) struct LightTreePath {
-    /// Exclusive upper bound, counting from the target at index zero.
-    pub(crate) capture_end: usize,
-    /// First possible non-capturing invocation, including either phase on
-    /// the target. Meaningful only if there are no ancestor captures.
-    pub(crate) forward_start: usize,
+pub(crate) enum DispatchStart {
+    /// Descend from this ancestor, then visit the target and bubble normally.
+    CaptureFrom(usize),
+    /// No ancestor captures. Start at the target or a possible bubble listener.
+    ForwardFrom(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
