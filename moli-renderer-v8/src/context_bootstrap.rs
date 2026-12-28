@@ -257,7 +257,7 @@ pub(crate) use navigation_result::{
 pub(crate) use navigation_traversal_coordinator::abort_history_traversal_admissions;
 pub(crate) use navigation_traversal_execution::apply_authorized_history_traversal_task;
 pub(crate) use selection::{
-    delete_editable_selection, replace_editable_selection_fragment,
+    delete_editable_selection, link_editable_selection, replace_editable_selection_fragment,
     replace_editable_selection_line_break, replace_editable_selection_paragraph,
     replace_editable_selection_text,
 };
