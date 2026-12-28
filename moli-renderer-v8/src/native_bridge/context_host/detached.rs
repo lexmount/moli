@@ -77,6 +77,8 @@ impl PageScriptHost {
             .extend_detached_node_roots(&mut roots);
         roots.extend(self.rendering.rendering_events.borrow().node_roots());
         self.bridge.traversal.extend_detached_node_roots(&mut roots);
+        self.custom_element_reactions()
+            .extend_detached_node_roots(&mut roots);
         self.observers.extend_detached_node_roots(&mut roots);
         self.backend_node_registry
             .borrow()

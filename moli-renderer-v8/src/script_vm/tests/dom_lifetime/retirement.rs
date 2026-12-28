@@ -720,3 +720,80 @@ fn oilpan_memory_inspection_counts_each_unissued_leaf_without_publishing_or_pinn
     let final_counts = vm._context_host.borrow().oilpan_number_counts_for_test();
     assert_eq!(final_counts, (counters.0, 0, counters.2));
 }
+
+#[test]
+fn adoption_reactions_keep_previous_documents_alive_until_delivery() {
+    use crate::custom_elements;
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        globalThis.seen = [];
+        customElements.define('x-reaction-owner',class extends HTMLElement {
+            static get observedAttributes() {return ['flag']}
+            adoptedCallback(oldDoc, newDoc) {
+                seen.push(oldDoc.title, newDoc===document);
+                this.setAttribute('flag','yes');
+            }
+            attributeChangedCallback() {
+                if (typeof gc === 'function') gc();
+                seen.push('nested');
+            }
+        });
+        const old = [];
+        for (const id of ['alpha','beta']) {
+            document.body.appendChild(document.createElement('x-reaction-owner')).id=id;
+            old.push(document.implementation.createHTMLDocument(id));
+        }
+        globalThis.beforeAdoption = old;
+        globalThis.references = old.map(doc=>new WeakRef(doc));
+    })()"#,
+    )
+    .unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, host| {
+        // SAFETY: The entered context owns this host. Resolve every ID
+        // before handing control to the reaction coordinator.
+        let targets = {
+            let dom = unsafe { &*host }.dom_host();
+            let main = dom.document_handle();
+            let documents = dom
+                .dom()
+                .nodes()
+                .filter(|n| n.is_document() && n.id() != main)
+                .map(|n| n.id())
+                .collect::<Vec<_>>();
+            assert_eq!(documents.len(), 2);
+            ["alpha", "beta"]
+                .into_iter()
+                .zip(documents)
+                .map(
+                    |(id, old_document)| custom_elements::AdoptionCallbackTarget {
+                        handle: dom.element_handle_by_id(id).unwrap(),
+                        old_document,
+                        new_document: main,
+                    },
+                )
+                .collect::<Vec<_>>()
+        };
+        custom_elements::push_parser_custom_element_reaction_queue(host);
+        assert!(custom_elements::enqueue_adopted_callbacks(
+            scope, host, &targets
+        ));
+        Ok(())
+    })
+    .unwrap();
+    vm.eval("beforeAdoption = null").unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(vm.eval("references.every(r=>!!r.deref())").unwrap(), "true");
+    collect_at_boundary(&mut vm);
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, host| {
+        custom_elements::flush_parser_custom_element_reaction_queue(scope, host);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        vm.eval("seen.join()").unwrap(),
+        "alpha,true,nested,beta,true,nested"
+    );
+    collect_at_boundary(&mut vm);
+    assert_eq!(vm.eval("references.some(r=>!!r.deref())").unwrap(), "false");
+}
