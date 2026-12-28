@@ -1,6 +1,6 @@
 //! Verify that CSSOM parsing and native Typed OM projection agree.
 use std::ops::ControlFlow;
-use style::typed_om::{NumericValue, TypedValue};
+use style::typed_om::{NumericValue, TypedValue, UnparsedSegment};
 
 struct Projection {
     css_text: String,
@@ -25,6 +25,10 @@ fn parse(name: &str, text: &str) -> Option<Projection> {
             items.into_iter().collect()
         },
     })
+}
+
+fn native_values(parsed: Projection) -> Vec<TypedValue> {
+    parsed.values.expect("typed values")
 }
 
 #[test]
@@ -334,5 +338,35 @@ fn native_text_size_adjust_reifies_specified_and_computed_percentages() {
         matches!(1.0f32.to_typed_value_list().unwrap().values.as_slice(),
         [TypedValue::Numeric(NumericValue::Unit(value))]
             if value.unit_str() == "number" && value.value == 1.0)
+    );
+}
+
+#[test]
+fn unparsed_projection_retains_empty_nested_and_non_var_fallbacks() {
+    let parsed = parse("margin", "calc(1px + var(--x, env(foo, var(--y,))))").unwrap();
+    let TypedValue::Unparsed(parts) = &native_values(parsed)[0] else {
+        panic!("unparsed shorthand");
+    };
+    assert!(matches!(&parts[0], UnparsedSegment::String(text) if text == "calc(1px + "));
+    let UnparsedSegment::VariableReference(reference) = &parts[1] else {
+        panic!("outer reference");
+    };
+    assert_eq!(reference.variable, "--x");
+    assert!(reference.has_fallback);
+    assert!(
+        matches!(&reference.fallback[0], UnparsedSegment::String(text) if text == " env(foo, ")
+    );
+    let UnparsedSegment::VariableReference(inner) = &reference.fallback[1] else {
+        panic!("inner reference");
+    };
+    assert!(inner.has_fallback);
+    assert!(inner.fallback.is_empty());
+    assert!(matches!(&reference.fallback[2], UnparsedSegment::String(text) if text == ")"));
+    assert!(matches!(&parts[2], UnparsedSegment::String(text) if text == ")"));
+    let TypedValue::Unparsed(eof) = &native_values(parse("--x", "var(--eof").unwrap())[0] else {
+        panic!("unparsed value")
+    };
+    assert!(
+        matches!(&eof[0], UnparsedSegment::VariableReference(value) if value.variable == "--eof" && !value.has_fallback)
     );
 }
