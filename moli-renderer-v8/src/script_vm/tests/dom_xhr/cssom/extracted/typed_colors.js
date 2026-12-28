@@ -161,9 +161,12 @@
   rule.style.color = 'oklch(.5 20% 90)';
   element.attributeStyleMap.set('color', ok);
   assert(element.style.color === rule.style.color, 'editing projected chroma');
+  const computedChroma = getComputedStyle(element).color;
   ok.c = CSSColorValue.parse('lch(50 calc(15 + 15) 90)').c;
   element.attributeStyleMap.set('color', ok);
-  assert(element.style.color === rule.style.color, 'using chroma in a different reference range');
+  rule.style.color = 'oklch(.5 calc(20%) 90)';
+  assert(element.style.color === rule.style.color && getComputedStyle(element).color === computedChroma,
+         'using chroma in a different reference range preserves the calculation');
   const axes = CSSColorValue.parse('lab(50 .3% .7%)');
   assert(axes.a.value === .375 && axes.b.value === .875, 'Lab axes retain JS precision');
 
@@ -194,6 +197,18 @@
     element.attributeStyleMap.set('color', color);
     assert(element.style.color === expected && expected !== '', 'channel conversion ' + text);
   }
+  const p3 = CSSColorValue.parse('color(display-p3 calc(.1 + .2) 0 0 / calc(.3 + .1))');
+  const redChannel = p3.channels[0];
+  assert(redChannel instanceof CSSMathProduct && redChannel.values[1].value === 100 &&
+         redChannel.values[1].unit === 'percent', 'fraction exposed as an editable percentage');
+  redChannel.values[0].values[0].value = .2;
+  element.attributeStyleMap.set('color', p3);
+  rule.style.color = 'color(display-p3 calc(.2 + .2) 0 0 / calc(.3 + .1))';
+  assert(element.style.color === rule.style.color, 'fractional channels retain their source units');
+  redChannel.values[1].value = 50;
+  element.attributeStyleMap.set('color', p3);
+  rule.style.color = 'color(display-p3 calc(20%) 0 0 / calc(.3 + .1))';
+  assert(element.style.color === rule.style.color, 'editing the percentage factor changes the unit');
   const convertedHue = CSSColorValue.parse('hsl(calc(10 + 20) 50% 40%)');
   convertedHue.h.values[0].values[0].value = 40;
   element.attributeStyleMap.set('color', convertedHue);
