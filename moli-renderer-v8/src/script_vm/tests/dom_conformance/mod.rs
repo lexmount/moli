@@ -214,5 +214,5 @@ fn media_handler_accessors() {
 
 #[test]
 fn canvas_shadow_pixels() {
-    check_cases(include_str!("canvas_shadow_pixels.js"), 24);
+    check_cases(include_str!("canvas_shadow_pixels.js"), 32);
 }
