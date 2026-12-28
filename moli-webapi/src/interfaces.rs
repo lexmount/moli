@@ -138,6 +138,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     CSPViolationReportBody: ReportBody;
     PermissionsPolicyViolationReportBody: ReportBody;
     ReportingObserver;
+    CrashReportContext;
     SpeechSynthesisErrorEvent: SpeechSynthesisEvent;
     SpeechSynthesisEvent: Event;
     WebTransport;

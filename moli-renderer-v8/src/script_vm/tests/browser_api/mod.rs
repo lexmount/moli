@@ -21,6 +21,7 @@ mod clipboard_storage;
 #[cfg(feature = "devtools")]
 mod compat_mouse_targets;
 mod console;
+mod crash_report;
 mod crypto_misc;
 mod crypto_subtle_aes;
 mod crypto_subtle_digest;

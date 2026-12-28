@@ -418,6 +418,13 @@ struct WindowPostRuntimeAccessorsDeclaration {
     )]
     trusted_types: (),
 
+    #[webapi(
+        accessor_property,
+        getter = super::crash_report::window_crash_report_getter,
+        access_policy = require_same_origin_window_receiver
+    )]
+    crash_report: (),
+
     #[webapi(accessor_property, getter = window_navigator_getter)]
     navigator: (),
 
