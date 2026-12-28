@@ -150,7 +150,7 @@ impl OpenElement<'_> {
     /// All four tree endpoints are known at construction time. Install the
     /// child's document, parent and sibling under one trace lock. The first
     /// child also updates both ends of the parent under a single lock.
-    fn append_ordinary(&mut self, node: Node, document: &Handle, descend: bool) -> SpliceChanges {
+    fn append_ordinary(&mut self, node: Node, document: &Handle, descend: bool) {
         let mut arena = self.edit.arena.borrow_mut();
         debug_assert!(!arena.importing);
         let (child, links) = arena.allocate_record(self.edit.key, node, ConstructionRoot::Fragment);
@@ -175,24 +175,21 @@ impl OpenElement<'_> {
                 edges.tree[Link::Previous as usize].set(previous);
             }
         }
-        let previous_id = previous.as_ref().map(|previous| {
+        if let Some(previous) = previous.as_ref() {
             // SAFETY: Still linked from this parent.
             let previous = unsafe { previous.as_ref() };
             previous.edges.lock().tree[Link::Next as usize].set(&child);
-            previous.id
-        });
+        }
         {
             let mut edges = parent.edges.lock();
-            if previous_id.is_none() {
+            if previous.is_none() {
                 edges.tree[Link::First as usize].set(&child);
             }
             edges.tree[Link::Last as usize].set(&child);
         }
-        let changes = SpliceChanges::appended(parent.id, previous_id);
         if descend {
             self.parent = child;
         }
-        changes
     }
 
     fn attach(&mut self, child: Handle, descend: bool) -> SpliceChanges {
@@ -214,7 +211,7 @@ impl OpenElement<'_> {
 }
 
 impl FragmentCursor for OpenElement<'_> {
-    fn append_new(&mut self, node: Node, descend: bool) -> SpliceChanges {
+    fn append_new(&mut self, node: Node, descend: bool) {
         // The rooted staging tree retains fresh ordinary nodes through
         // parent and sibling edges. Reparenting protects them before an
         // incoming edge is removed. Keep index pins for foreign documents.
@@ -224,14 +221,15 @@ impl FragmentCursor for OpenElement<'_> {
             && node.owner_document() == Some(*id)
             && ordinary(&node)
         {
-            return self.append_ordinary(node, owner, descend);
+            self.append_ordinary(node, owner, descend);
+            return;
         }
         let child = self
             .edit
             .arena
             .borrow_mut()
             .allocate(self.edit.key, node, document);
-        self.attach(child, descend)
+        self.attach(child, descend);
     }
 
     fn ascend(&mut self) {

@@ -57,7 +57,11 @@ pub struct ParserFragment<'a> {
 
 enum InsertionPoint<'a> {
     Local(DomHandle),
-    Traced(&'a mut dyn FragmentCursor),
+    Traced {
+        cursor: &'a mut dyn FragmentCursor,
+        root: DomHandle,
+        first: usize,
+    },
 }
 
 impl ParserFragment<'_> {
@@ -72,13 +76,18 @@ impl ParserFragment<'_> {
         }
         let mut children = ParsedFragmentChildren::default();
         if let Some(owner) = host.dom.edit_owner() {
+            let first = host.dom.len();
             let mut build = Some(build);
             owner.build_fragment(root, &mut |cursor| {
                 let build = build.take().expect("single fragment construction");
                 build(&mut ParserFragment {
                     host,
                     document,
-                    cursor: InsertionPoint::Traced(cursor),
+                    cursor: InsertionPoint::Traced {
+                        cursor,
+                        root,
+                        first,
+                    },
                     children: &mut children,
                 });
             });
@@ -95,6 +104,13 @@ impl ParserFragment<'_> {
             host.dom.finish_parser_fragment(root, children);
         }
         true
+    }
+
+    /// Capture only owned values while a test still has an open element.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn snapshot_for_test(&self) -> crate::native::NativeDom {
+        self.host.dom.clone()
     }
 
     fn validate(host: &DomHost, root: DomHandle, document: DomHandle) -> Option<()> {
@@ -129,9 +145,13 @@ impl ParserFragment<'_> {
         flags.set_parser_created(parser_created);
         let child = Node::new(id, None, Some(self.document), flags, data);
         match &mut self.cursor {
-            InsertionPoint::Traced(cursor) => {
-                let changes = cursor.append_new(child, descend);
-                self.host.dom.record_fragment_allocation(id, changes);
+            InsertionPoint::Traced {
+                cursor,
+                root,
+                first,
+            } => {
+                cursor.append_new(child, descend);
+                self.host.dom.record_fragment_allocation(id, *root, *first);
             }
             InsertionPoint::Local(parent) => {
                 self.host.dom.nodes.push(child);
@@ -190,7 +210,7 @@ impl ParserFragment<'_> {
 
     pub fn end(&mut self) {
         match &mut self.cursor {
-            InsertionPoint::Traced(cursor) => cursor.ascend(),
+            InsertionPoint::Traced { cursor, .. } => cursor.ascend(),
             InsertionPoint::Local(parent) => {
                 *parent = self.host.dom.parent_node(*parent).expect("open element");
             }

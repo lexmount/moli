@@ -192,15 +192,20 @@ fn next_in_subtree<T: Copy>(
 }
 
 impl NativeDom {
-    /// The cursor has already published the links. Account for this
-    /// allocation in the same revision as the splice, including the first
-    /// node on each new snapshot page.
-    pub(super) fn record_fragment_allocation(&mut self, child: Id, changes: SpliceChanges) {
+    /// The cursor installed the links in a fresh staging tree. Keep
+    /// allocation order and the same three writes as a plain append.
+    pub(super) fn record_fragment_allocation(&mut self, child: Id, root: Id, first: usize) {
         debug_assert_eq!(child.index(), self.nodes.len());
         #[cfg(any(test, feature = "test-support"))]
         super::serialization_probe::record(super::serialization_probe::Access::Mutation);
+        debug_assert!(root.index() < first && first <= child.index());
         self.nodes.len += 1;
-        self.record_live_splice(child, changes);
+        self.nodes.write_revision = self.nodes.write_revision.wrapping_add(3);
+        self.nodes
+            .live
+            .as_mut()
+            .expect("live fragment owner")
+            .changed_fragment(root, first);
     }
 
     /// Roots inserted from a fragment are consecutive siblings both before
@@ -335,17 +340,6 @@ pub enum Splice {
 pub struct SpliceChanges {
     ends: [Id; 2],
     old: Option<[Id; 2]>,
-}
-
-impl SpliceChanges {
-    /// The only existing records changed by appending a fresh leaf are
-    /// its parent and the previous last child, if any.
-    pub fn appended(parent: Id, previous: Option<Id>) -> Self {
-        Self {
-            ends: [previous.unwrap_or(parent), parent],
-            old: None,
-        }
-    }
 }
 
 /// The same splice algorithm works on COW IDs and stack-local GC handles.

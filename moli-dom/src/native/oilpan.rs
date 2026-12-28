@@ -35,7 +35,9 @@ pub type AppendCheck<'a> = dyn for<'dom> Fn(NodeRef<'dom>, NodeRef<'dom>) -> boo
 /// managed pointer and closing a tag follows the traced parent edge.
 #[doc(hidden)]
 pub trait FragmentCursor {
-    fn append_new(&mut self, node: Node, descend: bool) -> SpliceChanges;
+    /// A fresh ordinary child never needs to export the identities of
+    /// either adjacent endpoint to the parser.
+    fn append_new(&mut self, node: Node, descend: bool);
     fn ascend(&mut self);
 }
 
@@ -228,6 +230,20 @@ impl Live {
 
     pub(super) fn changed(&mut self, index: usize) {
         self.snapshot.get_mut().invalidate_page(index / PAGE);
+    }
+
+    /// A fragment starts empty. Every changed node except the root was
+    /// appended at or after `first`. Drop that cached suffix, including
+    /// its possibly partial first page. The common case after the first
+    /// append is an already empty suffix. Check on each append so even an
+    /// intervening snapshot or a partially unwound build remains sound.
+    pub(super) fn changed_fragment(&mut self, root: Id, first: usize) {
+        let cache = self.snapshot.get_mut();
+        cache.invalidate_page(root.index() / PAGE);
+        let page = first / PAGE;
+        if cache.chunks.len() > page {
+            Arc::make_mut(&mut cache.chunks).truncate(page);
+        }
     }
 
     pub(super) fn pending_clears(&self) -> Option<Arc<RetiredNodes>> {

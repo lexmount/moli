@@ -329,3 +329,110 @@ fn oilpan_fragment_children_survive_reparenting_and_separate_collection_boundari
         "true"
     );
 }
+
+#[test]
+fn oilpan_fragment_cursor_keeps_snapshots_across_a_nested_parse_and_gc() {
+    use moli_dom::native::ParserFragment;
+    let mut vm = detached_vm();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, host| {
+        // SAFETY: This entered scope owns the host. No script runs during
+        // these builds. The snapshots contain only copied Rust values.
+        let host = unsafe { &mut *host };
+        let document = host.document_handle();
+        let outer = host.fragment_nodes(document);
+        let nested = host.fragment_nodes(document);
+        let host = host.dom_host_mut();
+        let root = host.create_document_fragment();
+        let other = host.create_document_fragment();
+        // Keep the original fragment on a different page from its children.
+        for _ in 0..270 {
+            host.create_text_node("pad");
+        }
+        let before = host.dom().clone();
+        outer.parse(|| {
+            nested.parse(|| {
+                assert!(ParserFragment::build(host, root, document, |parser| {
+                    parser.start("div", &[]);
+                    parser.start("b", &[("class", "indexed")]);
+                    parser.text("first");
+                    parser.end();
+                    for _ in 0..300 {
+                        parser.start("i", &[]);
+                        parser.end();
+                    }
+                    let during = parser.snapshot_for_test();
+                    let div = during.first_child(root).unwrap();
+                    let old_last = during.last_child(div).unwrap();
+                    assert_eq!(during.child_ids(div).count(), 301);
+                    // No managed allocation, lock or borrow of an edge is
+                    // in progress. The staging root owns the open branch.
+                    scope.low_memory_notification();
+                    parser.text("last");
+                    parser.end();
+                    let after = parser.snapshot_for_test();
+                    let last = after.last_child(div).unwrap();
+                    assert_ne!(old_last, last);
+                    assert_eq!(after.next_sibling(old_last), Some(last));
+                    assert_eq!(after.previous_sibling(last), Some(old_last));
+                    assert_eq!(after.parent_node(last), Some(div));
+                    assert_eq!(after.text_content(div).as_deref(), Some("firstlast"));
+                    assert_eq!(during.last_child(div), Some(old_last));
+                    assert_eq!(during.next_sibling(old_last), None);
+                    assert_eq!(during.text_content(div).as_deref(), Some("first"));
+                }));
+            });
+            assert_eq!(
+                host.dom()
+                    .parsed_fragment_children(root)
+                    .unwrap()
+                    .node_count,
+                304
+            );
+            assert!(ParserFragment::build(host, other, document, |parser| {
+                parser.text("outer");
+            }));
+        });
+        let after = host.dom().clone();
+        assert_eq!(after.text_content(root).as_deref(), Some("firstlast"));
+        assert_eq!(after.text_content(other).as_deref(), Some("outer"));
+        assert_eq!(before.first_child(root), None);
+        assert_eq!(before.first_child(other), None);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn oilpan_unwound_fragment_keeps_its_partial_links_without_completion_metadata() {
+    use moli_dom::native::ParserFragment;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let mut vm = detached_vm();
+    vm.with_default_context_scope_and_checkpoint_for_test(|_, host| {
+        // SAFETY: Exclusive scope. No managed pointer enters the panic payload.
+        let host = unsafe { &mut *host };
+        let document = host.document_handle();
+        let nodes = host.fragment_nodes(document);
+        let host = host.dom_host_mut();
+        let root = host.create_document_fragment();
+        let before = host.dom().clone();
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            nodes.parse(|| {
+                ParserFragment::build(host, root, document, |parser| {
+                    parser.start("strong", &[]);
+                    parser.text("partial");
+                    panic!("test parser interruption");
+                })
+            })
+        }));
+        assert!(result.is_err());
+        let partial = host.dom().clone();
+        let element = partial.first_child(root).unwrap();
+        assert_eq!(partial.last_child(root), Some(element));
+        assert_eq!(partial.parent_node(element), Some(root));
+        assert_eq!(partial.text_content(root).as_deref(), Some("partial"));
+        assert!(partial.parsed_fragment_children(root).is_none());
+        assert_eq!(before.first_child(root), None);
+        Ok(())
+    })
+    .unwrap();
+}
