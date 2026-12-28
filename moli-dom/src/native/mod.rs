@@ -23,6 +23,7 @@ use std::sync::Arc;
 use document::DocumentKind;
 pub use document::{
     Document, DocumentFragment, DocumentReadyState, DocumentTitleSetterTarget, DocumentType,
+    ParsedFragmentChildren,
 };
 pub use element::{
     Attribute, CustomElementState, Element, InlineStyleAttribute, SelectedFile, SvgBaseValueWrite,
@@ -38,8 +39,9 @@ pub use host::{
     DomStyleInvalidationInputs, DomStylesheetOwnerChange, DomStylesheetOwnerChangeKind,
     DomStylesheetOwnerTransitions, DomStylesheetOwnerTreeScopes, DomToolFormChange,
     DomTreeMutationEffects, LayoutTargetChange, LayoutUpdateScope, ParserFragment,
-    ScriptPrepareTrigger, ScriptPrepareTriggerKind, StylesheetCandidateTreeScopeSnapshots,
-    first_strong_text_direction, html_auto_directionality_root,
+    ParserFragmentContent, ScriptPrepareTrigger, ScriptPrepareTriggerKind,
+    StylesheetCandidateTreeScopeSnapshots, first_strong_text_direction,
+    html_auto_directionality_root,
 };
 pub use host::{
     FragmentTarget, HostElementSnapshot, LabelAssociation, ShadowRootBindingSnapshot,
@@ -70,6 +72,9 @@ struct NativeNodeStorage {
     // Includes raw mutable node access, which may change inherited HTML inputs
     // without going through a host mutation notification (e.g. form values).
     write_revision: u64,
+    // A snapshot and its source can have the same revision and different
+    // contents. Assign a store identity only when exporting a write stamp.
+    stamp_owner: Option<std::num::NonZeroU64>,
     chunks: Arc<Vec<Option<Arc<Vec<Node>>>>>,
     len: usize,
     retired: usize,
@@ -83,6 +88,7 @@ impl Clone for NativeNodeStorage {
         };
         Self {
             live: None,
+            stamp_owner: None,
             chunks,
             len: self.len,
             retired: self.retired + pending,
@@ -91,10 +97,43 @@ impl Clone for NativeNodeStorage {
     }
 }
 
+/// An insertion whose roots contain no style attributes, stylesheet owners
+/// or meta policies. This fact is only usable on the original unedited tree.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StyleFreeInsertion {
+    store: std::num::NonZeroU64,
+    revision: u64,
+}
+
+impl StyleFreeInsertion {
+    fn capture(dom: &mut NativeDom) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let store = *dom.nodes.stamp_owner.get_or_insert_with(|| {
+            let next = NEXT
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .expect("DOM storage identity exhausted");
+            std::num::NonZeroU64::new(next).unwrap()
+        });
+        Self {
+            store,
+            revision: dom.nodes.write_revision,
+        }
+    }
+
+    pub fn is_current(self, host: &DomHost) -> bool {
+        let nodes = &host.dom().nodes;
+        nodes.stamp_owner == Some(self.store)
+            && nodes.write_revision == self.revision
+            && !host.has_shadow_roots()
+    }
+}
+
 impl NativeNodeStorage {
     fn from_node(node: Node) -> Self {
         Self {
             live: None,
+            stamp_owner: None,
             write_revision: 0,
             chunks: Arc::new(vec![Some(Arc::new(vec![node]))]),
             len: 1,

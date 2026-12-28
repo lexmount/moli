@@ -148,7 +148,14 @@ impl DocumentRuntime {
         } else {
             self.node_iterator_pre_insert_remove_plan(insertion_roots, reference_child)
         };
-        let subtree_plan = self.insertion_subtree_plan(insertion_roots);
+        let subtree_plan = if let Some(fragment) = options.fragment
+            && !self.dom_host.has_shadow_roots()
+            && let Some(children) = self.dom_host.dom().parsed_fragment_children(fragment)
+        {
+            InsertionSubtreePlan::from_parser_fragment(children)
+        } else {
+            self.insertion_subtree_plan(insertion_roots)
+        };
         let image_relevant_mutation_plan = if subtree_plan.may_have_image_relevant_picture_source {
             self.image_relevant_mutation_plan_before_insert(parent, insertion_roots)
         } else {

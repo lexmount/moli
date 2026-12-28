@@ -38,6 +38,17 @@ pub(super) struct InsertionSubtreePlan {
     pub(super) details: DetailsInsertionPlan,
 }
 
+impl InsertionSubtreePlan {
+    pub(super) fn from_parser_fragment(children: moli_dom::native::ParsedFragmentChildren) -> Self {
+        // The synchronous grammar has no resource, details or select tags.
+        Self {
+            node_count: children.node_count as usize,
+            may_have_nonce: children.has_nonce,
+            ..Self::default()
+        }
+    }
+}
+
 impl DocumentRuntime {
     pub(super) fn queue_tree_insertion_resource_followups(
         &mut self,

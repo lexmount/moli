@@ -2018,6 +2018,7 @@ pub(crate) struct RuntimeMutationApplyResult {
     inline_style_attribute_csp_mutations: Vec<DomHandle>,
     inserted_meta_elements: SmallVec<[DomHandle; 1]>,
     connected_style_csp_roots: SmallVec<[DomHandle; 1]>,
+    style_free_insertion: Option<crate::dom::native::StyleFreeInsertion>,
 }
 
 /// Consumes runtime/V8 followups only after the low-level mutation function
@@ -2041,6 +2042,7 @@ pub(super) fn finish_runtime_mutation_effects(
         inline_style_attribute_csp_mutations,
         inserted_meta_elements,
         connected_style_csp_roots,
+        style_free_insertion,
     } = result;
 
     runtime.queue_devtools_dom_mutations(devtools_dom_mutations);
@@ -2062,7 +2064,14 @@ pub(super) fn finish_runtime_mutation_effects(
             host_ptr,
             inline_style_attribute_csp_mutations.into_iter(),
             &inserted_meta_elements,
-            &connected_style_csp_roots,
+            // A callback can mutate a previously plain root. Check the
+            // stamp only now and always handle explicit attribute and
+            // stylesheet-owner work, including changes to the parent.
+            if style_free_insertion.is_some_and(|s| s.is_current(&runtime.dom_host)) {
+                &[]
+            } else {
+                &connected_style_csp_roots
+            },
             &stylesheet_owner_changes,
         );
     }
@@ -2398,6 +2407,7 @@ pub(super) fn prepare_runtime_mutation_effects(
         inline_style_attribute_csp_mutations,
         inserted_meta_elements: SmallVec::from_slice(effects.tree().inserted_meta_elements()),
         connected_style_csp_roots: SmallVec::from_slice(effects.tree().connected_roots()),
+        style_free_insertion: effects.tree().style_free_insertion(),
     }
 }
 

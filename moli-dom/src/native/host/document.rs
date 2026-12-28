@@ -432,6 +432,28 @@ impl DomHost {
         }
     }
 
+    /// The fragment builder owns the still-unpublished HTML element. Its
+    /// fresh handle cannot have an old name, layout target or SVG tree scope.
+    pub(super) fn record_parser_fragment_element(
+        &mut self,
+        handle: DomHandle,
+        element: &Element,
+        named: bool,
+    ) {
+        debug_assert_eq!(handle.index(), self.dom.len());
+        self.element_query_index
+            .get_mut()
+            .record_materialized(handle, element);
+        if named {
+            if let Some(index) = self.id_index.get_mut() {
+                Self::update_named_element_index(index, handle, element.id());
+            }
+            if let Some(index) = self.name_index.get_mut() {
+                Self::update_named_element_index(index, handle, element.name_attribute());
+            }
+        }
+    }
+
     fn update_named_element_index(
         index: &mut NamedElementIndex,
         handle: DomHandle,
@@ -1874,55 +1896,30 @@ impl DomHost {
         let mut shadow_hosts = Vec::new();
         // Publishing tool registrations mutates the host. Finish the borrowed walk first.
         let mut forms = Vec::new();
-        {
-            // Preserve the existing order (last child first, then template
-            // contents). Keep one pending record inline for short chains.
-            let mut roots = self.dom.root_refs(roots).map(|root| (root, true));
-            let has_shadows = self.has_shadow_roots();
-            let mut stack = Vec::new();
-            let mut next = None;
-            while let Some((cursor, record_candidates)) =
-                next.take().or_else(|| stack.pop()).or_else(|| roots.next())
-            {
-                let node = cursor.value();
-                if !node.can_have_children() {
-                    continue;
+        let has_shadows = self.has_shadow_roots();
+        for (cursor, record_candidates) in self.insertion_subtrees_last_child_first(roots) {
+            let Some(element) = cursor.value().as_element() else {
+                continue;
+            };
+            let handle = cursor.id();
+            if record_candidates {
+                if element.is_html_element("meta") {
+                    effects.record_inserted_meta(handle);
                 }
-                let handle = cursor.id();
-                if let Some(element) = node.as_element() {
-                    if record_candidates {
-                        if element.is_html_element("meta") {
-                            effects.record_inserted_meta(handle);
-                        }
-                        if element.is_html_form() {
-                            forms.push(handle);
-                        }
-                        if record_names {
-                            self.record_named_index_element(handle, element);
-                        }
-                        self.record_child_browsing_context_host_candidate_if_needed(
-                            handle,
-                            element.local_name(),
-                            element.namespace(),
-                        );
-                    }
-                    if has_shadows && self.shadow_root_handle(handle).is_some() {
-                        shadow_hosts.push(handle);
-                    }
-                    if element.template_contents().is_some()
-                        && let Some(contents) = self.dom.template_contents_fragment(handle)
-                    {
-                        next = self
-                            .dom
-                            .node_ref(contents)
-                            .map(|contents| (contents, false));
-                    }
+                if record_names {
+                    self.record_named_index_element(handle, element);
                 }
-                for child in cursor.children() {
-                    if let Some(pending) = next.replace((child, record_candidates)) {
-                        stack.push(pending);
-                    }
+                self.record_child_browsing_context_host_candidate_if_needed(
+                    handle,
+                    element.local_name(),
+                    element.namespace(),
+                );
+                if element.is_html_form() {
+                    forms.push(handle);
                 }
+            }
+            if has_shadows && self.shadow_root_handle(handle).is_some() {
+                shadow_hosts.push(handle);
             }
         }
         for handle in forms {

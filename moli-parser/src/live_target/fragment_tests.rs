@@ -316,3 +316,123 @@ fn fragments_preserve_feff_in_text_and_attributes_across_tokenizer_feeds() {
         check(&format!("{prefix}{value}\u{feff}y\">z</span>"));
     }
 }
+
+#[test]
+fn fragment_tag_case_folds_only_ascii_source_names() {
+    for (context, input) in [
+        (
+            "div",
+            "<DIV><sPaN id='present' title='MiXeD 字K'>🙂</SPAN><Br></dIv>",
+        ),
+        ("div", "<span>first</SPAN><SPAN>last</span>"),
+        ("div", "<SeCtIoN><H2>title</h2><HR><WbR><P>π</p></SECTION>"),
+        ("ul", "<LI><Ol><lI>nested</LI></oL></li>\n<Li>other</lI>"),
+        (
+            "div",
+            "<BlOcKqUoTe><FIGCAPTION>text</figcaption></blockquote>",
+        ),
+    ] {
+        compare(context, input, false, true);
+    }
+    for (context, input) in [
+        ("div", "<SPaN>ok</span><P><DIV>closes p</div></p>"),
+        ("div", "<P><H1>also closes p</H1></P>"),
+        ("div", "<LI><div><Li>x</lI></div></LI>"),
+        ("div", "<SPaN>ok</span><DIV>late mismatch</Di>"),
+        ("div", "<DIV><SPAN>crossed</DIV></SPAN>"),
+        ("div", "<DIV>ok</DIV><SpAN CLASS='Mixed'>attrs</SPAN>"),
+        ("div", "<DIV id='first' ID='second'></DIV>"),
+        ("div", "<SPAN is='x-test'>custom</SPAN>"),
+        ("div", "<SPAN ONCLICK='f()'>event</SPAN>"),
+        ("div", "<SCRIPT>0</script>"),
+        ("div", "<SΡAN>Greek rho</SΡAN>"),
+        ("div", "<KBD>Kelvin sign</KBD>"),
+        ("div", "<DIVISIONANDMORETEXT></DIVISIONANDMORETEXT>"),
+        ("DIV", "<SPAN>noncanonical context</SPAN>"),
+        ("form-child", "<OUTPUT>form</OUTPUT>"),
+        ("svg-div", "<SPaN>foreign</span>"),
+    ] {
+        compare(context, input, false, false);
+    }
+}
+
+#[test]
+fn complete_text_references_match_html5ever_without_retokenizing_the_result() {
+    for input in [
+        "before&#65;<span>π&#128578;&#x1F331;&#X4e2d;🙂</span>after",
+        "<p>&lt;span&gt;&nbsp;&notin;&NotEqualTilde;&fjlig;&AMP;</p>",
+        "<p>&#38;amp; &#x3C;i&#x3E; &amp;lt; &amp;amp;</p>",
+        "<p>&Tab;&NewLine;&#xfeff;&CounterClockwiseContourIntegral;</p>",
+        "<span id='present'>a&amp;b</span>plain<br>before&#39;after",
+        "<section>no refs<p>&quot;quoted&quot;</p><p>plain</p>end&amp;</section>",
+    ] {
+        compare("div", input, false, true);
+    }
+    let prefix = "x".repeat(crate::STREAM_CHUNK_BYTES - 4);
+    compare("div", &format!("{prefix}&#x1f642;𠮷&amp;字"), false, true);
+}
+
+#[test]
+fn ambiguous_text_references_fall_back_before_any_fragment_allocation() {
+    for body in [
+        "&amp",
+        "&ampB",
+        "&notit;",
+        "&missing;",
+        "&#;",
+        "&#x;",
+        "&#-1;",
+        "&#+1;",
+        "&#x+41;",
+        "&#xg;",
+        "&#0;",
+        "&#128;",
+        "&#13;",
+        "&#xD800;",
+        "&#xDFFF;",
+        "&#x110000;",
+        "&#xFDD0;",
+        "&#x1FFFE;",
+        "&#x10FFFF;",
+        "&#99999999999999999999;",
+        "&amp;\r\n",
+        "&amp;\0",
+        "&amp;&bad;",
+        "&&amp;",
+        "&amp;𠮷&",
+        "&123456789012345678901234567890𠮷;",
+    ] {
+        compare(
+            "div",
+            &format!("<span>ok</span><p>{body}</p>"),
+            false,
+            false,
+        );
+    }
+    compare("div", "<span title='a&amp;b'>x&amp;y</span>", false, false);
+    compare(
+        "div",
+        "<span>ok</span><p onclick='x()'>&amp;</p>",
+        false,
+        false,
+    );
+    compare("ul", "<li>x</li>&nbsp;<li>y</li>", false, false);
+    compare("textarea", "<b>raw&amp;</b>", false, false);
+}
+
+#[test]
+fn mixed_case_tags_and_references_share_the_same_preflight() {
+    compare(
+        "div",
+        "<SPAN id='present'>&#65;&amp;&#x1F331;&NotEqualTilde;</sPaN>",
+        false,
+        true,
+    );
+    compare("div", "<SPAN>&amp;</span><P>&notit;</p>", false, false);
+    compare(
+        "div",
+        "<SPAN>ok&amp;</span><P><Div>implicit close</div></P>",
+        false,
+        false,
+    );
+}

@@ -1,18 +1,120 @@
 use super::super::Document;
 use super::*;
-use crate::native::{Attribute, NodeFlags, NodeRef, Text};
+use crate::native::oilpan::FragmentCursor;
+use crate::native::{Attribute, NodeFlags, NodeRef, ParsedFragmentChildren, Text};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ParserFragmentContent {
+    Flow,
+    Phrasing,
+    List,
+    Void,
+}
+
+// Both the source and its context must use ordinary HTML insertion rules.
+// A list resets list-item scope. Phrasing containers cannot open blocks that
+// would implicitly close a paragraph or disrupt an active formatting element.
+impl ParserFragmentContent {
+    /// Source tokens fold ASCII case. A DOM context's local name must still
+    /// match exactly, so context validation continues to use `for_tag`.
+    #[inline]
+    pub fn for_start_tag<'a>(name: &'a str, scratch: &'a mut [u8; 16]) -> Option<(&'a str, Self)> {
+        if let Some(content) = Self::for_tag(name) {
+            return Some((name, content));
+        }
+        // All supported names fit in this buffer. Longer or non-ASCII
+        // spellings are left to the ordinary tokenizer.
+        let folded = scratch.get_mut(..name.len())?;
+        folded.copy_from_slice(name.as_bytes());
+        folded.make_ascii_lowercase();
+        let lower = std::str::from_utf8(folded).ok()?;
+        Some((lower, Self::for_tag(lower)?))
+    }
+
+    pub fn for_tag(name: &str) -> Option<Self> {
+        Some(match name {
+            "address" | "article" | "aside" | "blockquote" | "div" | "figcaption" | "figure"
+            | "footer" | "header" | "li" | "main" | "nav" | "section" => Self::Flow,
+            "ol" | "ul" => Self::List,
+            "abbr" | "b" | "bdi" | "bdo" | "cite" | "code" | "data" | "dfn" | "em" | "i"
+            | "kbd" | "label" | "mark" | "output" | "q" | "s" | "samp" | "small" | "span"
+            | "strong" | "sub" | "sup" | "time" | "u" | "var" | "p" | "h1" | "h2" | "h3" | "h4"
+            | "h5" | "h6" => Self::Phrasing,
+            "br" | "wbr" | "hr" => Self::Void,
+            _ => return None,
+        })
+    }
+}
 
 /// A single synchronous build of a fresh, unpublished fragment. Only this
-/// builder can modify the tree until it drops. Its stack can contain only
-/// the staging root and elements freshly allocated in the same document.
+/// builder can modify the tree until it drops. The open element chain
+/// itself serves as the parser stack in both storage implementations.
 pub struct ParserFragment<'a> {
     host: &'a mut DomHost,
     document: DomHandle,
-    parents: Vec<DomHandle>,
+    cursor: InsertionPoint<'a>,
+    children: &'a mut ParsedFragmentChildren,
 }
 
-impl<'a> ParserFragment<'a> {
-    pub fn new(host: &'a mut DomHost, root: DomHandle, document: DomHandle) -> Option<Self> {
+enum InsertionPoint<'a> {
+    Local(DomHandle),
+    Traced {
+        cursor: &'a mut dyn FragmentCursor,
+        root: DomHandle,
+        first: usize,
+    },
+}
+
+impl ParserFragment<'_> {
+    pub fn build(
+        host: &mut DomHost,
+        root: DomHandle,
+        document: DomHandle,
+        build: impl FnOnce(&mut ParserFragment<'_>),
+    ) -> bool {
+        if Self::validate(host, root, document).is_none() {
+            return false;
+        }
+        let mut children = ParsedFragmentChildren::default();
+        if let Some(owner) = host.dom.edit_owner() {
+            let first = host.dom.len();
+            let mut build = Some(build);
+            owner.build_fragment(root, &mut |cursor| {
+                let build = build.take().expect("single fragment construction");
+                build(&mut ParserFragment {
+                    host,
+                    document,
+                    cursor: InsertionPoint::Traced {
+                        cursor,
+                        root,
+                        first,
+                    },
+                    children: &mut children,
+                });
+            });
+            debug_assert!(build.is_none());
+        } else {
+            build(&mut ParserFragment {
+                host,
+                document,
+                cursor: InsertionPoint::Local(root),
+                children: &mut children,
+            });
+        }
+        if children.node_count != 0 {
+            host.dom.finish_parser_fragment(root, children);
+        }
+        true
+    }
+
+    /// Capture only owned values while a test still has an open element.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn snapshot_for_test(&self) -> crate::native::NativeDom {
+        self.host.dom.clone()
+    }
+
+    fn validate(host: &DomHost, root: DomHandle, document: DomHandle) -> Option<()> {
         let cursor = host.dom.node_ref(root)?;
         let node = cursor.value();
         if node.as_document_fragment()?.host().is_some()
@@ -35,74 +137,92 @@ impl<'a> ParserFragment<'a> {
         {
             return None;
         }
-        let mut parents = Vec::with_capacity(8);
-        parents.push(root);
-        Some(Self {
-            host,
-            document,
-            parents,
-        })
+        Some(())
     }
 
-    fn parent(&self) -> DomHandle {
-        *self.parents.last().expect("fragment root")
-    }
-
-    fn append_new(&mut self, data: NodeData, parser_created: bool) -> DomHandle {
+    fn append_new(&mut self, data: NodeData, parser_created: bool, descend: bool) {
         let id = NativeNodeId::new(self.host.dom.len());
         let mut flags = NodeFlags::new(false);
         flags.set_parser_created(parser_created);
         let child = Node::new(id, None, Some(self.document), flags, data);
-        self.host
-            .dom
-            .append_new_fragment_child(self.parent(), child);
-        id
+        match &mut self.cursor {
+            InsertionPoint::Traced {
+                cursor,
+                root,
+                first,
+            } => {
+                cursor.append_new(child, descend);
+                self.host.dom.record_fragment_allocation(id, *root, *first);
+            }
+            InsertionPoint::Local(parent) => {
+                self.host.dom.nodes.push(child);
+                self.host.dom.link_child_before(*parent, id, None);
+                if descend {
+                    *parent = id;
+                }
+            }
+        }
     }
 
     /// For ordinary HTML tokens only. The full parser owns templates,
     /// scripts, stylesheet completion, form association and callbacks.
-    pub fn start(&mut self, name: html5ever::LocalName, attrs: &[(&str, &str)], void: bool) {
-        let name = html5ever::QualName::new(None, html5ever::ns!(html), name);
+    pub fn start(&mut self, name: &str, attrs: &[(&str, &str)]) {
+        let mut scratch = [0; 16];
+        let (name, content) =
+            ParserFragmentContent::for_start_tag(name, &mut scratch).expect("preflighted HTML tag");
+        let void = content == ParserFragmentContent::Void;
+        self.children.node_count += 1;
+        for &(name, _) in attrs {
+            self.children.has_ids |= name == "id";
+            self.children.has_nonce |= name == "nonce";
+            self.children.has_style |= name.eq_ignore_ascii_case("style");
+        }
+        let name = html5ever::QualName::new(None, html5ever::ns!(html), name.into());
         let mut element = Element::parser_token(name);
         assert!(!element.begin_parsing_children() && !element.is_html_element("template"));
-        let child = if !attrs.is_empty()
-            || self
-                .host
-                .element_query_index
-                .get_mut()
-                .records_element(&element)
-            || is_html_frame_owner_candidate(element.local_name(), element.namespace())
-        {
-            // Keep index registration and attribute repair before insertion.
-            let child = self
-                .host
-                .allocate_element_for_document(self.document, element, true);
-            if !attrs.is_empty() {
-                self.host.add_parser_attributes(
-                    child,
-                    attrs
-                        .iter()
-                        .map(|&(name, value)| Attribute::html_token(name, value)),
-                );
-            }
-            self.host.dom.link_child_before(self.parent(), child, None);
-            child
+        debug_assert!(!is_html_frame_owner_candidate(
+            element.local_name(),
+            element.namespace()
+        ));
+
+        // The checked grammar excludes frame owners, base, meta, scripts
+        // and templates. Finish the same parser attribute repair on the
+        // owned value so even indexed tokens use the fresh-node splice.
+        let changes = if attrs.is_empty() {
+            ParserAttributeChanges::default()
         } else {
-            self.append_new(NodeData::Element(element), true)
+            ParserAttributeChanges::apply(
+                &mut element,
+                attrs
+                    .iter()
+                    .map(|&(name, value)| Attribute::html_token(name, value)),
+            )
         };
-        if !void {
-            self.parents.push(child);
+        debug_assert!(!changes.base && !changes.referrer && !changes.csp);
+        let child = NativeNodeId::new(self.host.dom.len());
+        self.host
+            .record_parser_fragment_element(child, &element, changes.named);
+        self.append_new(NodeData::Element(element), true, !void);
+        if changes.changed {
+            // Attribute repair invalidates live queries once per token.
+            // This tree is disconnected, so there is no layout target.
+            self.host.record_mutation(MutationScope::QueryState, []);
         }
     }
 
     pub fn end(&mut self) {
-        assert!(self.parents.len() > 1);
-        self.parents.pop();
+        match &mut self.cursor {
+            InsertionPoint::Traced { cursor, .. } => cursor.ascend(),
+            InsertionPoint::Local(parent) => {
+                *parent = self.host.dom.parent_node(*parent).expect("open element");
+            }
+        }
     }
 
     /// The scanner emits a single run per insertion point.
     pub fn text(&mut self, data: &str) {
-        self.append_new(NodeData::Text(Text::from(data)), false);
+        self.children.node_count += 1;
+        self.append_new(NodeData::Text(Text::from(data)), false, false);
     }
 }
 
@@ -403,53 +523,65 @@ impl DomHost {
             return;
         };
 
-        let is_base_element = element.is_html_element("base");
-        let mut changed = false;
-        let mut named_index_changed = false;
-        let mut base_state_changed = false;
-        let mut referrer_attribute_changed = false;
-        let mut csp_attribute_changed = false;
-        let token_attribute_count = attrs.len();
-        for attribute in attrs {
-            let Some(attribute) =
-                element.add_parser_attribute_if_missing(attribute, token_attribute_count)
-            else {
-                continue;
-            };
-            changed = true;
-            named_index_changed |= attribute.local_name().eq_ignore_ascii_case("id")
-                || attribute.local_name().eq_ignore_ascii_case("name");
-            base_state_changed |= is_base_element
-                && attribute.namespace().is_empty()
-                && matches!(attribute.local_name(), "href" | "target");
-            csp_attribute_changed |=
-                attribute.namespace().is_empty() && attribute.local_name() == "http-equiv";
-            referrer_attribute_changed |= attribute.namespace().is_empty()
-                && matches!(attribute.local_name(), "name" | "content");
-        }
-        changed |= element.resanitize_input_value_after_parser_attributes();
-        changed |= element.mark_undefined_custom_element_candidate_from_identity();
-
-        if changed {
+        let changes = ParserAttributeChanges::apply(element, attrs);
+        if changes.changed {
             if element.is_html_form() {
                 self.refresh_tool_form_candidate(node_id);
             }
-            if named_index_changed {
+            if changes.named {
                 // Parser attribute repair bypasses the public setAttribute
                 // helpers, so publish any newly introduced named candidate here.
                 self.record_named_index_candidate(node_id);
             }
-            if base_state_changed {
+            if changes.base {
                 self.dom.process_base_element_for_node(node_id);
             }
-            if referrer_attribute_changed {
+            if changes.referrer {
                 self.dom.process_meta_referrer(node_id);
             }
-            if csp_attribute_changed {
+            if changes.csp {
                 self.dom.note_meta_csp_candidate(node_id);
             }
             self.record_mutation(MutationScope::QueryState, [node_id]);
         }
+    }
+}
+
+#[derive(Default)]
+struct ParserAttributeChanges {
+    changed: bool,
+    named: bool,
+    base: bool,
+    referrer: bool,
+    csp: bool,
+}
+
+impl ParserAttributeChanges {
+    fn apply(element: &mut Element, attrs: impl ExactSizeIterator<Item = Attribute>) -> Self {
+        let mut changes = Self::default();
+        let is_base = element.is_html_element("base");
+        let is_meta = element.is_html_element("meta");
+        let count = attrs.len();
+        for attribute in attrs {
+            let Some(attribute) = element.add_parser_attribute_if_missing(attribute, count) else {
+                continue;
+            };
+            changes.changed = true;
+            changes.named |= attribute.local_name().eq_ignore_ascii_case("id")
+                || attribute.local_name().eq_ignore_ascii_case("name");
+            changes.base |= is_base
+                && attribute.namespace().is_empty()
+                && matches!(attribute.local_name(), "href" | "target");
+            changes.csp |= is_meta
+                && attribute.namespace().is_empty()
+                && attribute.local_name() == "http-equiv";
+            changes.referrer |= is_meta
+                && attribute.namespace().is_empty()
+                && matches!(attribute.local_name(), "name" | "content");
+        }
+        changes.changed |= element.resanitize_input_value_after_parser_attributes();
+        changes.changed |= element.mark_undefined_custom_element_candidate_from_identity();
+        changes
     }
 }
 
@@ -485,6 +617,188 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_fragment_transfer_keeps_early_and_late_indexes() {
+        for early in [false, true] {
+            let mut host = test_host();
+            let document = host.document_handle();
+            let target = host.create_element("div");
+            let fragment = host.create_document_fragment();
+            assert!(host.append_child(document, target));
+            let ns = "http://www.w3.org/1999/xhtml";
+            let warm = |host: &DomHost| {
+                assert_eq!(host.element_handle_by_id("row"), None);
+                assert_eq!(host.element_handle_by_name("part"), None);
+                assert!(
+                    host.elements_by_tag_name_ns(document, Some(ns), "b", false)
+                        .is_empty()
+                );
+            };
+            if early {
+                warm(&host);
+            }
+            assert!(ParserFragment::build(
+                &mut host,
+                fragment,
+                document,
+                |builder| {
+                    builder.start("li", &[("id", "row")]);
+                    builder.start("b", &[]);
+                    builder.start("i", &[("name", "part")]);
+                    builder.end();
+                    builder.end();
+                    builder.end();
+                }
+            ));
+            let row = host.first_child(fragment).unwrap();
+            let bold = host.first_child(row).unwrap();
+            let item = host.first_child(bold).unwrap();
+            if !early {
+                warm(&host);
+            }
+            assert!(host.dom.parsed_fragment_children(fragment).is_some());
+            assert!(host.append_child_effects(target, fragment).did_change());
+            assert_eq!(host.element_handle_by_id("row"), Some(row));
+            assert_eq!(host.element_handle_by_name("part"), Some(item));
+            assert_eq!(
+                host.elements_by_tag_name_ns(document, Some(ns), "b", false),
+                [bold]
+            );
+            assert!(host.remove_child(target, row));
+            warm(&host);
+        }
+    }
+
+    #[test]
+    fn plain_insertion_requires_every_descendant_to_be_style_free() {
+        for tag in ["style", "link", "meta", "span", "b"] {
+            let mut host = test_host();
+            let target = host.create_element("section");
+            let root = host.create_element("div");
+            let item = host.create_element(tag);
+            if tag == "span" {
+                assert!(host.set_attribute(item, "style", "color:red"));
+            }
+            assert!(host.append_child(root, item));
+            let effects = host.append_child_effects(target, root);
+            assert_eq!(effects.tree().style_free_insertion().is_some(), tag == "b");
+            let roots = effects.tree().inserted_style_and_metadata_roots(&host);
+            assert_eq!(roots.is_empty(), tag == "b");
+            assert!(host.set_attribute(root, "style", "color:green"));
+            assert_eq!(
+                effects.tree().inserted_style_and_metadata_roots(&host),
+                &[root]
+            );
+        }
+    }
+
+    #[test]
+    fn plain_fragment_style_summary_only_covers_the_original_unedited_insertion() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let target = host.create_element("div");
+        let fragment = host.create_document_fragment();
+        assert!(host.append_child(document, target));
+        for styled in [true, false] {
+            assert!(ParserFragment::build(
+                &mut host,
+                fragment,
+                document,
+                |builder| {
+                    builder.start("li", &[]);
+                    let attrs: &[(&str, &str)] = if styled { &[("style", "")] } else { &[] };
+                    builder.start("i", attrs);
+                    builder.end();
+                    builder.end();
+                }
+            ));
+            let root = host.first_child(fragment).unwrap();
+            let effects = host.append_child_effects(target, fragment);
+            let mut merged = crate::native::DomMutationEffects::default();
+            merged.merge(effects.clone());
+            assert!(effects.did_change());
+            if styled {
+                assert!(merged.tree().style_free_insertion().is_none());
+                continue;
+            }
+            let proof = merged.tree().style_free_insertion().unwrap();
+            assert!(proof.is_current(&host));
+            assert!(!proof.is_current(&host.clone()));
+            merged.merge(effects);
+            assert!(merged.tree().style_free_insertion().is_none());
+            let version = host.dom_version();
+            host.node_mut(root).unwrap();
+            assert_eq!(host.dom_version(), version);
+            assert!(!proof.is_current(&host));
+        }
+    }
+
+    #[test]
+    fn parsed_children_expire_on_node_writes_and_fragment_reuse() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let fragment = host.create_document_fragment();
+        let target = host.create_element("div");
+        assert!(ParserFragment::build(
+            &mut host,
+            fragment,
+            document,
+            |builder| {
+                builder.start("li", &[("id", "first")]);
+                builder.start("i", &[("nonce", "n")]);
+                builder.text("value");
+                builder.end();
+                builder.end();
+            }
+        ));
+        let info = host.dom.parsed_fragment_children(fragment).unwrap();
+        assert_eq!(info.node_count, 3);
+        assert!(info.has_ids && info.has_nonce);
+        let first = host.first_child(fragment).unwrap();
+        assert!(host.set_attribute(first, "class", "changed"));
+        assert!(host.dom.parsed_fragment_children(fragment).is_none());
+        assert!(host.append_child(target, fragment));
+        assert_eq!(host.first_child(target), Some(first));
+
+        assert!(ParserFragment::build(
+            &mut host,
+            fragment,
+            document,
+            |builder| {
+                builder.text("another");
+            }
+        ));
+        let info = host.dom.parsed_fragment_children(fragment).unwrap();
+        assert_eq!(info.node_count, 1);
+        assert!(!info.has_ids && !info.has_nonce);
+        assert!(host.append_child(target, fragment));
+        assert!(host.dom.parsed_fragment_children(fragment).is_none());
+        assert!(host.first_child(fragment).is_none());
+    }
+
+    #[test]
+    fn silent_splice_invalidates_parsed_children_without_a_host_notification() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let fragment = host.create_document_fragment();
+        let late = host.create_element("img");
+        assert!(ParserFragment::build(
+            &mut host,
+            fragment,
+            document,
+            |builder| {
+                builder.start("div", &[]);
+                builder.end();
+            }
+        ));
+        let revision = host.dom_version();
+        let first = host.first_child(fragment).unwrap();
+        assert!(host.dom.parsed_fragment_children(fragment).is_some());
+        assert!(host.append_detached_parser_child(first, late));
+        assert_eq!(revision, host.dom_version());
+        assert!(host.dom.parsed_fragment_children(fragment).is_none());
+    }
+
+    #[test]
     fn parser_fragment_requires_an_empty_unhosted_html_fragment_with_matching_owner() {
         let mut host = test_host();
         let document = host.document_handle();
@@ -497,14 +811,14 @@ mod tests {
         let template = host.create_element("template");
         let contents = host.parser_template_contents_handle(template).unwrap();
         let inert = host.owner_document_handle(contents).unwrap();
-        assert!(ParserFragment::new(&mut host, owner, document).is_none());
-        assert!(ParserFragment::new(&mut host, shadow, document).is_none());
-        assert!(ParserFragment::new(&mut host, contents, inert).is_none());
-        assert!(ParserFragment::new(&mut host, xml_fragment, xml).is_none());
-        assert!(ParserFragment::new(&mut host, fragment, other).is_none());
-        assert!(ParserFragment::new(&mut host, fragment, document).is_some());
+        assert!(ParserFragment::validate(&host, owner, document).is_none());
+        assert!(ParserFragment::validate(&host, shadow, document).is_none());
+        assert!(ParserFragment::validate(&host, contents, inert).is_none());
+        assert!(ParserFragment::validate(&host, xml_fragment, xml).is_none());
+        assert!(ParserFragment::validate(&host, fragment, other).is_none());
+        assert!(ParserFragment::validate(&host, fragment, document).is_some());
         assert!(host.append_child(fragment, owner));
-        assert!(ParserFragment::new(&mut host, fragment, document).is_none());
+        assert!(ParserFragment::validate(&host, fragment, document).is_none());
     }
 
     #[test]
@@ -849,6 +1163,76 @@ mod tests {
                 .and_then(Node::as_element)
                 .map(|element| element.custom_element_state()),
             Some(CustomElementState::Undefined)
+        );
+    }
+
+    #[test]
+    fn fragment_tokens_update_materialized_indexes_before_exposure() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let fragment = host.create_document_fragment();
+        let ns = Some("http://www.w3.org/1999/xhtml");
+        assert!(host.element_handle_by_id("a").is_none());
+        assert!(host.element_handle_by_name("group").is_none());
+        assert!(
+            host.elements_by_tag_name_ns(fragment, ns, "span", false)
+                .is_empty()
+        );
+        assert!(
+            host.cached_elements_by_tag_name_in_html_document(fragment, "span", false, true)
+                .is_empty()
+        );
+        let before = (host.dom_version(), host.query_version());
+        assert!(ParserFragment::build(
+            &mut host,
+            fragment,
+            document,
+            |builder| {
+                for id in ["a", "b"] {
+                    builder.start(
+                        "span",
+                        &[
+                            ("id", id),
+                            ("name", "group"),
+                            ("class", "x y"),
+                            ("nonce", "n"),
+                        ],
+                    );
+                    builder.end();
+                }
+            }
+        ));
+        assert_eq!(
+            (host.dom_version(), host.query_version()),
+            (before.0 + 2, before.1 + 2)
+        );
+        let first = host.first_child(fragment).unwrap();
+        let second = host.next_sibling(first).unwrap();
+        let expected = [first, second];
+        assert!(host.element_handle_by_id("a").is_none());
+        assert_eq!(
+            host.element_handles_by_id_or_name_matching_in_subtree(fragment, "a", |_| false),
+            [first]
+        );
+        assert_eq!(
+            host.element_handles_by_id_or_name_matching_in_subtree(fragment, "group", |_| true),
+            expected
+        );
+        assert_eq!(host.elements_by_class_name(fragment, "y", false), expected);
+        assert_eq!(
+            host.elements_by_tag_name_ns(fragment, ns, "span", false),
+            expected
+        );
+        assert_eq!(
+            host.cached_elements_by_tag_name_in_html_document(fragment, "span", false, true),
+            expected
+        );
+        assert_eq!(host.get_attribute(second, "nonce").as_deref(), Some("n"));
+        assert!(host.set_attribute(first, "id", "c"));
+        assert!(!host.has_element_with_named_item_key("a"));
+        assert_eq!(
+            host.element_handles_by_id_or_name_matching_in_subtree(fragment, "c", |_| false),
+            [first]
         );
     }
 

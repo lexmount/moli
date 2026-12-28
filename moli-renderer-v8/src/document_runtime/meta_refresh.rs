@@ -147,7 +147,7 @@ pub(super) fn meta_refresh_navigations_from_mutation(
     let roots = if effects.tree().inserted_meta_elements().is_empty() {
         &[][..]
     } else {
-        effects.tree().connected_roots()
+        effects.tree().inserted_style_and_metadata_roots(dom_host)
     };
     for root in dom_host.dom().root_refs(roots) {
         // Tree insertions include detached fragments. The final navigation

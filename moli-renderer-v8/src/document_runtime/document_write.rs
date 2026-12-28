@@ -735,29 +735,46 @@ impl DocumentRuntime {
                 )
             })
         });
-        // The parser already linked the final roots into this detached
-        // fragment. Save the next sibling before filtering a frameset child.
-        let mut next = self.dom_host().first_child(fragment);
-        while let Some(child) = next {
-            next = self.dom_host().next_sibling(child);
-            if is_frameset_context && self.dom_host().is_html_element_named(child, "template") {
-                let _ = self.dom_host_mut().remove_child(fragment, child);
-                continue;
+        let ordinary = self
+            .dom_host()
+            .dom()
+            .parsed_fragment_children(fragment)
+            .is_some();
+        // Ordinary roots inherit the document registry from this fresh
+        // fragment. A scoped or null context can require explicit bindings.
+        // Scripts and framesets always use the full tree builder.
+        if !ordinary
+            || registry_association
+                != unsafe { &*host_ptr }
+                    .default_custom_element_registry_association_for_document(document_handle)
+        {
+            // The parser already linked the final roots into this detached
+            // fragment. Save the next sibling before filtering a frameset child.
+            let mut next = self.dom_host().first_child(fragment);
+            while let Some(child) = next {
+                next = self.dom_host().next_sibling(child);
+                if is_frameset_context && self.dom_host().is_html_element_named(child, "template") {
+                    let _ = self.dom_host_mut().remove_child(fragment, child);
+                    continue;
+                }
+                self.set_fragment_root_custom_element_registry_association(
+                    host_ptr,
+                    child,
+                    registry_association,
+                );
+                if !ordinary {
+                    self.dom_host_mut()
+                        .set_subtree_script_already_started(child, scripts_already_started);
+                }
             }
-            self.set_fragment_root_custom_element_registry_association(
-                host_ptr,
-                child,
-                registry_association,
-            );
-            self.dom_host_mut()
-                .set_subtree_script_already_started(child, scripts_already_started);
         }
         custom_elements::apply_parser_created_null_registry_associations(
             host_ptr,
             &finish_signals.parser_created_null_registry_elements,
         );
-        if custom_element_upgrade_timing
-            == HtmlFragmentCustomElementUpgradeTiming::InReturnedFragment
+        if !ordinary
+            && custom_element_upgrade_timing
+                == HtmlFragmentCustomElementUpgradeTiming::InReturnedFragment
         {
             // Constructors can move siblings. Snapshot the upgrade order
             // only for callers that upgrade before returning the fragment.

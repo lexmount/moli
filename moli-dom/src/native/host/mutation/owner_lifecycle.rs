@@ -66,6 +66,64 @@ impl OwnerLifecycleTraversal {
     }
 }
 
+/// Only a synchronous, validated splice may consume this result. A move
+/// that was already inspected with the removal facts should not need a
+/// second walk of the same light descendants to establish eligibility.
+#[derive(Clone, Copy, Default)]
+pub(super) enum Relink {
+    #[default]
+    Unchecked,
+    Retarget,
+    Unchanged {
+        document: NativeNodeId,
+        connected: bool,
+    },
+}
+
+impl Relink {
+    pub(super) fn observe(&mut self, node: &Node) {
+        match *self {
+            Self::Retarget => return,
+            Self::Unchecked => {
+                if let Some(document) = node.owner_document() {
+                    *self = Self::Unchanged {
+                        document,
+                        connected: node.is_connected(),
+                    };
+                } else {
+                    *self = Self::Retarget;
+                }
+            }
+            Self::Unchanged { .. } => {}
+        }
+        if let Self::Unchanged {
+            document,
+            connected,
+        } = *self
+            && !NativeDom::can_relink_node(node, document, connected)
+        {
+            *self = Self::Retarget;
+        }
+    }
+
+    fn permits(
+        self,
+        dom: &NativeDom,
+        root: NativeNodeId,
+        document: NativeNodeId,
+        connected: bool,
+    ) -> bool {
+        match self {
+            Self::Unchecked => dom.can_relink_in_document(root, document, connected),
+            Self::Retarget => false,
+            Self::Unchanged {
+                document: previous,
+                connected: was_connected,
+            } => previous == document && was_connected == connected,
+        }
+    }
+}
+
 impl NativeDom {
     pub(super) fn update_top_layer(
         &mut self,
@@ -99,28 +157,24 @@ impl NativeDom {
         child: NativeNodeId,
         reference_child: Option<NativeNodeId>,
     ) -> Option<StylesheetCandidateChanges> {
-        self.insert_before_with_stylesheet_candidate_changes_and_registration(
-            parent,
-            child,
-            reference_child,
-            true,
-            false,
-        )
-        .map(|changes| changes.stylesheet_candidates)
+        self.insert_before_with_relink(parent, child, reference_child, false, Relink::Unchecked)
     }
 
-    pub(crate) fn insert_before_preserving_state_with_stylesheet_candidate_changes(
+    pub(super) fn insert_before_with_relink(
         &mut self,
         parent: NativeNodeId,
         child: NativeNodeId,
         reference_child: Option<NativeNodeId>,
+        is_atomic_move: bool,
+        relink: Relink,
     ) -> Option<StylesheetCandidateChanges> {
         self.insert_before_with_stylesheet_candidate_changes_and_registration(
             parent,
             child,
             reference_child,
             true,
-            true,
+            is_atomic_move,
+            relink,
         )
         .map(|changes| changes.stylesheet_candidates)
     }
@@ -152,11 +206,15 @@ impl NativeDom {
             && self
                 .stylesheet_candidate_tree_scope_for_ref(parent_ref)
                 .is_none()
-            && self.light_subtree_nodes(fragment, false).all(|node| {
-                !node.is_connected()
-                    && !node.flags().in_document_tree()
-                    && node.owner_document() == owner
-            });
+            && ((self.parsed_fragment_children(fragment).is_some()
+                && self
+                    .node(fragment)
+                    .is_some_and(|node| node.owner_document() == owner))
+                || self.light_subtree_nodes(fragment, false).all(|node| {
+                    !node.is_connected()
+                        && !node.flags().in_document_tree()
+                        && node.owner_document() == owner
+                }));
         self.splice_fragment(parent, fragment, roots, reference);
         if unchanged {
             return OwnerLifecycleChanges::default();
@@ -173,6 +231,7 @@ impl NativeDom {
         mut reference_child: Option<NativeNodeId>,
         commit_candidate_registration: bool,
         is_atomic_move: bool,
+        relink: Relink,
     ) -> Option<OwnerLifecycleChanges> {
         let parent_ref = self.node_ref(parent)?;
         let parent_type = parent_ref.value().node_type();
@@ -227,6 +286,7 @@ impl NativeDom {
                         reference_child,
                         false,
                         is_atomic_move,
+                        Relink::Unchecked,
                     ));
                 }
                 changes
@@ -255,6 +315,7 @@ impl NativeDom {
             reference_child,
             commit_candidate_registration,
             is_atomic_move,
+            relink,
         ))
     }
 
@@ -269,6 +330,7 @@ impl NativeDom {
         reference_child: Option<NativeNodeId>,
         commit_candidate_registration: bool,
         is_atomic_move: bool,
+        relink: Relink,
     ) -> OwnerLifecycleChanges {
         debug_assert!(self.can_have_children(parent));
         debug_assert!(self.node(child).is_some_and(|node| {
@@ -292,10 +354,11 @@ impl NativeDom {
         };
         let parent_connected = target.is_connected();
         let mut changes = if let Some(from) = self.parent_node(child) {
-            if parent_connected
-                && let Some(document) = owner_document
-                && self.can_relink_in_document(child, document)
+            if let Some(document) = owner_document
+                && relink.permits(self, child, document, parent_connected)
             {
+                // Only combine the link writes. Ordinary moves still deliver
+                // removal and insertion effects, even in a windowless document.
                 self.splice(
                     parent,
                     child,
@@ -340,19 +403,30 @@ impl NativeDom {
     // would have work to do. Host mutation effects still run in full. Keep
     // both phases for candidates, base processing, referrer delivery, image
     // connection steps, modal teardown and changes of document or scope.
-    fn can_relink_in_document(&self, root: NativeNodeId, document: NativeNodeId) -> bool {
-        self.light_subtree_nodes(root, true).all(|node| {
-            node.is_connected()
-                && node.flags().in_document_tree()
-                && node.owner_document() == Some(document)
-                && !Self::is_stylesheet_candidate(node)
-                && !Self::is_base_state_owner(node)
-                && !node.is_html_element_named("meta")
-                && !node.is_html_element_named("img")
-                && !node
-                    .as_element()
-                    .is_some_and(|element| element.dialog_modal())
-        })
+    fn can_relink_in_document(
+        &self,
+        root: NativeNodeId,
+        document: NativeNodeId,
+        parent_connected: bool,
+    ) -> bool {
+        // Check the flags the insertion would install on each light descendant.
+        // A detached shadow tree can still have a stylesheet registry, so the
+        // exclusions below apply regardless of connectivity.
+        self.light_subtree_nodes(root, true)
+            .all(|node| Self::can_relink_node(node, document, parent_connected))
+    }
+
+    fn can_relink_node(node: &Node, document: NativeNodeId, parent_connected: bool) -> bool {
+        node.is_connected() == parent_connected
+            && node.flags().in_document_tree() == parent_connected
+            && node.owner_document() == Some(document)
+            && !Self::is_stylesheet_candidate(node)
+            && !Self::is_base_state_owner(node)
+            && !node.is_html_element_named("meta")
+            && !node.is_html_element_named("img")
+            && !node
+                .as_element()
+                .is_some_and(|element| element.dialog_modal())
     }
 
     // Structural operations only. The caller validates the insertion and
@@ -689,5 +763,76 @@ impl NativeDom {
                 push((contents, Some(document), false, false, false));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native::DomHost;
+
+    fn test_host() -> DomHost {
+        DomHost::from_dom(NativeDom::new_html(
+            url::Url::parse("https://relink.test/").unwrap(),
+        ))
+    }
+
+    #[test]
+    fn detached_relink_checks_the_whole_light_tree_but_not_its_siblings() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let fragment = host.create_document_fragment();
+        let root = host.create_element("section");
+        let inner = host.create_element("p");
+        let text = host.create_text_node("text");
+        let outside = host.create_element("style");
+        assert!(host.append_child(inner, text));
+        assert!(host.append_child(root, inner));
+        assert!(host.append_child(fragment, root));
+        assert!(host.append_child(fragment, outside));
+        assert!(host.dom().can_relink_in_document(root, document, false));
+        assert!(!host.dom().can_relink_in_document(root, document, true));
+        for tag in ["style", "link", "meta", "img"] {
+            let special = host.create_element(tag);
+            assert!(host.append_child(inner, special));
+            assert!(!host.dom().can_relink_in_document(root, document, false));
+            assert!(host.remove_child(inner, special));
+        }
+        let other = host.create_detached_html_document();
+        assert!(!host.dom().can_relink_in_document(root, other, false));
+        let target = host.create_document_fragment_for_document(other);
+        assert!(host.append_child(target, root));
+        for node in [root, inner, text] {
+            assert_eq!(host.owner_document_handle(node), Some(other));
+        }
+        assert_eq!(host.first_child(fragment), Some(outside));
+        assert_eq!(host.owner_document_handle(outside), Some(document));
+    }
+
+    #[test]
+    fn detached_reparent_transfers_nested_styles_between_shadow_scopes() {
+        let mut host = test_host();
+        let left = host.create_element("div");
+        let right = host.create_element("div");
+        let first = host.attach_shadow_root(left, "closed").unwrap();
+        let second = host.attach_shadow_root(right, "open").unwrap();
+        let root = host.create_element("section");
+        let style = host.create_element("style");
+        assert!(host.append_child(root, style));
+        assert!(host.append_child(first, root));
+        let before = host.stylesheet_candidate_handles_for_tree_scope(first);
+        assert_eq!(before.as_slice(), [style]);
+        assert!(host.append_child(second, root));
+        assert!(!host.is_connected(style));
+        assert!(
+            host.stylesheet_candidate_handles_for_tree_scope(first)
+                .is_empty()
+        );
+        assert_eq!(
+            host.stylesheet_candidate_handles_for_tree_scope(second)
+                .as_slice(),
+            [style]
+        );
+        assert_eq!(before.as_slice(), [style]);
     }
 }

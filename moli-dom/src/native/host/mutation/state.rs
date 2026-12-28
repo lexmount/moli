@@ -9,10 +9,25 @@ fn is_checked_radio(element: &Element) -> bool {
 #[derive(Default)]
 pub(super) struct TreeMutationSnapshot {
     pub(super) may_have_id_bindings: bool,
+    pub(super) style_free: bool,
+    pub(super) check_candidates: bool,
+    pub(super) relink: super::owner_lifecycle::Relink,
     internal_controls: Vec<DomHandle>,
     external_controls: Vec<DomHandle>,
     pub(super) checked_radios: Vec<(DomHandle, Option<DomHandle>)>,
     pub(super) options: Vec<(DomHandle, Option<DomHandle>, bool)>,
+}
+
+impl TreeMutationSnapshot {
+    pub(super) fn from_parser_fragment(children: crate::native::ParsedFragmentChildren) -> Self {
+        // The literal grammar excludes form owners, inputs and options.
+        Self {
+            may_have_id_bindings: children.has_ids,
+            // Ordinary HTML grammar excludes meta, link and style elements.
+            style_free: !children.has_style,
+            ..Self::default()
+        }
+    }
 }
 
 impl DomHost {
@@ -29,11 +44,22 @@ impl DomHost {
         // the scope-aware scan when a shadow root might contribute IDs.
         let mut snapshot = TreeMutationSnapshot {
             may_have_id_bindings: self.has_shadow_roots(),
+            style_free: inserting && !self.has_shadow_roots(),
+            // A materialized named index may need to forget an earlier value
+            // even if the element no longer has an id or a name.
+            check_candidates: inserting
+                && (self.has_shadow_roots()
+                    || self.id_index.borrow().is_some()
+                    || self.name_index.borrow().is_some()),
             ..Default::default()
         };
         let mut forms = Vec::new();
+        let moving = inserting && removal.is_some();
         for root in self.dom.root_refs(roots) {
             for node in std::iter::once(root).chain(root.descendants()) {
+                if moving {
+                    snapshot.relink.observe(node.value());
+                }
                 let handle = node.id();
                 let Some(element) = node.value().as_element() else {
                     continue;
@@ -44,13 +70,35 @@ impl DomHost {
                 if !snapshot.may_have_id_bindings && element.id().is_some() {
                     snapshot.may_have_id_bindings = true;
                 }
+                if snapshot.style_free
+                    && (element.attribute("style").is_some()
+                        || element.is_inline_style_element()
+                        // Manifest invalidation matches mixed-case link
+                        // names even in XML documents.
+                        || element.local_name().eq_ignore_ascii_case("link")
+                        || element.local_name().eq_ignore_ascii_case("meta"))
+                {
+                    snapshot.style_free = false;
+                }
                 if element.is_html_element("form") {
+                    snapshot.check_candidates |= inserting && element.is_declarative_tool_form();
                     forms.push(handle);
                 }
                 if element.parser_associated_form_owner().is_some() {
                     snapshot.internal_controls.push(handle);
                 }
                 if inserting {
+                    // Discover work for the post-splice index pass while we
+                    // still hold the element. Shadow and named indexes stay
+                    // on the conservative path above.
+                    if !snapshot.check_candidates
+                        && (is_html_frame_owner_candidate(
+                            element.local_name(),
+                            element.namespace(),
+                        ) || self.element_query_index.borrow().records_element(element))
+                    {
+                        snapshot.check_candidates = true;
+                    }
                     if element.is_html_option() {
                         snapshot.options.push((
                             handle,

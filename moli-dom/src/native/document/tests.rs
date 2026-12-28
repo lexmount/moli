@@ -388,3 +388,38 @@ fn whole_dom_clones_preserve_arena_relationships_and_copy_on_write() {
     );
     assert!(source.node(fragment).is_none());
 }
+
+#[test]
+fn secondary_document_targets_follow_fragment_insertion_reorder_and_removal() {
+    let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+    let url = test_url().join("#foo%20%E4%BD%A0").unwrap();
+    let first = host.create_detached_html_document_with_url(url.clone());
+    let second = host.create_detached_html_document_with_url(url);
+    let root = host.create_element("html");
+    let other = host.create_element("html");
+    assert!(host.append_child(first, root));
+    assert!(host.append_child(second, other));
+    assert!(!host.is_connected(root));
+
+    let fragment = host.create_document_fragment_for_document(first);
+    let a = host.create_element("div");
+    let b = host.create_element("span");
+    for child in [a, b] {
+        assert!(host.set_attribute(child, "id", "foo 你"));
+        assert!(host.append_child(fragment, child));
+    }
+    assert_eq!(host.document_target_element(first), None);
+    assert!(host.append_child(root, fragment));
+    assert_eq!(host.document_target_element(first), Some(a));
+    assert!(host.insert_before(root, b, Some(a)));
+    assert_eq!(host.document_target_element(first), Some(b));
+
+    assert!(host.append_child(other, b));
+    assert_eq!(host.document_target_element(first), Some(a));
+    assert_eq!(host.document_target_element(second), Some(b));
+    assert!(host.remove_child(root, a));
+    assert_eq!(host.document_target_element(first), None);
+    assert!(host.append_child(fragment, b));
+    assert_eq!(host.document_target_element(second), None);
+    assert_eq!(host.document_target_element(first), None);
+}
