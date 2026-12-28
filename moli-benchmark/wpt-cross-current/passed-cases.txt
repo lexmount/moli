@@ -10899,6 +10899,8 @@ wasm/serialization/module/window-messagechannel-success.html
 wasm/serialization/module/window-serviceworker-failure.https.html
 wasm/serialization/module/window-sharedworker-failure.html
 wasm/serialization/module/window-simple-success.html
+web-based-payment-handler/can-make-payment-event-constructor.https.serviceworker.html
+web-based-payment-handler/payment-request-event-constructor.https.serviceworker.html
 web-nfc/nfc_insecure_context.html
 web-share/canShare-insecure.http.html
 web-share/share-securecontext.http.html
