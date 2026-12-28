@@ -5,22 +5,38 @@ use crate::web_api_interfaces;
 use webidl::{InterfaceObject, Sequence};
 
 mod components;
+mod rules;
 mod serialization;
+
 pub(in crate::context_bootstrap) use components::{
     parse_comma_value_list, parse_value, parse_value_list,
+};
+use rules::objects::{
+    AtRule, AtRulePrototype, Declaration, DeclarationPrototype, QualifiedRule,
+    QualifiedRulePrototype,
+};
+pub(in crate::context_bootstrap) use rules::{
+    parse_declaration, parse_declaration_list, parse_rule, parse_rule_list, parse_stylesheet,
 };
 
 const NAME: &str = "__moliCssParserName";
 const ITEMS: &str = "__moliCssParserItems";
 const MAX_DEPTH: u8 = 128;
+const MAX_NODES: usize = 131_072;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::context_bootstrap) enum Kind {
+    AtRule,
+    QualifiedRule,
+    Declaration,
     Block,
     Function,
 }
 
 class_templates!(CssParser,
+    AT_RULE: AtRule, CSSParserAtRule, AtRule, AtRulePrototype, 2;
+    QUALIFIED_RULE: QualifiedRule, CSSParserQualifiedRule, QualifiedRule, QualifiedRulePrototype, 1;
+    DECLARATION: Declaration, CSSParserDeclaration, Declaration, DeclarationPrototype, 1;
     BLOCK: Block, CSSParserBlock, Block, BlockPrototype, 2;
     FUNCTION: Function, CSSParserFunction, Function, FunctionPrototype, 2;
 );

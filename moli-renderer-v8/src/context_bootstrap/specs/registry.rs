@@ -551,6 +551,13 @@ pub(in crate::context_bootstrap) const SHARED_TYPED_OM_SPECS: &[ConstructorSpec]
         kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::CSSParserRule::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    css_parser::AT_RULE,
+    css_parser::QUALIFIED_RULE,
+    css_parser::DECLARATION,
+    ConstructorSpec {
         interface: web_api_interfaces::CSSParserValue::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
     },
