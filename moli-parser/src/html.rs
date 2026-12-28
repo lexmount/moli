@@ -459,6 +459,16 @@ fn html4_doctype_without_nonempty_system_id_requires_quirks(
 }
 
 impl HtmlParser {
+    /// A nonempty, preflighted ordinary subtree can be constructed
+    /// directly in an empty detached element. A miss performs no writes.
+    pub fn try_initial_contents(
+        host: &mut DomHost,
+        target: NativeNodeId,
+        source: &str,
+    ) -> Option<moli_dom::native::DomMutationEffects> {
+        fragment::try_initial_contents(host, target, source)
+    }
+
     /// Convenience policy for tests that model an executable `Document`.
     #[cfg(any(test, feature = "test-support"))]
     pub const SCRIPTING_ENABLED: Self = Self::with_scripting_enabled(true);

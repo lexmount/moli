@@ -103,15 +103,15 @@ impl Clone for NativeNodeStorage {
     }
 }
 
-/// An insertion whose roots contain no style attributes, stylesheet owners
-/// or meta policies. This fact is only usable on the original unedited tree.
+/// Identifies a single store incarnation at one write revision. A snapshot
+/// may have the same revision but receives a distinct store identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct StyleFreeInsertion {
+struct DomWriteStamp {
     store: std::num::NonZeroU64,
     revision: u64,
 }
 
-impl StyleFreeInsertion {
+impl DomWriteStamp {
     fn capture(dom: &mut NativeDom) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -127,11 +127,45 @@ impl StyleFreeInsertion {
         }
     }
 
-    pub fn is_current(self, host: &DomHost) -> bool {
+    fn is_current(self, host: &DomHost) -> bool {
         let nodes = &host.dom().nodes;
-        nodes.stamp_owner == Some(self.store)
-            && nodes.write_revision == self.revision
-            && !host.has_shadow_roots()
+        nodes.stamp_owner == Some(self.store) && nodes.write_revision == self.revision
+    }
+}
+
+/// An insertion whose roots contain no style attributes, stylesheet owners
+/// or meta policies. This fact is only usable on the original unedited tree.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StyleFreeInsertion(DomWriteStamp);
+
+impl StyleFreeInsertion {
+    fn capture(dom: &mut NativeDom) -> Self {
+        Self(DomWriteStamp::capture(dom))
+    }
+
+    pub fn is_current(self, host: &DomHost) -> bool {
+        self.0.is_current(host) && !host.has_shadow_roots()
+    }
+}
+
+/// An owned list of a fragment's original direct children, in tree order.
+/// No tree borrow or GC pointer crosses a callback. To use the list for a
+/// new structural step, check the fragment, store and write revision again.
+pub struct FragmentInsertionRoots {
+    stamp: DomWriteStamp,
+    fragment: NativeNodeId,
+    roots: Vec<NativeNodeId>,
+}
+
+impl FragmentInsertionRoots {
+    pub fn roots(&self) -> &[NativeNodeId] {
+        &self.roots
+    }
+
+    pub fn is_current(&self, host: &DomHost, fragment: NativeNodeId) -> bool {
+        self.fragment == fragment
+            && self.stamp.is_current(host)
+            && host.node(fragment).is_some_and(Node::is_document_fragment)
     }
 }
 
@@ -1528,10 +1562,49 @@ mod tests {
             size_of::<NodeData>()
         );
         assert!(
-            size_of::<Node>() <= 80,
+            size_of::<Node>() <= 72,
             "Node grew to {} bytes",
             size_of::<Node>()
         );
+    }
+
+    #[test]
+    fn local_tree_flags_and_owner_remain_independent_across_snapshots() {
+        let id = NativeNodeId::new(11);
+        let document = NativeNodeId::new(7);
+        let parent = NativeNodeId::new(9);
+        let sibling = NativeNodeId::new(12);
+        let mut node = Node::new(
+            id,
+            Some(parent),
+            Some(document),
+            NodeFlags::new(true),
+            NodeData::Text(Text::from("text")),
+        );
+        node.set_link(oilpan::Link::Next, Some(sibling));
+        node.set_parser_created(true);
+        let snapshot = node.clone();
+        for connected in [false, true] {
+            for in_document in [false, true] {
+                node.set_tree_scope(None, connected, in_document);
+                assert_eq!(node.owner_document(), None);
+                assert_eq!(node.flags().connected(), connected);
+                assert_eq!(node.flags().in_document_tree(), in_document);
+                assert!(node.flags().parser_created());
+                assert_eq!(node.parent_node(), Some(parent));
+                assert_eq!(node.next_sibling(), Some(sibling));
+            }
+        }
+        node.set_parser_created(false);
+        assert!(!node.flags().parser_created());
+        assert_eq!(snapshot.owner_document(), Some(document));
+        assert_eq!(snapshot.parent_node(), Some(parent));
+        assert_eq!(snapshot.next_sibling(), Some(sibling));
+        assert!(snapshot.flags().connected());
+        assert!(snapshot.flags().in_document_tree());
+        assert!(snapshot.flags().parser_created());
+        assert!(!snapshot.flags().retired_private());
+        assert!(Node::tombstone(id).flags().retired_private());
     }
 
     #[test]

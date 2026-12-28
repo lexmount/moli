@@ -931,6 +931,42 @@ impl DocumentRuntime {
         {
             return false;
         }
+        // A new standalone container has no old tree to remove. Publish
+        // the parent change through the same runtime coordinator. Keep
+        // the complete fragment path whenever a callback or an observer
+        // may need to see individual additions.
+        if existing_children.is_empty()
+            && !html.is_empty()
+            && target == context
+            && document_handle == self.dom_host().document_handle()
+            && !self.dom_host().is_connected(target)
+            && !self.dom_host().mutation_records_enabled()
+            && !unsafe { &*host_ptr }.has_dom_debugger_dom_breakpoints()
+            && self.fragment_context_custom_element_registry_association(host_ptr, target)
+                == unsafe { &*host_ptr }
+                    .default_custom_element_registry_association_for_document(document_handle)
+            && let Some(nodes) = unsafe { &*host_ptr }
+                .fragment_nodes(document_handle)
+                .for_initial_contents()
+        {
+            let result = self.with_dom_host_parse_step(|runtime| {
+                nodes.parse(|| {
+                    HtmlParser::try_initial_contents(
+                        runtime.dom_host_mut_for_active_parser_step(),
+                        target,
+                        html,
+                    )
+                })
+            });
+            if let Some(effects) = result {
+                return self.apply_runtime_mutation_effects(
+                    scope,
+                    host_ptr,
+                    effects,
+                    RuntimeMutationOptions::js_dom_api(),
+                );
+            }
+        }
         let Some(fragment) = self.build_fragment_from_html(
             scope,
             host_ptr,
@@ -942,7 +978,7 @@ impl DocumentRuntime {
         ) else {
             return false;
         };
-        let added_children = self.dom_host().child_handles(fragment).collect::<Vec<_>>();
+        let added_children = self.dom_host_mut().fragment_insertion_roots(fragment);
         let records_enabled = self.dom_host().mutation_records_enabled();
         let changed = crate::observer_runtime::with_child_list_scope(
             scope,
@@ -952,7 +988,11 @@ impl DocumentRuntime {
             |scope| {
                 self.remove_children_for_replacement(scope, host_ptr, target, &existing_children);
                 self.append_html_fragment_child_appending_to_current_reaction_queue(
-                    scope, host_ptr, target, fragment,
+                    scope,
+                    host_ptr,
+                    target,
+                    fragment,
+                    added_children.as_ref(),
                 ) || !existing_children.is_empty()
             },
         );
@@ -961,7 +1001,7 @@ impl DocumentRuntime {
                 scope,
                 host_ptr,
                 target,
-                &added_children,
+                added_children.as_ref().map_or(&[], |roots| roots.roots()),
             )
         {
             return false;
@@ -996,7 +1036,7 @@ impl DocumentRuntime {
         ) else {
             return false;
         };
-        let added_children = self.dom_host().child_handles(fragment).collect::<Vec<_>>();
+        let added_children = self.dom_host_mut().fragment_insertion_roots(fragment);
         let existing_children = self
             .dom_host()
             .node(target)
@@ -1007,14 +1047,18 @@ impl DocumentRuntime {
                 .remove_child_appending_to_current_reaction_queue(scope, host_ptr, target, child);
         }
         let changed = self.append_html_fragment_child_appending_to_current_reaction_queue(
-            scope, host_ptr, target, fragment,
+            scope,
+            host_ptr,
+            target,
+            fragment,
+            added_children.as_ref(),
         );
         if changed
             && !self.upgrade_inserted_html_fragment_custom_elements(
                 scope,
                 host_ptr,
                 target,
-                &added_children,
+                added_children.as_ref().map_or(&[], |roots| roots.roots()),
             )
         {
             return false;

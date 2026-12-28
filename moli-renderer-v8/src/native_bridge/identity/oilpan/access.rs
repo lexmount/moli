@@ -105,6 +105,12 @@ impl PageScriptHost {
 }
 
 impl FragmentNodes {
+    // Creation stack recording and non-live hosts need the normal
+    // fragment path with individually addressable nodes.
+    pub(crate) fn for_initial_contents(self) -> Option<Self> {
+        (self.primary && self.key.is_some()).then_some(self)
+    }
+
     /// The detached tree sink runs without script or owner publication.
     /// Drop every stack handle before custom element upgrades can reenter.
     pub(crate) fn parse<R>(self, parse: impl FnOnce() -> R) -> R {
@@ -157,7 +163,9 @@ pub(super) fn build_fragment(key: u64, root: DomHandle, build: &mut FragmentBuil
             build(&mut OpenElement {
                 edit,
                 parent,
+                last: None,
                 pending_owner: None,
+                recount: std::cell::Cell::new(false),
             });
         })
     });
@@ -166,9 +174,16 @@ pub(super) fn build_fragment(key: u64, root: DomHandle, build: &mut FragmentBuil
 struct OpenElement<'a> {
     edit: &'a Edit,
     parent: Handle,
+    // The parser starts with an empty fragment and only appends. The
+    // last child is either the most recent leaf or the element we just
+    // closed. Keep its stack handle while the actual tree owns the node.
+    last: Option<Handle>,
     // The nearest numbered ancestor while extending a pending branch.
     // A snapshot can also have promoted the current parent itself.
     pending_owner: Option<DomHandle>,
+    // An interrupted path may be counted before its end tags arrive.
+    // Recompute from actual children on every later close in that case.
+    recount: std::cell::Cell<bool>,
 }
 
 impl Drop for OpenElement<'_> {
@@ -179,38 +194,42 @@ impl Drop for OpenElement<'_> {
 }
 
 impl OpenElement<'_> {
-    /// All four tree endpoints are known at construction time. Install the
-    /// child's document, parent and sibling under one trace lock. The first
-    /// child also updates both ends of the parent under a single lock.
-    fn link_new(&mut self, child: Handle, document: &Handle, descend: bool) {
-        // SAFETY: The staging tree and document are rooted throughout the
-        // parse. The fresh child is on the stack until publication. No JS,
-        // payload borrow, allocation or nested lock during these writes.
-        let (parent, record) = unsafe { (self.parent.as_ref(), child.as_ref()) };
-        let previous = unsafe { UnsafePtr::new(parent.edge(Link::Last)) };
-        {
-            let mut edges = record.edges.lock();
-            edges.tree[Link::Document as usize].set(document);
-            edges.tree[Link::Parent as usize].set(&self.parent);
-            if let Some(previous) = previous.as_ref() {
-                edges.tree[Link::Previous as usize].set(previous);
-            }
+    fn initial_links<'a>(&'a self, document: &'a (DomHandle, Handle)) -> FragmentLinks<'a> {
+        FragmentLinks {
+            document,
+            parent: &self.parent,
+            previous: self.last.as_ref(),
         }
-        if let Some(previous) = previous.as_ref() {
+    }
+
+    fn advance(&mut self, child: Handle, descend: bool) {
+        if descend {
+            self.parent = child;
+            self.last = None;
+        } else {
+            self.last = Some(child);
+        }
+    }
+
+    /// Only existing objects need updates. Publish the child through
+    /// barriered slots under their respective trace locks.
+    fn link_new(&mut self, child: Handle, descend: bool) {
+        // SAFETY: The staging tree protects the parent, the child is on
+        // this stack, and no allocations or callbacks run during the splice.
+        let parent = unsafe { self.parent.as_ref() };
+        if let Some(previous) = &self.last {
             // SAFETY: Still linked from this parent.
             let previous = unsafe { previous.as_ref() };
             previous.edges.lock().tree[Link::Next as usize].set(&child);
         }
         {
             let mut edges = parent.edges.lock();
-            if previous.is_none() {
+            if self.last.is_none() {
                 edges.tree[Link::First as usize].set(&child);
             }
             edges.tree[Link::Last as usize].set(&child);
         }
-        if descend {
-            self.parent = child;
-        }
+        self.advance(child, descend);
     }
 
     fn attach(&mut self, child: Handle, descend: bool) -> SpliceChanges {
@@ -224,22 +243,23 @@ impl OpenElement<'_> {
         // SAFETY: Both records are already protected. Copy the stack
         // handle, not the payload, and do not allocate during the splice.
         let parent = unsafe { UnsafePtr::new(&self.parent) }.expect("open element");
-        if descend {
-            // SAFETY: The fresh child becomes the insertion point. Its
-            // connection to the staging tree is published before return.
-            self.parent = unsafe { UnsafePtr::new(&child) }.expect("new element");
-        }
+        // SAFETY: The construction pin covers the splice. Advance the
+        // insertion point only after the tree has taken ownership.
+        let next = unsafe { UnsafePtr::new(&child) }.expect("new element");
         let mut writer = Writer {
             state: Some(self.edit),
             arena: &self.edit.arena,
             detached: true,
         };
-        Splice::InsertBefore(None).apply_resolved(&mut writer, parent, child)
+        let changes = Splice::InsertBefore(None).apply_resolved(&mut writer, parent, child);
+        self.advance(next, descend);
+        changes
     }
 }
 
 impl FragmentCursor for OpenElement<'_> {
     fn prepare_snapshot(&self) {
+        self.recount.set(true);
         // SAFETY: The open path belongs to the rooted staging tree. No
         // writes to traced fields, allocations or JS during this walk.
         let mut cursor = Some(unsafe { self.parent.as_ref() });
@@ -263,8 +283,7 @@ impl FragmentCursor for OpenElement<'_> {
             .edit
             .document
             .as_ref()
-            .filter(|(id, _)| self.edit.primary_fragment && *id == document)
-            .map(|(_, owner)| owner);
+            .filter(|(id, _)| self.edit.primary_fragment && *id == document);
         let mut arena = self.edit.arena.borrow_mut();
         debug_assert!(!arena.importing);
 
@@ -283,17 +302,17 @@ impl FragmentCursor for OpenElement<'_> {
                     .or(self.pending_owner)
                     .unwrap_or_else(|| parent.nearest_owner());
                 if let Some(count) = arena.available_group(anchor) {
-                    let child = arena.allocate_unissued(
-                        self.edit.key,
-                        anchor,
-                        count,
-                        document,
-                        flags,
-                        data,
-                    );
+                    let links = self.initial_links(owner);
+                    let child =
+                        arena.allocate_unissued(self.edit.key, anchor, count, &links, flags, data);
                     drop(arena);
                     self.pending_owner = Some(anchor);
-                    self.link_new(child, owner, descend);
+                    if !descend && !self.recount.get() {
+                        // SAFETY: The staging tree still owns this open
+                        // parent. Text and void nodes close immediately.
+                        unsafe { self.parent.as_ref() }.include_branch(1);
+                    }
+                    self.link_new(child, descend);
                     return;
                 }
             }
@@ -304,8 +323,8 @@ impl FragmentCursor for OpenElement<'_> {
         if let Some(owner) = owner
             && ordinary(&node)
         {
-            let (child, links) =
-                arena.allocate_record(self.edit.key, node, ConstructionRoot::Fragment);
+            let initial = self.initial_links(owner);
+            let (child, links) = arena.allocate_record(self.edit.key, node, Some(&initial));
             arena.immediate += 1;
             drop(arena);
             debug_assert!(
@@ -314,7 +333,7 @@ impl FragmentCursor for OpenElement<'_> {
                     .enumerate()
                     .all(|(slot, target)| slot == Link::Document as usize || target.is_none())
             );
-            self.link_new(child, owner, descend);
+            self.link_new(child, descend);
             return;
         }
         let child = arena.allocate(self.edit.key, node, self.edit.document.as_ref());
@@ -326,14 +345,19 @@ impl FragmentCursor for OpenElement<'_> {
         // SAFETY: Only strong parent edges of this rooted staging tree
         // are read. Neither payload mutation nor allocation is possible.
         let current = unsafe { self.parent.as_ref() };
+        let parent = unsafe { UnsafePtr::new(current.edge(Link::Parent)) }.expect("open element");
         if current.id.get().is_some() {
             // Returning from another owner's subtree. The next pending
             // child, if any, must use the enclosing branch's owner.
             self.pending_owner = None;
-        } else {
+        } else if self.recount.get() {
             current.close_branch();
+        } else {
+            // SAFETY: The same rooted tree owns both endpoints. The
+            // completed branch includes all its pending children.
+            unsafe { parent.as_ref() }.include_branch(current.pending_size.get());
         }
-        self.parent = unsafe { UnsafePtr::new(current.edge(Link::Parent)) }.expect("open element");
+        self.last = Some(std::mem::replace(&mut self.parent, parent));
     }
 }
 

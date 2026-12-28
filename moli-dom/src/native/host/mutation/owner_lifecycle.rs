@@ -1,6 +1,6 @@
 use crate::native::host::StylesheetCandidateChanges;
 use crate::native::oilpan::Splice;
-use crate::native::{NativeDom, NativeNodeId, Node, NodeRef};
+use crate::native::{NativeDom, NativeNodeId, Node, NodeRef, NodeType};
 
 #[derive(Clone, Copy)]
 enum StylesheetCandidateRegistryMutation {
@@ -157,26 +157,14 @@ impl NativeDom {
         child: NativeNodeId,
         reference_child: Option<NativeNodeId>,
     ) -> Option<StylesheetCandidateChanges> {
-        self.insert_before_with_relink(parent, child, reference_child, false, Relink::Unchecked)
-    }
-
-    pub(super) fn insert_before_with_relink(
-        &mut self,
-        parent: NativeNodeId,
-        child: NativeNodeId,
-        reference_child: Option<NativeNodeId>,
-        is_atomic_move: bool,
-        relink: Relink,
-    ) -> Option<StylesheetCandidateChanges> {
-        self.insert_before_with_stylesheet_candidate_changes_and_registration(
+        self.insert_before_with_relink(
             parent,
             child,
             reference_child,
-            true,
-            is_atomic_move,
-            relink,
+            false,
+            Relink::Unchecked,
+            None,
         )
-        .map(|changes| changes.stylesheet_candidates)
     }
 
     /// The complete fragment passed preflight. Its children are already
@@ -222,15 +210,18 @@ impl NativeDom {
         )
     }
 
-    fn insert_before_with_stylesheet_candidate_changes_and_registration(
+    /// The host already captured a fragment's roots for mutation effects.
+    /// This synchronous step cannot reenter script or change those roots
+    /// before validation. Direct NativeDom callers still collect them here.
+    pub(super) fn insert_before_with_relink(
         &mut self,
         parent: NativeNodeId,
         child: NativeNodeId,
         mut reference_child: Option<NativeNodeId>,
-        commit_candidate_registration: bool,
         is_atomic_move: bool,
         relink: Relink,
-    ) -> Option<OwnerLifecycleChanges> {
+        captured: Option<&[NativeNodeId]>,
+    ) -> Option<StylesheetCandidateChanges> {
         let parent_ref = self.node_ref(parent)?;
         let parent_type = parent_ref.value().node_type();
         let child_ref = self.node_ref(child)?;
@@ -254,17 +245,34 @@ impl NativeDom {
         if let Some(fragment) = child_node.data().as_document_fragment() {
             // The host-including ancestor check above covers the whole fragment:
             // any path up through a direct child also reaches the fragment.
-            // Check every child's type before performing the first write.
-            let mut fragment_children = Vec::new();
-            for root in child_ref.children() {
-                let node = root.value();
-                if node.is_document_fragment()
-                    || !Self::can_insert_child_type(parent_type, node.node_type())
-                {
-                    return None;
+            // An unedited ordinary parser fragment contains only elements
+            // and text. The destination must accept both before this proof
+            // can replace the per-child type checks (notably for Document).
+            let mut collected = Vec::new();
+            let ordinary = captured.is_some()
+                && Self::can_insert_child_type(parent_type, NodeType::Element)
+                && Self::can_insert_child_type(parent_type, NodeType::Text)
+                && self.parsed_fragment_children(child).is_some();
+            if !ordinary {
+                for root in child_ref.children() {
+                    let node = root.data();
+                    if node.is_document_fragment()
+                        || !Self::can_insert_child_type(parent_type, node.node_type())
+                    {
+                        return None;
+                    }
+                    if captured.is_none() {
+                        collected.push(root.id());
+                    }
                 }
-                fragment_children.push(root.id());
             }
+            let fragment_children = captured.unwrap_or(&collected);
+            debug_assert!(
+                child_ref
+                    .children()
+                    .map(NodeRef::id)
+                    .eq(fragment_children.iter().copied())
+            );
 
             let changes = if !fragment_children.is_empty()
                 && !is_atomic_move
@@ -274,10 +282,10 @@ impl NativeDom {
                     .stylesheet_candidate_tree_scope_for_ref(child_ref)
                     .is_none()
             {
-                self.commit_detached_fragment(parent, child, &fragment_children, reference_child)
+                self.commit_detached_fragment(parent, child, fragment_children, reference_child)
             } else {
                 let mut changes = OwnerLifecycleChanges::default();
-                for &fragment_child in &fragment_children {
+                for &fragment_child in fragment_children {
                     changes.merge(self.commit_validated_non_fragment_insertion(
                         parent,
                         fragment_child,
@@ -289,8 +297,7 @@ impl NativeDom {
                 }
                 changes
             };
-            if commit_candidate_registration
-                && !changes.stylesheet_candidates.registered().is_empty()
+            if !changes.stylesheet_candidates.registered().is_empty()
                 && let Some(tree_scope) = self.stylesheet_candidate_tree_scope_for_node(parent)
             {
                 self.register_stylesheet_candidates(
@@ -298,23 +305,25 @@ impl NativeDom {
                     changes.stylesheet_candidates.registered(),
                 );
             }
-            if commit_candidate_registration
-                && changes.contains_base_state_owner
+            if changes.contains_base_state_owner
                 && let Some(document) = self.document_tree_owner(parent)
             {
                 self.process_base_element(document, false);
             }
-            return Some(changes);
+            return Some(changes.stylesheet_candidates);
         }
 
-        Some(self.commit_validated_non_fragment_insertion(
-            parent,
-            child,
-            reference_child,
-            commit_candidate_registration,
-            is_atomic_move,
-            relink,
-        ))
+        Some(
+            self.commit_validated_non_fragment_insertion(
+                parent,
+                child,
+                reference_child,
+                true,
+                is_atomic_move,
+                relink,
+            )
+            .stylesheet_candidates,
+        )
     }
 
     /// Commit one insertion after the complete operation has passed preflight.
@@ -847,5 +856,138 @@ mod tests {
             [style]
         );
         assert_eq!(before.as_slice(), [style]);
+    }
+    #[test]
+    fn captured_parser_roots_preserve_ordered_child_list_records_and_style_inputs() {
+        use crate::native::{DomMutationRecordKind, ParserFragment};
+        let mut host = test_host();
+        let document = host.document_handle();
+        let target = host.create_element("div");
+        let anchor = host.create_element("span");
+        assert!(host.append_child(target, anchor));
+        let fragment = host.create_document_fragment();
+        assert!(ParserFragment::build(
+            &mut host,
+            fragment,
+            document,
+            |parser| {
+                for _ in 0..257 {
+                    parser.start("span", &[]);
+                    parser.text("item");
+                    parser.end();
+                }
+            }
+        ));
+        host.set_mutation_observer_records_enabled(true);
+        let captured = host.fragment_insertion_roots(fragment).unwrap();
+        assert_eq!(captured.roots().len(), 257);
+        assert!(captured.is_current(&host, fragment));
+        assert!(host.fragment_insertion_roots(target).is_none());
+        let effects = host.append_fragment_effects(target, fragment, &captured);
+        assert!(effects.did_change());
+        assert!(!captured.is_current(&host, fragment));
+        assert!(host.first_child(fragment).is_none());
+        assert!(
+            host.child_handles(target)
+                .skip(1)
+                .eq(captured.roots().iter().copied())
+        );
+        let records = effects.observer_records().records();
+        assert_eq!(records.len(), 2);
+        let DomMutationRecordKind::ChildList(removed) = records[0].kind() else {
+            panic!("expected fragment removal")
+        };
+        let DomMutationRecordKind::ChildList(added) = records[1].kind() else {
+            panic!("expected insertion")
+        };
+        assert_eq!(removed.target(), fragment);
+        assert_eq!(removed.removed_nodes(), captured.roots());
+        assert_eq!(added.target(), target);
+        assert_eq!(added.added_nodes(), captured.roots());
+        assert_eq!(added.previous_sibling(), Some(anchor));
+        assert_eq!(added.next_sibling(), None);
+        let styles = effects.style().child_list_mutations();
+        assert!(styles.iter().any(
+            |change| change.target() == fragment && change.removed_nodes() == captured.roots()
+        ));
+        assert!(styles.iter().any(|change| change.target() == target && change.added_nodes() == captured.roots()));
+    }
+
+    #[test]
+    fn fragment_capture_rejects_other_stores_other_fragments_and_silent_writes() {
+        let mut host = test_host();
+        let other = host.create_detached_html_document();
+        let target = host.create_document_fragment_for_document(other);
+        let fragment = host.create_document_fragment();
+        let second = host.create_document_fragment();
+        let old = host.create_element("section");
+        let replacement = host.create_element("i");
+        let late = host.create_text_node("late");
+        assert!(host.append_child(fragment, old));
+        assert!(host.append_child(second, replacement));
+        let captured = host.fragment_insertion_roots(fragment).unwrap();
+        let mut copied = DomHost::from_dom(host.dom().clone());
+        assert!(!captured.is_current(&copied, fragment));
+        assert!(!captured.is_current(&host, second));
+        let other_capture = copied.fragment_insertion_roots(fragment).unwrap();
+        assert!(!other_capture.is_current(&host, fragment));
+        assert!(
+            host.append_fragment_effects(target, second, &captured)
+                .did_change()
+        );
+        assert_eq!(host.first_child(target), Some(replacement));
+        assert_eq!(host.first_child(fragment), Some(old));
+
+        let captured = host.fragment_insertion_roots(fragment).unwrap();
+        let previous = host.dom_version();
+        assert!(host.remove_child_without_mutation_effects(fragment, old));
+        assert!(host.append_child_without_mutation_effects(fragment, late));
+        assert_eq!(host.dom_version(), previous);
+        assert!(!captured.is_current(&host, fragment));
+        assert_eq!(captured.roots(), &[old]);
+        let effects = host.append_fragment_effects(target, fragment, &captured);
+        assert!(effects.did_change());
+        assert_eq!(
+            host.child_handles(target).collect::<Vec<_>>(),
+            [replacement, late]
+        );
+        assert_eq!(host.owner_document_handle(late), Some(other));
+        assert_eq!(
+            host.owner_document_handle(old),
+            Some(host.document_handle())
+        );
+        assert!(host.dom().parent_node(old).is_none());
+        assert!(host.first_child(fragment).is_none());
+    }
+
+    #[test]
+    fn current_parser_capture_rejects_document_text_before_the_first_edge_write() {
+        use crate::native::ParserFragment;
+        let mut host = test_host();
+        let document = host.document_handle();
+        let fragment = host.create_document_fragment();
+        assert!(ParserFragment::build(
+            &mut host,
+            fragment,
+            document,
+            |parser| {
+                parser.start("div", &[]);
+                parser.end();
+                parser.text("forbidden");
+            }
+        ));
+        let captured = host.fragment_insertion_roots(fragment).unwrap();
+        assert!(host.dom().parsed_fragment_children(fragment).is_some());
+        let original = host.child_handles(document).collect::<Vec<_>>();
+        let effects = host.append_fragment_effects(document, fragment, &captured);
+        assert!(!effects.did_change());
+        assert!(captured.is_current(&host, fragment));
+        assert_eq!(host.child_handles(document).collect::<Vec<_>>(), original);
+        assert_eq!(
+            host.child_handles(fragment).collect::<Vec<_>>(),
+            captured.roots()
+        );
+        assert!(effects.style().child_list_mutations().is_empty());
+        assert!(effects.observer_records().records().is_empty());
     }
 }

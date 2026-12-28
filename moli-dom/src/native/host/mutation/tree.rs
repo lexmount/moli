@@ -1,4 +1,5 @@
 use super::*;
+use crate::native::{DomWriteStamp, FragmentInsertionRoots};
 
 impl DomHost {
     pub fn append_child(&mut self, parent: DomHandle, child: DomHandle) -> bool {
@@ -67,6 +68,34 @@ impl DomHost {
         child: DomHandle,
     ) -> DomMutationEffects {
         self.insert_before_effects(parent, child, None)
+    }
+
+    pub fn fragment_insertion_roots(
+        &mut self,
+        fragment: DomHandle,
+    ) -> Option<FragmentInsertionRoots> {
+        if !self.node(fragment).is_some_and(Node::is_document_fragment) {
+            return None;
+        }
+        let roots = self.child_handles(fragment).collect();
+        Some(FragmentInsertionRoots {
+            stamp: DomWriteStamp::capture(&mut self.dom),
+            fragment,
+            roots,
+        })
+    }
+
+    /// Reuse a live fragment capture only if no intervening write occurred.
+    /// Structural effects and validation are unchanged on both paths.
+    pub fn append_fragment_effects(
+        &mut self,
+        parent: DomHandle,
+        child: DomHandle,
+        captured: &FragmentInsertionRoots,
+    ) -> DomMutationEffects {
+        crate::native::oilpan::edit(self.dom.edit_owner(), || {
+            self.apply_insert_before_effects(parent, child, None, false, Some(captured))
+        })
     }
 
     pub fn remove_child_effects(
@@ -309,7 +338,7 @@ impl DomHost {
         is_atomic_move: bool,
     ) -> DomMutationEffects {
         crate::native::oilpan::edit(self.dom.edit_owner(), || {
-            self.apply_insert_before_effects(parent, child, reference_child, is_atomic_move)
+            self.apply_insert_before_effects(parent, child, reference_child, is_atomic_move, None)
         })
     }
 
@@ -319,6 +348,7 @@ impl DomHost {
         child: DomHandle,
         reference_child: Option<DomHandle>,
         is_atomic_move: bool,
+        captured: Option<&FragmentInsertionRoots>,
     ) -> DomMutationEffects {
         let reference_child = if reference_child == Some(child) {
             self.node(child).and_then(Node::next_sibling)
@@ -328,10 +358,16 @@ impl DomHost {
         let old_owner_document = self.owner_document_handle(child);
         let records_enabled = self.mutation_records_enabled();
         let node = self.node(child);
-        let inserted_fragment_children = node
-            .filter(|node| node.is_document_fragment())
-            .map(|_| self.child_handles(child).collect::<Vec<_>>())
-            .unwrap_or_default();
+        let collected;
+        let inserted_fragment_children: &[DomHandle] =
+            if let Some(roots) = captured.filter(|roots| roots.is_current(self, child)) {
+                roots.roots()
+            } else if node.is_some_and(Node::is_document_fragment) {
+                collected = self.child_handles(child).collect::<Vec<_>>();
+                &collected
+            } else {
+                &[]
+            };
         let is_single = inserted_fragment_children.is_empty();
         let single_child_was_connected_before_insert =
             is_single && node.is_some_and(Node::is_connected);
@@ -342,7 +378,7 @@ impl DomHost {
         let inserted_roots = if is_single {
             std::slice::from_ref(&child)
         } else {
-            inserted_fragment_children.as_slice()
+            inserted_fragment_children
         };
         let mut context = document::SubtreeRemovalContext::default();
         let fresh_children = if is_single || self.has_shadow_roots() {
@@ -397,7 +433,7 @@ impl DomHost {
                 })
         } else {
             // The fragment loses all of its children.
-            Some((child, inserted_fragment_children.as_slice(), None, None))
+            Some((child, inserted_fragment_children, None, None))
         };
         let insertion_slot_assignment_snapshots = if self.shadow_root_handle(parent).is_none() {
             Vec::new()
@@ -406,7 +442,7 @@ impl DomHost {
             self.slot_assignment_snapshots_for_host_child_names(parent, child, &[&slot_name])
         } else {
             let mut snapshots = Vec::new();
-            for &inserted_child in &inserted_fragment_children {
+            for &inserted_child in inserted_fragment_children {
                 let slot_name = self.slot_name_for_node(inserted_child);
                 snapshots.extend(self.slot_assignment_snapshots_for_host_child_names(
                     parent,
@@ -444,6 +480,7 @@ impl DomHost {
             reference_child,
             is_atomic_move,
             snapshot.relink,
+            Some(inserted_fragment_children),
         );
         if let Some(candidate_changes) = candidate_changes {
             if inserted_fragment_children.is_empty()
@@ -641,7 +678,7 @@ impl DomHost {
                 if records_enabled {
                     effects.mark_child_list_mutation(
                         parent,
-                        &inserted_fragment_children,
+                        inserted_fragment_children,
                         &[],
                         previous_sibling,
                         next_sibling,
@@ -649,7 +686,7 @@ impl DomHost {
                 } else {
                     effects.mark_style_child_list_mutation(
                         parent,
-                        &inserted_fragment_children,
+                        inserted_fragment_children,
                         &[],
                         previous_sibling,
                         next_sibling,

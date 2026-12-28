@@ -18,7 +18,7 @@ const MAX_SPARSE_NAMES: usize = 12;
 
 #[derive(Debug, Clone, Default)]
 struct ObservedNames {
-    allocation_count: usize,
+    issued_at_scan: Option<usize>,
     names: NameMap<NameMap<()>>,
 }
 
@@ -37,6 +37,12 @@ pub(super) struct ElementQueryIndex {
 }
 
 impl ElementQueryIndex {
+    /// Elements can be added without advancing the issued ID count. Only
+    /// the absence proof expires. Materialized buckets are updated on insert.
+    pub(super) fn invalidate_name_scan(&mut self) {
+        self.observed.issued_at_scan = None;
+    }
+
     fn name_bit(name: &html5ever::LocalName) -> u64 {
         // Static atoms already have a precomputed hash. Inline atoms pack
         // the bytes directly, so fold in the first character as well.
@@ -137,12 +143,10 @@ impl ElementQueryIndex {
                 .get(namespace)
                 .is_some_and(|names| names.contains_key(local_name))
         {
-            // Every completed fragment has a published root. The ordinary
-            // parser cannot reenter a lookup during construction, so the
-            // high-water mark advances even with unissued descendants.
-            // Moves and prefix changes
-            // preserve both names, and retirement can only remove names.
-            let refresh = self.observed.allocation_count != dom.len();
+            // Ordinary fragments publish their roots. Initial contents can
+            // reuse an existing root and invalidate the scan explicitly.
+            // Moves and prefix changes preserve both names.
+            let refresh = self.observed.issued_at_scan != Some(dom.len());
             let needs_scan = refresh
                 || self
                     .observed
@@ -187,10 +191,12 @@ impl ElementQueryIndex {
                             }
                         },
                     );
-                    if let Some(mut observed) = observed {
-                        observed.allocation_count = dom.len();
+                    if let Some(observed) = observed {
                         self.observed = observed;
                     }
+                    // A lookup for a known name can itself issue IDs. This
+                    // walk cannot add elements, so the scan remains valid.
+                    self.observed.issued_at_scan = Some(dom.len());
                 }
                 self.sparse_queries += 1;
             }
@@ -772,7 +778,7 @@ mod tests {
             let index = host.element_query_index.borrow();
             assert!(!index.complete);
             assert_eq!(index.sparse_queries, MAX_SPARSE_NAMES);
-            assert_eq!(index.observed.allocation_count, host.dom().len());
+            assert_eq!(index.observed.issued_at_scan, Some(host.dom().len()));
             assert!(index.observed.names["urn:other"].contains_key("item"));
             assert!(!index.namespace_local_names.contains_key("urn:absent-20"));
         }
