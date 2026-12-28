@@ -79,7 +79,7 @@ fn detached_document_url(parsed: &DomHost) -> Url {
 
 enum DocumentSource {
     Other,
-    ScriptHtmlFactory,
+    WindowlessHtml,
 }
 
 fn new_detached_document_shell<'s>(
@@ -114,7 +114,7 @@ fn new_document_shell<'s>(
     );
     define_detached_state(scope, document, state);
     let handle = create_native_detached_document_handle_with_url(scope, kind, url)?;
-    if matches!(source, DocumentSource::ScriptHtmlFactory) {
+    if matches!(source, DocumentSource::WindowlessHtml) {
         let runtime = context_host_ptr_from_global_bridge(scope)?;
         unsafe { &mut *runtime }.register_inert_html_document(scope, handle);
     }
@@ -224,12 +224,20 @@ fn import_detached_document_children_from_host_with_reaction_policy<'s>(
     Some(())
 }
 
+/// Parser-created windowless HTML documents have the same lifetime as
+/// createHTMLDocument results. This entry point accepts no frame metadata.
 pub(crate) fn build_detached_document_object_from_dom_host<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    kind: &str,
     parsed: DomHost,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    build_detached_document_object_from_dom_host_with_content_type(scope, kind, parsed, None, None)
+    build_parsed_document(
+        scope,
+        "html",
+        parsed,
+        None,
+        None,
+        DocumentSource::WindowlessHtml,
+    )
 }
 
 pub(crate) fn build_detached_document_object_from_dom_host_with_content_type<'s>(
@@ -239,11 +247,31 @@ pub(crate) fn build_detached_document_object_from_dom_host_with_content_type<'s>
     content_type: Option<&str>,
     character_set: Option<&str>,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    // A child browsing context still owns its document even when both
+    // metadata overrides are absent. XML keeps its existing lifetime too.
+    build_parsed_document(
+        scope,
+        kind,
+        parsed,
+        content_type,
+        character_set,
+        DocumentSource::Other,
+    )
+}
+
+fn build_parsed_document<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    kind: &str,
+    parsed: DomHost,
+    content_type: Option<&str>,
+    character_set: Option<&str>,
+    source: DocumentSource,
+) -> Option<v8::Local<'s, v8::Object>> {
     let url = detached_document_url(&parsed);
     let quirks_mode = parsed.dom().document()?.quirks_mode();
     let content_type = content_type.unwrap_or(parsed.dom().document()?.content_type());
     let character_set = character_set.unwrap_or(parsed.dom().document()?.character_set());
-    let document = new_detached_document_shell(scope, kind, content_type, url)?;
+    let document = new_document_shell(scope, kind, content_type, url, source)?;
     if let Some(document_handle) = detached_native_handle(scope, document)
         && let Some(runtime_ptr) = context_host_ptr_from_global_bridge(scope)
     {
@@ -346,7 +374,7 @@ pub(in crate::native_bridge::document) fn build_detached_html_document_object<'s
         "html",
         "text/html",
         Url::parse("about:blank").expect("static about:blank parses"),
-        DocumentSource::ScriptHtmlFactory,
+        DocumentSource::WindowlessHtml,
     )?;
     populate_native_html_document_shell(scope, document, title)?;
     Some(document)

@@ -646,3 +646,51 @@ fn replacement_keeps_child_list_history_after_disconnection_and_adoption() {
         assert_eq!(vm.eval(&source).unwrap(), expected, "{setup}");
     }
 }
+
+#[test]
+fn windowless_html_parser_results_live_as_long_as_their_descendants() {
+    let mut vm = detached_vm();
+    vm.eval("void document.body; void DOMParser.prototype")
+        .unwrap();
+    let baseline = live_nodes(&vm);
+    vm.eval(
+        r#"(() => {
+        const parser = new DOMParser();
+        globalThis.refs = [];
+        globalThis.leaves = [];
+        // Exercise both eager and lazy native import through each entry point.
+        for (const parse of [
+            html => parser.parseFromString(html, "text/html"),
+            html => Document.parseHTMLUnsafe(html),
+        ]) {
+            for (const n of [1, 512]) {
+                const d = parse("<!doctype html><title>kept</title><section>" +
+                    "<i>ok</i>".repeat(n) + "</section>");
+                d.marker = n;
+                const leaf = d.body.firstChild.lastChild;
+                Object.defineProperty(leaf, "marker", { value: 42 });
+                refs.push(new WeakRef(d), new WeakRef(leaf));
+                leaves.push(leaf);
+            }
+        }
+    })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"leaves.every((leaf, index) => {
+        const d = leaf.ownerDocument;
+        return d === refs[2*index].deref() && leaf === refs[2*index+1].deref() &&
+            d.title === "kept" && d.defaultView === null && leaf.marker === 42 &&
+            leaf.textContent === "ok" && leaf.parentNode.childNodes.length === d.marker;
+    })"#
+        )
+        .unwrap(),
+        "true"
+    );
+    vm.eval("leaves = null").unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(vm.eval("refs.every(ref => !ref.deref())").unwrap(), "true");
+    assert_eq!(live_nodes(&vm), baseline);
+}
