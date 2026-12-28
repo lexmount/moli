@@ -110,7 +110,7 @@ impl StyleMutationEffect {
         }
     }
 
-    pub(crate) fn from_dom_mutation_effects(effects: &DomMutationEffects) -> SmallVec<[Self; 1]> {
+    pub(crate) fn from_dom_mutation_effects(effects: &DomMutationEffects) -> SmallVec<[Self; 3]> {
         // A single text update needs neither deduplication nor a heap buffer.
         let style = effects.style();
         if let [node] = style.character_data_mutations()
@@ -121,9 +121,25 @@ impl StyleMutationEffect {
             && effects.slots().assignment_changes().is_empty()
             && effects.slots().changed_slots().is_empty()
         {
-            return SmallVec::from_buf([Self::CharacterData { node: *node }]);
+            return smallvec::smallvec![Self::CharacterData { node: *node }];
         }
-        let mut style_effects = IndexSet::new();
+
+        // A move normally reports one inserted subtree and two child lists.
+        // Compare at most three entries before switching to an ordered set.
+        // Preserve the first occurrence of each effect in either representation.
+        let mut inline = SmallVec::<[Self; 3]>::new();
+        let mut batch: Option<IndexSet<Self>> = None;
+        let mut insert = |effect| {
+            if let Some(index) = &mut batch {
+                index.insert(effect);
+            } else if !inline.contains(&effect) {
+                if inline.len() < inline.inline_size() {
+                    inline.push(effect);
+                } else {
+                    batch = Some(inline.drain(..).chain([effect]).collect());
+                }
+            }
+        };
         let connected_roots = effects.tree().connected_roots();
         #[cfg(debug_assertions)]
         {
@@ -141,7 +157,7 @@ impl StyleMutationEffect {
             );
         }
         if !connected_roots.is_empty() {
-            style_effects.insert(Self::ConnectedSubtrees {
+            insert(Self::ConnectedSubtrees {
                 roots: shared_tree_roots(
                     connected_roots,
                     effects
@@ -154,7 +170,7 @@ impl StyleMutationEffect {
         }
         let disconnected_roots = effects.tree().disconnected_roots();
         if !disconnected_roots.is_empty() {
-            style_effects.insert(Self::DisconnectedSubtrees {
+            insert(Self::DisconnectedSubtrees {
                 roots: shared_tree_roots(
                     disconnected_roots,
                     effects
@@ -174,7 +190,7 @@ impl StyleMutationEffect {
             .map(|change| change.slot())
             .collect::<IndexSet<_>>();
         for change in effects.slots().assignment_changes() {
-            style_effects.insert(Self::SlotAssignment {
+            insert(Self::SlotAssignment {
                 slot: change.slot(),
                 previous_assigned_nodes: Some(change.previous_assigned_nodes().to_vec()),
                 assigned_nodes: Some(change.assigned_nodes().to_vec()),
@@ -184,17 +200,17 @@ impl StyleMutationEffect {
             if detailed_slot_assignment_slots.contains(&slot) {
                 continue;
             }
-            style_effects.insert(Self::SlotAssignment {
+            insert(Self::SlotAssignment {
                 slot,
                 previous_assigned_nodes: None,
                 assigned_nodes: None,
             });
         }
         for &node in effects.style().character_data_mutations() {
-            style_effects.insert(Self::CharacterData { node });
+            insert(Self::CharacterData { node });
         }
         for mutation in effects.style().child_list_mutations() {
-            style_effects.insert(Self::ChildList {
+            insert(Self::ChildList {
                 parent: mutation.target(),
                 added_nodes: mutation.added_nodes().to_vec(),
                 removed_nodes: mutation.removed_nodes().to_vec(),
@@ -203,7 +219,7 @@ impl StyleMutationEffect {
             });
         }
         for mutation in effects.style().attribute_mutations() {
-            style_effects.insert(Self::Attribute {
+            insert(Self::Attribute {
                 element: mutation.target(),
                 namespace: mutation.namespace().map(Arc::from),
                 name: mutation.local_name().to_owned(),
@@ -211,7 +227,10 @@ impl StyleMutationEffect {
                 new_value: mutation.new_value().map(str::to_owned),
             });
         }
-        style_effects.into_iter().collect()
+        match batch {
+            Some(index) => index.into_iter().collect(),
+            None => inline,
+        }
     }
 }
 
@@ -263,6 +282,39 @@ mod tests {
         DomHost::from_dom(NativeDom::new_html(
             url::Url::parse("https://example.test/").expect("valid test url"),
         ))
+    }
+
+    #[test]
+    fn moving_one_child_keeps_style_order_across_the_inline_capacity() {
+        let mut host = test_host();
+        let left = host.create_element("section");
+        let right = host.create_element("section");
+        let child = host.create_element("span");
+        assert!(host.append_child(left, child));
+        let mut native = host.append_child_effects(right, child);
+        let moved = StyleMutationEffect::from_dom_mutation_effects(&native);
+        assert!(!moved.spilled());
+        assert!(matches!(
+            moved.as_slice(),
+            [
+                StyleMutationEffect::ConnectedSubtrees { roots },
+                StyleMutationEffect::ChildList { parent: old, removed_nodes, .. },
+                StyleMutationEffect::ChildList { parent: new, added_nodes, .. },
+            ] if roots.as_ref() == [child] && *old == left && removed_nodes == &[child]
+                && *new == right && added_nodes == &[child]
+        ));
+
+        let attributes = host.set_attribute_effects(child, "class", "updated");
+        native.merge(attributes.clone());
+        native.merge(attributes);
+        let merged = StyleMutationEffect::from_dom_mutation_effects(&native);
+        assert_eq!(merged.len(), 4);
+        assert_eq!(&merged[..3], moved.as_slice());
+        assert!(matches!(
+            &merged[3],
+            StyleMutationEffect::Attribute { element, name, .. }
+                if *element == child && name == "class"
+        ));
     }
 
     #[test]
