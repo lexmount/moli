@@ -89,7 +89,7 @@ impl DocumentRuntime {
             .map(|started| started.elapsed().as_micros())
             .unwrap_or_default();
         let plan_started = cpu_profile_enabled.then(std::time::Instant::now);
-        let insertion_plan = self.tree_insertion_plan(
+        let mut insertion_plan = self.tree_insertion_plan(
             parent,
             insertion_roots,
             host_ptr,
@@ -125,19 +125,22 @@ impl DocumentRuntime {
             false,
         ) {
             Some(result) => (result.effects, result.prepublished_removals),
-            None => (
-                self.append_child_effects_in_structural_scope(parent, child),
-                Vec::new(),
-            ),
+            None => {
+                let effects = self.append_child_effects_in_structural_scope(parent, child);
+                insertion_plan.note_commit_without_debugger(self.dom_host.dom_version());
+                (effects, Vec::new())
+            }
         };
         let effects_us = effects_started
             .map(|started| started.elapsed().as_micros())
             .unwrap_or_default();
-        if effects.did_change() && source_profile.queue_parser_details_toggle_events {
+        if effects.did_change()
+            && source_profile.queue_parser_details_toggle_events
+            && (!insertion_plan.subtree_plan.details.is_empty()
+                || !insertion_plan.subtree_plan_is_current(self.dom_host.dom_version()))
+        {
             crate::native_bridge::element::queue_parser_details_toggle_events_in_subtrees(
-                scope,
-                host_ptr,
-                insertion_plan.insertion_roots,
+                scope, host_ptr, insertion_plan.insertion_roots,
             );
         }
         let iterator_started = cpu_profile_enabled.then(std::time::Instant::now);
@@ -350,7 +353,7 @@ impl DocumentRuntime {
             Some(handles) => handles,
             None => std::slice::from_ref(&child),
         };
-        let insertion_plan = self.tree_insertion_plan(
+        let mut insertion_plan = self.tree_insertion_plan(
             parent,
             insertion_roots,
             host_ptr,
@@ -379,21 +382,25 @@ impl DocumentRuntime {
             is_atomic_move,
         ) {
             Some(result) => (result.effects, result.prepublished_removals),
-            None => (
-                self.insert_before_effects_in_structural_scope_with_state_preservation(
-                    parent,
-                    child,
-                    reference_child,
-                    is_atomic_move,
-                ),
-                Vec::new(),
-            ),
+            None => {
+                let effects = self
+                    .insert_before_effects_in_structural_scope_with_state_preservation(
+                        parent,
+                        child,
+                        reference_child,
+                        is_atomic_move,
+                    );
+                insertion_plan.note_commit_without_debugger(self.dom_host.dom_version());
+                (effects, Vec::new())
+            }
         };
-        if effects.did_change() && source_profile.queue_parser_details_toggle_events {
+        if effects.did_change()
+            && source_profile.queue_parser_details_toggle_events
+            && (!insertion_plan.subtree_plan.details.is_empty()
+                || !insertion_plan.subtree_plan_is_current(self.dom_host.dom_version()))
+        {
             crate::native_bridge::element::queue_parser_details_toggle_events_in_subtrees(
-                scope,
-                host_ptr,
-                insertion_plan.insertion_roots,
+                scope, host_ptr, insertion_plan.insertion_roots,
             );
         }
         if effects.did_change() {

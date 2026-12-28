@@ -101,6 +101,24 @@ impl DomHost {
             next: self.dom().node_ref(root),
         }
     }
+
+    /// Visit a batch of roots in caller order. The roots of an insertion can
+    /// have moved independently since the batch was recorded. Check their
+    /// current connectivity before following any child or shadow links.
+    pub(super) fn connected_subtrees<'a>(
+        &'a self,
+        roots: &'a [DomHandle],
+    ) -> impl Iterator<Item = NodeRef<'a>> + 'a {
+        let shadows = self.has_shadow_roots().then_some(self);
+        self.dom()
+            .root_refs(roots)
+            .filter(|root| root.value().is_connected())
+            .flat_map(move |root| ShadowIncludingSubtree {
+                shadows,
+                root: root.id(),
+                next: Some(root),
+            })
+    }
 }
 
 #[cfg(test)]
@@ -144,6 +162,86 @@ mod tests {
             host.connected_script_handles(root),
             [shadow_script, light_script]
         );
+    }
+
+    #[test]
+    fn queued_script_roots_follow_current_connectivity_and_preserve_batch_order() {
+        let mut host = host();
+        let parent = host.create_element("div");
+        assert!(host.append_child(host.document_handle(), parent));
+        let roots = std::array::from_fn::<_, 4, _>(|_| host.create_element("div"));
+        let scripts = roots.map(|root| {
+            let script = host.create_element("script");
+            assert!(host.append_child(root, script));
+            assert!(host.append_child(parent, root));
+            script
+        });
+        let shadow = host.attach_shadow_root(roots[0], "open").unwrap();
+        let shadow_script = host.create_element("script");
+        assert!(host.append_child(shadow, shadow_script));
+
+        // A callback removed one root and reordered its former siblings
+        // between recording the roots and planning script preparation.
+        assert!(host.remove_child(parent, roots[1]));
+        assert!(host.append_child(parent, roots[2]));
+        assert_eq!(
+            host.connected_scripts_in_subtrees(&roots)
+                .collect::<Vec<_>>(),
+            [shadow_script, scripts[0], scripts[2], scripts[3]]
+        );
+        assert!(host.append_child(parent, roots[1]));
+        assert_eq!(
+            host.connected_scripts_in_subtrees(&roots)
+                .collect::<Vec<_>>(),
+            [
+                shadow_script,
+                scripts[0],
+                scripts[1],
+                scripts[2],
+                scripts[3]
+            ]
+        );
+    }
+
+    #[test]
+    fn fragment_roots_share_the_target_tree_scope_and_keep_slot_changes() {
+        let mut host = host();
+        let parent = host.create_element("div");
+        assert!(host.append_child(host.document_handle(), parent));
+        let light = host.create_element("span");
+        assert!(host.append_child(parent, light));
+        let shadow = host.attach_shadow_root(parent, "open").unwrap();
+        let nested = host.create_element("section");
+        assert!(host.append_child(shadow, nested));
+
+        let fragment = host.create_document_fragment();
+        let slot = host.create_element("slot");
+        let sibling = host.create_element("i");
+        assert!(host.append_child(fragment, slot));
+        assert!(host.append_child(fragment, sibling));
+        let effects = host.append_child_effects(nested, fragment);
+        assert!(effects.slots().changed_slots().contains(&slot));
+        assert_eq!(
+            host.assigned_nodes_for_slot_with_options(slot, false),
+            [light]
+        );
+        for node in [slot, sibling] {
+            assert_eq!(host.containing_shadow_root(node), Some(shadow));
+            assert!(host.is_connected(node));
+            assert!(!host.node(node).unwrap().flags().in_document_tree());
+        }
+
+        assert!(host.append_child(fragment, slot));
+        assert!(host.append_child(fragment, sibling));
+        assert!(host.append_child(parent, fragment));
+        assert!(
+            host.assigned_nodes_for_slot_with_options(slot, false)
+                .is_empty()
+        );
+        for node in [slot, sibling] {
+            assert_eq!(host.containing_shadow_root(node), None);
+            assert!(host.node(node).unwrap().flags().in_document_tree());
+        }
     }
 
     #[test]

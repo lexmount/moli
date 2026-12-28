@@ -234,12 +234,10 @@ impl MutationCoordinator {
         let script_planning_started = cpu_profile_enabled.then(Instant::now);
         let mut script_start_requests = ScriptStartRequests::default();
         if prepare_connected_scripts {
-            for &root in effects.scripts().connected_roots() {
-                self.collect_connected_scripts_in_subtree(
-                    dom_host,
-                    root,
-                    &mut script_start_requests,
-                );
+            for script in
+                dom_host.connected_scripts_in_subtrees(effects.scripts().connected_roots())
+            {
+                script_start_requests.queue(script, false);
             }
             for trigger in effects.scripts().prepare_triggers() {
                 script_start_requests.queue(trigger.handle(), trigger.clears_script_force_async());
@@ -338,17 +336,6 @@ impl MutationCoordinator {
         }
         for script in scripts {
             let _ = dom_host.note_script_children_changed_by_api(script);
-        }
-    }
-
-    fn collect_connected_scripts_in_subtree(
-        &self,
-        dom_host: &mut DomHost,
-        root: NativeNodeId,
-        requests: &mut ScriptStartRequests,
-    ) {
-        for script_handle in dom_host.connected_script_handles(root) {
-            requests.queue(script_handle, false);
         }
     }
 

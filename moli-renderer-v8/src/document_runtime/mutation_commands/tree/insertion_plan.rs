@@ -10,6 +10,9 @@ use crate::{
 };
 
 pub(super) struct TreeInsertionPlan<'a> {
+    // Set only for structural commits with no script between planning and
+    // insertion. Post-insertion reactions can still mutate any of the roots.
+    committed_version: Option<u64>,
     pub(super) parent: DomHandle,
     pub(super) insertion_roots: &'a [DomHandle],
     pub(super) inserting_fragment_children: bool,
@@ -45,6 +48,17 @@ pub(super) struct TreeInsertionPlanOptions {
 impl TreeInsertionPlan<'_> {
     pub(super) fn was_lifecycle_connected_before_insert(&self) -> bool {
         !self.lifecycle_connected_roots_before_insert.is_empty()
+    }
+
+    pub(super) fn note_commit_without_debugger(&mut self, dom_version: u64) {
+        // Moving a connected node can run focus handlers before the commit.
+        if !self.was_lifecycle_connected_before_insert() && dom_version != u64::MAX {
+            self.committed_version = Some(dom_version);
+        }
+    }
+
+    pub(super) fn subtree_plan_is_current(&self, dom_version: u64) -> bool {
+        self.committed_version == Some(dom_version)
     }
 }
 
@@ -139,6 +153,7 @@ impl DocumentRuntime {
             &lifecycle_connected_roots_before_insert,
         );
         TreeInsertionPlan {
+            committed_version: None,
             parent,
             insertion_roots,
             inserting_fragment_children: options.fragment.is_some(),

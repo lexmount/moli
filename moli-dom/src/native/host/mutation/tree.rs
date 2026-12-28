@@ -411,8 +411,21 @@ impl DomHost {
         if let Some((old_parent, removed, ..)) = &removal_record {
             self.tool_form_tree_change(*old_parent, removed, true, &mut tool_forms);
         }
-        let inserted_shadow_slot_assignment_snapshots =
-            self.slot_assignment_snapshots_for_inserted_shadow_tree_slots(parent, inserted_roots);
+        // All inserted roots become children of this parent in one script-free
+        // splice. They share its outer tree scope, even when they host separate
+        // shadow trees. containing_shadow_root includes the parent itself.
+        let (roots_in_shadow_tree, inserted_shadow_slot_assignment_snapshots) =
+            if let Some(shadow_root) = self.containing_shadow_root(parent) {
+                (
+                    inserted_roots,
+                    self.slot_assignment_snapshots_for_inserted_shadow_tree_slots(
+                        shadow_root,
+                        inserted_roots,
+                    ),
+                )
+            } else {
+                (&[][..], Vec::new())
+            };
         let previous_shadow_root = self.containing_shadow_root(child);
         let focus_before_insert = self.focus_before_tree_change(parent, inserted_roots);
         let candidate_changes = if is_atomic_move {
@@ -471,7 +484,7 @@ impl DomHost {
                 self.record_inserted_subtree_candidates_in_subtrees(inserted_roots);
             shadow_stylesheet_owner_changes.extend(
                 self.sync_shadow_tree_scopes_for_inserted_subtrees(
-                    inserted_roots,
+                    roots_in_shadow_tree,
                     &inserted_shadow_hosts,
                     departed_connected_shadow_tree_document,
                 ),
@@ -634,7 +647,7 @@ impl DomHost {
             self.record_slot_fallback_child_change(&mut effects, parent);
             self.record_slot_changes_for_inserted_shadow_tree_slots_in_subtrees(
                 &mut effects,
-                inserted_roots,
+                roots_in_shadow_tree,
             );
             self.finish_focus_tree_change(focus_before_insert, is_atomic_move, &mut effects);
             return effects;
@@ -952,38 +965,24 @@ impl DomHost {
     }
 
     pub fn connected_script_handles(&self, root: DomHandle) -> Vec<DomHandle> {
-        let mut handles = Vec::new();
-        self.collect_script_handles_in_shadow_including_subtree(root, true, &mut handles);
-        handles
+        self.connected_scripts_in_subtrees(std::slice::from_ref(&root))
+            .collect()
+    }
+
+    pub fn connected_scripts_in_subtrees<'a>(
+        &'a self,
+        roots: &'a [DomHandle],
+    ) -> impl Iterator<Item = DomHandle> + 'a {
+        self.connected_subtrees(roots)
+            .filter(|node| node.value().is_script_element() && node.value().is_connected())
+            .map(|node| node.id())
     }
 
     pub fn script_handles_in_subtree(&self, root: DomHandle) -> Vec<DomHandle> {
-        let mut handles = Vec::new();
-        self.collect_script_handles_in_shadow_including_subtree(root, false, &mut handles);
-        handles
-    }
-
-    fn collect_script_handles_in_shadow_including_subtree(
-        &self,
-        root: DomHandle,
-        connected_only: bool,
-        out: &mut Vec<DomHandle>,
-    ) {
-        let mut nodes = self.shadow_including_subtree_refs(root);
-        let Some(first) = nodes.next() else {
-            return;
-        };
-        // Shadow-including descendants of a disconnected root cannot be
-        // connected. The root may have moved since the effect was queued.
-        if connected_only && !first.value().is_connected() {
-            return;
-        }
-        for node in std::iter::once(first).chain(nodes) {
-            if node.value().is_script_element() && (!connected_only || node.value().is_connected())
-            {
-                out.push(node.id());
-            }
-        }
+        self.shadow_including_subtree_refs(root)
+            .filter(|node| node.value().is_script_element())
+            .map(|node| node.id())
+            .collect()
     }
 
     pub fn snapshot_document(&self) -> NativeDom {

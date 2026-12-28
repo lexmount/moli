@@ -2168,7 +2168,7 @@ impl DomHost {
 
     pub(super) fn sync_shadow_tree_scopes_for_inserted_subtrees(
         &mut self,
-        inserted_roots: &[DomHandle],
+        roots_in_shadow_tree: &[DomHandle],
         shadow_hosts: &[DomHandle],
         departed_connected_document: Option<DomHandle>,
     ) -> Vec<DomStylesheetOwnerChange> {
@@ -2178,18 +2178,16 @@ impl DomHost {
         let mut membership_documents: HashSet<DomHandle> =
             departed_connected_document.into_iter().collect();
         let mut stylesheet_owners = Vec::new();
-        for &root in inserted_roots {
+        for &root in roots_in_shadow_tree {
             let Some(node) = self.node(root) else {
                 continue;
             };
-            if self.containing_shadow_root(root).is_some() {
-                self.dom.mark_subtree_tree_scope(
-                    root,
-                    node.owner_document(),
-                    node.flags().connected(),
-                    false,
-                );
-            }
+            self.dom.mark_subtree_tree_scope(
+                root,
+                node.owner_document(),
+                node.flags().connected(),
+                false,
+            );
         }
         for &host in shadow_hosts {
             let Some(node) = self.node(host) else {
@@ -3300,17 +3298,9 @@ impl DomHost {
 
     pub(super) fn slot_assignment_snapshots_for_inserted_shadow_tree_slots(
         &self,
-        parent: DomHandle,
+        shadow_root: DomHandle,
         inserted_roots: &[DomHandle],
     ) -> Vec<(DomHandle, Vec<DomHandle>)> {
-        let shadow_root = if self.is_shadow_root(parent) {
-            Some(parent)
-        } else {
-            self.containing_shadow_root(parent)
-        };
-        let Some(shadow_root) = shadow_root else {
-            return Vec::new();
-        };
         let mut slot_names = Vec::new();
         let mut seen_slot_names = HashSet::new();
         for &root in inserted_roots {
@@ -3401,16 +3391,10 @@ impl DomHost {
     pub(super) fn record_slot_changes_for_inserted_shadow_tree_slots_in_subtrees(
         &self,
         effects: &mut DomMutationEffects,
-        inserted_roots: &[DomHandle],
+        roots_in_shadow_tree: &[DomHandle],
     ) {
-        if inserted_roots
-            .iter()
-            .all(|root| !self.is_shadow_root(*root) && self.containing_shadow_root(*root).is_none())
-        {
-            return;
-        }
         for (shadow_root, slot, slot_name, assigned_nodes) in
-            self.shadow_tree_slots_in_subtrees(inserted_roots)
+            self.shadow_tree_slots_in_subtrees(roots_in_shadow_tree)
         {
             self.record_slot_assignment_change(effects, slot, Vec::new(), assigned_nodes);
             self.record_non_empty_slot_changes_for_shadow_tree_slot_name(

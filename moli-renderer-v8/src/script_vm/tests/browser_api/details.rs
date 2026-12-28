@@ -396,6 +396,35 @@ fn canceled_fragment_hyperlink_does_not_reveal_closed_details() {
 }
 
 #[tokio::test]
+async fn detached_inner_html_queues_toggle_for_nested_open_details() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm("https://detached-details.test/");
+    vm.eval(
+        r#"
+        globalThis.events = [];
+        globalThis.box = document.createElement("div");
+        box.innerHTML = "<i></i><section><details open></details></section><details></details>";
+        for (const details of box.querySelectorAll("details")) {
+            details.addEventListener("toggle", event => {
+                events.push([details.isConnected, event.oldState, event.newState].join("/"));
+            });
+        }
+    "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("events.length").unwrap(), "0");
+    assert!(
+        vm.run_one_dom_manipulation_task_executor_turn(
+            PageDomManipulationTestFamily::ElementToggle,
+            &loader,
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(vm.eval("events.join()").unwrap(), "false/closed/open");
+}
+
+#[tokio::test]
 async fn parsed_details_coalesce_with_close_then_reopen_in_separate_turns() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm("https://details-parser.test/");

@@ -1,6 +1,76 @@
 use super::*;
 
 #[test]
+fn detached_fragment_delivers_records_and_updates_the_animation_index_on_connection() {
+    let mut vm = detached_vm();
+    let has_inline = |vm: &ScriptVm| {
+        let host = vm._context_host.borrow();
+        crate::native_bridge::animation::css::document_has_inline_css_lifecycle(
+            &host,
+            host.document_handle(),
+        )
+    };
+    assert!(!has_inline(&vm));
+    assert_eq!(
+        vm.eval(
+            r#"
+            globalThis.box = document.createElement("section");
+            const records = new MutationObserver(() => {});
+            records.observe(box, {childList: true});
+            box.innerHTML = '<b></b><p><span style="transition:opacity 5s"></span></p><i></i>';
+            const changes = records.takeRecords();
+            changes.length === 1 && changes[0].target === box &&
+                changes[0].addedNodes.length === 3 &&
+                changes[0].addedNodes[1] === box.children[1]
+            "#,
+        )
+        .unwrap(),
+        "true"
+    );
+    assert!(!has_inline(&vm));
+    collect_at_boundary(&mut vm);
+    vm.eval("document.body.appendChild(box)").unwrap();
+    assert!(has_inline(&vm));
+    vm.eval("box.remove()").unwrap();
+    assert!(!has_inline(&vm));
+    vm.eval("document.body.insertBefore(box, null)").unwrap();
+    assert!(has_inline(&vm));
+}
+
+#[test]
+fn fragment_connection_observes_frame_owners_added_by_reactions_and_in_shadow_trees() {
+    let mut vm = detached_vm();
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            customElements.define("x-add-frame", class extends HTMLElement {
+                connectedCallback() {
+                    this.nextElementSibling.appendChild(document.createElement("iframe"));
+                }
+            });
+            const fragment = document.createDocumentFragment();
+            fragment.appendChild(document.createElement("x-add-frame"));
+            const target = fragment.appendChild(document.createElement("div"));
+            document.body.appendChild(fragment);
+            const frame = target.firstChild;
+            if (!frame || frame.contentWindow === null) return "reaction";
+
+            const owner = document.createElement("div");
+            const shadow = owner.attachShadow({mode:"closed"});
+            const nested = shadow.appendChild(document.createElement("iframe"));
+            if (nested.contentWindow !== null) return "detached";
+            fragment.appendChild(owner);
+            document.body.insertBefore(fragment, target);
+            return nested.contentWindow !== null && nested.contentDocument !== null;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn oilpan_fragment_splice_preserves_old_snapshots_and_all_reparented_pages() {
     let mut vm = detached_vm();
     vm.eval(

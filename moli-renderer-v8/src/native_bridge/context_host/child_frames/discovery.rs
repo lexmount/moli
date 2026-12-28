@@ -61,6 +61,10 @@ impl PageScriptHost {
         self.child_frame_owner_element_kind(handle).is_some()
     }
 
+    pub(crate) fn is_child_browsing_context_host_node(node: &Node) -> bool {
+        ChildFrameOwnerElementKind::from_node(node).is_some()
+    }
+
     pub(super) fn embedded_document_owner_is_undisplayed(&self, handle: DomHandle) -> bool {
         self.child_frame_owner_element_kind(handle)
             .is_some_and(|kind| !kind.always_hosts_document())

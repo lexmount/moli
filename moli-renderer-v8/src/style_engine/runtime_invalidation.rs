@@ -505,13 +505,21 @@ fn push_subtree_effects_by_owner_document(
     roots: &Arc<[DomHandle]>,
     make_effect: impl Fn(Arc<[DomHandle]>) -> StyleMutationEffect,
 ) {
-    let Some((&first_root, remaining_roots)) = roots.split_first() else {
+    let mut documents = host.dom().root_refs(roots).map(|root| {
+        let node = root.value();
+        if node.is_document() {
+            Some(root.id())
+        } else {
+            node.owner_document()
+        }
+    });
+    let Some(first) = documents.next() else {
         return;
     };
-    if let Some(document) = owner_document_for_handle(host, first_root)
-        && remaining_roots
-            .iter()
-            .all(|root| owner_document_for_handle(host, *root) == Some(document))
+    // Missing handles are skipped by root_refs. Compare lengths too before
+    // sharing the original slice, so retired nodes take the filtered path.
+    if let Some(document) = first
+        && documents.eq(std::iter::repeat_n(Some(document), roots.len() - 1))
     {
         push_document_effect(groups, document, make_effect(Arc::clone(roots)));
         return;

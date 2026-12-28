@@ -34,6 +34,7 @@ pub(super) struct InsertionSubtreePlan {
     pub(super) may_have_text_tracks: bool,
     pub(super) may_have_options: bool,
     pub(super) may_have_nonce: bool,
+    pub(super) may_have_frame_owners: bool,
     pub(super) details: DetailsInsertionPlan,
 }
 
@@ -154,6 +155,8 @@ impl DocumentRuntime {
             plan.node_count += 1;
             if let Some(element) = node.value().as_element() {
                 plan.details.observe_element(handle, element);
+                plan.may_have_frame_owners |=
+                    PageScriptHost::is_child_browsing_context_host_node(node.value());
                 if element.is_svg_element("use") && element.svg_href().is_some() {
                     plan.svg_uses.push(handle);
                 }
