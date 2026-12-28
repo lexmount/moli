@@ -59,7 +59,7 @@ impl PeriodicWave {
 
 pub struct Oscillator {
     waveform: Waveform,
-    parameters: [Param; 2],
+    pub(super) parameters: [Param; 2],
     start_offset: f64,
     first: usize,
     end: usize,
@@ -93,12 +93,6 @@ impl Oscillator {
     pub(super) fn additional_work_per_frame(&self) -> usize {
         // Custom tables always interpolate both bands with five samples each.
         10 * usize::from(matches!(self.waveform, Waveform::Custom(_)))
-    }
-
-    pub(super) fn begin_quantum(&mut self, frame: usize) {
-        for param in &mut self.parameters {
-            param.begin_quantum(frame);
-        }
     }
 
     pub(super) fn parameter_values(&self) -> [f32; 2] {
@@ -541,7 +535,7 @@ mod tests {
             );
             let mut samples = [0.0; 64];
             let mut work = usize::MAX;
-            oscillator.begin_quantum(0);
+            Param::sample_quantum(&mut oscillator.parameters, 0);
             assert!(
                 oscillator
                     .render(0, &mut samples, &mut tables, &mut work)

@@ -20,7 +20,7 @@ pub struct PannerSettings {
 
 pub struct Panner {
     // Source position and orientation, then listener position, forward, and up.
-    parameters: [Param; 15],
+    pub(super) parameters: [Param; 15],
     settings: PannerSettings,
 }
 
@@ -29,12 +29,6 @@ impl Panner {
         Self {
             parameters,
             settings,
-        }
-    }
-
-    pub(super) fn begin_quantum(&mut self, frame: usize) {
-        for parameter in &mut self.parameters {
-            parameter.begin_quantum(frame);
         }
     }
 

@@ -107,7 +107,7 @@ fn cutoff(frequency: f64, detune: f64, nyquist: f64) -> f64 {
 
 pub struct Biquad {
     kind: BiquadFilterType,
-    parameters: [Param; 4],
+    pub(super) parameters: [Param; 4],
     history: Vec<History>,
     coefficients: Option<([f32; 4], Coefficients)>,
 }
@@ -119,12 +119,6 @@ impl Biquad {
             parameters,
             history: Vec::new(),
             coefficients: None,
-        }
-    }
-
-    pub(super) fn begin_quantum(&mut self, frame: usize) {
-        for parameter in &mut self.parameters {
-            parameter.begin_quantum(frame);
         }
     }
 

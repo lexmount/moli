@@ -47,6 +47,29 @@ pub enum Processor {
     Unsupported { generates_signal: bool },
 }
 
+impl Processor {
+    fn begin_quantum(&mut self, start: usize, end: usize) {
+        let parameters: &mut [Param] = match self {
+            Self::BufferSource(source) => {
+                source.begin_quantum(start, end);
+                return;
+            }
+            Self::Oscillator(node) => &mut node.parameters,
+            Self::Biquad(node) => &mut node.parameters,
+            Self::Compressor(node) => &mut node.parameters,
+            Self::Gain(param) | Self::StereoPanner(param) => std::slice::from_mut(param.as_mut()),
+            Self::Panner(node) => &mut node.parameters,
+            Self::Silent
+            | Self::Iir(_)
+            | Self::Analyser
+            | Self::Destination
+            | Self::WaveShaper(_)
+            | Self::Unsupported { .. } => return,
+        };
+        Param::sample_quantum(parameters, start);
+    }
+}
+
 pub struct Node {
     pub inputs: Vec<usize>,
     pub channels: Channels,
@@ -180,24 +203,18 @@ pub fn render(
                     node.channels.speakers,
                 );
             }
+            if quantum_offset == 0 {
+                node.processor.begin_quantum(start, start + frames.quantum);
+            }
             let buffer = &mut buffers[id];
             match &mut node.processor {
                 Processor::Gain(gain) => {
-                    if quantum_offset == 0 {
-                        gain.begin_quantum(start);
-                    }
                     apply_gain(gain, start, end, buffer);
                 }
                 Processor::BufferSource(source) => {
-                    if quantum_offset == 0 {
-                        source.begin_quantum(start, start + frames.quantum);
-                    }
                     source.render(start, block_length, buffer);
                 }
                 Processor::Oscillator(oscillator) => {
-                    if quantum_offset == 0 {
-                        oscillator.begin_quantum(start);
-                    }
                     oscillator.render(
                         start,
                         &mut buffer[0][..block_length],
@@ -206,9 +223,6 @@ pub fn render(
                     )?;
                 }
                 Processor::Compressor(compressor) => {
-                    if quantum_offset == 0 {
-                        compressor.begin_quantum(start);
-                    }
                     compressor.render(block_length, &mut buffer[..input_width], rate);
                     if let (1, [left, right]) = (input_width, buffer.as_mut_slice()) {
                         right[..block_length].copy_from_slice(&left[..block_length]);
@@ -225,15 +239,9 @@ pub fn render(
                         .copy_from_slice(&mono[0][first - start..block_length]);
                 }
                 Processor::Panner(panner) => {
-                    if quantum_offset == 0 {
-                        panner.begin_quantum(start);
-                    }
                     panner.render(start, end, input_width, buffer);
                 }
                 Processor::StereoPanner(pan) => {
-                    if quantum_offset == 0 {
-                        pan.begin_quantum(start);
-                    }
                     apply_stereo_pan(pan, start, end, input_width, buffer);
                 }
                 Processor::Destination if start < frames.output => {
@@ -248,9 +256,6 @@ pub fn render(
                 }
                 Processor::Iir(filter) => filter.render(block_length, buffer),
                 Processor::Biquad(filter) => {
-                    if quantum_offset == 0 {
-                        filter.begin_quantum(start);
-                    }
                     filter.render(start, end, rate, buffer);
                 }
                 _ => {}
@@ -690,6 +695,23 @@ mod tests {
             dependency_order(&nodes),
             Err(RenderError::Unsupported)
         ));
+    }
+
+    #[test]
+    fn compressor_controls_change_together_at_the_next_quantum() {
+        let values = [-12., 3., 4., 0.1, 0.2];
+        let controls = values.map(|v| Param::new(v, vec![(3, v * 2.)], true));
+        let mut processor = Processor::Compressor(Box::new(Compressor::new(controls)));
+        for (frame, expected) in [(0, values), (8, values.map(|v| v * 2.))] {
+            processor.begin_quantum(frame, frame + 8);
+            let Processor::Compressor(compressor) = &mut processor else {
+                unreachable!()
+            };
+            assert_eq!(compressor.parameter_values(), expected);
+            for (p, value) in compressor.parameters.iter_mut().zip(expected) {
+                assert_eq!(p.at(frame + 7), value);
+            }
+        }
     }
 
     #[test]
