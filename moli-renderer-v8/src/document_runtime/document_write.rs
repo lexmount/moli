@@ -425,6 +425,7 @@ impl DocumentRuntime {
             .set_html_quirks_mode_for_parser_document(document, QuirksMode::NoQuirks);
         self.dom_host_mut()
             .set_document_ready_state_for_handle(document, DocumentReadyState::Loading);
+        unsafe { &*host_ptr }.sync_document_readiness_promises(scope, document);
         let stream =
             HtmlParser::with_scripting_enabled(false).start_live_document_root(url, document);
         self.detached_document_write_streams
@@ -505,6 +506,7 @@ impl DocumentRuntime {
         );
         self.dom_host_mut()
             .set_document_ready_state_for_handle(document, DocumentReadyState::Complete);
+        unsafe { &*host_ptr }.sync_document_readiness_promises(scope, document);
         unsafe { &mut *host_ptr }.resync_child_browsing_contexts(scope);
         self.run_pending_parser_post_step_runtime_work(scope, host_ptr);
     }
