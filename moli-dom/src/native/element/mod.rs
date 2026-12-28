@@ -214,6 +214,10 @@ impl Element {
         self.rare_data.control_state_mut()
     }
 
+    pub(super) fn local_name_atom(&self) -> &LocalName {
+        &self.local_name
+    }
+
     pub fn local_name(&self) -> &str {
         self.local_name.as_ref()
     }
@@ -428,13 +432,14 @@ impl Element {
         self.set_custom_element_state(CustomElementState::Undefined)
     }
 
+    #[inline]
     pub fn is_html_element(&self, local_name: &str) -> bool {
-        self.namespace() == "http://www.w3.org/1999/xhtml" && self.local_name() == local_name
+        self.namespace == html5ever::ns!(html) && self.local_name() == local_name
     }
 
     /// The HTML draggable state, shared by the IDL getter and native input.
     pub fn is_draggable(&self) -> bool {
-        if self.namespace() != "http://www.w3.org/1999/xhtml" {
+        if self.namespace != html5ever::ns!(html) {
             return false;
         }
         if let Some(value) = self.attribute("draggable") {
@@ -452,8 +457,9 @@ impl Element {
         is_mathml_namespace(self.namespace()) && self.local_name() == local_name
     }
 
+    #[inline]
     pub fn is_svg_element(&self, local_name: &str) -> bool {
-        self.namespace() == moli_svg::SVG_NAMESPACE && self.local_name() == local_name
+        self.namespace == html5ever::ns!(svg) && self.local_name() == local_name
     }
 
     pub fn is_image_resource_element(&self) -> bool {
@@ -465,7 +471,7 @@ impl Element {
     /// This inheritance fact is needed even for SVG element interfaces that
     /// currently share the generic wrapper prototype.
     pub fn is_svg_text_content_element(&self) -> bool {
-        self.namespace() == "http://www.w3.org/2000/svg"
+        self.namespace == html5ever::ns!(svg)
             && matches!(self.local_name(), "text" | "tspan" | "textPath")
     }
 
@@ -502,7 +508,7 @@ impl Element {
     }
 
     pub fn is_builtin_labelable(&self) -> bool {
-        if self.namespace() != "http://www.w3.org/1999/xhtml" {
+        if self.namespace != html5ever::ns!(html) {
             return false;
         }
         match self.local_name() {
@@ -568,8 +574,7 @@ impl Element {
 
     pub fn matches_named_item_key(&self, key: &str) -> bool {
         self.id() == Some(key)
-            || (self.namespace() == "http://www.w3.org/1999/xhtml"
-                && self.name_attribute() == Some(key))
+            || (self.namespace == html5ever::ns!(html) && self.name_attribute() == Some(key))
     }
 
     pub fn has_attributes(&self) -> bool {
@@ -588,7 +593,7 @@ impl Element {
     }
 
     pub fn attribute_namespace(&self) -> &str {
-        if self.namespace() == "http://www.w3.org/1999/xhtml" {
+        if self.namespace == html5ever::ns!(html) {
             ""
         } else {
             &self.namespace
@@ -596,7 +601,7 @@ impl Element {
     }
 
     pub fn normalized_attribute_name(&self, name: &str) -> String {
-        if self.namespace() == "http://www.w3.org/1999/xhtml" {
+        if self.namespace == html5ever::ns!(html) {
             name.to_ascii_lowercase()
         } else {
             name.to_owned()
@@ -604,14 +609,14 @@ impl Element {
     }
 
     pub fn node_name(&self) -> String {
-        let local_name = if self.namespace() == "http://www.w3.org/1999/xhtml" {
+        let local_name = if self.namespace == html5ever::ns!(html) {
             self.local_name().to_ascii_uppercase()
         } else {
             self.local_name.to_string()
         };
         match self.prefix() {
             Some(prefix) if !prefix.is_empty() => {
-                let prefix = if self.namespace() == "http://www.w3.org/1999/xhtml" {
+                let prefix = if self.namespace == html5ever::ns!(html) {
                     prefix.to_ascii_uppercase()
                 } else {
                     prefix.to_owned()
@@ -640,7 +645,7 @@ impl Element {
         }
 
         let qualified_name = self.qualified_name();
-        if is_html_document && self.namespace() == "http://www.w3.org/1999/xhtml" {
+        if is_html_document && self.namespace == html5ever::ns!(html) {
             qualified_name == tag_name.to_ascii_lowercase()
         } else {
             qualified_name == tag_name
@@ -684,7 +689,7 @@ impl Element {
     }
 
     pub fn matches_name(&self, name: &str) -> bool {
-        self.namespace() == "http://www.w3.org/1999/xhtml" && self.name_attribute() == Some(name)
+        self.namespace == html5ever::ns!(html) && self.name_attribute() == Some(name)
     }
 
     pub fn input_type(&self) -> InputType {
@@ -1412,7 +1417,7 @@ impl Element {
     }
 
     pub fn set_custom_validation_message(&mut self, message: &str) -> bool {
-        if self.namespace() != "http://www.w3.org/1999/xhtml"
+        if self.namespace != html5ever::ns!(html)
             || !matches!(
                 self.local_name.as_ref(),
                 "button" | "fieldset" | "input" | "object" | "output" | "select" | "textarea"
@@ -1477,7 +1482,7 @@ impl Element {
     }
 
     pub fn set_popover_open(&mut self, open: bool) -> bool {
-        if self.namespace() != "http://www.w3.org/1999/xhtml" {
+        if self.namespace != html5ever::ns!(html) {
             return false;
         }
         self.control_state_mut().set_popover_open(open)
@@ -1601,7 +1606,7 @@ impl Element {
             return;
         }
         let attribute_value = present.then(|| attribute.value());
-        let input_type = if self.namespace() == "http://www.w3.org/1999/xhtml"
+        let input_type = if self.namespace == html5ever::ns!(html)
             && self.local_name() == "input"
             && attribute_name == "type"
         {

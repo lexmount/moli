@@ -28,11 +28,27 @@ pub(super) struct ElementQueryIndex {
     qualified_names: OnceCell<NameIndex>,
     namespace_local_names: NameMap<NameIndex>,
     observed: ObservedNames,
+    // A lossy filter over the at most MAX_SPARSE_NAMES observed local
+    // names. A set bit still requires exact namespace and name checks.
+    sparse_name_bits: u64,
     sparse_queries: usize,
     complete: bool,
 }
 
 impl ElementQueryIndex {
+    fn name_bit(name: &html5ever::LocalName) -> u64 {
+        // Static atoms already have a precomputed hash. Inline atoms pack
+        // the bytes directly, so fold in the first character as well.
+        let hash = name.get_hash();
+        1u64.rotate_left((hash ^ (hash >> 8)) as u32)
+    }
+
+    fn may_record_name(&self, element: &Element) -> bool {
+        self.complete
+            || (self.sparse_name_bits != 0
+                && self.sparse_name_bits & Self::name_bit(element.local_name_atom()) != 0)
+    }
+
     pub(super) fn has_materialized_index(&self) -> bool {
         self.qualified_names.get().is_some()
             || self.complete
@@ -42,10 +58,11 @@ impl ElementQueryIndex {
     pub(super) fn records_element(&self, element: &Element) -> bool {
         self.qualified_names.get().is_some()
             || self.complete
-            || self
-                .namespace_local_names
-                .get(element.namespace())
-                .is_some_and(|names| names.contains_key(element.local_name()))
+            || (self.may_record_name(element)
+                && self
+                    .namespace_local_names
+                    .get(element.namespace())
+                    .is_some_and(|names| names.contains_key(element.local_name())))
     }
 
     pub(super) fn record_materialized(&mut self, handle: DomHandle, element: &Element) {
@@ -58,10 +75,11 @@ impl ElementQueryIndex {
         }
         if self.complete {
             record_namespace_local_name(&mut self.namespace_local_names, handle, element);
-        } else if let Some(handles) = self
-            .namespace_local_names
-            .get_mut(element.namespace())
-            .and_then(|names| names.get_mut(element.local_name()))
+        } else if self.may_record_name(element)
+            && let Some(handles) = self
+                .namespace_local_names
+                .get_mut(element.namespace())
+                .and_then(|names| names.get_mut(element.local_name()))
         {
             handles.insert(handle);
         }
@@ -71,8 +89,11 @@ impl ElementQueryIndex {
         if let Some(index) = self.qualified_names.get_mut() {
             forget_name(index, &element.qualified_name_cow(), handle);
         }
-        if let EntryRef::Occupied(mut names) =
-            self.namespace_local_names.entry_ref(element.namespace())
+        // A retired bucket may leave a positive bit, never a false
+        // negative for a colliding name that is still being observed.
+        if self.may_record_name(element)
+            && let EntryRef::Occupied(mut names) =
+                self.namespace_local_names.entry_ref(element.namespace())
         {
             forget_name(names.get_mut(), element.local_name(), handle);
             if names.get().is_empty() {
@@ -136,6 +157,7 @@ impl ElementQueryIndex {
                 // Include detached nodes, shadow trees and inert documents.
                 // Keep even empty buckets up to the limit so a later
                 // allocation can update an observed query directly.
+                self.sparse_name_bits |= Self::name_bit(&html5ever::LocalName::from(local_name));
                 let handles = self
                     .namespace_local_names
                     .entry_ref(namespace)
@@ -640,6 +662,28 @@ mod tests {
         DomHost::from_dom(NativeDom::new_html(
             url::Url::parse("https://example.test/").expect("valid test url"),
         ))
+    }
+
+    #[test]
+    fn sparse_names_find_later_allocations_across_atom_kinds_and_namespaces() {
+        let mut host = test_host();
+        let root = host.create_element("div");
+        for name in ["span", "x-z", "x-user-defined-element", "x-ü"] {
+            for ns in [HTML_NAMESPACE_URI, "urn:example"] {
+                assert!(
+                    host.elements_by_tag_name_ns(root, Some(ns), name, false)
+                        .is_empty()
+                );
+                let child =
+                    host.create_parser_element_without_attributes(name.into(), ns.into(), None);
+                assert!(host.append_detached_parser_child(root, child));
+                assert_eq!(
+                    host.elements_by_tag_name_ns(root, Some(ns), name, false),
+                    [child]
+                );
+            }
+        }
+        assert!(!host.element_query_index.borrow().complete);
     }
 
     #[test]
