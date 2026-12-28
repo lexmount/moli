@@ -162,6 +162,10 @@ jobs:
   nextest:
     name: Nextest
     runs-on: [self-hosted, moli-nextest]
+    env:
+      # Each ThinLTO link uses multiple cores. Bound concurrent test links
+      # independently of the number of tests Nextest can run at once.
+      CARGO_BUILD_JOBS: "2"
     container: &cached_rust
       image: rust:1.100.0-bookworm
       # Docker seeds new named volumes from the pinned image. Keep toolchains
