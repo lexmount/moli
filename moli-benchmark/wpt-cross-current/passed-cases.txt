@@ -3869,9 +3869,13 @@ css/css-typed-om/stylevalue-serialization/cssImageValue.html
 css/css-typed-om/stylevalue-serialization/cssStyleValue-cssom.html
 css/css-typed-om/stylevalue-serialization/cssStyleValue-string.html
 css/css-typed-om/stylevalue-serialization/cssUnparsedValue.html
+css/css-typed-om/stylevalue-subclasses/cssColorValue.html
 css/css-typed-om/stylevalue-subclasses/cssKeywordValue-invalid.html
 css/css-typed-om/stylevalue-subclasses/cssKeywordValue-value.html
 css/css-typed-om/stylevalue-subclasses/cssKeywordValue.html
+css/css-typed-om/stylevalue-subclasses/cssLab.html
+css/css-typed-om/stylevalue-subclasses/cssOKLab.html
+css/css-typed-om/stylevalue-subclasses/cssRGB.html
 css/css-typed-om/stylevalue-subclasses/cssTransformComponent-2d-flattening.html
 css/css-typed-om/stylevalue-subclasses/cssTransformComponent-toMatrix-relative-units.html
 css/css-typed-om/stylevalue-subclasses/cssTransformComponent-toMatrix.html

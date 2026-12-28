@@ -1437,14 +1437,10 @@ css/css-text-decor/animations/text-decoration-thickness-interpolation.html
 css/css-text-decor/animations/text-underline-offset-interpolation.html
 css/css-transitions/parsing/transition-timing-function-valid.html
 css/css-typed-om/idlharness.html
-css/css-typed-om/stylevalue-subclasses/cssColorValue.html
 css/css-typed-om/stylevalue-subclasses/cssHSL.html
 css/css-typed-om/stylevalue-subclasses/cssHWB.html
 css/css-typed-om/stylevalue-subclasses/cssLCH.html
-css/css-typed-om/stylevalue-subclasses/cssLab.html
 css/css-typed-om/stylevalue-subclasses/cssOKLCH.html
-css/css-typed-om/stylevalue-subclasses/cssOKLab.html
-css/css-typed-om/stylevalue-subclasses/cssRGB.html
 css/css-typed-om/the-stylepropertymap/properties/accent-color.html
 css/css-typed-om/the-stylepropertymap/properties/alignment-baseline.html
 css/css-typed-om/the-stylepropertymap/properties/all.html
