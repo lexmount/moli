@@ -1454,11 +1454,9 @@ css/css-typed-om/the-stylepropertymap/properties/border-radius.html
 css/css-typed-om/the-stylepropertymap/properties/break.html
 css/css-typed-om/the-stylepropertymap/properties/caret-color.html
 css/css-typed-om/the-stylepropertymap/properties/clip-path.html
-css/css-typed-om/the-stylepropertymap/properties/column-height.html
 css/css-typed-om/the-stylepropertymap/properties/column-rule-color.html
 css/css-typed-om/the-stylepropertymap/properties/column-rule-style.html
 css/css-typed-om/the-stylepropertymap/properties/column-rule-width.html
-css/css-typed-om/the-stylepropertymap/properties/display.html
 css/css-typed-om/the-stylepropertymap/properties/fill-color.html
 css/css-typed-om/the-stylepropertymap/properties/fill.html
 css/css-typed-om/the-stylepropertymap/properties/filter.html
@@ -1480,11 +1478,8 @@ css/css-typed-om/the-stylepropertymap/properties/overflow-clip-margin.html
 css/css-typed-om/the-stylepropertymap/properties/overflow-wrap.html
 css/css-typed-om/the-stylepropertymap/properties/paint-order.html
 css/css-typed-om/the-stylepropertymap/properties/perspective-origin.html
-css/css-typed-om/the-stylepropertymap/properties/pointer-events.html
 css/css-typed-om/the-stylepropertymap/properties/scroll-snap-align.html
 css/css-typed-om/the-stylepropertymap/properties/scroll-snap-type.html
-css/css-typed-om/the-stylepropertymap/properties/shape-image-threshold.html
-css/css-typed-om/the-stylepropertymap/properties/speak.html
 css/css-typed-om/the-stylepropertymap/properties/stop-color.html
 css/css-typed-om/the-stylepropertymap/properties/stroke-dasharray.html
 css/css-typed-om/the-stylepropertymap/properties/stroke-dashoffset.html
@@ -1505,7 +1500,6 @@ css/css-typed-om/the-stylepropertymap/properties/transition.html
 css/css-typed-om/the-stylepropertymap/properties/vertical-align.html
 css/css-typed-om/the-stylepropertymap/properties/white-space.html
 css/css-typed-om/the-stylepropertymap/properties/word-wrap.html
-css/css-typed-om/the-stylepropertymap/properties/writing-mode.html
 css/css-values/attr-all-types.html
 css/css-values/attr-argument-grammar.html
 css/css-values/attr-security-animation.html
