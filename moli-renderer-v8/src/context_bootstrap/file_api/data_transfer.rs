@@ -1132,7 +1132,19 @@ pub(crate) fn native_data_transfer_get_data<'s>(
         if item_kind(scope, item).as_deref() == Some("string")
             && item_type(scope, item).as_deref() == Some(normalized_type.as_str())
         {
-            return item_string_value(scope, item).unwrap_or_default();
+            let data = item_string_value(scope, item).unwrap_or_default();
+            // The URL alias and text/uri-list share a record. Only the alias
+            // requests the first URL instead of the original list.
+            if format.trim().eq_ignore_ascii_case("url") {
+                return data
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                    .find_map(|line| url::Url::parse(line).ok())
+                    .map(String::from)
+                    .unwrap_or_default();
+            }
+            return data;
         }
     }
     String::new()
