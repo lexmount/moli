@@ -1,12 +1,10 @@
-use std::ops::ControlFlow;
 use style::properties::{ComputedValues, PropertyId};
 
 use super::{
     ComputedStyleRead, StyloComputedStyleSnapshot, computed_style_applies_with_observation,
 };
 use crate::native_bridge::element::styles::{
-    MapValueSelection, StyleMapEntries, StyleMapValue,
-    computed_names::computed_properties_with_custom,
+    StyleMapEntries, StyleMapValue, StyleMapValues, computed_names::computed_properties_with_custom,
 };
 use crate::style_engine::StyleMapProperty;
 
@@ -51,13 +49,12 @@ impl ComputedStyleRead<'_> {
         }
     }
 
-    pub(in crate::native_bridge::element::styles) fn typed_om_values(
+    pub(in crate::native_bridge::element::styles) fn typed_om_values<V: StyleMapValues>(
         &self,
         property: &StyleMapProperty,
-        selection: MapValueSelection,
-    ) -> Vec<StyleMapValue> {
+    ) -> V {
         self.with_map_sample(|sample| {
-            sampled_typed_values(sample.computed_values_ref(), &property.id, selection)
+            sampled_typed_values(sample.computed_values_ref(), &property.id, V::default())
         })
     }
 
@@ -66,7 +63,7 @@ impl ComputedStyleRead<'_> {
             let values = sample.computed_values_ref();
             computed_properties_with_custom(sample.custom_property_names())
                 .map(|(property, id)| {
-                    let items = sampled_typed_values(values, &id, MapValueSelection::All);
+                    let items = sampled_typed_values(values, &id, Vec::with_capacity(1));
                     (property, items)
                 })
                 .collect()
@@ -74,31 +71,28 @@ impl ComputedStyleRead<'_> {
     }
 }
 
-fn sampled_typed_values(
+fn sampled_typed_values<V: StyleMapValues>(
     values: &ComputedValues,
     id: &PropertyId,
-    selection: MapValueSelection,
-) -> Vec<StyleMapValue> {
-    let mut items = Vec::with_capacity(1);
-    let mut visit = |item| {
-        items.push(item);
-        match selection {
-            MapValueSelection::First => ControlFlow::Break(()),
-            MapValueSelection::All => ControlFlow::Continue(()),
-        }
-    };
+    mut items: V,
+) -> V {
     match id {
         PropertyId::Custom(name) => {
             if let Some(custom) = values.custom_properties().get_for_cssom(name) {
-                let _ =
-                    custom.visit_computed_items(&mut |item| visit(StyleMapValue::from_item(item)));
+                let _ = custom
+                    .visit_computed_items(&mut |item| items.accept(StyleMapValue::from_item(item)));
             }
         }
         PropertyId::NonCustom(id) => match id.longhand_or_shorthand() {
             Ok(longhand) => {
-                let _ = values.visit_computed_style_values(longhand, &mut visit);
+                let _ =
+                    values.visit_computed_style_values(longhand, &mut |item| items.accept(item));
             }
-            Err(shorthand) => items.extend(values.computed_map_shorthand(shorthand)),
+            Err(shorthand) => {
+                if let Some(item) = values.computed_map_shorthand(shorthand) {
+                    let _ = items.accept(item);
+                }
+            }
         },
     }
     items

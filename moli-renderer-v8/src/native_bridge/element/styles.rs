@@ -47,10 +47,23 @@ use named::{style_indexed_enumerator, style_indexed_getter, style_indexed_query}
 pub(crate) use style::moli_declaration_block::StyleMapValue;
 pub(crate) type StyleMapEntries = Vec<(std::borrow::Cow<'static, str>, Vec<StyleMapValue>)>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MapValueSelection {
-    First,
-    All,
+/// The result decides when to stop visiting. A single get() needs no list.
+pub(crate) trait StyleMapValues: Default {
+    fn accept(&mut self, item: StyleMapValue) -> ControlFlow<()>;
+}
+
+impl StyleMapValues for Option<StyleMapValue> {
+    fn accept(&mut self, item: StyleMapValue) -> ControlFlow<()> {
+        *self = Some(item);
+        ControlFlow::Break(())
+    }
+}
+
+impl StyleMapValues for Vec<StyleMapValue> {
+    fn accept(&mut self, item: StyleMapValue) -> ControlFlow<()> {
+        self.push(item);
+        ControlFlow::Continue(())
+    }
 }
 
 pub(super) const STYLE_DECLARATION_BASE_URL_SLOT: &str = "__moliStyleDeclarationBaseUrl";
