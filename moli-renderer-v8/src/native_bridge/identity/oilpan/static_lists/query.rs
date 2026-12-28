@@ -198,23 +198,17 @@ impl QueryBlock {
         None
     }
 
-    // Inspector serialization needs the entire sequence. Extract only IDs
-    // before creating V8 objects, without using any script-visible property.
-    fn append_ids(&self, ids: &mut Vec<DomHandle>) {
-        // SAFETY: The list roots this immutable tree for the synchronous
-        // traversal. Never call script or allocate managed objects here.
-        unsafe {
-            match &*self.edges.lock() {
-                Edges::Nodes(nodes) => {
-                    for node in nodes.iter().map_while(|node| node.get()) {
-                        ids.push(node.issued());
-                    }
-                }
-                Edges::Branches(children) => {
-                    for child in children.iter().map_while(|child| child.get()) {
-                        child.append_ids(ids);
-                    }
-                }
+    // Inspection requests numeric identities for the entire snapshot.
+    // Publishing a deferred ID can allocate a cppgc index page. Read only
+    // immutable slots and never hold the construction lock across export.
+    fn append_ids(&self, length: usize, ids: &mut Vec<DomHandle>) {
+        for base in (0..length).step_by(BLOCK_SIZE) {
+            // SAFETY: The inspector holds the list Local throughout. It
+            // reads the private length, so the entire prefix is populated.
+            let nodes = unsafe { self.published_leaf(base) }.expect("published query leaf");
+            for slot in &nodes[..(length - base).min(BLOCK_SIZE)] {
+                // SAFETY: The same holder traces the node through export.
+                ids.push(unsafe { slot.get() }.expect("published match").export_id());
             }
         }
     }
@@ -234,9 +228,8 @@ impl Matches {
     fn push(&mut self, heap: &cppgc::Heap, graph: &Graph, node: NodeRef<'_>) {
         // A NodeRef names the Rust payload, not cppgc's object header.
         // Copy a traced incoming edge, never reconstruct a header pointer.
-        // A static list is an independent owner. Publish before retaining
-        // the record, outside any arena, page or query-block borrow.
-        let id = node.id();
+        // The snapshot owns this node directly, even after it is moved.
+        // A numeric identity is only needed if no traced edge is available.
         let record = node
             .traced::<HeapNode>()
             // SAFETY: The receiver protects the read-only selector walk
@@ -244,6 +237,8 @@ impl Matches {
             .and_then(|record| unsafe { record.incoming() })
             .unwrap_or_else(|| {
                 // A scope root need not have an incoming tree edge.
+                // Finish any publication before borrowing the arena.
+                let id = node.id();
                 graph
                     .arena
                     .borrow_mut()
@@ -251,7 +246,7 @@ impl Matches {
                     .expect("live selector match")
             });
         // SAFETY: The match is held by the current read-only tree walk.
-        debug_assert_eq!(unsafe { record.as_ref() }.issued(), id);
+        debug_assert_eq!(unsafe { record.as_ref() }.id.get(), node.existing_id());
         self.pending[self.len & MASK] = Some(record);
         self.len += 1;
         if self.len & MASK == 0 {
@@ -429,7 +424,7 @@ impl PageScriptHost {
                     Some(node) => match graph.member_wrapper(scope, context, host, &node) {
                         Some(wrapper) => RelatedNode::Wrapper(wrapper),
                         // SAFETY: The holder retains the record through this copy.
-                        None => RelatedNode::Handle(unsafe { node.as_ref().issued() }),
+                        None => RelatedNode::Handle(unsafe { node.as_ref().export_id() }),
                     },
                 };
                 (runtime, result)
@@ -447,6 +442,7 @@ impl PageScriptHost {
         entries: &mut Vec<v8::Local<'s, v8::Value>>,
     ) {
         Self::with_primary_query(scope, wrapper, |scope, context, _, host, graph, tree| {
+            let mut wrappers = graph.members(context, host);
             for base in (0..length).step_by(BLOCK_SIZE) {
                 // SAFETY: The holder Local roots these immutable edges
                 // throughout allocation and publication of each wrapper.
@@ -458,7 +454,7 @@ impl PageScriptHost {
                     let Some(node) = (unsafe { UnsafePtr::new(member) }) else {
                         return;
                     };
-                    let Some(item) = graph.member_wrapper(scope, context, host, &node) else {
+                    let Some(item) = wrappers.get(scope, &node) else {
                         return;
                     };
                     entries.push(item.into());
@@ -476,12 +472,12 @@ impl PageScriptHost {
         unsafe {
             match snapshot {
                 Snapshot::Empty => Some(Arc::from([])),
-                Snapshot::Single(node) => Some(Arc::from([node.as_ref().issued()])),
+                Snapshot::Single(node) => Some(Arc::from([node.as_ref().export_id()])),
                 Snapshot::Tree(root) => {
                     let length =
                         crate::native_bridge::collections::static_node_list_length(scope, wrapper);
                     let mut ids = Vec::with_capacity(length);
-                    root.as_ref().append_ids(&mut ids);
+                    root.as_ref().append_ids(length, &mut ids);
                     debug_assert_eq!(ids.len(), length);
                     Some(ids.into())
                 }
@@ -534,7 +530,19 @@ impl PageScriptHost {
         let (member, source) = unsafe {
             match snapshot {
                 Snapshot::Empty => (None, None),
-                Snapshot::Single(node) => ((index == 0).then_some(node), None),
+                Snapshot::Single(node) if index == 0 => {
+                    // A singleton has no query block. An unnumbered node
+                    // still identifies the graph which owns its payload.
+                    // It cannot have a mutable borrow before publication.
+                    let record = node.as_ref();
+                    let graph = record
+                        .id
+                        .get()
+                        .is_none()
+                        .then(|| (*record.payload.get()).unissued_owner());
+                    (Some(node), graph)
+                }
+                Snapshot::Single(_) => (None, None),
                 Snapshot::Tree(root) => {
                     let root = root.as_ref();
                     (root.published_item(index), Some(root.graph))
@@ -556,12 +564,13 @@ impl PageScriptHost {
                 }
             }
         }
-        // A singleton carries no graph key. As with retired and foreign
-        // documents use the holder's original host and stable identity.
+        // Numeric singletons and foreign or retired contexts still need
+        // the holder's original host for identity and adoption pairing.
         let runtime = wrapper_runtime_ptr(scope, wrapper).ok()?;
         let item = member.map_or(RelatedNode::Null, |node| {
-            // SAFETY: The immutable ID remains readable in a retained list.
-            RelatedNode::Handle(unsafe { node.as_ref().issued() })
+            // SAFETY: The holder traces its node. Retirement publishes
+            // all surviving IDs before the graph leaves the native heap.
+            RelatedNode::Handle(unsafe { node.as_ref().export_id() })
         });
         Some((runtime, item))
     }

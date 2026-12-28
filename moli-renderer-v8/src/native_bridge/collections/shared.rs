@@ -45,8 +45,6 @@ pub(in crate::native_bridge::collections) fn live_collection_descriptor_from_obj
         .get_internal_field(scope, builders::LIVE_COLLECTION_ID_INTERNAL_FIELD)
         .ok_or_else(|| "live collection missing descriptor field".to_owned())?;
     let Ok(id) = v8::Local::<v8::Uint32>::try_from(field) else {
-        let descriptor = LiveCollectionDescriptor::from_child_view(scope, object, field)
-            .ok_or_else(|| "live collection has no matching native binding".to_owned())?;
         // A primary list is created only in its host's own context. That
         // slot cannot be rebound. It also handles retained detached realms
         // and rejects a destroyed host, even for a borrowed getter.
@@ -54,6 +52,10 @@ pub(in crate::native_bridge::collections) fn live_collection_descriptor_from_obj
             .get_creation_context(scope)
             .and_then(crate::util::context_host_ptr_from_context_slot)
             .ok_or_else(|| "child list has no live creation context".to_owned())?;
+        // Creating the descriptor can publish a pending owner. Resolve
+        // the creation context first, even for a borrowed operation.
+        let descriptor = LiveCollectionDescriptor::from_child_view(scope, object, field)
+            .ok_or_else(|| "live collection has no matching native binding".to_owned())?;
         return Ok((runtime_ptr, descriptor));
     };
     let runtime_ptr = wrapper_runtime_ptr(scope, object)?;

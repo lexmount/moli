@@ -379,6 +379,9 @@ impl Arena {
         // All later numeric and primary lookups must see the same wrapper.
         if record.pending_wrapper.replace(false) {
             block.wrapped[slot_word] |= slot_bit;
+            if record.has_primary_child_list() {
+                block.child_lists[slot_word] |= slot_bit;
+            }
         }
         // SAFETY: No mutable borrow is possible until the ID exists.
         // Shared text bytes may be borrowed, so initialize only the

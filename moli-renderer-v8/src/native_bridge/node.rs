@@ -88,7 +88,8 @@ struct NodePrototypeReflectionDeclaration {
     next_sibling: (),
     #[webapi(
         accessor_property,
-        resolved_getter = node_text_content_getter_function,
+        receiver = false,
+        getter = node_text_content_read,
         setter = node_text_content_setter_function
     )]
     text_content: (),

@@ -169,7 +169,7 @@ pub(in crate::native_bridge::collections) fn live_collection_indexed_enumerator(
         rv.set(v8::Array::new(scope, 0));
         return;
     };
-    let keys = (0..descriptor.resolve(unsafe { &*runtime_ptr }).len())
+    let keys = (0..descriptor.len(unsafe { &*runtime_ptr }))
         .map(|index| v8::Integer::new_from_unsigned(scope, index as u32).into())
         .collect::<Vec<_>>();
     rv.set(v8::Array::new_with_elements(scope, &keys));

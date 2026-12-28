@@ -327,6 +327,29 @@ pub(super) fn node_child_nodes_getter_function<'s>(
     }
 }
 
+// The native marker proves the complete Node binding of a primary tree
+// node. Attr, proxies and other worlds require the Web IDL check instead.
+pub(super) fn node_text_content_read<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let receiver = args.this();
+    if let Some(text) = PageScriptHost::inline_text_content(scope, receiver) {
+        match text {
+            Some(value) => rv.set(value.into()),
+            None => rv.set_null(),
+        }
+        return;
+    }
+    let Some(instance) = web_api_interfaces::Node::DESCRIPTOR.resolve_instance(scope, receiver)
+    else {
+        moli_webapi_declare::__private::throw_illegal_invocation(scope);
+        return;
+    };
+    node_text_content_getter_function(scope, instance, args, rv);
+}
+
 pub(in crate::native_bridge) fn node_text_content_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
@@ -353,6 +376,12 @@ pub(super) fn node_text_content_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
+    // This accessor handles both receiver checks. Reject an invalid
+    // receiver before argument conversion, which can run script.
+    if !web_api_interfaces::Node::is_instance(scope, args.this()) {
+        moli_webapi_declare::__private::throw_illegal_invocation(scope);
+        return;
+    }
     let Some(units) = nullable_node_units(scope, args.get(0), "textContent") else {
         return;
     };

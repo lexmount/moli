@@ -176,16 +176,26 @@ impl LiveCollectionDescriptor {
 }
 
 impl HeapNode {
+    // Only the mutator can enter a handle scope or publish this edge.
+    // During this read the marker may trace the same shared reference.
+    // The caller keeps the record live through a rooted Local.
+    #[inline]
+    fn primary_local<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Object>> {
+        // SAFETY: The owning thread has no edge writer in progress.
+        // Get copies the value into a Local without entering JS or running
+        // a heap collection. The reference cannot escape this call.
+        let wrapper = unsafe { &(*self.edges.data_ptr()).wrapper };
+        wrapper.get(scope)
+    }
+
     /// Accessed only on the owner thread in a checked primary world.
-    /// Keep the tracing lock on the JS edge, and use the same read-only
-    /// tree slot protocol as NodeRef::owner_document for the native edge.
     #[inline]
     pub(super) fn primary_wrapper<'s>(
         &self,
         scope: &v8::PinScope<'s, '_>,
         host: &PageScriptHost,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        let wrapper = self.edges.lock().wrapper.get(scope)?;
+        let wrapper = self.primary_local(scope)?;
         self.in_primary_document(host).then_some(wrapper)
     }
 

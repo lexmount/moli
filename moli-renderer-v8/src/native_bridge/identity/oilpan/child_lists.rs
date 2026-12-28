@@ -15,7 +15,6 @@ struct ChildListKey(v8::Global<v8::Symbol>);
 pub(super) struct ChildList {
     pub(super) owner: Member<HeapNode>,
     graph: u64,
-    root: DomHandle,
     kind: LiveCollectionQueryKind,
     descriptor: std::sync::OnceLock<Arc<LiveCollectionDescriptor>>,
 }
@@ -26,8 +25,13 @@ impl ChildList {
     /// retirement. It owns no V8 state and may be dropped by the sweeper.
     fn descriptor(&self) -> &Arc<LiveCollectionDescriptor> {
         self.descriptor.get_or_init(|| {
+            // SAFETY: The holder Local traces this immutable owner edge.
+            // Ordinary reads hold no arena or edge lock. Retirement first
+            // publishes every wrapped owner, so export cannot allocate there.
+            let owner = unsafe { self.owner.get() }.expect("bound child list");
             Arc::new(LiveCollectionDescriptor::for_child_list(
-                self.root, self.kind,
+                owner.export_id(),
+                self.kind,
             ))
         })
     }
@@ -117,6 +121,15 @@ impl LiveCollectionDescriptor {
 }
 
 impl HeapNode {
+    // A pending primary wrapper may already own children or childNodes.
+    // CachedView::attach_view keeps both ahead of all non-child views.
+    pub(super) fn has_primary_child_list(&self) -> bool {
+        // SAFETY: The mutator is publishing a rooted node. This shared
+        // read finishes under the edge lock without script or allocation.
+        let edges = self.edges.lock();
+        unsafe { edges.views.get() }.is_some_and(|view| view.child_list.is_some())
+    }
+
     /// Retirement must preserve *both* lists, regardless of chain order.
     pub(super) fn visit_child_lists(
         &self,
@@ -242,8 +255,6 @@ impl Graph {
         kind: LiveCollectionQueryKind,
         cache: &RefCell<BridgeContextWrapperCache>,
     ) -> (v8::Local<'s, v8::Object>, bool) {
-        // SAFETY: The caller holds the owner live and the ID is immutable.
-        let id = unsafe { owner.as_ref() }.issued();
         // No arena or cache borrow crosses object allocation. This plain
         // ObjectTemplate does not call script or expose the new holder.
         // SAFETY: Only the CHILD_LIST_TAG binding below can be installed
@@ -263,7 +274,6 @@ impl Graph {
         let list = ChildList {
             owner: Member::new(&owner),
             graph: self.key,
-            root: id,
             kind,
             descriptor: Default::default(),
         };
@@ -273,14 +283,20 @@ impl Graph {
             let view = CachedView::attach_view(scope, owner.as_ref(), wrapper, None, Some(list));
             v8::Object::wrap::<CHILD_LIST_TAG, CachedView>(scope, wrapper, &view);
         }
-        self.attach_inline_cache(scope, &mut cache.borrow_mut());
-        let (word, mask) = bit(id);
-        let mut arena = self.arena.borrow_mut();
-        arena.blocks[id.index() / PAGE]
-            .as_mut()
-            .expect("live owner")
-            .child_lists[word] |= mask;
-        drop(arena);
+        // SAFETY: The new holder now traces the same owner. Only a
+        // previously bound inline target may have no number. Its cache
+        // is already attached and export_child will set both masks.
+        let record = unsafe { owner.as_ref() };
+        if let Some(id) = record.id.get() {
+            self.attach_inline_cache(scope, &mut cache.borrow_mut());
+            let (word, mask) = bit(id);
+            self.arena.borrow_mut().blocks[id.index() / PAGE]
+                .as_mut()
+                .expect("live owner")
+                .child_lists[word] |= mask;
+        } else {
+            debug_assert!(record.has_pending_wrapper());
+        }
         assert!(wrapper.set_internal_field(
             crate::native_bridge::collections::LIVE_COLLECTION_ID_INTERNAL_FIELD,
             marker.into()
@@ -315,7 +331,6 @@ impl ChildList {
         // or script entry. On a cold read, copy only the incoming strong
         // edge, protected by the list Local until wrapper publication.
         let root = unsafe { self.owner.get()? };
-        debug_assert_eq!(root.issued(), self.root);
         let mut edge = unsafe { root.edge(Link::First) };
         for _ in 0..MAX_LINKS {
             // SAFETY: The owner retains the whole sibling chain.
@@ -497,7 +512,7 @@ impl PageScriptHost {
         let (runtime, context, owner) = Self::inline_node_target(scope, target, true)?;
         // SAFETY: The Local roots the validated target for this read.
         let node = unsafe { owner.as_ref() };
-        if kind == LiveCollectionQueryKind::Children && !node.value().can_have_children() {
+        if kind == LiveCollectionQueryKind::Children && !node.data().can_have_children() {
             return None;
         }
         if let Some(wrapper) = node.cached_child(scope, kind) {
@@ -513,12 +528,9 @@ impl PageScriptHost {
         if !Rc::ptr_eq(&cache, &identity.default_world_wrapper_cache) {
             return None;
         }
-        {
-            // Registration and later retirement address the list by
-            // its owner. Finish publication outside all cache borrows.
-            let root = node.export_id();
-            // Check for prior non-inline bindings. A page using only
-            // primary lists needs no temporary descriptor or hash.
+        // A descriptor in another binding requires an existing number.
+        // An unnumbered owner can only have the inline views checked above.
+        if let Some(root) = node.id.get() {
             let cache = cache.borrow();
             if !cache.live_collection_wrappers.is_empty()
                 && cache
