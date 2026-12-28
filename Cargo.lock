@@ -6249,9 +6249,11 @@ version = "0.1.0"
 name = "moli-stylesheet-blocking"
 version = "0.1.0"
 dependencies = [
+ "encoding_rs",
  "futures-util",
  "moli-css-parse",
  "moli-dom",
+ "moli-encoding",
  "moli-fetch",
  "moli-owner-queue",
  "moli-page-types",

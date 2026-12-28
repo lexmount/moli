@@ -24,7 +24,7 @@ pub(crate) use moli_stylesheet_blocking::{
     collect_document_owned_blocking_stylesheets_before_in_view, connected_preload_like_link_url,
     document_owned_blocking_stylesheet_candidate_for_node,
     document_owned_stylesheet_discovery_input_for_node, link_rel_includes_token,
-    preload_like_link_loads_stylesheet, stylesheet_link_disposition,
+    preload_like_link_loads_stylesheet, resolve_link_url, stylesheet_link_disposition,
     stylesheet_preload_link_request,
 };
 

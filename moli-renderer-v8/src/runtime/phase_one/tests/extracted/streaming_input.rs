@@ -66,6 +66,33 @@ fn incremental_html_preload_scanner_handles_split_script_tag_boundaries() {
     assert!(scanner.finish_script_scan().is_empty());
 }
 #[test]
+fn stylesheet_scanner_uses_document_encoding_for_split_links_and_preloads() {
+    let final_url = Url::parse("https://example.test/docs/page.html").unwrap();
+    let mut scanner = IncrementalHtmlPreloadScanner::new(final_url);
+    let first = scanner.scan_document_chunk(
+        r#"<base href="/assets/"><link rel="stylesheet" href="a.css?q="#,
+        "windows-1252",
+    );
+    assert!(first.stylesheet_requests.is_empty());
+    let second = scanner.scan_document_chunk(
+        r#"ß"><link rel="preload" as="style" href="b.css?q=ß">"#,
+        "windows-1252",
+    );
+    let urls = second
+        .stylesheet_requests
+        .iter()
+        .map(|request| request.url.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        urls,
+        [
+            "https://example.test/assets/a.css?q=%DF",
+            "https://example.test/assets/b.css?q=%DF"
+        ]
+    );
+}
+
+#[test]
 fn incremental_html_preload_scanner_handles_split_stylesheet_tag_boundaries() {
     let final_url = Url::parse("https://example.test/docs/page.html").expect("test url");
     let mut scanner = IncrementalHtmlPreloadScanner::new(final_url);

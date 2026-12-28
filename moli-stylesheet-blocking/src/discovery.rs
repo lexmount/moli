@@ -105,6 +105,7 @@ pub struct StylesheetElementRead {
     parser_blocking_eligible: bool,
     rel: Option<String>,
     href: Option<String>,
+    query_encoding: Option<&'static encoding_rs::Encoding>,
     as_attr: Option<String>,
     type_attr: Option<String>,
     disabled: bool,
@@ -118,8 +119,14 @@ pub struct StylesheetElementRead {
 }
 
 impl StylesheetElementRead {
-    pub fn from_node(node: &Node) -> Option<Self> {
+    pub fn from_dom(dom: &NativeDom, node_id: NativeNodeId) -> Option<Self> {
+        let node = dom.node(node_id)?;
         let element = node.as_element()?;
+        let href = element.attribute("href");
+        let query_encoding = href.filter(|href| href.contains('?')).and_then(|_| {
+            let document = dom.node(node.owner_document()?)?.as_document()?;
+            moli_encoding::form_output_encoding_for_label(document.character_set())
+        });
         Some(Self {
             is_html_element: element.namespace() == "http://www.w3.org/1999/xhtml",
             local_name: element.local_name().to_owned(),
@@ -129,7 +136,8 @@ impl StylesheetElementRead {
                 node.flags().parser_created() && !element.style_children_parsing()
             },
             rel: element.attribute("rel").map(str::to_owned),
-            href: element.attribute("href").map(str::to_owned),
+            href: href.map(str::to_owned),
+            query_encoding,
             as_attr: element.attribute("as").map(str::to_owned),
             type_attr: element.attribute("type").map(str::to_owned),
             disabled: element.attribute("disabled").is_some(),
@@ -150,6 +158,16 @@ impl StylesheetElementRead {
         self.is_html_element && self.local_name == local_name
     }
 
+    fn link_url(
+        &self,
+        document: &(impl StylesheetBlockingReadView + ?Sized),
+        node_id: NativeNodeId,
+    ) -> Option<Url> {
+        let href = self.href.as_deref()?;
+        let base = document.stylesheet_base_url_clone(node_id)?;
+        resolve_link_url(&base, href, self.query_encoding)
+    }
+
     #[cfg(test)]
     pub(crate) fn parser_created_html_link_for_test(href: &str, media: Option<&str>) -> Self {
         Self {
@@ -158,6 +176,7 @@ impl StylesheetElementRead {
             parser_blocking_eligible: true,
             rel: Some("stylesheet".to_owned()),
             href: Some(href.to_owned()),
+            query_encoding: None,
             as_attr: None,
             type_attr: None,
             disabled: false,
@@ -286,8 +305,7 @@ impl StylesheetBlockingReadView for NativeDom {
     }
 
     fn stylesheet_element(&self, node_id: NativeNodeId) -> Option<StylesheetElementRead> {
-        self.node(node_id)
-            .and_then(StylesheetElementRead::from_node)
+        StylesheetElementRead::from_dom(self, node_id)
     }
 
     fn child_ids(&self, node_id: NativeNodeId) -> Vec<NativeNodeId> {
@@ -332,8 +350,7 @@ impl StylesheetBlockingReadView for DomHost {
     }
 
     fn stylesheet_element(&self, node_id: NativeNodeId) -> Option<StylesheetElementRead> {
-        self.node(node_id)
-            .and_then(StylesheetElementRead::from_node)
+        StylesheetElementRead::from_dom(self.dom(), node_id)
     }
 
     fn child_ids(&self, node_id: NativeNodeId) -> Vec<NativeNodeId> {
@@ -389,6 +406,29 @@ pub fn stylesheet_link_disposition(
     stylesheet_link_disposition_in_view(document, node_id)
 }
 
+/// Match speculative link requests to DOM discovery using the document's
+/// query encoding. The link's charset attribute only affects response decoding.
+pub fn resolve_link_url(
+    base: &Url,
+    href: &str,
+    query_encoding: Option<&'static encoding_rs::Encoding>,
+) -> Option<Url> {
+    let href = href.trim();
+    if href.is_empty() {
+        return None;
+    }
+    let Some(encoding) = query_encoding.filter(|encoding| *encoding != encoding_rs::UTF_8) else {
+        return base.join(href).ok();
+    };
+    Url::options()
+        .base_url(Some(base))
+        .encoding_override(Some(&|query| {
+            moli_encoding::encode_url_query_for_url_parser(query, encoding)
+        }))
+        .parse(href)
+        .ok()
+}
+
 pub fn stylesheet_preload_link_request(
     document: &(impl StylesheetBlockingReadView + ?Sized),
     node_id: NodeId,
@@ -413,14 +453,7 @@ pub fn stylesheet_preload_link_request(
     {
         return None;
     }
-    let href = element.href.as_deref()?.trim();
-    if href.is_empty() {
-        return None;
-    }
-    let url = document
-        .stylesheet_base_url_clone(native_node_id)?
-        .join(href)
-        .ok()?;
+    let url = element.link_url(document, native_node_id)?;
     let options = StylesheetFetchOptions::from_link_attributes(
         element.cross_origin.as_deref(),
         element.referrer_policy.as_deref(),
@@ -446,18 +479,11 @@ fn stylesheet_link_disposition_in_view(
     if !link_rel_includes_token(rel, "stylesheet") {
         return None;
     }
-    let href = element.href.as_deref()?.trim();
-    if href.is_empty()
-        || element.disabled
-        || !stylesheet_type_is_supported(element.type_attr.as_deref())
-    {
+    if element.disabled || !stylesheet_type_is_supported(element.type_attr.as_deref()) {
         return None;
     }
 
-    let url = document
-        .stylesheet_base_url_clone(native_node_id)?
-        .join(href)
-        .ok()?;
+    let url = element.link_url(document, native_node_id)?;
     let options = StylesheetFetchOptions::from_link_attributes(
         element.cross_origin.as_deref(),
         element.referrer_policy.as_deref(),
@@ -499,14 +525,7 @@ pub fn connected_preload_like_link_url(
     {
         return None;
     }
-    let href = element.href.as_deref()?.trim();
-    if href.is_empty() {
-        return None;
-    }
-    document
-        .stylesheet_base_url_clone(native_node_id)?
-        .join(href)
-        .ok()
+    element.link_url(document, native_node_id)
 }
 
 pub fn preload_like_link_loads_stylesheet(rel: &str, as_attr: Option<&str>, href: &str) -> bool {
@@ -944,6 +963,54 @@ mod tests {
             document_owned_blocking_stylesheet_candidate_for_node(&host, node_id).is_none(),
             "Chromium classifies a non-parser-created sheet as non-script-blocking"
         );
+    }
+
+    #[test]
+    fn stylesheet_and_preload_queries_follow_the_current_owner_document() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(
+            url::Url::parse("https://example.com/main/").unwrap(),
+        ));
+        let legacy = host.create_detached_html_document_with_url(
+            url::Url::parse("https://example.com/legacy/").unwrap(),
+        );
+        host.set_document_character_set_for_handle(legacy, "windows-1252");
+        let link = host.create_element("link");
+        let id = moli_dom::NodeId::new(link.index());
+        host.set_attribute(link, "href", "ß.css?q=ß#ß");
+        host.set_attribute(link, "charset", "UTF-8");
+        host.set_attribute(link, "as", "style");
+
+        for (owner, expected) in [
+            (legacy, "https://example.com/legacy/%C3%9F.css?q=%DF#%C3%9F"),
+            (
+                host.document_handle(),
+                "https://example.com/main/%C3%9F.css?q=%C3%9F#%C3%9F",
+            ),
+        ] {
+            assert!(host.append_child(owner, link));
+            host.set_attribute(link, "rel", "stylesheet");
+            assert_eq!(
+                stylesheet_link_disposition(&host, id)
+                    .unwrap()
+                    .url()
+                    .as_str(),
+                expected
+            );
+            host.set_attribute(link, "rel", "preload");
+            assert_eq!(
+                stylesheet_preload_link_request(&host, id)
+                    .unwrap()
+                    .url()
+                    .as_str(),
+                expected
+            );
+            assert_eq!(
+                super::connected_preload_like_link_url(&host, id)
+                    .unwrap()
+                    .as_str(),
+                expected
+            );
+        }
     }
 
     #[test]

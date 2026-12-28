@@ -34,7 +34,7 @@ use crate::runtime::page_vm::{
 use crate::service_worker_runtime::ServiceWorkerClientId;
 use crate::stylesheet_blocking::{
     DocumentBlockingStylesheetSignature, DocumentOwnedStylesheetDiscoveryInput,
-    StylesheetFetchOptions, StylesheetResourceKey, link_rel_includes_token,
+    StylesheetFetchOptions, StylesheetResourceKey, link_rel_includes_token, resolve_link_url,
 };
 use crate::types::SharedNavigationResponseResult;
 
@@ -475,7 +475,7 @@ impl BufferedDocumentPreloadState {
         let scanner = self.main_document_scanner.get_or_insert_with(|| {
             Box::new(IncrementalHtmlPreloadScanner::new(document_url.clone()))
         });
-        let batch = scanner.scan_chunk(html);
+        let batch = scanner.scan_document_chunk(html, &self.document_character_set);
         self.meta_csp_preload_gate
             .note_scanner_seen(batch.discovered_meta_csp_count);
         batch
@@ -582,7 +582,7 @@ impl BufferedDocumentPreloadState {
                 final_url.clone(),
             ))
         });
-        let batch = scanner.scan_chunk(html);
+        let batch = scanner.scan_document_chunk(html, &self.document_character_set);
         self.meta_csp_preload_gate
             .note_scanner_seen(batch.discovered_meta_csp_count);
         self.schedule_preloads_for_requests(
@@ -1350,6 +1350,16 @@ impl IncrementalHtmlPreloadScanner {
         self.scan_chunk(html).script_requests
     }
 
+    pub(super) fn scan_document_chunk(
+        &mut self,
+        html: &str,
+        character_set: &str,
+    ) -> BufferedPreloadScanBatch {
+        self.tokenizer.sink.query_encoding =
+            moli_encoding::form_output_encoding_for_label(character_set);
+        self.scan_chunk(html)
+    }
+
     pub(super) fn scan_chunk(&mut self, html: &str) -> BufferedPreloadScanBatch {
         if html.is_empty() {
             return BufferedPreloadScanBatch::default();
@@ -1402,6 +1412,7 @@ impl IncrementalBufferedScriptPreloadScanner {
 struct HtmlPreloadScannerSink {
     final_url: Url,
     base_url: RefCell<Url>,
+    query_encoding: Option<&'static encoding_rs::Encoding>,
     has_valid_base: Cell<bool>,
     requests: RefCell<BufferedPreloadScannerRequests>,
     image_fetched: Cell<bool>,
@@ -1417,6 +1428,7 @@ impl HtmlPreloadScannerSink {
     fn new(final_url: Url, meta_csp_mode: MetaCspScannerMode) -> Self {
         Self {
             base_url: RefCell::new(final_url.clone()),
+            query_encoding: None,
             final_url,
             has_valid_base: Cell::new(false),
             requests: RefCell::new(BufferedPreloadScannerRequests::default()),
@@ -1637,11 +1649,8 @@ impl HtmlPreloadScannerSink {
         let Some(href) = html_attr_value(&tag.attrs, "href") else {
             return;
         };
-        let href = href.trim();
-        if href.is_empty() {
-            return;
-        }
-        let Ok(url) = self.base_url.borrow().join(href) else {
+        let Some(url) = resolve_link_url(&self.base_url.borrow(), &href, self.query_encoding)
+        else {
             return;
         };
         if url.scheme() == "data" {

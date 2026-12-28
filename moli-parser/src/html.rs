@@ -1216,6 +1216,10 @@ impl ParserStreamDocumentSnapshot {
         self.0.document_body_handle()
     }
 
+    pub(crate) fn native_dom(&self) -> &NativeDom {
+        &self.0
+    }
+
     pub fn node(&self, node_id: NativeNodeId) -> Option<&Node> {
         self.0.node(node_id)
     }
