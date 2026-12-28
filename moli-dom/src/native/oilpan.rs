@@ -43,11 +43,26 @@ pub trait FragmentCursor {
         flags: super::NodeFlags,
         data: super::NodeData,
         descend: bool,
+        indexed: bool,
     );
     fn ascend(&mut self);
 }
 
 pub type FragmentBuild<'a> = dyn FnMut(&mut dyn FragmentCursor) + 'a;
+
+/// Element inspections read live entries without acquiring temporary roots.
+/// Only an index being built can require new handles. Named queries also
+/// observe unindexed names in order to cache misses without a second scan.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum ElementInspection<'a> {
+    Registered,
+    Count,
+    Named(&'a str, &'a str),
+    All,
+}
+
+pub type ElementVisitor<'a> = dyn FnMut(Option<Id>, &Element) + 'a;
 
 /// The renderer implements these operations against its thread-local owner.
 /// Only scalar IDs and function pointers can escape into ordinary DOM values.
@@ -64,7 +79,7 @@ pub struct NodeHeap {
     /// No pins, script or mutating cleanup during this query.
     pub pending_clears: fn(u64) -> Option<Arc<RetiredNodes>>,
     pub copy_page: fn(u64, usize, &mut dyn FnMut(Node)),
-    pub inspect_elements: fn(u64, &mut dyn FnMut(Id, &Element)),
+    pub inspect_elements: fn(u64, ElementInspection<'_>, &mut ElementVisitor<'_>),
     pub has_page: fn(u64, usize) -> bool,
     pub read: fn(u64, Id, Link) -> Option<Id>,
     pub write: fn(u64, Id, Link, Option<Id>),
@@ -147,8 +162,12 @@ impl Owner {
         (self.api.links)(self.key, id)
     }
 
-    pub(super) fn inspect_elements(self, visit: &mut dyn FnMut(Id, &Element)) {
-        (self.api.inspect_elements)(self.key, visit);
+    pub(super) fn inspect_elements(
+        self,
+        selection: ElementInspection<'_>,
+        visit: &mut ElementVisitor<'_>,
+    ) {
+        (self.api.inspect_elements)(self.key, selection, visit);
     }
 
     pub(super) fn has_page(self, page: usize) -> bool {

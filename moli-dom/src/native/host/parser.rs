@@ -139,7 +139,7 @@ impl ParserFragment<'_> {
         Some(())
     }
 
-    fn append_new(&mut self, data: NodeData, parser_created: bool, descend: bool) {
+    fn append_new(&mut self, data: NodeData, parser_created: bool, descend: bool, indexed: bool) {
         let mut flags = NodeFlags::new(false);
         flags.set_parser_created(parser_created);
         match &mut self.cursor {
@@ -148,7 +148,7 @@ impl ParserFragment<'_> {
                 root,
                 first,
             } => {
-                cursor.append_new(self.document, flags, data, descend);
+                cursor.append_new(self.document, flags, data, descend, indexed);
                 self.host.dom.record_fragment_append(*root, *first);
             }
             InsertionPoint::Local(parent) => {
@@ -198,10 +198,18 @@ impl ParserFragment<'_> {
             )
         };
         debug_assert!(!changes.base && !changes.referrer);
-        let child = NativeNodeId::new(self.host.dom.len());
-        self.host
-            .record_parser_fragment_element(child, &element, changes.named);
-        self.append_new(NodeData::Element(element), true, !void);
+        let indexed = !attrs.is_empty()
+            || self
+                .host
+                .element_query_index
+                .get_mut()
+                .records_element(&element);
+        if indexed {
+            let child = NativeNodeId::new(self.host.dom.len());
+            self.host
+                .record_parser_fragment_element(child, &element, changes.named);
+        }
+        self.append_new(NodeData::Element(element), true, !void, indexed);
         if changes.changed {
             // Attribute repair invalidates live queries once per token.
             // This tree is disconnected, so there is no layout target.
@@ -221,7 +229,7 @@ impl ParserFragment<'_> {
     /// The scanner emits a single run per insertion point.
     pub fn text(&mut self, data: &str) {
         self.children.node_count += 1;
-        self.append_new(NodeData::Text(Text::from(data)), false, false);
+        self.append_new(NodeData::Text(Text::from(data)), false, false, false);
     }
 }
 

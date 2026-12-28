@@ -234,6 +234,9 @@ impl Matches {
     fn push(&mut self, heap: &cppgc::Heap, graph: &Graph, node: NodeRef<'_>) {
         // A NodeRef names the Rust payload, not cppgc's object header.
         // Copy a traced incoming edge, never reconstruct a header pointer.
+        // A static list is an independent owner. Publish before retaining
+        // the record, outside any arena, page or query-block borrow.
+        let id = node.id();
         let record = node
             .traced::<HeapNode>()
             // SAFETY: The receiver protects the read-only selector walk
@@ -244,11 +247,11 @@ impl Matches {
                 graph
                     .arena
                     .borrow_mut()
-                    .resolve(node.id())
+                    .resolve(id)
                     .expect("live selector match")
             });
         // SAFETY: The match is held by the current read-only tree walk.
-        debug_assert_eq!(unsafe { record.as_ref() }.issued(), node.id());
+        debug_assert_eq!(unsafe { record.as_ref() }.issued(), id);
         self.pending[self.len & MASK] = Some(record);
         self.len += 1;
         if self.len & MASK == 0 {

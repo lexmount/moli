@@ -16,7 +16,7 @@ use crate::util::{RealmObjectHandle, private_key};
 use eligibility::ordinary;
 pub(super) use inline::InlineWrappers;
 use moli_dom::native::oilpan::{
-    LINKS, Link, LiveNumbers, NodeHeap, Owner, PageMask as Mask, RetiredNodes,
+    ElementInspection, LINKS, Link, LiveNumbers, NodeHeap, Owner, PageMask as Mask, RetiredNodes,
     page_members as members,
 };
 use moli_dom::native::{Node, NodeRef};
@@ -117,6 +117,7 @@ struct Block {
     wrapped: Mask,
     child_lists: Mask,
     unissued: Mask,
+    additional_depth: Option<Box<[u32; PAGE]>>,
     pending_page: bool,
 }
 
@@ -136,6 +137,7 @@ impl Block {
             wrapped: [0; 4],
             child_lists: [0; 4],
             unissued: [0; 4],
+            additional_depth: None,
             pending_page: false,
         }
     }
@@ -546,9 +548,10 @@ impl Arena {
         // Private retirement consumes an entire unreachable component.
         // Never export its unnumbered child into an orphaned weak slot.
         if block.unissued[word] & mask != 0 {
+            let depth = block.pending_depth(id);
             block.unissued[word] &= !mask;
-            self.numbers.set_unissued(self.numbers.unissued() - 1);
-            self.retired += 1;
+            self.numbers.set_unissued(self.numbers.unissued() - depth);
+            self.retired += depth;
         }
         block.live[word] &= !mask;
         block.wrapped[word] &= !mask;
@@ -573,9 +576,7 @@ impl Arena {
                 let block = self.blocks[index].as_ref().expect("active index page");
                 let cleared = block.cleared_detached();
                 if block.pending_page {
-                    for (parents, mask) in block.unissued.iter().zip(cleared) {
-                        self.observed_unissued_dead += (parents & mask).count_ones() as usize;
-                    }
+                    self.observed_unissued_dead += block.pending_deaths(cleared);
                 }
                 dead.push_page(index, cleared);
             }
@@ -601,9 +602,11 @@ impl Arena {
             let block = entry.as_mut().expect("active index page");
             let cleared = block.cleared_detached();
             if cleared != Mask::default() {
+                if block.pending_page {
+                    unissued_dead += block.pending_deaths(cleared);
+                }
                 for (word, &mask) in cleared.iter().enumerate() {
                     debug_assert_eq!(block.temporary[word] & mask, 0);
-                    unissued_dead += (block.unissued[word] & mask).count_ones() as usize;
                     block.unissued[word] &= !mask;
                     block.live[word] &= !mask;
                     block.wrapped[word] &= !mask;
@@ -740,13 +743,18 @@ static API: NodeHeap = NodeHeap {
             }
         })
     },
-    inspect_elements: |key, visit| {
+    inspect_elements: |key, selection, visit| {
         with_arena(key, |arena| {
+            arena.publish_index_entries(selection);
+            let include_pending = !matches!(
+                selection,
+                ElementInspection::Registered | ElementInspection::All
+            );
             for &page in &arena.active_pages {
                 let block = arena.blocks[page].as_ref().expect("active index page");
-                block.inspect(|_, node| {
+                block.inspect_records(include_pending, |record, node| {
                     if let Some(element) = node.as_element() {
-                        visit(node.id(), element);
+                        visit(record.id.get(), element);
                     }
                 });
             }
@@ -766,7 +774,7 @@ static API: NodeHeap = NodeHeap {
     write: |key, id, link, target| {
         with_arena(key, |arena| {
             if matches!(link, Link::First | Link::Last) {
-                arena.export_first(id, None);
+                arena.export_first(id);
             }
             if matches!(link, Link::Parent | Link::Document) {
                 arena.protect(id, true);
@@ -1363,7 +1371,7 @@ impl PageScriptHost {
         let arena = graph.arena.borrow();
         for &page in &arena.active_pages {
             let block = arena.blocks[page].as_ref().expect("active index page");
-            block.inspect(|record, node| {
+            block.inspect_records(true, |record, node| {
                 // SAFETY: inspect skipped cleared entries. Strong links are
                 // stable until the visitor returns. There is no safepoint,
                 // script or mutation during this read of parent and child.
@@ -1372,17 +1380,6 @@ impl PageScriptHost {
                         unsafe { &*parent.payload.get() }.is_html_element_named("script")
                     });
                 tally.record(node, script_parent);
-                if block.pending_page {
-                    let (word, mask) = bit(node.id());
-                    if block.unissued[word] & mask != 0 {
-                        let first =
-                            unsafe { record.edge(Link::First).get() }.expect("pending first child");
-                        tally.record(
-                            unsafe { &*first.payload.get() },
-                            node.is_html_element_named("script"),
-                        );
-                    }
-                }
             });
         }
         true

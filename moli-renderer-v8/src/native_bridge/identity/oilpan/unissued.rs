@@ -1,8 +1,9 @@
-//! A fresh first Text is identified by its real traced edge until a
-//! numeric consumer needs a handle. Only its parent has a weak slot.
-//! That edge cannot be removed before publication. No alias outside
-//! this graph may retain an unnumbered object independently.
+//! A numbered owner can retain a chain of unissued first children. Every
+//! edge is reciprocal and traced. Publishing the first child transfers
+//! the suffix count to its new weak slot. A mutating splice must publish
+//! the endpoint it changes first. Dead chains never require a tree walk.
 use super::*;
+use moli_dom::native::oilpan::TracedNode;
 
 impl HeapNode {
     /// For installed handles or nonallocating code after an export pass.
@@ -21,18 +22,153 @@ impl HeapNode {
         // SAFETY: Only the mutator reaches this method on a borrowed
         // path. No unissued node can have a mutable payload borrow.
         let key = unsafe { &*self.payload.get() }.unissued_owner();
-        let parent = unsafe { self.edge(Link::Parent).get() }
-            .expect("unissued text must have a parent")
-            .issued();
+        let mut depth = 0usize;
+        let mut cursor = self;
+        while cursor.id.get().is_none() {
+            // SAFETY: The caller roots the entire light tree while we find
+            // the nearest published owner. No writes or safepoints here.
+            cursor = unsafe { cursor.edge(Link::Parent).get() }.expect("pending child");
+            depth += 1;
+        }
         with_arena(key, |arena| {
-            arena
-                .export_first(parent, Some(self))
-                .expect("live borrowed tree")
+            let mut owner = cursor.issued();
+            for _ in 0..depth {
+                owner = arena.export_first(owner).expect("live borrowed tree");
+            }
+            assert_eq!(self.id.get(), Some(owner));
+            owner
         })
     }
 }
 
+impl Block {
+    pub(super) fn pending_depth(&self, id: DomHandle) -> usize {
+        let (word, mask) = bit(id);
+        if self.unissued[word] & mask == 0 {
+            return 0;
+        }
+        1 + self
+            .additional_depth
+            .as_ref()
+            .map_or(0, |extra| extra[id.index() % PAGE] as usize)
+    }
+
+    pub(super) fn pending_deaths(&self, cleared: Mask) -> usize {
+        let affected: Mask = std::array::from_fn(|i| self.unissued[i] & cleared[i]);
+        let Some(extra) = &self.additional_depth else {
+            return affected
+                .into_iter()
+                .map(|word| word.count_ones() as usize)
+                .sum();
+        };
+        members(0, affected)
+            .map(|id| 1 + extra[id.index()] as usize)
+            .sum()
+    }
+
+    /// Each unnumbered record has exactly one owning first-child edge.
+    /// Called only for a live source without a safepoint or tree mutation.
+    fn pending_chain<'a>(&self, record: &'a HeapNode) -> impl Iterator<Item = &'a HeapNode> {
+        let depth = self.pending_depth(record.issued());
+        std::iter::successors(Some(record), |&parent| {
+            // SAFETY: The source is live. Only traced links are read.
+            unsafe { parent.edge(Link::First).get() }
+        })
+        .skip(1)
+        .take(depth)
+    }
+
+    pub(super) fn inspect_records(&self, pending: bool, mut visit: impl FnMut(&HeapNode, &Node)) {
+        self.inspect(|record, node| {
+            visit(record, node);
+            if pending && self.pending_page {
+                for child in self.pending_chain(record) {
+                    debug_assert!(child.id.get().is_none());
+                    // SAFETY: The enclosing inspection has the live page
+                    // lock and cannot reenter the DOM or allocate in cppgc.
+                    visit(child, unsafe { &*child.payload.get() });
+                }
+            }
+        });
+    }
+}
+
 impl Arena {
+    /// No additional table for the common one-text case. A page with
+    /// deeper chains stores scalar lengths, never untraced object pointers.
+    fn set_pending_depth(&mut self, id: DomHandle, depth: usize) {
+        let page = id.index() / PAGE;
+        let block = self.blocks[page].as_mut().expect("live owner");
+        if !block.pending_page {
+            self.pending_pages.push(page);
+            block.pending_page = true;
+        }
+        let (word, mask) = bit(id);
+        if depth > 1 {
+            block
+                .additional_depth
+                .get_or_insert_with(|| Box::new([0; PAGE]))[id.index() % PAGE] =
+                u32::try_from(depth - 1).expect("DOM size limit");
+        } else if let Some(extra) = &mut block.additional_depth {
+            extra[id.index() % PAGE] = 0;
+        }
+        block.unissued[word] |= mask;
+    }
+
+    /// Publish just enough ancestors for the queried element names.
+    /// Other names are still reported to the negative-lookup cache; a
+    /// read-only count requires neither publication nor temporary pins.
+    pub(super) fn publish_index_entries(&mut self, selection: ElementInspection<'_>) {
+        if matches!(
+            selection,
+            ElementInspection::Registered | ElementInspection::Count
+        ) {
+            return;
+        }
+        let end = self.numbers.issued();
+        let pages = self.pending_pages.len();
+        for position in 0..pages {
+            let page = self.pending_pages[position];
+            let mask = self.blocks[page].as_ref().unwrap().unissued;
+            for id in members(page, mask) {
+                if id.index() >= end {
+                    break;
+                }
+                let Some(root) = self.lookup(id) else {
+                    continue;
+                };
+                // SAFETY: Read the chain before any allocation. If an
+                // index page is needed, export_first roots the record.
+                let depth = self.blocks[page]
+                    .as_ref()
+                    .unwrap()
+                    .pending_chain(unsafe { root.as_ref() })
+                    .enumerate()
+                    .filter_map(|(i, node)| {
+                        let element = node.data().as_element()?;
+                        match selection {
+                            ElementInspection::All => Some(i + 1),
+                            ElementInspection::Named(ns, name)
+                                if element.namespace() == ns && element.local_name() == name =>
+                            {
+                                Some(i + 1)
+                            }
+                            _ => None,
+                        }
+                    })
+                    .max()
+                    .unwrap_or(0);
+                let mut owner = id;
+                for _ in 0..depth {
+                    let Some(next) = self.export_first(owner) else {
+                        break;
+                    };
+                    owner = next;
+                }
+            }
+        }
+    }
+
     pub(super) fn allocate_unissued(
         &mut self,
         key: u64,
@@ -42,9 +178,10 @@ impl Arena {
         data: moli_dom::native::NodeData,
     ) -> UnsafePtr<HeapNode> {
         let page = parent.index() / PAGE;
-        let (word, mask) = bit(parent);
-        let block = self.blocks[page].as_mut().expect("staging parent");
-        assert_eq!(block.unissued[word] & mask, 0);
+        let depth = self.blocks[page]
+            .as_ref()
+            .expect("staging owner")
+            .pending_depth(parent);
         // SAFETY: A synchronous parse uses the registered document's
         // owner and roots the staging tree. The stack handle is linked
         // on return before any allocation, callback or DOM observation.
@@ -52,11 +189,7 @@ impl Arena {
         let payload = Node::unissued(owner, document, flags, data);
         let record =
             unsafe { cppgc::make_garbage_collected(&*self.heap, HeapNode::new(None, payload)) };
-        if !block.pending_page {
-            self.pending_pages.push(page);
-            block.pending_page = true;
-        }
-        block.unissued[word] |= mask;
+        self.set_pending_depth(parent, depth + 1);
         self.numbers.set_unissued(self.numbers.unissued() + 1);
         self.immediate += 1;
         self.allocated += 1;
@@ -66,24 +199,20 @@ impl Arena {
     /// Called only outside page and edge locks. On a page boundary
     /// protect the *live* child across allocation, but never pin a parent
     /// during a census. Cleared weak records are skipped even before reap.
-    pub(super) fn export_first(
-        &mut self,
-        parent: DomHandle,
-        expected: Option<&HeapNode>,
-    ) -> Option<DomHandle> {
+    pub(super) fn export_first(&mut self, parent: DomHandle) -> Option<DomHandle> {
         let page = parent.index() / PAGE;
         let (word, mask) = bit(parent);
-        if self.blocks.get(page)?.as_ref()?.unissued[word] & mask == 0 {
+        let depth = self.blocks.get(page)?.as_ref()?.pending_depth(parent);
+        if depth == 0 {
             return None;
         }
         let source = self.lookup(parent)?;
         // SAFETY: The live parent has the only outgoing owner edge we
-        // permit to identify unissued text. No safepoint before rooting.
+        // permit to identify an unissued child. No safepoint before rooting.
         let child = unsafe { UnsafePtr::new(source.as_ref().edge(Link::First)) }
-            .expect("first text still linked");
+            .expect("first child still linked");
         let record = unsafe { child.as_ref() };
         assert!(record.id.get().is_none());
-        assert!(expected.is_none_or(|node| std::ptr::eq(node, record)));
 
         let id = DomHandle::new(self.numbers.issued());
         let target = id.index() / PAGE;
@@ -106,6 +235,9 @@ impl Arena {
         unsafe { &*record.payload.get() }.publish_id(id);
         record.id.set(Some(id));
         self.blocks[page].as_mut().unwrap().unissued[word] &= !mask;
+        if depth > 1 {
+            self.set_pending_depth(id, depth - 1);
+        }
         self.numbers.set_unissued(self.numbers.unissued() - 1);
         if cfg!(test) || self.gc_stats {
             self.late_issued += 1;
@@ -130,7 +262,7 @@ impl Arena {
             let slot = word * 64 + bits.trailing_zeros() as usize;
             *cursor += slot - offset + 1;
             if self
-                .export_first(DomHandle::new(page * PAGE + slot), None)
+                .export_first(DomHandle::new(page * PAGE + slot))
                 .is_some()
             {
                 return true;

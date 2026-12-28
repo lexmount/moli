@@ -3,6 +3,7 @@ use std::{borrow::Cow, cell::OnceCell, hash::RandomState};
 use hashbrown::hash_map::EntryRef;
 
 use super::*;
+use crate::native::oilpan::ElementInspection;
 
 const HTML_NAMESPACE_URI: &str = "http://www.w3.org/1999/xhtml";
 
@@ -136,8 +137,10 @@ impl ElementQueryIndex {
                 .get(namespace)
                 .is_some_and(|names| names.contains_key(local_name))
         {
-            // NativeDom::len() counts allocations, including retired IDs.
-            // A new element always advances it. Moves and prefix changes
+            // Every completed fragment has a published root. The ordinary
+            // parser cannot reenter a lookup during construction, so the
+            // high-water mark advances even with unissued descendants.
+            // Moves and prefix changes
             // preserve both names, and retirement can only remove names.
             let refresh = self.observed.allocation_count != dom.len();
             let needs_scan = refresh
@@ -166,19 +169,24 @@ impl ElementQueryIndex {
                     .or_default();
                 if needs_scan {
                     let mut observed = refresh.then(ObservedNames::default);
-                    dom.inspect_elements(|id, element| {
-                        if let Some(observed) = &mut observed {
-                            observed
-                                .names
-                                .entry_ref(element.namespace())
-                                .or_default()
-                                .entry_ref(element.local_name())
-                                .or_default();
-                        }
-                        if element.namespace() == namespace && element.local_name() == local_name {
-                            handles.insert(id);
-                        }
-                    });
+                    dom.inspect_element_entries(
+                        ElementInspection::Named(namespace, local_name),
+                        |id, element| {
+                            if let Some(observed) = &mut observed {
+                                observed
+                                    .names
+                                    .entry_ref(element.namespace())
+                                    .or_default()
+                                    .entry_ref(element.local_name())
+                                    .or_default();
+                            }
+                            if element.namespace() == namespace
+                                && element.local_name() == local_name
+                            {
+                                handles.insert(id.expect("matching element published"));
+                            }
+                        },
+                    );
                     if let Some(mut observed) = observed {
                         observed.allocation_count = dom.len();
                         self.observed = observed;
@@ -199,7 +207,9 @@ fn build_element_index<I: Default>(
     record: impl Fn(&mut I, DomHandle, &Element),
 ) -> I {
     let mut index = I::default();
-    dom.inspect_elements(|id, element| record(&mut index, id, element));
+    dom.inspect_element_entries(ElementInspection::All, |id, element| {
+        record(&mut index, id.expect("element published"), element)
+    });
     index
 }
 

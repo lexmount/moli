@@ -154,7 +154,11 @@ pub(super) fn build_fragment(key: u64, root: DomHandle, build: &mut FragmentBuil
     with_edit(key, || {
         EDIT.with(|edit| {
             let parent = edit.resolve(root).expect("validated fragment");
-            build(&mut OpenElement { edit, parent });
+            build(&mut OpenElement {
+                edit,
+                parent,
+                pending_owner: None,
+            });
         })
     });
 }
@@ -162,6 +166,10 @@ pub(super) fn build_fragment(key: u64, root: DomHandle, build: &mut FragmentBuil
 struct OpenElement<'a> {
     edit: &'a Edit,
     parent: Handle,
+    // Only the active first-child descent can extend a pending chain.
+    // After ascent the parent already has its first child. A snapshot
+    // during the build may instead have given this parent its own ID.
+    pending_owner: Option<DomHandle>,
 }
 
 impl OpenElement<'_> {
@@ -202,8 +210,8 @@ impl OpenElement<'_> {
     fn attach(&mut self, child: Handle, descend: bool) -> SpliceChanges {
         // SAFETY: A rooted open element. Resolve the former first
         // child before an ID-based edit can expose or cut its edge.
-        let id = unsafe { self.parent.as_ref() }.issued();
-        self.edit.arena.borrow_mut().export_first(id, None);
+        let id = unsafe { self.parent.as_ref() }.export_id();
+        self.edit.arena.borrow_mut().export_first(id);
         // SAFETY: Both records are already protected. Copy the stack
         // handle, not the payload, and do not allocate during the splice.
         let parent = unsafe { UnsafePtr::new(&self.parent) }.expect("open element");
@@ -222,7 +230,14 @@ impl OpenElement<'_> {
 }
 
 impl FragmentCursor for OpenElement<'_> {
-    fn append_new(&mut self, document: DomHandle, flags: NodeFlags, data: NodeData, descend: bool) {
+    fn append_new(
+        &mut self,
+        document: DomHandle,
+        flags: NodeFlags,
+        data: NodeData,
+        descend: bool,
+        indexed: bool,
+    ) {
         let owner = self
             .edit
             .document
@@ -232,21 +247,24 @@ impl FragmentCursor for OpenElement<'_> {
         let mut arena = self.edit.arena.borrow_mut();
         debug_assert!(!arena.importing);
 
-        // The fast parser constructs only stateless primary HTML content.
-        // Initially only a first Text may remain unnumbered. An element
-        // still needs a slot for host indexes, and the staging fragment's
-        // top-level children move in bulk using published handles.
+        // Only the checked ordinary fragment grammar can enter this
+        // branch. Top-level roots, attribute-bearing elements, materialized
+        // index entries and creation-stack captures stay eagerly numbered.
         if let Some(owner) = owner
-            && !descend
-            && matches!(data, NodeData::Text(_))
+            && !indexed
         {
             // SAFETY: The staging tree retains its open parent during the parse.
             let parent = unsafe { self.parent.as_ref() };
             if !parent.has_edge(Link::First) && parent.data().as_element().is_some() {
-                let child =
-                    arena.allocate_unissued(self.edit.key, parent.issued(), document, flags, data);
+                let anchor = parent
+                    .id
+                    .get()
+                    .or(self.pending_owner)
+                    .expect("active pending owner");
+                let child = arena.allocate_unissued(self.edit.key, anchor, document, flags, data);
                 drop(arena);
-                self.link_new(child, owner, false);
+                self.pending_owner = Some(anchor);
+                self.link_new(child, owner, descend);
                 return;
             }
         }
@@ -387,7 +405,7 @@ pub(super) fn try_append(
         // SAFETY: Both handles remain protected after preflight.
         arena
             .borrow_mut()
-            .export_first(unsafe { parent.as_ref() }.issued(), None);
+            .export_first(unsafe { parent.as_ref() }.issued());
         let mut writer = Writer {
             state,
             arena,
@@ -417,11 +435,11 @@ pub(super) fn splice(
         {
             let mut arena = arena.borrow_mut();
             arena.protect(child, true);
-            arena.export_first(parent, None);
+            arena.export_first(parent);
             if let Splice::MoveBefore { from, .. } = change
                 && from != parent
             {
-                arena.export_first(from, None);
+                arena.export_first(from);
             }
         }
         let detached = matches!(change, Splice::InsertBefore(_));

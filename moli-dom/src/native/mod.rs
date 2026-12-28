@@ -483,12 +483,22 @@ impl NativeDom {
     // for the whole heap. Keep this private: the visitor may only read the
     // supplied element and write ordinary values, never reenter the DOM.
     fn inspect_elements(&self, mut visit: impl FnMut(NativeNodeId, &Element)) {
+        self.inspect_element_entries(oilpan::ElementInspection::Registered, |id, element| {
+            visit(id.expect("registered element"), element);
+        });
+    }
+
+    fn inspect_element_entries(
+        &self,
+        selection: oilpan::ElementInspection<'_>,
+        mut visit: impl FnMut(Option<NativeNodeId>, &Element),
+    ) {
         if let Some(live) = &self.nodes.live {
-            live.owner.inspect_elements(&mut visit);
+            live.owner.inspect_elements(selection, &mut visit);
         } else {
             for node in self.nodes() {
                 if let Some(element) = node.as_element() {
-                    visit(node.id(), element);
+                    visit(Some(node.id()), element);
                 }
             }
         }
@@ -496,7 +506,7 @@ impl NativeDom {
 
     pub fn count_html_elements(&self, names: &[&str]) -> usize {
         let mut count = 0;
-        self.inspect_elements(|_, e| {
+        self.inspect_element_entries(oilpan::ElementInspection::Count, |_, e| {
             if names.iter().any(|name| e.is_html_element(name)) {
                 count += 1;
             }
@@ -508,8 +518,8 @@ impl NativeDom {
         self.nodes.iter()
     }
 
-    /// Currently issued records, including every element. Element-only
-    /// callers must not export unrelated text when walking to the end.
+    /// Currently issued records. Callers looking for resources or
+    /// custom elements need no IDs for ordinary parser descendants.
     #[doc(hidden)]
     pub fn indexed_nodes(&self) -> impl Iterator<Item = &Node> {
         let mut iter = self.nodes.iter();
