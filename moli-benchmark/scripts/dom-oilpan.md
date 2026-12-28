@@ -269,6 +269,14 @@ and `post_us` includes the second retirement pass. The inspector may
 finish asynchronously. Compare these fields with the full round trip in
 `wall_ms`. The three intervals only cover work inside the host callback.
 
+Scheduled maintenance can occur between CDP requests. Builds that emit
+`DOM_MAINTENANCE_GC` and `DOM_MAINTENANCE_ALLOC` record those pairs in
+`maintenance.csv` when present. The `after_request` column counts preceding
+explicit GC records in the same trial, with zero for work before the first
+record. Only the five explicit pairs have CDP wall times. The parser checks
+pairing, order and allocation totals for both kinds of work, and rejects
+untagged extra collections from older builds to avoid misattribution.
+
 A profile launch samples V8 at a requested 250 µs interval in a separate
 process. It includes setup in the profiled loop. The report counts the
 sampled leaf frame names and includes idle and GC samples. V8 can charge

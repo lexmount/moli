@@ -10,6 +10,7 @@ import csv
 import hashlib
 import json
 import os
+import re
 import time
 from pathlib import Path
 from statistics import median
@@ -27,28 +28,45 @@ def workload():
     return field.replace(creation, creation + " if (kept) kept.push(root);")
 
 
+NATIVE_RECORD = re.compile(r"DOM_(MAINTENANCE_)?(GC|ALLOC),")
+NATIVE_FIELDS = {
+    "GC": "dom_len live bound dead retired pre_us dispatch_us post_us".split(),
+    "ALLOC": "immediate allocated writes blocks".split(),
+}
+
+
 def native_stats(logs):
-    """Match one pair of renderer records to each explicit collection."""
-
-    def records(marker, fields):
-        rows = []
-        for line in logs:
-            _, found, payload = line.partition(marker)
-            if found:
-                numbers = map(int, payload.strip().split(","))
-                rows.append(dict(zip(fields.split(), numbers, strict=True)))
-        if len(rows) != 5:
-            raise ValueError(f"expected five {marker} records, received {len(rows)}")
-        return rows
-
-    gc = records(
-        "DOM_GC,", "dom_len live bound dead retired pre_us dispatch_us post_us"
-    )
-    alloc = records("DOM_ALLOC,", "immediate allocated writes blocks")
-    for request, (stage, counts) in enumerate(zip(gc, alloc, strict=True), 1):
-        if stage["live"] + stage["retired"] != counts["allocated"]:
+    """Pair records in log order without charging scheduled work to CDP calls."""
+    requests = []
+    maintenance = []
+    pending = None
+    for line in logs:
+        match = NATIVE_RECORD.search(line)
+        if not match:
+            continue
+        scheduled, event = match.groups()
+        values = map(int, line[match.end() :].strip().split(","))
+        fields = dict(zip(NATIVE_FIELDS[event], values, strict=True))
+        if event == "GC":
+            if pending is not None:
+                raise ValueError("missing DOM allocation counters before next GC")
+            pending = (scheduled, fields)
+            continue
+        if pending is None or pending[0] != scheduled:
+            raise ValueError("unmatched DOM allocation counters")
+        stage = pending[1]
+        pending = None
+        if stage["live"] + stage["retired"] != fields["allocated"]:
             raise ValueError("inconsistent Oilpan node counters")
-        yield dict(request=request, **stage, **counts)
+        if scheduled:
+            maintenance.append(dict(after_request=len(requests), **stage, **fields))
+        else:
+            requests.append(dict(request=len(requests) + 1, **stage, **fields))
+    if pending is not None:
+        raise ValueError("missing final DOM allocation counters")
+    if len(requests) != 5:
+        raise ValueError(f"expected five explicit GC records, received {len(requests)}")
+    return requests, maintenance
 
 
 async def sample(engine, js, batches, hold, logs=None):
@@ -124,6 +142,7 @@ async def main():
     (args.out / "config.json").write_text(json.dumps(config, indent=2))
     samples = {}
     stages = []
+    maintenance = []
     with (args.out / "raw.jsonl").open("w") as log:
         for trial in range(args.trials):
             for i, batches in enumerate(args.batches):
@@ -137,17 +156,14 @@ async def main():
                         mode = "hold" if hold else "drop"
                         key = (label, batches, mode)
                         if logs is not None:
-                            for row in native_stats(logs):
-                                stages.append(
-                                    dict(
-                                        engine=label,
-                                        batches=batches,
-                                        mode=mode,
-                                        trial=trial + 1,
-                                        wall_ms=values[f"gc{row['request']}_ms"],
-                                        **row,
-                                    )
-                                )
+                            requests, scheduled = native_stats(logs)
+                            run = dict(
+                                engine=label, batches=batches, mode=mode, trial=trial + 1
+                            )
+                            for row in requests:
+                                wall_ms = values[f"gc{row['request']}_ms"]
+                                stages.append(dict(**run, wall_ms=wall_ms, **row))
+                            maintenance.extend(dict(**run, **row) for row in scheduled)
                         samples.setdefault(key, []).append(values)
                         print(
                             json.dumps(
@@ -163,10 +179,18 @@ async def main():
                         )
                         print(trial + 1, *key, round(values["gc1_ms"], 2), flush=True)
     if stages:
-        with (args.out / "native.csv").open("w", newline="") as dst:
-            writer = csv.DictWriter(dst, fieldnames=list(stages[0]))
-            writer.writeheader()
-            writer.writerows(stages)
+        scheduled_fields = [
+            "engine", "batches", "mode", "trial", "after_request",
+            *NATIVE_FIELDS["GC"], *NATIVE_FIELDS["ALLOC"],
+        ]
+        for name, rows, columns in (
+            ("native", stages, list(stages[0])),
+            ("maintenance", maintenance, scheduled_fields),
+        ):
+            with (args.out / f"{name}.csv").open("w", newline="") as dst:
+                writer = csv.DictWriter(dst, fieldnames=columns)
+                writer.writeheader()
+                writer.writerows(rows)
     with (args.out / "retention.csv").open("w", newline="") as dst:
         writer = csv.writer(dst)
         columns = list(next(iter(samples.values()))[0])
