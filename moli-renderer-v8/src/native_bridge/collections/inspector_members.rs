@@ -24,6 +24,23 @@ pub(in crate::native_bridge) fn store_collection_snapshot<'s>(
     set_private_value(scope, wrapper, COLLECTION_SNAPSHOT_SLOT, snapshot.into());
 }
 
+/// The eager collection already owns its immutable JS members. Both
+/// inspector serialization and item() need the original sequence, even
+/// if script has supplied a different public length or prototype.
+pub(super) fn original_members<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Array>> {
+    if let Some(payload) =
+        object.get_internal_field(scope, builders::STATIC_NODE_LIST_PAYLOAD_FIELD)
+        && let Ok(members) = v8::Local::<v8::Array>::try_from(payload)
+    {
+        return Some(members);
+    }
+    let snapshot = get_private_value(scope, object, COLLECTION_SNAPSHOT_SLOT)?;
+    v8::Local::<v8::Array>::try_from(snapshot).ok()
+}
+
 enum InspectorCollectionMembers<'s> {
     Handles(*mut PageScriptHost, Arc<[DomHandle]>),
     Objects(v8::Local<'s, v8::Array>),
@@ -38,9 +55,7 @@ fn collection_members_for_inspector<'s>(
     let object = moli_webapi_declare::web_api_object_target(scope, object)?;
     let context = object.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
-    if let Some(snapshot) = get_private_value(scope, object, COLLECTION_SNAPSHOT_SLOT)
-        .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
-    {
+    if let Some(snapshot) = original_members(scope, object) {
         return Some(InspectorCollectionMembers::Objects(snapshot));
     }
     if let Ok((runtime, query)) = live_collection_descriptor_from_object(scope, object) {

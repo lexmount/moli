@@ -8,6 +8,8 @@ use crate::native_bridge::{
 };
 use crate::util::active_document_host_from_context_slot as active_host;
 
+mod snapshot;
+
 fn current(context: v8::Local<'_, v8::Context>) -> Option<WindowExecutionContextIdentity> {
     let host = active_host(context)?;
     // SAFETY: The active Context retains this exact host. No V8 entry

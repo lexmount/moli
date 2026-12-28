@@ -98,10 +98,35 @@ fn collection_value_in_realm<'s>(
         return member;
     }
 
-    match object.get_index(scope, index as u32) {
-        Some(value) if value.is_null_or_undefined() => None,
-        other => other,
-    }
+    // item() addresses the original dense sequence. Check the native
+    // length first so no inherited property on either prototype is read.
+    // Generic Array methods still use the observable receiver and length.
+    let value = if let Some(snapshot) = inspector_members::original_members(scope, object) {
+        if index >= snapshot.length() as usize {
+            return None;
+        }
+        snapshot.get_index(scope, index as u32)
+    } else {
+        object.get_index(scope, index as u32)
+    }?;
+    (!value.is_null_or_undefined()).then_some(value)
+}
+
+/// A recognized out-of-bounds index is final, even when the prototype
+/// has a property with that index. Only an unrecognized holder falls back.
+#[inline]
+pub(super) fn primary_query_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    holder: v8::Local<'s, v8::Object>,
+    index: usize,
+) -> Option<Option<v8::Local<'s, v8::Value>>> {
+    use crate::native_bridge::node::RelatedNode;
+    let (host, item) = PageScriptHost::primary_query_member(scope, holder, index)?;
+    Some(match item {
+        RelatedNode::Null => None,
+        RelatedNode::Wrapper(wrapper) => Some(wrapper.into()),
+        RelatedNode::Handle(id) => wrapped_handle_value(scope, host, id),
+    })
 }
 
 /// A recognized static list can have a missing index. Do not fall
@@ -116,7 +141,10 @@ pub(super) fn static_member_in_realm<'s>(
     Some(match member {
         RelatedNode::Null => None,
         RelatedNode::Wrapper(wrapper) => Some(wrapper.into()),
-        RelatedNode::Handle(handle) => collection_member_value(scope, runtime, handle),
+        RelatedNode::Handle(handle) => {
+            PageScriptHost::adopted_snapshot_member(scope, runtime, handle)
+                .or_else(|| collection_member_value(scope, runtime, handle))
+        }
     })
 }
 
@@ -182,7 +210,18 @@ fn collection_item_callback_for<'s>(
     let Some(parsed) = webidl::parse_args::<CollectionItemArgs>(scope, &args) else {
         return;
     };
-    let Some(value) = collection_value_at(scope, instance.target(), parsed.index as usize) else {
+    // Argument conversion may have synchronously adopted a node, changed
+    // the realm or removed the entire subtree. Validate only afterwards.
+    let target = instance.target();
+    let index = parsed.index as usize;
+    let value = if kind == CollectionKind::NodeList
+        && let Some(item) = primary_query_value(scope, target, index)
+    {
+        item
+    } else {
+        collection_value_at(scope, target, index)
+    };
+    let Some(value) = value else {
         rv.set_null();
         return;
     };

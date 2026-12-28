@@ -8,11 +8,12 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 // Detached collections do not have the native snapshot fields.
 pub(in crate::native_bridge) const STATIC_COLLECTION_LENGTH_SLOT: &str =
     "__lmStaticCollectionLength";
-// Only live collections set this field. Snapshots leave it undefined.
+// Live collections store their descriptor or child-view identity here.
+// Traced static queries may reuse this field for a primary-world marker.
 pub(in crate::native_bridge) const LIVE_COLLECTION_ID_INTERNAL_FIELD: usize = 1;
 const STATIC_COLLECTION_LENGTH_INTERNAL_FIELD: usize = 3;
-// Only the indexed static template has this field. A private marker
-// identifies a traced query. Numeric payloads belong to legacy snapshots.
+// The indexed static template stores a traced-query symbol, a numeric
+// snapshot ID, or the dense array of an eagerly resolved foreign result.
 pub(in crate::native_bridge) const STATIC_NODE_LIST_PAYLOAD_FIELD: usize = 4;
 const STATIC_HANDLE_NODE_LIST_EAGER_LIMIT: usize = 1_000;
 
@@ -202,10 +203,10 @@ fn query_in_realm<'s>(
     prototype: Option<v8::Local<'s, v8::Context>>,
 ) -> Result<v8::Local<'s, v8::Object>, moli_selector::SelectorError> {
     if unsafe { &*runtime_ptr }.can_trace_static_query(scope) {
-        let wrapper = new_static_node_list(scope, runtime_ptr);
+        let mut wrapper = new_query_node_list(scope, runtime_ptr, prototype.is_none());
         if wrapper.is_api_wrapper() {
             let (length, key) =
-                unsafe { &*runtime_ptr }.bind_static_query(scope, wrapper, root, selector)?;
+                unsafe { &*runtime_ptr }.bind_static_query(scope, &mut wrapper, root, selector)?;
             return Ok(finish_static_node_list(
                 scope,
                 runtime_ptr,
@@ -242,11 +243,18 @@ fn build_node_list_from_handles<'s>(
                 })
             })
             .collect::<Vec<_>>();
-        return build_local_collection_wrapper(
+        // Keep the receiver world's actual wrappers. A cross-Page adoption
+        // can replace their native identities even before the first read.
+        // The private, fully populated array is the only copy. Use the
+        // regular indexed handlers, never a public Set during construction.
+        let members = v8::Array::new_with_elements(scope, &values);
+        let wrapper = new_static_node_list(scope, runtime_ptr);
+        return finish_static_node_list(
             scope,
             runtime_ptr,
-            &values,
-            CollectionKind::NodeList,
+            wrapper,
+            values.len(),
+            members.into(),
             prototype,
         );
     }
@@ -422,16 +430,32 @@ fn build_local_collection_wrapper<'s>(
     wrapper
 }
 
+fn new_query_node_list<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    same_realm: bool,
+) -> v8::Local<'s, v8::Object> {
+    use moli_v8_util::{WebApiIntrinsicKind, WebApiIntrinsicLookup, lookup_web_api_intrinsic};
+    // Resolve the trusted constructor before walking the tree. A list
+    // with a foreign prototype uses the plain indexed template.
+    if same_realm
+        && let WebApiIntrinsicLookup::Managed(Some(instance)) =
+            lookup_web_api_intrinsic(scope, "NodeList", WebApiIntrinsicKind::Instance)
+    {
+        return instance;
+    }
+    new_static_node_list(scope, runtime_ptr)
+}
+
 fn new_static_node_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
 ) -> v8::Local<'s, v8::Object> {
-    let template = unsafe { &mut *runtime_ptr }
-        .native_bridge_mut()
-        .static_handle_node_list_wrapper_template();
-    template
-        .new_instance(scope)
-        .expect("failed to instantiate handle-backed static NodeList wrapper")
+    // SAFETY: The current call retains the source host.
+    unsafe { &*runtime_ptr }
+        .native_bridge()
+        .bindings
+        .new_static_node_list(scope)
 }
 
 pub(crate) fn build_static_handle_node_list_wrapper<'s>(
@@ -704,7 +728,14 @@ pub(crate) fn install_collection_template_bindings<'s>(
     let prototype = template.prototype_template(scope);
     match interface_name {
         "NodeList" => {
-            NodeListPrototypeMembersDeclaration::initialize_prototype_template(scope, prototype)
+            NodeListPrototypeMembersDeclaration::initialize_prototype_template(scope, prototype);
+            // The built-in iterator and length getter must belong to this
+            // exact constructor template for V8's iteration guards.
+            let instance = template.instance_template(scope);
+            // A private property would add an own descriptor and disable
+            // V8's guarded IterableToList specialization.
+            assert!(instance.set_internal_field_count(5));
+            super::templates::install_static_list_handlers(&instance, true);
         }
         "HTMLCollection" => {
             HtmlCollectionPrototypeMembersDeclaration::initialize_prototype_template(

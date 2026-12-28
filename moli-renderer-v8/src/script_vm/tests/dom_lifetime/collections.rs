@@ -795,3 +795,258 @@ fn live_lists_follow_cross_page_adoption_in_their_wrapper_world() {
         run(&mut vm, "checkViews()");
     }
 }
+
+#[test]
+fn oilpan_static_indices_use_the_holder_and_item_converts_before_reading() {
+    let mut vm = detached_vm();
+    let result = vm.eval(r#"(() => {
+        const item = NodeList.prototype.item;
+        const root = document.createElement('section');
+        root.innerHTML = '<i></i>'.repeat(65);
+        const snapshot = root.querySelectorAll('i');
+        const first = root.firstChild;
+        const last = root.lastChild;
+        if (snapshot.item(0) !== first || snapshot[64] !== last) return 'direct';
+        if (item.call(root.childNodes, 64) !== last) return 'live receiver';
+        const middle = root.children[32];
+        const fake = Object.create(snapshot);
+        if (fake[32] !== middle || Reflect.get(snapshot, '64', fake) !== last) return 'holder';
+        try {
+            item.call(fake, 0);
+            return 'forged receiver';
+        } catch (error) {
+            if (!(error instanceof TypeError)) return 'brand error';
+        }
+        const trap = () => { throw Error('unexpected script'); };
+        Object.defineProperty(snapshot, 'length', { get: trap });
+        Object.setPrototypeOf(snapshot, { get 31() { return trap(); }, 65: 'tail' });
+        if (snapshot[31] !== item.call(snapshot, 31) ||
+            snapshot[65] !== 'tail' || item.call(snapshot, 65) !== null ||
+            item.call(snapshot, -1) !== null || item.call(snapshot, 2 ** 32) !== first)
+            return 'range';
+        const descriptor = Object.getOwnPropertyDescriptor(snapshot, '32');
+        if (descriptor.value !== middle || descriptor.writable || !descriptor.enumerable) return 'descriptor';
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const otherItem = frame.contentWindow.NodeList.prototype.item;
+        if (otherItem.call(snapshot, 64) !== last) return 'realm';
+        let calls = 0;
+        const result = item.call(snapshot, {valueOf() {
+            ++calls;
+            root.replaceChildren();
+            frame.remove();
+            return 32;
+        }});
+        if (calls !== 1 || result !== middle || snapshot[32] !== result) return 'conversion';
+        globalThis.staticHeld = snapshot;
+        globalThis.staticMember = new WeakRef(middle);
+        globalThis.staticRef = new WeakRef(snapshot);
+        middle.expando = snapshot;
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const item = NodeList.prototype.item;
+        const member = staticMember.deref();
+        if (!member || member.expando !== staticHeld || staticHeld[32] !== member ||
+            item.call(staticHeld, 32) !== member || item.call(staticHeld, 33).parentNode !== null ||
+            item.call(staticHeld, 65) !== null) return 'snapshot';
+        staticHeld = null;
+        return 'ok';
+    })()"#
+        )
+        .unwrap(),
+        "ok"
+    );
+    collect_at_boundary(&mut vm);
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval("!staticRef.deref() && !staticMember.deref()")
+            .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn oilpan_static_item_ignores_inherited_indices_while_index_of_observes_them() {
+    let mut vm = detached_vm();
+    let result = vm.eval(r#"(() => {
+        // The related document can force a short fallback to eagerly
+        // materialized wrappers. Large lists keep their handle payload.
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const item = frame.contentWindow.NodeList.prototype.item;
+        const indexOf = Array.prototype.indexOf;
+        for (const size of [0, 1, 65, 1001]) {
+            const root = document.createElement('div');
+            root.innerHTML = '<span></span>'.repeat(size);
+            const list = root.querySelectorAll('span');
+            const last = root.lastChild;
+            const tail = document.createElement('b');
+            let reads = 0;
+            const prototype = Object.create(NodeList.prototype);
+            Object.defineProperty(prototype, size, {get() { ++reads; return tail; }});
+            Object.setPrototypeOf(list, prototype);
+            if (item.call(list, size) !== null || reads !== 0) return 'inherited item ' + size;
+            if (indexOf.call(list, tail) !== -1 || reads !== 0) return 'initial range ' + size;
+            Object.defineProperty(list, 'length', {configurable: true, value: size + 2});
+            if (indexOf.call(list, tail, size) !== size || reads !== 1) return 'extended range ' + size;
+            if (indexOf.call(list, tail, size + 1) !== -1 || reads !== 1) return 'offset ' + size;
+            if (item.call(list, size) !== null || reads !== 1) return 'extended item ' + size;
+            Object.defineProperty(list, 'length', {value: 0});
+            if (size && (item.call(list, size - 1) !== last || indexOf.call(list, last) !== -1))
+                return 'hidden member ' + size;
+        }
+        frame.remove();
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn oilpan_static_foreign_results_ignore_inherited_setters_and_retain_their_members() {
+    let mut vm = detached_vm();
+    let result = vm
+        .eval(
+            r#"(() => {
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const query = frame.contentWindow.Element.prototype.querySelectorAll;
+        const root = document.createElement('section');
+        root.innerHTML = '<i></i><i></i>';
+        const first = root.firstChild;
+        let traps = 0;
+        const trap = () => ++traps;
+        Object.defineProperty(NodeList.prototype, 0, {get: trap, set: trap, configurable: true});
+        Object.defineProperty(Array.prototype, 2, {get: trap, configurable: true});
+        try {
+            const list = query.call(root, 'i');
+            if (traps || Object.getPrototypeOf(list) !== NodeList.prototype) return 'creation';
+            if (list.item(2) !== null || list[2] !== undefined || traps) return 'bounds';
+            if (Object.keys(list).join() !== '0,1' || !Reflect.set(list, 0, null) ||
+                !Reflect.defineProperty(list, 0, {get: trap}) ||
+                Reflect.deleteProperty(list, 0)) return 'keys';
+            const desc = Object.getOwnPropertyDescriptor(list, '0');
+            if (desc.value !== first || desc.writable || !desc.enumerable ||
+                !desc.configurable || list[0] !== first || traps) return 'descriptor';
+            first.extra = list;
+            globalThis.savedQuery = list;
+            globalThis.queryMember = new WeakRef(first);
+            root.replaceChildren();
+            frame.remove();
+            return 'ok';
+        } finally {
+            delete NodeList.prototype[0];
+            delete Array.prototype[2];
+        }
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const first = queryMember.deref();
+            if (!first || first.extra !== savedQuery || savedQuery[0] !== first ||
+                savedQuery.item(1).parentNode !== null ||
+                Array.prototype.indexOf.call(savedQuery, first) !== 0) return false;
+            savedQuery = null;
+            return true;
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    collect_at_boundary(&mut vm);
+    collect_at_boundary(&mut vm);
+    assert_eq!(vm.eval("!queryMember.deref()").unwrap(), "true");
+}
+
+#[test]
+fn oilpan_array_conversion_keeps_unread_snapshot_members_and_array_realms() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        const owner = document.createElement('div');
+        owner.innerHTML = '<i>x</i>'.repeat(1025);
+        globalThis.selected = owner.querySelectorAll('i');
+        globalThis.middle = new WeakRef(selected[32]);
+        owner.replaceChildren();
+    })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const first = Array.from(selected);
+        const second = [...selected];
+        if (first === second || first.length !== 1025 || second.length !== 1025 ||
+            first[32] !== middle.deref() || first[1024].textContent !== 'x' ||
+            first.some((node, i) => node !== second[i] || node !== selected[i] ||
+                node.parentNode !== null)) return 'snapshot';
+        first[32] = null;
+        if (second[32] !== selected[32]) return 'alias';
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const foreign = frame.contentWindow.Array;
+        frame.contentDocument.body.innerHTML = '<b></b><b></b>';
+        const list = frame.contentDocument.querySelectorAll('b');
+        const node = list[1];
+        for (let i = 0; i < 2; ++i) {
+            const local = Array.from(list), remote = foreign.from(list);
+            if (Object.getPrototypeOf(local) !== Array.prototype ||
+                Object.getPrototypeOf(remote) !== foreign.prototype ||
+                local[1] !== node || remote[1] !== node) return 'realm';
+            frame.remove();
+        }
+        selected = null;
+        return 'ok';
+    })()"#
+        )
+        .unwrap(),
+        "ok"
+    );
+    collect_at_boundary(&mut vm);
+    collect_at_boundary(&mut vm);
+    assert_eq!(vm.eval("!middle.deref()").unwrap(), "true");
+}
+
+#[test]
+fn oilpan_array_conversion_observes_iterator_length_and_mapper_overrides() {
+    let mut vm = detached_vm();
+    assert_eq!(vm.eval(r#"(() => {
+        const owner = document.createElement('div');
+        owner.innerHTML = '<b></b>'.repeat(33);
+        const list = owner.querySelectorAll('b');
+        if (Array.from(list).length !== 33) return 'before';
+        let reads = 0;
+        Object.defineProperty(list, 'length', {configurable:true, get() {
+            ++reads;
+            return 1;
+        }});
+        if (Array.from(list).length !== 1 || [...list].length !== 1 || reads !== 4)
+            return 'own length';
+        delete list.length;
+        let calls = 0;
+        const mapped = Array.from(list, (item, i) => {
+            if (++calls === 1) owner.replaceChildren();
+            return item === list[i];
+        });
+        if (calls !== 33 || !mapped.every(Boolean)) return 'mapper';
+        const proto = NodeList.prototype;
+        const original = Object.getOwnPropertyDescriptor(proto, 'length');
+        Object.defineProperty(proto, 'length', { configurable:true, get() {throw Error('length');}});
+        try {
+            try { [...list]; return 'missing throw'; }
+            catch (e) { if (e.message !== 'length') return 'exception'; }
+        } finally {
+            Object.defineProperty(proto, 'length', original);
+        }
+        const fresh = document.querySelectorAll('i');
+        if (Array.from(fresh).length !== 0) return 'empty';
+        proto[Symbol.iterator] = function* () { yield 7; yield 8; };
+        return Array.from(fresh).join() === '7,8' && [...list].join() === '7,8'
+            ? 'ok' : 'iterator';
+    })()"#).unwrap(), "ok");
+}
