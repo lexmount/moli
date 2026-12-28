@@ -337,6 +337,17 @@ pub struct SpliceChanges {
     old: Option<[Id; 2]>,
 }
 
+impl SpliceChanges {
+    /// The only existing records changed by appending a fresh leaf are
+    /// its parent and the previous last child, if any.
+    pub fn appended(parent: Id, previous: Option<Id>) -> Self {
+        Self {
+            ends: [previous.unwrap_or(parent), parent],
+            old: None,
+        }
+    }
+}
+
 /// The same splice algorithm works on COW IDs and stack-local GC handles.
 /// A COW write may relocate a chunk, so local handles always remain IDs.
 #[doc(hidden)]

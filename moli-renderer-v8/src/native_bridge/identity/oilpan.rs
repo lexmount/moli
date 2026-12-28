@@ -227,19 +227,25 @@ impl Block {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConstructionRoot {
+    Index,
+    Fragment,
+}
+
 impl Arena {
-    fn allocate(
+    fn allocate_record(
         &mut self,
         key: u64,
         mut node: Node,
-        document: Option<&(DomHandle, UnsafePtr<HeapNode>)>,
-    ) -> UnsafePtr<HeapNode> {
+        root: ConstructionRoot,
+    ) -> (UnsafePtr<HeapNode>, [Option<DomHandle>; LINKS.len()]) {
         // SAFETY: only the registered document owner enters this method,
         // from installation until the page releases its graph before teardown.
         let heap = unsafe { &*self.heap };
         let id = node.id();
         // SAFETY: this node belongs to this registered page until teardown.
-        let mut links = node.enter_heap(unsafe { Owner::new(key, &API) });
+        let links = node.enter_heap(unsafe { Owner::new(key, &API) });
         let index = id.index() / PAGE;
         if self.blocks.len() <= index {
             self.blocks.resize_with(index + 1, || None);
@@ -261,18 +267,38 @@ impl Arena {
                 views: Member::empty(),
             }),
         };
-        // SAFETY: A stack pointer until both barriered slots are set. The
-        // construction pin survives until the first publication of this ID.
+        // SAFETY: Held on the stack until registered in the strong index
+        // or linked into the rooted fragment. In the latter case append_new
+        // performs the splice before the next allocation or script entry.
         let record = unsafe { cppgc::make_garbage_collected(heap, record) };
         {
             let slot = &mut block.page().0.lock()[id.index() % PAGE];
-            slot.pin.set(&record);
+            if root == ConstructionRoot::Index {
+                slot.pin.set(&record);
+            }
             slot.weak.set(&record);
         }
         block.live[word] |= mask;
-        block.temporary[word] |= mask;
+        if root == ConstructionRoot::Index {
+            block.temporary[word] |= mask;
+            self.pins.push(id);
+        } else {
+            // Treat the record as published immediately. Any subsequent
+            // ID resolution, removal or scope change must protect it.
+            block.detached[word] |= mask;
+        }
         self.allocated += 1;
-        self.pins.push(id);
+        (record, links)
+    }
+
+    fn allocate(
+        &mut self,
+        key: u64,
+        node: Node,
+        document: Option<&(DomHandle, UnsafePtr<HeapNode>)>,
+    ) -> UnsafePtr<HeapNode> {
+        let id = node.id();
+        let (record, mut links) = self.allocate_record(key, node, ConstructionRoot::Index);
         if self.importing {
             // Parser IDs may point forward. Keep everything pinned for the
             // two-pass import and discard the input links immediately after.

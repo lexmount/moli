@@ -285,3 +285,47 @@ fn ordinary_reparent_keeps_only_form_state_inside_the_moving_subtree() {
         r#"["disconnect",null,false,"connect","owner",true,"disconnect",null,"connect","owner","disconnect","connect"]"#
     );
 }
+
+#[test]
+fn oilpan_fragment_children_survive_reparenting_and_separate_collection_boundaries() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"
+        globalThis.container = document.createElement("div");
+        container.innerHTML = "<span>payload</span>".repeat(2048);
+        globalThis.heldText = container.childNodes[1024].firstChild;
+        heldText.tag = 42;
+        globalThis.freed = new WeakRef(container.firstChild.firstChild);
+    "#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"
+        (() => {
+            if (heldText.parentElement.parentElement !== container ||
+                heldText !== container.childNodes[1024].firstChild ||
+                container.textContent !== "payload".repeat(2048)) return false;
+            document.body.appendChild(heldText);
+            container = null;
+            return true;
+        })()
+    "#
+        )
+        .unwrap(),
+        "true"
+    );
+    collect_at_boundary(&mut vm);
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"
+        heldText === document.body.lastChild && heldText.tag === 42 &&
+        heldText.data === "payload" && freed.deref() === undefined
+    "#
+        )
+        .unwrap(),
+        "true"
+    );
+}

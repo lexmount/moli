@@ -34,6 +34,7 @@ struct Edit {
     arena: Rc<RefCell<Arena>>,
     slots: RefCell<[Option<(DomHandle, Handle)>; 16]>,
     document: Option<(DomHandle, Handle)>,
+    primary_fragment: bool,
 }
 
 scoped_tls::scoped_thread_local!(static EDIT: Edit);
@@ -51,6 +52,7 @@ fn with_edit<R>(key: u64, task: impl FnOnce() -> R) -> R {
         arena: owner_arena(key),
         slots: Default::default(),
         document: None,
+        primary_fragment: false,
     };
     // Scoped TLS borrows the stack frame and restores the previous scope on
     // unwind. No arena borrow or edge lock crosses a DOM operation.
@@ -62,6 +64,7 @@ fn with_edit<R>(key: u64, task: impl FnOnce() -> R) -> R {
 pub(crate) struct FragmentNodes {
     key: Option<u64>,
     document: DomHandle,
+    primary: bool,
 }
 
 impl PageScriptHost {
@@ -78,6 +81,7 @@ impl PageScriptHost {
         FragmentNodes {
             key: self.bridge.identity.oilpan.as_ref().map(|graph| graph.key),
             document,
+            primary: document == self.dom_host().document_handle(),
         }
     }
 }
@@ -99,6 +103,7 @@ impl FragmentNodes {
             arena,
             slots: Default::default(),
             document,
+            primary_fragment: self.primary,
         };
         EDIT.set(&edit, parse)
     }
@@ -142,6 +147,54 @@ struct OpenElement<'a> {
 }
 
 impl OpenElement<'_> {
+    /// All four tree endpoints are known at construction time. Install the
+    /// child's document, parent and sibling under one trace lock. The first
+    /// child also updates both ends of the parent under a single lock.
+    fn append_ordinary(&mut self, node: Node, document: &Handle, descend: bool) -> SpliceChanges {
+        let mut arena = self.edit.arena.borrow_mut();
+        debug_assert!(!arena.importing);
+        let (child, links) = arena.allocate_record(self.edit.key, node, ConstructionRoot::Fragment);
+        arena.immediate += 1;
+        drop(arena);
+        debug_assert!(
+            links
+                .iter()
+                .enumerate()
+                .all(|(slot, target)| slot == Link::Document as usize || target.is_none())
+        );
+        // SAFETY: The staging tree and document are rooted throughout the
+        // parse. The fresh child is on the stack until publication. No JS,
+        // payload borrow, allocation or nested lock during these writes.
+        let (parent, record) = unsafe { (self.parent.as_ref(), child.as_ref()) };
+        let previous = unsafe { UnsafePtr::new(parent.edge(Link::Last)) };
+        {
+            let mut edges = record.edges.lock();
+            edges.tree[Link::Document as usize].set(document);
+            edges.tree[Link::Parent as usize].set(&self.parent);
+            if let Some(previous) = previous.as_ref() {
+                edges.tree[Link::Previous as usize].set(previous);
+            }
+        }
+        let previous_id = previous.as_ref().map(|previous| {
+            // SAFETY: Still linked from this parent.
+            let previous = unsafe { previous.as_ref() };
+            previous.edges.lock().tree[Link::Next as usize].set(&child);
+            previous.id
+        });
+        {
+            let mut edges = parent.edges.lock();
+            if previous_id.is_none() {
+                edges.tree[Link::First as usize].set(&child);
+            }
+            edges.tree[Link::Last as usize].set(&child);
+        }
+        let changes = SpliceChanges::appended(parent.id, previous_id);
+        if descend {
+            self.parent = child;
+        }
+        changes
+    }
+
     fn attach(&mut self, child: Handle, descend: bool) -> SpliceChanges {
         // SAFETY: Both records are already protected. Copy the stack
         // handle, not the payload, and do not allocate during the splice.
@@ -162,11 +215,22 @@ impl OpenElement<'_> {
 
 impl FragmentCursor for OpenElement<'_> {
     fn append_new(&mut self, node: Node, descend: bool) -> SpliceChanges {
-        let child =
-            self.edit
-                .arena
-                .borrow_mut()
-                .allocate(self.edit.key, node, self.edit.document.as_ref());
+        // The rooted staging tree retains fresh ordinary nodes through
+        // parent and sibling edges. Reparenting protects them before an
+        // incoming edge is removed. Keep index pins for foreign documents.
+        let document = self.edit.document.as_ref();
+        if self.edit.primary_fragment
+            && let Some((id, owner)) = document
+            && node.owner_document() == Some(*id)
+            && ordinary(&node)
+        {
+            return self.append_ordinary(node, owner, descend);
+        }
+        let child = self
+            .edit
+            .arena
+            .borrow_mut()
+            .allocate(self.edit.key, node, document);
         self.attach(child, descend)
     }
 
