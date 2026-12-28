@@ -6284,3 +6284,36 @@ async fn canvas_to_blob_validates_arguments_and_exports_a_snapshot() {
         "[]"
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn display_p3_bitmap_survives_a_canvas_round_trip() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://bitmap-colors.test/", &loader);
+    vm.eval(r#"
+        globalThis.bitmapColor = 'pending';
+        (async () => {
+            const bytes = new Uint8ClampedArray([255, 0, 0, 255]);
+            const bitmap = await createImageBitmap(new ImageData(bytes, 1, 1, {colorSpace: 'display-p3'}));
+            try {
+                const canvas = document.createElement('canvas');
+                canvas.width = canvas.height = 1;
+                const ctx = canvas.getContext('2d', {colorType: 'float16'});
+                ctx.drawImage(bitmap, 0, 0);
+                const pixel = ctx.getImageData(0, 0, 1, 1, {colorSpace: 'display-p3'});
+                return Array.from(pixel.data).every((v, i) => Math.abs(v - bytes[i]) <= 1);
+            } finally {
+                bitmap.close();
+            }
+        })().then(value => bitmapColor = String(value), error => bitmapColor = String(error));
+    "#).unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "bitmapColor !== 'pending'",
+        "true",
+        "bitmap decoding should finish",
+    )
+    .await;
+    assert_eq!(vm.eval("bitmapColor").unwrap(), "true");
+}
