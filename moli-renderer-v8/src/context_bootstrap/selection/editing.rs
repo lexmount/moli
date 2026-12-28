@@ -11,11 +11,13 @@ use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot};
 use crate::util::node_wrapper_from_handle;
 
 mod alignment;
+mod block_join;
 mod block_selection;
 mod bookmarks;
 mod deletion;
 mod format_block;
 mod horizontal_rule;
+mod image;
 mod indentation;
 mod line_break;
 mod link;
@@ -32,6 +34,7 @@ pub(crate) use format_block::{
     format_editable_selection,
 };
 pub(crate) use horizontal_rule::replace_editable_selection_horizontal_rule;
+pub(crate) use image::replace_editable_selection_with_image;
 pub(crate) use indentation::indent_editable_selection;
 pub(crate) use line_break::replace_editable_selection_line_break;
 pub(crate) use link::{link_editable_selection, unlink_editable_selection};
