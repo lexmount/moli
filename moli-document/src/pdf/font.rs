@@ -3,12 +3,14 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Result, ensure};
-use lopdf::{Dictionary, Document, Encoding, Object};
+use livre_font_data::StandardFont;
+use lopdf::{Dictionary, Document, Object};
 
-use crate::{MAX_STREAM, MAX_TEXT};
+use super::encoding::{Collections, Decoder};
+use crate::MAX_TEXT;
 
 pub(super) struct Font<'a> {
-    encoding: Encoding<'a>,
+    encoding: Decoder<'a>,
     widths: Widths<'a>,
 }
 
@@ -22,7 +24,7 @@ enum Widths<'a> {
         ranges: BTreeMap<u16, Range<'a>>,
         default: f64,
     },
-    Estimated,
+    Estimated(Option<StandardFont>),
 }
 
 enum Range<'a> {
@@ -48,10 +50,23 @@ impl Default for Spacing {
 }
 
 impl<'a> Font<'a> {
-    pub fn read(doc: &'a Document, font: &'a Dictionary) -> Result<Self> {
+    pub fn read(doc: &'a Document, font: &'a Dictionary, maps: &mut Collections) -> Result<Self> {
+        let identity = font
+            .get_deref(b"Encoding", doc)
+            .and_then(Object::as_name)
+            .is_ok_and(|s| matches!(s, b"Identity-H" | b"Identity-V"));
+        let cid = if identity {
+            font.get_deref(b"DescendantFonts", doc)
+                .and_then(Object::as_array)
+                .ok()
+                .and_then(|a| a.first())
+                .and_then(|f| doc.dereference(f).ok()?.1.as_dict().ok())
+        } else {
+            None
+        };
         Ok(Self {
-            encoding: font.get_font_encoding_with_limit(doc, MAX_STREAM)?,
-            widths: Widths::read(doc, font),
+            encoding: Decoder::read(doc, font, cid, maps)?,
+            widths: Widths::read(doc, font, cid),
         })
     }
 
@@ -85,14 +100,9 @@ fn number(obj: &Object) -> Option<f64> {
 }
 
 impl<'a> Widths<'a> {
-    fn read(doc: &'a Document, font: &'a Dictionary) -> Self {
+    fn read(doc: &'a Document, font: &'a Dictionary, cid: Option<&'a Dictionary>) -> Self {
         let dict = |key| font.get_deref(key, doc).ok();
-        if dict(b"Encoding").and_then(|v| v.as_name().ok()) == Some(b"Identity-H")
-            && let Some(cid) = dict(b"DescendantFonts")
-                .and_then(|v| v.as_array().ok())
-                .and_then(|a| a.first())
-                .and_then(|f| doc.dereference(f).ok()?.1.as_dict().ok())
-        {
+        if let Some(cid) = cid {
             let default = cid
                 .get_deref(b"DW", doc)
                 .ok()
@@ -137,7 +147,13 @@ impl<'a> Widths<'a> {
                 missing: missing.unwrap_or(500.),
             };
         }
-        Self::Estimated
+        // The standard PDF fonts can omit /Widths. A fixed half-em estimate
+        // can put the next glyph past a later, explicitly positioned one.
+        let standard = dict(b"BaseFont")
+            .and_then(|obj| obj.as_name().ok())
+            .and_then(|name| std::str::from_utf8(name).ok())
+            .and_then(StandardFont::from_base_font);
+        Self::Estimated(standard)
     }
 
     fn advance(&self, bytes: &[u8], text: &str, size: f64, spacing: Spacing) -> f64 {
@@ -175,11 +191,14 @@ impl<'a> Widths<'a> {
                     width(metric.unwrap_or(*default))
                 })
                 .sum(),
-            Self::Estimated => text
+            Self::Estimated(standard) => text
                 .chars()
                 .map(|c| {
-                    width(if c.is_ascii() { 500. } else { 1000. })
-                        + if c == ' ' { spacing.word } else { 0. }
+                    let metric = standard
+                        .and_then(|font| font.width(&glyph_names::glyph_name(c.into())?))
+                        .map(f64::from)
+                        .unwrap_or(if c.is_ascii() { 500. } else { 1000. });
+                    width(metric) + if c == ' ' { spacing.word } else { 0. }
                 })
                 .sum(),
         }
@@ -198,8 +217,10 @@ mod tests {
             "DW"=>450,
             "W"=>vec![2.into(), vec![510.into(),630.into()].into(),10.into(),20.into(),800.into()]
         });
-        let font = dictionary! {"Encoding"=>"Identity-H", "DescendantFonts"=>vec![cid.into()]};
-        let widths = Widths::read(&doc, &font);
+        let font = dictionary! {"Type"=>"Font","Encoding"=>"Identity-H", "DescendantFonts"=>vec![cid.into()]};
+        let widths = Font::read(&doc, &font, &mut Collections::new())
+            .unwrap()
+            .widths;
         let bytes = [0, 2, 0, 3, 0, 10, 0, 20, 0, 21];
         let distance = widths.advance(&bytes, "five glyphs", 10., Spacing::default());
         assert!((distance - 31.9).abs() < 0.001);
@@ -210,7 +231,7 @@ mod tests {
         let font = dictionary! {"Type"=>"Font","Subtype"=>"Type1","Encoding"=>"WinAnsiEncoding",
         "FirstChar"=>32,"Widths"=>vec![250.into()],"FontDescriptor"=>dictionary!{"MissingWidth"=>600}};
         let doc = Document::new();
-        let reader = Font::read(&doc, &font).unwrap();
+        let reader = Font::read(&doc, &font, &mut Collections::new()).unwrap();
         let op = Object::Array(vec![
             Object::string_literal("A B"),
             (-200).into(),

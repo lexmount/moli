@@ -7,7 +7,11 @@ description = "Read direct PDF and DOCX downloads as structured Markdown"
 
 [dependencies]
 anyhow = "1.0.100"
+glyph-names = "0.2.0"
+hayro-cmap = "0.1.2"
+hayro-postscript = "0.2.0"
 kurbo = "0.13.1"
+livre-font-data = "0.1.0"
 lopdf = { version = "0.45.0", default-features = false }
 moli-html2md = { path = "../moli-html2md" }
 roxmltree = { version = "0.21.2", default-features = false, features = ["std"] }

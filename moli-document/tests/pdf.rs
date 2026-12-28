@@ -46,6 +46,14 @@ fn extract(bytes: &[u8]) -> String {
     String::from_utf8(moli_document::markdown(bytes).unwrap()).unwrap()
 }
 
+fn fixture_font(doc: &mut Document) -> &mut Dictionary {
+    doc.objects
+        .values_mut()
+        .filter_map(|object| object.as_dict_mut().ok())
+        .find(|dict| dict.has_type(b"Font"))
+        .unwrap()
+}
+
 fn tagged(content: &str, kids: Vec<Object>) -> String {
     extract(&fixture(&[content], |_, pages| {
         Some(dictionary! {
@@ -358,12 +366,7 @@ fn explicit_font_widths_keep_positioned_glyphs_together_in_both_paths() {
         1 0 0 1 48.88 700 Tm (W) Tj 1 0 0 1 62 700 Tm (W) Tj ET EMC";
     for tagged in [true, false] {
         let data = fixture(&[text], |doc, pages| {
-            let (_, font) = doc
-                .objects
-                .iter_mut()
-                .find(|(_, o)| o.as_dict().is_ok_and(|d| d.has_type(b"Font")))
-                .unwrap();
-            let font = font.as_dict_mut().unwrap();
+            let font = fixture_font(doc);
             font.set("FirstChar", 87);
             font.set("LastChar", 87);
             font.set("Widths", vec![944.into()]);
@@ -427,4 +430,121 @@ fn matching_baselines_on_separate_pages_do_not_join_a_paragraph() {
         |_, pages| Some(dictionary! {"K"=>dictionary!{"S"=>"P","Pg"=>pages[1],"K"=>0}}),
     );
     assert_eq!(extract(&data), "End\n\nNext\n\nLast");
+}
+
+#[test]
+fn simple_font_uses_tounicode_before_encoding_with_per_code_fallback() {
+    let data = fixture(&["BT /F 10 Tf <41744201> Tj ET"], |doc, _| {
+        let map = doc.add_object(Stream::new(
+            dictionary! {},
+            b"begincmap
+            1 begincodespacerange <00> <ff> endcodespacerange
+            1 beginbfrange <70> <7f> <5e70> endbfrange
+            1 beginbfchar <01> <00660069> endbfchar endcmap"
+                .to_vec(),
+        ));
+        fixture_font(doc).set("ToUnicode", map);
+        None
+    });
+    assert_eq!(extract(&data), "A年Bfi");
+}
+
+#[test]
+fn identity_codes_use_the_declared_cid_collection_without_tounicode() {
+    let data = fixture(&["BT /F 10 Tf <0cd40e8a07a0> Tj ET"], |doc, _| {
+        let info = doc.add_object(dictionary! {
+            "Registry"=>Object::string_literal("Adobe"),
+            "Ordering"=>Object::string_literal("Japan1"),
+            "Supplement"=>4
+        });
+        let cid = doc.add_object(
+            dictionary! {"Type"=>"Font","Subtype"=>"CIDFontType2","CIDSystemInfo"=>info},
+        );
+        let font = fixture_font(doc);
+        font.set("Subtype", "Type0");
+        font.set("Encoding", "Identity-H");
+        font.set("DescendantFonts", vec![cid.into()]);
+        None
+    });
+    assert_eq!(extract(&data), "日本語");
+}
+
+#[test]
+fn type1_assignments_restore_ligatures_but_do_not_override_an_explicit_encoding() {
+    for explicit in [false, true] {
+        let data = fixture(&["BT /F 10 Tf (oXce) Tj ET"], |doc, _| {
+            let program = b"/Encoding 256 array
+                0 1 255 { 1 index exch /.notdef put } for
+                dup 88 /ffi put
+                % dup 88 /B put
+                readonly def
+                dup 88 /Z put";
+            let file = doc.add_object(Stream::new(
+                dictionary! {"Length1"=>program.len() as i64},
+                program.to_vec(),
+            ));
+            let font = fixture_font(doc);
+            font.set("FontDescriptor", dictionary! {"FontFile"=>file});
+            if !explicit {
+                font.remove(b"Encoding");
+            }
+            None
+        });
+        assert_eq!(extract(&data), if explicit { "oXce" } else { "office" });
+    }
+}
+
+#[test]
+fn standard_font_metrics_keep_a_positioned_letter_after_the_previous_run() {
+    let data = fixture(
+        &["BT /F 1 Tf 10 0 0 10 20 50 Tm 0.029 Tc (at ) Tj
+        0 Tc (c) Tj 1.508 0 Td (o) Tj ET"],
+        |doc, _| {
+            fixture_font(doc).set("BaseFont", "Times-Roman");
+            None
+        },
+    );
+    assert_eq!(extract(&data), "at co");
+}
+
+#[test]
+fn nested_form_boxes_clip_hidden_runs_and_keep_visible_repetitions() {
+    let data = fixture(
+        &["q 0 1 -1 0 200 0 cm /Outer Do Q
+        BT /F 10 Tf 20 300 Td (visible) Tj ET"],
+        |doc, pages| {
+            let inner = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type"=>"XObject","Subtype"=>"Form",
+                    "Matrix"=>vec![1.into(),0.into(),0.into(),1.into(),50.into(),0.into()],
+                    "BBox"=>vec![0.into(),0.into(),200.into(),50.into()]
+                },
+                b"BT /F 10 Tf 10 20 Td (visible) Tj ET
+            BT /F 10 Tf -5 30 Td (partial) Tj ET
+            BT /F 10 Tf 100 20 Td (outside parent) Tj ET
+            /Span << /ActualText (hidden) >> BDC
+            BT /F 10 Tf 10 80 Td (outside child) Tj 0 -60 Td ET EMC"
+                    .to_vec(),
+            ));
+            let outer = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type"=>"XObject","Subtype"=>"Form",
+                    "BBox"=>vec![0.into(),0.into(),100.into(),100.into()]
+                },
+                b"/Inner Do".to_vec(),
+            ));
+            doc.get_dictionary_mut(pages[0])
+                .unwrap()
+                .get_mut(b"Resources")
+                .unwrap()
+                .as_dict_mut()
+                .unwrap()
+                .set("XObject", dictionary! {"Inner"=>inner,"Outer"=>outer});
+            None
+        },
+    );
+    let md = extract(&data);
+    assert_eq!(md.matches("visible").count(), 2, "{md}");
+    assert!(md.contains("partial"), "{md}");
+    assert!(!md.contains("outside") && !md.contains("hidden"), "{md}");
 }
