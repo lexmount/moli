@@ -3,6 +3,7 @@ mod clone;
 mod detach;
 mod js_values;
 mod pairing;
+pub(super) use self::arg::inserting_node_argument;
 
 pub(super) const FOREIGN_IDENTITY_LIVE_HANDLE_SLOT: &str = "__moliForeignIdentityLiveHandle";
 

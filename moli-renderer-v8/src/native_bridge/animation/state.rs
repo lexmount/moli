@@ -302,6 +302,16 @@ impl AnimationService {
         targets
     }
 
+    pub(in crate::native_bridge) fn extend_detached_node_roots(
+        &self,
+        roots: &mut HashSet<DomHandle>,
+    ) {
+        roots.extend(self.effects.borrow().keys().copied());
+        for document in self.documents.borrow().values() {
+            roots.extend(document.css.elements.keys().copied());
+        }
+    }
+
     pub(super) fn has_indexed_effect(&self, target: DomHandle) -> bool {
         self.effects.borrow().contains_key(&target)
     }

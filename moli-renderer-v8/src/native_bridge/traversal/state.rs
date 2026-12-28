@@ -72,6 +72,19 @@ pub(in crate::native_bridge) struct TreeWalkerSnapshot {
 }
 
 impl TraversalStore {
+    pub(in crate::native_bridge) fn extend_detached_node_roots(
+        &self,
+        roots: &mut std::collections::HashSet<DomHandle>,
+    ) {
+        for state in self.node_iterators.values() {
+            roots.extend([state.root, state.reference.node]);
+            roots.extend(state.candidate.map(|candidate| candidate.node));
+        }
+        for state in self.tree_walkers.values() {
+            roots.extend([state.root, state.current_node]);
+        }
+    }
+
     fn next_id(&mut self) -> u32 {
         self.next_id = self
             .next_id

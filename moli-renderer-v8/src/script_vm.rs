@@ -415,16 +415,6 @@ fn restore_inspector_window_dispatch_scope(
     crate::native_bridge::restore_active_child_window_scope(owner_scope, previous);
 }
 
-fn runtime_protocol_message_runs_embedder_microtask_checkpoint(raw_json: &str) -> bool {
-    let Ok(message) = serde_json::from_str::<Value>(raw_json) else {
-        return true;
-    };
-    !message
-        .get("method")
-        .and_then(Value::as_str)
-        .is_some_and(|method| method.starts_with("Debugger."))
-}
-
 pub(crate) const WEBDRIVER_BIDI_FILE_PROMPT_HANDLER_PARAM: &str =
     "__moliWebDriverBidiFilePromptHandler";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1808,6 +1798,10 @@ impl ScriptVm {
         } = request;
         let timing_started = moli_trace::cdp_nav_timing_enabled().then(Instant::now);
         let message = serde_json::from_str::<Value>(raw_json).ok();
+        let method = message
+            .as_ref()
+            .and_then(|m| m.get("method"))
+            .and_then(Value::as_str);
         let inspector_window_dispatch_scope = message
             .as_ref()
             .and_then(runtime_protocol_message_window_dispatch_target)
@@ -1908,11 +1902,28 @@ impl ScriptVm {
                         let dispatch_started = timing_started.map(|_| Instant::now());
                         if let Some(private_call) = private_call {
                             private_call.dispatch(scope);
-                        } else if let Err(error) = with_scoped_inspector_microtasks(scope, || {
-                            dispatch_with_runtime_defaults(session, raw_json, &outbound)
-                        }) {
-                            outbound.discard_messages_after(snap);
-                            return Err(error);
+                        } else {
+                            let dispatch = |isolate: &mut v8::Isolate| {
+                                with_scoped_inspector_microtasks(isolate, || {
+                                    dispatch_with_runtime_defaults(session, raw_json, &outbound)
+                                })
+                            };
+                            // Inspector owns this GC and may complete it asynchronously,
+                            // before the next regular document maintenance turn.
+                            let result = if method == Some("HeapProfiler.collectGarbage") {
+                                PageScriptHost::collect_detached_elements(
+                                    &self._context_host,
+                                    scope,
+                                    usize::MAX,
+                                    dispatch,
+                                )
+                            } else {
+                                dispatch(scope)
+                            };
+                            if let Err(error) = result {
+                                outbound.discard_messages_after(snap);
+                                return Err(error);
+                            }
                         }
                         if let (Some(total_started), Some(started)) =
                             (timing_started, dispatch_started)
@@ -1924,7 +1935,7 @@ impl ScriptVm {
                                 elapsed_ms = total_started.elapsed().as_millis(),
                             );
                         }
-                        if runtime_protocol_message_runs_embedder_microtask_checkpoint(raw_json) {
+                        if !method.is_some_and(|method| method.starts_with("Debugger.")) {
                             let microtask_started = timing_started.map(|_| Instant::now());
                             Self::perform_microtask_checkpoints(scope, None)?;
                             if let (Some(total_started), Some(started)) =

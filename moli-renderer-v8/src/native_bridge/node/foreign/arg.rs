@@ -119,6 +119,7 @@ fn resolve_node_argument<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
     value: v8::Local<'_, v8::Value>,
+    access: NodeAccess,
 ) -> NodeArgumentResolution<'s> {
     if value.is_null_or_undefined() {
         return NodeArgumentResolution::Missing;
@@ -132,7 +133,7 @@ fn resolve_node_argument<'s>(
     let Some(object) = node_backing_object(scope, object) else {
         return NodeArgumentResolution::Invalid;
     };
-    if let Ok((object_runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, object) {
+    if let Ok((object_runtime_ptr, handle)) = live_node_from_target(scope, object, access) {
         if object_runtime_ptr == runtime_ptr {
             return NodeArgumentResolution::SameRuntimeNative(handle);
         }
@@ -162,7 +163,7 @@ pub(in crate::native_bridge) fn existing_node_arg(
     runtime_ptr: *mut PageScriptHost,
     value: v8::Local<'_, v8::Value>,
 ) -> ExistingNodeArgument {
-    match resolve_node_argument(scope, runtime_ptr, value) {
+    match resolve_node_argument(scope, runtime_ptr, value, NodeAccess::TreeEdit) {
         NodeArgumentResolution::SameRuntimeNative(handle)
         | NodeArgumentResolution::LiveDelegate(handle) => ExistingNodeArgument::Handle(handle),
         NodeArgumentResolution::DetachedSnapshot(object) => {
@@ -194,7 +195,7 @@ pub(in crate::native_bridge) fn node_or_foreign_arg_handle(
     document_handle: Option<DomHandle>,
     value: v8::Local<'_, v8::Value>,
 ) -> Option<DomHandle> {
-    match resolve_node_argument(scope, runtime_ptr, value) {
+    match resolve_node_argument(scope, runtime_ptr, value, NodeAccess::General) {
         NodeArgumentResolution::SameRuntimeNative(handle)
         | NodeArgumentResolution::LiveDelegate(handle) => Some(handle),
         NodeArgumentResolution::CrossRuntimeNative(object)
@@ -220,7 +221,7 @@ pub(in crate::native_bridge) fn node_or_existing_detached_arg_handle(
             return Some(handle);
         }
     }
-    match resolve_node_argument(scope, runtime_ptr, value) {
+    match resolve_node_argument(scope, runtime_ptr, value, NodeAccess::General) {
         NodeArgumentResolution::SameRuntimeNative(handle)
         | NodeArgumentResolution::LiveDelegate(handle) => Some(handle),
         NodeArgumentResolution::DetachedSnapshot(object) => {
@@ -240,7 +241,23 @@ pub(crate) fn node_or_foreign_arg_handle_allow_detached(
     document_handle: Option<DomHandle>,
     value: v8::Local<'_, v8::Value>,
 ) -> Option<DomHandle> {
-    match resolve_node_argument(scope, runtime_ptr, value) {
+    inserting_node_argument(
+        scope,
+        runtime_ptr,
+        document_handle,
+        value,
+        NodeAccess::General,
+    )
+}
+
+pub(in crate::native_bridge::node) fn inserting_node_argument(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document_handle: Option<DomHandle>,
+    value: v8::Local<'_, v8::Value>,
+    access: NodeAccess,
+) -> Option<DomHandle> {
+    match resolve_node_argument(scope, runtime_ptr, value, access) {
         NodeArgumentResolution::SameRuntimeNative(handle)
         | NodeArgumentResolution::LiveDelegate(handle) => Some(handle),
         NodeArgumentResolution::DetachedSnapshot(object) => {

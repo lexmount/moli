@@ -171,6 +171,23 @@ fn shadow_including_descendant_or_self(
 }
 
 impl SelectionRecordRegistry {
+    pub(super) fn extend_detached_node_roots(&self, roots: &mut HashSet<DomHandle>) {
+        for record in self.records.values() {
+            for point in [
+                record.anchor,
+                record.focus,
+                record.composed_start,
+                record.composed_end,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                roots.insert(point.container());
+                roots.extend(point.child_before());
+            }
+        }
+    }
+
     pub(super) fn linked_range_boundaries(
         &self,
         dom: &DomHost,

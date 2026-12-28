@@ -88,6 +88,13 @@ pub(crate) fn backend_node_id_for_object<'s>(
 }
 
 impl RendererBackendNodeRegistry {
+    pub(crate) fn extend_detached_node_roots(
+        &self,
+        roots: &mut std::collections::HashSet<DomHandle>,
+    ) {
+        roots.extend(self.node_ids.keys().map(|key| key.handle));
+    }
+
     pub(crate) fn id_for_node(&mut self, document_id: DocumentId, handle: DomHandle) -> u32 {
         let key = RendererBackendNodeKey {
             document_id,

@@ -27,6 +27,22 @@ pub(in crate::native_bridge) fn bridge_handle_from_object(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
 ) -> anyhow::Result<(*mut PageScriptHost, BridgeHandle)> {
+    resolve_bridge_handle(scope, object, NodeAccess::General)
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::native_bridge) enum NodeAccess {
+    General,
+    // The child argument to a tree edit is rooted before the mutation.
+    // Unlike other calls it can become eligible again after detachment.
+    TreeEdit,
+}
+
+pub(in crate::native_bridge) fn resolve_bridge_handle(
+    scope: &mut v8::PinScope<'_, '_>,
+    object: v8::Local<'_, v8::Object>,
+    access: NodeAccess,
+) -> anyhow::Result<(*mut PageScriptHost, BridgeHandle)> {
     // Detached nodes without a reflector resolve their own creation context
     // on the fallback path. Avoid looking up a bridge owner for them here.
     let field_index = match object.internal_field_count() {
@@ -59,5 +75,11 @@ pub(in crate::native_bridge) fn bridge_handle_from_object(
         .native_bridge()
         .bridge_handle(reflector_id)
         .with_context(|| format!("no bridge identity for reflector id {}", reflector_id.raw()))?;
+    if matches!(handle, BridgeHandle::Node(_)) {
+        unsafe { &*runtime_ptr }
+            .native_bridge()
+            .identity
+            .retain_node_wrapper(scope, reflector_id, matches!(access, NodeAccess::TreeEdit));
+    }
     Ok((runtime_ptr, handle))
 }

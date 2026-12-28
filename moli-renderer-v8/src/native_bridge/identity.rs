@@ -22,6 +22,7 @@ use dense_reflector_map::DenseReflectorMap;
 
 mod child_cursor;
 mod dense_reflector_map;
+mod detached;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct ReflectorId(u64);
@@ -424,6 +425,7 @@ impl Hash for LiveCollectionKey {
 
 #[derive(Debug, Default)]
 struct BridgeContextWrapperCache {
+    detached_candidates: std::collections::VecDeque<ReflectorId>,
     wrappers: DenseReflectorMap<BridgeCachedWrapper>,
     live_collection_wrappers: HashMap<LiveCollectionKey, BridgeCachedWrapper>,
 }
@@ -457,9 +459,16 @@ pub(crate) fn contexts_share_wrapper_world(
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum WrapperLifetime {
+    #[default]
+    Realm,
+    Detachable,
+}
+
 #[derive(Debug)]
 struct BridgeCachedWrapper {
-    wrapper: crate::util::RealmObjectHandle,
+    wrapper: crate::util::RealmObjectHandle<WrapperLifetime>,
     creation_realm: Option<NonZeroU64>,
 }
 
@@ -474,7 +483,7 @@ impl BridgeCachedWrapper {
         let wrapper = if crate::util::page_context_is_detached_document(context) {
             RealmObjectHandle::weak(scope, wrapper)
         } else {
-            RealmObjectHandle::Strong(v8::Global::new(scope, wrapper))
+            RealmObjectHandle::Strong(v8::Global::new(scope, wrapper), WrapperLifetime::Realm)
         };
         Self {
             wrapper,
@@ -593,6 +602,10 @@ pub(crate) fn clear_context_wrapper_cache_for_teardown(
         let mut entries = cache.borrow_mut();
         for entry in entries.wrappers.values_mut() {
             if all_entries || entry.creation_realm.map(NonZeroU64::get) == realm {
+                if entry.is_detachable() {
+                    entry.restore_root(scope);
+                    entry.set_lifetime(WrapperLifetime::Realm);
+                }
                 entry.wrapper.retain_in_realm(scope);
             }
         }
@@ -703,6 +716,7 @@ impl BridgeIdentityStore {
         if matches!(self.bridge_handle(reflector_id), Some(BridgeHandle::Window)) {
             return context_window_wrapper(scope);
         }
+        self.retain_node_wrapper(scope, reflector_id, false);
         context_wrapper_cache(scope)
             .borrow()
             .wrappers
@@ -716,6 +730,7 @@ impl BridgeIdentityStore {
         scope: &mut v8::PinScope<'s, '_>,
         reflector_id: ReflectorId,
     ) -> Vec<v8::Local<'s, v8::Object>> {
+        self.retain_node_wrapper(scope, reflector_id, false);
         let isolated_caches = self
             .isolated_world_wrapper_caches
             .iter()
