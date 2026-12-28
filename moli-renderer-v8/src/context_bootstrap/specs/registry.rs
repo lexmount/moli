@@ -539,18 +539,6 @@ const CONSTRUCTOR_SPECS_BEFORE_TYPED_OM: &[ConstructorSpec] = &[
         kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
-        interface: web_api_interfaces::CSSStyleDeclaration::DESCRIPTOR,
-        kind: ConstructorKind::Illegal,
-    },
-];
-
-/// Typed OM interfaces shared by Window and Worker. The writable map is Window-only.
-pub(in crate::context_bootstrap) const SHARED_TYPED_OM_SPECS: &[ConstructorSpec] = &[
-    ConstructorSpec {
-        interface: web_api_interfaces::StylePropertyMapReadOnly::DESCRIPTOR,
-        kind: ConstructorKind::Illegal,
-    },
-    ConstructorSpec {
         interface: web_api_interfaces::CSSParserRule::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
     },
@@ -563,6 +551,18 @@ pub(in crate::context_bootstrap) const SHARED_TYPED_OM_SPECS: &[ConstructorSpec]
     },
     css_parser::BLOCK,
     css_parser::FUNCTION,
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSStyleDeclaration::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+];
+
+/// Typed OM interfaces shared by Window and Worker. The writable map is Window-only.
+pub(in crate::context_bootstrap) const SHARED_TYPED_OM_SPECS: &[ConstructorSpec] = &[
+    ConstructorSpec {
+        interface: web_api_interfaces::StylePropertyMapReadOnly::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
     ConstructorSpec {
         interface: web_api_interfaces::CSSStyleValue::DESCRIPTOR,
         kind: ConstructorKind::Illegal,

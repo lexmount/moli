@@ -965,8 +965,15 @@ fn worker_css_namespace_exposes_only_typed_om_factories() {
               if (!desc || desc.enumerable || !desc.writable || !desc.configurable ||
                   desc.value !== CSS || Object.prototype.toString.call(CSS) !== '[object CSS]')
                 return 'namespace';
-              for (const name of ['escape', 'supports', 'registerProperty', 'highlights'])
-                if (name in CSS) return name;
+              for (const name of [
+                'escape', 'supports', 'registerProperty', 'highlights',
+                'parseStylesheet', 'parseRuleList', 'parseRule', 'parseDeclarationList',
+                'parseDeclaration', 'parseValue', 'parseValueList', 'parseCommaValueList'
+              ]) if (name in CSS) return name;
+              for (const name of [
+                'CSSParserRule', 'CSSParserAtRule', 'CSSParserQualifiedRule',
+                'CSSParserDeclaration', 'CSSParserValue', 'CSSParserBlock', 'CSSParserFunction'
+              ]) if (name in globalThis) return name;
               if ('parse' in CSSNumericValue || 'parseAll' in CSSStyleValue)
                 return 'Window parsing';
               if (typeof StylePropertyMapReadOnly !== 'function' ||
