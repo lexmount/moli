@@ -1,6 +1,6 @@
 //! Verify that CSSOM parsing and native Typed OM projection agree.
 use std::ops::ControlFlow;
-use style::typed_om::TypedValue;
+use style::typed_om::{NumericValue, TypedValue};
 
 struct Projection {
     css_text: String,
@@ -207,4 +207,42 @@ fn native_font_palette_builtin_keywords_leave_named_palettes_opaque() {
         assert!(parsed.values.is_none(), "{source}");
     }
     assert!(parse("font-palette", "Augusta").is_none());
+}
+
+#[test]
+fn native_column_count_numbers_reify_without_changing_range_validation() {
+    use style::typed_om::{NumericValue, TypedValue};
+
+    crate::ensure_stylo_browser_compat_prefs();
+    for (source, expected) in [("1", 1.0), ("2", 2.0), ("12", 12.0)] {
+        let parsed = parse("column-count", source).unwrap();
+        assert!(matches!(
+            parsed.values.unwrap().as_slice(),
+            [TypedValue::Numeric(NumericValue::Unit(value))]
+                if value.unit_str() == "number" && value.value == expected
+        ));
+    }
+    for source in [
+        "calc(0)",
+        "calc(-3.14)",
+        "calc(3.14)",
+        "calc(2 + 3)",
+        "min(2, 3)",
+    ] {
+        let parsed = parse("column-count", source).unwrap();
+        assert!(matches!(
+            parsed.values.unwrap().as_slice(),
+            [TypedValue::Numeric(_)]
+        ));
+    }
+    for source in ["auto", "AUTO", "\\61 uto"] {
+        let parsed = parse("column-count", source).unwrap();
+        assert!(matches!(
+            parsed.values.unwrap().as_slice(),
+            [TypedValue::Keyword(value)] if value.0 == "auto"
+        ));
+    }
+    for source in ["0", "-1", "1.5", "none", "2px", "50%", "1 2"] {
+        assert!(parse("column-count", source).is_none());
+    }
 }
