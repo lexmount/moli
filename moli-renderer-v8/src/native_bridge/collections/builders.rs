@@ -541,25 +541,38 @@ fn instantiate_live_collection_wrapper<'s>(
     prototype: Option<v8::Local<'s, v8::Context>>,
 ) -> v8::Local<'s, v8::Object> {
     let collection_kind = descriptor.collection_kind;
-    let wrapper = if collection_kind == CollectionKind::HtmlAllCollection {
-        // Only document.all is callable and has [[IsHTMLDDA]]. Keep these flags
-        // off the template shared by ordinary live collections.
-        let template = build_live_collection_wrapper_template(scope);
-        template.mark_as_undetectable();
-        template.set_call_as_function_handler_with_data(html_all_collection_item_callback, None);
-        template.new_instance(scope)
+    let host = unsafe { &*runtime_ptr };
+    let main_realm = host.is_page_default_context(scope.get_current_context());
+    let child = if cached && main_realm {
+        host.new_primary_child_list(scope, descriptor)
     } else {
-        unsafe { &mut *runtime_ptr }
-            .native_bridge_mut()
-            .live_collection_wrapper_template()
-            .new_instance(scope)
-    }
-    .expect("failed to instantiate live collection wrapper");
-    let host = unsafe { &mut *runtime_ptr };
-    let main_realm = Some(scope.get_current_context()) == host.page_default_context(scope);
-    let binding = host
-        .native_bridge_mut()
-        .register_live_collection(scope, descriptor, wrapper, cached, main_realm);
+        Err(descriptor)
+    };
+    let (wrapper, binding) = match child {
+        Ok(pair) => pair,
+        Err(descriptor) => {
+            let wrapper = if collection_kind == CollectionKind::HtmlAllCollection {
+                // Only document.all is callable and has [[IsHTMLDDA]].
+                let template = build_live_collection_wrapper_template(scope);
+                template.mark_as_undetectable();
+                template.set_call_as_function_handler_with_data(
+                    html_all_collection_item_callback,
+                    None,
+                );
+                template.new_instance(scope)
+            } else {
+                unsafe { &mut *runtime_ptr }
+                    .native_bridge_mut()
+                    .live_collection_wrapper_template()
+                    .new_instance(scope)
+            }
+            .expect("failed to instantiate live collection wrapper");
+            let binding = unsafe { &mut *runtime_ptr }
+                .native_bridge_mut()
+                .register_live_collection(scope, descriptor, wrapper, cached, main_realm);
+            (wrapper, binding)
+        }
+    };
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
     assert!(
         wrapper.set_internal_field(0, runtime_external.into()),

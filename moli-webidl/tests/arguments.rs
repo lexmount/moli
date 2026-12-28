@@ -106,3 +106,71 @@ fn required_arity_precedes_scalar_nullable_and_custom_argument_conversion() {
             .is_true()
     );
 }
+
+#[derive(WebIdlArgs)]
+#[webidl(prefix = "Collection.item")]
+struct IndexArgs {
+    #[webidl(required)]
+    index: u32,
+}
+
+fn convert_index<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    if let Some(parsed) = moli_webidl::parse_args::<IndexArgs>(scope, &args) {
+        rv.set_uint32(parsed.index);
+    }
+}
+
+#[test]
+fn unsigned_long_wraps_integers_and_preserves_observable_coercion() {
+    moli_v8_test_util::ensure_v8();
+    let mut isolate = v8::Isolate::new(v8::CreateParams::default());
+    let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let convert = v8::Function::new(scope, convert_index).unwrap();
+    let key = v8::String::new(scope, "index").unwrap();
+    assert_eq!(
+        context.global(scope).set(scope, key.into(), convert.into()),
+        Some(true)
+    );
+    let source = v8::String::new(
+        scope,
+        r#"
+        (() => {
+          for (const value of [
+            0, -0, 1, -1, 0x7fffffff, -0x80000000, 0x80000000, 0xffffffff,
+            -0x80000001, 0x100000000, 1.9, -1.9, NaN, Infinity, -Infinity,
+            null, undefined, '3', new Number(7)
+          ]) {
+            if (!Object.is(index(value), value >>> 0)) throw new Error(String(value));
+          }
+          for (const args of [[], [Symbol()], [1n]]) {
+            let error;
+            try { index(...args); } catch (caught) { error = caught; }
+            if (!(error instanceof TypeError)) throw new Error('expected TypeError');
+          }
+          let calls = 0;
+          const negative = { valueOf() { calls++; return -2; } };
+          if (index(negative) !== 0xfffffffe || calls !== 1) throw new Error('coercion');
+          const sentinel = {};
+          let error;
+          try { index({ [Symbol.toPrimitive]() { throw sentinel; } }); }
+          catch (caught) { error = caught; }
+          return error === sentinel;
+        })()
+        "#,
+    )
+    .unwrap();
+    let script = v8::Script::compile(scope, source, None).unwrap();
+    assert!(
+        script
+            .run(scope)
+            .expect("unsigned long conversion checks")
+            .is_true()
+    );
+}

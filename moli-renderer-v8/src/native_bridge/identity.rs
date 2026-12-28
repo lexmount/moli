@@ -981,11 +981,6 @@ impl BridgeIdentityStore {
                 && Rc::ptr_eq(&cache, &self.default_world_wrapper_cache)
                 && !crate::util::page_context_is_detached_document(context)
             {
-                if cached
-                    && let Some(key) = graph.bind_child_list(scope, &descriptor, wrapper, &cache)
-                {
-                    return key.into();
-                }
                 graph.bind_node_view(scope, descriptor.root, wrapper, cached)
             } else if self.is_active_isolated_cache(context, &cache) {
                 if cached {
