@@ -4086,11 +4086,13 @@ css/css-typed-om/the-stylepropertymap/properties/table-layout.html
 css/css-typed-om/the-stylepropertymap/properties/text-align-last.html
 css/css-typed-om/the-stylepropertymap/properties/text-align.html
 css/css-typed-om/the-stylepropertymap/properties/text-anchor.html
+css/css-typed-om/the-stylepropertymap/properties/text-decoration-color.html
 css/css-typed-om/the-stylepropertymap/properties/text-decoration-line.html
 css/css-typed-om/the-stylepropertymap/properties/text-decoration-skip-ink.html
 css/css-typed-om/the-stylepropertymap/properties/text-decoration-style.html
 css/css-typed-om/the-stylepropertymap/properties/text-decoration-thickness.html
 css/css-typed-om/the-stylepropertymap/properties/text-decoration.html
+css/css-typed-om/the-stylepropertymap/properties/text-emphasis-color.html
 css/css-typed-om/the-stylepropertymap/properties/text-indent.html
 css/css-typed-om/the-stylepropertymap/properties/text-justify.html
 css/css-typed-om/the-stylepropertymap/properties/text-orientation.html

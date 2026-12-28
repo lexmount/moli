@@ -1473,9 +1473,7 @@ css/css-typed-om/the-stylepropertymap/properties/stroke-linejoin.html
 css/css-typed-om/the-stylepropertymap/properties/stroke-width.html
 css/css-typed-om/the-stylepropertymap/properties/stroke.html
 css/css-typed-om/the-stylepropertymap/properties/text-combine-upright.html
-css/css-typed-om/the-stylepropertymap/properties/text-decoration-color.html
 css/css-typed-om/the-stylepropertymap/properties/text-decoration-skip.html
-css/css-typed-om/the-stylepropertymap/properties/text-emphasis-color.html
 css/css-typed-om/the-stylepropertymap/properties/text-overflow.html
 css/css-typed-om/the-stylepropertymap/properties/text-size-adjust.html
 css/css-typed-om/the-stylepropertymap/properties/transform-style.html
