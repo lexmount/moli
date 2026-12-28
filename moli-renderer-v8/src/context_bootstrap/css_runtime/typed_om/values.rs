@@ -16,6 +16,8 @@ pub(super) use moli_webapi::css_values::{
     new_unit_value as unit_value, normalize_unit_name,
 };
 
+pub(super) type StyleValueHandles<'s> = smallvec::SmallVec<[v8::Local<'s, v8::Value>; 4]>;
+
 pub(super) fn bind<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     item: StyleMapValue,
