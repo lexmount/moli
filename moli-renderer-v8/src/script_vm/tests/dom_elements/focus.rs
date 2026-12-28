@@ -1529,6 +1529,37 @@ fn child_viewport_focus_is_retired_when_its_container_is_removed() {
 }
 
 #[test]
+fn focus_options_convert_before_dispatch_and_preserve_focus_on_error() {
+    let mut vm = new_parsed_test_vm(
+        "https://focus-options.test/",
+        r#"<input id="field"><button id="other"></button>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        const log = [];
+        field.onfocus = () => log.push('focus');
+        field.focus({
+            get preventScroll() { log.push('scroll'); return true; },
+            get focusVisible() { log.push('visible'); return 0; },
+        });
+        const marker = {};
+        try {
+            other.focus({
+                get focusVisible() { throw marker; },
+                get preventScroll() { log.push('unexpected'); }
+            });
+        } catch (e) { log.push(e === marker); }
+        try { other.focus(1); } catch (e) { log.push(e instanceof TypeError); }
+        log.push(document.activeElement === field);
+        log.join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "visible|scroll|focus|true|true|true");
+}
+
+#[test]
 fn reentrant_focus_handlers_preserve_the_completed_transition() {
     // These event traces also match Chromium. In particular, a temporary focus
     // that is blurred before the handler returns does not cancel the request.
