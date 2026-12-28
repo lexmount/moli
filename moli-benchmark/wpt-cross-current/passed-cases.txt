@@ -5348,9 +5348,12 @@ editing/crashtests/white-space-nowrap-to-pre-line.html
 editing/other/body-should-not-deleted-even-if-empty.html
 editing/other/br-tag-not-added-with-inline-root-editable-element.html
 editing/other/cefalse-boundaries-deletion.html
+editing/other/delete-editing-host.html
+editing/other/delete.html
 editing/other/extra-text-nodes.html
 editing/other/inline-editing-host-has-placeholder-with-after-pseudo-element.html
 editing/other/inline-editing-host-has-placeholder-with-before-pseudo-element.html
+editing/other/insert-br-tag-on-text-node-removal-with-non-editable-elements.html
 editing/other/legacy-edit-command.html?command=contentReadOnly&param=false
 editing/other/legacy-edit-command.html?command=contentReadOnly&param=true
 editing/other/legacy-edit-command.html?command=decreaseFontSize
@@ -5394,6 +5397,7 @@ editing/plaintext-only/insertParagraph.html?white-space=pre-wrap
 editing/plaintext-only/styling-commands.html?styleWithCSS=false
 editing/plaintext-only/styling-commands.html?styleWithCSS=true
 editing/run/createlink-with-selecting-img.html
+editing/run/delete-list-items-in-table-cell.html
 editing/run/justifycenter.html?5001-6000
 editing/whitespaces/inserttext-at-end-of-block-when-br-always-block.html
 encoding-detection/es-maria-windows-1252.html
