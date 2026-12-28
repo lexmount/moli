@@ -77,6 +77,7 @@ fn detached_document_url(parsed: &DomHost) -> Url {
         .unwrap_or_else(|| Url::parse("about:blank").expect("static about:blank parses"))
 }
 
+#[derive(Clone, Copy)]
 enum DocumentSource {
     Other,
     WindowlessHtml,
@@ -169,23 +170,16 @@ fn import_detached_document_children_from_host<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     document: v8::Local<'s, v8::Object>,
     parsed: &DomHost,
-) -> Option<()> {
-    import_detached_document_children_from_host_with_reaction_policy(scope, document, parsed, false)
-}
-
-fn import_detached_document_children_from_host_with_reaction_policy<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    document: v8::Local<'s, v8::Object>,
-    parsed: &DomHost,
-    append_to_current_reaction_queue: bool,
+    source: DocumentSource,
 ) -> Option<()> {
     let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
     let document_handle = detached_native_handle(scope, document)?;
-    let children = parsed
-        .child_handles(parsed.document_handle())
-        .collect::<Vec<_>>();
-    let lazy_native_import = parsed.dom().len() > 1_000;
-    for child in children {
+    // The imported HTML tree already owns every native node. Materialize
+    // a facade only when a script actually observes that node. This also
+    // keeps the wrapper kind independent of the input size. Browsing
+    // contexts and XML retain their existing projection policy.
+    let project = matches!(source, DocumentSource::Other) && parsed.dom().len() <= 1_000;
+    for child in parsed.child_handles(parsed.document_handle()) {
         let imported = unsafe { &mut *runtime_ptr }
             .dom_host_mut()
             .import_foreign_node_with_shadow_roots(document_handle, parsed, child, true)?;
@@ -194,28 +188,17 @@ fn import_detached_document_children_from_host_with_reaction_policy<'s>(
             runtime_ptr,
             &[imported],
         );
-        let inserted = if append_to_current_reaction_queue {
-            unsafe { &mut *runtime_ptr }
-                .insert_detached_native_child_appending_to_current_reaction_queue(
-                    scope,
-                    runtime_ptr,
-                    document_handle,
-                    imported,
-                    None,
-                )
-        } else {
-            unsafe { &mut *runtime_ptr }.insert_detached_native_child(
-                scope,
-                runtime_ptr,
-                document_handle,
-                imported,
-                None,
-            )
-        };
+        let inserted = unsafe { &mut *runtime_ptr }.insert_detached_native_child(
+            scope,
+            runtime_ptr,
+            document_handle,
+            imported,
+            None,
+        );
         if !inserted {
             return None;
         }
-        if !lazy_native_import {
+        if project {
             let imported_object = detached_native_object_for_handle(scope, runtime_ptr, imported)?;
             adopt_attached_imported_node_as_detached(scope, document, imported_object, document)?;
         }
@@ -280,7 +263,7 @@ fn build_parsed_document<'s>(
             .set_document_quirks_mode_for_handle(document_handle, quirks_mode);
     }
     set_detached_document_character_set(scope, document, character_set)?;
-    import_detached_document_children_from_host(scope, document, &parsed)?;
+    import_detached_document_children_from_host(scope, document, &parsed, source)?;
     Some(document)
 }
 

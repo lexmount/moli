@@ -586,7 +586,7 @@ fn dom_parser_native_query_selector_all_declares_node_list_shell() {
 }
 
 #[test]
-fn dom_parser_import_uses_native_attributes_after_attribute_method_tamper() {
+fn dom_parser_import_and_adoption_preserve_native_attributes_after_method_tamper() {
     let mut vm = new_storage_test_vm("https://dom-parser-import-native-attributes.test/");
 
     let result = vm
@@ -606,21 +606,36 @@ fn dom_parser_import_uses_native_attributes_after_attribute_method_tamper() {
     '<!doctype html><html><head></head><body></body></html>',
     'text/html'
   );
-  const imported = target.body.appendChild(section);
+  const imported = target.importNode(section, true);
+  const adopted = target.body.appendChild(section);
+  // Moving a node preserves its object and own properties. Use the IDL
+  // methods to check native attributes on both the copy and the original.
+  const inspect = node => [
+    Element.prototype.getAttribute.call(node, 'id'),
+    Element.prototype.getAttribute.call(node, 'data-real'),
+    Element.prototype.getAttribute.call(node, 'data-fake'),
+    node.getAttributeNS('urn:attr', 'flag'),
+    node.hasAttributeNS('urn:attr', 'flag'),
+    Element.prototype.getAttributeNames.call(node).join(',')
+  ].join('|');
   return [
-    imported.getAttribute('id'),
-    imported.getAttribute('data-real'),
-    imported.getAttribute('data-fake'),
-    imported.getAttributeNS('urn:attr', 'flag'),
-    imported.hasAttributeNS('urn:attr', 'flag'),
-    imported.getAttributeNames().join(',')
+    imported !== section && imported.ownerDocument === target,
+    !Object.hasOwn(imported, 'getAttribute') && !Object.hasOwn(imported, 'getAttributeNames'),
+    adopted === section && target.body.firstChild === section && adopted.ownerDocument === target,
+    adopted.getAttribute('id'),
+    adopted.getAttributeNames().join(','),
+    inspect(imported), inspect(adopted)
   ].join('|');
 })()
 "#,
         )
         .expect("DOMParser import should use native source attributes after method tamper");
 
-    assert_eq!(result, "source|native||value|true|id,data-real,a:flag");
+    let attrs = "source|native||value|true|id,data-real,a:flag";
+    assert_eq!(
+        result,
+        format!("true|true|true|tampered|data-fake|{attrs}|{attrs}")
+    );
 }
 
 #[test]

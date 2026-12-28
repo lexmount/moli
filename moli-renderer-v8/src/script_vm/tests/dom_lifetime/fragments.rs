@@ -694,3 +694,35 @@ fn windowless_html_parser_results_live_as_long_as_their_descendants() {
     assert_eq!(vm.eval("refs.every(ref => !ref.deref())").unwrap(), "true");
     assert_eq!(live_nodes(&vm), baseline);
 }
+
+#[test]
+fn html_parser_materializes_the_same_element_interface_for_small_and_large_trees() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        const parser = new DOMParser();
+        globalThis.held = [1, 512].map(n => {
+            const d = parser.parseFromString("<section>" +
+                "<i data-x='ok'>item</i>".repeat(n) + "</section>", "text/html");
+            const item = d.body.firstChild.lastChild;
+            item.marker = 42;
+            item.id = "selected";
+            return item;
+        });
+    })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"held.every(item =>
+        item.marker === 42 && Object.hasOwn(item, "marker") &&
+        item.ownerDocument.getElementById("selected") === item &&
+        item.parentNode.lastChild === item && item.getAttribute("data-x") === "ok" &&
+        item instanceof HTMLElement && item.textContent === "item"
+    )"#
+        )
+        .unwrap(),
+        "true"
+    );
+}

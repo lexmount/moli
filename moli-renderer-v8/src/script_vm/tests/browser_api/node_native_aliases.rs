@@ -17,6 +17,13 @@ fn native_alias_handler<'s>(
 }
 
 fn native_node_alias_test_vm(setup: &str) -> StandaloneScriptVmHarness {
+    native_node_alias_test_vm_with(setup, |_| {})
+}
+
+fn native_node_alias_test_vm_with(
+    setup: &str,
+    prepare: impl FnOnce(&mut StandaloneScriptVmHarness),
+) -> StandaloneScriptVmHarness {
     let mut vm = new_parsed_test_vm("https://node-native-aliases.test/", "<!doctype html>");
     vm.eval(
         r#"
@@ -31,6 +38,7 @@ fn native_node_alias_test_vm(setup: &str) -> StandaloneScriptVmHarness {
     "#,
     )
     .unwrap();
+    prepare(&mut vm);
     vm.eval(&format!("(() => {{\n{setup}\n}})()")).unwrap();
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
         let global = scope.get_current_context().global(scope);
@@ -195,16 +203,51 @@ fn registered_attr_arguments_share_their_native_state_when_attached_and_removed(
 
 #[test]
 fn native_node_factories_keep_private_state_only_on_backing_objects() {
-    let mut vm = native_node_alias_test_vm(
+    // The factory and browsing-context projection still produce canonical
+    // Proxies. DOMParser now binds its native wrappers on first observation.
+    // Exercise both representations with the same custom and select elements.
+    const MARKUP: &str =
+        "<!doctype html><body><x-native></x-native><select><option>one</option></select>";
+    let mut vm = native_node_alias_test_vm_with(
         r#"
         const detached = document.implementation.createHTMLDocument('');
-        const parsed = new DOMParser().parseFromString(
-          '<!doctype html><body><x-native></x-native><select><option>one</option></select>', 'text/html');
+        const parsed = new DOMParser().parseFromString(projectedMarkup, 'text/html');
+        assertAlias(parsed.body.firstChild === parsed.querySelector('x-native'), 'parsed identity');
+        assertAlias(parsed.body.lastChild[0] === parsed.querySelector('option'), 'parsed selection');
         globalThis.nodeAliasTargets = [
-          detached.createElement('select'), parsed.body.firstChild, parsed.body.lastChild,
+          detached.createElement('select'), projected.body.firstChild, projected.body.lastChild,
+          parsed.body.firstChild, parsed.body.lastChild,
           detached.createTextNode('text'), detached.createDocumentFragment()
         ];
     "#,
+        |vm| {
+            vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+                let projected =
+                    crate::dom_parser::parse_browsing_context_document_projection_from_source(
+                        scope,
+                        url::Url::parse("https://node-native-aliases.test/projected").unwrap(),
+                        MARKUP,
+                        Some("text/html"),
+                        None,
+                        crate::parser::HtmlParser::with_scripting_enabled(false),
+                    )
+                    .unwrap();
+                let global = scope.get_current_context().global(scope);
+                let markup = v8::String::new(scope, MARKUP).unwrap();
+                for (key, value) in [
+                    ("projected", v8::Local::<v8::Value>::from(projected)),
+                    ("projectedMarkup", markup.into()),
+                ] {
+                    let key = crate::util::v8str(scope, key);
+                    assert_eq!(
+                        global.create_data_property(scope, key.into(), value),
+                        Some(true)
+                    );
+                }
+                Ok(())
+            })
+            .unwrap();
+        },
     );
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
         let global = scope.get_current_context().global(scope);
@@ -212,13 +255,11 @@ fn native_node_factories_keep_private_state_only_on_backing_objects() {
             .get(scope, crate::util::v8str(scope, "nodeAliasTargets").into())
             .unwrap();
         let values = v8::Local::<v8::Array>::try_from(values).unwrap();
-        for index in 0..3 {
+        assert_eq!(values.length(), 7);
+        for index in 0..5 {
             let object =
                 v8::Local::<v8::Object>::try_from(values.get_index(scope, index).unwrap()).unwrap();
-            assert!(
-                object.is_proxy(),
-                "factory {index} must exercise a canonical native Proxy"
-            );
+            assert_eq!(object.is_proxy(), index < 3, "factory {index} wrapper kind");
             let backing = moli_webapi_declare::web_api_object_target(scope, object).unwrap();
             assert!(
                 crate::util::get_private_object(
