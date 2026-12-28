@@ -124,48 +124,6 @@ impl LiveCollectionDescriptor {
         None
     }
 
-    /// Resolve short child walks directly from the live owner. Cap the
-    /// number of links (including text and comments) so sparse elements
-    /// and long indexed walks still use the versioned snapshot cache.
-    pub(in crate::native_bridge) fn nearby_child<'s>(
-        &self,
-        scope: &mut v8::PinScope<'s, '_>,
-        wrapper: v8::Local<'_, v8::Object>,
-        host: &PageScriptHost,
-        mut index: usize,
-    ) -> Option<crate::native_bridge::node::RelatedNode<'s>> {
-        use crate::native_bridge::node::RelatedNode;
-        const MAX_LINKS: usize = 8;
-        let elements_only = match self.query_kind {
-            LiveCollectionQueryKind::Children => true,
-            LiveCollectionQueryKind::ChildNodes => false,
-            _ => return None,
-        };
-        if index >= MAX_LINKS || !host.can_read_primary_views(scope) {
-            return None;
-        }
-        let owner = self.owner(scope, wrapper, host)?;
-        // SAFETY: The live view traces the owner until all Locals are made.
-        let root = NodeRef::from_traced(unsafe { owner.as_ref() });
-        debug_assert_eq!(self.root, root.id());
-        for (steps, child) in root.children().enumerate() {
-            if steps == MAX_LINKS {
-                return None;
-            }
-            if elements_only && !child.value().is_element() {
-                continue;
-            }
-            if index == 0 {
-                return Some(match host.primary_member(scope, child) {
-                    Some(wrapper) => RelatedNode::Wrapper(wrapper),
-                    None => RelatedNode::Handle(child.id()),
-                });
-            }
-            index -= 1;
-        }
-        Some(RelatedNode::Null)
-    }
-
     pub(in crate::native_bridge::identity) fn child_at(
         &self,
         scope: &mut v8::PinScope<'_, '_>,

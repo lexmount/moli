@@ -183,6 +183,58 @@ impl Graph {
 }
 
 impl PageScriptHost {
+    /// Read a short child list in its own active realm. Use the descriptor
+    /// and owner from one binding. The returned Local or handle is independent
+    /// of the borrowed list and can be consumed after the native walk.
+    pub(in crate::native_bridge) fn primary_child_member<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        wrapper: v8::Local<'_, v8::Object>,
+        mut index: usize,
+    ) -> Option<(*mut Self, crate::native_bridge::node::RelatedNode<'s>)> {
+        use crate::native_bridge::node::RelatedNode;
+        const MAX_LINKS: usize = 8;
+        if index >= MAX_LINKS {
+            return None;
+        }
+        let field = wrapper.get_internal_field(scope, 1)?;
+        let view = ChildList::unwrap(scope, wrapper, field)?;
+        let context = scope.get_current_context();
+        let runtime = crate::util::context_host_ptr_from_context_slot(context)?;
+        // SAFETY: The collection's creation context has been entered by the
+        // caller. The host must still be active in that realm. The wrapper
+        // keeps the list and its immutable owner edge alive until we return.
+        let host = unsafe { &*runtime };
+        let list = unsafe { view.as_ref() }.child_list.as_ref()?;
+        if list.graph != host.bridge.identity.oilpan.as_ref()?.key
+            || !host.can_read_primary_views(scope)
+        {
+            return None;
+        }
+        let elements_only = list.descriptor.query_kind == LiveCollectionQueryKind::Children;
+        // SAFETY: The active graph and the view both trace this owner.
+        let root = NodeRef::from_traced(unsafe { list.owner.get()? });
+        debug_assert_eq!(root.id(), list.descriptor.root);
+        for (steps, child) in root.children().enumerate() {
+            if steps == MAX_LINKS {
+                return None;
+            }
+            if elements_only && !child.value().is_element() {
+                continue;
+            }
+            if index == 0 {
+                return Some((
+                    runtime,
+                    match host.primary_member(scope, child) {
+                        Some(wrapper) => RelatedNode::Wrapper(wrapper),
+                        None => RelatedNode::Handle(child.id()),
+                    },
+                ));
+            }
+            index -= 1;
+        }
+        Some((runtime, RelatedNode::Null))
+    }
+
     pub(in crate::native_bridge) fn cached_child_list<'s>(
         scope: &v8::PinScope<'s, '_>,
         owner: NodeRef<'_>,

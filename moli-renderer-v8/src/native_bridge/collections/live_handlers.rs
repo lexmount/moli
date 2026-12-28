@@ -7,17 +7,18 @@ pub(in crate::native_bridge::collections) fn live_collection_indexed_getter(
     args: v8::PropertyCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    let Ok((runtime_ptr, descriptor)) =
-        live_collection_descriptor_from_object(scope, args.holder())
-    else {
-        return v8::Intercepted::kNo;
-    };
     let holder = args.holder();
     let value = if !holder.is_proxy()
         && holder.get_creation_context(scope) == Some(scope.get_current_context())
     {
-        live_member_in_realm(scope, holder, runtime_ptr, &descriptor, index as usize)
+        live_member_in_realm(scope, holder, index as usize)
+            .ok()
+            .flatten()
     } else {
+        let Ok((runtime_ptr, descriptor)) = live_collection_descriptor_from_object(scope, holder)
+        else {
+            return v8::Intercepted::kNo;
+        };
         let Some(handle) = descriptor.item(scope, holder, unsafe { &*runtime_ptr }, index as usize)
         else {
             return v8::Intercepted::kNo;
