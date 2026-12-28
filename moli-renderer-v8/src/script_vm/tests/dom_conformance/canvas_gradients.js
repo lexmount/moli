@@ -56,6 +56,22 @@
       paint(linear(0, 0, 4, 0));
       return near([0, 255, 0, 255]);
     });
+    check('degenerate linear gradients paint nothing', () => {
+      ctx.reset();
+      paint('lime');
+      const g = linear(1, 1, 1, 1);
+      stop(g, 0, 'red');
+      paint(g);
+      return near([0, 255, 0, 255]);
+    });
+    check('radial degenerate cone paints nothing', () => {
+      ctx.reset();
+      paint('lime');
+      const g = radial(0, 0, 2, 0, 0, 2);
+      stop(g, 0, 'red');
+      paint(g);
+      return near([0, 255, 0, 255]);
+    });
     check('invalid color uses SyntaxError', () =>
       throws(() => stop(linear(0, 0, 4, 0), 0, 'definitely-not-a-color'), 'SyntaxError'),
     );
