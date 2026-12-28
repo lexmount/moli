@@ -22,6 +22,31 @@ const SHIPPING_OPTION: &str = "__moliPaymentRequestShippingOption";
 const SHIPPING_TYPE: &str = "__moliPaymentRequestShippingType";
 const STATE: &str = "__moliPaymentRequestState";
 
+// Handler events use the same WebIDL dictionaries as PaymentRequest, without
+// running the validation or JSON serialization for an interactive request.
+#[derive(webidl::WebIdlDictionary)]
+#[webidl(prefix = "PaymentRequestEventInit", snapshot)]
+pub(crate) struct PaymentRequestEventInit<'s> {
+    #[webidl(inherit)]
+    pub(crate) base: moli_webapi::events::init::EventInit,
+    #[webidl(sequence, converter = "dictionary", default = Vec::new(), snapshot_frozen)]
+    method_data: Vec<conversion::MethodData<'s>>,
+    #[webidl(sequence, converter = "dictionary", default = Vec::new(), snapshot_frozen)]
+    modifiers: Vec<conversion::Modifier<'s>>,
+    #[webidl(dictionary, snapshot_default = v8::null(scope).into())]
+    payment_options: Option<conversion::Options>,
+    #[webidl(converter = "raw", default = webidl::DomString16(Vec::new()))]
+    payment_request_id: webidl::DomString16,
+    #[webidl(converter = "usv_string", default = "")]
+    payment_request_origin: String,
+    #[webidl(sequence, converter = "dictionary", snapshot_frozen, snapshot_default = v8::null(scope).into())]
+    shipping_options: Option<Vec<conversion::ShippingOption>>,
+    #[webidl(converter = "usv_string", default = "")]
+    top_origin: String,
+    #[webidl(dictionary, snapshot_default = v8::Object::new(scope).into())]
+    total: Option<conversion::Amount>,
+}
+
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::PaymentRequest)]
 struct RequestSlots<'s> {

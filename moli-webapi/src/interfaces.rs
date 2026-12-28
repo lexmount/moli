@@ -356,6 +356,8 @@ moli_webapi_declare::declare_web_api_catalog! {
     ExtendableEvent: Event;
     InstallEvent: ExtendableEvent;
     ExtendableMessageEvent: ExtendableEvent;
+    CanMakePaymentEvent: ExtendableEvent;
+    PaymentRequestEvent: ExtendableEvent;
     FetchEvent: ExtendableEvent;
     File: Blob;
     FileList;

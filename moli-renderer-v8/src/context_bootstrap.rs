@@ -72,6 +72,7 @@ pub(crate) use media_streams::constraints::MediaTrackConstraintsTask;
 pub(crate) use media_streams::inert_track_for_test;
 pub(crate) use navigator_runtime::EncryptedMediaRequestTask;
 mod payment_request;
+pub(crate) use payment_request::PaymentRequestEventInit;
 pub(crate) mod remote_playback;
 mod video_playback_quality;
 pub(crate) use video_playback_quality::{

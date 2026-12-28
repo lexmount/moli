@@ -50,10 +50,20 @@ pub fn event_constructor_callback<'s>(
     let Some(init) = init::parse_event_dictionary(scope, &args, "Event") else {
         return;
     };
-    let state = event_from_init(scope, event_type, init);
-    if initialize_event_wrapper(scope, args.this(), state).is_some() {
+    if initialize_event_from_init(scope, args.this(), event_type, init).is_some() {
         rv.set(args.this().into());
     }
+}
+
+/// Initialize a script-constructed Event on its original (possibly subclassed) receiver.
+pub fn initialize_event_from_init<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    event_type: v8::Local<'s, v8::String>,
+    init: EventInit,
+) -> Option<()> {
+    let state = event_from_init(scope, event_type, init);
+    initialize_event_wrapper(scope, receiver, state)
 }
 
 /// Build Event state in the selected realm. The dispatch owner sets trust.

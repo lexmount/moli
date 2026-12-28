@@ -1,6 +1,9 @@
 //! Worker event-handler properties, private slots and fetch-handler classification.
 
 use super::*;
+use crate::context_bootstrap::{
+    simple_event_target_handler_getter_callback, simple_event_target_handler_setter_callback,
+};
 
 const WORKER_GLOBAL_ONMESSAGE_SLOT: &str = "__moliWorkerGlobalOnMessage";
 
@@ -175,6 +178,22 @@ struct ServiceWorkerGlobalEventHandlersDeclaration {
         setter = worker_global_onfetch_setter
     )]
     onfetch: (),
+    #[webapi(
+        accessor_property = "oncanmakepayment",
+        getter = simple_event_target_handler_getter_callback,
+        setter = simple_event_target_handler_setter_callback,
+        data = v8str(scope, "oncanmakepayment"),
+        setter_data = v8str(scope, "oncanmakepayment")
+    )]
+    oncanmakepayment: (),
+    #[webapi(
+        accessor_property = "onpaymentrequest",
+        getter = simple_event_target_handler_getter_callback,
+        setter = simple_event_target_handler_setter_callback,
+        data = v8str(scope, "onpaymentrequest"),
+        setter_data = v8str(scope, "onpaymentrequest")
+    )]
+    onpaymentrequest: (),
     #[webapi(
         accessor_property = "onpush",
         getter = worker_global_onpush_getter,
