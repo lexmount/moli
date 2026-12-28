@@ -5533,3 +5533,30 @@ fn exec_command_insert_paragraph_preserves_explicit_and_adjacent_empty_blocks() 
         )
     );
 }
+
+#[test]
+fn selection_add_range_routes_enter_to_the_nested_editor() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-enter.test/",
+        "<!doctype html><body><div id=outer contenteditable>xy<div contenteditable=false><div id=inner contenteditable=plaintext-only><p>abc</p></div></div></div>",
+    );
+    vm.eval(r##"
+        const outer = document.querySelector("#outer");
+        const inner = document.querySelector("#inner");
+        const text = inner.firstChild.firstChild;
+        outer.focus();
+        const range = document.createRange();
+        range.setStart(text, 1);
+        range.setEnd(text, 2);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        const events = [];
+        outer.addEventListener("beforeinput", event => events.push(event.target.id, event.inputType));
+    "##).unwrap();
+    vm.dispatch_key_event("keydown", "Enter", "Enter", "\r", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("[...events, inner.innerHTML].join('|')").unwrap(),
+        "inner|insertLineBreak|<p>a<br>c</p>"
+    );
+}
