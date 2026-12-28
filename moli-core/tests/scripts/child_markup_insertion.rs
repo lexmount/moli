@@ -35,6 +35,54 @@ async fn evaluate_child_markup_probe(body: &str) -> Result<serde_json::Value> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn decoded_feff_survives_dom_strings_and_child_parser_resumption() -> Result<()> {
+    let result = evaluate_child_markup_probe(
+        r#"
+        const mark = '\uFEFF';
+        const parser = new DOMParser();
+        const html = parser.parseFromString(mark, 'text/html');
+        const div = html.createElement('div');
+        div.innerHTML = mark + '<i>end</i>';
+        const xml = parser.parseFromString(mark + '<r>' + mark + '</r>', 'application/xml');
+        const invalid = parser.parseFromString(mark + mark + '<r/>', 'application/xml');
+
+        const single = await loadFrame('text/html', mark);
+        const double = await loadFrame('text/html', mark + mark);
+        const scripted = await loadFrame('text/html', mark +
+          '<body><script>document.write("\\uFEFFA")</script>' + mark + 'B');
+        const xhtml = await loadFrame('application/xhtml+xml', mark + mark +
+          '<html xmlns="http://www.w3.org/1999/xhtml"><body>' +
+          '<script>window.ran = true;</script>' + mark + 'C</body></html>');
+        return {
+          html: html.body.textContent,
+          fragment: div.textContent,
+          xml: xml.documentElement.textContent,
+          extraSignature: !!invalid.querySelector('parsererror'),
+          single: single.contentDocument.body.textContent,
+          double: double.contentDocument.body.textContent,
+          afterScript: scripted.contentDocument.body.lastChild.data,
+          afterXmlScript: xhtml.contentWindow.ran && xhtml.contentDocument.body.lastChild.data
+        };
+        "#,
+    )
+    .await?;
+    assert_eq!(
+        result,
+        serde_json::json!({
+            "html": "\u{feff}",
+            "fragment": "\u{feff}end",
+            "xml": "\u{feff}",
+            "extraSignature": true,
+            "single": "",
+            "double": "\u{feff}",
+            "afterScript": "\u{feff}A\u{feff}B",
+            "afterXmlScript": "\u{feff}C"
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn rejected_child_scripts_queue_one_error_and_cannot_restart() -> Result<()> {
     let result = evaluate_child_markup_probe(
         r#"
