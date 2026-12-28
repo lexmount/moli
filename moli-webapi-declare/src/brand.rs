@@ -175,6 +175,8 @@ struct FieldLayout {
     count: usize,
     slot: usize,
     root: v8::Global<v8::FunctionTemplate>,
+    // Preserve the first root as the direct path for ordinary DOM Nodes.
+    additional_roots: Vec<v8::Global<v8::FunctionTemplate>>,
 }
 
 struct TypeRegistry {
@@ -426,9 +428,9 @@ pub fn register_web_api_type_field(
     register_web_api_type_layout(scope, root, 2, 0)
 }
 
-/// Use a reserved field on fresh native instances. Counts select distinct
-/// layouts, not brands. Objects of the same size from another template
-/// still use a private key.
+/// Native families can share a layout when they reserve the same field.
+/// Adding a root never changes the slot of a published template. An object
+/// of the same size outside every registered family still uses a private key.
 pub fn register_web_api_type_layout(
     scope: &mut v8::PinScope<'_, '_, ()>,
     root: v8::Local<'_, v8::FunctionTemplate>,
@@ -442,15 +444,27 @@ pub fn register_web_api_type_layout(
     }
     let registry = registry(scope);
     let mut registry = registry.borrow_mut();
-    if registry.layouts.iter().any(|layout| layout.count == count) {
-        return Err(BindError::new(
-            "Web API identity field template is already registered",
-        ));
+    if let Some(layout) = registry
+        .layouts
+        .iter_mut()
+        .find(|layout| layout.count == count)
+    {
+        if slot != layout.slot {
+            return Err(BindError::new("conflicting Web API identity field layout"));
+        }
+        if layout.root == root || layout.additional_roots.iter().any(|prior| *prior == root) {
+            return Err(BindError::new(
+                "Web API identity field template is already registered",
+            ));
+        }
+        layout.additional_roots.push(v8::Global::new(scope, root));
+        return Ok(());
     }
     registry.layouts.push(FieldLayout {
         count,
         slot,
         root: v8::Global::new(scope, root),
+        additional_roots: Vec::new(),
     });
     Ok(())
 }
@@ -464,8 +478,13 @@ impl TypeRegistry {
     ) -> Option<usize> {
         let count = object.internal_field_count();
         let layout = self.layouts.iter().find(|layout| layout.count == count)?;
-        v8::Local::new(scope, &layout.root)
-            .has_instance(object.into())
+        if v8::Local::new(scope, &layout.root).has_instance(object.into()) {
+            return Some(layout.slot);
+        }
+        layout
+            .additional_roots
+            .iter()
+            .any(|root| v8::Local::new(scope, root).has_instance(object.into()))
             .then_some(layout.slot)
     }
 }

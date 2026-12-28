@@ -126,6 +126,12 @@ pub(super) fn link_primary_child_template(scope: &mut v8::PinScope<'_, '_>, kind
             template,
             v8::IndexedPropertyHandlerConfiguration::new().getter(primary_child_indexed_getter),
         );
+        // The private holder needs only its view marker in field one.
+        // Reserve field zero for Web IDL before allocating any instances.
+        // Ordinary live collections use their own unrelated template and
+        // retain the runtime External in field zero.
+        moli_webapi_declare::register_web_api_type_field(scope, constructor)
+            .expect("one private constructor per child-list interface");
         Rc::new(LinkedTemplate {
             constructor: v8::Global::new(scope, constructor),
             objects: WebApiObjectTemplate::new(v8::Global::new(scope, template), interface),

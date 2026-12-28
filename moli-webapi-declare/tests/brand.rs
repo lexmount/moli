@@ -982,3 +982,66 @@ fn separate_native_layouts_use_only_their_registered_type_slots() {
     catalog::Root::DESCRIPTOR.initialize(scope, first).unwrap();
     assert!(catalog::Root::is_instance(scope, first));
 }
+
+#[test]
+fn independent_native_families_share_a_type_slot_without_sharing_brands() {
+    use moli_webapi_declare::{
+        WebApiObjectTemplate, register_web_api_type_field, register_web_api_type_layout,
+    };
+
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let scope = pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    catalog::CATALOG.install(scope, []).unwrap();
+
+    let root = catalog::Root::DESCRIPTOR.illegal_constructor_template(scope);
+    let other = catalog::Other::DESCRIPTOR.illegal_constructor_template(scope);
+    let same_name = catalog::Other::DESCRIPTOR.illegal_constructor_template(scope);
+    for constructor in [root, other, same_name] {
+        assert!(
+            constructor
+                .instance_template(scope)
+                .set_internal_field_count(2)
+        );
+    }
+    register_web_api_type_field(scope, root).unwrap();
+    let original = root.instance_template(scope).new_instance(scope).unwrap();
+    catalog::Root::DESCRIPTOR
+        .initialize(scope, original)
+        .unwrap();
+    let marker = v8::Symbol::new(scope, None);
+    assert!(original.set_internal_field(1, marker.into()));
+
+    assert!(register_web_api_type_layout(scope, other, 2, 1).is_err());
+    register_web_api_type_field(scope, other).unwrap();
+    assert!(register_web_api_type_field(scope, root).is_err());
+    assert!(register_web_api_type_field(scope, other).is_err());
+    assert!(register_web_api_type_layout(scope, same_name, 2, 1).is_err());
+    let template = other.instance_template(scope);
+    let factory =
+        WebApiObjectTemplate::new(v8::Global::new(scope, template), catalog::Other::DESCRIPTOR);
+    for _ in 0..2 {
+        let member = factory.new_instance(scope).unwrap();
+        let id = member.get_internal_field(scope, 0).unwrap();
+        assert!(v8::Local::<v8::Uint32>::try_from(id).is_ok());
+        assert!(member.set_prototype(scope, original.into()).unwrap());
+        assert!(catalog::Other::is_instance(scope, member));
+        assert!(!catalog::Root::is_instance(scope, member));
+        let decoy = same_name
+            .instance_template(scope)
+            .new_instance(scope)
+            .unwrap();
+        assert!(decoy.set_internal_field(0, id));
+        assert!(decoy.set_prototype(scope, member.into()).unwrap());
+        assert!(web_api_object_type(scope, decoy).is_none());
+    }
+    assert_eq!(
+        v8::Local::<v8::Symbol>::try_from(original.get_internal_field(scope, 1).unwrap()).unwrap(),
+        marker
+    );
+    assert!(catalog::Root::is_instance(scope, original));
+    assert!(!catalog::Other::is_instance(scope, original));
+}
