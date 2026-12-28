@@ -5,6 +5,7 @@ mod access;
 mod child_lists;
 mod collections;
 mod eligibility;
+mod inert;
 mod inline;
 mod static_lists;
 mod unissued;
@@ -500,9 +501,23 @@ impl Arena {
                     !record.has_edge(Link::Parent)
                 } else {
                     block.detached[word] |= mask;
-                    !ordinary(node)
-                        || node.owner_document() != Some(document)
-                        || host.oilpan_detached_owner(id)
+                    // Windowless factory documents are explicitly enrolled.
+                    // A live descendant retains its document via the traced
+                    // document edge, even outside the document's tree.
+                    match node.owner_document() {
+                        Some(owner) if owner == document => {
+                            !ordinary(node) || host.oilpan_detached_owner(id)
+                        }
+                        Some(owner) if host.bridge.identity.is_inert_html_document(owner) => {
+                            !ordinary(node) || host.oilpan_inert_owner(id)
+                        }
+                        None if node.is_document()
+                            && host.bridge.identity.is_inert_html_document(id) =>
+                        {
+                            host.oilpan_inert_owner(id)
+                        }
+                        _ => true,
+                    }
                 };
                 block.temporary[word] &= !mask;
                 if !keep {
@@ -1041,6 +1056,10 @@ impl Graph {
 }
 
 impl BridgeIdentityStore {
+    pub(in crate::native_bridge) fn traces_dom_nodes(&self) -> bool {
+        self.oilpan.is_some()
+    }
+
     // getComputedStyle creates a fresh object. It needs a single edge to
     // its source, without retaining every style ever read from that node.
     pub(in crate::native_bridge) fn bind_computed_style(

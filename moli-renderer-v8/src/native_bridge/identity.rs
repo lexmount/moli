@@ -852,6 +852,8 @@ pub(super) struct BridgeIdentityStore {
     oilpan: Option<Box<oilpan::Graph>>,
     singleton_lists: Vec<(DomHandle, v8::Weak<v8::Object>)>,
     external_nodes: std::collections::HashSet<DomHandle>,
+    // Eligibility only. These IDs are never published as GC roots.
+    inert_html_documents: std::collections::HashSet<DomHandle>,
     // IDs reserved for snapshots and numeric wrappers. While the graph
     // owns an inline wrapper, its own wrapped bit is the registration.
     // Neither source can manufacture an ID in a different host.
@@ -936,6 +938,14 @@ impl BridgeIdentityStore {
         }
         let (index, inserted) = self.reflector_handles.insert_full(handle.clone());
         (ReflectorId::from_index(index), inserted)
+    }
+
+    pub(in crate::native_bridge) fn has_inert_html_documents(&self) -> bool {
+        !self.inert_html_documents.is_empty()
+    }
+
+    pub(in crate::native_bridge) fn forget_inert_html_document(&mut self, id: DomHandle) -> bool {
+        self.inert_html_documents.remove(&id)
     }
 
     pub(super) fn retire_node_reflectors(&mut self, dead: &moli_dom::native::oilpan::RetiredNodes) {

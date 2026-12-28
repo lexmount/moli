@@ -641,7 +641,7 @@ fn dom_parser_preserves_element_properties_on_both_sides_of_the_eager_limit() {
 }
 
 #[test]
-fn dom_parser_import_uses_native_attributes_after_attribute_method_tamper() {
+fn dom_parser_import_and_adoption_preserve_native_attributes_after_method_tamper() {
     let mut vm = new_storage_test_vm("https://dom-parser-import-native-attributes.test/");
 
     let result = vm
@@ -661,26 +661,35 @@ fn dom_parser_import_uses_native_attributes_after_attribute_method_tamper() {
     '<!doctype html><html><head></head><body></body></html>',
     'text/html'
   );
-  const imported = target.body.appendChild(section);
+  const imported = target.importNode(section, true);
+  const adopted = target.body.appendChild(section);
+  // Moving a node preserves its object and own properties. Use the IDL
+  // methods to check native attributes on both the copy and the original.
+  const inspect = node => [
+    Element.prototype.getAttribute.call(node, 'id'),
+    Element.prototype.getAttribute.call(node, 'data-real'),
+    Element.prototype.getAttribute.call(node, 'data-fake'),
+    node.getAttributeNS('urn:attr', 'flag'),
+    node.hasAttributeNS('urn:attr', 'flag'),
+    Element.prototype.getAttributeNames.call(node).join(',')
+  ].join('|');
   return [
-    imported === section,
-    imported.getAttribute('id'),
-    imported.getAttributeNames().join(','),
-    Element.prototype.getAttribute.call(imported, 'id'),
-    Element.prototype.getAttribute.call(imported, 'data-real'),
-    Element.prototype.getAttribute.call(imported, 'data-fake'),
-    Element.prototype.getAttributeNS.call(imported, 'urn:attr', 'flag'),
-    Element.prototype.hasAttributeNS.call(imported, 'urn:attr', 'flag'),
-    Element.prototype.getAttributeNames.call(imported).join(',')
+    imported !== section && imported.ownerDocument === target,
+    !Object.hasOwn(imported, 'getAttribute') && !Object.hasOwn(imported, 'getAttributeNames'),
+    adopted === section && target.body.firstChild === section && adopted.ownerDocument === target,
+    adopted.getAttribute('id'),
+    adopted.getAttributeNames().join(','),
+    inspect(imported), inspect(adopted)
   ].join('|');
 })()
 "#,
         )
         .expect("DOMParser import should use native source attributes after method tamper");
 
+    let attrs = "source|native||value|true|id,data-real,a:flag";
     assert_eq!(
         result,
-        "true|tampered|data-fake|source|native||value|true|id,data-real,a:flag"
+        format!("true|true|true|tampered|data-fake|{attrs}|{attrs}")
     );
 }
 

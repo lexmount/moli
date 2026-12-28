@@ -262,6 +262,16 @@ impl DomHost {
         }
     }
 
+    /// Remove the document-keyed cache entries after the owning renderer
+    /// retires a windowless Document. Its weak slot has already cleared.
+    pub fn forget_retired_document(&mut self, document: DomHandle) {
+        self.dom.retire_stylesheet_candidate_tree_scope(document);
+        self.document_layout_versions.get_mut().remove(&document);
+        self.document_tree_scope_versions
+            .get_mut()
+            .remove(&document);
+    }
+
     pub fn query_version(&self) -> u64 {
         self.query_version.get()
     }

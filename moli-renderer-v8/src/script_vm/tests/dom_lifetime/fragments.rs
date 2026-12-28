@@ -646,3 +646,122 @@ fn replacement_keeps_child_list_history_after_disconnection_and_adoption() {
         assert_eq!(vm.eval(&source).unwrap(), expected, "{setup}");
     }
 }
+
+#[test]
+fn windowless_html_parser_results_live_as_long_as_their_descendants() {
+    let mut vm = detached_vm();
+    vm.eval("void document.body; void DOMParser.prototype")
+        .unwrap();
+    let baseline = live_nodes(&vm);
+    vm.eval(
+        r#"(() => {
+        const parser = new DOMParser();
+        globalThis.refs = [];
+        globalThis.leaves = [];
+        // Exercise both eager and lazy native import through each entry point.
+        for (const parse of [
+            html => parser.parseFromString(html, "text/html"),
+            html => Document.parseHTMLUnsafe(html),
+        ]) {
+            for (const n of [1, 512]) {
+                const d = parse("<!doctype html><title>kept</title><section>" +
+                    "<i>ok</i>".repeat(n) + "</section>");
+                d.marker = n;
+                const leaf = d.body.firstChild.lastChild;
+                Object.defineProperty(leaf, "marker", { value: 42 });
+                refs.push(new WeakRef(d), new WeakRef(leaf));
+                leaves.push(leaf);
+            }
+        }
+    })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"leaves.every((leaf, index) => {
+        const d = leaf.ownerDocument;
+        return d === refs[2*index].deref() && leaf === refs[2*index+1].deref() &&
+            d.title === "kept" && d.defaultView === null && leaf.marker === 42 &&
+            leaf.textContent === "ok" && leaf.parentNode.childNodes.length === d.marker;
+    })"#
+        )
+        .unwrap(),
+        "true"
+    );
+    vm.eval("leaves = null").unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(vm.eval("refs.every(ref => !ref.deref())").unwrap(), "true");
+    assert_eq!(live_nodes(&vm), baseline);
+}
+
+#[test]
+fn html_parser_materializes_the_same_element_interface_for_small_and_large_trees() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        const parser = new DOMParser();
+        globalThis.held = [1, 512].map(n => {
+            const d = parser.parseFromString("<section>" +
+                "<i data-x='ok'>item</i>".repeat(n) + "</section>", "text/html");
+            const item = d.body.firstChild.lastChild;
+            item.marker = 42;
+            item.id = "selected";
+            return item;
+        });
+    })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"held.every(item =>
+        item.marker === 42 && Object.hasOwn(item, "marker") &&
+        item.ownerDocument.getElementById("selected") === item &&
+        item.parentNode.lastChild === item && item.getAttribute("data-x") === "ok" &&
+        item instanceof HTMLElement && item.textContent === "item"
+    )"#
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn windowless_parser_preserves_script_start_state_after_clone_and_adoption() {
+    let mut vm = detached_vm();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        globalThis.executions = 0;
+        const parser = new DOMParser();
+        const changes = [];
+        for (const parse of [
+            html => parser.parseFromString(html, "text/html"),
+            html => Document.parseHTMLUnsafe(html),
+        ]) {
+            const d = parse("<body><script>/* classic */</script>" +
+                "<script src=''></script><script></script>" +
+                "<script type='application/json'>{}</script>" +
+                "<template><script>/* inert */</script></template>");
+            const scripts = Array.from(d.getElementsByTagName("script"));
+            const classic = scripts[0];
+            for (const el of [classic.cloneNode(true), document.importNode(classic, true),
+                    ...scripts, d.body.lastChild.content.firstChild, d.createElement("script")]) {
+                el.remove();
+                el.removeAttribute("src");
+                el.type = "text/javascript";
+                el.textContent = "globalThis.executions++";
+                const before = executions;
+                document.body.appendChild(el);
+                changes.push(executions - before);
+                el.remove();
+            }
+        }
+        return changes.join();
+    })()"#
+        )
+        .unwrap(),
+        "0,0,0,0,1,1,1,1,0,0,0,0,1,1,1,1"
+    );
+}

@@ -724,8 +724,8 @@ impl DocumentRuntime {
                 target: DocumentWriteParserMutationTarget::DetachedFragment,
             };
             nodes.parse(|| {
-                parser.parse_fragment_into_live_dom(
-                    mutation_owner.runtime.document_url().clone(),
+                parser.parse_fragment_into_live_dom_with_lazy_url(
+                    |owner| owner.runtime.document_url().clone(),
                     fragment,
                     document_handle,
                     context,

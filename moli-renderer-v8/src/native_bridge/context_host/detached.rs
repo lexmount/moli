@@ -34,6 +34,17 @@ impl PageScriptHost {
             || self.dom_host().shadow_root_handle(node).is_some()
     }
 
+    // Called under the Oilpan index page lock. Never resolve a DOM
+    // handle here. A Null custom-element association carries no registry.
+    pub(in crate::native_bridge) fn oilpan_inert_owner(&self, node: DomHandle) -> bool {
+        self.custom_element_registry_associations
+            .get(&node)
+            .is_some_and(|association| {
+                *association != crate::custom_elements::CustomElementRegistryAssociation::Null
+            })
+            || self.dom_host().shadow_root_handle(node).is_some()
+    }
+
     pub(in crate::native_bridge) fn can_collect_detached_elements(&self) -> bool {
         self.context_host_lifecycle.get() == crate::util::ContextHostLifecycle::Active
             && !self.has_unfinished_root_document_parser_stream()
@@ -100,6 +111,15 @@ impl PageScriptHost {
         if !self.form_past_named_items.is_empty() {
             self.form_past_named_items
                 .retain(|(form, _), item| !dead.contains(*form) && !dead.contains(*item));
+        }
+        if self.bridge.identity.has_inert_html_documents() {
+            for id in dead.ids() {
+                self.custom_element_registry_associations.remove(&id);
+                if self.bridge.identity.forget_inert_html_document(id) {
+                    self.forget_inert_document_execution_context(id);
+                    self.dom_host_mut().forget_retired_document(id);
+                }
+            }
         }
         self.bridge.identity.retire_node_reflectors(dead);
         remove_retired(&mut self.character_data_utf16_overrides, dead);

@@ -36,6 +36,7 @@ use super::{
 };
 
 mod fragment;
+mod inert;
 mod pending_text;
 use pending_text::PendingText;
 
@@ -526,7 +527,12 @@ impl HtmlParser {
         for chunk in html_chunks(html) {
             parser.process(StrTendril::from(chunk));
         }
-        parser.finish();
+        // EOF can close a final script. Release the target's host borrow
+        // before preparing only the scripts closed by this inert parser.
+        let scripts = parser.finish().drain_ready_parser_scripts();
+        for script in scripts {
+            inert::prepare_without_execution(host, script);
+        }
         Some(())
     }
 
@@ -653,6 +659,35 @@ impl HtmlParser {
     where
         T: ParserDomReadConsumer + ParserDomMutationConsumer + ParserMutationEffectConsumer,
     {
+        self.parse_fragment_into_live_dom_with_lazy_url(
+            |_| final_url,
+            fragment_handle,
+            owner_document_handle,
+            context,
+            html,
+            consumer,
+            allow_declarative_shadow_roots,
+        )
+    }
+
+    /// Like [Self::parse_fragment_into_live_dom], but let the consumer supply
+    /// the URL only if the full tree builder needs one. The direct builder
+    /// cannot run callbacks or change the document URL on a failed preflight.
+    /// Resolve it before installing any runtime parser callbacks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn parse_fragment_into_live_dom_with_lazy_url<T>(
+        &self,
+        final_url: impl FnOnce(&T) -> Url,
+        fragment_handle: NativeNodeId,
+        owner_document_handle: NativeNodeId,
+        context: HtmlFragmentContext,
+        html: &str,
+        consumer: &mut T,
+        allow_declarative_shadow_roots: bool,
+    ) -> ParserFinishDiscoverySignals
+    where
+        T: ParserDomReadConsumer + ParserDomMutationConsumer + ParserMutationEffectConsumer,
+    {
         if !allow_declarative_shadow_roots
             && let Some(host) = consumer.detached_fragment_host()
             && fragment::try_parse(host, fragment_handle, owner_document_handle, &context, html)
@@ -660,7 +695,7 @@ impl HtmlParser {
             return ParserFinishDiscoverySignals::default();
         }
         let stream = DocumentStream::new_live_fragment_root(
-            final_url,
+            final_url(consumer),
             fragment_handle,
             owner_document_handle,
             context,

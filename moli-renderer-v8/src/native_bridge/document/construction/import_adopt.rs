@@ -194,6 +194,12 @@ pub(in crate::native_bridge) fn node_adopt_node_callback<'a>(
                 Some(handle),
                 node.into(),
             ) {
+                // A native-backed facade already observes this adoption.
+                // Capture its identity before adoptedCallback can move it
+                // again, even to a different host. Replaying the adoption
+                // after delivery would undo a nested move.
+                let native_facade = detached_native_handle_for_runtime(scope, runtime_ptr, node)
+                    == Some(adopted_handle);
                 let runtime = unsafe { &mut *runtime_ptr };
                 if runtime
                     .adopt_node(scope, runtime_ptr, handle, adopted_handle)
@@ -202,7 +208,9 @@ pub(in crate::native_bridge) fn node_adopt_node_callback<'a>(
                     rv.set_null();
                     return;
                 }
-                detached_set_owner_document(scope, node, args.this());
+                if !native_facade {
+                    detached_set_owner_document(scope, node, args.this());
+                }
                 rv.set(node.into());
                 return;
             }
@@ -219,6 +227,17 @@ pub(in crate::native_bridge) fn node_adopt_node_callback<'a>(
         return;
     };
     let runtime = unsafe { &mut *runtime_ptr };
+    // The live same-host path bypasses detached_node_type above. Reject
+    // Documents before any removal or custom element reactions.
+    if node_is_document(runtime, node) {
+        throw_dom_exception(
+            scope,
+            "NotSupportedError",
+            9,
+            "This operation is not supported for Document nodes.",
+        );
+        return;
+    }
     if runtime.dom_host().is_shadow_root(node) {
         throw_dom_exception(
             scope,
