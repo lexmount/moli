@@ -16,7 +16,9 @@ pub(super) struct LocalHistoryResource {
     origin: WindowAccessOrigin,
 }
 
-fn current_entry(seed: &NavigationHistoryEntrySeed) -> Option<&NavigationHistorySerializedEntry> {
+pub(super) fn current_entry(
+    seed: &NavigationHistoryEntrySeed,
+) -> Option<&NavigationHistorySerializedEntry> {
     seed.entries
         .iter()
         .find(|entry| entry.history_index == seed.current_index)
@@ -28,7 +30,11 @@ impl ChildBrowsingContextEntry {
         seed: &NavigationHistoryEntrySeed,
     ) -> Option<ChildBrowsingContextBootstrap> {
         let entry = current_entry(seed)?;
-        let resource = self.local_history.get(&entry.document_id)?;
+        let resource = self
+            .document_history
+            .get(&entry.document_id)?
+            .resource
+            .as_deref()?;
         if resource.snapshot.url.scheme() == "about" && resource.snapshot.url.path() == "srcdoc" {
             Some(ChildBrowsingContextBootstrap::Srcdoc {
                 base_url: resource.snapshot.fallback_base_url.clone()?,
@@ -51,7 +57,13 @@ impl ChildBrowsingContextEntry {
             return None;
         }
         let entry = current_entry(&self.navigation_entry_seed)?;
-        let mut snapshot = self.local_history.get(&entry.document_id)?.snapshot.clone();
+        let mut snapshot = self
+            .document_history
+            .get(&entry.document_id)?
+            .resource
+            .as_deref()?
+            .snapshot
+            .clone();
         snapshot.url = Url::parse(&entry.url).ok()?;
         // The iframe's current sandbox attribute is applied at commit. Only
         // CSP restrictions belong to the historical policy container; keeping
@@ -71,7 +83,14 @@ impl ChildBrowsingContextEntry {
             return None;
         }
         let entry = current_entry(&self.committed_navigation_entry_seed)?;
-        Some(&self.local_history.get(&entry.document_id)?.origin)
+        Some(
+            &self
+                .document_history
+                .get(&entry.document_id)?
+                .resource
+                .as_deref()?
+                .origin,
+        )
     }
 
     pub(in crate::native_bridge::context_host) fn remember_local_history_resource(
@@ -85,9 +104,11 @@ impl ChildBrowsingContextEntry {
         let Some(entry) = current_entry(&self.committed_navigation_entry_seed) else {
             return;
         };
-        self.local_history
+        self.document_history
             .entry(entry.document_id.clone())
-            .or_insert_with(|| {
+            .or_default()
+            .resource
+            .get_or_insert_with(|| {
                 Arc::new(LocalHistoryResource {
                     snapshot: snapshot.clone(),
                     origin,
@@ -95,8 +116,8 @@ impl ChildBrowsingContextEntry {
             });
     }
 
-    pub(super) fn prune_local_history(&mut self) {
-        self.local_history.retain(|document_id, _| {
+    pub(super) fn prune_document_history(&mut self) {
+        self.document_history.retain(|document_id, _| {
             self.committed_navigation_entry_seed
                 .entries
                 .iter()

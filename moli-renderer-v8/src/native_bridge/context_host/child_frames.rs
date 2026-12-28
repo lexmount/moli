@@ -39,6 +39,7 @@ mod module_scripts;
 mod nested_history;
 mod registry;
 mod request_scope;
+mod select_history;
 mod target_snapshot;
 pub(in crate::native_bridge::context_host) use embedded_csp::EmbeddedContentCspAdmission;
 pub(in crate::native_bridge::context_host) use target_snapshot::ChildNavigationTargetSnapshot;
@@ -56,6 +57,13 @@ pub(in crate::native_bridge::context_host) use request_scope::{
 enum ChildHistoryRetirement {
     Preserve,
     Discard,
+}
+
+/// All entries for the same historical Document share its source and control state.
+#[derive(Clone, Debug, Default)]
+struct ChildDocumentHistory {
+    resource: Option<Arc<local_history::LocalHistoryResource>>,
+    selections: Option<Arc<select_history::SelectHistory>>,
 }
 
 #[derive(Debug, Clone)]
@@ -89,7 +97,7 @@ pub(super) struct ChildBrowsingContextEntry {
     navigation_entry_seed: NavigationHistoryEntrySeed,
     committed_navigation_entry_seed: NavigationHistoryEntrySeed,
     cached_snapshot: Option<ChildBrowsingContextSnapshot>,
-    local_history: HashMap<NavigationHistoryDocumentId, Arc<local_history::LocalHistoryResource>>,
+    document_history: HashMap<NavigationHistoryDocumentId, ChildDocumentHistory>,
     document_policy_container: ChildDocumentPolicyContainer,
     // Captured at Document commit; changing sandbox or document.domain must
     // not grant a descendant permission to navigate the top without activation.
@@ -696,7 +704,7 @@ impl ChildBrowsingContextEntry {
 
     pub(super) fn commit_current_navigation_entry_seed(&mut self) {
         self.committed_navigation_entry_seed = self.navigation_entry_seed.clone();
-        self.prune_local_history();
+        self.prune_document_history();
     }
 
     pub(super) fn record_committed_document_origin(&mut self, origin: &str) {
@@ -844,7 +852,7 @@ impl ChildBrowsingContextEntry {
         }
         if same_document_update {
             self.committed_navigation_entry_seed = entry_seed;
-            self.prune_local_history();
+            self.prune_document_history();
             if !self.pending_attribute_bootstrap_commit() {
                 self.pending_live_navigation_reflects_window_state = false;
             }

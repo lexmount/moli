@@ -382,7 +382,7 @@ impl PageScriptHost {
                     self.dispatch_child_owner_element_load_phase(scope, host_ptr, action)
                 }
                 FrameDocumentLoadDeliveryPhase::PageShow => {
-                    self.dispatch_child_pageshow_phase(scope, action)
+                    self.dispatch_child_pageshow_phase(scope, host_ptr, action)
                 }
                 FrameDocumentLoadDeliveryPhase::FrameFinish => {
                     ChildFrameLoadDeliveryPhaseResult::without_callback(
@@ -522,6 +522,7 @@ impl PageScriptHost {
     fn dispatch_child_pageshow_phase(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
         action: FrameDocumentLoadDeliveryAction,
     ) -> ChildFrameLoadDeliveryPhaseResult {
         let callback_dispatched = if let Some(event) =
@@ -545,7 +546,13 @@ impl PageScriptHost {
             self.trace_stale_child_load_delivery(action, "pageshow");
             return ChildFrameLoadDeliveryPhaseResult::new(None, callback_dispatched);
         }
-        ChildFrameLoadDeliveryPhaseResult::new(progress, callback_dispatched)
+        // Persisted user state is applied after pageshow. Cloning selectedcontent
+        // can run custom element reactions and retire this document.
+        let restored = self.restore_child_select_state(scope, host_ptr, action.task());
+        if restored && !self.child_browsing_context_host_load_tail_is_current(action.task()) {
+            return ChildFrameLoadDeliveryPhaseResult::after_callback(None);
+        }
+        ChildFrameLoadDeliveryPhaseResult::new(progress, callback_dispatched || restored)
     }
 
     fn abort_and_requeue_child_load_delivery(&mut self, action: FrameDocumentLoadDeliveryAction) {

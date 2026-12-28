@@ -1368,6 +1368,9 @@ impl PageScriptHost {
 
         let outgoing_document =
             unsafe { &*host_ptr }.child_browsing_context_document_handle(handle);
+        if let Some(document) = outgoing_document {
+            unsafe { &mut *host_ptr }.remember_child_select_state(handle, document);
+        }
         let _document_unload = outgoing_document
             .map(|document| unsafe { &mut *host_ptr }.enter_document_unload(document));
         if let Some(page_swap) = page_swap {

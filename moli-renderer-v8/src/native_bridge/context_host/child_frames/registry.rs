@@ -790,9 +790,9 @@ impl PageScriptHost {
                         navigation_entry_seed,
                         committed_navigation_entry_seed,
                         cached_snapshot,
-                        local_history: existing
+                        document_history: existing
                             .as_ref()
-                            .map(|entry| entry.local_history.clone())
+                            .map(|entry| entry.document_history.clone())
                             .unwrap_or_default(),
                         document_policy_container,
                         can_navigate_top_without_user_gesture: existing

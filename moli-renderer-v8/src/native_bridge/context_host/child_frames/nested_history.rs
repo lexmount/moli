@@ -48,7 +48,7 @@ enum ChildHistoryKey {
 #[derive(Clone, Debug)]
 pub(super) struct ChildHistoryRecord {
     seed: NavigationHistoryEntrySeed,
-    resources: HashMap<NavigationHistoryDocumentId, Arc<local_history::LocalHistoryResource>>,
+    documents: HashMap<NavigationHistoryDocumentId, ChildDocumentHistory>,
     positions: NavigableHistory,
 }
 
@@ -77,7 +77,7 @@ impl NestedHistoryStore {
                     .positions
                     .contains(&navigation_entry_public_token(entry.key.as_str()))
             });
-            record.resources.retain(|id, _| {
+            record.documents.retain(|id, _| {
                 record
                     .seed
                     .entries
@@ -254,7 +254,7 @@ impl PageScriptHost {
             &record.positions.entries,
         );
         if let Some(entry) = self.child_browsing_contexts.get_mut(&handle) {
-            entry.local_history = record.resources;
+            entry.document_history = record.documents;
             entry.restored_history_positions = Some(record.positions);
             entry.restoring_history = true;
         }
@@ -324,7 +324,7 @@ impl PageScriptHost {
         }
         let record = ChildHistoryRecord {
             seed,
-            resources: entry.local_history.clone(),
+            documents: entry.document_history.clone(),
             positions,
         };
         store.records.lock().insert(identity, record);

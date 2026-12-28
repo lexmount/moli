@@ -1219,6 +1219,100 @@ async fn child_history_push_preserves_existing_top_history_length() {
     }
 }
 #[tokio::test]
+async fn child_history_restores_select_state_and_selectedcontent_after_pageshow() {
+    let loader = static_http_loader([]);
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://select-history.test/", &loader);
+    vm.exec(
+        r#"
+const frame = document.createElement('iframe');
+globalThis.events = [];
+let loads = 0;
+frame.onload = () => ++loads;
+frame.srcdoc = `<!doctype html>
+<form>
+  <select><button><selectedcontent></selectedcontent></button>
+    <option value=a>first</option><option value=b><span>second</span></option></select>
+  <select multiple><option value=x>1</option><option value=x>2</option><option>3</option></select>
+  <select><option selected>default</option></select>
+  <select><option>a</option><option>b</option></select>
+  <select><option>a</option><option>b</option></select>
+  <select autocomplete=off><option>a</option><option>b</option></select>
+</form>
+<script>
+  onpageshow = () => parent.events.push(document.querySelector('select').value);
+  oninput = onchange = () => parent.events.push('edited');
+</script>`;
+document.body.append(frame);
+const selects = () => Array.from(frame.contentDocument.querySelectorAll('select'));
+"#,
+        None,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(loads)",
+        "1",
+        "original form",
+    )
+    .await;
+    vm.exec(
+        r#"
+const [single, multi, empty, stale, reordered, off] = selects();
+single.value = 'b';
+multi.options[1].selected = true;
+multi.options[2].selected = true;
+empty.selectedIndex = -1;
+stale.options[1].value = 'B';
+stale.selectedIndex = 1;
+reordered.prepend(reordered.options[1]);
+reordered.value = 'b';
+off.value = 'b';
+frame.contentWindow.location.assign('about:blank?next');
+"#,
+        None,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(loads)",
+        "2",
+        "subsequent child document",
+    )
+    .await;
+    vm.exec("frame.contentWindow.history.back()", None).unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(loads)",
+        "3",
+        "restored form",
+    )
+    .await;
+    vm.drain_ready_page_task_executor_turns_for_setup(&loader, 128)
+        .await
+        .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"JSON.stringify([
+            events, selects().map(s => s.selectedIndex),
+            Array.from(selects()[1].selectedOptions, o => o.text),
+            selects()[0].querySelector('selectedcontent').innerHTML
+        ])"#
+        )
+        .unwrap(),
+        r#"[["a","a"],[1,1,-1,0,1,0],["2","3"],"<span>second</span>"]"#
+    );
+    assert_eq!(
+        vm.eval("selects()[0].form.reset(); selects().map(s => s.selectedIndex).join(',')")
+            .unwrap(),
+        "0,-1,0,0,0,0"
+    );
+}
+
+#[tokio::test]
 async fn top_history_back_routes_to_child_joint_history_entry() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
