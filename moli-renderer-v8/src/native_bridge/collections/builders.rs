@@ -776,7 +776,7 @@ fn native_collection_length<'s>(
     let length = if let Ok((runtime_ptr, descriptor)) =
         live_collection_descriptor_from_object(scope, object)
     {
-        descriptor.resolve(unsafe { &*runtime_ptr }).len()
+        descriptor.len(unsafe { &*runtime_ptr })
     } else {
         get_private_value(scope, object, STATIC_COLLECTION_LENGTH_SLOT)
             .and_then(|value| value.number_value(scope))

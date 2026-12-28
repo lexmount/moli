@@ -765,3 +765,49 @@ fn windowless_parser_preserves_script_start_state_after_clone_and_adoption() {
         "0,0,0,0,1,1,1,1,0,0,0,0,1,1,1,1"
     );
 }
+
+#[test]
+fn oilpan_fragment_children_do_not_number_filtered_text() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+            const box = document.createElement("div");
+            box.innerHTML = "<article>lead<span></span>gap<b></b>end</article>";
+            globalThis.elements = box.firstChild.children;
+            globalThis.nodes = box.firstChild.childNodes;
+        })()"#,
+    )
+    .unwrap();
+    let pending = |vm: &ScriptVm| vm._context_host.borrow().oilpan_number_counts_for_test().1;
+    assert!(pending(&vm) >= 5);
+    // Requesting the collection can publish its owner. Counting and
+    // wrapping the children still leaves all five child IDs unissued.
+    assert_eq!(
+        vm.eval("elements.length === 2 && elements[0] === nodes[1] && elements[1] === nodes[3]")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(pending(&vm), 5);
+    // A named lookup materializes the element handles. The filtered text
+    // siblings must stay on their owner's traced edges until requested by ID.
+    assert_eq!(
+        vm.eval("elements.namedItem('missing') === null").unwrap(),
+        "true"
+    );
+    assert_eq!(pending(&vm), 3);
+    collect_at_boundary(&mut vm);
+    assert_eq!(pending(&vm), 3);
+    assert_eq!(
+        vm.eval(
+            "nodes.length === 5 && nodes[0].data + nodes[2].data + nodes[4].data === 'leadgapend'"
+        )
+        .unwrap(),
+        "true"
+    );
+    // Indexed property queries resolve the actual handles, including text.
+    assert_eq!(
+        vm.eval("0 in nodes && 2 in nodes && 4 in nodes").unwrap(),
+        "true"
+    );
+    assert_eq!(pending(&vm), 0);
+}
