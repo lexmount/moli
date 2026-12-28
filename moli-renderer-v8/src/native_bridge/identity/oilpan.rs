@@ -1243,6 +1243,9 @@ impl PageScriptHost {
     pub(in crate::native_bridge) fn release_oilpan_graph(&mut self) {
         if let Some(mut graph) = self.bridge.identity.oilpan.take() {
             graph.reap(self);
+            // retire_inline_wrappers has restored numeric fields. Keep the
+            // corresponding live IDs available after dropping the graph.
+            graph.restore_inline_reflectors(&mut self.bridge.identity.node_reflectors);
             self.dom_host_mut().leave_node_heap();
             // The snapshot has now issued IDs for all surviving descendants.
             graph.detach_js_edges();

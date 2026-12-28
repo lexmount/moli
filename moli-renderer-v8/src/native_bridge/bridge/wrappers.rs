@@ -119,6 +119,16 @@ impl NativeDomBridge {
         } else {
             None
         };
+        // Inline Node wrappers already have a host-local registration on
+        // the live heap. Only the numeric path needs a second entry.
+        if identity == BridgeWrapperIdentity::Canonical
+            && let BridgeHandle::Node(id) = handle
+            && let Some(wrapper) = self
+                .identity
+                .inline_wrapper(scope, host_ptr, &self.bindings, id)
+        {
+            return Some(wrapper);
+        }
         // A reflector describes the native read source. NewObject declarations
         // can share that descriptor while their JS objects remain independent.
         let (reflector_id, inserted) = self.identity.intern_reflector(&handle);
@@ -134,14 +144,6 @@ impl NativeDomBridge {
         let main_realm = identity == BridgeWrapperIdentity::Canonical
             && Some(scope.get_current_context())
                 == unsafe { &*host_ptr }.page_default_context(scope);
-        if main_realm
-            && let BridgeHandle::Node(id) = handle
-            && let Some(wrapper) =
-                self.identity
-                    .create_inline_wrapper(scope, host_ptr, &self.bindings, id)
-        {
-            return Some(wrapper);
-        }
         let wrapper = self
             .bindings
             .instantiate_wrapper(scope, host_ptr, handle, reflector_id);

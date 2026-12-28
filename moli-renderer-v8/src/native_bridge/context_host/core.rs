@@ -278,6 +278,18 @@ impl PageScriptHost {
         context.set_slot(std::rc::Rc::new(crate::util::MainDefaultWindowContext));
     }
 
+    /// Compare against an already rooted context. A cleared weak handle
+    /// never matches; no second Local needs to be created for the check.
+    #[inline]
+    pub(in crate::native_bridge) fn is_page_default_context(
+        &self,
+        context: v8::Local<'_, v8::Context>,
+    ) -> bool {
+        self.page_default_context
+            .as_ref()
+            .is_some_and(|default| *default == context)
+    }
+
     pub(crate) fn page_default_context<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,

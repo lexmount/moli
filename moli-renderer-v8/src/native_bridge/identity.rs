@@ -795,8 +795,9 @@ pub(super) struct BridgeIdentityStore {
     oilpan: Option<Box<oilpan::Graph>>,
     singleton_lists: Vec<(DomHandle, v8::Weak<v8::Object>)>,
     external_nodes: std::collections::HashSet<DomHandle>,
-    // Registration stays local to the owning host. A numeric field from
-    // another API object cannot manufacture a reflector for an unseen ID.
+    // IDs reserved for snapshots and numeric wrappers. While the graph
+    // owns an inline wrapper, its own wrapped bit is the registration.
+    // Neither source can manufacture an ID in a different host.
     node_reflectors: Vec<u64>,
     reflector_handles: IndexSet<BridgeHandle>,
     live_collections: LiveCollectionStore,
@@ -869,7 +870,12 @@ impl BridgeIdentityStore {
             let slot = &mut self.node_reflectors[word];
             let inserted = *slot & mask == 0;
             *slot |= mask;
-            return (ReflectorId::node(id), inserted);
+            // Related child contexts share the default cache. The first
+            // numeric request can already have an inline wrapper there.
+            return (
+                ReflectorId::node(id),
+                inserted && !self.has_inline_reflector(id),
+            );
         }
         let (index, inserted) = self.reflector_handles.insert_full(handle.clone());
         (ReflectorId::from_index(index), inserted)
@@ -879,10 +885,16 @@ impl BridgeIdentityStore {
         dead.clear_bits(&mut self.node_reflectors);
     }
 
+    fn has_numeric_reflector(&self, id: DomHandle) -> bool {
+        self.node_reflectors
+            .get(id.index() / 64)
+            .is_some_and(|word| word & (1 << (id.index() % 64)) != 0)
+    }
+
     pub(super) fn existing_reflector_id(&self, handle: &BridgeHandle) -> Option<ReflectorId> {
         if let BridgeHandle::Node(id) = *handle {
-            let word = self.node_reflectors.get(id.index() / 64)?;
-            return (word & (1 << (id.index() % 64)) != 0).then(|| ReflectorId::node(id));
+            return (self.has_numeric_reflector(id) || self.has_inline_reflector(id))
+                .then(|| ReflectorId::node(id));
         }
         self.reflector_handles
             .get_index_of(handle)
@@ -1020,11 +1032,6 @@ impl BridgeIdentityStore {
                 && Rc::ptr_eq(&cache, &self.default_world_wrapper_cache)
                 && !crate::util::page_context_is_detached_document(context)
             {
-                if cached
-                    && let Some(key) = graph.bind_child_list(scope, &descriptor, wrapper, &cache)
-                {
-                    return key.into();
-                }
                 graph.bind_node_view(scope, descriptor.root, wrapper, cached)
             } else if self.is_active_isolated_cache(context, &cache) {
                 if cached {

@@ -149,18 +149,44 @@ impl LiveCollectionDescriptor {
     }
 }
 
+impl HeapNode {
+    /// Accessed only on the owner thread in a checked primary world.
+    /// Keep the tracing lock on the JS edge, and use the same read-only
+    /// tree slot protocol as NodeRef::owner_document for the native edge.
+    #[inline]
+    pub(super) fn primary_wrapper<'s>(
+        &self,
+        scope: &v8::PinScope<'s, '_>,
+        host: &PageScriptHost,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let wrapper = self.edges.lock().wrapper.get(scope)?;
+        // SAFETY: This native read cannot reenter JS or edit the tree.
+        let document = unsafe { self.edge(Link::Document).get()? };
+        (document.id == host.dom_host().document_handle()).then_some(wrapper)
+    }
+}
+
 impl PageScriptHost {
     /// Only an active main-world collection can consume wrappers from the
     /// ordinary node edges. Check this once for a read-only selector walk.
     pub(in crate::native_bridge) fn can_read_primary_views(
         &self,
-        scope: &mut v8::PinScope<'_, '_>,
+        scope: &v8::PinScope<'_, '_>,
     ) -> bool {
         let context = scope.get_current_context();
         self.bridge.identity.oilpan.is_some()
-            && !crate::dom_parser::ForeignNodeKey::exists(scope)
-            && self.page_default_context(scope) == Some(context)
+            && self.is_primary_view_realm(scope, context)
             && !crate::util::page_context_is_detached_document(context)
+    }
+
+    /// Callers separately validate the document lifetime and graph.
+    #[inline]
+    pub(super) fn is_primary_view_realm(
+        &self,
+        scope: &v8::PinScope<'_, '_>,
+        context: v8::Local<'_, v8::Context>,
+    ) -> bool {
+        !crate::dom_parser::ForeignNodeKey::exists(scope) && self.is_page_default_context(context)
     }
 
     /// Use only within the primary context checked above. No V8 call that
@@ -171,9 +197,7 @@ impl PageScriptHost {
         scope: &v8::PinScope<'s, '_>,
         node: NodeRef<'_>,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        let record = node.traced::<HeapNode>()?;
-        let wrapper = record.edges.lock().wrapper.get(scope)?;
-        (node.owner_document()?.id() == self.dom_host().document_handle()).then_some(wrapper)
+        node.traced::<HeapNode>()?.primary_wrapper(scope, self)
     }
 
     /// A live member can already have a canonical wrapper in this realm.

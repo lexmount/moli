@@ -75,7 +75,7 @@ pub(in crate::native_bridge::collections) use radio_node_list::*;
 pub(in crate::native_bridge::collections) use shared::*;
 pub(super) use templates::{
     build_collection_wrapper_template, build_live_collection_wrapper_template,
-    build_static_handle_node_list_wrapper_template,
+    build_static_handle_node_list_wrapper_template, new_primary_child_holder,
 };
 
 pub(in crate::native_bridge::collections) fn collection_kind_from_object<'s>(

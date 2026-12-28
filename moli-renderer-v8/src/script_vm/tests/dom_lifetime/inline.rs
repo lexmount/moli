@@ -83,3 +83,221 @@ fn oilpan_inline_wrappers_preserve_native_brands_and_borrowed_reads() {
         "true"
     );
 }
+
+#[test]
+fn oilpan_primary_child_indices_switch_between_links_and_versioned_results() {
+    let mut vm = detached_vm();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const root = document.createElement('div');
+            root.innerHTML = 'a<!--gap-->'.repeat(8) + '<i></i>'.repeat(32);
+            const elements = root.children, nodes = root.childNodes;
+            const first = root.firstElementChild, last = root.lastChild;
+            first.order = 1;
+            last.order = 32;
+            if (elements[0] !== first || elements.item(31) !== last ||
+                nodes.item(16) !== first || nodes[47] !== last ||
+                elements[32] !== undefined || nodes.item(48) !== null) return false;
+            const added = document.createElement('b');
+            const hit = elements.item({valueOf() {
+                root.prepend(added);
+                return 0;
+            }});
+            if (hit !== added || elements[1] !== first || nodes[17] !== first ||
+                nodes[48] !== last || elements[32] !== last) return false;
+            root.replaceChildren(last, first);
+            globalThis.retainedList = elements;
+            return nodes[0] === last && elements.item(1) === first &&
+                elements.item(32) === null && nodes[48] === undefined;
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const list = retainedList;
+            const root = list[0].parentNode;
+            if (list !== root.children || list[0].order !== 32 || list[1].order !== 1)
+                return false;
+            root.replaceChildren();
+            return list.length === 0 && list[0] === undefined && list.item(1) === null;
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn oilpan_child_indices_use_the_holder_and_fall_through_for_absent_members() {
+    let mut vm = detached_vm();
+    let probe = r#"(() => {
+            for (const name of ['children', 'childNodes']) {
+                const root = document.createElement('div');
+                root.innerHTML = '<i id="first"></i><b></b>';
+                const list = root[name], first = root.firstChild;
+                const inherited = Object.create(list), proxy = new Proxy(list, {});
+                if (inherited[0] !== first || proxy[0] !== first ||
+                    Reflect.get(list, '0', root) !== first) return 'holder' + name;
+                const data = Object.getOwnPropertyDescriptor(list, '0');
+                if (!data.enumerable || data.writable || data.value !== first ||
+                    Reflect.defineProperty(list, '0', {value: 7}) ||
+                    Reflect.deleteProperty(list, '0') || Reflect.set(list, '0', 9))
+                    return 'descriptor' + name;
+                if (name === 'children' && list.first !== first) return 'named';
+                if (Object.keys(list).join() !== '0,1' ||
+                    Object.keys(list).join() !== '0,1') return 'keys' + name;
+                let hits = 0;
+                Object.setPrototypeOf(list, Object.create(Object.getPrototypeOf(list), {
+                    2: {get() {
+                        hits++;
+                        root.appendChild(document.createElement('u'));
+                        return this;
+                    }}
+                }));
+                if (list.item(2) !== null || list[2] !== list || hits !== 1 ||
+                    list[2] !== root.lastChild || hits !== 1 ||
+                    Object.keys(list).join() !== '0,1,2') return 'reentry' + name;
+            }
+            return true;
+        })()"#;
+    assert_eq!(vm.eval(probe).unwrap(), "true");
+    let world = vm
+        .create_isolated_world("isolated-child-holders", false)
+        .unwrap();
+    assert_eq!(vm.eval_in_isolated_context(world, probe).unwrap(), "true");
+}
+
+#[test]
+fn oilpan_retained_frame_keeps_both_child_views_and_their_realm() {
+    let mut vm = detached_vm();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const frame = document.createElement('iframe');
+            document.body.appendChild(frame);
+            const doc = frame.contentDocument;
+            doc.body.innerHTML = '<div><i></i><b></b></div>';
+            const root = doc.body.firstChild;
+            const first = root.firstChild, last = root.lastChild;
+            const children = root.children, nodes = root.childNodes;
+            const childProto = frame.contentWindow.HTMLCollection.prototype;
+            globalThis.checkViewFrame = () =>
+                root.children === children && root.childNodes === nodes &&
+                Object.getPrototypeOf(children) === childProto &&
+                children[0] === first && nodes[1] === last &&
+                HTMLCollection.prototype.item.call(children, 1) === last &&
+                NodeList.prototype.item.call(nodes, 0) === first;
+            if (!checkViewFrame()) return false;
+            frame.remove();
+            return checkViewFrame();
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    collect_at_boundary(&mut vm);
+    assert_eq!(vm.eval("checkViewFrame()").unwrap(), "true");
+}
+
+#[test]
+fn oilpan_inline_reflectors_migrate_only_live_ids_on_page_teardown() {
+    let mut vm = detached_vm();
+    vm.eval("void document.body").unwrap();
+    let start = vm._context_host.borrow().dom_host().dom().len();
+    vm.eval(
+        r#"globalThis.survivors = Array.from({length: 521}, (_, i) => {
+            const node = document.createElement("span");
+            node.marker = i;
+            return node;
+        }).filter((_, i) => i === 0 || i === 520); void 0"#,
+    )
+    .unwrap();
+    let first = DomHandle::new(start);
+    let dead = DomHandle::new(start + 256);
+    let last = DomHandle::new(start + 520);
+    {
+        let owner = vm._context_host.borrow();
+        assert_eq!(owner.dom_host().dom().len(), start + 521);
+        for id in [first, last] {
+            assert_eq!(owner.node_reflector_status_for_test(id), (false, true));
+        }
+    }
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm._context_host
+            .borrow()
+            .node_reflector_status_for_test(dead),
+        (false, false)
+    );
+    assert_eq!(
+        vm.eval("survivors[0].marker === 0 && survivors[1].marker === 520")
+            .unwrap(),
+        "true"
+    );
+    vm.close_page_context_resources_for_context_teardown();
+    let owner = vm._context_host.borrow();
+    assert!(!owner.dom_host().has_node_heap());
+    for id in [first, last] {
+        assert_eq!(owner.node_reflector_status_for_test(id), (true, true));
+    }
+    assert_eq!(owner.node_reflector_status_for_test(dead), (false, false));
+}
+
+#[test]
+fn oilpan_numeric_registration_does_not_replace_an_inline_wrapper() {
+    let mut vm = detached_vm();
+    vm.eval("void document.body").unwrap();
+    let start = vm._context_host.borrow().dom_host().dom().len();
+    let id = DomHandle::new(start);
+    vm.eval(
+        r#"globalThis.row = document.body.appendChild(document.createElement('span'));
+           row.marker = 'main'; void 0"#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm._context_host.borrow().node_reflector_status_for_test(id),
+        (false, true)
+    );
+    let world = vm.create_isolated_world("numeric-owner", false).unwrap();
+    assert_eq!(
+        vm.eval_in_isolated_context(
+            world,
+            r#"globalThis.other = document.body.lastChild;
+               const isolated = other.marker === undefined;
+               other.marker = 'isolated'; isolated"#,
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        vm._context_host.borrow().node_reflector_status_for_test(id),
+        (true, true)
+    );
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval_in_isolated_context(
+            world,
+            "document.body.lastChild === other && other.marker === 'isolated'"
+        )
+        .unwrap(),
+        "true"
+    );
+    vm.destroy_isolated_world_context(world);
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval("document.body.lastChild === row && row.marker === 'main'")
+            .unwrap(),
+        "true"
+    );
+    vm.eval("row.remove(); row = null").unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm._context_host.borrow().node_reflector_status_for_test(id),
+        (false, false)
+    );
+}
