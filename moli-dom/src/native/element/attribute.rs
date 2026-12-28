@@ -1,9 +1,11 @@
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
-use super::super::NativeDom;
+use arrayvec::ArrayString;
+use html5ever::{LocalName, Namespace, Prefix};
+
 use super::super::inline_style::{CssInlineStyleDeclarationState, CssomStyleAttribute};
 use super::super::node::{NativeNodeId, NodeData};
-use html5ever::{LocalName, Namespace, Prefix};
+use super::super::{NativeDom, string_value::ThinArcStr};
 
 #[derive(Debug, Clone)]
 pub struct Attribute {
@@ -15,7 +17,9 @@ pub struct Attribute {
 
 #[derive(Debug, Clone)]
 enum AttributeValue {
-    Text(Box<str>),
+    // Eight UTF-8 bytes fit in the original two-word slot on 64-bit targets.
+    Inline(ArrayString<8>),
+    Text(ThinArcStr),
     Style(Arc<InlineStyleAttribute>),
 }
 
@@ -27,7 +31,62 @@ impl AttributeValue {
         if is_style {
             Self::Style(Arc::new(CssomStyleAttribute::from_attribute_text(value)))
         } else {
-            Self::Text(value.into_boxed_str())
+            Self::text(&value, None)
+        }
+    }
+
+    fn text(value: &str, cache: Option<&mut ParserAttributeCache>) -> Self {
+        if let Ok(inline) = ArrayString::from(value) {
+            return Self::Inline(inline);
+        }
+        Self::Text(match cache {
+            Some(cache) => cache.text(value),
+            None => ThinArcStr::from(value),
+        })
+    }
+}
+
+/// A short-lived pool for repeated attribute text in one parser stream.
+/// The DOM retains only the values used by its attributes.
+#[derive(Debug, Default)]
+pub(in crate::native) struct ParserAttributeCache {
+    values: HashSet<ThinArcStr>,
+}
+
+impl ParserAttributeCache {
+    // Limit retained payload to 4 KiB per stream, even for unique user data.
+    const MAX_VALUES: usize = 64;
+    const MAX_BYTES: usize = 64;
+
+    fn text(&mut self, value: &str) -> ThinArcStr {
+        if value.len() > Self::MAX_BYTES {
+            return ThinArcStr::from(value);
+        }
+        if let Some(shared) = self.values.get(value) {
+            return shared.clone();
+        }
+        let shared = ThinArcStr::from(value);
+        if self.values.len() < Self::MAX_VALUES {
+            self.values.insert(shared.clone());
+        }
+        shared
+    }
+
+    pub fn convert(&mut self, attribute: html5ever::Attribute) -> Attribute {
+        let html5ever::QualName { local, ns, prefix } = attribute.name;
+        let value = if ns.is_empty()
+            && local == html5ever::local_name!("style")
+            && prefix.as_deref().is_none_or(str::is_empty)
+        {
+            AttributeValue::new(attribute.value.to_string(), true)
+        } else {
+            AttributeValue::text(&attribute.value, Some(self))
+        };
+        Attribute {
+            local_name: local,
+            namespace: ns,
+            prefix,
+            value,
         }
     }
 }
@@ -105,7 +164,8 @@ impl Attribute {
 
     pub fn value(&self) -> &str {
         match &self.value {
-            AttributeValue::Text(value) => value,
+            AttributeValue::Inline(value) => value,
+            AttributeValue::Text(value) => value.as_ref(),
             AttributeValue::Style(value) => value.serialized(),
         }
     }
@@ -114,14 +174,14 @@ impl Attribute {
     pub fn shared_style_value(&self) -> Option<Arc<InlineStyleAttribute>> {
         match &self.value {
             AttributeValue::Style(value) => Some(Arc::clone(value)),
-            AttributeValue::Text(_) => None,
+            AttributeValue::Text(_) | AttributeValue::Inline(_) => None,
         }
     }
 
     pub fn cssom_style(&self) -> Option<&CssomStyleAttribute> {
         match &self.value {
             AttributeValue::Style(value) => Some(value),
-            AttributeValue::Text(_) => None,
+            AttributeValue::Text(_) | AttributeValue::Inline(_) => None,
         }
     }
 
@@ -227,4 +287,41 @@ fn append_normalized_text(text: &str, out: &mut String, pending_space: &mut bool
 
 pub(super) fn split_class_names(value: &str) -> Vec<&str> {
     value.split_ascii_whitespace().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_attribute_text_is_inline_at_utf8_byte_boundaries() {
+        let mut cache = ParserAttributeCache::default();
+        for value in ["", "checked", "abcdefgh", "éééé"] {
+            let AttributeValue::Inline(inline) = AttributeValue::text(value, Some(&mut cache))
+            else {
+                panic!("short value was not inline");
+            };
+            assert_eq!(inline.as_str(), value);
+        }
+        assert!(cache.values.is_empty());
+        let AttributeValue::Text(shared) = AttributeValue::text("éééé!", Some(&mut cache))
+        else {
+            panic!("expected shared text");
+        };
+        assert_eq!(shared.as_ref(), "éééé!");
+        assert_eq!(cache.values.len(), 1);
+    }
+
+    #[test]
+    fn parser_attribute_cache_is_bounded_and_keeps_hot_entries() {
+        let mut cache = ParserAttributeCache::default();
+        let first = cache.text("first-value");
+        let long = "x".repeat(ParserAttributeCache::MAX_BYTES + 1);
+        assert!(!cache.text(&long).ptr_eq(&cache.text(&long)));
+        for i in 0..ParserAttributeCache::MAX_VALUES * 2 {
+            cache.text(&format!("value-number-{i}"));
+        }
+        assert_eq!(cache.values.len(), ParserAttributeCache::MAX_VALUES);
+        assert!(first.ptr_eq(&cache.text("first-value")));
+    }
 }

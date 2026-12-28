@@ -8,6 +8,7 @@ edition = "2024"
 test-support = []
 
 [dependencies]
+arrayvec = "0.7.6"
 hashbrown = { version = "0.17.1", default-features = false }
 html5ever = "0.40"
 icu_properties = { version = "2.3", default-features = false, features = ["compiled_data"] }

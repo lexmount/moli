@@ -5347,6 +5347,7 @@ dependencies = [
 name = "moli-dom"
 version = "0.1.0"
 dependencies = [
+ "arrayvec",
  "hashbrown 0.17.1",
  "html5ever",
  "icu_properties",
