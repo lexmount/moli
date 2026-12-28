@@ -19,6 +19,7 @@ mod text_boundaries;
 mod text_control_selection;
 mod touch_tap;
 mod wheel;
+use crate::native_bridge::document::is_plaintext_editing_host;
 use crate::native_bridge::element::InputSurfaceHit;
 use boundary::update_mouse_boundary;
 use document_selection::DocumentMouseSelection;
@@ -3251,13 +3252,16 @@ impl ScriptVm {
                 {
                     return Ok(outcome);
                 }
-                if is_character_phase && contenteditable_editing_host(runtime, handle).is_some() {
+                if is_character_phase
+                    && let Some(editing_host) = contenteditable_editing_host(runtime, handle)
+                {
+                    let plaintext = is_plaintext_editing_host(runtime, editing_host);
                     return Ok(input_dispatch_outcome(perform_text_input(
                         scope,
                         runtime_ptr,
                         handle,
                         "\n",
-                        if shift {
+                        if shift || plaintext {
                             TextEditInputType::InsertLineBreak
                         } else {
                             TextEditInputType::InsertParagraph
