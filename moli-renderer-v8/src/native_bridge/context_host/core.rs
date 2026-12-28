@@ -568,6 +568,7 @@ impl PageScriptHost {
             ),
             next_image_decode_id: 1,
             pending_image_decode_requests: HashMap::new(),
+            crash_reports: HashMap::new(),
             retired_image_decode_requests: HashMap::new(),
             resource_timing_buffers: SharedResourceTimingBufferRegistry::new(),
             pending_font_face_loads: HashMap::new(),

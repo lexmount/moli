@@ -26,6 +26,7 @@ mod payment_request;
 #[cfg(feature = "devtools")]
 pub(crate) use close_watchers::process_close_watchers;
 mod constructors;
+pub(crate) mod crash_report;
 mod crypto;
 mod css_fontface_runtime;
 #[cfg(test)]

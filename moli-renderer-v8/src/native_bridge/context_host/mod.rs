@@ -1121,6 +1121,10 @@ pub(crate) struct PageScriptHost {
     resource_timing_buffers: SharedResourceTimingBufferRegistry,
     pending_font_face_loads: HashMap<u64, font_face_loads::PendingFontFaceLoad>,
     next_webcrypto_task_id: crate::page_task_queue::RendererPageWebCryptoTaskId,
+    pub(crate) crash_reports: HashMap<
+        RuntimeObservableContextToken,
+        crate::context_bootstrap::crash_report::CrashReportBuffer,
+    >,
     #[cfg(feature = "audio-ext")]
     pub(crate) window_audio: HashMap<
         RuntimeObservableContextToken,
