@@ -211,3 +211,8 @@ fn script_insertion_owners() {
 fn media_handler_accessors() {
     check_cases(include_str!("media_handler_accessors.js"), 120);
 }
+
+#[test]
+fn canvas_shadow_pixels() {
+    check_cases(include_str!("canvas_shadow_pixels.js"), 16);
+}
