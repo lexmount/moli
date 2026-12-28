@@ -255,6 +255,134 @@ fn eval_can_dump_html_without_a_serializable_return_value() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn eval_logs_the_original_request_and_final_response_only_when_enabled() -> Result<()> {
+    use super::subprocess::{PROCESS_WATCHDOG, run_command_with_process_timeout};
+    use axum::{
+        Router,
+        http::StatusCode,
+        response::{Html, Redirect},
+        routing::{get, post},
+    };
+
+    let app = Router::new()
+        .route(
+            "/form",
+            get(|| async {
+                Html(
+                    r#"<!doctype html><form action="/submit?hidden=1" method="post">
+                <input name="name" value="private-body"><button>Go</button></form>"#,
+                )
+            }),
+        )
+        .route(
+            "/submit",
+            post(|| async { Redirect::to("/done?hidden=2#private-fragment") }),
+        )
+        .route(
+            "/done",
+            get(|| async { Html("<!doctype html><p>Done</p>") }),
+        )
+        .route(
+            "/direct",
+            post(|| async { (StatusCode::CREATED, Html("<p>Created</p>")) }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    // Run the binary so each invocation installs its own real tracing filter.
+    let run = |args: &[&str]| -> Result<_> {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_moli"));
+        command
+            .args(["fetch", "--http-no-proxy", "*"])
+            .args(args)
+            .arg(format!("{base}/form"));
+        let output = run_command_with_process_timeout(command, PROCESS_WATCHDOG)?;
+        let stderr = clean_output(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        Ok((output.stdout, stderr))
+    };
+    let click = "document.querySelector('button').click(); 'ok'";
+    let (stdout, stderr) = run(&["--eval", click, "--log-level", "warn"])?;
+    assert_eq!(stdout, b"ok\n");
+    assert!(stderr.contains("WARN"), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "method=POST requested_url={base}/submit final_url={base}/done status=200"
+        )),
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("method=POST").count(), 1, "{stderr}");
+    assert!(
+        !stderr.contains("hidden") && !stderr.contains("private"),
+        "{stderr}"
+    );
+
+    let path = unique_temp_file_path("eval-log", "submit.js")?;
+    std::fs::write(
+        &path,
+        format!("document.forms[0].action='/direct'; {click}"),
+    )?;
+    let (stdout, stderr) = run(&[
+        "--eval-file",
+        path.to_str().unwrap(),
+        "--dump",
+        "markdown",
+        "--log-level",
+        "info",
+        "--log-filter-scopes",
+        "event, navigation",
+    ])?;
+    std::fs::remove_file(path)?;
+    assert_eq!(stdout, b"Created");
+    assert!(stderr.contains("INFO"), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "method=POST requested_url={base}/direct final_url={base}/direct status=201"
+        )),
+        "{stderr}"
+    );
+
+    let (stdout, stderr) = run(&["--eval", click, "--dump", "markdown", "--log-level", "warn"])?;
+    assert_eq!(stdout, b"Done");
+    assert!(stderr.is_empty(), "{stderr}");
+    for options in [
+        &[][..],
+        &["--log-level", "error"],
+        &["--log-level", "warn", "--log-filter-scopes", "event"],
+    ] {
+        let (stdout, stderr) = run(&[&["--eval", click][..], options].concat())?;
+        assert_eq!(stdout, b"ok\n");
+        assert!(stderr.is_empty(), "{stderr}");
+    }
+    // A reload has identical URLs but does perform a document request.
+    let (_, stderr) = run(&[
+        "--eval",
+        "location.replace('/form'); 'ok'",
+        "--log-level",
+        "info",
+        "--log-filter-scopes",
+        "http",
+    ])?;
+    assert!(
+        stderr.contains(&format!(
+            "method=GET requested_url={base}/form final_url={base}/form status=200"
+        )),
+        "{stderr}"
+    );
+    let (_, stderr) = run(&[
+        "--eval",
+        "location.hash='fragment'; fetch('/done').then(() => 'ok')",
+        "--log-level",
+        "info",
+        "--log-filter-scopes",
+        "navigation",
+    ])?;
+    assert!(stderr.is_empty(), "{stderr}");
+    server.abort();
+    Ok(())
+}
+
 #[test]
 fn eval_submits_forms_once_and_keeps_the_original_value_without_dump() -> Result<()> {
     use axum::{

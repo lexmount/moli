@@ -40,7 +40,10 @@ pub async fn run_from_env() -> Result<()> {
 /// Pipe endpoints must already be owned by the caller.
 pub async fn run_with_transport(cli: Cli, transport: ServeTransport) -> Result<()> {
     let config = AppConfig::from_cli(&cli).context("failed to build app configuration")?;
-    crate::telemetry::init(&config.log_filter);
+    crate::telemetry::init_with_scopes(
+        &config.log_filter,
+        config.fetch.log_filter_scopes.as_deref(),
+    );
     let mut stdout = std::io::stdout();
     match transport {
         ServeTransport::Tcp => run_cli_with_config(cli, config, &mut stdout).await,

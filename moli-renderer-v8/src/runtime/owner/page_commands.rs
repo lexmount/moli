@@ -1086,7 +1086,13 @@ impl RendererOwnerHandle {
         )
         .await;
         match step {
-            Ok(LocationNavigationStep::Load(request)) => {
+            Ok(LocationNavigationStep::Load(mut request)) => {
+                if let LivePagePendingNavigationCompletion::ReplyWithSnapshot { reply, .. } =
+                    &completion
+                    && let RendererPageReply::RuntimeEvaluationResult(result) = reply.as_ref()
+                {
+                    request.evaluation = Some(result.mode);
+                }
                 let key = entry.start_location_navigation(
                     token,
                     request,

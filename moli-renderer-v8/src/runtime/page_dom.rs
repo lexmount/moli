@@ -774,7 +774,7 @@ impl PageVm {
         )? {
             RuntimeEvaluateOutcome::Complete(payload) => {
                 Ok(PageVmRuntimeExpressionAwaitAdvance::Completed {
-                    payload: RendererRuntimeEvaluationResult::from_protocol_payload(payload),
+                    payload: RendererRuntimeEvaluationResult::new(payload, result_mode),
                 })
             }
             RuntimeEvaluateOutcome::Pending(pending_call) => {
