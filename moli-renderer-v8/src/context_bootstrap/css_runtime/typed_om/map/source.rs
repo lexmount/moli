@@ -1,8 +1,7 @@
 use super::*;
 use crate::context_bootstrap::css_stylesheet_runtime as rules;
-use crate::native_bridge::element::{self, StyleMapEntries, StyleMapValue};
+use crate::native_bridge::element::{self, StyleMapEntries};
 use moli_css_parse::CssDeclarationBlock;
-use std::ops::ControlFlow;
 use style::moli_declaration_block::CssomDeclaration;
 
 #[derive(Clone, Copy)]
@@ -34,27 +33,26 @@ impl<'s> MapSource<'s> {
         )
     }
 
-    pub(super) fn values(
+    pub(super) fn values<V: StyleMapValues>(
         self,
         scope: &mut v8::PinScope<'s, '_>,
         property: &StyleMapProperty,
-        selection: MapValueSelection,
-    ) -> Option<Vec<StyleMapValue>> {
+    ) -> Option<V> {
         match self {
-            Self::Computed(style) => {
-                computed_style_map_values_from_object(scope, style, property, selection)
-            }
+            Self::Computed(style) => computed_style_map_values_from_object(scope, style, property),
             Self::Declared(owner) => owner.read(scope, |block| {
                 let id = &property.id;
                 block.with_declarations(|decls| {
                     if let Some(decl) = decls.cssom_declaration(id) {
-                        return snapshot(decls, decl, selection);
+                        return snapshot(decls, decl);
                     }
-                    id.as_shorthand()
-                        .ok()
-                        .and_then(|shorthand| decls.shorthand_style_value(shorthand))
-                        .into_iter()
-                        .collect()
+                    let mut items = V::default();
+                    if let Ok(id) = id.as_shorthand()
+                        && let Some(value) = decls.shorthand_style_value(id)
+                    {
+                        let _ = items.accept(value);
+                    }
+                    items
                 })
             }),
         }
@@ -100,7 +98,7 @@ impl<'s> MapSource<'s> {
                 block.with_declarations(|decls| {
                     (0..decls.cssom_len())
                         .filter_map(|i| decls.cssom_declaration_at(i))
-                        .map(|decl| (decl.name(), snapshot(decls, decl, MapValueSelection::All)))
+                        .map(|decl| (decl.name(), snapshot(decls, decl)))
                         .collect()
                 })
             }),
@@ -108,19 +106,12 @@ impl<'s> MapSource<'s> {
     }
 }
 
-fn snapshot(
+fn snapshot<V: StyleMapValues>(
     decls: &style::properties::PropertyDeclarationBlock,
     decl: CssomDeclaration<'_>,
-    selection: MapValueSelection,
-) -> Vec<StyleMapValue> {
-    let mut items = Vec::new();
-    let _ = decl.visit_style_values(decls, &mut |value| {
-        items.push(value);
-        match selection {
-            MapValueSelection::First => ControlFlow::Break(()),
-            MapValueSelection::All => ControlFlow::Continue(()),
-        }
-    });
+) -> V {
+    let mut items = V::default();
+    let _ = decl.visit_style_values(decls, &mut |value| items.accept(value));
     items
 }
 

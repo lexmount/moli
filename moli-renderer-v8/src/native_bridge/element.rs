@@ -672,7 +672,7 @@ pub(super) use state_callbacks::{
     bridge_set_input_value_callback, bridge_set_selected_state_callback,
 };
 pub(crate) use styles::{
-    MapValueSelection, StyleMapEntries, StyleMapValue, computed_style_map_entries_from_object,
+    StyleMapEntries, StyleMapValue, StyleMapValues, computed_style_map_entries_from_object,
     computed_style_map_has_from_object, computed_style_map_size_from_object,
     computed_style_map_values_from_object, computed_style_property_names_from_object,
     edit_inline_style_declaration, is_live_style_declaration_object,
