@@ -158,6 +158,7 @@ pub(super) fn build_fragment(key: u64, root: DomHandle, build: &mut FragmentBuil
                 edit,
                 parent,
                 pending_owner: None,
+                recount: std::cell::Cell::new(false),
             });
         })
     });
@@ -169,6 +170,9 @@ struct OpenElement<'a> {
     // The nearest numbered ancestor while extending a pending branch.
     // A snapshot can also have promoted the current parent itself.
     pending_owner: Option<DomHandle>,
+    // An interrupted path may be counted before its end tags arrive.
+    // Recompute from actual children on every later close in that case.
+    recount: std::cell::Cell<bool>,
 }
 
 impl Drop for OpenElement<'_> {
@@ -241,6 +245,7 @@ impl OpenElement<'_> {
 
 impl FragmentCursor for OpenElement<'_> {
     fn prepare_snapshot(&self) {
+        self.recount.set(true);
         // SAFETY: The open path belongs to the rooted staging tree. No
         // writes to traced fields, allocations or JS during this walk.
         let mut cursor = Some(unsafe { self.parent.as_ref() });
@@ -289,6 +294,11 @@ impl FragmentCursor for OpenElement<'_> {
                     let previous = links.previous;
                     drop(arena);
                     self.pending_owner = Some(anchor);
+                    if !descend && !self.recount.get() {
+                        // SAFETY: The staging tree still owns this open
+                        // parent. Text and void nodes close immediately.
+                        unsafe { self.parent.as_ref() }.include_branch(1);
+                    }
                     self.link_new(child, previous, descend);
                     return;
                 }
@@ -323,14 +333,19 @@ impl FragmentCursor for OpenElement<'_> {
         // SAFETY: Only strong parent edges of this rooted staging tree
         // are read. Neither payload mutation nor allocation is possible.
         let current = unsafe { self.parent.as_ref() };
+        let parent = unsafe { UnsafePtr::new(current.edge(Link::Parent)) }.expect("open element");
         if current.id.get().is_some() {
             // Returning from another owner's subtree. The next pending
             // child, if any, must use the enclosing branch's owner.
             self.pending_owner = None;
-        } else {
+        } else if self.recount.get() {
             current.close_branch();
+        } else {
+            // SAFETY: The same rooted tree owns both endpoints. The
+            // completed branch includes all its pending children.
+            unsafe { parent.as_ref() }.include_branch(current.pending_size.get());
         }
-        self.parent = unsafe { UnsafePtr::new(current.edge(Link::Parent)) }.expect("open element");
+        self.parent = parent;
     }
 }
 

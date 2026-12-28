@@ -53,9 +53,21 @@ impl HeapNode {
         }
     }
 
-    /// Closed children know their whole size. Each direct child is visited
-    /// once on a normal parse. Repeating this for an interrupted open path
-    /// is idempotent. Numbered children account for their own branches.
+    /// On a normal parse, account for each closed child directly. A
+    /// numbered parent already has its count in the weak owner index.
+    pub(super) fn include_branch(&self, size: u16) {
+        if self.id.get().is_none() {
+            let total = self
+                .pending_size
+                .get()
+                .checked_add(size)
+                .expect("bounded group");
+            self.pending_size.set(total);
+        }
+    }
+
+    /// Repeating this for an interrupted open path is idempotent.
+    /// Numbered children account for their own branches.
     pub(super) fn close_branch(&self) {
         debug_assert!(self.id.get().is_none());
         let mut size = 1u16;
