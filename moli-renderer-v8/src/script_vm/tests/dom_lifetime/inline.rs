@@ -203,3 +203,101 @@ fn oilpan_retained_frame_keeps_both_child_views_and_their_realm() {
     collect_at_boundary(&mut vm);
     assert_eq!(vm.eval("checkViewFrame()").unwrap(), "true");
 }
+
+#[test]
+fn oilpan_inline_reflectors_migrate_only_live_ids_on_page_teardown() {
+    let mut vm = detached_vm();
+    vm.eval("void document.body").unwrap();
+    let start = vm._context_host.borrow().dom_host().dom().len();
+    vm.eval(
+        r#"globalThis.survivors = Array.from({length: 521}, (_, i) => {
+            const node = document.createElement("span");
+            node.marker = i;
+            return node;
+        }).filter((_, i) => i === 0 || i === 520); void 0"#,
+    )
+    .unwrap();
+    let first = DomHandle::new(start);
+    let dead = DomHandle::new(start + 256);
+    let last = DomHandle::new(start + 520);
+    {
+        let owner = vm._context_host.borrow();
+        assert_eq!(owner.dom_host().dom().len(), start + 521);
+        for id in [first, last] {
+            assert_eq!(owner.node_reflector_status_for_test(id), (false, true));
+        }
+    }
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm._context_host
+            .borrow()
+            .node_reflector_status_for_test(dead),
+        (false, false)
+    );
+    assert_eq!(
+        vm.eval("survivors[0].marker === 0 && survivors[1].marker === 520")
+            .unwrap(),
+        "true"
+    );
+    vm.close_page_context_resources_for_context_teardown();
+    let owner = vm._context_host.borrow();
+    assert!(!owner.dom_host().has_node_heap());
+    for id in [first, last] {
+        assert_eq!(owner.node_reflector_status_for_test(id), (true, true));
+    }
+    assert_eq!(owner.node_reflector_status_for_test(dead), (false, false));
+}
+
+#[test]
+fn oilpan_numeric_registration_does_not_replace_an_inline_wrapper() {
+    let mut vm = detached_vm();
+    vm.eval("void document.body").unwrap();
+    let start = vm._context_host.borrow().dom_host().dom().len();
+    let id = DomHandle::new(start);
+    vm.eval(
+        r#"globalThis.row = document.body.appendChild(document.createElement('span'));
+           row.marker = 'main'; void 0"#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm._context_host.borrow().node_reflector_status_for_test(id),
+        (false, true)
+    );
+    let world = vm.create_isolated_world("numeric-owner", false).unwrap();
+    assert_eq!(
+        vm.eval_in_isolated_context(
+            world,
+            r#"globalThis.other = document.body.lastChild;
+               const isolated = other.marker === undefined;
+               other.marker = 'isolated'; isolated"#,
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        vm._context_host.borrow().node_reflector_status_for_test(id),
+        (true, true)
+    );
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval_in_isolated_context(
+            world,
+            "document.body.lastChild === other && other.marker === 'isolated'"
+        )
+        .unwrap(),
+        "true"
+    );
+    vm.destroy_isolated_world_context(world);
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval("document.body.lastChild === row && row.marker === 'main'")
+            .unwrap(),
+        "true"
+    );
+    vm.eval("row.remove(); row = null").unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm._context_host.borrow().node_reflector_status_for_test(id),
+        (false, false)
+    );
+}

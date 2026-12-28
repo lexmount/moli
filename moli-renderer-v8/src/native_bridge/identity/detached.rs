@@ -144,7 +144,9 @@ impl PageScriptHost {
         object: v8::Local<'_, v8::Object>,
     ) {
         let identity = &self.bridge.identity;
-        if document != self.dom_host().document_handle()
+        // Only the legacy weak-cache collector needs leaf enrollment.
+        if identity.traces_dom_nodes()
+            || document != self.dom_host().document_handle()
             || object.get_creation_context(scope) != self.page_default_context(scope)
             || !self.dom_host().is_detached_element_leaf(node)
         {

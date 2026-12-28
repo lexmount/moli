@@ -10,6 +10,16 @@ pub(in crate::native_bridge::identity) struct InlineWrappers {
     realm: Option<NonZeroU64>,
 }
 
+impl Arena {
+    fn wrapped(&self, id: DomHandle) -> bool {
+        let Some(Some(block)) = self.blocks.get(id.index() / PAGE) else {
+            return false;
+        };
+        let (word, mask) = bit(id);
+        block.wrapped[word] & block.live[word] & mask != 0
+    }
+}
+
 impl InlineWrappers {
     pub(super) fn get<'s>(
         &self,
@@ -18,9 +28,7 @@ impl InlineWrappers {
     ) -> Option<v8::Local<'s, v8::Object>> {
         let owner = self.owner.upgrade()?;
         let arena = owner.borrow();
-        let block = arena.blocks.get(id.index() / PAGE)?.as_ref()?;
-        let (word, mask) = bit(id);
-        if block.wrapped[word] & block.live[word] & mask == 0 {
+        if !arena.wrapped(id) {
             return None;
         }
         let node = arena.lookup(id)?;
@@ -142,6 +150,26 @@ impl BridgeContextWrapperCache {
 }
 
 impl Graph {
+    // Run only at teardown, after clearing dead weak slots. Preserve IDs
+    // already registered by another realm, including on the same page.
+    pub(super) fn restore_inline_reflectors(&self, registered: &mut Vec<u64>) {
+        let arena = self.arena.borrow();
+        for &page in &arena.active_pages {
+            let block = arena.blocks[page].as_ref().expect("active index page");
+            for (word, &wrapped) in block.wrapped.iter().enumerate() {
+                let survivors = wrapped & block.live[word];
+                if survivors == 0 {
+                    continue;
+                }
+                let offset = page * block.wrapped.len() + word;
+                if registered.len() <= offset {
+                    registered.resize(offset + 1, 0);
+                }
+                registered[offset] |= survivors;
+            }
+        }
+    }
+
     pub(super) fn bind_record(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -209,10 +237,18 @@ impl Graph {
 }
 
 impl BridgeIdentityStore {
-    /// The caller has already checked this world's canonical cache.
-    /// Resolve and protect the native node only once, then use the same
-    /// record to publish the two directions of the JS binding.
-    pub(in crate::native_bridge) fn create_inline_wrapper<'s>(
+    pub(in crate::native_bridge::identity) fn has_inline_reflector(&self, id: DomHandle) -> bool {
+        self.oilpan.as_ref().is_some_and(|graph| {
+            let arena = graph.arena.borrow();
+            // A weak slot can be cleared before the next batch reap.
+            arena.wrapped(id) && arena.lookup(id).is_some()
+        })
+    }
+
+    /// Reuse the same protected record on a hit and a miss. A numeric
+    /// registration may refer to an earlier wrapper in any shared realm,
+    /// so let the full cache path resolve it before creating another.
+    pub(in crate::native_bridge) fn inline_wrapper<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
         runtime: *mut PageScriptHost,
@@ -220,6 +256,9 @@ impl BridgeIdentityStore {
         id: DomHandle,
     ) -> Option<v8::Local<'s, v8::Object>> {
         let graph = self.oilpan.as_ref()?;
+        if self.has_numeric_reflector(id) {
+            return None;
+        }
         let context = scope.get_current_context();
         let cache = context.get_slot::<RefCell<BridgeContextWrapperCache>>()?;
         if !Rc::ptr_eq(&cache, &self.default_world_wrapper_cache)
@@ -227,7 +266,20 @@ impl BridgeIdentityStore {
         {
             return None;
         }
-        let node = graph.arena.borrow_mut().resolve(id)?;
+        let (node, wrapped) = {
+            let mut arena = graph.arena.borrow_mut();
+            (arena.resolve(id)?, arena.wrapped(id))
+        };
+        if wrapped {
+            // SAFETY: resolve protects the record. Get a Local before
+            // releasing the edge lock. No JS entry or arena borrow here.
+            return unsafe { node.as_ref() }.edges.lock().wrapper.get(scope);
+        }
+        // Child realms can reuse an inline wrapper from the shared cache,
+        // but only the page's default context may create one.
+        if Some(context) != unsafe { &*runtime }.page_default_context(scope) {
+            return None;
+        }
         let template = {
             // SAFETY: The caller validated the current owning context.
             // Resolve protects the node. Only the template (owned by the
@@ -253,6 +305,17 @@ impl BridgeIdentityStore {
         let id = unsafe { node.as_ref().id };
         graph.pin_member(id);
         Some(id)
+    }
+}
+
+#[cfg(test)]
+impl PageScriptHost {
+    pub(crate) fn node_reflector_status_for_test(&self, id: DomHandle) -> (bool, bool) {
+        let store = &self.bridge.identity;
+        (
+            store.has_numeric_reflector(id),
+            store.bridge_handle(ReflectorId::node(id)) == Some(BridgeHandle::Node(id)),
+        )
     }
 }
 
