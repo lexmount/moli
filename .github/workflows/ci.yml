@@ -250,6 +250,9 @@ jobs:
           cargo build --locked --release -p moli
           target/release/moli fetch --lazy --eval 'document.querySelectorAll("p").length' \
             'data:text/html,%3Cp%3Eok%3C/p%3E' | tr -d '\r' | grep -Fx 1
+      - name: Check macOS CLI exports before stripping
+        if: runner.os == 'macOS'
+        run: test "$(xcrun nm -gUj target/release/moli)" = __mh_execute_header
 
   windows-persistent-storage:
     name: Windows persistent storage
