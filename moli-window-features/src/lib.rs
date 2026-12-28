@@ -122,13 +122,15 @@ impl WindowOpenFeatures {
         if features.noreferrer {
             features.noopener = true;
         }
-        features.is_popup = explicit_popup.unwrap_or(
-            !features.tool_bar
-                || !features.menu_bar
-                || !features.scrollbars
-                || !features.status_bar
-                || !features.resizable,
-        );
+        // A split request falls back to a tab unless popup is explicit.
+        // Position and size hints alone still use the legacy heuristic.
+        let legacy_popup = !features.tool_bar
+            || !features.menu_bar
+            || !features.scrollbars
+            || !features.status_bar
+            || !features.resizable;
+        features.is_popup =
+            explicit_popup.unwrap_or_else(|| legacy_popup && !tokenized.boolean("split"));
         features
     }
 
@@ -316,6 +318,25 @@ mod tests {
             ["left=0", "top=-5", "width=0", "height=240"],
         );
         assert!(features.is_popup());
+    }
+
+    #[test]
+    fn split_requests_use_the_explicit_popup_fallback() {
+        for (input, popup) in [
+            ("split", false),
+            ("split=no,SpLiT=YES,width=400,resizable=no", false),
+            ("split,split=0", true),
+            ("splitposition=left,splitsize=30", true),
+            ("popup,split", true),
+            ("split,popup=0", false),
+            ("split,popup,location,menubar,scrollbars,status", true),
+        ] {
+            assert_eq!(
+                WindowOpenFeatures::parse(input).is_popup(),
+                popup,
+                "{input}"
+            );
+        }
     }
 
     #[test]
