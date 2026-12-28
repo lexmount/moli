@@ -275,6 +275,14 @@ and `post_us` includes the second retirement pass. The inspector may
 finish asynchronously. Compare these fields with the full round trip in
 `wall_ms`. The three intervals only cover work inside the host callback.
 
+On builds with `DOM_INDEX`, compare `allocated` (physical allocations)
+with `id_high_water` (the end of the issued ID space, including imported
+holes). `late_issued` counts IDs first requested after creation.
+`slot_bytes` and `node_bytes` measure one index slot and the Rust heap
+record. They exclude page headers, separate allocations and GC overhead.
+These columns stay blank for older builds. Compare deltas within each
+process and use the live count and page count to verify reclamation.
+
 Scheduled maintenance can occur between CDP requests. Builds that emit
 `DOM_MAINTENANCE_GC` and `DOM_MAINTENANCE_ALLOC` record those pairs in
 `maintenance.csv` when present. The `after_request` column counts preceding

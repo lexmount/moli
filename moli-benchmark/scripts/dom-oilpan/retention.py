@@ -28,9 +28,10 @@ def workload():
     return field.replace(creation, creation + " if (kept) kept.push(root);")
 
 
-NATIVE_RECORD = re.compile(r"DOM_(MAINTENANCE_)?(GC|ALLOC),")
+NATIVE_RECORD = re.compile(r"DOM_(MAINTENANCE_)?(GC|INDEX|ALLOC),")
 NATIVE_FIELDS = {
     "GC": "dom_len live bound dead retired pre_us dispatch_us post_us".split(),
+    "INDEX": "index_allocated id_high_water late_issued slot_bytes node_bytes".split(),
     "ALLOC": "immediate allocated writes blocks".split(),
 }
 
@@ -53,9 +54,18 @@ def native_stats(logs):
             pending = (scheduled, fields)
             continue
         if pending is None or pending[0] != scheduled:
-            raise ValueError("unmatched DOM allocation counters")
+            raise ValueError(f"unmatched DOM {event} counters")
         stage = pending[1]
+        if event == "INDEX":
+            if "index_allocated" in stage:
+                raise ValueError("duplicate DOM index counters")
+            if not 0 <= fields["late_issued"] <= fields["id_high_water"]:
+                raise ValueError("inconsistent deferred ID counters")
+            stage.update(fields)
+            continue
         pending = None
+        if stage.pop("index_allocated", fields["allocated"]) != fields["allocated"]:
+            raise ValueError("allocation count changed during the DOM index sample")
         if stage["live"] + stage["retired"] != fields["allocated"]:
             raise ValueError("inconsistent Oilpan node counters")
         if scheduled:
@@ -179,14 +189,16 @@ async def main():
                         )
                         print(trial + 1, *key, round(values["gc1_ms"], 2), flush=True)
     if stages:
-        scheduled_fields = [
-            "engine", "batches", "mode", "trial", "after_request",
-            *NATIVE_FIELDS["GC"], *NATIVE_FIELDS["ALLOC"],
-        ]
-        for name, rows, columns in (
-            ("native", stages, list(stages[0])),
-            ("maintenance", maintenance, scheduled_fields),
+        # Mixed runs can begin with an older binary that omits INDEX.
+        # Keep those fields blank, distinct from an observed zero.
+        for name, rows, positions in (
+            ("native", stages, ["wall_ms", "request"]),
+            ("maintenance", maintenance, ["after_request"]),
         ):
+            columns = [
+                "engine", "batches", "mode", "trial", *positions,
+                *NATIVE_FIELDS["GC"], *NATIVE_FIELDS["ALLOC"], *NATIVE_FIELDS["INDEX"][1:],
+            ]
             with (args.out / f"{name}.csv").open("w", newline="") as dst:
                 writer = csv.DictWriter(dst, fieldnames=columns)
                 writer.writeheader()
