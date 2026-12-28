@@ -2498,8 +2498,6 @@ url/a-element.html?exclude=(file|javascript|mailto)
 viewport/viewport-segments.html
 wasm/core/memory64/table64.wast.js.html
 wasm/jsapi/proto-from-ctor-realm.html
-web-based-payment-handler/can-make-payment-event-constructor.https.serviceworker.html
-web-based-payment-handler/payment-request-event-constructor.https.serviceworker.html
 webcodecs/videoFrame-canvasImageSource.html
 webidl/ecmascript-binding/constructors.html
 webrtc-identity/RTCPeerConnection-constructor.html
