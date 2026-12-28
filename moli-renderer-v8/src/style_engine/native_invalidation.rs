@@ -27,6 +27,8 @@ use super::{
     document_world::DocumentStyleWorld, mutation_effect::retain_live_structural_mutation_effects,
 };
 
+mod radio;
+
 #[derive(Default)]
 pub(super) struct PendingNativeInvalidation {
     pub(super) snapshots: StyleMutationSnapshots,
@@ -76,23 +78,16 @@ impl PendingNativeInvalidation {
         // A control can change the default of another form, even when
         // that form is outside the subtree being edited.
         if effects.iter().any(may_reassociate_submit_buttons)
-            && world
-                .document_state
-                .try_with_retained_style_system(|retained| {
-                    retained
-                        .stylist
-                        .iter_origins()
-                        .any(|(data, _)| data.has_state_dependency(ElementState::DEFAULT))
-                        || retained
-                            .shadow_cascade_data
-                            .iter()
-                            .any(|(_, data)| data.has_state_dependency(ElementState::DEFAULT))
-                })
-                == Some(true)
+            && has_state_dependency(world, ElementState::DEFAULT)
         {
             for button in reassociated_submit_buttons(host, world.document, effects) {
                 self.record_state_without_snapshot(host, button, ElementState::DEFAULT);
             }
+        }
+        if effects.iter().any(may_change_radio_groups)
+            && has_state_dependency(world, ElementState::INDETERMINATE)
+        {
+            self.record_radio_mutations(host, world.document, effects);
         }
         let mut snapshots = StyleMutationSnapshots::default();
         for effect in effects {
@@ -371,6 +366,34 @@ impl PendingNativeInvalidation {
         cleanup.retain_native_invalidation_targets(host, targets);
         subtrees.extend(self.connected_roots);
         cleanup.invalidate_subtrees(host, subtrees);
+    }
+}
+
+pub(super) fn has_state_dependency(world: &DocumentStyleWorld, state: ElementState) -> bool {
+    world
+        .document_state
+        .try_with_retained_style_system(|retained| {
+            retained
+                .stylist
+                .iter_origins()
+                .any(|(data, _)| data.has_state_dependency(state))
+                || retained
+                    .shadow_cascade_data
+                    .iter()
+                    .any(|(_, data)| data.has_state_dependency(state))
+        })
+        == Some(true)
+}
+
+fn may_change_radio_groups(effect: &StyleMutationEffect) -> bool {
+    match effect {
+        StyleMutationEffect::Attribute {
+            namespace: None,
+            name,
+            ..
+        } => matches!(name.as_str(), "name" | "form" | "id" | "type"),
+        StyleMutationEffect::ChildList { .. } => true,
+        _ => false,
     }
 }
 
