@@ -126,7 +126,8 @@ impl<'s> WebApiInstance<'s> {
     ) -> Option<Self> {
         let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>().cloned()?;
         let target = native_identity_target(scope, object, &registry)?;
-        let id = target_type_id(scope, target, &registry)?;
+        let id =
+            IdentitySlot::for_object(scope, target, &registry).read(scope, target, &registry)?;
         let registry = registry.borrow();
         if !accepts(&registry.types, id) {
             return None;
@@ -215,12 +216,6 @@ impl RegisteredTypes {
         });
         self.names.insert(name, id);
         id
-    }
-
-    fn interface_id(&mut self, descriptor: WebApiInterfaceDescriptor) -> usize {
-        self.catalog
-            .and_then(|catalog| descriptor.index_in(catalog))
-            .unwrap_or_else(|| self.intern(descriptor.name()))
     }
 
     fn implements_descriptor(&self, id: usize, expected: WebApiInterfaceDescriptor) -> bool {
@@ -403,33 +398,70 @@ pub fn register_web_api_type_field(
     Ok(())
 }
 
-fn uses_type_field(
-    scope: &mut v8::PinScope<'_, '_>,
-    object: v8::Local<'_, v8::Object>,
-    registry: &RefCell<TypeRegistry>,
-) -> bool {
-    object.internal_field_count() == 2
-        && registry
-            .borrow()
-            .field_root
-            .as_ref()
-            .is_some_and(|root| v8::Local::new(scope, root).has_instance(object.into()))
+// A brand read followed by a refinement must use the same storage. Only
+// members of the registered native template family own internal field zero.
+#[derive(Clone, Copy)]
+enum IdentitySlot<'s> {
+    Field,
+    Private(v8::Local<'s, v8::Private>),
 }
 
-// Callers have already unwrapped a registered proxy or rejected proxies.
-fn target_type_id<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-    registry: &Rc<RefCell<TypeRegistry>>,
-) -> Option<usize> {
-    let value = if uses_type_field(scope, target, registry) {
-        v8::Local::<v8::Uint32>::try_from(target.get_internal_field(scope, 0)?).ok()?
-    } else {
-        let key = v8::Local::new(scope, &registry.borrow().key);
-        v8::Local::<v8::Uint32>::try_from(target.get_private(scope, key)?).ok()?
-    };
-    let id = value.value() as usize;
-    (id < registry.borrow().types.len()).then_some(id)
+impl<'s> IdentitySlot<'s> {
+    fn for_object(
+        scope: &mut v8::PinScope<'s, '_>,
+        object: v8::Local<'s, v8::Object>,
+        registry: &RefCell<TypeRegistry>,
+    ) -> Self {
+        let registry = registry.borrow();
+        if object.internal_field_count() == 2
+            && registry
+                .field_root
+                .as_ref()
+                .is_some_and(|root| v8::Local::new(scope, root).has_instance(object.into()))
+        {
+            Self::Field
+        } else {
+            Self::Private(v8::Local::new(scope, &registry.key))
+        }
+    }
+
+    fn read(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        object: v8::Local<'s, v8::Object>,
+        registry: &RefCell<TypeRegistry>,
+    ) -> Option<usize> {
+        let id = match self {
+            Self::Field => {
+                v8::Local::<v8::Uint32>::try_from(object.get_internal_field(scope, 0)?).ok()?
+            }
+            Self::Private(key) => {
+                v8::Local::<v8::Uint32>::try_from(object.get_private(scope, key)?).ok()?
+            }
+        }
+        .value() as usize;
+        (id < registry.borrow().types.len()).then_some(id)
+    }
+
+    fn write(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        object: v8::Local<'s, v8::Object>,
+        id: u32,
+        interface: &'static str,
+    ) -> Result<(), BindError> {
+        let value = v8::Integer::new_from_unsigned(scope, id);
+        let installed = match self {
+            Self::Field => object.set_internal_field(0, value.into()),
+            Self::Private(key) => object.set_private(scope, key, value.into()) == Some(true),
+        };
+        if !installed {
+            return Err(BindError::new(format!(
+                "failed to initialize `{interface}` identity"
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// Reads the object's own native identity, or the target identity of an
@@ -496,9 +528,8 @@ impl WebApiObjectTemplate {
         let (registry, id) = match self.brand.get() {
             Some(brand) => brand,
             None => {
-                self.interface.register(scope)?;
                 let registry = registry(scope);
-                let id = registry.borrow_mut().types.interface_id(self.interface);
+                let id = registered_id(scope, &registry, self.interface)?;
                 let id = u32::try_from(id).map_err(|_| BindError::new("too many Web API types"))?;
                 self.brand.get_or_init(|| (registry, id))
             }
@@ -506,7 +537,7 @@ impl WebApiObjectTemplate {
         let object = template
             .new_instance(scope)
             .ok_or_else(|| BindError::new(format!("failed to allocate `{name}`")))?;
-        set_identity(scope, object, registry, *id, name)?;
+        IdentitySlot::for_object(scope, object, registry).write(scope, object, *id, name)?;
         Ok(object)
     }
 }
@@ -520,11 +551,24 @@ pub fn initialize_web_api_object<'s>(
     object: v8::Local<'s, v8::Object>,
     interface: &'static str,
 ) -> Result<(), BindError> {
-    initialize_descriptor(
-        scope,
-        object,
-        WebApiInterfaceDescriptor::new(interface, None),
-    )
+    // A name-only assignment may precede registration of its parent.
+    let registry = registry(scope);
+    initialize_identity(scope, object, &registry, interface, None)
+}
+
+fn registered_id(
+    scope: &mut v8::PinScope<'_, '_>,
+    registry: &RefCell<TypeRegistry>,
+    descriptor: WebApiInterfaceDescriptor,
+) -> Result<usize, BindError> {
+    if let Some(catalog) = registry.borrow().types.catalog
+        && let Some(id) = descriptor.index_in(catalog)
+    {
+        return Ok(id);
+    }
+    // Dynamic descriptors and standalone embedders still validate the full ancestry.
+    descriptor.register(scope)?;
+    Ok(registry.borrow_mut().types.intern(descriptor.name()))
 }
 
 pub(crate) fn initialize_descriptor<'s>(
@@ -532,17 +576,28 @@ pub(crate) fn initialize_descriptor<'s>(
     object: v8::Local<'s, v8::Object>,
     descriptor: WebApiInterfaceDescriptor,
 ) -> Result<(), BindError> {
-    let interface = descriptor.name();
+    let registry = registry(scope);
+    let id = registered_id(scope, &registry, descriptor)?;
+    initialize_identity(scope, object, &registry, descriptor.name(), Some(id))
+}
+
+fn initialize_identity<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    registry: &Rc<RefCell<TypeRegistry>>,
+    interface: &'static str,
+    id: Option<usize>,
+) -> Result<(), BindError> {
     if interface == "Object" {
         return Err(BindError::new(
             "platform identity requires a native interface instance",
         ));
     }
-    let registry = registry(scope);
-    let object = native_identity_target(scope, object, &registry)
+    let object = native_identity_target(scope, object, registry)
         .ok_or_else(|| BindError::new("author proxies cannot carry platform identity"))?;
-    let id = registry.borrow_mut().types.interface_id(descriptor);
-    if let Some(existing) = target_type_id(scope, object, &registry) {
+    let id = id.unwrap_or_else(|| registry.borrow_mut().types.intern(interface));
+    let slot = IdentitySlot::for_object(scope, object, registry);
+    if let Some(existing) = slot.read(scope, object, registry) {
         let registry = registry.borrow();
         if registry.types.implements_index(existing, id) {
             return Ok(());
@@ -555,29 +610,7 @@ pub(crate) fn initialize_descriptor<'s>(
         }
     }
     let id = u32::try_from(id).map_err(|_| BindError::new("too many Web API types"))?;
-    set_identity(scope, object, &registry, id, interface)
-}
-
-fn set_identity<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    registry: &RefCell<TypeRegistry>,
-    id: u32,
-    interface: &'static str,
-) -> Result<(), BindError> {
-    let value = v8::Integer::new_from_unsigned(scope, id);
-    let installed = if uses_type_field(scope, object, registry) {
-        object.set_internal_field(0, value.into())
-    } else {
-        let key = v8::Local::new(scope, &registry.borrow().key);
-        object.set_private(scope, key, value.into()) == Some(true)
-    };
-    if !installed {
-        return Err(BindError::new(format!(
-            "failed to initialize `{interface}` identity"
-        )));
-    }
-    Ok(())
+    slot.write(scope, object, id, interface)
 }
 
 // A small number of native DOM wrappers use a JS Proxy to implement named
@@ -616,7 +649,11 @@ pub fn register_web_api_proxy<'s>(
     let registry = registry(scope);
     let target = v8::Local::<v8::Object>::try_from(proxy.get_target(scope))
         .map_err(|_| BindError::new("native proxy requires an object target"))?;
-    if target.is_proxy() || target_type_id(scope, target, &registry).is_none() {
+    if target.is_proxy()
+        || IdentitySlot::for_object(scope, target, &registry)
+            .read(scope, target, &registry)
+            .is_none()
+    {
         return Err(BindError::new("native proxy requires a branded target"));
     }
     let handler = v8::Local::<v8::Object>::try_from(proxy.get_handler(scope))
