@@ -1,6 +1,5 @@
 use super::*;
-use crate::host::PublicEventDispatchResult;
-use crate::host::{EventPath, HostTimerOwner, LightTreePath};
+use crate::host::{DispatchStart, HostTimerOwner, PublicEventDispatchResult};
 use crate::script_provenance::CompiledStringProvenance;
 use moli_webapi::events::state::EventState;
 use smallvec::SmallVec;
@@ -401,20 +400,16 @@ impl DocumentRuntime {
             if let Some(light) = &mut light_tree
                 && path.last().is_some_and(|entry| entry.is_window())
             {
-                light.capture_end = path.len();
+                *light = DispatchStart::CaptureFrom(path.len() - 1);
             }
         }
-        dispatch_public_event(
-            scope,
-            host_ptr,
+        EventPath {
             dispatch_target,
-            EventPath {
-                targets: &path,
-                light_tree,
-            },
-            state,
-            event_type,
-        )
+            original_target: dispatch_target,
+            targets: &path,
+            light_tree,
+        }
+        .dispatch(scope, host_ptr, state, event_type)
     }
 
     /// Snapshot an ordinary parent chain once. On crossing a shadow
@@ -425,34 +420,27 @@ impl DocumentRuntime {
         handle: DomHandle,
         event_type: &str,
         path: &mut DispatchTargets,
-    ) -> Option<(LightTreePath, bool)> {
+    ) -> Option<(DispatchStart, bool)> {
         let mut node = self.dom_host.node(handle)?;
         let has_shadows = self.dom_host.has_shadow_roots();
-        let mut capture_end = 1;
-        let mut first_forward = None;
+        // A listenerless nested form can still stop a bubbling submit or reset.
+        let mut start =
+            matches!(event_type, "submit" | "reset").then_some(DispatchStart::ForwardFrom(0));
         loop {
             let entry = EventTargetHandle::Node(node.id());
             let index = path.len();
             path.push(entry);
-            let registered = self.events.has_listener(entry, event_type);
-            if index > 0
-                && registered
-                && self
-                    .events
-                    .has_listener_in_dispatch_path(entry, event_type, false)
-            {
-                capture_end = path.len();
-            }
-            // Prebuilt and cloned nodes may have inline handlers awaiting
-            // registration. After a capture callback any listener can change.
-            if capture_end == 1
-                && first_forward.is_none()
-                && (registered
+            let listeners = self.events.entries(entry, event_type);
+            if index > 0 && listeners.iter().any(|listener| listener.capture) {
+                start = Some(DispatchStart::CaptureFrom(index));
+            } else if start.is_none()
+                && (!listeners.is_empty()
                     || node
                         .as_element()
                         .is_some_and(|element| !element.attributes().is_empty()))
             {
-                first_forward = Some(index);
+                // Prebuilt and cloned nodes can have unregistered inline handlers.
+                start = Some(DispatchStart::ForwardFrom(index));
             }
             let Some(parent) = node.parent_node() else {
                 break;
@@ -465,14 +453,11 @@ impl DocumentRuntime {
         if has_shadows && self.dom_host.is_shadow_root(node.id()) {
             return None;
         }
-        let light = LightTreePath {
-            capture_end,
-            forward_start: first_forward.unwrap_or(path.len()),
-        };
+        let start = start.unwrap_or(DispatchStart::ForwardFrom(path.len()));
         if node.is_connected() {
             path.push(EventTargetHandle::Window);
         }
-        Some((light, node.is_document() || node.is_connected()))
+        Some((start, node.is_document() || node.is_connected()))
     }
 
     pub(crate) fn build_propagation_path(

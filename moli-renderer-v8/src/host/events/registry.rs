@@ -105,7 +105,7 @@ impl HostEventTargetRegistry {
         self.targets.contains_key(&target.into())
     }
 
-    pub(super) fn entries(&self, target: EventTargetHandle, event_type: &str) -> &[Registration] {
+    pub(crate) fn entries(&self, target: EventTargetHandle, event_type: &str) -> &[Registration] {
         self.targets
             .get(&target.into())
             .and_then(|listeners| listeners.types.get(event_type))
