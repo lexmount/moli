@@ -24,14 +24,14 @@ impl EditingListKind {
         }
     }
 
-    fn tag_name(self) -> &'static str {
+    pub(super) fn tag_name(self) -> &'static str {
         match self {
             Self::Ordered => "ol",
             Self::Unordered => "ul",
         }
     }
 
-    fn at(dom: &DomHost, node: DomHandle) -> Option<Self> {
+    pub(super) fn at(dom: &DomHost, node: DomHandle) -> Option<Self> {
         if dom.is_html_element_named(node, "ol") {
             Some(Self::Ordered)
         } else if dom.is_html_element_named(node, "ul") {
