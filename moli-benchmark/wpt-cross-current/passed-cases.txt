@@ -9595,6 +9595,7 @@ permissions/all-permissions.html
 permissions/midi-permission.html
 permissions/permissionsstatus-name.html
 png/trns-chunk.html
+pointerevents/compat/pointerevent_touch-action-verification.html
 pointerevents/inheritance.html
 pointerevents/parsing/touch-action-computed.html
 pointerevents/parsing/touch-action-invalid.html
@@ -9606,6 +9607,7 @@ pointerevents/pointerevent_root_computed_style.html
 pointerevents/pointerevent_root_hit_test.html
 pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html
 pointerevents/pointerevent_touch-action-illegal.html
+pointerevents/pointerevent_touch-action-verification.html
 pointerlock/constructor.html
 pointerlock/pointerlock-requires-gesture.html
 preload/avoid-delaying-onload-link-modulepreload-exec.html
