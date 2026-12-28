@@ -4,8 +4,13 @@ use std::path::PathBuf;
 use std::{env, process::Command};
 
 fn main() {
-    let source = "src/native_bridge/collections/static_node_list.cc";
-    println!("cargo:rerun-if-changed={source}");
+    let sources = [
+        "src/native_bridge/collections/static_node_list.cc",
+        "src/native_bridge/node_wrapper.cc",
+    ];
+    for source in sources {
+        println!("cargo:rerun-if-changed={source}");
+    }
     println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=../Cargo.toml");
     println!("cargo:rerun-if-changed=../Cargo.lock");
@@ -63,7 +68,7 @@ fn main() {
                 "c++20"
             },
         )
-        .file(source)
+        .files(sources)
         .warnings(false);
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         build.prefer_clang_cl_over_msvc(true);
@@ -89,9 +94,10 @@ fn main() {
     for header in [
         "src/support.h",
         "gen/include/v8-template.h",
+        "gen/include/v8-object.h",
         "gen/include/v8-function-callback.h",
     ] {
         println!("cargo:rerun-if-changed={}", root.join(header).display());
     }
-    build.compile("moli_static_node_list");
+    build.compile("moli_v8_bindings");
 }

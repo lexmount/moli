@@ -189,23 +189,12 @@ impl NodeWrapperTemplate {
         })
     }
 
-    fn allocate<'s>(
-        &self,
-        scope: &mut v8::PinScope<'s, '_>,
-        ready: Option<&Cell<bool>>,
-    ) -> v8::Local<'s, v8::Object> {
+    fn allocate<'s>(&self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
         let factory = self.factory(scope);
-        if let Some(interface) = factory.interface
-            && !ready.is_some_and(Cell::get)
-        {
+        if let Some(interface) = factory.interface {
             interface
                 .ensure_ready(scope)
                 .expect("node interface must be initialized in the current realm");
-            // Ready is terminal in IntrinsicInterfaceRegistry. Publish only
-            // after the realm has completed its own interface installation.
-            if let Some(ready) = ready {
-                ready.set(true);
-            }
         }
         factory
             .objects
@@ -219,7 +208,7 @@ impl NodeWrapperTemplate {
         reflector_id: ReflectorId,
     ) -> v8::Local<'s, v8::Object> {
         let prototype_name = self.descriptor.interface.name();
-        let wrapper = self.allocate(scope, None);
+        let wrapper = self.allocate(scope);
         let linked = self.uses_interface_template();
         set_reflector_id(scope, wrapper, usize::from(linked), reflector_id);
         if !linked {
@@ -257,9 +246,16 @@ fn set_reflector_id(
     );
 }
 
-// The isolate shares native templates. Each host remembers readiness for
-// only its initial primary realm, without retaining that realm or a JS
-// prototype. Other realms continue through their own intrinsic registry.
+unsafe extern "C" {
+    fn moli_clone_node_wrapper(
+        isolate: v8::UnsafeRawIsolatePtr,
+        boilerplate: &v8::Object,
+    ) -> v8::SealedLocal<v8::Object>;
+}
+
+// The realm owns its unbound objects through V8 context slots. Rust keeps
+// only readiness bits and a weak realm identity, so retiring a realm does
+// not leave its prototype chain rooted by the bridge.
 struct ReadyNodeInterfaces {
     realm: v8::Weak<v8::Context>,
     entries: Box<[Cell<bool>]>,
@@ -352,8 +348,29 @@ impl NativeBridgeTemplates {
             realm: v8::Weak::new(scope, context),
             entries: vec![Cell::new(false); node_bridge_descriptors().len()].into_boxed_slice(),
         });
-        let entry = (ready.realm == context).then(|| &ready.entries[template.index]);
-        template.allocate(scope, entry)
+        if ready.realm != context {
+            return template.allocate(scope);
+        }
+        let initialized = &ready.entries[template.index];
+        let slot = moli_v8_util::context_slots::node_wrapper_template(template.index);
+        let boilerplate = if initialized.get() {
+            let object = context
+                .get_embedder_data(scope, slot)
+                .expect("initialized Node template");
+            v8::Local::<v8::Object>::try_from(object).expect("Node template is an object")
+        } else {
+            // This private instance has only the immutable Web IDL type.
+            // Never expose it to script or bind it to a native record.
+            let object = template.allocate(scope);
+            context.set_embedder_data(slot, object.into());
+            initialized.set(true);
+            object
+        };
+        // SAFETY: The caller verified this host and the active main realm.
+        // The source and clone are rooted in the current handle scope.
+        // Only plain interface templates with no instance cleanup reach
+        // here. Each clone receives its own native binding after return.
+        unsafe { scope.unseal(moli_clone_node_wrapper(self.isolate_ptr, &boilerplate)) }
     }
 
     /// Resolve the template during the native borrow. Only ordinary
