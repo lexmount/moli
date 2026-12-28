@@ -273,13 +273,6 @@ struct DataTransferItemListTemplateMethodsDeclaration {
     add: (),
 
     #[webapi(
-        method = "item",
-        length = 1,
-        resolved_callback = super::super::file_api::data_transfer_item_list_item_callback
-    )]
-    item: (),
-
-    #[webapi(
         method = "remove",
         length = 1,
         resolved_callback = super::super::file_api::data_transfer_item_list_remove_callback

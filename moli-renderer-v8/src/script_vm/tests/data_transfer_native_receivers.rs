@@ -18,7 +18,7 @@ fn registered_drag_items_and_lists_share_the_original_store() {
     .unwrap();
     register_test_web_api_proxies(&mut vm, &["itemView", "stringView", "listView"]);
     let result = vm.eval(r###"(() => {
-        if (listView.length !== 2 || listView.item(1) !== entry) return 'list';
+        if (listView.length !== 2 || listView[1] !== entry) return 'list';
         if (itemView.kind !== 'file' || itemView.type !== 'text/plain' || itemView.getAsFile() !== file)
             return 'file';
         if (stringView.kind !== 'string' || stringView.getAsFile() !== null) return 'string';

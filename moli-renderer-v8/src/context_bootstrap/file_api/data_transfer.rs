@@ -3,6 +3,7 @@ pub(super) mod drag;
 
 use super::*;
 use crate::blob;
+use crate::context_bootstrap::indexed_list::{self, IndexedList};
 use crate::native_bridge::throw_dom_exception;
 use crate::util::{get_private_object, get_private_value, set_private_value};
 use crate::web_api_interfaces;
@@ -40,7 +41,6 @@ const DATA_TRANSFER_STORE_ITEMS_SLOT: &str = "__lmDragDataStoreItems";
 const DATA_TRANSFER_MODE_SLOT: &str = "__lmDataTransferMode";
 const DATA_TRANSFER_ITEM_LIST_ARRAY_SLOT: &str = "__lmDataTransferItemArray";
 const DATA_TRANSFER_ITEM_LIST_OWNER_SLOT: &str = "__lmDataTransferOwner";
-const DATA_TRANSFER_ITEM_LIST_INDEXED_LENGTH_SLOT: &str = "__lmDataTransferItemListIndexedLength";
 const DATA_TRANSFER_ITEM_TITLE_SLOT: &str = "__lmDataTransferItemTitle";
 const DATA_TRANSFER_ITEM_BASE_URL_SLOT: &str = "__lmDataTransferItemBaseURL";
 
@@ -126,11 +126,6 @@ struct DataTransferItemListObjectDeclaration<'s> {
     items: Vec<v8::Local<'s, v8::Value>>,
     #[webapi(slot = DATA_TRANSFER_ITEM_LIST_OWNER_SLOT)]
     owner: v8::Local<'s, v8::Object>,
-    #[webapi(
-        slot = DATA_TRANSFER_ITEM_LIST_INDEXED_LENGTH_SLOT,
-        constructor_default = 0.0
-    )]
-    indexed_length: f64,
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -189,13 +184,6 @@ struct DataTransferItemListAddStringArgs {
 }
 
 #[derive(webidl::WebIdlArgs)]
-#[webidl(prefix = "DataTransferItemList.item")]
-struct DataTransferItemListItemArgs {
-    #[webidl(required)]
-    index: u32,
-}
-
-#[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "DataTransferItemList.remove")]
 struct DataTransferItemListRemoveArgs {
     #[webidl(required)]
@@ -220,6 +208,7 @@ pub(super) fn install_data_transfer_template_bindings<'s>(
             );
         }
         "DataTransferItemList" => {
+            indexed_list::configure::<TransferItems>(template.instance_template(scope));
             DataTransferItemListPrototypeAccessorsDeclaration::initialize_prototype_template(
                 scope, prototype,
             );
@@ -700,13 +689,48 @@ pub(in crate::context_bootstrap) fn data_transfer_constructor_callback<'s>(
     rv.set(args.this().into());
 }
 
+struct TransferItems;
+
+impl TransferItems {
+    fn views<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        list: v8::Local<'s, v8::Object>,
+    ) -> Option<v8::Local<'s, v8::Array>> {
+        let owner = item_list_owner(scope, list)?;
+        if !data_transfer_mode(scope, owner).can_read_types() {
+            return None;
+        }
+        item_list_array(scope, list)
+    }
+}
+
+impl IndexedList for TransferItems {
+    fn length<'s>(scope: &mut v8::PinScope<'s, '_>, list: v8::Local<'s, v8::Object>) -> u32 {
+        Self::views(scope, list).map_or(0, |views| views.length())
+    }
+
+    fn item<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        list: v8::Local<'s, v8::Object>,
+        index: u32,
+    ) -> Option<v8::Local<'s, v8::Value>> {
+        let views = Self::views(scope, list)?;
+        if index >= views.length() {
+            return None;
+        }
+        views.get_index(scope, index)
+    }
+}
+
 fn build_data_transfer_item_list_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    let list = indexed_list::new_object::<TransferItems>(scope);
     DataTransferItemListObjectDeclaration::new(owner)
-        .bind(scope)
-        .ok()
+        .bind_into(scope, list)
+        .ok()?;
+    Some(list)
 }
 
 fn build_data_transfer_item_for_file<'s>(
@@ -840,15 +864,6 @@ fn refresh_data_transfer_item_views<'s>(
     let Some(previous_views) = item_list_array(scope, item_list) else {
         return;
     };
-    let previous_length = private_number_property(
-        scope,
-        item_list,
-        DATA_TRANSFER_ITEM_LIST_INDEXED_LENGTH_SLOT,
-    )
-    .unwrap_or(0.0) as u32;
-    for index in 0..previous_length {
-        let _ = item_list.delete_index(scope, index);
-    }
     let mut views = Vec::new();
     let mut files = Vec::new();
     if mode.can_read_types()
@@ -869,7 +884,6 @@ fn refresh_data_transfer_item_views<'s>(
             let Some(view) = view else {
                 continue;
             };
-            define_index_data_property(scope, item_list, views.len() as u32, view.into());
             views.push(view.into());
             if item_kind(scope, view).as_deref() == Some("file")
                 && let Some(file) = item_file_object(scope, view)
@@ -893,12 +907,6 @@ fn refresh_data_transfer_item_views<'s>(
         item_list,
         DATA_TRANSFER_ITEM_LIST_ARRAY_SLOT,
         view_array.into(),
-    );
-    set_private_number(
-        scope,
-        item_list,
-        DATA_TRANSFER_ITEM_LIST_INDEXED_LENGTH_SLOT,
-        views.len() as f64,
     );
     if let Some(file_list) = get_private_object(scope, owner, DATA_TRANSFER_FILES_SLOT) {
         sync_file_list_contents(scope, file_list, &files);
@@ -1083,12 +1091,8 @@ fn data_transfer_item_list_length_getter<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let length = item_list_owner(scope, instance.target())
-        .filter(|owner| data_transfer_mode(scope, *owner).can_read_types())
-        .and_then(|_| item_list_array(scope, instance.target()))
-        .map(|items| items.length())
-        .unwrap_or(0);
-    rv.set(v8::Number::new(scope, length as f64).into());
+    let length = TransferItems::length(scope, instance.target());
+    rv.set_uint32(length);
 }
 
 /// Reads an event view without consulting author-visible methods or properties.
@@ -1227,32 +1231,6 @@ pub(crate) fn data_transfer_item_list_add_callback<'s>(
             .map(Into::into)
             .unwrap_or_else(|| v8::null(scope).into()),
     );
-}
-
-pub(crate) fn data_transfer_item_list_item_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(parsed) = webidl::parse_args::<DataTransferItemListItemArgs>(scope, &args) else {
-        return;
-    };
-    if !item_list_owner(scope, instance.target())
-        .is_some_and(|owner| data_transfer_mode(scope, owner).can_read_types())
-    {
-        rv.set(v8::null(scope).into());
-        return;
-    }
-    let Some(value) = instance.target().get_index(scope, parsed.index) else {
-        rv.set(v8::null(scope).into());
-        return;
-    };
-    if value.is_undefined() {
-        rv.set(v8::null(scope).into());
-        return;
-    }
-    rv.set(value);
 }
 
 pub(crate) fn data_transfer_item_list_remove_callback<'s>(
