@@ -10666,9 +10666,17 @@ service-workers/service-worker/claim-shared-worker-fetch.https.html
 service-workers/service-worker/claim-worker-fetch.https.html
 service-workers/service-worker/client-id.https.html
 service-workers/service-worker/client-url-of-blob-url-worker.https.html
+service-workers/service-worker/clients-get-client-types.https.html
 service-workers/service-worker/clients-get-cross-origin.https.html
 service-workers/service-worker/clients-get-resultingClientId.https.html
+service-workers/service-worker/clients-get.https.html
 service-workers/service-worker/clients-matchall-blob-url-worker.https.html
+service-workers/service-worker/clients-matchall-client-types.https.html
+service-workers/service-worker/clients-matchall-exact-controller.https.html
+service-workers/service-worker/clients-matchall-include-uncontrolled.https.html
+service-workers/service-worker/clients-matchall-on-evaluation.https.html
+service-workers/service-worker/clients-matchall-order.https.html
+service-workers/service-worker/clients-matchall.https.html
 service-workers/service-worker/controller-on-disconnect.https.html
 service-workers/service-worker/controller-on-load.https.html
 service-workers/service-worker/controller-on-reload.https.html
