@@ -158,40 +158,33 @@ impl ParserFragment<'_> {
         let name = html5ever::QualName::new(None, html5ever::ns!(html), name.into());
         let mut element = Element::parser_token(name);
         assert!(!element.begin_parsing_children() && !element.is_html_element("template"));
-        if !attrs.is_empty()
-            || self
-                .host
-                .element_query_index
-                .get_mut()
-                .records_element(&element)
-            || is_html_frame_owner_candidate(element.local_name(), element.namespace())
-        {
-            // Keep index registration and attribute repair before insertion.
-            let child = self
-                .host
-                .allocate_element_for_document(self.document, element, true);
-            if !attrs.is_empty() {
-                self.host.add_parser_attributes(
-                    child,
-                    attrs
-                        .iter()
-                        .map(|&(name, value)| Attribute::html_token(name, value)),
-                );
-            }
-            match &mut self.cursor {
-                InsertionPoint::Traced(cursor) => {
-                    let changes = cursor.append_indexed(child, !void);
-                    self.host.dom.record_live_splice(child, changes);
-                }
-                InsertionPoint::Local(parent) => {
-                    self.host.dom.link_child_before(*parent, child, None);
-                    if !void {
-                        *parent = child;
-                    }
-                }
-            }
+        debug_assert!(!is_html_frame_owner_candidate(
+            element.local_name(),
+            element.namespace()
+        ));
+
+        // The checked grammar excludes frame owners, base, meta, scripts
+        // and templates. Finish the same parser attribute repair on the
+        // owned value so even indexed tokens use the fresh-node splice.
+        let changes = if attrs.is_empty() {
+            ParserAttributeChanges::default()
         } else {
-            self.append_new(NodeData::Element(element), true, !void);
+            ParserAttributeChanges::apply(
+                &mut element,
+                attrs
+                    .iter()
+                    .map(|&(name, value)| Attribute::html_token(name, value)),
+            )
+        };
+        debug_assert!(!changes.base && !changes.referrer);
+        let child = NativeNodeId::new(self.host.dom.len());
+        self.host
+            .record_parser_fragment_element(child, &element, changes.named);
+        self.append_new(NodeData::Element(element), true, !void);
+        if changes.changed {
+            // Attribute repair invalidates live queries once per token.
+            // This tree is disconnected, so there is no layout target.
+            self.host.record_mutation(MutationScope::QueryState, []);
         }
     }
 
@@ -489,47 +482,58 @@ impl DomHost {
             return;
         };
 
-        let is_base_element = element.is_html_element("base");
-        let mut changed = false;
-        let mut named_index_changed = false;
-        let mut base_state_changed = false;
-        let mut referrer_attribute_changed = false;
-        let token_attribute_count = attrs.len();
-        for attribute in attrs {
-            let Some(attribute) =
-                element.add_parser_attribute_if_missing(attribute, token_attribute_count)
-            else {
-                continue;
-            };
-            changed = true;
-            named_index_changed |= attribute.local_name().eq_ignore_ascii_case("id")
-                || attribute.local_name().eq_ignore_ascii_case("name");
-            base_state_changed |= is_base_element
-                && attribute.namespace().is_empty()
-                && matches!(attribute.local_name(), "href" | "target");
-            referrer_attribute_changed |= attribute.namespace().is_empty()
-                && matches!(attribute.local_name(), "name" | "content");
-        }
-        changed |= element.resanitize_input_value_after_parser_attributes();
-        changed |= element.mark_undefined_custom_element_candidate_from_identity();
-
-        if changed {
+        let changes = ParserAttributeChanges::apply(element, attrs);
+        if changes.changed {
             if element.is_html_form() {
                 self.refresh_tool_form_candidate(node_id);
             }
-            if named_index_changed {
+            if changes.named {
                 // Parser attribute repair bypasses the public setAttribute
                 // helpers, so publish any newly introduced named candidate here.
                 self.record_named_index_candidate(node_id);
             }
-            if base_state_changed {
+            if changes.base {
                 self.dom.process_base_element_for_node(node_id);
             }
-            if referrer_attribute_changed {
+            if changes.referrer {
                 self.dom.process_meta_referrer(node_id);
             }
             self.record_mutation(MutationScope::QueryState, [node_id]);
         }
+    }
+}
+
+#[derive(Default)]
+struct ParserAttributeChanges {
+    changed: bool,
+    named: bool,
+    base: bool,
+    referrer: bool,
+}
+
+impl ParserAttributeChanges {
+    fn apply(element: &mut Element, attrs: impl ExactSizeIterator<Item = Attribute>) -> Self {
+        let mut changes = Self::default();
+        let is_base = element.is_html_element("base");
+        let is_meta = element.is_html_element("meta");
+        let count = attrs.len();
+        for attribute in attrs {
+            let Some(attribute) = element.add_parser_attribute_if_missing(attribute, count) else {
+                continue;
+            };
+            changes.changed = true;
+            changes.named |= attribute.local_name().eq_ignore_ascii_case("id")
+                || attribute.local_name().eq_ignore_ascii_case("name");
+            changes.base |= is_base
+                && attribute.namespace().is_empty()
+                && matches!(attribute.local_name(), "href" | "target");
+            changes.referrer |= is_meta
+                && attribute.namespace().is_empty()
+                && matches!(attribute.local_name(), "name" | "content");
+        }
+        changes.changed |= element.resanitize_input_value_after_parser_attributes();
+        changes.changed |= element.mark_undefined_custom_element_candidate_from_identity();
+        changes
     }
 }
 
@@ -976,6 +980,76 @@ mod tests {
                 .and_then(Node::as_element)
                 .map(|element| element.custom_element_state()),
             Some(CustomElementState::Undefined)
+        );
+    }
+
+    #[test]
+    fn fragment_tokens_update_materialized_indexes_before_exposure() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let fragment = host.create_document_fragment();
+        let ns = Some("http://www.w3.org/1999/xhtml");
+        assert!(host.element_handle_by_id("a").is_none());
+        assert!(host.element_handle_by_name("group").is_none());
+        assert!(
+            host.elements_by_tag_name_ns(fragment, ns, "span", false)
+                .is_empty()
+        );
+        assert!(
+            host.cached_elements_by_tag_name_in_html_document(fragment, "span", false, true)
+                .is_empty()
+        );
+        let before = (host.dom_version(), host.query_version());
+        assert!(ParserFragment::build(
+            &mut host,
+            fragment,
+            document,
+            |builder| {
+                for id in ["a", "b"] {
+                    builder.start(
+                        "span",
+                        &[
+                            ("id", id),
+                            ("name", "group"),
+                            ("class", "x y"),
+                            ("nonce", "n"),
+                        ],
+                    );
+                    builder.end();
+                }
+            }
+        ));
+        assert_eq!(
+            (host.dom_version(), host.query_version()),
+            (before.0 + 2, before.1 + 2)
+        );
+        let first = host.first_child(fragment).unwrap();
+        let second = host.next_sibling(first).unwrap();
+        let expected = [first, second];
+        assert!(host.element_handle_by_id("a").is_none());
+        assert_eq!(
+            host.element_handles_by_id_or_name_matching_in_subtree(fragment, "a", |_| false),
+            [first]
+        );
+        assert_eq!(
+            host.element_handles_by_id_or_name_matching_in_subtree(fragment, "group", |_| true),
+            expected
+        );
+        assert_eq!(host.elements_by_class_name(fragment, "y", false), expected);
+        assert_eq!(
+            host.elements_by_tag_name_ns(fragment, ns, "span", false),
+            expected
+        );
+        assert_eq!(
+            host.cached_elements_by_tag_name_in_html_document(fragment, "span", false, true),
+            expected
+        );
+        assert_eq!(host.get_attribute(second, "nonce").as_deref(), Some("n"));
+        assert!(host.set_attribute(first, "id", "c"));
+        assert!(!host.has_element_with_named_item_key("a"));
+        assert_eq!(
+            host.element_handles_by_id_or_name_matching_in_subtree(fragment, "c", |_| false),
+            [first]
         );
     }
 

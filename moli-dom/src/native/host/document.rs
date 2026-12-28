@@ -430,6 +430,28 @@ impl DomHost {
         }
     }
 
+    /// The fragment builder owns the still-unpublished HTML element. Its
+    /// fresh handle cannot have an old name, layout target or SVG tree scope.
+    pub(super) fn record_parser_fragment_element(
+        &mut self,
+        handle: DomHandle,
+        element: &Element,
+        named: bool,
+    ) {
+        debug_assert_eq!(handle.index(), self.dom.len());
+        self.element_query_index
+            .get_mut()
+            .record_materialized(handle, element);
+        if named {
+            if let Some(index) = self.id_index.get_mut() {
+                Self::update_named_element_index(index, handle, element.id());
+            }
+            if let Some(index) = self.name_index.get_mut() {
+                Self::update_named_element_index(index, handle, element.name_attribute());
+            }
+        }
+    }
+
     fn update_named_element_index(
         index: &mut NamedElementIndex,
         handle: DomHandle,

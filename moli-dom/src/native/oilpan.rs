@@ -36,7 +36,6 @@ pub type AppendCheck<'a> = dyn for<'dom> Fn(NodeRef<'dom>, NodeRef<'dom>) -> boo
 #[doc(hidden)]
 pub trait FragmentCursor {
     fn append_new(&mut self, node: Node, descend: bool) -> SpliceChanges;
-    fn append_indexed(&mut self, node: Id, descend: bool) -> SpliceChanges;
     fn ascend(&mut self);
 }
 

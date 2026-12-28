@@ -234,13 +234,6 @@ impl FragmentCursor for OpenElement<'_> {
         self.attach(child, descend)
     }
 
-    fn append_indexed(&mut self, node: DomHandle, descend: bool) -> SpliceChanges {
-        // Attribute repair and query index registration may have required
-        // a separately allocated element. It is still in the edit cache.
-        let child = self.edit.resolve(node).expect("fresh indexed element");
-        self.attach(child, descend)
-    }
-
     fn ascend(&mut self) {
         // SAFETY: Only strong parent edges of this rooted staging tree
         // are read. Neither payload mutation nor allocation is possible.
