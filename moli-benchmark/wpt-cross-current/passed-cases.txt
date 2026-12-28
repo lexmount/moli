@@ -9453,6 +9453,7 @@ navigation-api/precommit-handler/multiple-intercept.html
 navigation-api/precommit-handler/precommitHandler-addHandler-throws.html
 navigation-api/precommit-handler/precommitHandler-addHandler.html
 navigation-api/precommit-handler/precommitHandler-new-navigation-before-commit.html
+navigation-api/precommit-handler/precommitHandler-push.html
 navigation-api/precommit-handler/precommitHandler-redirect-options.html
 navigation-api/precommit-handler/precommitHandler-redirect-push-changed-to-replace.html
 navigation-api/precommit-handler/precommitHandler-redirect-push.html
@@ -9460,6 +9461,7 @@ navigation-api/precommit-handler/precommitHandler-redirect-replace-changed-to-pu
 navigation-api/precommit-handler/precommitHandler-redirect-replace.html
 navigation-api/precommit-handler/precommitHandler-redirect-throws.html
 navigation-api/precommit-handler/precommitHandler-reload.html
+navigation-api/precommit-handler/precommitHandler-replace.html
 navigation-api/precommit-handler/precommitHandler-traversal-commit-new-navigation-before-commit.html
 navigation-api/precommit-handler/precommitHandler-traversal-window-stop-before-commit.html
 navigation-api/precommit-handler/precommitHandler-traverse.html
