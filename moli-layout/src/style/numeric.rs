@@ -322,6 +322,7 @@ impl NumericStyle {
             fallback,
             adjustments: source.box_style().adjustments,
             overrides: self.overrides(),
+            fit_auto_width: false,
         }
     }
 
@@ -554,6 +555,7 @@ pub struct LayoutStyleView<'a> {
     fallback: Option<&'a Style<Atom>>,
     adjustments: BoxAdjustments,
     overrides: Option<&'a BoxOverrides>,
+    fit_auto_width: bool,
 }
 
 impl<'a> LayoutStyleView<'a> {
@@ -563,7 +565,15 @@ impl<'a> LayoutStyleView<'a> {
             fallback: Some(style),
             adjustments: BoxAdjustments::explicit(style),
             overrides: None,
+            fit_auto_width: false,
         }
+    }
+
+    /// Only the block parent's sizing algorithm sees this adjustment. The
+    /// child still measures its contents with its authored auto block size.
+    pub(crate) fn fit_auto_width(mut self) -> Self {
+        self.fit_auto_width = true;
+        self
     }
 
     fn css(&self) -> Option<&ComputedValues> {
@@ -812,6 +822,9 @@ impl CoreStyle for LayoutStyleView<'_> {
             .unwrap_or_else(|| self.css_or(CoreStyle::size, |style| style.size));
         if self.adjustments.has(BoxAdjustments::MEASURE_TABLE_HEIGHT) {
             size.height = Dimension::auto();
+        }
+        if self.fit_auto_width && size.width.is_auto() {
+            size.width = Dimension::fit_content();
         }
         size
     }

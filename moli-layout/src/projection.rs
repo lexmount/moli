@@ -1350,20 +1350,17 @@ where
             self.register_box_fragment(index, fragment);
         }
         let inline_start = self.fragments.len();
+        let coordinates = context.fragments.coordinates;
+        let basis = (!context.fragments.boxes.is_empty()).then(|| {
+            coordinates.inline_size(crate::overflow::query_content_box_size(self.world, box_id))
+        });
         for inline in &context.fragments.boxes {
             let target = self.world.boxes.index_of(inline.box_id);
-            let coordinates = context.fragments.coordinates;
-            let size = crate::overflow::query_content_box_size(self.world, box_id);
-            let basis = if coordinates.is_vertical() {
-                size.height
-            } else {
-                size.width
-            };
             let box_model = inline
                 .geometry(
                     &self.world.boxes[inline.box_id].style,
                     content_origin,
-                    Some(basis),
+                    basis,
                     coordinates,
                 )
                 .model;
@@ -1398,7 +1395,7 @@ where
                     source_utf16_range: value_offset(text.source_utf16_range.start)
                         ..value_offset(text.source_utf16_range.end),
                     rtl: text.rtl,
-                    vertical: context.fragments.coordinates.is_vertical(),
+                    vertical: coordinates.is_vertical(),
                 },
                 rect: offset_rect(text.rect, content_origin),
                 inline_box_model: None,

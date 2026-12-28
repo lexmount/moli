@@ -472,7 +472,7 @@ impl LayoutResults {
                         width: Some(content_box.width),
                         height: relative_height_is_definite.then_some(content_box.height),
                     },
-                    parent_box.style.direction(),
+                    &parent_box.style,
                 )
             } else {
                 taffy::Point::ZERO

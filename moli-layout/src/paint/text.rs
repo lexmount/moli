@@ -5,8 +5,9 @@ use parley::{
 
 use super::{PaintProjectionMetrics, cull::rects_intersect};
 use crate::{
-    LayoutBox, LayoutBoxId, LayoutRect, LayoutTransform2D, PaintBrush, PaintColor, PaintFragment,
-    PaintGlyph, PaintGlyphRun, PaintShape, PaintSnapshot, PaintTextDecoration, PaintTextShadow,
+    LayoutBox, LayoutBoxId, LayoutPoint, LayoutRect, LayoutTransform2D, PaintBrush, PaintColor,
+    PaintFragment, PaintGlyph, PaintGlyphRun, PaintShape, PaintSnapshot, PaintTextDecoration,
+    PaintTextShadow,
     inline::{
         InlineCoordinates, InlineFormattingContext, InlinePaintBounds, InlineSelection,
         glyph_cluster_ranges,
@@ -189,14 +190,10 @@ fn project_text_phase<N>(
                 context.clamp_marker(text_layout, &context.line_placements)
             && let Some(line) = marker.get(0)
         {
-            let (dx, dy) = if paint.coordinates.is_vertical() {
-                (-position.y, position.x)
-            } else {
-                (position.x, position.y)
-            };
+            let offset = paint.coordinates.physical_vector(position);
             let marker_paint = TextRunPaint {
-                origin_x: origin_x + dx,
-                origin_y: origin_y + dy,
+                origin_x: origin_x + offset.x,
+                origin_y: origin_y + offset.y,
                 text: None,
                 ..paint
             };
@@ -228,19 +225,13 @@ impl TextRunPaint {
         clusters: Vec<std::ops::Range<usize>>,
         snapshot: &mut PaintSnapshot,
     ) {
-        let (origin_x, origin_y, line_transform) = match self.coordinates {
-            InlineCoordinates::Horizontal => (self.origin_x, self.origin_y, self.transform),
-            InlineCoordinates::Vertical { right } => {
-                let rotation = LayoutTransform2D::new([
-                    0.0,
-                    1.0,
-                    -1.0,
-                    0.0,
-                    f64::from(self.origin_x + right),
-                    f64::from(self.origin_y),
-                ]);
-                (0.0, 0.0, self.transform.concatenate(rotation))
-            }
+        let (origin_x, origin_y, line_transform) = if self.coordinates.is_vertical() {
+            let transform = self
+                .coordinates
+                .line_transform(LayoutPoint::new(self.origin_x, self.origin_y));
+            (0.0, 0.0, self.transform.concatenate(transform))
+        } else {
+            (self.origin_x, self.origin_y, self.transform)
         };
         let run = glyph_run.run();
         let metrics = run.font_metrics();
@@ -257,15 +248,14 @@ impl TextRunPaint {
         let glyphs = glyph_run
             .positioned_glyphs()
             .map(|glyph| {
-                let (x, y) = match self.coordinates {
-                    InlineCoordinates::Vertical { right } if upright => (
-                        self.origin_x + right - (glyph.y + vertical_offset),
-                        self.origin_y + glyph.x,
-                    ),
-                    _ => (
+                let (x, y) = if upright {
+                    let point = self.coordinates.point(glyph.x, glyph.y + vertical_offset);
+                    (self.origin_x + point.x, self.origin_y + point.y)
+                } else {
+                    (
                         origin_x + glyph.x,
                         origin_y + glyph.y + vertical_offset + alphabetic,
-                    ),
+                    )
                 };
                 PaintGlyph { id: glyph.id, x, y }
             })
@@ -319,10 +309,10 @@ impl TextRunPaint {
                 snapshot.push_fragment(PaintFragment::TextShadow(PaintTextShadow {
                     run: owned_run.clone(),
                     color: shadow.color,
-                    offset: if self.coordinates.is_vertical() && !upright {
-                        crate::PaintPoint::new(shadow.offset.y, -shadow.offset.x)
-                    } else {
+                    offset: if upright {
                         shadow.offset
+                    } else {
+                        self.coordinates.line_vector(shadow.offset)
                     },
                     blur_radius: shadow.blur_radius,
                 }));

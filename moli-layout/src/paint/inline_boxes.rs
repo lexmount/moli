@@ -127,11 +127,7 @@ pub(super) fn project_inline_box_fragments<N>(
     let origin = world.inline_content_origin(owner_id);
     let size = crate::overflow::query_content_box_size(world, owner_id);
     let coordinates = context.fragments.coordinates;
-    let basis = if coordinates.is_vertical() {
-        size.height
-    } else {
-        size.width
-    };
+    let basis = coordinates.inline_size(size);
 
     let fragments =
         selected_fragment.map_or(0..context.fragments.boxes.len(), |index| index..index + 1);
