@@ -441,6 +441,86 @@ fn dynamic_import_fetch_completion_requires_owner_facade() {
 }
 
 #[test]
+fn dynamic_import_keeps_a_slow_sibling_available_after_the_graph_fails() {
+    for join_before_completion in [true, false] {
+        let mut vm = new_test_vm("https://app.example.test/page.html");
+        vm.eval(
+            r#"
+            globalThis.results = [];
+            globalThis.load = name => import(name).then(
+              m => results.push(m.default), e => results.push(e.name));
+            load('./root.mjs');
+            'queued'
+        "#,
+        )
+        .unwrap();
+        assert!(matches!(
+            vm.run_next_native_dynamic_module_owner_action_selected_task_body(),
+            MainNativeModuleSelectedTaskApplication::Applied(_)
+        ));
+        let root = vm
+            .current_main_dynamic_import_graph_fetch_target(0)
+            .unwrap();
+        let completion = dynamic_import_completion_with_source(
+            0,
+            "https://app.example.test/root.mjs",
+            "import './slow.mjs'; import './missing.mjs';",
+        );
+        vm.complete_current_main_dynamic_import_graph_fetch_result(root, completion.result)
+            .unwrap();
+        let slow = vm
+            .current_main_dynamic_import_graph_fetch_target(1)
+            .unwrap();
+        let missing = vm
+            .current_main_dynamic_import_graph_fetch_target(2)
+            .unwrap();
+        vm.complete_current_main_dynamic_import_graph_fetch_result(
+            missing,
+            Err("HTTP 404".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(
+            vm.eval("JSON.stringify(results)").unwrap(),
+            r#"["TypeError"]"#
+        );
+        assert_eq!(
+            vm.current_main_dynamic_import_graph_fetch_target(1),
+            Some(slow)
+        );
+        let import_slow = |vm: &mut ScriptVm| {
+            vm.eval("load('./slow.mjs'); 'queued'").unwrap();
+            assert!(matches!(
+                vm.run_next_native_dynamic_module_owner_action_selected_task_body(),
+                MainNativeModuleSelectedTaskApplication::Applied(_)
+            ));
+            assert!(
+                vm.current_main_dynamic_import_graph_fetch_target(3)
+                    .is_none()
+            );
+        };
+        if join_before_completion {
+            import_slow(&mut vm);
+        }
+        let completion = dynamic_import_completion_with_source(
+            1,
+            "https://app.example.test/slow.mjs",
+            "export default 'slow';",
+        );
+        vm.complete_current_main_dynamic_import_graph_fetch_result(slow, completion.result)
+            .unwrap();
+        if !join_before_completion {
+            import_slow(&mut vm);
+        }
+        vm.perform_script_task_checkpoint(None).unwrap();
+        assert_eq!(
+            vm.eval("JSON.stringify(results)").unwrap(),
+            r#"["TypeError","slow"]"#
+        );
+        assert!(!vm.has_inflight_dynamic_module_fetch());
+    }
+}
+
+#[test]
 fn dynamic_import_fetch_failures_reject_joined_and_cached_imports() {
     for shared_dependency in [false, true] {
         let mut vm = new_test_vm("https://app.example.test/page.html");
