@@ -594,3 +594,113 @@ fn primary_node_copies_start_with_fresh_bindings_and_unmodified_prototypes() {
         "true"
     );
 }
+
+#[test]
+fn oilpan_deferred_child_views_keep_their_owner_until_numbered_access() {
+    let mut vm = detached_vm();
+    let cache = vm
+        .with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+            Ok(crate::native_bridge::identity::retain_context_wrapper_cache_for_test(scope))
+        })
+        .unwrap();
+    vm.eval(
+        r#"(() => {
+            const box = document.createElement("div");
+            box.innerHTML = "<article><section><span>a</span><b>b</b></section></article>";
+            globalThis.row = box.firstChild.firstChild;
+        })()"#,
+    )
+    .unwrap();
+    let counts = |vm: &ScriptVm| vm._context_host.borrow().oilpan_number_counts_for_test();
+    let initial = counts(&vm);
+    assert!(initial.1 >= 5);
+    let wrappers = cache.inline_node_count();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                globalThis.ownerRef = new WeakRef(row);
+                globalThis.elements = row.children;
+                globalThis.nodes = row.childNodes;
+                const second = elements[1];
+                second.marker = 31;
+                row = null;
+                return nodes.item(1) === second && nodes[0] === elements[0] &&
+                    elements[2] === undefined && nodes.item(2) === null;
+            })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(cache.inline_node_count(), wrappers + 2);
+    assert_eq!(counts(&vm), initial);
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                const owner = ownerRef.deref();
+                return owner && owner.children === elements && owner.childNodes === nodes &&
+                    elements[1] === nodes.item(1) && nodes[1].marker === 31;
+            })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(counts(&vm), initial);
+    // The length getter resolves a general descriptor. Both previously
+    // attached lists must retain their identity after normal registration.
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                if (nodes.length !== 2) return false;
+                const owner = ownerRef.deref(), second = elements[1];
+                const result = nodes.item({ valueOf() {
+                    owner.prepend("before");
+                    return 2;
+                }});
+                return owner.children === elements && owner.childNodes === nodes &&
+                    result === second && elements[1] === second && second.marker === 31 &&
+                    nodes.length === 3 && elements.length === 2;
+            })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert!(counts(&vm).2 > initial.2);
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval("nodes[2] === elements[1] && nodes[2].marker === 31")
+            .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn oilpan_retirement_registers_both_deferred_child_views_before_export() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+            const root = document.createElement("div");
+            root.innerHTML = "<article><span>x</span></article>";
+            const owner = root.firstChild.firstChild;
+            globalThis.elements = owner.children;
+            globalThis.nodes = owner.childNodes;
+        })()"#,
+    )
+    .unwrap();
+    let initial = vm._context_host.borrow().oilpan_number_counts_for_test();
+    assert!(initial.1 >= 2);
+    collect_at_boundary(&mut vm);
+    let before = vm
+        ._context_host
+        .borrow()
+        .registered_live_collections_for_test()
+        .1;
+    assert_eq!(
+        vm._context_host.borrow().oilpan_number_counts_for_test(),
+        initial
+    );
+    vm.close_page_context_resources_for_context_teardown();
+    let host = vm._context_host.borrow();
+    assert!(!host.dom_host().has_node_heap());
+    assert_eq!(host.registered_live_collections_for_test().1, before + 2);
+}
