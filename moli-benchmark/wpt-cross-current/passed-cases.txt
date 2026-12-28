@@ -3851,6 +3851,7 @@ css/css-typed-om/factory-absolute-length.html
 css/css-typed-om/factory-duration.html
 css/css-typed-om/factory-font-relative-length.html
 css/css-typed-om/factory-frequency.html
+css/css-typed-om/historical.html
 css/css-typed-om/parse-calc-expressions.html
 css/css-typed-om/perspective-typed-arithmetic-crash.html
 css/css-typed-om/set-css-wide-in-custom-property-crash.html

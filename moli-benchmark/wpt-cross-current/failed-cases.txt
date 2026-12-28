@@ -1436,7 +1436,6 @@ css/css-syntax/serialize-consecutive-tokens.html
 css/css-text-decor/animations/text-decoration-thickness-interpolation.html
 css/css-text-decor/animations/text-underline-offset-interpolation.html
 css/css-transitions/parsing/transition-timing-function-valid.html
-css/css-typed-om/historical.html
 css/css-typed-om/idlharness.html
 css/css-typed-om/stylevalue-subclasses/cssColorValue.html
 css/css-typed-om/stylevalue-subclasses/cssHSL.html
