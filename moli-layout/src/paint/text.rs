@@ -244,22 +244,33 @@ impl TextRunPaint {
         };
         let run = glyph_run.run();
         let metrics = run.font_metrics();
-        let baseline = origin_y + glyph_run.baseline() + vertical_offset;
+        // Horizontal glyphs use the alphabetic baseline. Vertical columns
+        // share a central baseline across both upright and sideways runs.
+        let alphabetic = if self.coordinates.is_vertical() {
+            (metrics.ascent - metrics.descent) * 0.5
+        } else {
+            0.0
+        };
+        let baseline = origin_y + glyph_run.baseline() + vertical_offset + alphabetic;
         let x = origin_x + glyph_run.offset();
+        let upright = glyph_run.style().upright_vertical;
         let glyphs = glyph_run
             .positioned_glyphs()
             .map(|glyph| {
                 let (x, y) = match self.coordinates {
-                    InlineCoordinates::Vertical { right } => (
+                    InlineCoordinates::Vertical { right } if upright => (
                         self.origin_x + right - (glyph.y + vertical_offset),
                         self.origin_y + glyph.x,
                     ),
-                    _ => (origin_x + glyph.x, origin_y + glyph.y + vertical_offset),
+                    _ => (
+                        origin_x + glyph.x,
+                        origin_y + glyph.y + vertical_offset + alphabetic,
+                    ),
                 };
                 PaintGlyph { id: glyph.id, x, y }
             })
             .collect::<Vec<_>>();
-        let transform = if self.coordinates.is_vertical() {
+        let transform = if upright {
             self.transform
         } else {
             line_transform
@@ -308,7 +319,11 @@ impl TextRunPaint {
                 snapshot.push_fragment(PaintFragment::TextShadow(PaintTextShadow {
                     run: owned_run.clone(),
                     color: shadow.color,
-                    offset: shadow.offset,
+                    offset: if self.coordinates.is_vertical() && !upright {
+                        crate::PaintPoint::new(shadow.offset.y, -shadow.offset.x)
+                    } else {
+                        shadow.offset
+                    },
                     blur_radius: shadow.blur_radius,
                 }));
             }

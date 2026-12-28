@@ -3086,6 +3086,42 @@ fn append_resolved_inline_run(
     }
 }
 
+/// Split only at an orientation change. Combining marks and emoji sequences
+/// keep the orientation of their grapheme base, even across font fallback.
+fn for_each_orientation(
+    text: &str,
+    range: Range<usize>,
+    orientation: style::computed_values::text_orientation::T,
+    mut style: TextStyle<'static, 'static, TextBrush>,
+    mut emit: impl FnMut(Range<usize>, TextStyle<'static, 'static, TextBrush>),
+) {
+    use icu_properties::{CodePointMapData, props::VerticalOrientation};
+    use style::computed_values::text_orientation::T as Orientation;
+    use unicode_segmentation::UnicodeSegmentation;
+
+    let slice = &text[range.clone()];
+    if orientation != Orientation::Mixed || slice.is_ascii() {
+        style.upright_vertical = orientation == Orientation::Upright;
+        emit(range, style);
+        return;
+    }
+    let mut start = range.start;
+    let orientations = CodePointMapData::<VerticalOrientation>::new();
+    for (offset, cluster) in slice.grapheme_indices(true) {
+        let base = cluster.chars().next().expect("nonempty grapheme");
+        // CSS treats U, Tu and Tr as upright. In particular brackets (Tr)
+        // must reach vertical shaping so the font can substitute their glyphs.
+        let next = orientations.get(base) != VerticalOrientation::Rotated;
+        if offset != 0 && next != style.upright_vertical {
+            let boundary = range.start + offset;
+            emit(start..boundary, style.clone());
+            start = boundary;
+        }
+        style.upright_vertical = next;
+    }
+    emit(start..range.end, style);
+}
+
 impl InlineBuildInput {
     /// Normalize DOM order first, then adapt forced-break fragment ownership
     /// to Parley's byte anchors. Synthetic bidi controls are real intervening
@@ -3199,29 +3235,47 @@ impl InlineBuildInput {
             // each descendant glyph. Keep glyphs baseline-aligned within their
             // direct box state; closing that state moves the complete subtree.
             base_style.brush.paint = !unit.is_control();
-            base_style.upright_vertical = vertical;
             let structural_parent = unit.ancestors.last().copied().unwrap_or(self.root_style);
-            if !parley.requires_character_font_resolution(&base_style) {
-                let sample = (!unit.is_control())
-                    .then(|| self.text[output_range.clone()].chars().next())
-                    .flatten();
+            let orientation = if vertical {
+                world.boxes[unit.style_box].style.text_orientation()
+            } else {
+                style::computed_values::text_orientation::T::Sideways
+            };
+            let per_char = parley.requires_character_font_resolution(&base_style);
+            if !per_char {
                 parley.resolve_font_families(&mut base_style, None);
-                let style_slot = style_table.intern(base_style, structural_parent, sample);
-                append_resolved_inline_run(&mut resolved_runs, output_range, style_slot);
-                continue;
             }
-            for (relative_start, character) in self.text[output_range.clone()].char_indices() {
-                let start = output_range.start + relative_start;
-                let end = start + character.len_utf8();
-                let mut style = base_style.clone();
-                parley.resolve_font_families(&mut style, Some(character));
-                let style_slot = style_table.intern(
-                    style,
-                    structural_parent,
-                    (!unit.is_control()).then_some(character),
-                );
-                append_resolved_inline_run(&mut resolved_runs, start..end, style_slot);
-            }
+            for_each_orientation(
+                &self.text,
+                output_range,
+                orientation,
+                base_style,
+                |range, base_style| {
+                    if !per_char {
+                        let sample = (!unit.is_control())
+                            .then(|| self.text[range.clone()].chars().next())
+                            .flatten();
+                        let slot = style_table.intern(base_style, structural_parent, sample);
+                        append_resolved_inline_run(&mut resolved_runs, range, slot);
+                        return;
+                    }
+                    for (offset, character) in self.text[range.clone()].char_indices() {
+                        let start = range.start + offset;
+                        let mut style = base_style.clone();
+                        parley.resolve_font_families(&mut style, Some(character));
+                        let slot = style_table.intern(
+                            style,
+                            structural_parent,
+                            (!unit.is_control()).then_some(character),
+                        );
+                        append_resolved_inline_run(
+                            &mut resolved_runs,
+                            start..start + character.len_utf8(),
+                            slot,
+                        );
+                    }
+                },
+            );
         }
         let root_style = &world.boxes[self.root_style].style;
         if single_line && self.text.contains('\t') {
