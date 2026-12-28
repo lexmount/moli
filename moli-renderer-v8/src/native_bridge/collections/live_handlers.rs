@@ -439,6 +439,57 @@ unsafe extern "C" fn moli_static_list_to_array(
     v8::ReturnValue::from_property_callback_info(info).set(array.into());
 }
 
+// The indexed interceptor sees the observable length and converted
+// fromIndex. Both conversions may have changed the tree or moved the list.
+// Resolve the holder only now and never retain a borrow across JS lookups.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn moli_child_list_index_of(
+    info: &v8::PropertyCallbackInfo<()>,
+    holder: v8::SealedLocal<v8::Object>,
+    needle: v8::SealedLocal<v8::Value>,
+    start: u32,
+    end: u32,
+    actual_length: &mut u32,
+) -> u32 {
+    // SAFETY: The child-list interceptor supplies live local handles for
+    // this call on the active isolate. Neither escapes the callback scope.
+    v8::callback_scope!(unsafe scope, info);
+    let (holder, needle) = unsafe { (scope.unseal(holder), scope.unseal(needle)) };
+    *actual_length = end;
+    if start >= end {
+        return u32::MAX;
+    }
+    if live_view_backend(scope, holder).is_none()
+        && let Ok(object) = v8::Local::<v8::Object>::try_from(needle)
+        && let Some((result, covered)) =
+            PageScriptHost::primary_child_index_of(scope, holder, object, start..end)
+    {
+        // V8 visits any inherited numeric tail. Never rewind past start
+        // when fromIndex lies beyond a shortened native list.
+        *actual_length = covered;
+        return result;
+    }
+    // A foreign alias, a non-canonical target or a retired document may
+    // have different observable identities. V8 has no "decline" result for
+    // this interceptor. Preserve HasProperty followed by Get in each step,
+    // including mutation and exceptions in an inherited accessor.
+    for index in start..end {
+        v8::scope!(let iteration, scope);
+        match holder.has_index(iteration, index) {
+            Some(false) => continue,
+            Some(true) => {}
+            None => return u32::MAX,
+        }
+        let Some(item) = holder.get_index(iteration, index) else {
+            return u32::MAX;
+        };
+        if item.strict_equals(needle) {
+            return index;
+        }
+    }
+    u32::MAX
+}
+
 // V8 has already applied ToLength and ToIntegerOrInfinity to the observable
 // properties. Search only the intersection with the actual NodeList. Report
 // the end of our range so V8 can still inspect an inherited numeric tail.

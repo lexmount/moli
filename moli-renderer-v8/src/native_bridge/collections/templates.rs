@@ -4,6 +4,16 @@ use std::cell::OnceCell;
 use std::rc::Rc;
 
 unsafe extern "C" {
+    fn moli_install_child_list_handlers(
+        template: &v8::ObjectTemplate,
+        getter: v8::IndexedPropertyGetterCallback,
+        setter: v8::IndexedPropertySetterCallback,
+        query: v8::IndexedPropertyQueryCallback,
+        deleter: v8::IndexedPropertyDeleterCallback,
+        enumerator: v8::IndexedPropertyEnumeratorCallback,
+        definer: v8::IndexedPropertyDefinerCallback,
+        descriptor: v8::IndexedPropertyDescriptorCallback,
+    );
     fn moli_install_static_list_handlers(
         template: &v8::ObjectTemplate,
         iterable: bool,
@@ -55,10 +65,20 @@ pub(in crate::native_bridge) fn build_static_handle_node_list_wrapper_template<'
 pub(in crate::native_bridge) fn build_live_collection_wrapper_template<'s, 'i>(
     scope: &mut v8::PinScope<'s, 'i, ()>,
 ) -> v8::Local<'s, v8::ObjectTemplate> {
-    live_template(
-        scope,
-        v8::IndexedPropertyHandlerConfiguration::new().getter(live_collection_indexed_getter),
-    )
+    let template = v8::ObjectTemplate::new(scope);
+    assert!(template.set_internal_field_count(2));
+    template.set_indexed_property_handler(
+        v8::IndexedPropertyHandlerConfiguration::new()
+            .getter(live_collection_indexed_getter)
+            .setter(live_collection_indexed_setter)
+            .query(live_collection_indexed_query)
+            .deleter(live_collection_indexed_deleter)
+            .enumerator(live_collection_indexed_enumerator)
+            .definer(live_collection_indexed_definer)
+            .descriptor(live_collection_indexed_descriptor),
+    );
+    configure_live_names(template);
+    template
 }
 
 // This template contains only native callbacks. Cache it lazily on the
@@ -122,10 +142,7 @@ pub(super) fn link_primary_child_template(scope: &mut v8::PinScope<'_, '_>, kind
     let linked = shared.get_or_init(|| {
         let constructor = interface.illegal_constructor_template(scope);
         let template = constructor.instance_template(scope);
-        configure_live_template(
-            template,
-            v8::IndexedPropertyHandlerConfiguration::new().getter(primary_child_indexed_getter),
-        );
+        configure_primary_child_template(template);
         // The private holder needs only its view marker in field one.
         // Reserve field zero for Web IDL before allocating any instances.
         // Ordinary live collections use their own unrelated template and
@@ -180,10 +197,8 @@ pub(in crate::native_bridge) unsafe fn new_primary_child_holder<'s>(
     let templates = if let Some(slot) = scope.get_slot::<Rc<PrimaryChildTemplates>>() {
         slot.clone()
     } else {
-        let template = live_template(
-            scope,
-            v8::IndexedPropertyHandlerConfiguration::new().getter(primary_child_indexed_getter),
-        );
+        let template = v8::ObjectTemplate::new(scope);
+        configure_primary_child_template(template);
         // Both types have the same native layout and interceptors. Their
         // Web IDL brands belong to this isolate, their prototypes to the
         // creation or receiver realm selected by the caller.
@@ -248,29 +263,27 @@ fn primary_child_indexed_getter(
     live_collection_indexed_getter(scope, index, args, rv)
 }
 
-fn live_template<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    indexed: v8::IndexedPropertyHandlerConfiguration<'s>,
-) -> v8::Local<'s, v8::ObjectTemplate> {
-    let template = v8::ObjectTemplate::new(scope);
-    configure_live_template(template, indexed);
-    template
+fn configure_primary_child_template(template: v8::Local<'_, v8::ObjectTemplate>) {
+    use v8::MapFnTo;
+    assert!(template.set_internal_field_count(2));
+    // SAFETY: These callbacks are the regular live handlers with the typed
+    // child getter and a search that requires the same private binding.
+    unsafe {
+        moli_install_child_list_handlers(
+            &template,
+            primary_child_indexed_getter.map_fn_to(),
+            live_collection_indexed_setter.map_fn_to(),
+            live_collection_indexed_query.map_fn_to(),
+            live_collection_indexed_deleter.map_fn_to(),
+            live_collection_indexed_enumerator.map_fn_to(),
+            live_collection_indexed_definer.map_fn_to(),
+            live_collection_indexed_descriptor.map_fn_to(),
+        );
+    }
+    configure_live_names(template);
 }
 
-fn configure_live_template<'s>(
-    template: v8::Local<'s, v8::ObjectTemplate>,
-    indexed: v8::IndexedPropertyHandlerConfiguration<'s>,
-) {
-    assert!(template.set_internal_field_count(2));
-    template.set_indexed_property_handler(
-        indexed
-            .setter(live_collection_indexed_setter)
-            .query(live_collection_indexed_query)
-            .deleter(live_collection_indexed_deleter)
-            .enumerator(live_collection_indexed_enumerator)
-            .definer(live_collection_indexed_definer)
-            .descriptor(live_collection_indexed_descriptor),
-    );
+fn configure_live_names(template: v8::Local<'_, v8::ObjectTemplate>) {
     template.set_named_property_handler(
         v8::NamedPropertyHandlerConfiguration::new()
             .getter(live_collection_named_getter)

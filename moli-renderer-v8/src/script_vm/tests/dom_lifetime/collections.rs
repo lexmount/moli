@@ -1203,3 +1203,130 @@ fn oilpan_primary_child_lists_survive_interleaved_views_and_isolated_retirement(
     collect_at_boundary(&mut vm);
     assert_eq!(vm.eval("verifyMixedViews('main', 1)").unwrap(), "true");
 }
+
+#[test]
+fn oilpan_live_index_of_observes_range_conversion_dynamic_tail_and_exceptions() {
+    let probe = r#"(() => {
+        const find = (list, value, from) => Array.prototype.indexOf.call(list, value, from);
+        for (let pass = 0; pass < 2; ++pass) {
+            const owner = document.createElement('section');
+            owner.innerHTML = 't<i></i><!--gap--><b></b><em></em>';
+            const elements = owner.children;
+            const nodes = owner.childNodes;
+            const [a, b, c] = [elements[0], elements.item(1), owner.lastChild];
+            const missing = document.createElement('u');
+            if (find(elements, a, -Infinity) !== 0 || find(elements, b, 1.75) !== 1 ||
+                find(elements, c, -1) !== 2 || find(elements, a, -2) !== -1 ||
+                find(elements, c, Infinity) !== -1 || find(elements, missing, 0) !== -1 ||
+                find(nodes, a, 0) !== 1 || find(nodes, b, -2) !== 3 ||
+                find(nodes, owner.firstChild, 0) !== 0 || find(nodes, nodes[2], 2) !== 2 ||
+                find(elements, nodes[2], 0) !== -1 ||
+                find(owner.getElementsByTagName('*'), c, -1) !== 2) return 'range';
+
+            const trace = [];
+            let visible = 1;
+            Object.defineProperty(elements, 'length', {configurable: true, get() {
+                trace.push('length');
+                return visible;
+            }});
+            if (find(elements, b, 0) !== -1 || find(elements, a, -1) !== 0)
+                return 'shortened';
+            visible = 0;
+            if (find(elements, a, {valueOf() { throw Error('converted'); }}) !== -1)
+                return 'zero';
+            visible = 5;
+            const last = document.createElement('strong');
+            const sentinel = Error('tail');
+            const proto = Object.create(Object.getPrototypeOf(elements), {
+                1: {get() { throw Error('shadowed'); }},
+                2: {get() {
+                    trace.push('tail');
+                    owner.appendChild(c);
+                    owner.appendChild(last);
+                    return b;
+                }},
+                4: {configurable: true, get() { throw sentinel; }}
+            });
+            Object.setPrototypeOf(elements, proto);
+            trace.length = 0;
+            const start = {valueOf() {
+                trace.push('from');
+                c.remove();
+                return 1;
+            }};
+            if (find(elements, last, start) !== 3 || trace.join() !== 'length,from,tail')
+                return 'mutated tail ' + trace;
+            try { find(elements, missing, 3); return 'exception missing'; }
+            catch (error) { if (error !== sentinel) return 'exception identity'; }
+            Object.defineProperty(proto, 4, {configurable: true, value: 71});
+            if (find(elements, 71, -1) !== 4 || find(elements, undefined, 0) !== -1)
+                return 'primitive';
+            const calls = [];
+            const proxy = new Proxy(elements, {
+                get(t, p) { calls.push('get' + p); return Reflect.get(t, p, t); },
+                has(t, p) { calls.push('has' + p); return Reflect.has(t, p); }
+            });
+            if (find(proxy, b, 1) !== 1 || calls.join() !== 'getlength,has1,get1')
+                return 'proxy ' + calls;
+            delete elements.length;
+            if (find(elements, last, -1) !== 3 || find(elements, b, 2) !== -1)
+                return 'restored';
+        }
+        return 'ok';
+    })()"#;
+    let mut vm = detached_vm();
+    assert_eq!(vm.eval(probe).unwrap(), "ok");
+    let world = vm.create_isolated_world("live-index", false).unwrap();
+    assert_eq!(vm.eval_in_isolated_context(world, probe).unwrap(), "ok");
+}
+
+#[test]
+fn oilpan_live_index_of_resolves_adoption_after_conversion_and_after_close() {
+    for isolated in [false, true] {
+        let mut vm = new_storage_test_vm("https://live-list-index.test/");
+        let world = isolated.then(|| vm.create_isolated_world("live-index", false).unwrap());
+        let eval = |vm: &mut ScriptVm, source: &str| match world {
+            Some(world) => vm.eval_in_isolated_context(world, source),
+            None => vm.eval(source),
+        };
+        assert_eq!(
+            eval(
+                &mut vm,
+                r#"(() => {
+                const owner = document.createElement('section');
+                owner.innerHTML = 't<i></i><b></b>';
+                const elements = owner.children, nodes = owner.childNodes;
+                const first = elements[0], last = elements[1];
+                const find = (list, node, from) => Array.prototype.indexOf.call(list, node, from);
+                const popup = open('about:blank');
+                const other = popup.document;
+                const start = {valueOf() {
+                    other.adoptNode(owner);
+                    owner.insertBefore(last, first);
+                    return -2;
+                }};
+                if (find(elements, first, start) !== 1 || find(nodes, last, 0) !== 1 ||
+                    find(elements, last, 0) !== 0) return 'move';
+                Object.defineProperty(nodes, 'length', {configurable: true, get() {
+                    document.adoptNode(owner);
+                    owner.appendChild(last);
+                    return 3;
+                }});
+                if (find(nodes, last, -1) !== 2 || find(elements, last, 0) !== 1)
+                    return 'return';
+                delete nodes.length;
+                other.adoptNode(owner);
+                globalThis.checkRetiredIndex = () =>
+                    find(nodes, first, 1) === 1 && find(elements, last, -1) === 1;
+                popup.close();
+                return 'ok';
+            })()"#
+            )
+            .unwrap(),
+            "ok",
+            "isolated={isolated}"
+        );
+        collect_at_boundary(&mut vm);
+        assert_eq!(eval(&mut vm, "checkRetiredIndex()").unwrap(), "true");
+    }
+}

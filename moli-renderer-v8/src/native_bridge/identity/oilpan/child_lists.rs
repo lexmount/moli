@@ -433,6 +433,59 @@ impl PageScriptHost {
         Some((runtime, child.primary_child_value(scope, host)))
     }
 
+    /// Search only actual virtual indices. A hole begins the potentially
+    /// observable prototype tail, which remains V8's responsibility.
+    pub(in crate::native_bridge) fn primary_child_index_of<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        holder: v8::Local<'s, v8::Object>,
+        needle: v8::Local<'s, v8::Object>,
+        range: std::ops::Range<u32>,
+    ) -> Option<(u32, u32)> {
+        let context = scope.get_current_context();
+        if holder.get_creation_context(scope)? != context {
+            return None;
+        }
+        let runtime = crate::util::active_document_host_from_context_slot(context)?;
+        // SAFETY: The active context owns this host for the entire native
+        // comparison. The holder's private binding traces the list and root.
+        let host = unsafe { &*runtime };
+        let graph = host.bridge.identity.oilpan.as_ref()?;
+        if !host.is_primary_view_realm(scope, context) {
+            return None;
+        }
+        let field = holder.get_internal_field(scope, 1)?;
+        let view = ChildList::unwrap(scope, holder, field)?;
+        let list = unsafe { view.as_ref() }.child_list.as_ref()?;
+        if list.graph != graph.key {
+            return None;
+        }
+        let target = graph.inline_receiver(scope, needle)?;
+        // SAFETY: Verify canonical JS identity before comparing nodes. No
+        // author code, heap allocation, coercion or mutation during the walk.
+        // The holder retains the light tree and the needle roots the target.
+        let target = unsafe { target.as_ref() };
+        if target.primary_wrapper(scope, host)? != needle {
+            return None;
+        }
+        let elements_only = list.kind == LiveCollectionQueryKind::Children;
+        let mut position = 0;
+        let owner = unsafe { list.owner.get()? };
+        let mut edge = unsafe { owner.edge(Link::First) };
+        while position < range.end {
+            let Some(child) = (unsafe { edge.get() }) else {
+                break;
+            };
+            if !elements_only || child.data().as_element().is_some() {
+                if position >= range.start && std::ptr::eq(child, target) {
+                    return Some((position, position + 1));
+                }
+                position += 1;
+            }
+            edge = unsafe { child.edge(Link::Next) };
+        }
+        Some((u32::MAX, position.max(range.start)))
+    }
+
     /// Reuse the owner's direct binding for a same-realm property read.
     /// The target Local traces the node, including through a GC during
     /// holder creation. No native borrow crosses prototype installation.
