@@ -1845,16 +1845,11 @@ impl DocumentRuntime {
     }
 
     pub(crate) fn process_connected_meta_content_security_policies(&self, roots: &[DomHandle]) {
-        let mut stack = smallvec::SmallVec::<[_; 8]>::new();
-        for root in self.dom_host.dom().root_refs(roots) {
-            stack.push(root);
-            while let Some(node) = stack.pop() {
-                if node.value().is_html_element_named("meta")
-                    && let Some(document) = node.owner_document()
-                {
-                    self.process_meta_content_security_policy_node(document.id(), node);
-                }
-                stack.extend(node.children());
+        for node in self.dom_host.light_subtrees_last_child_first(roots) {
+            if node.value().is_html_element_named("meta")
+                && let Some(document) = node.owner_document()
+            {
+                self.process_meta_content_security_policy_node(document.id(), node);
             }
         }
     }

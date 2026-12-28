@@ -102,6 +102,89 @@ impl DomHost {
         }
     }
 
+    /// Visit roots in caller order and each light tree in preorder, with
+    /// siblings visited from last to first. Do not cross fragment hosts.
+    pub fn light_subtrees_last_child_first<'a>(
+        &'a self,
+        roots: &'a [DomHandle],
+    ) -> impl Iterator<Item = NodeRef<'a>> + 'a {
+        self.subtrees_last_child_first(roots, |_| None)
+            .map(|(node, _)| node)
+    }
+
+    /// Like a light-tree walk, but visit each shadow tree after its host's
+    /// light children. Template contents are not part of the shadow tree.
+    pub fn shadow_including_subtrees_last_child_first<'a>(
+        &'a self,
+        roots: &'a [DomHandle],
+    ) -> impl Iterator<Item = NodeRef<'a>> + 'a {
+        let shadows = self.has_shadow_roots().then_some(self);
+        self.subtrees_last_child_first(roots, move |node| {
+            let host = shadows?;
+            node.value().as_element()?;
+            host.shadow_root_handle(node.id())
+        })
+        .map(|(node, _)| node)
+    }
+
+    /// Template contents can contain shadow hosts, but must not contribute
+    /// candidates to the enclosing tree. The flag is true in the light tree.
+    pub(super) fn insertion_subtrees_last_child_first<'a>(
+        &'a self,
+        roots: &'a [DomHandle],
+    ) -> impl Iterator<Item = (NodeRef<'a>, bool)> + 'a {
+        self.subtrees_last_child_first(roots, move |node| {
+            node.value().as_element()?.template_contents()?;
+            self.dom().template_contents_fragment(node.id())
+        })
+    }
+
+    // Walk a stable, borrowed tree. Parent and fragment-host links replace
+    // the pending sibling stack. Enter each associated fragment only after
+    // finishing all light children and return directly to the host's sibling.
+    fn subtrees_last_child_first<'a>(
+        &'a self,
+        roots: &'a [DomHandle],
+        associated: impl Fn(NodeRef<'a>) -> Option<DomHandle> + Copy + 'a,
+    ) -> impl Iterator<Item = (NodeRef<'a>, bool)> + 'a {
+        self.dom()
+            .root_refs(roots)
+            .flat_map(move |root| {
+                let boundary = root.id();
+                std::iter::successors(Some((root, 0usize)), move |&(mut node, mut depth)| {
+                    if node.value().can_have_children()
+                        && let Some(child) = node.last_child()
+                    {
+                        return Some((child, depth));
+                    }
+                    loop {
+                        if let Some(fragment) =
+                            associated(node).and_then(|id| self.dom().node_ref(id))
+                        {
+                            return Some((fragment, depth + 1));
+                        }
+                        if node.id() == boundary {
+                            return None;
+                        }
+                        if depth != 0
+                            && let Some(fragment) = node.value().data().as_document_fragment()
+                        {
+                            node = self.dom().node_ref(fragment.host()?)?;
+                            depth -= 1;
+                            if node.id() == boundary {
+                                return None;
+                            }
+                        }
+                        if let Some(sibling) = node.previous_sibling() {
+                            return Some((sibling, depth));
+                        }
+                        node = node.parent()?;
+                    }
+                })
+            })
+            .map(|(node, depth)| (node, depth == 0))
+    }
+
     /// Visit a batch of roots in caller order. The roots of an insertion can
     /// have moved independently since the batch was recorded. Check their
     /// current connectivity before following any child or shadow links.
@@ -130,6 +213,153 @@ mod tests {
         DomHost::from_dom(NativeDom::new_html(
             url::Url::parse("https://subtree.test/").unwrap(),
         ))
+    }
+
+    #[test]
+    fn last_child_first_walks_stop_at_each_root_and_defer_associated_trees() {
+        let mut host = host();
+        let parent = host.create_element("div");
+        let outside = host.create_element("mark");
+        let root = host.create_element("section");
+        let first = host.create_text_node("first");
+        let last = host.create_element("div");
+        let template = host.create_element("template");
+        let light = host.create_text_node("light");
+        let contents = host.dom().template_contents_fragment(template).unwrap();
+        let nested = host.create_element("template");
+        let inert = host.create_element("div");
+        assert!(host.append_child(parent, outside));
+        assert!(host.append_child(parent, root));
+        assert!(host.append_child(root, first));
+        assert!(host.append_child(root, last));
+        assert!(host.append_child(last, template));
+        assert!(host.append_child(template, light));
+        assert!(host.append_child(contents, nested));
+        let inner = host.dom().template_contents_fragment(nested).unwrap();
+        assert!(host.append_child(inner, inert));
+        let shadow = host.attach_shadow_root(root, "open").unwrap();
+        let closed = host.attach_shadow_root(last, "closed").unwrap();
+        let deep = host.create_element("div");
+        assert!(host.append_child(closed, deep));
+        let deep_shadow = host.attach_shadow_root(deep, "open").unwrap();
+        host.attach_shadow_root(inert, "closed").unwrap();
+
+        assert!(
+            host.light_subtrees_last_child_first(&[root, outside])
+                .map(NodeRef::id)
+                .eq([root, last, template, light, first, outside])
+        );
+        assert!(
+            host.shadow_including_subtrees_last_child_first(&[root])
+                .map(NodeRef::id)
+                .eq([
+                    root,
+                    last,
+                    template,
+                    light,
+                    closed,
+                    deep,
+                    deep_shadow,
+                    first,
+                    shadow
+                ])
+        );
+        // Starting at a fragment must never return to its host.
+        assert!(
+            host.shadow_including_subtrees_last_child_first(&[closed])
+                .map(NodeRef::id)
+                .eq([closed, deep, deep_shadow])
+        );
+        assert!(
+            host.insertion_subtrees_last_child_first(&[root])
+                .map(|(node, light)| (node.id(), light))
+                .eq([
+                    (root, true),
+                    (last, true),
+                    (template, true),
+                    (light, true),
+                    (contents, false),
+                    (nested, false),
+                    (inner, false),
+                    (inert, false),
+                    (first, true)
+                ])
+        );
+        assert!(
+            host.insertion_subtrees_last_child_first(&[contents])
+                .map(|(node, light)| (node.id(), light))
+                .eq([
+                    (contents, true),
+                    (nested, true),
+                    (inner, false),
+                    (inert, false)
+                ])
+        );
+        assert_eq!(
+            host.record_inserted_subtree_candidates_in_subtrees(&[root]),
+            [root, last, inert]
+        );
+    }
+
+    #[test]
+    fn last_child_first_walks_do_not_follow_redirected_parser_templates() {
+        let mut host = host();
+        let element = host.create_element("div");
+        let shadow = host.attach_shadow_root(element, "open").unwrap();
+        let template = host.create_element("template");
+        // The declarative shadow parser can redirect a template's contents
+        // slot to a ShadowRoot owned by a different element.
+        host.node_mut(template)
+            .unwrap()
+            .data_mut()
+            .as_element_mut()
+            .unwrap()
+            .set_template_contents(Some(shadow));
+        assert!(
+            host.insertion_subtrees_last_child_first(&[template])
+                .map(|(node, _)| node.id())
+                .eq([template])
+        );
+    }
+
+    #[test]
+    fn last_child_first_walks_handle_deep_and_wide_light_trees() {
+        let mut host = host();
+        let root = host.create_element("div");
+        let mut node = root;
+        let mut path = vec![root];
+        let mut pending = Vec::new();
+        // Wire unexposed nodes without running insertion followups at every depth.
+        for _ in 0..4096 {
+            let text = host.create_text_node("left");
+            let child = host.create_element("b");
+            host.dom.link_child_before(node, text, None);
+            host.dom.link_child_before(node, child, None);
+            pending.push(text);
+            path.push(child);
+            node = child;
+        }
+        for _ in 0..512 {
+            let child = host.create_element("i");
+            host.dom.link_child_before(node, child, None);
+            pending.push(child);
+        }
+        path.extend(pending.into_iter().rev());
+        assert!(
+            host.light_subtrees_last_child_first(&[root])
+                .map(NodeRef::id)
+                .eq(path.iter().copied())
+        );
+        assert!(
+            host.shadow_including_subtrees_last_child_first(&[root])
+                .map(NodeRef::id)
+                .eq(path.iter().copied())
+        );
+        assert!(
+            host.insertion_subtrees_last_child_first(&[root])
+                .map(|(node, _)| node.id())
+                .eq(path)
+        );
     }
 
     #[test]
