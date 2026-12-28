@@ -424,3 +424,19 @@ fn initial_baseline_shift_interpolates_from_zero() {
         "4px"
     );
 }
+
+#[test]
+fn corner_radius_reifies_a_specified_scalar() {
+    for property in ["border-top-left-radius", "border-start-start-radius"] {
+        let scalar = parse(property, "5% 5%").unwrap();
+        assert_eq!(scalar.css_text, "5%");
+        assert!(matches!(
+            scalar.values.unwrap().as_slice(),
+            [TypedValue::Numeric(NumericValue::Unit(unit))] if unit.unit_str() == "percent"
+        ));
+
+        let pair = parse(property, "5% 7px").unwrap();
+        assert_eq!(pair.css_text, "5% 7px");
+        assert!(pair.values.is_none());
+    }
+}
