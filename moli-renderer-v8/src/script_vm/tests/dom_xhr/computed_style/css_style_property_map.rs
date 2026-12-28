@@ -354,3 +354,41 @@ fn css_style_property_maps_reject_numeric_shorthand_writes_atomically() {
     assert_eq!(result["failures"], serde_json::json!([]));
     assert_eq!(result["checks"], 689);
 }
+
+#[test]
+fn font_variant_caps_round_trips_through_typed_and_computed_styles() {
+    let mut vm = new_parsed_test_vm(
+        "https://font-variant-caps.test/",
+        "<!doctype html><div><span></span></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const element = document.querySelector('div');
+                const property = 'font-variant-caps';
+                for (const value of ['normal', 'small-caps', 'all-small-caps', 'petite-caps',
+                                     'all-petite-caps', 'unicase', 'titling-caps']) {
+                    element.attributeStyleMap.set(property, new CSSKeywordValue(value));
+                    for (const map of [element.attributeStyleMap, element.computedStyleMap()]) {
+                        const keyword = map.get(property);
+                        if (!(keyword instanceof CSSKeywordValue) || keyword.value !== value)
+                            return 'typed value: ' + value;
+                    }
+                    if (getComputedStyle(element.firstElementChild).fontVariantCaps !== value)
+                        return 'inherited value: ' + value;
+                    element.style.cssText = '';
+                    element.style.fontVariant = value;
+                    if (element.style.fontVariantCaps !== value) return 'font-variant: ' + value;
+                    const validInFont = value === 'normal' || value === 'small-caps';
+                    if (CSS.supports('font', value + ' 16px serif') !== validInFont)
+                        return 'font: ' + value;
+                }
+                element.style.fontVariantCaps = 'normal unicase';
+                return element.style.fontVariantCaps;
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "titling-caps");
+}
