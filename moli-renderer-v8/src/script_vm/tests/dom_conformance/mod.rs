@@ -221,3 +221,8 @@ fn canvas_shadow_pixels() {
 fn svg_rotation_items() {
     check_cases(include_str!("svg_rotation_items.js"), 12);
 }
+
+#[test]
+fn canvas_attribute_receivers() {
+    check_cases(include_str!("canvas_attribute_receivers.js"), 8);
+}
