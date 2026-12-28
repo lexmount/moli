@@ -1,13 +1,80 @@
 use crate::context_bootstrap::selection::{selection_dispatch_change, selection_store};
 use crate::document_runtime::DomHandle;
 use crate::dom::native::DomHost;
-use crate::native_bridge::SelectionBoundarySnapshot as Boundary;
+use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot as Boundary};
 use crate::util::node_wrapper_from_handle;
+
+use super::block_selection::node_edges;
+use super::{move_editing_nodes, preserve_editing_font_overrides};
 
 #[derive(Clone, Copy)]
 pub(super) enum SelectionBookmark {
     Point(Boundary),
     Beside { child: DomHandle, after: bool },
+}
+
+pub(super) fn split_bookmarked_text(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    point: Boundary,
+    end: bool,
+    bookmarks: &mut [SelectionBookmark; 2],
+) -> Option<Boundary> {
+    let units = unsafe { &*runtime_ptr }.character_data_utf16_units(point.container)?;
+    let offset = point.offset as usize;
+    let trailing = unsafe { &mut *runtime_ptr }.split_text(
+        scope,
+        runtime_ptr,
+        point.container,
+        offset,
+        &units,
+    )?;
+    if !end {
+        for bookmark in bookmarks {
+            bookmark.follow_split_text(point.container, offset, trailing);
+        }
+    }
+    Some(node_edges(unsafe { &*runtime_ptr }.dom_host(), trailing)?.0)
+}
+
+pub(super) fn split_bookmarked_element(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    point: Boundary,
+    bookmarks: &mut [SelectionBookmark; 2],
+) -> Option<Boundary> {
+    let dom = unsafe { &*runtime_ptr }.dom_host();
+    let (before, after) = node_edges(dom, point.container)?;
+    if point.offset == 0 {
+        return Some(before);
+    }
+    let children = dom
+        .child_handles(point.container)
+        .skip(point.offset as usize)
+        .collect::<Vec<_>>();
+    if children.is_empty() {
+        return Some(after);
+    }
+    let next = dom.next_sibling(point.container);
+    let runtime = unsafe { &mut *runtime_ptr };
+    let trailing = runtime.clone_node(scope, runtime_ptr, point.container, false)?;
+    runtime
+        .dom_host_mut()
+        .remove_attribute_ns(trailing, None, "id");
+    runtime
+        .insert_before_appending_to_current_reaction_queue(
+            scope,
+            runtime_ptr,
+            before.container,
+            trailing,
+            next,
+        )
+        .then_some(())?;
+    move_editing_nodes(scope, runtime_ptr, children, trailing, None)?;
+    for bookmark in bookmarks {
+        bookmark.follow_split_element(point.container, trailing);
+    }
+    Some(after)
 }
 
 impl SelectionBookmark {
@@ -32,12 +99,13 @@ impl SelectionBookmark {
     }
 
     pub(super) fn follow_split_text(&mut self, node: DomHandle, from: usize, selected: DomHandle) {
-        if let Self::Point(point) = self
-            && point.container == node
-            && point.offset as usize >= from
-        {
-            point.container = selected;
-            point.offset -= from as u32;
+        match self {
+            Self::Point(point) if point.container == node && point.offset as usize >= from => {
+                point.container = selected;
+                point.offset -= from as u32;
+            }
+            Self::Beside { child, after: true } if *child == node => *child = selected,
+            _ => {}
         }
     }
 
@@ -116,16 +184,18 @@ pub(super) fn restore_editing_selection<'s>(
     };
     let anchor_node = node_wrapper_from_handle(scope, anchor.container)?;
     let focus_node = node_wrapper_from_handle(scope, focus.container)?;
-    selection_store(
-        scope,
-        selection,
-        range,
-        anchor_node,
-        anchor.offset,
-        focus_node,
-        focus.offset,
-        direction,
-    );
+    preserve_editing_font_overrides(scope, anchor.container, |scope| {
+        selection_store(
+            scope,
+            selection,
+            range,
+            anchor_node,
+            anchor.offset,
+            focus_node,
+            focus.offset,
+            direction,
+        );
+    });
     selection_dispatch_change(scope);
     Some(())
 }

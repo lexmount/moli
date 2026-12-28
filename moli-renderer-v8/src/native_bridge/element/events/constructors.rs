@@ -54,7 +54,9 @@ impl ClickEventSource<'_> {
 #[derive(Clone, Copy)]
 pub(crate) enum TextEditInputType {
     None,
+    FormatBold,
     FormatIndent,
+    FormatItalic,
     FormatJustifyCenter,
     FormatJustifyFull,
     FormatJustifyLeft,
@@ -88,7 +90,9 @@ impl TextEditInputType {
     fn as_str(self) -> &'static str {
         match self {
             Self::None => "",
+            Self::FormatBold => "formatBold",
             Self::FormatIndent => "formatIndent",
+            Self::FormatItalic => "formatItalic",
             Self::FormatJustifyCenter => "formatJustifyCenter",
             Self::FormatJustifyFull => "formatJustifyFull",
             Self::FormatJustifyLeft => "formatJustifyLeft",
@@ -129,7 +133,9 @@ impl TextEditInputType {
             #[cfg(feature = "molio")]
             Self::DeleteByCut | Self::HistoryUndo | Self::HistoryRedo => None,
             Self::None
+            | Self::FormatBold
             | Self::FormatIndent
+            | Self::FormatItalic
             | Self::FormatJustifyCenter
             | Self::FormatJustifyFull
             | Self::FormatJustifyLeft
