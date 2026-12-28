@@ -1,5 +1,6 @@
 //! Decode page content once. An optional logical structure tree references
 //! ranges of that content, sometimes in a different order from painting.
+mod cid;
 mod content;
 mod encoding;
 mod flow;

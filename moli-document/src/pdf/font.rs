@@ -6,7 +6,7 @@ use anyhow::{Result, ensure};
 use livre_font_data::StandardFont;
 use lopdf::{Dictionary, Document, Object};
 
-use super::encoding::{Collections, Decoder};
+use super::encoding::Decoder;
 use crate::MAX_TEXT;
 
 pub(super) struct Font<'a> {
@@ -50,7 +50,7 @@ impl Default for Spacing {
 }
 
 impl<'a> Font<'a> {
-    pub fn read(doc: &'a Document, font: &'a Dictionary, maps: &mut Collections) -> Result<Self> {
+    pub fn read(doc: &'a Document, font: &'a Dictionary) -> Result<Self> {
         let identity = font
             .get_deref(b"Encoding", doc)
             .and_then(Object::as_name)
@@ -65,7 +65,7 @@ impl<'a> Font<'a> {
             None
         };
         Ok(Self {
-            encoding: Decoder::read(doc, font, cid, maps)?,
+            encoding: Decoder::read(doc, font, cid)?,
             widths: Widths::read(doc, font, cid),
         })
     }
@@ -218,9 +218,7 @@ mod tests {
             "W"=>vec![2.into(), vec![510.into(),630.into()].into(),10.into(),20.into(),800.into()]
         });
         let font = dictionary! {"Type"=>"Font","Encoding"=>"Identity-H", "DescendantFonts"=>vec![cid.into()]};
-        let widths = Font::read(&doc, &font, &mut Collections::new())
-            .unwrap()
-            .widths;
+        let widths = Font::read(&doc, &font).unwrap().widths;
         let bytes = [0, 2, 0, 3, 0, 10, 0, 20, 0, 21];
         let distance = widths.advance(&bytes, "five glyphs", 10., Spacing::default());
         assert!((distance - 31.9).abs() < 0.001);
@@ -231,7 +229,7 @@ mod tests {
         let font = dictionary! {"Type"=>"Font","Subtype"=>"Type1","Encoding"=>"WinAnsiEncoding",
         "FirstChar"=>32,"Widths"=>vec![250.into()],"FontDescriptor"=>dictionary!{"MissingWidth"=>600}};
         let doc = Document::new();
-        let reader = Font::read(&doc, &font, &mut Collections::new()).unwrap();
+        let reader = Font::read(&doc, &font).unwrap();
         let op = Object::Array(vec![
             Object::string_literal("A B"),
             (-200).into(),

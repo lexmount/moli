@@ -1,36 +1,26 @@
 //! Select text mappings independently of the metrics used to move the cursor.
-use std::{collections::HashMap, rc::Rc};
-
 use anyhow::{Result, ensure};
-use hayro_cmap::{BfString, CMap, CidFamily, load_embedded};
+use hayro_cmap::{BfString, CMap};
 use hayro_postscript::{Number, Scanner, Token};
 use lopdf::{Dictionary, Document, Encoding, Object};
 
+use super::cid::CidMap;
 use crate::{MAX_STREAM, MAX_TEXT};
-
-// Identity fonts in different page resources can share a large character
-// collection. Parse at most one predefined table per collection per document.
-pub(super) type Collections = HashMap<CidFamily, Rc<CMap>>;
 
 pub(super) enum Decoder<'a> {
     Pdf(Encoding<'a>),
-    Identity(Rc<CMap>),
+    Identity(&'static CidMap),
     Simple(Encoding<'a>, Box<CMap>),
     Type1(Encoding<'a>, Box<[Option<&'static str>]>),
 }
 
 impl<'a> Decoder<'a> {
-    pub fn read(
-        doc: &'a Document,
-        font: &'a Dictionary,
-        cid: Option<&Dictionary>,
-        maps: &mut Collections,
-    ) -> Result<Self> {
+    pub fn read(doc: &'a Document, font: &'a Dictionary, cid: Option<&Dictionary>) -> Result<Self> {
         let base = font.get_font_encoding_with_limit(doc, MAX_STREAM)?;
         if matches!(base, Encoding::UnicodeMapEncoding(_)) {
             return Ok(Self::Pdf(base));
         }
-        if let Some(map) = cid.and_then(|cid| collection(doc, cid, maps)) {
+        if let Some(map) = cid.and_then(|cid| collection(doc, cid)) {
             return Ok(Self::Identity(map));
         }
         let kind = font.get(b"Subtype").and_then(Object::as_name).ok();
@@ -75,9 +65,7 @@ impl<'a> Decoder<'a> {
             Self::Identity(map) => {
                 let (codes, tail) = bytes.as_chunks::<2>();
                 for code in codes {
-                    if !append(map, u16::from_be_bytes(*code).into(), text) {
-                        text.push(char::REPLACEMENT_CHARACTER);
-                    }
+                    map.append(u16::from_be_bytes(*code), text);
                 }
                 if !tail.is_empty() {
                     text.push(char::REPLACEMENT_CHARACTER);
@@ -114,17 +102,10 @@ fn append(map: &CMap, code: u32, text: &mut String) -> bool {
     true
 }
 
-fn collection(doc: &Document, cid: &Dictionary, maps: &mut Collections) -> Option<Rc<CMap>> {
+fn collection(doc: &Document, cid: &Dictionary) -> Option<&'static CidMap> {
     let info = cid.get_deref(b"CIDSystemInfo", doc).ok()?.as_dict().ok()?;
     let get = |key| info.get_deref(key, doc).ok()?.as_str().ok();
-    let family = CidFamily::from_registry_ordering(get(b"Registry")?, get(b"Ordering")?);
-    let name = family.ucs2_cmap()?;
-    if let Some(map) = maps.get(&family) {
-        return Some(Rc::clone(map));
-    }
-    let map = Rc::new(CMap::parse(load_embedded(name)?, load_embedded)?);
-    maps.insert(family, Rc::clone(&map));
-    Some(map)
+    CidMap::get(get(b"Registry")?, get(b"Ordering")?)
 }
 
 // The cleartext portion of a Type 1 program often builds its Encoding with
