@@ -261,6 +261,7 @@ jobs:
         shell: pwsh
         run: >-
           python scripts/release.py
+          --target "${{ matrix.target }}"
           --version "${{ needs.validate.outputs.version }}"
           --expected-target "${{ matrix.target }}"
 

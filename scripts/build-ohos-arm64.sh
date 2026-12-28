@@ -13,6 +13,9 @@ sdk="$(cd "$sdk" && pwd)"
 
 export OHOS_SDK_NATIVE="$sdk"
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER="$sdk/llvm/bin/$target-clang"
+# Keep the SDK sysroot and use the linker matching rustc's bitcode.
+lld="$(dirname "$(rustc --print target-libdir)")/bin/gcc-ld/ld.lld"
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_RUSTFLAGS="-Clink-arg=--ld-path=$lld"
 export CC_aarch64_unknown_linux_ohos="$sdk/llvm/bin/$target-clang"
 export CXX_aarch64_unknown_linux_ohos="$sdk/llvm/bin/$target-clang++"
 export AR_aarch64_unknown_linux_ohos="$sdk/llvm/bin/llvm-ar"
