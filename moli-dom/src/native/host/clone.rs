@@ -642,20 +642,14 @@ impl DomHost {
                 // Copy an existing identity without HTML name normalization or
                 // reparsing it as a new qualified name. Template contents must
                 // also be created for the receiving Document from the outset.
-                let local_name = element.local_name().to_owned();
-                let namespace = element.namespace().to_owned();
-                let prefix = element.prefix().map(str::to_owned);
+                let shell_element = element.clone_name_only();
                 let clone = match shell {
-                    CloneShellKind::Author { .. } => self
-                        .create_element_without_attributes_for_document(
-                            document_handle,
-                            local_name,
-                            namespace,
-                            prefix,
-                        ),
+                    CloneShellKind::Author { .. } => {
+                        self.allocate_element_for_document(document_handle, shell_element, false)
+                    }
                     CloneShellKind::SvgUse => self.dom.allocate_element_for_document(
                         document_handle,
-                        Element::new(local_name, namespace, prefix, Vec::new()),
+                        shell_element,
                         false,
                     ),
                 };
@@ -775,6 +769,7 @@ mod tests {
         for (namespace, local_name, prefix) in [
             (HTML, "MiXeD", None),
             (HTML, "MiXeD", Some("p")),
+            ("urn:long-namespace", "MiXeD-élément", Some("long-prefix")),
             ("", "a:b", None),
             (HTML, "template", None),
         ] {
