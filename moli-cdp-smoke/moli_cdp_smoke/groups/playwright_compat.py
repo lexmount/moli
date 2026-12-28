@@ -99,7 +99,8 @@ async def _verify_playwright_first_screenshot(state: SmokeState) -> None:
 async def _verify_playwright_screenshot_with_stalled_subframe(state: SmokeState) -> None:
     page = await state.context.new_page()
     try:
-        await page.set_viewport_size({"width": 160, "height": 120})
+        # At 160x120 Chromium can stall even on the reference capture with an empty iframe.
+        await page.set_viewport_size({"width": 320, "height": 240})
         await page.add_init_script("void 0")
         entered, release = asyncio.Event(), asyncio.Event()
 
@@ -134,7 +135,7 @@ async def _verify_playwright_screenshot_with_stalled_subframe(state: SmokeState)
         finally:
             release.set()
             await navigation
-        assert_equal((image.width, image.height), (160, 120), "stalled-subframe screenshot size")
+        assert_equal((image.width, image.height), (320, 240), "stalled-subframe screenshot size")
         assert_equal(image.pixel(5, 5), (20, 30, 40, 255), "stalled-subframe screenshot parent background")
         assert_equal(image.pixel(25, 20), (200, 40, 50, 255), "stalled-subframe screenshot iframe owner")
         assert_equal(image == reference, True, "stalled-subframe screenshot matches the empty iframe")
