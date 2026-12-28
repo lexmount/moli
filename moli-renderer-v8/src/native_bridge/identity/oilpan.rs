@@ -209,10 +209,9 @@ impl HeapNode {
                 tree: LINKS.map(|link| match (fragment, link) {
                     (Some(links), Link::Document) => Member::new(&links.document.1),
                     (Some(links), Link::Parent) => Member::new(links.parent),
-                    (Some(links), Link::Previous) => links
-                        .previous
-                        .as_ref()
-                        .map_or_else(Member::empty, Member::new),
+                    (Some(links), Link::Previous) => {
+                        links.previous.map_or_else(Member::empty, Member::new)
+                    }
                     _ => Member::empty(),
                 }),
                 wrapper: TracedObject::empty(),
@@ -317,7 +316,7 @@ impl Block {
 struct FragmentLinks<'a> {
     document: &'a (DomHandle, UnsafePtr<HeapNode>),
     parent: &'a UnsafePtr<HeapNode>,
-    previous: Option<UnsafePtr<HeapNode>>,
+    previous: Option<&'a UnsafePtr<HeapNode>>,
 }
 
 impl Arena {

@@ -157,6 +157,7 @@ pub(super) fn build_fragment(key: u64, root: DomHandle, build: &mut FragmentBuil
             build(&mut OpenElement {
                 edit,
                 parent,
+                last: None,
                 pending_owner: None,
                 recount: std::cell::Cell::new(false),
             });
@@ -167,6 +168,10 @@ pub(super) fn build_fragment(key: u64, root: DomHandle, build: &mut FragmentBuil
 struct OpenElement<'a> {
     edit: &'a Edit,
     parent: Handle,
+    // The parser starts with an empty fragment and only appends. The
+    // last child is either the most recent leaf or the element we just
+    // closed. Keep its stack handle while the actual tree owns the node.
+    last: Option<Handle>,
     // The nearest numbered ancestor while extending a pending branch.
     // A snapshot can also have promoted the current parent itself.
     pending_owner: Option<DomHandle>,
@@ -184,38 +189,41 @@ impl Drop for OpenElement<'_> {
 
 impl OpenElement<'_> {
     fn initial_links<'a>(&'a self, document: &'a (DomHandle, Handle)) -> FragmentLinks<'a> {
-        // SAFETY: The open parent remains in the rooted staging tree.
-        // No writes or JS can intervene before the append. The temporary
-        // slot borrow ends here, before allocation or locking.
-        let previous = unsafe { UnsafePtr::new(self.parent.as_ref().edge(Link::Last)) };
         FragmentLinks {
             document,
             parent: &self.parent,
-            previous,
+            previous: self.last.as_ref(),
+        }
+    }
+
+    fn advance(&mut self, child: Handle, descend: bool) {
+        if descend {
+            self.parent = child;
+            self.last = None;
+        } else {
+            self.last = Some(child);
         }
     }
 
     /// Only existing objects need updates. Publish the child through
     /// barriered slots under their respective trace locks.
-    fn link_new(&mut self, child: Handle, previous: Option<Handle>, descend: bool) {
+    fn link_new(&mut self, child: Handle, descend: bool) {
         // SAFETY: The staging tree protects the parent, the child is on
         // this stack, and no allocations or callbacks run during the splice.
         let parent = unsafe { self.parent.as_ref() };
-        if let Some(previous) = previous.as_ref() {
+        if let Some(previous) = &self.last {
             // SAFETY: Still linked from this parent.
             let previous = unsafe { previous.as_ref() };
             previous.edges.lock().tree[Link::Next as usize].set(&child);
         }
         {
             let mut edges = parent.edges.lock();
-            if previous.is_none() {
+            if self.last.is_none() {
                 edges.tree[Link::First as usize].set(&child);
             }
             edges.tree[Link::Last as usize].set(&child);
         }
-        if descend {
-            self.parent = child;
-        }
+        self.advance(child, descend);
     }
 
     fn attach(&mut self, child: Handle, descend: bool) -> SpliceChanges {
@@ -229,17 +237,17 @@ impl OpenElement<'_> {
         // SAFETY: Both records are already protected. Copy the stack
         // handle, not the payload, and do not allocate during the splice.
         let parent = unsafe { UnsafePtr::new(&self.parent) }.expect("open element");
-        if descend {
-            // SAFETY: The fresh child becomes the insertion point. Its
-            // connection to the staging tree is published before return.
-            self.parent = unsafe { UnsafePtr::new(&child) }.expect("new element");
-        }
+        // SAFETY: The construction pin covers the splice. Advance the
+        // insertion point only after the tree has taken ownership.
+        let next = unsafe { UnsafePtr::new(&child) }.expect("new element");
         let mut writer = Writer {
             state: Some(self.edit),
             arena: &self.edit.arena,
             detached: true,
         };
-        Splice::InsertBefore(None).apply_resolved(&mut writer, parent, child)
+        let changes = Splice::InsertBefore(None).apply_resolved(&mut writer, parent, child);
+        self.advance(next, descend);
+        changes
     }
 }
 
@@ -291,7 +299,6 @@ impl FragmentCursor for OpenElement<'_> {
                     let links = self.initial_links(owner);
                     let child =
                         arena.allocate_unissued(self.edit.key, anchor, count, &links, flags, data);
-                    let previous = links.previous;
                     drop(arena);
                     self.pending_owner = Some(anchor);
                     if !descend && !self.recount.get() {
@@ -299,7 +306,7 @@ impl FragmentCursor for OpenElement<'_> {
                         // parent. Text and void nodes close immediately.
                         unsafe { self.parent.as_ref() }.include_branch(1);
                     }
-                    self.link_new(child, previous, descend);
+                    self.link_new(child, descend);
                     return;
                 }
             }
@@ -312,7 +319,6 @@ impl FragmentCursor for OpenElement<'_> {
         {
             let initial = self.initial_links(owner);
             let (child, links) = arena.allocate_record(self.edit.key, node, Some(&initial));
-            let previous = initial.previous;
             arena.immediate += 1;
             drop(arena);
             debug_assert!(
@@ -321,7 +327,7 @@ impl FragmentCursor for OpenElement<'_> {
                     .enumerate()
                     .all(|(slot, target)| slot == Link::Document as usize || target.is_none())
             );
-            self.link_new(child, previous, descend);
+            self.link_new(child, descend);
             return;
         }
         let child = arena.allocate(self.edit.key, node, self.edit.document.as_ref());
@@ -345,7 +351,7 @@ impl FragmentCursor for OpenElement<'_> {
             // completed branch includes all its pending children.
             unsafe { parent.as_ref() }.include_branch(current.pending_size.get());
         }
-        self.parent = parent;
+        self.last = Some(std::mem::replace(&mut self.parent, parent));
     }
 }
 
