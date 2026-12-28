@@ -440,3 +440,16 @@ fn corner_radius_reifies_a_specified_scalar() {
         assert!(pair.values.is_none());
     }
 }
+
+#[test]
+fn parsed_border_image_repeat_is_a_pair_even_when_cssom_serializes_one_keyword() {
+    for (css, serialized) in [
+        ("round", "round"),
+        ("round round", "round"),
+        ("round space", "round space"),
+    ] {
+        let pair = parse("border-image-repeat", css).unwrap();
+        assert_eq!(pair.css_text, serialized);
+        assert!(pair.values.is_none(), "{css}");
+    }
+}
