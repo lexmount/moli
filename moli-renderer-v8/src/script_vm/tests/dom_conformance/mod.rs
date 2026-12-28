@@ -89,7 +89,7 @@ fn svg_transform_lists() {
 
 #[test]
 fn svg_href_reflection() {
-    check_cases(include_str!("svg_href_reflection.js"), 2508);
+    check_cases(include_str!("svg_href_reflection.js"), 2574);
 }
 
 #[test]
