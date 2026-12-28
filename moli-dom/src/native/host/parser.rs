@@ -14,6 +14,22 @@ pub enum ParserFragmentContent {
 // A list resets list-item scope. Phrasing containers cannot open blocks that
 // would implicitly close a paragraph or disrupt an active formatting element.
 impl ParserFragmentContent {
+    /// Source tokens fold ASCII case. A DOM context's local name must still
+    /// match exactly, so context validation continues to use `for_tag`.
+    #[inline]
+    pub fn for_start_tag<'a>(name: &'a str, scratch: &'a mut [u8; 16]) -> Option<(&'a str, Self)> {
+        if let Some(content) = Self::for_tag(name) {
+            return Some((name, content));
+        }
+        // All supported names fit in this buffer. Longer or non-ASCII
+        // spellings are left to the ordinary tokenizer.
+        let folded = scratch.get_mut(..name.len())?;
+        folded.copy_from_slice(name.as_bytes());
+        folded.make_ascii_lowercase();
+        let lower = std::str::from_utf8(folded).ok()?;
+        Some((lower, Self::for_tag(lower)?))
+    }
+
     pub fn for_tag(name: &str) -> Option<Self> {
         Some(match name {
             "address" | "article" | "aside" | "blockquote" | "div" | "figcaption" | "figure"
@@ -130,7 +146,9 @@ impl ParserFragment<'_> {
     /// For ordinary HTML tokens only. The full parser owns templates,
     /// scripts, stylesheet completion, form association and callbacks.
     pub fn start(&mut self, name: &str, attrs: &[(&str, &str)]) {
-        let content = ParserFragmentContent::for_tag(name).expect("preflighted HTML tag");
+        let mut scratch = [0; 16];
+        let (name, content) =
+            ParserFragmentContent::for_start_tag(name, &mut scratch).expect("preflighted HTML tag");
         let void = content == ParserFragmentContent::Void;
         self.children.node_count += 1;
         for &(name, _) in attrs {

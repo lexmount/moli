@@ -5,6 +5,8 @@
 //! Validate the whole input first. Replaying the same borrowed slices costs
 //! one extra scan but needs no token tape and can never abandon a partial DOM.
 
+mod references;
+
 use super::{DomHost, HtmlFragmentContext, NativeNodeId};
 use moli_dom::native::{ParserFragment, ParserFragmentContent as Content};
 
@@ -18,8 +20,11 @@ struct Frame<'a> {
 }
 
 impl<'a> Frame<'a> {
-    fn child(&self, name: &'a str) -> Option<Self> {
-        let content = Content::for_tag(name)?;
+    fn child(&self, spelling: &'a str) -> Option<Self> {
+        // Keep the source slice on the open-element stack. The folded name
+        // is only needed while applying the HTML content rules below.
+        let mut scratch = [0; 16];
+        let (name, content) = Content::for_start_tag(spelling, &mut scratch)?;
         match self.content {
             Content::List if name != "li" => return None,
             Content::Phrasing
@@ -35,7 +40,7 @@ impl<'a> Frame<'a> {
             return None;
         }
         Some(Self {
-            name,
+            name: spelling,
             content,
             in_item: name == "li" || (self.in_item && content != Content::List),
         })
@@ -104,12 +109,7 @@ fn literal_attributes(mut attributes: &str) -> bool {
     true
 }
 
-fn valid(context: &str, mut source: &str) -> bool {
-    // Tokenizer preprocessing, character references, and raw text require
-    // the full parser. The allowlist below excludes raw-text contexts.
-    if source.contains(['\r', '\0', '&']) {
-        return false;
-    }
+fn valid<const REFERENCES: bool>(context: &str, mut source: &str) -> bool {
     let context_content = match context {
         "body" => Content::Flow,
         _ => match Content::for_tag(context) {
@@ -129,7 +129,10 @@ fn valid(context: &str, mut source: &str) -> bool {
                 let Some(child) = frame.child(name) else {
                     return false;
                 };
-                if stack.len() == MAX_DEPTH || (!attrs.is_empty() && !literal_attributes(attrs)) {
+                if stack.len() == MAX_DEPTH
+                    || (!attrs.is_empty()
+                        && (!literal_attributes(attrs) || (REFERENCES && attrs.contains('&'))))
+                {
                     return false;
                 }
                 if child.content != Content::Void {
@@ -137,13 +140,18 @@ fn valid(context: &str, mut source: &str) -> bool {
                     frame = child;
                 }
             }
-            Some(Token::End(name)) if name == frame.name => {
+            Some(Token::End(name))
+                if name == frame.name || name.eq_ignore_ascii_case(frame.name) =>
+            {
                 let Some(parent) = stack.pop() else {
                     return false;
                 };
                 frame = parent;
             }
             Some(Token::Text(text)) => {
+                if REFERENCES && !references::valid(text) {
+                    return false;
+                }
                 if frame.content == Content::List && !text.bytes().all(|c| c.is_ascii_whitespace())
                 {
                     return false;
@@ -160,9 +168,30 @@ pub(super) fn try_parse(
     fragment: NativeNodeId,
     document: NativeNodeId,
     context: &HtmlFragmentContext,
+    source: &str,
+) -> bool {
+    if context.name.ns != html5ever::ns!(html) {
+        return false;
+    }
+    // Keep borrowed text on the common path. Tokenizer preprocessing still
+    // requires the full parser, as does a reference in an attribute.
+    match source.find(['\r', '\0', '&']) {
+        None => parse::<false>(host, fragment, document, context, source),
+        Some(i) if source.as_bytes()[i] == b'&' && !source[i..].contains(['\r', '\0']) => {
+            parse::<true>(host, fragment, document, context, source)
+        }
+        Some(_) => false,
+    }
+}
+
+fn parse<const REFERENCES: bool>(
+    host: &mut DomHost,
+    fragment: NativeNodeId,
+    document: NativeNodeId,
+    context: &HtmlFragmentContext,
     mut source: &str,
 ) -> bool {
-    if context.name.ns != html5ever::ns!(html) || !valid(&context.name.local, source) {
+    if !valid::<REFERENCES>(&context.name.local, source) {
         return false;
     }
     if let Some(element) = context.element {
@@ -187,6 +216,9 @@ pub(super) fn try_parse(
         // The preflight bounded the attributes on each token. Reuse the same
         // borrowed slices for every tag and allocate only the final attributes.
         let mut attributes = [("", ""); MAX_ATTRIBUTES];
+        // Reuse one buffer for all escaped runs. The builder copies each
+        // final text value before the next token can reuse this buffer.
+        let mut scratch = String::new();
         // No callbacks, parser pauses or parse failures beyond this point.
         while !source.is_empty() {
             match token(&mut source).expect("preflighted token") {
@@ -199,6 +231,9 @@ pub(super) fn try_parse(
                     builder.start(name, &attributes[..count]);
                 }
                 Token::End(_) => builder.end(),
+                Token::Text(text) if REFERENCES => {
+                    builder.text(references::decode(text, &mut scratch))
+                }
                 Token::Text(text) => builder.text(text),
             }
         }
