@@ -1,7 +1,5 @@
 use super::insert_html::plaintext_insertion;
-use super::insert_text::{
-    EditingInsertionTarget, editing_host_at_boundary, editing_insertion_target,
-};
+use super::insert_text::{editing_host_at_boundary, rich_editing_host_for_selection};
 use crate::context_bootstrap::{link_editable_selection, unlink_editable_selection};
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::{
@@ -10,26 +8,11 @@ use crate::native_bridge::{
     node_owner_document_relevant_context,
 };
 
-pub(super) fn unlink_command_target(
-    runtime: &PageScriptHost,
-    document: DomHandle,
-) -> Option<DomHandle> {
-    let EditingInsertionTarget::EditingHost(host) = editing_insertion_target(runtime, document)?
-    else {
-        return None;
-    };
-    let selection = runtime.document_editing_selection(document)?;
-    [selection.start, selection.end]
-        .into_iter()
-        .all(|point| !plaintext_insertion(runtime, document, host, point.container))
-        .then_some(host)
-}
-
 pub(super) fn create_link_command_target(
     runtime: &PageScriptHost,
     document: DomHandle,
 ) -> Option<DomHandle> {
-    let host = unlink_command_target(runtime, document)?;
+    let host = rich_editing_host_for_selection(runtime, document)?;
     let dom = runtime.dom_host();
     let inside_link = std::iter::successors(Some(host), |&node| dom.parent_node(node))
         .any(|node| dom.is_html_element_named(node, "a"));
@@ -46,7 +29,7 @@ pub(super) fn exec_command_link(
     let target = match href {
         Some("") => return false,
         Some(_) => create_link_command_target(runtime, document),
-        None => unlink_command_target(runtime, document),
+        None => rich_editing_host_for_selection(runtime, document),
     };
     let Some(host) = target else {
         return false;
