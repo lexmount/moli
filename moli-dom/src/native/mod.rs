@@ -834,35 +834,46 @@ impl NativeDom {
         if node_id == candidate_ancestor {
             return true;
         }
-        self.node(candidate_ancestor)
-            .is_some_and(|ancestor| self.host_including_ancestor_from(ancestor, node_id))
+        self.node_ref(candidate_ancestor).is_some_and(|ancestor| {
+            self.host_including_ancestor_from(ancestor, node_id, || self.node_ref(node_id))
+        })
     }
 
-    // Shared by native preflight and the web-facing insertion checks.
-    // Without hosted trees, a leaf or an element containing just a single
-    // leaf can answer this without walking up from the destination.
-    fn host_including_ancestor_from(&self, ancestor: &Node, node_id: NativeNodeId) -> bool {
+    /// Check two positions already borrowed from this DOM. Traversal follows
+    /// traced edges, including the single-leaf shortcut, until a fragment
+    /// host boundary needs to be crossed.
+    pub fn is_host_including_inclusive_ancestor_ref(
+        &self,
+        ancestor: NodeRef<'_>,
+        node: NodeRef<'_>,
+    ) -> bool {
+        self.host_including_ancestor_from(ancestor, node.id(), || Some(node))
+    }
+
+    fn host_including_ancestor_from<'a>(
+        &'a self,
+        ancestor: NodeRef<'_>,
+        node_id: NativeNodeId,
+        destination: impl FnOnce() -> Option<NodeRef<'a>>,
+    ) -> bool {
         if ancestor.id() == node_id {
             return true;
         }
         if !self.may_have_fragment_hosts {
-            if !ancestor.can_have_children() {
+            if !ancestor.value().can_have_children() {
                 return false;
             }
             let Some(first) = ancestor.first_child() else {
                 return false;
             };
-            if first == node_id {
+            if first.id() == node_id {
                 return true;
             }
-            if self
-                .node(first)
-                .is_some_and(|node| !node.can_have_children() && node.next_sibling().is_none())
-            {
+            if !first.value().can_have_children() && first.next_sibling().is_none() {
                 return false;
             }
         }
-        let mut current = self.node_ref(node_id);
+        let mut current = destination();
         while let Some(node) = current {
             if node.id() == ancestor.id() {
                 return true;

@@ -257,6 +257,59 @@ impl BridgeIdentityStore {
 }
 
 impl PageScriptHost {
+    /// Open a synchronous view of the branded arguments after Web IDL
+    /// conversion. A forwarded facade, proxy or different graph goes through
+    /// the full argument and adoption machinery. Only pinned identities
+    /// survive the borrow and the subsequent custom element reaction scope.
+    pub(in crate::native_bridge) fn inline_tree_insertion<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        receiver: v8::Local<'s, v8::Object>,
+        child: v8::Local<'s, v8::Object>,
+        before: Option<v8::Local<'s, v8::Object>>,
+        accepts: impl FnOnce(NodeRef<'_>, NodeRef<'_>, Option<NodeRef<'_>>) -> bool,
+    ) -> Option<(DomHandle, Option<DomHandle>)> {
+        let graph = self.bridge.identity.oilpan.as_ref()?;
+        let mut resolve = |object: v8::Local<'s, v8::Object>| {
+            if object.is_proxy()
+                || crate::native_bridge::node::live_delegate(scope, object).is_some()
+            {
+                return None;
+            }
+            let context = object.get_creation_context(scope)?;
+            let owner = crate::util::context_host_ptr_from_context_slot(context)?;
+            if !std::ptr::eq(owner, self) {
+                return None;
+            }
+            graph.inline_receiver(scope, object)
+        };
+        let parent = resolve(receiver)?;
+        let child = resolve(child)?;
+        let before = match before {
+            Some(value) => Some(resolve(value)?),
+            None => None,
+        };
+        // SAFETY: The Local arguments root their unwrapped records in this
+        // live host. No further V8 access occurs until all borrows have ended.
+        let (parent, child, before) = unsafe {
+            (
+                NodeRef::from_traced(parent.as_ref()),
+                NodeRef::from_traced(child.as_ref()),
+                before
+                    .as_ref()
+                    .map(|node| NodeRef::from_traced(node.as_ref())),
+            )
+        };
+        if !accepts(parent, child, before) {
+            return None;
+        }
+        graph.pin_member(child.id());
+        if let Some(reference) = before {
+            graph.pin_member(reference.id());
+        }
+        Some((child.id(), before.map(NodeRef::id)))
+    }
+
     /// Read a branded, unwrapped receiver. A V8 Local roots the native
     /// node for this synchronous read, including V8 string allocation.
     /// The callback cannot return a borrowed node or run author script.

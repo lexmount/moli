@@ -174,11 +174,12 @@ impl NativeDom {
         commit_candidate_registration: bool,
         is_atomic_move: bool,
     ) -> Option<OwnerLifecycleChanges> {
-        let parent_type = self.node(parent)?.node_type();
+        let parent_ref = self.node_ref(parent)?;
+        let parent_type = parent_ref.value().node_type();
         let child_ref = self.node_ref(child)?;
         let child_node = child_ref.value();
         if !Self::can_insert_child_type(parent_type, child_node.node_type())
-            || self.host_including_ancestor_from(child_node, parent)
+            || self.is_host_including_inclusive_ancestor_ref(child_ref, parent_ref)
         {
             return None;
         }
@@ -190,7 +191,7 @@ impl NativeDom {
                 // DOM pre-insert changes a self-reference to the node's next
                 // sibling before adopting (and therefore removing) the node.
                 // This is observable through MutationObserver and DOMDebugger.
-                reference_child = self.next_sibling(child);
+                reference_child = child_node.next_sibling();
             }
         }
         if let Some(fragment) = child_node.data().as_document_fragment() {
