@@ -7,6 +7,10 @@ use crate::native_bridge::{
 };
 
 const QUERY_TAG: u16 = 8;
+// Static lists leave the live descriptor field unused. The graph's own
+// marker here proves both the wrapper type and the canonical world. Field
+// three continues to describe all snapshots, including retained documents.
+const PRIMARY_QUERY_FIELD: usize = 1;
 const BITS: u32 = BLOCK_SIZE.trailing_zeros();
 const MASK: usize = BLOCK_SIZE - 1;
 const _: () = assert!(BLOCK_SIZE.is_power_of_two());
@@ -337,7 +341,63 @@ impl PageScriptHost {
                 v8::Object::wrap::<SINGLETON_TAG, HeapNode>(scope, wrapper, single);
             }
         }
+        if matches.root.is_some() {
+            let context = scope.get_current_context();
+            if self.is_page_default_context(context) {
+                let key = graph.primary_query_key.get_or_init(|| PrimaryQueryKey {
+                    symbol: v8::Global::new(scope, v8::Symbol::new(scope, None)),
+                    realm: v8::Weak::new(scope, context),
+                });
+                if key.realm == context {
+                    assert!(wrapper.set_internal_field(
+                        PRIMARY_QUERY_FIELD,
+                        v8::Local::new(scope, &key.symbol).into()
+                    ));
+                }
+            }
+        }
         Ok((matches.len, QueryKeys::marker(scope, matches.len)))
+    }
+
+    /// Resolve both initial publication and repeat reads from the immutable
+    /// snapshot. The generic wrapper factory only needs an ID when a member
+    /// requires a different binding or is registered in another realm.
+    #[inline]
+    pub(in crate::native_bridge) fn primary_query_member<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        wrapper: v8::Local<'s, v8::Object>,
+        index: usize,
+    ) -> Option<(*mut Self, RelatedNode<'s>)> {
+        let context = scope.get_current_context();
+        let runtime = crate::util::active_document_host_from_context_slot(context)?;
+        // SAFETY: The current active context keeps this host alive. There
+        // is no script entry or mutation during marker and member checks.
+        let host = unsafe { &*runtime };
+        let graph = host.bridge.identity.oilpan.as_ref()?;
+        let key = graph.primary_query_key.get()?;
+        if key.realm != context
+            || key.symbol != wrapper.get_internal_field(scope, PRIMARY_QUERY_FIELD)?
+            || !host.is_primary_view_realm(scope, context)
+        {
+            return None;
+        }
+        // SAFETY: Only bind_static_query installs this graph-local key,
+        // exclusively after binding QUERY_TAG on a primary API wrapper.
+        // The holder Local roots its immutable tree and traced nodes.
+        let tree = unsafe { v8::Object::unwrap::<QUERY_TAG, QueryBlock>(scope, wrapper)? };
+        let tree = unsafe { tree.as_ref() };
+        if tree.graph != graph.key {
+            return None;
+        }
+        let result = match unsafe { tree.published_item(index) } {
+            None => RelatedNode::Null,
+            Some(node) => match graph.member_wrapper(scope, context, host, &node) {
+                Some(wrapper) => RelatedNode::Wrapper(wrapper),
+                // SAFETY: The holder retains the record through this copy.
+                None => RelatedNode::Handle(unsafe { node.as_ref().id }),
+            },
+        };
+        Some((runtime, result))
     }
 
     pub(in crate::native_bridge) fn query_snapshot_ids<'s>(

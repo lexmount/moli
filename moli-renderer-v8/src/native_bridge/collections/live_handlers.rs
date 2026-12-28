@@ -388,7 +388,10 @@ pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_ge
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    let Some(node) = indexed_node_list_value(scope, args.holder(), index) else {
+    let holder = args.holder();
+    let Some(node) = primary_query_value(scope, holder, index as usize)
+        .unwrap_or_else(|| indexed_node_list_value(scope, holder, index))
+    else {
         return v8::Intercepted::kNo;
     };
     rv.set(node);

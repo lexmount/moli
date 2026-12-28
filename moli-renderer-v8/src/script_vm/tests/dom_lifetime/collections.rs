@@ -795,3 +795,111 @@ fn live_lists_follow_cross_page_adoption_in_their_wrapper_world() {
         run(&mut vm, "checkViews()");
     }
 }
+
+#[test]
+fn oilpan_static_indices_use_the_holder_and_item_converts_before_reading() {
+    let mut vm = detached_vm();
+    let result = vm.eval(r#"(() => {
+        const item = NodeList.prototype.item;
+        const root = document.createElement('section');
+        root.innerHTML = '<i></i>'.repeat(65);
+        const snapshot = root.querySelectorAll('i');
+        const first = root.firstChild;
+        const last = root.lastChild;
+        if (snapshot.item(0) !== first || snapshot[64] !== last) return 'direct';
+        if (item.call(root.childNodes, 64) !== last) return 'live receiver';
+        const middle = root.children[32];
+        const fake = Object.create(snapshot);
+        if (fake[32] !== middle || Reflect.get(snapshot, '64', fake) !== last) return 'holder';
+        try {
+            item.call(fake, 0);
+            return 'forged receiver';
+        } catch (error) {
+            if (!(error instanceof TypeError)) return 'brand error';
+        }
+        const trap = () => { throw Error('unexpected script'); };
+        Object.defineProperty(snapshot, 'length', { get: trap });
+        Object.setPrototypeOf(snapshot, { get 31() { return trap(); }, 65: 'tail' });
+        if (snapshot[31] !== item.call(snapshot, 31) ||
+            snapshot[65] !== 'tail' || item.call(snapshot, 65) !== null ||
+            item.call(snapshot, -1) !== null || item.call(snapshot, 2 ** 32) !== first)
+            return 'range';
+        const descriptor = Object.getOwnPropertyDescriptor(snapshot, '32');
+        if (descriptor.value !== middle || descriptor.writable || !descriptor.enumerable) return 'descriptor';
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const otherItem = frame.contentWindow.NodeList.prototype.item;
+        if (otherItem.call(snapshot, 64) !== last) return 'realm';
+        let calls = 0;
+        const result = item.call(snapshot, {valueOf() {
+            ++calls;
+            root.replaceChildren();
+            frame.remove();
+            return 32;
+        }});
+        if (calls !== 1 || result !== middle || snapshot[32] !== result) return 'conversion';
+        globalThis.staticHeld = snapshot;
+        globalThis.staticMember = new WeakRef(middle);
+        globalThis.staticRef = new WeakRef(snapshot);
+        middle.expando = snapshot;
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const item = NodeList.prototype.item;
+        const member = staticMember.deref();
+        if (!member || member.expando !== staticHeld || staticHeld[32] !== member ||
+            item.call(staticHeld, 32) !== member || item.call(staticHeld, 33).parentNode !== null ||
+            item.call(staticHeld, 65) !== null) return 'snapshot';
+        staticHeld = null;
+        return 'ok';
+    })()"#
+        )
+        .unwrap(),
+        "ok"
+    );
+    collect_at_boundary(&mut vm);
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval("!staticRef.deref() && !staticMember.deref()")
+            .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn oilpan_static_item_ignores_inherited_indices_while_index_of_observes_them() {
+    let mut vm = detached_vm();
+    let result = vm.eval(r#"(() => {
+        // The related document can force a short fallback to eagerly
+        // materialized wrappers. Large lists keep their handle payload.
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const item = frame.contentWindow.NodeList.prototype.item;
+        const indexOf = Array.prototype.indexOf;
+        for (const size of [0, 1, 65, 1001]) {
+            const root = document.createElement('div');
+            root.innerHTML = '<span></span>'.repeat(size);
+            const list = root.querySelectorAll('span');
+            const last = root.lastChild;
+            const tail = document.createElement('b');
+            let reads = 0;
+            const prototype = Object.create(NodeList.prototype);
+            Object.defineProperty(prototype, size, {get() { ++reads; return tail; }});
+            Object.setPrototypeOf(list, prototype);
+            if (item.call(list, size) !== null || reads !== 0) return 'inherited item ' + size;
+            if (indexOf.call(list, tail) !== -1 || reads !== 0) return 'initial range ' + size;
+            Object.defineProperty(list, 'length', {configurable: true, value: size + 2});
+            if (indexOf.call(list, tail, size) !== size || reads !== 1) return 'extended range ' + size;
+            if (indexOf.call(list, tail, size + 1) !== -1 || reads !== 1) return 'offset ' + size;
+            if (item.call(list, size) !== null || reads !== 1) return 'extended item ' + size;
+            Object.defineProperty(list, 'length', {value: 0});
+            if (size && (item.call(list, size - 1) !== last || indexOf.call(list, last) !== -1))
+                return 'hidden member ' + size;
+        }
+        frame.remove();
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}

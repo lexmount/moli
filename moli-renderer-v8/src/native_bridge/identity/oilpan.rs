@@ -701,10 +701,18 @@ static API: NodeHeap = NodeHeap {
     edit: access::edit,
 };
 
+// A new primary Context on an existing host must not recognize an old
+// holder as its own. Neither this marker nor its weak Realm owns a view.
+struct PrimaryQueryKey {
+    symbol: v8::Global<v8::Symbol>,
+    realm: v8::Weak<v8::Context>,
+}
+
 pub(super) struct Graph {
     key: u64,
     arena: Rc<RefCell<Arena>>,
     wrapper_key: std::cell::OnceCell<v8::Global<v8::Symbol>>,
+    primary_query_key: std::cell::OnceCell<PrimaryQueryKey>,
     roots: Vec<Persistent<HeapNode>>,
     fallback: RefCell<Vec<(DomHandle, v8::Weak<v8::Object>)>>,
     removed: Vec<(DomHandle, EventCallbackId)>,
@@ -1266,6 +1274,7 @@ impl PageScriptHost {
             key,
             arena,
             wrapper_key: Default::default(),
+            primary_query_key: Default::default(),
             roots: Vec::new(),
             fallback: RefCell::default(),
             removed: Vec::new(),
