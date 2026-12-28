@@ -2006,7 +2006,7 @@ pub(crate) struct RuntimeMutationApplyResult {
     changed_slots: Vec<DomHandle>,
     stylesheet_owner_changes: Vec<crate::dom::native::DomStylesheetOwnerChange>,
     inline_style_attribute_csp_mutations: Vec<DomHandle>,
-    connected_style_csp_roots: Vec<DomHandle>,
+    connected_style_csp_roots: smallvec::SmallVec<[DomHandle; 2]>,
 }
 
 /// Consumes runtime/V8 followups only after the low-level mutation function
@@ -2366,7 +2366,7 @@ pub(super) fn prepare_runtime_mutation_effects(
         })
         .collect();
     // Script scan roots are already included in the tree connection roots.
-    let connected_style_csp_roots = effects.tree().connected_roots().to_vec();
+    let connected_style_csp_roots = smallvec::SmallVec::from_slice(effects.tree().connected_roots());
     let devtools_dom_mutations =
         super::devtools_mutations::capture_devtools_dom_mutation_facts(dom_host, effects);
     RuntimeMutationApplyResult {

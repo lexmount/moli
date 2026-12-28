@@ -792,8 +792,8 @@ fn linked_owner_keeps_processed_source_when_base_href_is_inserted() {
     assert!(host.insert_before(document, base, Some(link)));
     let effects = [StyleMutationEffect::ChildList {
         parent: document,
-        added_nodes: vec![base],
-        removed_nodes: vec![],
+        added_nodes: [base].into(),
+        removed_nodes: [].into(),
         previous_sibling: None,
         next_sibling: Some(link),
     }];

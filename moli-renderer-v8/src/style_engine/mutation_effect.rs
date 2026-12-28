@@ -33,8 +33,8 @@ pub(crate) enum StyleMutationEffect {
     },
     ChildList {
         parent: DomHandle,
-        added_nodes: Vec<DomHandle>,
-        removed_nodes: Vec<DomHandle>,
+        added_nodes: Arc<[DomHandle]>,
+        removed_nodes: Arc<[DomHandle]>,
         previous_sibling: Option<DomHandle>,
         next_sibling: Option<DomHandle>,
     },
@@ -212,8 +212,8 @@ impl StyleMutationEffect {
         for mutation in effects.style().child_list_mutations() {
             insert(Self::ChildList {
                 parent: mutation.target(),
-                added_nodes: mutation.added_nodes().to_vec(),
-                removed_nodes: mutation.removed_nodes().to_vec(),
+                added_nodes: mutation.shared_added_nodes(),
+                removed_nodes: mutation.shared_removed_nodes(),
                 previous_sibling: mutation.previous_sibling(),
                 next_sibling: mutation.next_sibling(),
             });
@@ -300,8 +300,8 @@ mod tests {
                 StyleMutationEffect::ConnectedSubtrees { roots },
                 StyleMutationEffect::ChildList { parent: old, removed_nodes, .. },
                 StyleMutationEffect::ChildList { parent: new, added_nodes, .. },
-            ] if roots.as_ref() == [child] && *old == left && removed_nodes == &[child]
-                && *new == right && added_nodes == &[child]
+            ] if roots.as_ref() == [child] && *old == left && removed_nodes.as_ref() == [child]
+                && *new == right && added_nodes.as_ref() == [child]
         ));
 
         let attributes = host.set_attribute_effects(child, "class", "updated");
@@ -349,6 +349,25 @@ mod tests {
         assert_eq!(connected_batches.len(), 1);
         assert_eq!(connected_batches[0].as_ref(), [first, second]);
         assert!(Arc::ptr_eq(connected_batches[0], &shared_added_nodes));
+        let [
+            StyleMutationEffect::ConnectedSubtrees { .. },
+            StyleMutationEffect::ChildList {
+                parent: from,
+                removed_nodes,
+                ..
+            },
+            StyleMutationEffect::ChildList {
+                parent: to,
+                added_nodes,
+                ..
+            },
+        ] = style_effects.as_slice()
+        else {
+            panic!("expected an ordered fragment transfer");
+        };
+        assert_eq!((*from, *to), (fragment, parent));
+        assert!(Arc::ptr_eq(removed_nodes, &shared_added_nodes));
+        assert!(Arc::ptr_eq(added_nodes, &shared_added_nodes));
     }
 
     fn collect_native_effects(output: &mut Vec<StyleMutationEffect>, effects: &DomMutationEffects) {
@@ -421,7 +440,7 @@ mod tests {
             assert!(effects.iter().any(|effect| matches!(
                 effect,
                 StyleMutationEffect::ChildList { parent, removed_nodes, .. }
-                    if *parent == old_parent && removed_nodes == &[moved]
+                    if *parent == old_parent && removed_nodes.as_ref() == [moved]
             )));
             let mut normalized = effects.clone();
             if parent_kind == "refilled-fragment" {
@@ -455,7 +474,7 @@ mod tests {
         assert!(normalized.iter().any(|effect| matches!(
             effect,
             StyleMutationEffect::ChildList { parent, removed_nodes, .. }
-                if *parent == old_parent && removed_nodes == &[moved]
+                if *parent == old_parent && removed_nodes.as_ref() == [moved]
         )));
         assert!(normalized.iter().any(|effect| matches!(
             effect,

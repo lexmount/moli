@@ -132,18 +132,38 @@ pub struct DomChildListMutation {
     pub(super) next_sibling: Option<DomHandle>,
 }
 
+fn shared_child_nodes(nodes: &[DomHandle]) -> Arc<[DomHandle]> {
+    static EMPTY: std::sync::LazyLock<Arc<[DomHandle]>> =
+        std::sync::LazyLock::new(|| Arc::from([]));
+    if nodes.is_empty() {
+        Arc::clone(&EMPTY)
+    } else {
+        Arc::from(nodes)
+    }
+}
+
 impl DomChildListMutation {
     pub(super) fn new(
+        previous: Option<&Self>,
         target: DomHandle,
         added_nodes: &[DomHandle],
         removed_nodes: &[DomHandle],
         previous_sibling: Option<DomHandle>,
         next_sibling: Option<DomHandle>,
     ) -> Self {
+        // A move (including a fragment splice) removes exactly the nodes
+        // it then inserts. Share only the immutable list, never the record
+        // or its previous/next siblings. Never search earlier operations.
+        let added_nodes = match previous {
+            Some(removal) if removal.removed_nodes() == added_nodes => {
+                removal.shared_removed_nodes()
+            }
+            _ => shared_child_nodes(added_nodes),
+        };
         Self {
             target,
-            added_nodes: Arc::from(added_nodes),
-            removed_nodes: Arc::from(removed_nodes),
+            added_nodes,
+            removed_nodes: shared_child_nodes(removed_nodes),
             previous_sibling,
             next_sibling,
         }
@@ -200,6 +220,7 @@ impl DomMutationEffects {
         }
         self.changed = true;
         let mutation = DomChildListMutation::new(
+            self.style.child_list_mutations.last(),
             target,
             added_nodes,
             removed_nodes,

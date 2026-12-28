@@ -80,6 +80,7 @@ impl DomMutationRecordBatch {
         self.records.push(DomMutationRecord {
             target,
             kind: DomMutationRecordKind::ChildList(DomChildListMutation::new(
+                None,
                 target,
                 &[],
                 removed_nodes,
@@ -130,6 +131,7 @@ impl DomMutationRecordBatch {
         self.records.push(DomMutationRecord {
             target,
             kind: DomMutationRecordKind::ChildList(DomChildListMutation::new(
+                None,
                 target,
                 added_nodes,
                 &[],
@@ -206,6 +208,7 @@ impl DomMutationEffects {
         self.push_mutation_record(DomMutationRecord {
             target,
             kind: DomMutationRecordKind::ChildList(DomChildListMutation::new(
+                None,
                 target,
                 added_nodes,
                 removed_nodes,

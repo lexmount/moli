@@ -380,8 +380,8 @@ fn retained_stylo_invalidator_refreshes_nested_is_sibling_has_on_child_removal()
         &host,
         &[StyleMutationEffect::ChildList {
             parent: target,
-            added_nodes: Vec::new(),
-            removed_nodes: vec![first_item],
+            added_nodes: [].into(),
+            removed_nodes: [first_item].into(),
             previous_sibling: None,
             next_sibling: Some(second_item),
         }],
@@ -490,8 +490,8 @@ fn retained_stylo_invalidator_refreshes_nested_is_sibling_has_on_middle_insertio
         &host,
         &[StyleMutationEffect::ChildList {
             parent: outer,
-            added_nodes: vec![inserted],
-            removed_nodes: Vec::new(),
+            added_nodes: [inserted].into(),
+            removed_nodes: [].into(),
             previous_sibling: Some(first),
             next_sibling: Some(previous),
         }],
@@ -561,8 +561,8 @@ fn retained_stylo_invalidator_refreshes_has_any_link_on_href_insertion() {
         &host,
         &[StyleMutationEffect::ChildList {
             parent: target,
-            added_nodes: vec![link],
-            removed_nodes: Vec::new(),
+            added_nodes: [link].into(),
+            removed_nodes: [].into(),
             previous_sibling: None,
             next_sibling: None,
         }],
@@ -635,8 +635,8 @@ fn retained_stylo_invalidator_refreshes_has_not_any_link_on_plain_child_insertio
     let media = crate::protocol_types::EmulatedMediaOverrides::default();
     let effects = [StyleMutationEffect::ChildList {
         parent: grandparent,
-        added_nodes: vec![parent],
-        removed_nodes: Vec::new(),
+        added_nodes: [parent].into(),
+        removed_nodes: [].into(),
         previous_sibling: None,
         next_sibling: None,
     }];

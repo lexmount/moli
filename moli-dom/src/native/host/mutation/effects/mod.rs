@@ -137,6 +137,7 @@ impl DomMutationEffects {
             return;
         }
         let mutation = DomChildListMutation::new(
+            self.style.child_list_mutations.last(),
             target,
             added_nodes,
             removed_nodes,
@@ -218,6 +219,35 @@ impl DomMutationEffects {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moved_nodes_share_storage_but_keep_distinct_records_and_siblings() {
+        let [old, new, left, right, first, second] = std::array::from_fn(DomHandle::new);
+        let moved = [first, second];
+        let mut effects = DomMutationEffects::default();
+        effects.mark_child_list_mutation(old, &[], &moved, Some(left), None);
+        effects.mark_child_list_mutation(new, &moved, &[], None, Some(right));
+        effects.mark_child_list_mutation(old, &[second, first], &[], None, None);
+        let [removed, inserted, reversed] = effects.style().child_list_mutations() else {
+            panic!("expected three child-list changes");
+        };
+        assert!(Arc::ptr_eq(&removed.removed_nodes, &inserted.added_nodes));
+        assert!(Arc::ptr_eq(&removed.added_nodes, &inserted.removed_nodes));
+        assert_eq!(reversed.added_nodes(), [second, first]);
+        let records = effects.observer_records().records();
+        assert_eq!(records.len(), 3);
+        for (record, change) in records.iter().zip([removed, inserted, reversed]) {
+            assert_eq!(record.target(), change.target());
+            let DomMutationRecordKind::ChildList(observed) = record.kind() else {
+                panic!("expected a child-list observer record");
+            };
+            assert_eq!(observed, change);
+        }
+        assert_eq!(removed.target(), old);
+        assert_eq!(removed.previous_sibling(), Some(left));
+        assert_eq!(inserted.target(), new);
+        assert_eq!(inserted.next_sibling(), Some(right));
+    }
 
     #[test]
     fn style_and_observer_child_list_batches_share_one_payload() {

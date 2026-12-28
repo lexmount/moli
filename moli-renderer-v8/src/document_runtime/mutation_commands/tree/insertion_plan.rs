@@ -17,7 +17,7 @@ pub(super) struct TreeInsertionPlan<'a> {
     pub(super) insertion_roots: &'a [DomHandle],
     pub(super) inserting_fragment_children: bool,
     pub(super) state_preserving_move: bool,
-    pub(super) lifecycle_connected_roots_before_insert: Vec<DomHandle>,
+    pub(super) lifecycle_connected_roots_before_insert: smallvec::SmallVec<[DomHandle; 2]>,
     pub(super) adoption: TreeAdoptionPlan,
     pub(super) focus_reset_handle_before_insert: Option<DomHandle>,
     pub(super) live_range_plan: Option<LiveRangePreInsertPlan<'a>>,
@@ -141,7 +141,7 @@ impl DocumentRuntime {
         // A DocumentFragment outside the shadow tree is a disconnected root.
         // Its children all share that state before the splice.
         let lifecycle_connected_roots_before_insert = if options.fragment.is_some() {
-            Vec::new()
+            smallvec::SmallVec::new()
         } else {
             insertion_roots
                 .iter()

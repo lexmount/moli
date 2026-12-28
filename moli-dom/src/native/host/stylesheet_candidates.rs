@@ -132,14 +132,18 @@ impl NativeDom {
         &self,
         tree_scope: NativeNodeId,
     ) -> Arc<Vec<NativeNodeId>> {
+        // A document with no stylesheet candidates has no registry entry.
+        // Style invalidation can read this snapshot on every DOM mutation.
+        static EMPTY: std::sync::LazyLock<Arc<Vec<NativeNodeId>>> =
+            std::sync::LazyLock::new(|| Arc::new(Vec::new()));
         if !self.is_stylesheet_candidate_tree_scope(tree_scope) {
-            return Arc::new(Vec::new());
+            return Arc::clone(&EMPTY);
         }
         self.stylesheet_candidate_registries
             .candidates_by_tree_scope
             .get(&tree_scope)
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_else(|| Arc::clone(&EMPTY))
     }
 
     pub fn stylesheet_candidate_handles_before_in_tree_scope(
@@ -420,6 +424,23 @@ mod tests {
         DomHost::from_dom(NativeDom::new_html(
             Url::parse("https://example.test/").expect("test URL parses"),
         ))
+    }
+
+    #[test]
+    fn empty_stylesheet_snapshots_stay_empty_after_first_registration() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let before = host.stylesheet_candidate_handles_for_tree_scope(document);
+        let again = host.stylesheet_candidate_handles_for_tree_scope(document);
+        assert!(Arc::ptr_eq(&before, &again));
+        let style = host.create_element("style");
+        assert!(host.append_child(document, style));
+        assert!(before.is_empty());
+        assert_eq!(
+            host.stylesheet_candidate_handles_for_tree_scope(document)
+                .as_slice(),
+            [style]
+        );
     }
 
     #[test]

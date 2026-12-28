@@ -259,8 +259,8 @@ fn child_list_has_empty_dependency_invalidates_ancestor_subjects() {
         &host,
         &[StyleMutationEffect::ChildList {
             parent: child,
-            added_nodes: vec![text],
-            removed_nodes: Vec::new(),
+            added_nodes: [text].into(),
+            removed_nodes: [].into(),
             previous_sibling: None,
             next_sibling: None,
         }],
@@ -330,8 +330,8 @@ fn child_list_type_sibling_invalidation_clears_next_sibling_without_keyed_depend
         &host,
         &[StyleMutationEffect::ChildList {
             parent: document,
-            added_nodes: vec![inserted],
-            removed_nodes: Vec::new(),
+            added_nodes: [inserted].into(),
+            removed_nodes: [].into(),
             previous_sibling: Some(previous),
             next_sibling: Some(target),
         }],
@@ -394,8 +394,8 @@ fn child_list_universal_sibling_invalidation_keeps_later_sibling_cache() {
         &host,
         &[StyleMutationEffect::ChildList {
             parent: document,
-            added_nodes: vec![inserted],
-            removed_nodes: Vec::new(),
+            added_nodes: [inserted].into(),
+            removed_nodes: [].into(),
             previous_sibling: Some(previous),
             next_sibling: Some(target),
         }],
@@ -459,8 +459,8 @@ fn child_list_universal_sibling_removal_keeps_later_sibling_cache() {
         &host,
         &[StyleMutationEffect::ChildList {
             parent: document,
-            added_nodes: Vec::new(),
-            removed_nodes: vec![removed],
+            added_nodes: [].into(),
+            removed_nodes: [removed].into(),
             previous_sibling: Some(previous),
             next_sibling: Some(target),
         }],
@@ -862,8 +862,8 @@ fn retained_stylo_child_list_insertion_preserves_broken_next_sibling_target() {
         &host,
         &[StyleMutationEffect::ChildList {
             parent: document,
-            added_nodes: vec![inserted],
-            removed_nodes: Vec::new(),
+            added_nodes: [inserted].into(),
+            removed_nodes: [].into(),
             previous_sibling: Some(previous),
             next_sibling: Some(target),
         }],
@@ -952,8 +952,8 @@ fn retained_stylo_child_list_insertion_uses_element_sibling_relation_across_text
         &host,
         &[StyleMutationEffect::ChildList {
             parent: container,
-            added_nodes: vec![inserted],
-            removed_nodes: Vec::new(),
+            added_nodes: [inserted].into(),
+            removed_nodes: [].into(),
             previous_sibling: Some(previous),
             next_sibling: Some(text),
         }],
@@ -1017,8 +1017,8 @@ fn retained_stylo_child_list_removal_uses_mutation_time_removed_snapshot() {
     assert!(host.remove_child(document, removed));
     let effects = [StyleMutationEffect::ChildList {
         parent: document,
-        added_nodes: Vec::new(),
-        removed_nodes: vec![removed],
+        added_nodes: [].into(),
+        removed_nodes: [removed].into(),
         previous_sibling: Some(previous),
         next_sibling: Some(target),
     }];
@@ -1087,8 +1087,8 @@ fn retained_stylo_child_list_removal_preserves_new_previous_sibling_match() {
         &host,
         &[StyleMutationEffect::ChildList {
             parent: document,
-            added_nodes: Vec::new(),
-            removed_nodes: vec![removed],
+            added_nodes: [].into(),
+            removed_nodes: [removed].into(),
             previous_sibling: Some(previous),
             next_sibling: Some(target),
         }],
@@ -1160,8 +1160,8 @@ fn retained_stylo_child_list_removal_uses_element_sibling_relation_across_text()
         &host,
         &[StyleMutationEffect::ChildList {
             parent: container,
-            added_nodes: Vec::new(),
-            removed_nodes: vec![removed],
+            added_nodes: [].into(),
+            removed_nodes: [removed].into(),
             previous_sibling: Some(previous),
             next_sibling: Some(text),
         }],
@@ -1233,8 +1233,8 @@ fn retained_stylo_child_list_removal_uses_previous_element_sibling_across_text()
         &host,
         &[StyleMutationEffect::ChildList {
             parent: container,
-            added_nodes: Vec::new(),
-            removed_nodes: vec![removed],
+            added_nodes: [].into(),
+            removed_nodes: [removed].into(),
             previous_sibling: Some(text),
             next_sibling: Some(target),
         }],
@@ -1305,8 +1305,8 @@ fn retained_stylo_child_list_multi_removal_uses_removed_element_sibling_relation
         &host,
         &[StyleMutationEffect::ChildList {
             parent: document,
-            added_nodes: Vec::new(),
-            removed_nodes: vec![removed_marker, removed_spacer],
+            added_nodes: [].into(),
+            removed_nodes: [removed_marker, removed_spacer].into(),
             previous_sibling: Some(previous),
             next_sibling: Some(target),
         }],
@@ -1378,8 +1378,8 @@ fn retained_stylo_child_list_multi_removal_preserves_new_previous_sibling_match(
         &host,
         &[StyleMutationEffect::ChildList {
             parent: document,
-            added_nodes: Vec::new(),
-            removed_nodes: vec![removed_one, removed_two],
+            added_nodes: [].into(),
+            removed_nodes: [removed_one, removed_two].into(),
             previous_sibling: Some(previous),
             next_sibling: Some(target),
         }],
