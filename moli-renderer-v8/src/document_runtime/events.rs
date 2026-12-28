@@ -381,6 +381,7 @@ impl DocumentRuntime {
                 self.build_source_scoped_propagation_path(dispatch_target, source_target),
             );
         } else if let EventTargetHandle::Node(handle) = dispatch_target
+            && state.has_private_backing()
             && let Some(event_type) = event_type
             && let Some((light, document)) =
                 self.collect_light_tree_path(handle, event_type, &mut path)

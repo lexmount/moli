@@ -43,12 +43,13 @@ pub(in crate::context_bootstrap::media_queries::events::simple_event_target) fn 
     // The registry is private and has a null prototype. In the absence of
     // callbacks no script can observe an intermediate phase or add a listener.
     // Native dispatches with checkpoints still use the full dispatcher below.
-    if target
-        .registry
-        .0
-        .get(scope, key.into())
-        .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
-        .is_none_or(|listeners| listeners.length() == 0)
+    if state.has_private_backing()
+        && target
+            .registry
+            .0
+            .get(scope, key.into())
+            .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
+            .is_none_or(|listeners| listeners.length() == 0)
     {
         state.set_target(scope, projected.into());
         state.finish(scope);
