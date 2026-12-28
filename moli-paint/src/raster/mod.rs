@@ -9,6 +9,8 @@
 
 //! Vello CPU pixel rendering, RGBA readback and bounded software-filter surfaces.
 
+#[cfg(feature = "molio")]
+mod damage;
 mod filters;
 mod shadows;
 mod svg_filter;
@@ -18,8 +20,6 @@ mod tests;
 #[cfg(feature = "molio")]
 mod text_shadow;
 
-#[cfg(feature = "molio")]
-use crate::geometry::to_backend_rect;
 use crate::geometry::{device_transform, to_backend_shape, translate_fragment};
 use crate::scene::{paint_fragment, sanitize_unit, to_backend_blend_mode, to_backend_color};
 use crate::validation::validate_fragment_stream;
@@ -27,6 +27,8 @@ use crate::{PaintError, RasterImage};
 use anyrender::ImageRenderer;
 use anyrender::PaintScene;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
+#[cfg(feature = "molio")]
+pub use damage::{raster_damage_ranges, raster_damage_rows};
 use filters::{apply_software_color_filter, filter_input_bounds};
 use moli_layout::{
     PaintCaptureSurface, PaintColor, PaintFilter, PaintFragment, PaintSnapshot, PaintSvgImage,
@@ -169,93 +171,6 @@ pub fn raster_snapshot_into(
     render_snapshot(snapshot, dimensions, filter_depth, pixels)?;
     convert_raster_output(pixels, format);
     Ok(dimensions)
-}
-
-/// Finds the affected device-pixel rows when a snapshot only changes raster
-/// image contents. Anything that may change other paint or sample outside the
-/// damaged rows conservatively invalidates the viewport.
-#[cfg(feature = "molio")]
-pub fn raster_damage_rows(
-    previous: &PaintSnapshot,
-    current: &PaintSnapshot,
-    layout: RasterBufferLayout,
-) -> Range<u32> {
-    let full = 0..layout.height;
-    if previous.viewport != current.viewport
-        || previous.surface != current.surface
-        || previous.raster_crop.is_some()
-        || current.raster_crop.is_some()
-        || previous.canvas_color != current.canvas_color
-        || previous.fragments != current.fragments
-        || previous.fonts != current.fonts
-        || previous.svg_images != current.svg_images
-        || previous.images.len() != current.images.len()
-    {
-        return full;
-    }
-    if previous
-        .images
-        .iter()
-        .zip(&current.images)
-        .all(|(old, new)| old.same_source(new))
-    {
-        return 0..0;
-    }
-    let scale = f64::from(current.surface.device_scale);
-    let grid = current.pixel_grid();
-    let mut top = layout.height;
-    let mut bottom = 0;
-    for fragment in &current.fragments {
-        let (id, rect, transform) = match fragment {
-            PaintFragment::Backdrop { .. } => return full,
-            PaintFragment::PushLayer { filters, .. } if !filters.is_empty() => return full,
-            PaintFragment::Border {
-                fallback_for: Some(id),
-                rect,
-                transform,
-                ..
-            } => (
-                *id,
-                grid.snap_rect(*rect).and_then(to_backend_rect),
-                *transform,
-            ),
-            PaintFragment::Image(image) => (
-                image.image,
-                grid.snap_rect(image.destination).and_then(to_backend_rect),
-                image.transform,
-            ),
-            PaintFragment::Tiles(tiles) => match tiles.source {
-                moli_layout::PaintTileSource::Image(id, _) => (
-                    id,
-                    crate::scene::tiles::grid_coverage(tiles.grid, grid),
-                    tiles.transform,
-                ),
-                _ => continue,
-            },
-            _ => continue,
-        };
-        let Some((old, new)) = previous.image(id).zip(current.image(id)) else {
-            return full;
-        };
-        if old.same_source(new) {
-            continue;
-        }
-        let Some(rect) = rect else { return full };
-        let bounds = device_transform(transform, scale).transform_rect_bbox(rect);
-        if !bounds.is_finite() {
-            return full;
-        }
-        // Widen to include the antialiasing fringe at transformed edges.
-        if bounds.x1 > -2.0 && bounds.x0 < f64::from(layout.width) + 2.0 {
-            let first = (bounds.y0.floor() - 2.0) as u32;
-            let end = ((bounds.y1.ceil() + 2.0) as u32).min(layout.height);
-            if first < end {
-                top = top.min(first);
-                bottom = bottom.max(end);
-            }
-        }
-    }
-    if top < bottom { top..bottom } else { 0..0 }
 }
 
 /// Repaints full-width rows of an existing viewport buffer, rounded out to

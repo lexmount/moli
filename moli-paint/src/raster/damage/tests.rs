@@ -1,0 +1,201 @@
+use super::*;
+use crate::{
+    RasterPixelFormat, raster_buffer_layout, raster_snapshot_into, raster_snapshot_rows_into,
+};
+use moli_layout::{
+    PaintBlendMode, PaintColor, PaintCompositeMode, PaintCornerRadii, PaintCornerRadius,
+    PaintFilter, PaintImage, PaintImageSampling, PaintRect, PaintViewport,
+};
+use std::sync::Arc;
+
+const RED: PaintColor = PaintColor::new(1., 0., 0., 0.7);
+const BLUE: PaintColor = PaintColor::new(0., 0., 1., 0.5);
+
+fn frame() -> PaintSnapshot {
+    PaintSnapshot::new(PaintViewport::new(64, 256, 1.), PaintColor::WHITE)
+}
+
+fn fill(y: f32, color: PaintColor) -> PaintFragment {
+    PaintFragment::solid_rect(PaintRect::new(4., y, 32., 12.), color)
+}
+
+fn assert_repaint(old: &PaintSnapshot, new: &PaintSnapshot) -> Vec<Range<u32>> {
+    let surface = new.surface;
+    let layout =
+        raster_buffer_layout(surface.css_width, surface.css_height, surface.device_scale).unwrap();
+    let rows = raster_damage_ranges(old, new, layout);
+    let mut actual = vec![0; layout.byte_len];
+    let mut expected = actual.clone();
+    let format = RasterPixelFormat::Bgra8;
+    raster_snapshot_into(old, &mut actual, format).unwrap();
+    raster_snapshot_into(new, &mut expected, format).unwrap();
+    assert!(actual != expected, "the fixture must change visible pixels");
+    crate::RasterCache::default()
+        .raster_ranges_into(new, &mut actual, format, &rows)
+        .unwrap();
+    let mismatch = actual
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(expected.as_chunks::<4>().0)
+        .position(|(a, b)| a != b);
+    assert_eq!(
+        mismatch, None,
+        "first mismatched BGRA pixel, damage {rows:?}"
+    );
+    rows
+}
+
+#[test]
+fn moving_a_transformed_fill_repaints_both_extents_under_clips_and_occlusion() {
+    let mut old = frame();
+    old.viewport.device_pixel_ratio = 1.25;
+    old.surface.device_scale = 1.5;
+    old.push_fragment(PaintFragment::PushClip {
+        shape: PaintShape::Rect(PaintRect::new(8., 0., 44., 256.)),
+        transform: PaintTransform2D::IDENTITY,
+    });
+    old.push_fragment(PaintFragment::solid_rounded_rect(
+        PaintRect::new(0., 0., 20., 12.),
+        PaintCornerRadii::all(PaintCornerRadius::new(4., 4.)),
+        RED,
+        PaintTransform2D::new([1., 0.25, 0., 1., 4., 12.]),
+    ));
+    old.push_fragment(PaintFragment::solid_rect(
+        PaintRect::new(12., 0., 6., 256.),
+        PaintColor::BLACK,
+    ));
+    old.push_fragment(PaintFragment::PopLayer);
+    let mut new = old.clone();
+    new.fragments[1] = PaintFragment::solid_rect(PaintRect::new(4., 200., 26., 14.), BLUE);
+    assert_eq!(assert_repaint(&old, &new), [16..46, 298..323]);
+    assert_eq!(assert_repaint(&new, &old), [16..46, 298..323]);
+}
+
+#[test]
+fn inserting_and_removing_fills_keeps_the_unchanged_suffix() {
+    let mut old = frame();
+    old.push_fragment(fill(116., BLUE));
+    old.push_fragment(fill(184., RED));
+    let mut new = old.clone();
+    new.fragments.insert(0, fill(9., BLUE));
+    new.fragments.insert(0, fill(-2., RED));
+    assert_eq!(assert_repaint(&old, &new), vec_range(0..23));
+    assert_eq!(assert_repaint(&new, &old), vec_range(0..23));
+}
+
+#[test]
+fn nearby_and_repeated_edits_merge_without_filling_unaffected_gaps() {
+    let old = frame();
+    let mut new = frame();
+    let layout = raster_buffer_layout(64., 256., 1.).unwrap();
+    for _ in 0..256 {
+        for y in [190., 82., 50., 81.] {
+            new.push_fragment(fill(y, BLUE));
+        }
+    }
+    assert_eq!(
+        raster_damage_ranges(&old, &new, layout),
+        [48..64, 79..96, 188..204],
+    );
+    new.push_fragment(fill(66., RED));
+    assert_eq!(raster_damage_ranges(&old, &new, layout), [48..96, 188..204]);
+}
+
+#[test]
+fn image_resource_changes_and_fill_colors_share_one_sorted_damage_set() {
+    let mut old = frame();
+    let pixel =
+        |rgba: [u8; 4]| Arc::new(moli_image::RgbaImage::try_new(1, 1, rgba.to_vec()).unwrap());
+    let image = old.add_image(pixel([255, 0, 0, 255]));
+    old.push_fragment(fill(245., RED));
+    old.push_fragment(fill(185., BLUE));
+    old.push_fragment(fill(8., BLUE));
+    old.push_fragment(PaintFragment::Image(PaintImage {
+        image,
+        destination: PaintRect::new(2., 84., 12., 26.),
+        sampling: PaintImageSampling::Linear,
+        transform: PaintTransform2D::IDENTITY,
+    }));
+    let mut new = old.clone();
+    new.images[image.index()] = pixel([0, 255, 0, 255]).into();
+    new.fragments[0] = fill(245., BLUE);
+    new.fragments[2] = fill(8., RED);
+    let layout = raster_buffer_layout(64., 256., 1.).unwrap();
+    assert!(raster_damage_ranges(&old, &old, layout).is_empty());
+    assert_eq!(assert_repaint(&old, &new), [6..22, 82..112, 243..256]);
+    assert_eq!(raster_damage_rows(&old, &new, layout), 6..256);
+}
+
+#[test]
+fn clip_changes_and_offscreen_inputs_to_filters_invalidate_the_whole_viewport() {
+    let clip = PaintShape::Rect(PaintRect::new(0., 0., 64., 256.));
+    let transform = PaintTransform2D::IDENTITY;
+    let layout = raster_buffer_layout(64., 256., 1.).unwrap();
+    let mut old = frame();
+    old.push_fragment(PaintFragment::PushClip {
+        shape: clip.clone(),
+        transform,
+    });
+    old.push_fragment(fill(18., RED));
+    old.push_fragment(PaintFragment::PopLayer);
+    let mut new = old.clone();
+    new.fragments[0] = PaintFragment::PushClip {
+        shape: PaintShape::Rect(PaintRect::new(0., 0., 16., 256.)),
+        transform,
+    };
+    assert_eq!(assert_repaint(&old, &new), vec_range(0..256));
+
+    old.fragments[0] = PaintFragment::PushLayer {
+        opacity: 1.,
+        blend_mode: PaintBlendMode::Normal,
+        composite: PaintCompositeMode::SrcOver,
+        clip,
+        transform,
+        filters: Box::new([PaintFilter::Blur(8.)]),
+    };
+    old.fragments[1] = fill(-16., RED);
+    new = old.clone();
+    new.fragments[1] = fill(-16., BLUE);
+    assert!(raster_damage_ranges(&old, &old, layout).is_empty());
+    assert_eq!(raster_damage_rows(&old, &new, layout), 0..256);
+}
+
+fn vec_range(rows: Range<u32>) -> Vec<Range<u32>> {
+    std::iter::once(rows).collect()
+}
+
+#[test]
+fn many_separated_fills_bound_replays_and_leave_large_gaps_alone() {
+    let old = PaintSnapshot::new(PaintViewport::new(64, 1024, 1.), PaintColor::WHITE);
+    let mut new = old.clone();
+    for i in (0..32).rev() {
+        let y = i * 20 + if i >= 16 { 350 } else { 0 };
+        new.push_fragment(fill(y as f32, RED));
+    }
+    let ranges = assert_repaint(&old, &new);
+    assert_eq!(ranges.len(), MAX_RUNS);
+    assert!(ranges.iter().all(|rows| !rows.contains(&500)));
+}
+
+#[test]
+fn sheared_edges_use_the_same_device_coordinates_as_full_rendering() {
+    let old = PaintSnapshot::new(PaintViewport::new(96, 600, 1.), PaintColor::WHITE);
+    let mut new = old.clone();
+    new.push_fragment(PaintFragment::Fill {
+        shape: PaintShape::Rect(PaintRect::new(0., 0., 17.33, 23.)),
+        brush: PaintBrush::Solid(PaintColor::BLACK),
+        fill_rule: moli_layout::PaintFillRule::NonZero,
+        transform: PaintTransform2D::new([1., 1., 0., 1., 4., 300.]),
+    });
+    let damage = assert_repaint(&old, &new);
+    assert_eq!(damage.len(), 1);
+    assert_eq!(damage[0], 298..343);
+    let layout = raster_buffer_layout(96., 600., 1.).unwrap();
+    let mut expected = vec![0; layout.byte_len];
+    let mut actual = vec![0; layout.byte_len];
+    raster_snapshot_into(&old, &mut actual, RasterPixelFormat::Bgra8).unwrap();
+    raster_snapshot_into(&new, &mut expected, RasterPixelFormat::Bgra8).unwrap();
+    raster_snapshot_rows_into(&new, &mut actual, RasterPixelFormat::Bgra8, 256..512).unwrap();
+    assert!(actual == expected);
+}
