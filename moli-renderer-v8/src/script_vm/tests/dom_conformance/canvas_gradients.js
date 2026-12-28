@@ -44,6 +44,18 @@
         methods.createConicGradient.length === 3 &&
         callee.CanvasGradient.prototype.addColorStop.length === 2,
     );
+    const pixel = () => Array.from(ctx.getImageData(0, 0, 1, 1).data);
+    const near = expected => pixel().every((v, i) => Math.abs(v - expected[i]) <= 2);
+    const paint = style => {
+      ctx.fillStyle = style;
+      ctx.fillRect(0, 0, 4, 4);
+    };
+    check('empty gradients paint transparent black', () => {
+      ctx.reset();
+      paint('lime');
+      paint(linear(0, 0, 4, 0));
+      return near([0, 255, 0, 255]);
+    });
     check('invalid color uses SyntaxError', () =>
       throws(() => stop(linear(0, 0, 4, 0), 0, 'definitely-not-a-color'), 'SyntaxError'),
     );

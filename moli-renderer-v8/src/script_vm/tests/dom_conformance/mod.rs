@@ -109,7 +109,7 @@ fn canvas_patterns() {
 
 #[test]
 fn canvas_gradients() {
-    check_cases(include_str!("canvas_gradients.js"), 192);
+    check_cases(include_str!("canvas_gradients.js"), 200);
 }
 
 #[test]
