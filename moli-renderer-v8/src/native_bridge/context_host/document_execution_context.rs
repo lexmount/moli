@@ -32,10 +32,10 @@ impl From<WindowExecutionContextIdentity> for DocumentExecutionContext {
 }
 
 impl PageScriptHost {
-    pub(crate) fn current_creator_document_of_inert_document(
+    fn current_inert_document_creator_scope(
         &self,
         document: DomHandle,
-    ) -> Option<DomHandle> {
+    ) -> Option<OwnerDispatchScope> {
         let source = self
             .inert_document_execution_contexts
             .as_ref()?
@@ -44,8 +44,14 @@ impl PageScriptHost {
             .copied()
             .flatten()?;
         self.window_execution_context_owner_is_current(source.owner, source.dispatch_scope)
-            .then_some(())?;
-        match source.dispatch_scope {
+            .then_some(source.dispatch_scope)
+    }
+
+    pub(crate) fn current_creator_document_of_inert_document(
+        &self,
+        document: DomHandle,
+    ) -> Option<DomHandle> {
+        match self.current_inert_document_creator_scope(document)? {
             OwnerDispatchScope::Top => Some(self.dom_host().document_handle()),
             OwnerDispatchScope::Child(handle) => Some(
                 self.frame_owner_current_child_snapshot(handle)?
@@ -53,6 +59,14 @@ impl PageScriptHost {
             ),
             OwnerDispatchScope::LightweightPopup(_) => None,
         }
+    }
+
+    /// An inert Document has no browsing context of its own. Its creator's
+    /// Window still supplies the CSP while that exact Window is current.
+    pub(crate) fn csp_owner_for_node(&self, node: DomHandle) -> Option<OwnerDispatchScope> {
+        self.owner_dispatch_scope_for_node(node).or_else(|| {
+            self.current_inert_document_creator_scope(self.dom_host().owner_document_handle(node)?)
+        })
     }
 
     pub(crate) fn document_execution_context_for_node(

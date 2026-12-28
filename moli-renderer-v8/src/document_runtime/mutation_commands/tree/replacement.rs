@@ -189,7 +189,7 @@ impl DocumentRuntime {
             (inserted, removed, Vec::new())
         };
         if inserted.did_change() {
-            self.apply_node_iterator_pre_remove_plans(host_ptr, &insertion_plan.node_iterator_plan);
+            self.apply_tree_insertion_context_changes(host_ptr, &insertion_plan);
         }
         self.apply_tree_removal_node_iterator_plan_if_changed(host_ptr, &removal_plan, &removed);
         if !removed.did_change() {
