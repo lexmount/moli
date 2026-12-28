@@ -75,8 +75,16 @@ unsafe impl GarbageCollected for HeapNode {
     }
 }
 
+/// Both event listeners and mutation observers are owned by the target.
+/// Keep the ID domains distinct without allocating another per-node slot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Registration {
+    Listener(EventCallbackId),
+    Mutation(u32),
+}
+
 struct Listener {
-    id: EventCallbackId,
+    id: Registration,
     callback: TracedObject,
     next: Mutex<Member<Self>>,
 }
@@ -978,31 +986,35 @@ impl Graph {
     fn unlink(&mut self) {
         let arena = self.arena.borrow();
         for (id, removed) in self.removed.drain(..) {
-            let Some(ptr) = arena.lookup(id) else {
-                continue;
-            };
-            // SAFETY: No allocations or JS entry during the list splice.
-            unsafe {
-                let node = ptr.as_ref();
-                let mut previous: Option<UnsafePtr<Listener>> = None;
-                let mut current = UnsafePtr::new(&node.edges.lock().listeners);
-                while let Some(link) = current {
-                    let next = UnsafePtr::new(&*link.as_ref().next.lock());
-                    if link.as_ref().id == removed {
-                        let splice = |edge: &mut Member<Listener>| match next {
-                            Some(ref target) => edge.set(target),
-                            None => edge.set(&std::ptr::null_mut()),
-                        };
-                        if let Some(previous) = previous {
-                            splice(&mut previous.as_ref().next.lock());
-                        } else {
-                            splice(&mut node.edges.lock().listeners);
-                        }
-                        break;
+            Self::unlink_registration(&arena, id, Registration::Listener(removed));
+        }
+    }
+
+    fn unlink_registration(arena: &Arena, id: DomHandle, removed: Registration) {
+        let Some(ptr) = arena.lookup(id) else {
+            return;
+        };
+        // SAFETY: No allocations or JS entry during the list splice.
+        unsafe {
+            let node = ptr.as_ref();
+            let mut previous: Option<UnsafePtr<Listener>> = None;
+            let mut current = UnsafePtr::new(&node.edges.lock().listeners);
+            while let Some(link) = current {
+                let next = UnsafePtr::new(&*link.as_ref().next.lock());
+                if link.as_ref().id == removed {
+                    let splice = |edge: &mut Member<Listener>| match next {
+                        Some(ref target) => edge.set(target),
+                        None => edge.set(&std::ptr::null_mut()),
+                    };
+                    if let Some(previous) = previous {
+                        splice(&mut previous.as_ref().next.lock());
+                    } else {
+                        splice(&mut node.edges.lock().listeners);
                     }
-                    previous = Some(link);
-                    current = next;
+                    break;
                 }
+                previous = Some(link);
+                current = next;
             }
         }
     }
@@ -1101,6 +1113,16 @@ impl BridgeIdentityStore {
         id: DomHandle,
         callback: v8::Local<'_, v8::Object>,
         key: EventCallbackId,
+    ) -> bool {
+        self.trace_registration(scope, id, callback, Registration::Listener(key))
+    }
+
+    fn trace_registration(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        id: DomHandle,
+        callback: v8::Local<'_, v8::Object>,
+        key: Registration,
     ) -> bool {
         let Some(graph) = &self.oilpan else {
             return false;
@@ -1238,6 +1260,28 @@ impl PendingCollection {
 }
 
 impl PageScriptHost {
+    /// The registration keeps an observing object alive through its
+    /// target. The reverse link in the observer store is weak.
+    pub(crate) fn trace_mutation_registration(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        target: DomHandle,
+        observer: v8::Local<'_, v8::Object>,
+        id: u32,
+    ) -> bool {
+        self.bridge
+            .identity
+            .trace_registration(scope, target, observer, Registration::Mutation(id))
+    }
+
+    /// Remove immediately. An observer can synchronously re-register on
+    /// the same node with the same ID after disconnect().
+    pub(crate) fn unlink_mutation_registration(&self, target: DomHandle, id: u32) {
+        if let Some(graph) = &self.bridge.identity.oilpan {
+            Graph::unlink_registration(&graph.arena.borrow(), target, Registration::Mutation(id));
+        }
+    }
+
     /// Read directly from a canonical wrapper while its V8 local roots the
     /// node. A proxy, foreign realm or unbound wrapper can still use the
     /// validated DOM handle. No Rust borrow crosses a JS call or mutation.

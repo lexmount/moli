@@ -131,6 +131,11 @@ impl PageScriptHost {
     }
 
     pub(in crate::native_bridge) fn clear_retired_node_caches(&mut self, dead: &RetiredNodes) {
+        if self.observers.prune_mutation_observations(dead) {
+            self.dom_host().set_mutation_observer_records_enabled(
+                self.observers.has_active_mutation_observation(),
+            );
+        }
         // Past names are only observable while the item still belongs to
         // its form. Forget stale IDs without turning this cache into a root.
         if !self.form_past_named_items.is_empty() {
