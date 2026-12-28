@@ -115,7 +115,7 @@ impl PageScriptHost {
         }
         // CharacterData overrides are keyed by an existing handle. Reading
         // the scalar payload must not create one merely to query that map.
-        Some(self.data_run(node.data().data_value()?, || node.existing_id()))
+        self.character_data_run(node)
     }
 
     fn descendant_text<'a>(&'a self, root: NodeRef<'a>) -> impl Iterator<Item = TextRun<'a>> {
@@ -123,12 +123,23 @@ impl PageScriptHost {
             .filter_map(move |child| self.text_run(child))
     }
 
+    fn character_data_run<'a>(&'a self, node: NodeRef<'a>) -> Option<TextRun<'a>> {
+        Some(self.data_run(node.data().data_value()?, || node.existing_id()))
+    }
+
     pub(in crate::native_bridge) fn character_data_string<'s>(
         &self,
         scope: &v8::PinScope<'s, '_>,
-        node: &Node,
+        node: NodeRef<'_>,
     ) -> Option<v8::Local<'s, v8::String>> {
-        self.character_data(node)?.to_v8(scope)
+        self.character_data_run(node)?.to_v8(scope)
+    }
+
+    pub(in crate::native_bridge) fn character_data_ref_length(
+        &self,
+        node: NodeRef<'_>,
+    ) -> Option<usize> {
+        self.character_data_run(node).map(TextRun::len_utf16)
     }
 
     pub(in crate::native_bridge) fn character_data_length(&self, node: &Node) -> Option<usize> {
@@ -140,11 +151,10 @@ impl PageScriptHost {
         scope: &v8::PinScope<'s, '_>,
         root: NodeRef<'_>,
     ) -> Option<v8::Local<'s, v8::String>> {
-        let node = root.value();
-        if let Some(data) = self.character_data(node) {
-            return data.to_v8(scope);
+        if let Some(run) = self.character_data_run(root) {
+            return run.to_v8(scope);
         }
-        if node.is_document() || node.as_document_type().is_some() {
+        if root.data().as_document().is_some() || root.data().as_document_type().is_some() {
             return None;
         }
         let Some(first) = root.first_child() else {

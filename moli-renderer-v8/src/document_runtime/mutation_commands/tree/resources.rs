@@ -170,7 +170,11 @@ impl DocumentRuntime {
             let Some(element) = node.data().as_element() else {
                 continue;
             };
-            let handle = node.id();
+            // Only plain parser elements can lack an ID. They have no
+            // resource, details, or shadow registration to notify.
+            let Some(handle) = node.existing_id() else {
+                continue;
+            };
             plan.details.observe_element(handle, element);
             plan.may_have_frame_owners |=
                 PageScriptHost::is_child_browsing_context_host_element(element);

@@ -255,7 +255,8 @@ fn collect_light_tree_subtree_handles(dom_host: &DomHost, root: DomHandle) -> Ve
         }
         stack.extend(node.children());
         if node.is_element()
-            && let Some(shadow_root) = dom_host.shadow_root_handle(node.id())
+            && let Some(handle) = node.existing_id()
+            && let Some(shadow_root) = dom_host.shadow_root_handle(handle)
             && let Some(shadow) = dom_host.dom().node_ref(shadow_root)
         {
             stack.push(shadow);

@@ -166,8 +166,11 @@ impl DomHost {
                 .unwrap_or_else(|| self.document_handle());
             let mut stack = vec![self.dom.node_ref(owner_document)?];
             while let Some(candidate) = stack.pop() {
-                if candidate.is_element() && self.shadow_root_handle(candidate.id()) == Some(root) {
-                    return Some(candidate.id());
+                if candidate.is_element()
+                    && let Some(id) = candidate.existing_id()
+                    && self.shadow_root_handle(id) == Some(root)
+                {
+                    return Some(id);
                 }
                 stack.extend(
                     candidate

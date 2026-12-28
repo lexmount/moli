@@ -104,6 +104,10 @@ impl BridgeContextWrapperCache {
         let Some(owner) = self.inline.owner.upgrade() else {
             return;
         };
+        // Numeric cache keys are required once this graph stops tracing
+        // the realm. Visit marked paths before taking the shared borrow,
+        // while all of the wrapper edges are still intact.
+        owner.borrow_mut().export_pending_wrappers();
         let mut wrappers = Vec::new();
         let mut lists = Vec::new();
         {
@@ -213,15 +217,24 @@ impl Graph {
         id: DomHandle,
         cache: &mut BridgeContextWrapperCache,
     ) {
+        self.mark_inline_wrapper(scope, wrapper, cache);
+        let mut arena = self.arena.borrow_mut();
+        let block = arena.blocks[id.index() / PAGE].as_mut().unwrap();
+        let (word, mask) = bit(id);
+        block.wrapped[word] |= mask;
+    }
+
+    fn mark_inline_wrapper(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        wrapper: v8::Local<'_, v8::Object>,
+        cache: &mut BridgeContextWrapperCache,
+    ) {
         self.attach_inline_cache(scope, cache);
         let key = self
             .wrapper_key
             .get_or_init(|| v8::Global::new(scope, v8::Symbol::new(scope, None)));
         assert!(wrapper.set_internal_field(1, v8::Local::new(scope, key).into()));
-        let mut arena = self.arena.borrow_mut();
-        let block = arena.blocks[id.index() / PAGE].as_mut().unwrap();
-        let (word, mask) = bit(id);
-        block.wrapped[word] |= mask;
     }
 
     fn allocate_inline_wrapper<'s>(
@@ -233,20 +246,26 @@ impl Graph {
         cache: &RefCell<BridgeContextWrapperCache>,
         node: &UnsafePtr<HeapNode>,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        let (id, template) = {
+        let template = {
             // SAFETY: A pin, list or receiver Local retains the record.
-            // Only a template owned by the bindings and the ID
-            // leave this borrow. No payload reference spans allocation.
+            // Only the template leaves this borrow.
             let root = NodeRef::from_traced(unsafe { node.as_ref() });
-            (
-                root.id(),
-                bindings.inline_node_template(host, root.value())?,
-            )
+            bindings.inline_node_template(host, root)?
         };
         let wrapper = bindings.allocate_primary_node(scope, context, template);
         assert!(wrapper.is_api_wrapper());
         self.bind_record(scope, wrapper, node);
-        self.publish_wrapper(scope, wrapper, id, &mut cache.borrow_mut());
+        // SAFETY: The wrapper now traces this very node. Re-read identity
+        // after allocation, without retaining a native payload borrow.
+        let record = unsafe { node.as_ref() };
+        if let Some(id) = record.id.get() {
+            self.publish_wrapper(scope, wrapper, id, &mut cache.borrow_mut());
+        } else {
+            // This node has no numeric alias. Its traced wrapper and the
+            // graph's brand suffice until a caller exports a handle.
+            self.mark_inline_wrapper(scope, wrapper, &mut cache.borrow_mut());
+            record.note_pending_wrapper();
+        }
         Some(wrapper)
     }
 
@@ -262,11 +281,11 @@ impl Graph {
     ) -> Option<v8::Local<'s, v8::Object>> {
         // SAFETY: The source Local traces this record throughout the read.
         let record = unsafe { node.as_ref() };
-        // Read only the registration bits. Do not open the weak slot or
-        // touch an empty TracedReference when this is the first read.
-        if let Some(id) = record.id.get()
-            && self.arena.borrow().wrapper_state(id)?
-        {
+        let wrapped = match record.id.get() {
+            Some(id) => self.arena.borrow().wrapper_state(id)?,
+            None => record.has_pending_wrapper(),
+        };
+        if wrapped {
             return record.primary_wrapper(scope, host);
         }
         self.fresh_member_wrapper(scope, context, host, node)
@@ -284,12 +303,13 @@ impl Graph {
     ) -> Option<v8::Local<'s, v8::Object>> {
         // SAFETY: The caller's Local traces the record through allocation.
         let record = unsafe { node.as_ref() };
-        // A first read of unnumbered Text may need a new weak
-        // page. Export outside any payload or arena borrow.
-        let id = record.export_id();
-        debug_assert_eq!(self.arena.borrow().wrapper_state(id), Some(false));
         let identity = &host.bridge.identity;
-        if identity.has_numeric_reflector(id) || !record.in_primary_document(host) {
+        if record
+            .id
+            .get()
+            .is_some_and(|id| identity.has_numeric_reflector(id))
+            || !record.in_primary_document(host)
+        {
             return None;
         }
         let cache = context.get_slot::<RefCell<BridgeContextWrapperCache>>()?;

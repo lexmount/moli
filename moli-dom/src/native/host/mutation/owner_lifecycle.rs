@@ -418,7 +418,9 @@ impl NativeDom {
         if !entry.has_tree_state(Some(document), parent_connected, parent_connected) {
             return false;
         }
-        if !entry.is_element() {
+        if !entry.is_element() || entry.existing_id().is_none() {
+            // Unpublished nodes have no registration or lifecycle state.
+            // An ownership or connectivity change failed the guard above.
             return true;
         }
         let node = entry.value();

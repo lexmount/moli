@@ -63,7 +63,11 @@ impl DomHost {
                 let Some(element) = node.data().as_element() else {
                     continue;
                 };
-                let handle = node.id();
+                // Unpublished parser elements carry neither attributes
+                // nor registrations and cannot already be shadow hosts.
+                let Some(handle) = node.existing_id() else {
+                    continue;
+                };
                 if let Some(context) = removal.as_deref_mut() {
                     self.record_removal_context(context, handle, element);
                 }

@@ -14,7 +14,7 @@ pub(super) fn node_node_type_getter_function<'s>(
         receiver,
         "nodeType",
         |_, _| 2,
-        |_, _, node| node.value().node_type() as i32,
+        |_, _, node| node.data().node_type() as i32,
     ) {
         rv.set_int32(kind);
     }
@@ -50,7 +50,7 @@ pub(super) fn node_node_value_getter_function<'s>(
         receiver,
         "nodeValue",
         |scope, attr| attribute_value_string(&attr.value(scope), scope),
-        |host, scope, node| host.character_data_string(scope, node.value()),
+        |host, scope, node| host.character_data_string(scope, node),
     ) else {
         return;
     };
@@ -237,7 +237,9 @@ fn node_tree_relation_getter<'s>(
         PageScriptHost::read_related_node(scope, args.this(), receiver.target(), |node| {
             Some(match relation {
                 NodeTreeRelation::Parent => node.parent(),
-                NodeTreeRelation::ParentElement => node.parent().filter(|p| p.value().is_element()),
+                NodeTreeRelation::ParentElement => {
+                    node.parent().filter(|p| p.data().as_element().is_some())
+                }
                 NodeTreeRelation::FirstChild => node.first_child(),
                 NodeTreeRelation::LastChild => node.last_child(),
                 NodeTreeRelation::PreviousSibling => node.previous_sibling(),

@@ -141,7 +141,7 @@ enum Links {
 
 #[derive(Debug)]
 pub struct Node {
-    // The zero niche denotes an absent ID for an unpublished live text.
+    // The zero niche denotes an absent ID for an unpublished live node.
     // Only the owner thread assigns it, once, without moving borrowed
     // character data. Immutable snapshots always have a published ID.
     id: std::sync::atomic::AtomicU32,

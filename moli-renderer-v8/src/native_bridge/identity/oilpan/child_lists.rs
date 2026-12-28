@@ -503,7 +503,6 @@ impl PageScriptHost {
         if let Some(wrapper) = node.cached_child(scope, kind) {
             return Some(wrapper);
         }
-        let root = node.issued();
         // SAFETY: The target's context slot validated this host above.
         let host = unsafe { &*runtime };
         if context != scope.get_current_context() || !host.is_page_default_context(context) {
@@ -515,6 +514,9 @@ impl PageScriptHost {
             return None;
         }
         {
+            // Registration and later retirement address the list by
+            // its owner. Finish publication outside all cache borrows.
+            let root = node.export_id();
             // Check for prior non-inline bindings. A page using only
             // primary lists needs no temporary descriptor or hash.
             let cache = cache.borrow();
