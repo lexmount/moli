@@ -77,11 +77,26 @@ fn detached_document_url(parsed: &DomHost) -> Url {
         .unwrap_or_else(|| Url::parse("about:blank").expect("static about:blank parses"))
 }
 
+enum DocumentSource {
+    Other,
+    ScriptHtmlFactory,
+}
+
 fn new_detached_document_shell<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     kind: &str,
     content_type: &str,
     url: Url,
+) -> Option<v8::Local<'s, v8::Object>> {
+    new_document_shell(scope, kind, content_type, url, DocumentSource::Other)
+}
+
+fn new_document_shell<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    kind: &str,
+    content_type: &str,
+    url: Url,
+    source: DocumentSource,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let to_string_tag = if kind == "html" {
         Some("HTMLDocument")
@@ -99,6 +114,10 @@ fn new_detached_document_shell<'s>(
     );
     define_detached_state(scope, document, state);
     let handle = create_native_detached_document_handle_with_url(scope, kind, url)?;
+    if matches!(source, DocumentSource::ScriptHtmlFactory) {
+        let runtime = context_host_ptr_from_global_bridge(scope)?;
+        unsafe { &mut *runtime }.register_inert_html_document(scope, handle);
+    }
     define_detached_native_handle(scope, document, handle);
     set_detached_document_content_type(scope, document, content_type)?;
     install_detached_document_instance_properties(scope, document, kind);
@@ -322,11 +341,12 @@ pub(in crate::native_bridge::document) fn build_detached_html_document_object<'s
     scope: &mut v8::PinScope<'s, '_>,
     title: Option<Vec<u16>>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let document = new_detached_document_shell(
+    let document = new_document_shell(
         scope,
         "html",
         "text/html",
         Url::parse("about:blank").expect("static about:blank parses"),
+        DocumentSource::ScriptHtmlFactory,
     )?;
     populate_native_html_document_shell(scope, document, title)?;
     Some(document)
