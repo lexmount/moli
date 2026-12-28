@@ -47,6 +47,7 @@ pub(super) struct PendingMainWorld {
     pub(super) navigator_identity: Option<moli_browser_profile::BrowserIdentityProfile>,
     pub(super) history_position: Option<moli_session_history::SessionHistoryPosition>,
     pub(super) history_entry: Option<crate::native_bridge::NavigationHistoryEntrySeed>,
+    pub(super) navigation_type: moli_session_history::NavigationType,
 }
 
 pub(super) fn initialize(
@@ -108,6 +109,7 @@ pub(super) fn initialize(
         crate::context_bootstrap::initialize_main_session_history(scope);
         let timing = host.borrow().document_timing_snapshot();
         crate::context_bootstrap::bind_document_performance(scope, global, timing)?;
+        crate::context_bootstrap::set_window_navigation_type(scope, pending.navigation_type);
         if let Some(identity) = pending.navigator_identity.as_ref() {
             crate::context_bootstrap::set_window_navigator_identity(scope, identity)?;
         }

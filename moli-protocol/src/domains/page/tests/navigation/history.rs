@@ -406,6 +406,87 @@ async fn navigation_bootstraps_browser_history_length_before_author_scripts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn performance_reports_reloads_and_history_traversals() {
+    async fn page() -> impl axum::response::IntoResponse {
+        (
+            [(axum::http::header::CONTENT_TYPE.as_str(), "text/html")],
+            "<!doctype html><script>
+                const initialType = performance.getEntriesByType('navigation')[0].type;
+             </script>",
+        )
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            axum::Router::new().route("/{page}", axum::routing::get(page)),
+        )
+        .await
+        .unwrap();
+    });
+    let mut ctx = TestContext::new();
+    load_bc_with_session(&mut ctx, "BID-1", "TID-1", "SID-1", "about:blank");
+    ctx.enable_page_events_for_test(Some("SID-1"));
+
+    let navigate = |page: &str| {
+        let url = format!("http://{addr}/{page}");
+        ("Page.navigate", json!({ "url": url }))
+    };
+    let run_later = |script: &str| {
+        let expression = format!("setTimeout(() => {script}); 0");
+        ("Runtime.evaluate", json!({ "expression": expression }))
+    };
+    for ((method, params), entry_type, legacy_type) in [
+        (navigate("first"), "navigate", 0),
+        (navigate("second"), "navigate", 0),
+        (("Page.reload", json!({})), "reload", 1),
+        (run_later("location.reload()"), "reload", 1),
+        (run_later("history.back()"), "back_forward", 2),
+        (run_later("history.forward()"), "back_forward", 2),
+        (navigate("third"), "navigate", 0),
+    ] {
+        ctx.sent.clear();
+        ctx.process_async(json!({
+            "id": 9220,
+            "method": method,
+            "sessionId": "SID-1",
+            "params": params
+        }))
+        .await;
+        wait_until_message(
+            &mut ctx,
+            Some("SID-1"),
+            "document with a navigation type",
+            |message| message["method"] == json!("Page.loadEventFired"),
+        )
+        .await;
+
+        ctx.process_async(json!({
+            "id": 9221,
+            "method": "Runtime.evaluate",
+            "sessionId": "SID-1",
+            "params": {
+                "expression": "[
+                    initialType,
+                    performance.getEntriesByType('navigation')[0].type,
+                    performance.navigation.type
+                ]",
+                "returnByValue": true
+            }
+        }))
+        .await;
+        let types = take_response_by_id(&mut ctx, 9221);
+        assert_eq!(
+            types["result"]["result"]["value"],
+            json!([entry_type, entry_type, legacy_type]),
+            "{method} {params}: {types}"
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn navigation_history_supports_playwright_back_forward_commands() {
     let mut ctx = TestContext::new();
     load_bc_with_session(&mut ctx, "BID-1", "TID-1", "SID-1", "about:blank");

@@ -16,7 +16,7 @@ mod identity;
 mod joint;
 mod traversal;
 
-pub use entry::{SessionHistoryEntry, SessionHistoryPosition};
+pub use entry::{NavigationType, SessionHistoryEntry, SessionHistoryPosition};
 pub use identity::{
     NavigationHistoryDocumentId, NavigationHistoryEntryKey, SessionHistoryContextId,
     SessionHistoryRevision, SessionHistoryStepId,

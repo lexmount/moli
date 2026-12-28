@@ -1,4 +1,5 @@
 use moli_core::page::SessionHistoryUpdateKind;
+use moli_session_history::NavigationType;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageNavigationHistoryEntry {
@@ -299,14 +300,19 @@ impl TargetNavigationHistoryState {
         self.pending_update = None;
     }
 
-    pub(crate) fn is_pending_reload(&self) -> bool {
-        matches!(
-            self.pending_update,
+    pub(crate) fn pending_navigation_type(&self) -> NavigationType {
+        match self.pending_update {
             Some(
                 PendingNavigationHistoryUpdate::ReloadCurrent
-                    | PendingNavigationHistoryUpdate::ReplaceCurrent("reload")
-            )
-        )
+                | PendingNavigationHistoryUpdate::ReplaceCurrent("reload"),
+            ) => NavigationType::Reload,
+            Some(PendingNavigationHistoryUpdate::TraverseToEntry(_)) => NavigationType::Traverse,
+            _ => NavigationType::Navigate,
+        }
+    }
+
+    pub(crate) fn is_pending_reload(&self) -> bool {
+        self.pending_navigation_type() == NavigationType::Reload
     }
 
     pub(crate) fn entry_url(&self, entry_id: i32) -> Option<String> {

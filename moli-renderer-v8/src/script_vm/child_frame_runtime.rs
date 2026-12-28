@@ -738,6 +738,21 @@ impl ScriptVm {
         });
     }
 
+    /// Has to run before the first script, which may read `performance`.
+    pub(crate) fn set_navigation_type(
+        &mut self,
+        navigation_type: moli_session_history::NavigationType,
+    ) {
+        if let Some(pending) = self.main_world.pending_mut() {
+            pending.navigation_type = navigation_type;
+            return;
+        }
+        let _ = self.with_default_context_scope(|scope, _runtime_ptr| {
+            crate::context_bootstrap::set_window_navigation_type(scope, navigation_type);
+            Ok(())
+        });
+    }
+
     pub(crate) fn install_navigation_bootstrap_entry(
         &mut self,
         entry_seed: Option<crate::native_bridge::NavigationHistoryEntrySeed>,

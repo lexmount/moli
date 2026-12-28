@@ -976,6 +976,7 @@ pub struct RendererMainDocumentCommit {
     pub timestamp: f64,
     /// Browser-owned session-history cursor and length at this document's commit.
     pub session_history_position: Option<moli_session_history::SessionHistoryPosition>,
+    pub navigation_type: moli_session_history::NavigationType,
     /// Browser-selected related page group, including history restoration.
     pub browsing_context_group: Option<super::RendererBrowsingContextGroup>,
 }

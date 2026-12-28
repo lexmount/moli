@@ -36,6 +36,24 @@ pub(crate) fn bind_document_performance<'s>(
     Ok(())
 }
 
+/// `performance` reads the type when a script asks for it for the first time.
+pub(crate) fn set_window_navigation_type(
+    scope: &mut v8::PinScope<'_, '_>,
+    navigation_type: moli_session_history::NavigationType,
+) {
+    let window = scope.get_current_context().global(scope);
+    let Some(navigation_type) = v8_string(scope, navigation_type.as_str()) else {
+        return;
+    };
+
+    set_private_value(
+        scope,
+        window,
+        WINDOW_PERFORMANCE_NAVIGATION_TYPE_SEED_SLOT,
+        navigation_type.into(),
+    );
+}
+
 pub(crate) fn bind_window_performance_seed<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
