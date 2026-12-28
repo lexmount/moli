@@ -58,6 +58,10 @@ impl<'a> QueryElement<'a> {
         ))
     }
 
+    pub(in crate::stylo) fn position(self) -> crate::dom::native::NodeRef<'a> {
+        self.0.position
+    }
+
     pub fn handle(self) -> NodeId {
         self.0.handle()
     }
