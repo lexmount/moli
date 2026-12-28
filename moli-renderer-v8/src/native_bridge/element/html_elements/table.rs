@@ -15,7 +15,7 @@ use super::super::super::node::{
     throw_incompatible_setter_receiver,
 };
 use super::super::super::{
-    CollectionKind, LiveCollectionQueryKind, collections::build_live_collection_for_node,
+    CollectionKind, LiveCollectionQueryKind, collections::build_live_collection_for_receiver,
     throw_dom_exception,
 };
 use super::super::global_attributes::table_span_value;
@@ -850,20 +850,18 @@ fn set_table_collection_for_object<'s>(
         rv.set_null();
         return;
     };
-    let Some(context) = object.get_creation_context(scope) else {
-        rv.set_null();
-        return;
-    };
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let collection = build_live_collection_for_node(
+    let Some(collection) = build_live_collection_for_receiver(
         scope,
-        runtime_ptr,
-        handle,
+        object,
+        (runtime_ptr, handle),
         CollectionKind::HtmlCollection,
         query_kind,
         None,
         false,
-    );
+    ) else {
+        rv.set_null();
+        return;
+    };
     rv.set(collection.into());
 }
 

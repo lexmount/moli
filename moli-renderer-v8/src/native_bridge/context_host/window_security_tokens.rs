@@ -80,6 +80,71 @@ impl PageScriptHost {
         Some(security.with_shared_memory_browsing_context_group(group))
     }
 
+    /// A new auxiliary Page's initial Document can inherit an opaque
+    /// origin. Its main Window has already received the creator's token in
+    /// related_page_in_scope. An isolated Window starts with a unique token,
+    /// even for that same Document. Preserve this exact inheritance only
+    /// at creation, never on named-window lookup or navigation.
+    pub(crate) fn inherit_initial_popup_world_origin<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        primary: v8::Local<'s, v8::Object>,
+        projected: v8::Local<'s, v8::Object>,
+    ) {
+        use crate::native_bridge::isolated_window_world_for_context;
+        use crate::util::context_host_ptr_from_context_slot;
+
+        let creator = scope.get_current_context();
+        let Some(world) = isolated_window_world_for_context(creator) else {
+            return;
+        };
+        let Some(origin) =
+            crate::context_bootstrap::RuntimeMessageSourceSecurity::current(scope).opaque_origin()
+        else {
+            return;
+        };
+        let Some(main) = primary.get_creation_context(scope) else {
+            return;
+        };
+        let Some(view) = projected.get_creation_context(scope) else {
+            return;
+        };
+        let Some(target) = context_host_ptr_from_context_slot(main) else {
+            return;
+        };
+        if context_host_ptr_from_context_slot(view) != Some(target)
+            || isolated_window_world_for_context(view) != Some(world)
+            || isolated_window_world_for_context(main).is_some()
+        {
+            return;
+        }
+        // SAFETY: Both Contexts hold a live reference to this Host. Only
+        // native identity reads occur before the borrow ends.
+        let host = unsafe { &*target };
+        if !host.main_document_is_initial_empty()
+            || host.document_sandbox_policy().forces_opaque_origin
+            || ![main, view].into_iter().all(|context| {
+                host.window_execution_context_identity_for_access_check(context)
+                    .is_some_and(|id| {
+                        id.dispatch_scope() == OwnerDispatchScope::Top
+                            && host.window_execution_context_identity_is_current(id)
+                    })
+            })
+            || host
+                .window_message_source_security(OwnerDispatchScope::Top)
+                .and_then(|security| security.opaque_origin())
+                != Some(origin)
+        {
+            return;
+        }
+        // The native origin includes the creating Host and Window identity.
+        // Require the original inheritance as well. A shared serialization
+        // ("null") or membership in a wrapper world never grants access.
+        let inherited = main.get_security_token(scope);
+        if inherited.strict_equals(creator.get_security_token(scope)) {
+            view.set_security_token(inherited);
+        }
+    }
+
     pub(crate) fn main_default_world_security_token_key(&self) -> Option<String> {
         if self.document_sandbox_policy().forces_opaque_origin {
             return None;

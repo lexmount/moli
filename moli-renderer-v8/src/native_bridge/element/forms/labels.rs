@@ -189,14 +189,17 @@ pub(in crate::native_bridge) fn control_labels_getter_function<'s>(
         return;
     }
 
-    let labels = collections::build_live_collection_for_node(
+    let Some(labels) = collections::build_live_collection_for_receiver(
         scope,
-        runtime_ptr,
-        handle,
+        args.this(),
+        (runtime_ptr, handle),
         CollectionKind::NodeList,
         LiveCollectionQueryKind::Labels,
         None,
         false,
-    );
+    ) else {
+        rv.set_null();
+        return;
+    };
     rv.set(labels.into());
 }

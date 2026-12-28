@@ -407,7 +407,8 @@ pub(crate) fn open_window<'s>(
                     None,
                     false,
                 );
-                let window_event = opened.pending_page.is_some().then_some(window_open_event);
+                let new_page = opened.pending_page.is_some();
+                let window_event = new_page.then_some(window_open_event);
                 let window_proxy = opened.window_proxy;
                 let activation = RendererPendingPopupActivation::window(
                     root_document,
@@ -429,8 +430,30 @@ pub(crate) fn open_window<'s>(
                 );
                 if suppress_opener {
                     rv.set_null();
-                } else {
+                    return;
+                }
+                // The activation stores the renderer's WindowProxy. Script must
+                // see the corresponding Window in its own wrapper world, so
+                // nodes and live collections agree on the destination realm.
+                let context = scope.get_current_context();
+                if crate::native_bridge::isolated_window_world_for_context(context).is_none() {
                     rv.set(window_proxy.into());
+                    return;
+                }
+                match crate::native_bridge::window_in_wrapper_world(scope, window_proxy, context) {
+                    Ok(Some(window)) => {
+                        if new_page {
+                            crate::native_bridge::PageScriptHost::inherit_initial_popup_world_origin(
+                                scope, window_proxy, window,
+                            );
+                        }
+                        rv.set(window.into());
+                    }
+                    Ok(None) => rv.set_null(),
+                    Err(error) => {
+                        tracing::warn!(%error, "failed to project auxiliary Window into caller's world");
+                        rv.set_null();
+                    }
                 }
             }
             Err(error) => {

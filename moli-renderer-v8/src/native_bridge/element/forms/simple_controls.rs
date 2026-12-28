@@ -127,20 +127,18 @@ pub(in crate::native_bridge) fn datalist_options_getter_function<'s>(
         rv.set_null();
         return;
     };
-    let Some(context) = args.this().get_creation_context(scope) else {
-        rv.set_null();
-        return;
-    };
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let collection = collections::build_live_collection_for_node(
+    let Some(collection) = collections::build_live_collection_for_receiver(
         scope,
-        runtime_ptr,
-        handle,
+        args.this(),
+        (runtime_ptr, handle),
         CollectionKind::HtmlCollection,
         LiveCollectionQueryKind::TagName,
         Some("option".to_owned()),
         false,
-    );
+    ) else {
+        rv.set_null();
+        return;
+    };
     rv.set(collection.into());
 }
 

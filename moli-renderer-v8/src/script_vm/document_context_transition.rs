@@ -84,6 +84,14 @@ impl ScriptVm {
             ._context_host
             .borrow()
             .disable_subframe_loading_for_document_subtree(retired_document);
+        // The default Window survives this commit, but replacing the
+        // Inspector retires every isolated Realm, including popup views
+        // created by a related Page before this Page got its first turn.
+        self.publish_prebootstrapped_isolated_window_contexts()?;
+        self.with_default_context_scope(|scope, _| {
+            PageScriptHost::detach_projected_page_windows(scope);
+            Ok(())
+        })?;
         let prepared = self.prepare_document_context_transition(transition.context_transition());
         self.with_default_context_scope(|scope, host_ptr| {
             PageScriptHost::retire_child_browsing_contexts_for_navigation(

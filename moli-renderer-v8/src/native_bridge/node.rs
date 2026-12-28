@@ -474,6 +474,45 @@ impl<'s> RelatedNode<'s> {
     }
 }
 
+pub(super) struct NodeCollectionContext<'s> {
+    pub(super) owner: v8::Local<'s, v8::Context>,
+    pub(super) receiver: v8::Local<'s, v8::Context>,
+}
+
+/// Resolve the collection in its native host, preserving the receiver's
+/// world. Related Pages share an isolate but not node IDs or wrapper caches.
+/// After cross-Page adoption the original wrapper forwards to a delegate
+/// in the destination host. Its creation context also keeps that host live.
+pub(super) fn node_collection_context<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime: *mut PageScriptHost,
+    receiver: v8::Local<'_, v8::Object>,
+) -> Option<NodeCollectionContext<'s>> {
+    let requested = receiver.get_creation_context(scope)?;
+    if context_host_ptr_from_context_slot(requested) == Some(runtime) {
+        return Some(NodeCollectionContext {
+            owner: requested,
+            receiver: requested,
+        });
+    }
+
+    let receiver = v8::Local::new(scope, receiver);
+    let backing = node_backing_object(receiver)?;
+    let delegate = live_delegate(scope, backing)?;
+    let owner = delegate.get_creation_context(scope)?;
+    if context_host_ptr_from_context_slot(owner) != Some(runtime) {
+        return None;
+    }
+    let owner = super::window_context_in_wrapper_world(scope, owner, requested)
+        .ok()
+        .flatten()
+        .filter(|&context| context_host_ptr_from_context_slot(context) == Some(runtime))?;
+    Some(NodeCollectionContext {
+        owner,
+        receiver: requested,
+    })
+}
+
 /// A direct primary wrapper already identifies the owner and its world.
 /// Only a miss or a different realm needs the descriptor-based factory.
 fn child_list_for_receiver<'s>(
@@ -484,7 +523,7 @@ fn child_list_for_receiver<'s>(
 ) -> anyhow::Result<Option<v8::Local<'s, v8::Object>>> {
     enum Source<'s> {
         Cached(v8::Local<'s, v8::Object>),
-        Root(DomHandle),
+        Root(DomHandle, Option<v8::Local<'s, v8::Context>>),
     }
 
     let (runtime, source) =
@@ -499,16 +538,32 @@ fn child_list_for_receiver<'s>(
             {
                 return Some(Source::Cached(view));
             }
-            Some(Source::Root(node.id()))
+            Some(Source::Root(
+                node.id(),
+                canonical.filter(|_| receiver == target),
+            ))
         })?;
-    let root = match source.flatten() {
+    let (root, context) = match source.flatten() {
         None => return Ok(None),
         Some(Source::Cached(wrapper)) => return Ok(Some(wrapper)),
-        Some(Source::Root(root)) => root,
+        Some(Source::Root(root, context)) => (root, context),
     };
-    let context = receiver
-        .get_creation_context(scope)
-        .context("missing child list realm")?;
+    let Some(context) = context else {
+        let collection_kind = match kind {
+            LiveCollectionQueryKind::Children => CollectionKind::HtmlCollection,
+            LiveCollectionQueryKind::ChildNodes => CollectionKind::NodeList,
+            _ => unreachable!("only child lists have this binding"),
+        };
+        return Ok(super::collections::build_live_collection_for_receiver(
+            scope,
+            receiver,
+            (runtime, root),
+            collection_kind,
+            kind,
+            None,
+            false,
+        ));
+    };
     let build = |scope: &mut v8::PinScope<'s, '_>| match kind {
         LiveCollectionQueryKind::Children => {
             super::collections::build_live_html_children_collection_for_node(scope, runtime, root)

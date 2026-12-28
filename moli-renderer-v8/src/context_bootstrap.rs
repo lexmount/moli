@@ -1248,7 +1248,8 @@ pub(crate) fn live_ranges_detached_text_split<'s>(
 }
 
 pub(crate) use self::window_accessors::{
-    bind_current_child_window_document, retain_window_document_in_retired_realm,
+    bind_current_child_window_document, rebind_initial_window_document,
+    retain_window_document_in_retired_realm,
 };
 
 pub(crate) use session_history::{

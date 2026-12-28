@@ -694,24 +694,23 @@ pub(in crate::native_bridge) fn bridge_detached_get_elements_by_class_name_callb
     else {
         return;
     };
-    if let Some(context) = root.get_creation_context(scope) {
-        let scope = &mut v8::ContextScope::new(scope, context);
-        if let Ok((runtime_ptr, handle)) =
-            node_runtime_and_handle_from_object_or_detached(scope, root)
-        {
-            let include_root = node_is_document(unsafe { &*runtime_ptr }, handle);
-            let collection = collections::build_live_collection_for_node(
-                scope,
-                runtime_ptr,
-                handle,
-                CollectionKind::HtmlCollection,
-                LiveCollectionQueryKind::ClassName,
-                Some(parsed.class_names),
-                include_root,
-            );
-            rv.set(collection.into());
+    if let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, root)
+    {
+        let include_root = node_is_document(unsafe { &*runtime_ptr }, handle);
+        let Some(collection) = collections::build_live_collection_for_receiver(
+            scope,
+            root,
+            (runtime_ptr, handle),
+            CollectionKind::HtmlCollection,
+            LiveCollectionQueryKind::ClassName,
+            Some(parsed.class_names),
+            include_root,
+        ) else {
+            rv.set_null();
             return;
-        }
+        };
+        rv.set(collection.into());
+        return;
     }
     let matches =
         detached_native_element_query_objects(scope, root, |dom_host, root, include_root| {

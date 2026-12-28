@@ -79,6 +79,7 @@ impl MainWindowProxyNavigationCommit {
                 let scope = &mut scope.init();
                 let context = v8::Local::new(scope, &context);
                 let scope = &mut v8::ContextScope::new(scope, context);
+                PageScriptHost::detach_projected_page_windows(scope);
                 // Preserve the outgoing global's cached Document while the
                 // WindowProxy still forwards private properties to it.
                 crate::context_bootstrap::retain_window_document_in_retired_realm(scope);
@@ -2839,6 +2840,19 @@ impl ScriptVm {
         // target a replacement PageVM that reuses the target registry.
         self.page_inspector
             .deactivate_page_vm_binding_for_teardown();
+    }
+
+    pub(crate) fn restore_projected_page_windows(&mut self) -> Result<()> {
+        let Some(environment) = &self.renderer_page_script_environment else {
+            return Ok(());
+        };
+        let proxies = environment.take_projected_page_windows();
+        if proxies.is_empty() {
+            return Ok(());
+        }
+        self.with_default_context_scope(|scope, host_ptr| {
+            PageScriptHost::restore_projected_page_windows(scope, host_ptr, proxies)
+        })
     }
 
     pub(super) fn prepare_main_window_proxy_navigation_commit(

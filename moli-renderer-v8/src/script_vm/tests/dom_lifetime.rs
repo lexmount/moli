@@ -1201,3 +1201,76 @@ fn oilpan_document_identity_follows_adoption_and_survives_page_switches() {
         assert_eq!(adopted.node(id).unwrap().owner_document(), Some(other));
     }
 }
+
+#[test]
+fn cached_window_document_is_specific_to_its_receiver_and_realm() {
+    let mut vm = detached_vm();
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const first = document;
+            const frame = document.body.appendChild(document.createElement("iframe"));
+            const child = frame.contentWindow;
+            const second = child.document;
+            const localGet = Object.getOwnPropertyDescriptor(window, "document").get;
+            const childGet = Object.getOwnPropertyDescriptor(child, "document").get;
+            for (let i = 0; i < 512; ++i) {
+                if (first !== document || first !== window.document ||
+                    second !== child.document || first === second) return false;
+            }
+            if (childGet.call(window) !== first || localGet.call(child) !== second)
+                return false;
+            second.open();
+            second.write("<body>replacement</body>");
+            second.close();
+            return child.document === second && second.body.textContent === "replacement" &&
+                first === window.document && localGet.call(child) === second;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn traversal_wrappers_own_detached_roots_and_the_current_node() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        const tree = document.createElement("section");
+        const node = tree.appendChild(document.createElement("i"));
+        const current = document.createElement("span");
+        node.tagValue = 41;
+        current.tagValue = 47;
+        const filter = {acceptNode() {return NodeFilter.FILTER_ACCEPT}};
+        globalThis.it = document.createNodeIterator(tree, NodeFilter.SHOW_ELEMENT, filter);
+        filter.iterator = it;
+        globalThis.walk = document.createTreeWalker(tree);
+        walk.currentNode = current;
+        globalThis.probes = [tree,node,current,it,walk,filter].map(x=>new WeakRef(x));
+    })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"[
+        it.root===walk.root, it.nextNode()===walk.root, it.nextNode().tagValue,
+        walk.currentNode.tagValue, it.filter.iterator===it
+    ].join()"#
+        )
+        .unwrap(),
+        "true,true,41,47,true"
+    );
+    vm.eval("it=walk=null").unwrap();
+    // The first collection clears wrapper weak handles. The next root
+    // publication can then release both the traversal tree and current node.
+    collect_at_boundary(&mut vm);
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval("probes.filter(r=>r.deref()!==undefined).length")
+            .unwrap(),
+        "0"
+    );
+}

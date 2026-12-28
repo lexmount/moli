@@ -1,7 +1,8 @@
 use super::*;
 use crate::dom_parser::map_live_value_to_foreign;
-use crate::native_bridge::collections::{
-    build_live_child_node_list_for_node, build_live_html_children_collection_for_node,
+use crate::native_bridge::{
+    CollectionKind, LiveCollectionQueryKind, collections::build_live_collection_for_receiver,
+    node::node_runtime_and_handle_from_object_or_detached,
 };
 
 fn map_live_object_to_foreign<'s>(
@@ -85,10 +86,21 @@ pub(in crate::native_bridge) fn bridge_detached_child_nodes_callback<'a>(
         rv.set(v8::Array::new(scope, 0).into());
         return;
     };
-    if let Some(runtime_ptr) = context_host_ptr_from_global_bridge(scope)
-        && let Some(handle) = detached_native_handle_for_runtime(scope, runtime_ptr, node)
-    {
-        let list = build_live_child_node_list_for_node(scope, runtime_ptr, handle);
+    // A DOMParser facade may already forward to a node in another Page.
+    // Its children must stay live after adoption, just like ordinary Nodes.
+    if let Ok(binding) = node_runtime_and_handle_from_object_or_detached(scope, node) {
+        let Some(list) = build_live_collection_for_receiver(
+            scope,
+            node,
+            binding,
+            CollectionKind::NodeList,
+            LiveCollectionQueryKind::ChildNodes,
+            None,
+            false,
+        ) else {
+            rv.set_null();
+            return;
+        };
         rv.set(list.into());
         return;
     }
@@ -243,10 +255,19 @@ pub(in crate::native_bridge) fn bridge_detached_children_callback<'a>(
         rv.set_null();
         return;
     };
-    if let Some(runtime_ptr) = context_host_ptr_from_global_bridge(scope)
-        && let Some(handle) = detached_native_handle_for_runtime(scope, runtime_ptr, node)
-    {
-        let collection = build_live_html_children_collection_for_node(scope, runtime_ptr, handle);
+    if let Ok(binding) = node_runtime_and_handle_from_object_or_detached(scope, node) {
+        let Some(collection) = build_live_collection_for_receiver(
+            scope,
+            node,
+            binding,
+            CollectionKind::HtmlCollection,
+            LiveCollectionQueryKind::Children,
+            None,
+            false,
+        ) else {
+            rv.set_null();
+            return;
+        };
         rv.set(collection.into());
         return;
     }

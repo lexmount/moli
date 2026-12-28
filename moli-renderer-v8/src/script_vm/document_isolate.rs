@@ -289,6 +289,7 @@ struct RendererPageScriptEnvironmentInner {
     page_runtime_task_source: PageRuntimeTaskSource,
     output_journal: crate::runtime::RendererTurnOutputJournal,
     global_proxy: OnceCell<v8::Global<v8::Object>>,
+    projected_page_windows: Cell<Vec<crate::native_bridge::DetachedPageWindowProxy>>,
     auxiliary_allocator: OnceCell<crate::runtime::RendererAuxiliaryPageAllocator>,
     window_identity: crate::runtime::RendererPageWindowIdentity,
     opener: RefCell<Option<v8::Global<v8::Object>>>,
@@ -371,6 +372,7 @@ impl RendererPageScriptEnvironment {
                 page_runtime_task_source,
                 output_journal,
                 global_proxy: OnceCell::new(),
+                projected_page_windows: Cell::default(),
                 auxiliary_allocator: OnceCell::new(),
                 window_identity,
                 opener: RefCell::new(None),
@@ -577,6 +579,20 @@ impl RendererPageScriptEnvironment {
                 .with_output_journal(self.output_journal()),
             renderer_page_script_environment: Some(self.clone()),
         })
+    }
+
+    pub(crate) fn park_projected_page_windows(
+        &self,
+        proxies: Vec<crate::native_bridge::DetachedPageWindowProxy>,
+    ) {
+        let previous = self.inner.projected_page_windows.replace(proxies);
+        debug_assert!(previous.is_empty(), "overlapping Page commits");
+    }
+
+    pub(super) fn take_projected_page_windows(
+        &self,
+    ) -> Vec<crate::native_bridge::DetachedPageWindowProxy> {
+        self.inner.projected_page_windows.take()
     }
 
     pub(super) fn install_initial_main_window_proxy(

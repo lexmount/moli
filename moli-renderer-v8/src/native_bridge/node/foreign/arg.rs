@@ -141,6 +141,16 @@ fn resolve_node_argument<'s>(
         return NodeArgumentResolution::LiveDelegate(handle);
     }
     if is_detached_node_arg(scope, object) {
+        // A detached DOMParser subtree from another Page must use the same
+        // transfer and forwarding path as a foreign live node. Reusing its
+        // host-local snapshot index could adopt an unrelated local node.
+        if let Some(producer) = object
+            .get_creation_context(scope)
+            .and_then(context_host_ptr_from_context_slot)
+            && producer != runtime_ptr
+        {
+            return NodeArgumentResolution::CrossRuntimeNative(object);
+        }
         return NodeArgumentResolution::DetachedSnapshot(object);
     }
     NodeArgumentResolution::ForeignObject(object)
