@@ -3960,6 +3960,7 @@ css/css-typed-om/the-stylepropertymap/properties/color-interpolation.html
 css/css-typed-om/the-stylepropertymap/properties/color.html
 css/css-typed-om/the-stylepropertymap/properties/column-count.html
 css/css-typed-om/the-stylepropertymap/properties/column-height.html
+css/css-typed-om/the-stylepropertymap/properties/column-rule-style.html
 css/css-typed-om/the-stylepropertymap/properties/column-span.html
 css/css-typed-om/the-stylepropertymap/properties/column-width.html
 css/css-typed-om/the-stylepropertymap/properties/contain.html
