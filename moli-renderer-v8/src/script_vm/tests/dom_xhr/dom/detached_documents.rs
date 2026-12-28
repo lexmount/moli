@@ -1363,6 +1363,7 @@ fn template_content_host_rejects_insertion_cycles_after_adoption() {
     errorName(() => span.appendChild(template))
   ];
   const beforeAdoption = attempts();
+  const contentsDocument = content.ownerDocument;
   const newDocument = document.implementation.createHTMLDocument('');
   const adopted = newDocument.adoptNode(content);
   const afterAdoption = attempts();
@@ -1370,7 +1371,7 @@ fn template_content_host_rejects_insertion_cycles_after_adoption() {
   return [
     ...beforeAdoption,
     adopted === content,
-    content.ownerDocument === newDocument,
+    content.ownerDocument === contentsDocument && contentsDocument !== newDocument,
     ...afterAdoption,
     content.firstChild === null,
     span.parentNode === newDocument.body,

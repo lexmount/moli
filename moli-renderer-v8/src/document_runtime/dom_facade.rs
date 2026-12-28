@@ -652,6 +652,15 @@ impl DocumentRuntime {
         document_handle: DomHandle,
         handle: DomHandle,
     ) -> Option<DomHandle> {
+        // A template's hosted fragment belongs to the template contents document.
+        if self
+            .dom_host
+            .node(handle)?
+            .as_document_fragment()
+            .is_some_and(|fragment| fragment.host().is_some())
+        {
+            return Some(handle);
+        }
         custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
             if let Some(parent) = self.dom_host.node(handle).and_then(Node::parent_node) {
                 let _ = self.remove_child_appending_to_current_reaction_queue(

@@ -151,6 +151,21 @@ pub(in crate::native_bridge) fn bridge_adopt_node_into_document_callback<'a>(
         return;
     }
 
+    if let Ok((runtime_ptr, handle)) =
+        crate::native_bridge::node::node_runtime_and_handle_from_object_or_detached(
+            scope,
+            node_object,
+        )
+        && unsafe { &*runtime_ptr }
+            .dom_host()
+            .node(handle)
+            .and_then(|node| node.as_document_fragment())
+            .is_some_and(|fragment| fragment.host().is_some())
+    {
+        rv.set(node);
+        return;
+    }
+
     let adopted = with_detached_tree_reaction_scope(scope, |scope| {
         if detached_is_node(scope, node_object) {
             detached_detach_from_parent_appending_to_current_reaction_queue(scope, node_object);
