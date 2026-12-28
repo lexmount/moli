@@ -728,3 +728,70 @@ fn oilpan_selector_retained_list_never_reads_a_new_frame_document() {
         "true"
     );
 }
+
+#[test]
+fn live_lists_follow_cross_page_adoption_in_their_wrapper_world() {
+    for isolated in [false, true] {
+        let mut vm = new_storage_test_vm("https://adopted-views.test/");
+        let world = isolated.then(|| {
+            vm.create_isolated_world("transferred-lists", false)
+                .unwrap()
+        });
+        let run = |vm: &mut ScriptVm, source: &str| {
+            let value = match world {
+                Some(world) => vm.eval_in_isolated_context(world, source).unwrap(),
+                None => vm.eval(source).unwrap(),
+            };
+            assert_eq!(value, "true", "isolated={isolated}, source={source}");
+        };
+        run(
+            &mut vm,
+            r#"(() => {
+                const popup = window.open('about:blank');
+                const other = popup.document;
+                const root = document.createElement('section');
+                root.innerHTML = '<span id="first"><b></b></span>';
+                const first = root.firstChild;
+                const read = () => [root.children, root.childNodes,
+                    root.getElementsByTagName('span'), root.getElementsByClassName('hit'),
+                    first.children, root.getElementsByTagNameNS('http://www.w3.org/1999/xhtml', 'span')];
+                const views = read();
+                const prototypes = views.map(Object.getPrototypeOf);
+                views.forEach((view, index) => { view.marker = 71 + index; });
+                let last, count = 1;
+                globalThis.moveToDocument = (back) => {
+                    const doc = back ? document : other;
+                    if (doc.adoptNode(root) !== root) return false;
+                    last = doc.createElement('span');
+                    last.className = 'hit';
+                    root.appendChild(last);
+                    ++count;
+                    return root.ownerDocument === doc;
+                };
+                globalThis.checkViews = () =>
+                    read().every((view, index) => view === views[index] &&
+                        Object.getPrototypeOf(view) === prototypes[index] && view.marker === 71 + index) &&
+                    views[0].length === count && views[0][count - 1] === last &&
+                    views[0].namedItem('first') === first && views[0].first === first &&
+                    views[1].item(count - 1) === last &&
+                    Object.getOwnPropertyDescriptor(views[1], String(count - 1)).value === last &&
+                    views[2].length === count && views[2].item(count - 1) === last &&
+                    views[3].length === count - 1 && views[3][count - 2] === last &&
+                    views[4][0] === first.firstChild &&
+                    views[5].length === count && views[5][count - 1] === last;
+                globalThis.reenter = () => views[0].item({
+                    valueOf() { return moveToDocument(true) ? count - 1 : -1; }
+                }) === last;
+                globalThis.closePopup = () => popup.close();
+                return moveToDocument(false) && checkViews();
+            })()"#,
+        );
+        for operation in ["reenter()", "moveToDocument(false)", "closePopup(), true"] {
+            collect_at_boundary(&mut vm);
+            run(&mut vm, "checkViews()");
+            run(&mut vm, operation);
+        }
+        collect_at_boundary(&mut vm);
+        run(&mut vm, "checkViews()");
+    }
+}

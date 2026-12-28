@@ -635,6 +635,63 @@ fn context_wrapper_cache(
     cache
 }
 
+/// Capture existing wrappers in one source world before its node starts
+/// forwarding. No graph or cache borrow survives into destination allocation.
+pub(super) fn live_views_for_transfer<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'_, v8::Context>,
+    root: DomHandle,
+) -> Vec<(v8::Local<'s, v8::Object>, LiveCollectionDescriptor)> {
+    let Some(cache) = context.get_slot::<RefCell<BridgeContextWrapperCache>>() else {
+        return Vec::new();
+    };
+    let cache = cache.borrow();
+    let mut views = Vec::new();
+    for (collection_kind, query_kind) in [
+        (
+            CollectionKind::HtmlCollection,
+            LiveCollectionQueryKind::Children,
+        ),
+        (
+            CollectionKind::NodeList,
+            LiveCollectionQueryKind::ChildNodes,
+        ),
+    ] {
+        let descriptor = LiveCollectionDescriptor {
+            root,
+            collection_kind,
+            query_kind,
+            query: None,
+            include_root: false,
+            tag_name_html_document: None,
+            resolution_cache: Default::default(),
+        };
+        if let Some(wrapper) = cache.inline.child(scope, &descriptor) {
+            views.push((wrapper, descriptor));
+        }
+    }
+    for (descriptor, entry) in &cache.live_collection_wrappers {
+        if descriptor.root != root {
+            continue;
+        }
+        if let Some(wrapper) = entry.wrapper.to_local(scope) {
+            views.push((
+                wrapper,
+                LiveCollectionDescriptor {
+                    root,
+                    collection_kind: descriptor.collection_kind,
+                    query_kind: descriptor.query_kind,
+                    query: descriptor.query.clone(),
+                    include_root: descriptor.include_root,
+                    tag_name_html_document: descriptor.tag_name_html_document,
+                    resolution_cache: Default::default(),
+                },
+            ));
+        }
+    }
+    views
+}
+
 #[cfg(test)]
 pub(crate) struct BridgeContextWrapperCacheRetainForTest {
     cache: Rc<RefCell<BridgeContextWrapperCache>>,
@@ -897,6 +954,42 @@ impl BridgeIdentityStore {
         self.reflector_handles
             .get_index(reflector_id.index()?)
             .cloned()
+    }
+
+    /// A canonical node wrapper and its HeapNode trace one another. An
+    /// adopted facade that retains this wrapper via a private JS property
+    /// therefore needs no additional external root. Require the exact host
+    /// and world registration, including the isolated-world retirement gate.
+    pub(in crate::native_bridge) fn traces_adoption_delegate(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        id: DomHandle,
+        delegate: v8::Local<'_, v8::Object>,
+    ) -> bool {
+        if !delegate.is_api_wrapper() || self.oilpan.is_none() {
+            return false;
+        }
+        if delegate.internal_field_count() == 2 && self.inline_node_id(scope, delegate) == Some(id)
+        {
+            return true;
+        }
+        let Some(context) = delegate.get_creation_context(scope) else {
+            return false;
+        };
+        let Some(cache) = context.get_slot::<RefCell<BridgeContextWrapperCache>>() else {
+            return false;
+        };
+        if !self.is_active_isolated_cache(context, &cache) {
+            return false;
+        }
+        cache
+            .borrow()
+            .wrappers
+            .get(&ReflectorId::node(id))
+            .is_some_and(|entry| {
+                matches!(&entry.wrapper, crate::util::RealmObjectHandle::Traced(..))
+                    && entry.wrapper.to_local(scope) == Some(delegate)
+            })
     }
 
     pub(super) fn cached_wrapper<'s>(

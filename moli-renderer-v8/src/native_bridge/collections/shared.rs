@@ -40,6 +40,7 @@ pub(in crate::native_bridge::collections) fn live_collection_descriptor_from_obj
     ),
     String,
 > {
+    let object = live_view_backend(scope, object).unwrap_or(object);
     let field = object
         .get_internal_field(scope, builders::LIVE_COLLECTION_ID_INTERNAL_FIELD)
         .ok_or_else(|| "live collection missing descriptor field".to_owned())?;

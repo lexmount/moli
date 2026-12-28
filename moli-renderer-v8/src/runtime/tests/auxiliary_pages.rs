@@ -1380,3 +1380,65 @@ async fn propagated_origin_sandbox_keeps_isolated_popup_document_separate() {
     )
     .await;
 }
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopted_subtree_preserves_existing_wrappers_in_both_worlds() {
+    const REMEMBER: &str = r#"(() => {
+        const root = document.getElementById('owner');
+        const first = root.firstChild;
+        const views = () => [root.children, root.childNodes, root.getElementsByTagName('span')];
+        const saved = views();
+        const marker = {};
+        for (const object of [root, first, ...saved]) {
+            if (object.marker !== undefined) return 'shared expando';
+            object.marker = marker;
+        }
+        globalThis.owner = root;
+        globalThis.check = (count, away) =>
+            (root.ownerDocument !== document) === away &&
+            root.ownerDocument.getElementById('owner') === root &&
+            root.marker === marker && first.marker === marker &&
+            views().every((view, index) => view === saved[index] && view.marker === marker &&
+                view.length === count && view[0] === first && view.item(count - 1) === root.lastChild);
+        return 'ok';
+    })()"#;
+    check_isolated_popup_world(&[
+        (
+            false,
+            r#"document.body.innerHTML = '<section id="owner"><span></span></section>'; 'ok'"#,
+        ),
+        (false, REMEMBER),
+        (true, REMEMBER),
+        (
+            false,
+            r#"(() => {
+            globalThis.other = open('about:blank', '_blank');
+            const doc = other.document;
+            doc.adoptNode(owner);
+            owner.appendChild(doc.createElement('span'));
+            doc.body.appendChild(owner);
+            return check(2, true) ? 'ok' : 'outgoing main';
+        })()"#,
+        ),
+        (
+            true,
+            r#"(() => {
+            if (!check(2, true)) return 'outgoing isolated';
+            const last = document.createElement('span');
+            const result = owner.childNodes.item({ valueOf() {
+                document.adoptNode(owner);
+                owner.appendChild(last);
+                document.body.appendChild(owner);
+                return 2;
+            }});
+            return result === last && check(3, false) ? 'ok' : 'return isolated';
+        })()"#,
+        ),
+        (
+            false,
+            "other.close(); check(3, false) ? 'ok' : 'return main'",
+        ),
+    ])
+    .await;
+}

@@ -25,6 +25,7 @@ use super::{
     runtime_ptr_from_object, set_wrapped_handle_array,
 };
 
+mod adoption;
 mod bridge_callbacks;
 mod builders;
 mod inspector_members;
@@ -46,6 +47,8 @@ pub(crate) fn take_named_item_inspections_for_test() -> usize {
     NAMED_ITEM_INSPECTIONS.replace(0)
 }
 
+pub(super) use adoption::transfer_live_views;
+use adoption::{live_view_backend, live_view_identity};
 pub(super) use bridge_callbacks::{
     bridge_create_html_collection_callback, bridge_create_live_html_collection_callback,
     bridge_create_live_node_list_callback, bridge_create_node_list_callback,

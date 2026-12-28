@@ -550,7 +550,7 @@ fn build_live_collection_in_realm<'s>(
         .native_bridge_mut()
         .cached_live_collection_wrapper(scope, &descriptor)
     {
-        return wrapper;
+        return live_view_identity(scope, wrapper).unwrap_or(wrapper);
     }
     instantiate_live_collection_wrapper(scope, runtime_ptr, descriptor, true, prototype)
 }

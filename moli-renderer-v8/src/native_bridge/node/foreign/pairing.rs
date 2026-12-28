@@ -1,3 +1,5 @@
+mod worlds;
+
 use super::super::*;
 use super::FOREIGN_IDENTITY_LIVE_HANDLE_SLOT;
 use super::js_values::{js_child_node_objects, js_node_type};
@@ -41,16 +43,38 @@ fn pair_foreign_node_with_live_handle_inner(
             .native_bridge_mut()
             .wrap_handle(scope, runtime_ptr, live_handle)?
     };
-    // An alias can publish native identity outside the canonical wrapper.
-    unsafe { &mut *runtime_ptr }
-        .native_bridge_mut()
-        .identity
-        .retain_snapshot_nodes(scope, &[live_handle]);
+    // Keep the delegate in the current handle scope until its private
+    // link is installed. The normal adoption path publishes only that JS
+    // edge. Identity-only aliases and detached snapshots can also publish
+    // an untraced numeric handle, so they still need an external root.
+    let traced = attach_live_delegate
+        && foreign.is_api_wrapper()
+        && !receiver_has_detached_state(scope, foreign)
+        && unsafe { &mut *runtime_ptr }
+            .native_bridge_mut()
+            .identity
+            .traces_adoption_delegate(scope, live_handle, live_wrapper);
+    if !traced {
+        unsafe { &mut *runtime_ptr }
+            .native_bridge_mut()
+            .identity
+            .retain_snapshot_nodes(scope, &[live_handle]);
+    }
     let foreign_children = js_child_node_objects(scope, foreign);
+    let mut views = Vec::new();
+    let mut other_worlds = Vec::new();
     if attach_live_delegate {
         // Resolve the previous host before the wrapper starts forwarding to
         // the new node. Identity-only lookups and importNode leave it alone.
         let previous = node_runtime_and_handle_from_object(scope, foreign).ok();
+        if let Some((source, node)) = previous
+            && source != runtime_ptr
+            && let Some(context) = super::super::node_collection_context(scope, source, foreign)
+        {
+            views =
+                crate::native_bridge::identity::live_views_for_transfer(scope, context.owner, node);
+            other_worlds = worlds::existing_wrappers(scope, context.owner, node, foreign);
+        }
         set_detached_live_delegate(scope, foreign, live_wrapper)?;
         if let Some((source, node)) = previous
             && source != runtime_ptr
@@ -66,6 +90,20 @@ fn pair_foreign_node_with_live_handle_inner(
     }
     if foreign_node_type_matches_live_node(scope, runtime_ptr, foreign, live_handle) {
         set_live_wrapper_foreign_wrapper(scope, live_wrapper, foreign)?;
+        if !views.is_empty() {
+            crate::native_bridge::collections::transfer_live_views(
+                scope,
+                runtime_ptr,
+                live_handle,
+                foreign,
+                views,
+            )?;
+        }
+        for alias in other_worlds {
+            // A world can retire during a cross-Page transfer. Its removal
+            // must not abort adoption in the initiating world.
+            let _ = alias.transfer(scope, foreign, live_wrapper, live_handle);
+        }
         if !attach_live_delegate {
             set_foreign_identity_live_handle(scope, foreign, live_handle);
         }

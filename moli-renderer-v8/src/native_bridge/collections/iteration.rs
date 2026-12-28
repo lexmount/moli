@@ -43,6 +43,23 @@ pub(super) fn live_member_in_realm<'s>(
     object: v8::Local<'_, v8::Object>,
     index: usize,
 ) -> std::result::Result<Option<v8::Local<'s, v8::Value>>, String> {
+    if let Some(backend) = live_view_backend(scope, object) {
+        let context = backend
+            .get_creation_context(scope)
+            .ok_or_else(|| "transferred view has no creation realm".to_owned())?;
+        let scope = &mut v8::ContextScope::new(scope, context);
+        return live_member_on_backend(scope, backend, index);
+    }
+    live_member_on_backend(scope, object, index)
+}
+
+// Use the exact holder paired with the descriptor. Distinct page-local
+// handles can have the same numeric value across a transfer.
+fn live_member_on_backend<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'_, v8::Object>,
+    index: usize,
+) -> std::result::Result<Option<v8::Local<'s, v8::Value>>, String> {
     use crate::native_bridge::node::RelatedNode;
     if let Some((runtime_ptr, child)) = PageScriptHost::primary_child_member(scope, object, index) {
         return Ok(match child {
@@ -112,6 +129,7 @@ fn collection_named_value<'s>(
     if key.is_empty() {
         return None;
     }
+    let object = live_view_backend(scope, object).unwrap_or(object);
     let context = object.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     if let Ok((runtime_ptr, descriptor)) = live_collection_descriptor_from_object(scope, object) {
