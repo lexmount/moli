@@ -508,6 +508,12 @@ pub(super) fn html_parse_opts_with_scripting(scripting_enabled: bool) -> ParseOp
             scripting_enabled,
             ..TreeBuilderOpts::default()
         },
-        ..ParseOpts::default()
+        // The network decoder already consumed any byte-order signature.
+        // DOM strings have no transport bytes at all. html5ever checks the
+        // flag at every feed, including resumes immediately after a script.
+        tokenizer: TokenizerOpts {
+            discard_bom: false,
+            ..TokenizerOpts::default()
+        },
     }
 }
