@@ -7,6 +7,10 @@
   const cases = [
     ['blocks', '<div>A</div><div>B</div>', 'AB', 'A\nB'],
     ['paragraphs', '<p>A</p><p>B</p>', 'AB', 'A\n\nB'],
+    ['paragraph-between-text', 'A<p>B</p>C', 'ABC', 'A\nB\n\nC'],
+    ['empty-paragraph', 'A<p></p>B', 'AB', 'A\nB'],
+    ['paragraph-ending-in-breaks', '<p>A<br><br></p>B', 'A  B', 'A\n\n\nB'],
+    ['paragraph-before-newline', 'A<p>B</p>\n', 'AB', 'A\nB\n\n'],
     ['nested-blocks', '<div>A<div>B</div>C</div>D', 'ABCD', 'A\nB\nC\nD'],
     ['empty-block', 'A<div></div>B', 'AB', 'A\nB'],
     ['leading-empty-block', '<div></div><div>B</div>', 'B', 'B'],
@@ -16,6 +20,20 @@
     ['trailing-br', 'A<br>', 'A', 'A'],
     ['two-brs', 'A<br><br>B', 'A  B', 'A\n\nB'],
     ['two-trailing-brs', 'A<br><br>', 'A', 'A\n'],
+    ['rendered-trailing-newlines', '<span>A\n\n</span>', 'A', 'A\n'],
+    ['newline-before-br', '<span>A\n</span><br>', 'A', 'A\n'],
+    ['hidden-after-newline', 'A\n<span hidden>B</span>', 'A B', 'A'],
+    ['newline-before-image', 'A\n<img>', 'A', 'A\n'],
+    ['newline-before-hidden-image', 'A\n<img hidden>', 'A', 'A'],
+    ['break-before-control', 'A<br><input>', 'A', 'A\n'],
+    ['replaced-block-content', 'A<div><img></div>B', 'AB', 'A\n\nB'],
+    ['newline-before-rule', 'A\n<hr>', 'A', 'A\n'],
+    ['rule-before-text', 'A<hr>B', 'AB', 'A\nB'],
+    ['fieldset-between-text', 'A<fieldset>B</fieldset>C', 'ABC', 'AB\nC'],
+    ['fieldset-after-newline', 'A\n<fieldset>B</fieldset>C', 'A BC', 'A\nB\nC'],
+    ['empty-fieldset', '<fieldset></fieldset>B', 'B', 'B'],
+    ['blank-fieldset-line', 'A<fieldset><br></fieldset>', 'A', 'A\n'],
+    ['legend-between-text', 'A<legend>B</legend>C', 'ABC', 'AB\nC'],
     ['block-br', '<div>A<br></div><div>B</div>', 'A B', 'A\nB'],
     ['empty-line', 'A<div><br></div>B', 'A B', 'A\n\nB'],
     ['hidden', 'A<span hidden>H</span>B', 'AHB', 'AB'],
@@ -41,8 +59,9 @@
     ['only-br', '<br>', '', ''],
   ];
 
-  function probe(name, tag, cancel, markup, initial, selection, maxlength, expectedValue, caret, inserted) {
+  function probe(name, tag, cancel, markup, initial, selection, maxlength, expectedValue, caret, inserted, whiteSpace = '') {
     const control = body.appendChild(document.createElement(tag));
+    if (whiteSpace) control.style.whiteSpace = whiteSpace;
     control.value = initial;
     if (maxlength !== null) control.maxLength = maxlength;
     control.focus();
@@ -84,6 +103,14 @@
       probe('replace-same-value', tag, cancel, '<b>X</b>', 'X', [0, 1], null, 'X', 1, 'X');
     }
   }
+  probe('pre-line-newlines', 'textarea', false, '<span>\n\n\n</span>',
+    '', [0, 0], null, '\n\n', 2, '\n\n', 'pre-line');
+  probe('text-only-final-newline', 'textarea', false, 'A&#10;',
+    '', [0, 0], null, 'A\n', 1, 'A\n');
+  probe('text-only-before-suffix', 'textarea', false, 'A\n',
+    'LxR', [1, 2], null, 'LA\nR', 3, 'A\n');
+  probe('truncated-after-newline', 'textarea', false, 'A\n\n',
+    '', [0, 0], 2, 'A\n', 2, 'A\n');
   if (globalThis.__insertHtmlScriptRan !== undefined) {
     failures.push('InsertHTML must not execute script elements');
   }
