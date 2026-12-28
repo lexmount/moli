@@ -1,6 +1,7 @@
 //! Verify that CSSOM parsing and native Typed OM projection agree.
 use std::ops::ControlFlow;
 use style::typed_om::{NumericValue, TypedValue, UnparsedSegment};
+use style_traits::ToCss;
 
 struct Projection {
     css_text: String,
@@ -401,4 +402,25 @@ fn typed_property_parsing_uses_grammar_and_property_types() {
     );
     assert!(parse("margin", "1px").unwrap().values.is_none());
     assert!(parse("color", "red").unwrap().values.is_none());
+}
+
+#[test]
+fn initial_baseline_shift_interpolates_from_zero() {
+    use style::properties::{ComputedValues, style_structs::Font};
+    use style::values::animated::{Animate, Context, Procedure, ToAnimatedValue};
+    use style::values::computed::{BaselineShift, Length, LengthPercentage};
+    let style = ComputedValues::initial_values_with_font_override(Font::initial_values());
+    let context = Context { style: &style };
+    let initial = style.clone_baseline_shift();
+    assert_eq!(initial.to_css_string(), "0px");
+    let shift = BaselineShift::Length(LengthPercentage::new_length(Length::new(8.0)));
+    let initial = initial.to_animated_value(&context);
+    let shift = shift.to_animated_value(&context);
+    let midpoint = initial
+        .animate(&shift, Procedure::Interpolate { progress: 0.5 })
+        .unwrap();
+    assert_eq!(
+        BaselineShift::from_animated_value(midpoint).to_css_string(),
+        "4px"
+    );
 }
