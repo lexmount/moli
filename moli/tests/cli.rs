@@ -160,7 +160,7 @@ fn parses_explicit_fetch_command_with_compatibility_flags() {
                 document_start_script: Vec::new(),
                 document_start_script_file: Vec::new(),
                 block_private_networks: false,
-                allow_private_hosts: vec![],
+                private_network_exceptions: vec![],
                 block_host_file_access: false,
                 block_cidrs: None,
                 log_level: Some(LogLevel::Info),
@@ -1773,30 +1773,30 @@ fn app_config_rejects_prefixed_http_host_resolve_entries() {
 }
 
 #[test]
-fn app_config_parses_exact_private_hosts_for_fetch_and_serve() {
-    for command in ["serve", "fetch"] {
-        let mut args = vec!["moli", command];
-        if command == "fetch" {
-            args.push("http://localhost/");
-        }
+fn private_network_exceptions_enable_blocking_for_fetch_and_serve() {
+    for mut args in [vec!["moli", "serve"], vec!["moli", "fetch", "about:blank"]] {
         args.extend([
-            "--block-private-networks",
-            "--allow-private-host",
+            "--block-private-networks-except",
             "LOCALHOST,127.0.0.1",
-            "--allow-private-host",
+            "--block-private-networks-except",
             "[::1]",
         ]);
         let config = AppConfig::from_cli(&Cli::try_parse_from(args).unwrap()).unwrap();
-        let hosts: Vec<_> = config
-            .browser
-            .fetch()
+        let fetch = config.browser.fetch();
+        assert!(fetch.block_private_networks());
+        let hosts: Vec<_> = fetch
             .allowed_private_hosts()
             .iter()
             .map(ToString::to_string)
             .collect();
         assert_eq!(hosts, ["localhost", "127.0.0.1", "[::1]"]);
     }
+}
+
+#[test]
+fn private_network_exceptions_require_exact_hosts() {
     for name in [
+        "",
         "*.test",
         "localhost,",
         "localhost:80",
@@ -1804,18 +1804,14 @@ fn app_config_parses_exact_private_hosts_for_fetch_and_serve() {
         "u@host",
         "x%2etest",
     ] {
-        let cli = Cli::try_parse_from([
-            "moli",
-            "serve",
-            "--block-private-networks",
-            "--allow-private-host",
-            name,
-        ])
-        .unwrap();
-        assert!(AppConfig::from_cli(&cli).is_err(), "{name}");
+        let error = Cli::try_parse_from(["moli", "serve", "--block-private-networks-except", name])
+            .unwrap_err();
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::ValueValidation,
+            "{name}"
+        );
     }
-    let cli = Cli::try_parse_from(["moli", "serve", "--allow-private-host", "localhost"]).unwrap();
-    assert!(AppConfig::from_cli(&cli).is_err());
 }
 
 #[test]
@@ -2356,7 +2352,7 @@ fn parse_env_flags_in_child_process() {
         if command == "fetch" {
             args.push("about:blank");
         }
-        let cli = Cli::try_parse_from(normalize_args_for_compat(args)).unwrap();
+        let cli = Cli::try_parse_from(normalize_args_for_compat(&args)).unwrap();
         let config = AppConfig::from_cli(&cli).unwrap();
         assert_eq!(
             config.browser.scrollbars_hidden(),
@@ -2371,6 +2367,15 @@ fn parse_env_flags_in_child_process() {
         assert_eq!(common.scrollbars, expected_scrollbars);
         assert_eq!(common.resource, expected);
         assert_eq!(common.block_private_networks, expected);
+
+        args.extend(["--block-private-networks-except", "localhost"]);
+        let cli = Cli::try_parse_from(normalize_args_for_compat(args)).unwrap();
+        let config = AppConfig::from_cli(&cli).unwrap();
+        assert!(config.browser.fetch().block_private_networks());
+        assert_eq!(
+            config.browser.fetch().allowed_private_hosts()[0].to_string(),
+            "localhost"
+        );
     }
 }
 

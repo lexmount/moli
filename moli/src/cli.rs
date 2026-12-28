@@ -767,14 +767,15 @@ pub struct CommonArgs {
     )]
     pub block_private_networks: bool,
 
-    /// Allow private addresses for these exact hosts with --block-private-networks.
+    /// Block private addresses except for the listed exact hosts.
     /// Repeat or separate hosts with commas. Explicit --block-cidrs still apply.
     #[arg(
-        long = "allow-private-host",
+        long = "block-private-networks-except",
+        value_name = "HOST",
         value_delimiter = ',',
-        value_name = "HOST"
+        value_parser = parse_private_network_exception
     )]
-    pub allow_private_hosts: Vec<String>,
+    pub private_network_exceptions: Vec<url::Host>,
 
     /// Block file URLs and automation-selected host paths.
     /// Also enabled by MOLI_BLOCK_HOST_FILE_ACCESS=1.
@@ -832,6 +833,14 @@ pub struct CommonArgs {
         requires = "web_bot_auth_key_file"
     )]
     pub web_bot_auth_profile: WebBotAuthProfileChoice,
+}
+
+fn parse_private_network_exception(raw: &str) -> Result<url::Host, String> {
+    let name = raw.trim();
+    if name.contains(['*', '%']) {
+        return Err("expected an exact host".into());
+    }
+    url::Host::parse(name).map_err(|error| error.to_string())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
