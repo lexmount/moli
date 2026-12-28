@@ -1484,6 +1484,60 @@ fn detached_html_image_decode_uses_prototype_method() {
 }
 
 #[test]
+fn html_fragment_form_context_respects_tree_and_template_boundaries() {
+    let mut vm = new_storage_html_test_vm("https://fragment-form.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const source = '<form id="nested"><output>hi</output></form>';
+  const outer = document.body.appendChild(document.createElement('form'));
+  outer.id = 'outer';
+  const other = document.body.appendChild(document.createElement('form'));
+  other.id = 'other';
+  const descriptions = [];
+  function record(root) {
+    const output = root.querySelector('output');
+    descriptions.push((root.querySelector('form') ? 'nested' : 'flat') +
+                      ':' + (output.form ? output.form.id : '-'));
+  }
+  outer.innerHTML = source;
+  record(outer);
+  const box = outer.appendChild(document.createElement('div'));
+  const range = document.createRange();
+  range.selectNodeContents(box);
+  const fragment = range.createContextualFragment(source);
+  record(fragment);
+  box.appendChild(fragment);
+  record(box);
+  box.innerHTML = source.replace('<output>', '<output form="other">');
+  record(box);
+  const shadow = box.attachShadow({mode: 'open'});
+  shadow.innerHTML = source;
+  record(shadow);
+  const inside = shadow.appendChild(document.createElement('div'));
+  inside.innerHTML = source;
+  record(inside);
+  const template = outer.appendChild(document.createElement('template'));
+  template.innerHTML = source;
+  record(template.content);
+  const inertForm = template.content.ownerDocument.createElement('form');
+  inertForm.innerHTML = source;
+  record(inertForm);
+  box.innerHTML = '</form>' + source;
+  record(box);
+  return descriptions.join('|');
+})()
+"#,
+        )
+        .expect("fragment parsing with an inclusive form ancestor");
+    assert_eq!(
+        result,
+        "flat:outer|flat:-|flat:outer|flat:other|flat:-|nested:nested|flat:-|nested:nested|nested:nested"
+    );
+}
+
+#[test]
 fn frameset_inner_html_ignores_parser_inserted_template() {
     let mut vm = new_storage_test_vm("https://frameset-template-fragment.test/");
 

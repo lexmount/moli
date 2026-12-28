@@ -35,6 +35,7 @@ pub type AppendCheck<'a> = dyn for<'dom> Fn(NodeRef<'dom>, NodeRef<'dom>) -> boo
 pub struct NodeHeap {
     pub lookup: fn(u64, Id) -> *mut Node,
     pub insert: fn(u64, Node),
+    pub append_new: fn(u64, Id, Node) -> SpliceChanges,
     pub links: fn(u64, Id) -> [Option<Id>; 6],
     pub copy_page: fn(u64, usize, &mut dyn FnMut(Node)),
     pub inspect_elements: fn(u64, &mut dyn FnMut(Id, &Element)),
@@ -69,7 +70,9 @@ impl Owner {
     /// exclusive access to the store. Foreign threads must reject access.
     /// Resolve must protect the starting record for the whole DOM borrow.
     /// Strong edges keep the reachable records stable until the next edit.
-    /// Splice and try_append must not reenter the DOM or invoke script.
+    /// Append_new allocates a fresh, unlinked node, then performs a tail
+    /// splice. No payload borrow or edge lock may span the allocation.
+    /// Append_new, splice and try_append must not reenter the DOM or invoke script.
     /// The latter must run the check before changing any link, and may
     /// commit only if it returns true. Edit must execute
     /// its argument once, synchronously, without retaining any handles.
@@ -103,6 +106,10 @@ impl Owner {
 
     pub(super) fn insert(&self, node: Node) {
         (self.api.insert)(self.key, node);
+    }
+
+    pub(super) fn append_new(self, parent: Id, node: Node) -> SpliceChanges {
+        (self.api.append_new)(self.key, parent, node)
     }
 
     pub(super) fn links(self, id: Id) -> [Option<Id>; 6] {

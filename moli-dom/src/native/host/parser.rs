@@ -1,6 +1,110 @@
 use super::super::Document;
 use super::*;
-use crate::native::NodeRef;
+use crate::native::{Attribute, NodeFlags, NodeRef, Text};
+
+/// A single synchronous build of a fresh, unpublished fragment. Only this
+/// builder can modify the tree until it drops. Its stack can contain only
+/// the staging root and elements freshly allocated in the same document.
+pub struct ParserFragment<'a> {
+    host: &'a mut DomHost,
+    document: DomHandle,
+    parents: Vec<DomHandle>,
+}
+
+impl<'a> ParserFragment<'a> {
+    pub fn new(host: &'a mut DomHost, root: DomHandle, document: DomHandle) -> Option<Self> {
+        let cursor = host.dom.node_ref(root)?;
+        let node = cursor.value();
+        if node.as_document_fragment()?.host().is_some()
+            || node.owner_document() != Some(document)
+            || node.is_connected()
+            || node.flags().in_document_tree()
+            || cursor.parent().is_some()
+            || cursor.first_child().is_some()
+            || host.is_shadow_root(root)
+            || host
+                .dom
+                .stylesheet_candidate_registries
+                .tree_scope_for_ref(cursor)
+                .is_some()
+            || !cursor
+                .owner_document()?
+                .value()
+                .as_document()?
+                .is_html_document()
+        {
+            return None;
+        }
+        let mut parents = Vec::with_capacity(8);
+        parents.push(root);
+        Some(Self {
+            host,
+            document,
+            parents,
+        })
+    }
+
+    fn parent(&self) -> DomHandle {
+        *self.parents.last().expect("fragment root")
+    }
+
+    fn append_new(&mut self, data: NodeData, parser_created: bool) -> DomHandle {
+        let id = NativeNodeId::new(self.host.dom.len());
+        let mut flags = NodeFlags::new(false);
+        flags.set_parser_created(parser_created);
+        let child = Node::new(id, None, Some(self.document), flags, data);
+        self.host
+            .dom
+            .append_new_fragment_child(self.parent(), child);
+        id
+    }
+
+    /// For ordinary HTML tokens only. The full parser owns templates,
+    /// scripts, stylesheet completion, form association and callbacks.
+    pub fn start(&mut self, name: html5ever::LocalName, attrs: &[(&str, &str)], void: bool) {
+        let name = html5ever::QualName::new(None, html5ever::ns!(html), name);
+        let mut element = Element::parser_token(name);
+        assert!(!element.begin_parsing_children() && !element.is_html_element("template"));
+        let child = if !attrs.is_empty()
+            || self
+                .host
+                .element_query_index
+                .get_mut()
+                .records_element(&element)
+            || is_html_frame_owner_candidate(element.local_name(), element.namespace())
+        {
+            // Keep index registration and attribute repair before insertion.
+            let child = self
+                .host
+                .allocate_element_for_document(self.document, element, true);
+            if !attrs.is_empty() {
+                self.host.add_parser_attributes(
+                    child,
+                    attrs
+                        .iter()
+                        .map(|&(name, value)| Attribute::html_token(name, value)),
+                );
+            }
+            self.host.dom.link_child_before(self.parent(), child, None);
+            child
+        } else {
+            self.append_new(NodeData::Element(element), true)
+        };
+        if !void {
+            self.parents.push(child);
+        }
+    }
+
+    pub fn end(&mut self) {
+        assert!(self.parents.len() > 1);
+        self.parents.pop();
+    }
+
+    /// The scanner emits a single run per insertion point.
+    pub fn text(&mut self, data: &str) {
+        self.append_new(NodeData::Text(Text::from(data)), false);
+    }
+}
 
 impl DomHost {
     /// Build an unpublished document synchronously. During the callback the
@@ -283,10 +387,14 @@ impl DomHost {
         true
     }
 
-    pub fn add_attrs_if_missing_for_parser(
+    pub fn add_attrs_if_missing_for_parser(&mut self, node_id: DomHandle, attrs: Vec<Attribute>) {
+        self.add_parser_attributes(node_id, attrs.into_iter());
+    }
+
+    fn add_parser_attributes(
         &mut self,
         node_id: DomHandle,
-        attrs: Vec<crate::dom::native::Attribute>,
+        attrs: impl ExactSizeIterator<Item = Attribute>,
     ) {
         let Some(element) = self
             .node_mut(node_id)
@@ -301,33 +409,23 @@ impl DomHost {
         let mut base_state_changed = false;
         let mut referrer_attribute_changed = false;
         let mut csp_attribute_changed = false;
+        let token_attribute_count = attrs.len();
         for attribute in attrs {
-            let already_exists = element.attributes().iter().any(|existing| {
-                existing.namespace() == attribute.namespace()
-                    && existing.local_name() == attribute.local_name()
-            });
-
-            if !already_exists {
-                named_index_changed |= attribute.local_name().eq_ignore_ascii_case("id")
-                    || attribute.local_name().eq_ignore_ascii_case("name");
-                let attribute_changed = element.set_attribute_ns(
-                    attribute.local_name().to_owned(),
-                    attribute.namespace().to_owned(),
-                    attribute.prefix().map(str::to_owned),
-                    attribute.value().to_owned(),
-                );
-                base_state_changed |= attribute_changed
-                    && is_base_element
-                    && attribute.namespace().is_empty()
-                    && matches!(attribute.local_name(), "href" | "target");
-                referrer_attribute_changed |= attribute_changed
-                    && attribute.namespace().is_empty()
-                    && matches!(attribute.local_name(), "name" | "content");
-                csp_attribute_changed |= attribute_changed
-                    && attribute.namespace().is_empty()
-                    && attribute.local_name() == "http-equiv";
-                changed |= attribute_changed;
-            }
+            let Some(attribute) =
+                element.add_parser_attribute_if_missing(attribute, token_attribute_count)
+            else {
+                continue;
+            };
+            changed = true;
+            named_index_changed |= attribute.local_name().eq_ignore_ascii_case("id")
+                || attribute.local_name().eq_ignore_ascii_case("name");
+            base_state_changed |= is_base_element
+                && attribute.namespace().is_empty()
+                && matches!(attribute.local_name(), "href" | "target");
+            csp_attribute_changed |=
+                attribute.namespace().is_empty() && attribute.local_name() == "http-equiv";
+            referrer_attribute_changed |= attribute.namespace().is_empty()
+                && matches!(attribute.local_name(), "name" | "content");
         }
         changed |= element.resanitize_input_value_after_parser_attributes();
         changed |= element.mark_undefined_custom_element_candidate_from_identity();
@@ -384,6 +482,29 @@ mod tests {
         assert_eq!(host.dom().parse_errors(), ["page"]);
         assert_eq!(host.dom().nodes().count(), before);
         assert!(host.node(host.document_handle()).is_some());
+    }
+
+    #[test]
+    fn parser_fragment_requires_an_empty_unhosted_html_fragment_with_matching_owner() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let other = host.create_detached_html_document();
+        let xml = host.create_detached_xml_document();
+        let xml_fragment = host.create_document_fragment_for_document(xml);
+        let fragment = host.create_document_fragment();
+        let owner = host.create_element("div");
+        let shadow = host.attach_shadow_root(owner, "open").unwrap();
+        let template = host.create_element("template");
+        let contents = host.parser_template_contents_handle(template).unwrap();
+        let inert = host.owner_document_handle(contents).unwrap();
+        assert!(ParserFragment::new(&mut host, owner, document).is_none());
+        assert!(ParserFragment::new(&mut host, shadow, document).is_none());
+        assert!(ParserFragment::new(&mut host, contents, inert).is_none());
+        assert!(ParserFragment::new(&mut host, xml_fragment, xml).is_none());
+        assert!(ParserFragment::new(&mut host, fragment, other).is_none());
+        assert!(ParserFragment::new(&mut host, fragment, document).is_some());
+        assert!(host.append_child(fragment, owner));
+        assert!(ParserFragment::new(&mut host, fragment, document).is_none());
     }
 
     #[test]
@@ -466,6 +587,37 @@ mod tests {
         let target = host.create_document_fragment_for_document(other);
         assert!(host.append_detached_parser_child(target, b));
         assert_eq!(host.owner_document_handle(text), Some(other));
+    }
+
+    #[test]
+    fn parser_attribute_repair_preserves_order_nonce_and_snapshot_values() {
+        let mut host = test_host();
+        let div = host.create_element("div");
+        let attribute = |name: &str, value: &str| {
+            Attribute::new(name.into(), String::new(), None, value.into())
+        };
+        host.add_attrs_if_missing_for_parser(
+            div,
+            vec![
+                attribute("id", "first"),
+                attribute("nonce", ""),
+                attribute("id", "duplicate"),
+                attribute("style", "color:red"),
+            ],
+        );
+        let snapshot = host.snapshot_document();
+        host.add_attrs_if_missing_for_parser(
+            div,
+            vec![attribute("nonce", "ignored"), attribute("class", "row")],
+        );
+        let current = host.node(div).unwrap().as_element().unwrap();
+        assert_eq!(current.attribute_names(), ["id", "nonce", "style", "class"]);
+        assert_eq!(current.id(), Some("first"));
+        assert_eq!(current.cryptographic_nonce(), Some(""));
+        assert!(host.set_attribute(div, "style", "color:blue"));
+        let original = snapshot.node(div).unwrap().as_element().unwrap();
+        assert_eq!(original.attribute("style"), Some("color:red"));
+        assert!(!original.has_attribute("class"));
     }
 
     #[test]

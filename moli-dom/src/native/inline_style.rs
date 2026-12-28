@@ -105,6 +105,17 @@ impl CssomStyleAttribute {
         }
     }
 
+    pub(super) fn is_fresh_parser_value(&self) -> bool {
+        matches!(
+            self.source,
+            InlineStyleSource::Attribute {
+                admission: Admission::Pending,
+                previous: None,
+                ..
+            }
+        ) && self.read().is_none()
+    }
+
     pub(super) fn needs_admission(&self) -> bool {
         matches!(
             self.source,

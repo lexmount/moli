@@ -18,6 +18,7 @@ fn detached_append_uses_the_validated_child_and_preserves_a_reaction_parent() {
     let mut effects = DomMutationEffects::default();
     let mut consumer = TestReadTrackingCollector {
         host: &mut host,
+        target: TestTarget::Live,
         effects: &mut effects,
         read_calls: &reads,
         read_events: None,

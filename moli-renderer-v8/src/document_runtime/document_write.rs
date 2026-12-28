@@ -111,6 +111,26 @@ impl ParserDomReadConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> {
         self.runtime.parser_runtime_dom_last_child(node_id)
     }
 
+    fn fragment_context_in_form(&mut self, context: DomHandle) -> bool {
+        let host = self.runtime.dom_host_mut_for_active_parser_step();
+        // ShadowRoot.innerHTML uses its host as the context element. A
+        // descendant's own parent walk stops at the shadow boundary.
+        let context = host.shadow_root_host(context).unwrap_or(context);
+        let Some(node) = host.dom().node_ref(context) else {
+            return false;
+        };
+        if node.owner_document().is_some_and(|owner| {
+            owner
+                .value()
+                .as_document()
+                .is_some_and(|document| document.is_inert_template_document())
+        }) {
+            return false;
+        }
+        std::iter::successors(Some(node), |node| node.parent())
+            .any(|node| node.value().is_html_element_named("form"))
+    }
+
     fn text_insertion_target(
         &mut self,
         parent: DomHandle,
@@ -193,6 +213,13 @@ impl ParserDomReadConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> {
 }
 
 impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> {
+    fn detached_fragment_host(&mut self) -> Option<&mut crate::dom::native::DomHost> {
+        if self.publishes_dom_mutations() {
+            return None;
+        }
+        Some(self.runtime.dom_host_mut_for_active_parser_step())
+    }
+
     fn try_append_detached_parser_child(&mut self, parent: DomHandle, child: DomHandle) -> bool {
         !self.publishes_dom_mutations()
             && self
