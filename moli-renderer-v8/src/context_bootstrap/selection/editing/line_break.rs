@@ -1,14 +1,14 @@
 use super::{
     DomHandle, NodeType, PageScriptHost, RangeBoundarySide, XHTML_NS, collapse_editing_selection,
-    expand_rich_replacement_boundary, fragment_insertion_point, is_paragraph_or_heading, is_text,
-    new_editing_range, node_wrapper_from_handle, range, range_insert_node_at_boundary,
-    replace_text_span, selection_value_for_window,
+    expand_rich_replacement_boundary, fragment_insertion_point, is_inline_formatting,
+    is_paragraph_or_heading, is_text, link, new_editing_range, node_wrapper_from_handle, range,
+    range_insert_node_at_boundary, replace_text_span, selection_value_for_window,
 };
 use crate::context_bootstrap::selection::editing_caret::{
     is_collapsible_space, is_replaced_element,
 };
 use crate::dom::native::{ContentEditableState, Element};
-use crate::native_bridge::element::ComputedStyleRead;
+use crate::native_bridge::{SelectionBoundarySnapshot, element::ComputedStyleRead};
 use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
 
 pub(super) mod table;
@@ -44,6 +44,12 @@ pub(super) struct BreakInsertion<'s> {
     pub(super) deleted_selection: bool,
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum InsertionKind {
+    Break,
+    Text,
+}
+
 pub(super) fn prepare_break<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -66,57 +72,69 @@ pub(super) fn prepare_break<'s>(
     } else {
         (start, end)
     };
-    let [start, mut end] = if order.is_eq() {
-        [start, end]
-    } else {
-        table::selection_boundaries(runtime, [start, end], insertion_point_is_editable)?
-    };
-    let blocks = if order.is_eq() {
-        None
-    } else {
-        let blocks = enclosing_sibling_blocks(runtime, host, start.container, end.container);
-        end = expand_rich_replacement_boundary(
-            runtime.dom_host(),
-            end,
-            host,
-            RangeBoundarySide::End,
-            false,
-        );
-        blocks
-    };
     let window = scope.get_current_context().global(scope);
     let selection = selection_value_for_window(scope, window)?;
+    let range = if order.is_eq() {
+        new_editing_range(scope, document, start, end)?
+    } else {
+        let bounds = [start, end];
+        let bounds = table::selection_boundaries(runtime, bounds, insertion_point_is_editable)
+            .or_else(|| {
+                table::spans_partial_table_edges(runtime.dom_host(), bounds).then_some(bounds)
+            })?;
+        delete_before_insertion(
+            scope,
+            runtime_ptr,
+            document,
+            host,
+            bounds,
+            InsertionKind::Break,
+            insertion_point_is_editable,
+        )?
+    };
+    Some(BreakInsertion {
+        range,
+        selection,
+        deleted_selection: !order.is_eq(),
+    })
+}
+
+pub(super) fn delete_before_insertion<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    host: DomHandle,
+    [start, end]: [SelectionBoundarySnapshot; 2],
+    kind: InsertionKind,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let runtime = unsafe { &*runtime_ptr };
+    let blocks = enclosing_sibling_blocks(runtime, host, start.container, end.container);
+    let replacing_with_text = kind == InsertionKind::Text;
+    let end = expand_rich_replacement_boundary(
+        runtime.dom_host(),
+        end,
+        host,
+        RangeBoundarySide::End,
+        |node| is_inline_formatting(node) || (replacing_with_text && link::is_editing_link(node)),
+    );
     let range = new_editing_range(scope, document, start, end)?;
     // The deletion range can collapse outside the starting element when the
     // selection spans siblings. A live start point stays in the retained prefix.
-    let insertion_range = if order.is_eq() {
-        range
-    } else {
-        new_editing_range(scope, document, start, start)?
-    };
+    let insertion_range = new_editing_range(scope, document, start, start)?;
     table::delete_contents(
         scope,
         runtime_ptr,
         document,
         range,
         [start, end],
-        insertion_point_is_editable,
+        replacing_with_text,
+        is_editable,
     )?;
     if let Some((left, right, parent)) = blocks {
-        merge_sibling_blocks(
-            scope,
-            runtime_ptr,
-            left,
-            right,
-            parent,
-            insertion_point_is_editable,
-        )?;
+        merge_sibling_blocks(scope, runtime_ptr, left, right, parent, is_editable)?;
     }
-    Some(BreakInsertion {
-        range: insertion_range,
-        selection,
-        deleted_selection: !order.is_eq(),
-    })
+    Some(insertion_range)
 }
 
 pub(super) fn insert_line_break_at_range<'s>(
