@@ -3936,6 +3936,7 @@ css/css-typed-om/the-stylepropertymap/properties/backface-visibility.html
 css/css-typed-om/the-stylepropertymap/properties/background-attachment.html
 css/css-typed-om/the-stylepropertymap/properties/background-blend-mode.html
 css/css-typed-om/the-stylepropertymap/properties/background-clip.html
+css/css-typed-om/the-stylepropertymap/properties/background-color.html
 css/css-typed-om/the-stylepropertymap/properties/background-image.html
 css/css-typed-om/the-stylepropertymap/properties/background-origin.html
 css/css-typed-om/the-stylepropertymap/properties/background-repeat.html
