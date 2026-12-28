@@ -15,6 +15,10 @@ impl std::fmt::Display for FetchCancelled {
 
 impl std::error::Error for FetchCancelled {}
 
+#[derive(Debug, thiserror::Error)]
+#[error("blocked bad port for `{0}`")]
+pub(crate) struct UnsafePort(pub(crate) url::Url);
+
 /// A cache-only Fetch request cannot be satisfied without network access.
 #[derive(Debug, Clone, Copy)]
 pub struct FetchCacheMiss;
@@ -45,6 +49,10 @@ pub(crate) fn browser_network_error_text(error: &anyhow::Error) -> &'static str 
 
     if error.is::<FetchCacheMiss>() {
         return "net::ERR_CACHE_MISS";
+    }
+
+    if error.is::<UnsafePort>() {
+        return "net::ERR_UNSAFE_PORT";
     }
 
     let Some(error) = error.downcast_ref::<curl::Error>() else {
