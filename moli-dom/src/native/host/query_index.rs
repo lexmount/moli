@@ -1247,6 +1247,22 @@ mod tests {
             host.elements_by_tag_name_ns(document, Some(HTML_NAMESPACE_URI), "meta", true,),
             vec![element]
         );
+        let snapshot = host.snapshot_document();
+        assert!(host.set_element_prefix(element, None));
+        assert!(!host.set_element_prefix(element, None));
+        assert!(
+            host.cached_elements_by_tag_name_in_html_document(document, "new:meta", true, true)
+                .is_empty()
+        );
+        assert_eq!(
+            host.cached_elements_by_tag_name_in_html_document(document, "META", true, true),
+            vec![element]
+        );
+        assert_eq!(host.node(element).unwrap().prefix(), None);
+        assert_eq!(snapshot.node(element).unwrap().prefix(), Some("new"));
+        // HTML serialization uses the local name even for prefixed HTML.
+        assert_eq!(snapshot.outer_html(element).as_deref(), Some("<meta>"));
+        assert_eq!(host.dom().outer_html(element), snapshot.outer_html(element));
     }
 
     #[test]
