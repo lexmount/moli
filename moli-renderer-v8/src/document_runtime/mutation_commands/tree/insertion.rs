@@ -404,14 +404,8 @@ impl DocumentRuntime {
             mutation_options,
             prepublished_removals,
         );
-        if changed {
-            self.dispatch_tree_insertion_side_effects_after_change(
-                scope,
-                host_ptr,
-                &insertion_plan,
-                source_profile,
-            );
-        }
+        // Queue connectedMoveCallback before the insertion steps enqueue
+        // formAssociatedCallback for a change of form owner.
         if is_atomic_move
             && was_connected
             && insertion_plan
@@ -423,6 +417,14 @@ impl DocumentRuntime {
                 scope,
                 host_ptr,
                 insertion_plan.insertion_roots,
+            );
+        }
+        if changed {
+            self.dispatch_tree_insertion_side_effects_after_change(
+                scope,
+                host_ptr,
+                &insertion_plan,
+                source_profile,
             );
         }
         if is_atomic_move && let Some(active) = self.active_element_handle() {

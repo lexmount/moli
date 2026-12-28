@@ -2668,3 +2668,12 @@ fn template_shadow_root_getters_distinguish_strings_and_presence() {
     "##).unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn form_associated_custom_elements_queue_move_reactions_before_form_owner_changes() {
+    let mut vm = new_storage_test_vm("https://form-association-removal.test/");
+    let result = vm
+        .eval(include_str!("../../form_association_move.js"))
+        .expect("form owner removal and insertion reactions should evaluate");
+    assert_eq!(result, "true");
+}
