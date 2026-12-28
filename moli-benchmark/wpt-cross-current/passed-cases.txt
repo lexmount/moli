@@ -3956,6 +3956,7 @@ css/css-typed-om/the-stylepropertymap/properties/bottom.html
 css/css-typed-om/the-stylepropertymap/properties/box-shadow.html
 css/css-typed-om/the-stylepropertymap/properties/box-sizing.html
 css/css-typed-om/the-stylepropertymap/properties/caption-side.html
+css/css-typed-om/the-stylepropertymap/properties/caret-color.html
 css/css-typed-om/the-stylepropertymap/properties/center-coordinate.html
 css/css-typed-om/the-stylepropertymap/properties/clear.html
 css/css-typed-om/the-stylepropertymap/properties/clip-rule.html
@@ -4045,6 +4046,7 @@ css/css-typed-om/the-stylepropertymap/properties/offset.html
 css/css-typed-om/the-stylepropertymap/properties/opacity.html
 css/css-typed-om/the-stylepropertymap/properties/order.html
 css/css-typed-om/the-stylepropertymap/properties/orphans.html
+css/css-typed-om/the-stylepropertymap/properties/outline-color.html
 css/css-typed-om/the-stylepropertymap/properties/outline-offset.html
 css/css-typed-om/the-stylepropertymap/properties/outline-style.html
 css/css-typed-om/the-stylepropertymap/properties/outline-width.html

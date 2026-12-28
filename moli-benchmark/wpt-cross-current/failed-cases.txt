@@ -1448,7 +1448,6 @@ css/css-typed-om/the-stylepropertymap/properties/background-position.html
 css/css-typed-om/the-stylepropertymap/properties/background.html
 css/css-typed-om/the-stylepropertymap/properties/border-radius.html
 css/css-typed-om/the-stylepropertymap/properties/break.html
-css/css-typed-om/the-stylepropertymap/properties/caret-color.html
 css/css-typed-om/the-stylepropertymap/properties/clip-path.html
 css/css-typed-om/the-stylepropertymap/properties/column-rule-color.html
 css/css-typed-om/the-stylepropertymap/properties/column-rule-width.html
@@ -1465,7 +1464,6 @@ css/css-typed-om/the-stylepropertymap/properties/object-position.html
 css/css-typed-om/the-stylepropertymap/properties/offset-anchor.html
 css/css-typed-om/the-stylepropertymap/properties/offset-position.html
 css/css-typed-om/the-stylepropertymap/properties/offset-rotate.html
-css/css-typed-om/the-stylepropertymap/properties/outline-color.html
 css/css-typed-om/the-stylepropertymap/properties/overflow-clip-margin.html
 css/css-typed-om/the-stylepropertymap/properties/overflow-wrap.html
 css/css-typed-om/the-stylepropertymap/properties/paint-order.html
