@@ -245,6 +245,75 @@ fn date_and_time_controls_only_trigger_implicit_submission_via_the_default_butto
 }
 
 #[test]
+fn label_control_and_live_labels_follow_tree_scope_across_moves() {
+    let mut vm = new_parsed_test_vm("https://labels.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const form = document.createElement('form');
+  form.innerHTML = '<label id="explicit" for="x"></label><label id="implicit"><input type="checkbox" id="x"></label>';
+  const [explicit, implicit] = form.children;
+  const input = implicit.firstChild;
+  const labels = input.labels;
+  function check(stage, inScope) {
+    if (explicit.control !== (inScope ? input : null) || explicit.form !== (inScope ? form : null))
+      throw Error(stage + ': explicit association');
+    if (implicit.control !== input || implicit.form !== form)
+      throw Error(stage + ': implicit association');
+    if (labels !== input.labels || Array.from(labels, l => l.id).join() !== (inScope ? 'explicit,implicit' : ''))
+      throw Error(stage + ': live labels');
+    input.checked = false;
+    explicit.click();
+    if (input.checked !== inScope) throw Error(stage + ': explicit click');
+    input.checked = false;
+    implicit.click();
+    if (!input.checked) throw Error(stage + ': implicit click');
+  }
+  check('detached', false);
+  document.createDocumentFragment().appendChild(form);
+  check('fragment', false);
+  document.body.appendChild(form);
+  check('document', true);
+  form.remove();
+  check('removed', false);
+  document.implementation.createHTMLDocument('').body.appendChild(form);
+  check('inactive document', true);
+  const host = document.createElement('div');
+  host.attachShadow({mode:'open'}).appendChild(form);
+  check('detached shadow', true);
+  document.body.appendChild(host);
+  check('connected shadow', true);
+  host.remove();
+  check('removed shadow', true);
+  input.id = 'other';
+  if (explicit.control !== null || labels.length !== 1 || labels[0] !== implicit)
+    throw Error('shadow ID change');
+  input.id = 'x';
+  document.body.appendChild(form);
+  check('reconnected', true);
+  const earlier = document.createElement('span');
+  earlier.id = 'x';
+  form.prepend(earlier);
+  if (explicit.control !== null) throw Error('first duplicate is not labelable');
+  earlier.remove();
+  // The default action consults the label after listener dispatch.
+  input.checked = false;
+  explicit.onclick = () => form.remove();
+  explicit.click();
+  if (input.checked) throw Error('forwarding after removal');
+  explicit.onclick = () => document.body.appendChild(form);
+  explicit.click();
+  if (!input.checked) throw Error('forwarding after insertion');
+  return 'ok';
+})()
+"#,
+        )
+        .expect("label association follows the current tree scope");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn empty_label_for_suppresses_implicit_association_and_click_forwarding() {
     let mut vm = new_parsed_test_vm("https://labels.test/", "<!doctype html><body>");
     let result = vm

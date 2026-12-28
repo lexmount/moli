@@ -1,4 +1,7 @@
-use super::super::super::{detached_element_local_name, detached_parent_node_object};
+use super::super::super::{
+    detached_element_local_name, detached_node_type, detached_parent_node_object,
+    object_is_shadow_root,
+};
 use super::attributes::{detached_element_attribute_value, detached_element_has_attribute};
 use super::document_tree_scan::find_detached_element;
 
@@ -11,6 +14,9 @@ pub(in crate::native_bridge) fn detached_label_control_object<'s>(
     }
     if let Some(for_id) = detached_element_attribute_value(scope, label, "for") {
         let root = detached_tree_root_object(scope, label);
+        if detached_node_type(scope, root) != Some(9) && !object_is_shadow_root(scope, root) {
+            return None;
+        }
         let candidate = find_detached_element_by_id(scope, root, &for_id)?;
         return detached_is_labelable_element(scope, candidate).then_some(candidate);
     }
