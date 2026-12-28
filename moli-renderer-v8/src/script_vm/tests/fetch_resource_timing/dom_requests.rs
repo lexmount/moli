@@ -739,6 +739,59 @@ async fn classic_script_timing_retains_the_triggering_script_initiator() {
 }
 
 #[tokio::test]
+async fn object_fallback_publishes_one_resource_entry_before_error() {
+    let server = timing_server().await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = new_storage_page_task_executor_test_vm_with_loader(
+        &format!("{}/page.html", server.origin),
+        &loader,
+    );
+    page.eval(
+        r#"
+        const events = [];
+        const objects = [];
+        for (const [path, type] of [
+          ['/frame-document?status=404', 'text/html'],
+          ['/mime?value=application/octet-stream', ''],
+          ['/frame-document?status=204', '']
+        ]) {
+          const object = document.createElement('object');
+          if (type) object.type = type;
+          object.data = path;
+          object.onload = object.onerror = event => {
+            const entries = performance.getEntriesByName(object.data, 'resource');
+            events.push([event.type, entries.length, entries[0]?.initiatorType,
+                         entries[0]?.responseStatus, object.contentDocument === null]);
+          };
+          objects.push(object);
+          document.body.appendChild(object);
+        }
+        "#,
+    )
+    .expect("append objects");
+    advance_page_task_executor_until_eval_equals(
+        &mut page,
+        &loader,
+        "events.length",
+        "3",
+        "object fallback events",
+    )
+    .await;
+    assert_eq!(
+        page.eval("JSON.stringify(events.sort((a, b) => a[3] - b[3]))")
+            .unwrap(),
+        r#"[["error",1,"object",200,true],["error",1,"object",204,true],["error",1,"object",404,true]]"#
+    );
+    assert_eq!(
+        page.eval(
+            "objects.map(o => performance.getEntriesByName(o.data, 'resource').length).join()"
+        )
+        .unwrap(),
+        "1,1,1"
+    );
+}
+
+#[tokio::test]
 async fn frame_timing_retains_the_triggering_script_initiator() {
     assert_dom_resource_initiator("/frame.html", "const frame = document.createElement('iframe'); frame.src = '/frame.html'; document.body.appendChild(frame);").await;
 }

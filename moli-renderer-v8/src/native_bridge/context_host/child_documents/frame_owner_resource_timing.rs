@@ -101,21 +101,26 @@ impl CompletedFrameOwnerResourceTiming {
     pub(in crate::native_bridge::context_host) fn child_owner(&self) -> FrameDocumentTaskOwner {
         self.child_owner
     }
-
-    fn performance_entry(&self, expose_document_response: bool) -> ResourcePerformanceEntry {
-        let mut entry = ResourcePerformanceEntry::from_child_frame_document_network(
-            self.timing.request_url.clone(),
-            self.timing.initiator_type,
-            Some(self.timing.start_monotonic_millis()),
-            &self.network,
-        );
-        self.timing
-            .apply_native_timing(&mut entry, &self.network, expose_document_response);
-        entry
-    }
 }
 
 impl PageScriptHost {
+    pub(super) fn record_frame_owner_response_timing(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        timing: &PendingFrameOwnerResourceTiming,
+        network: &crate::protocol_types::ChildFrameDocumentNetworkSnapshot,
+        expose_document_response: bool,
+    ) -> bool {
+        let mut entry = ResourcePerformanceEntry::from_child_frame_document_network(
+            timing.request_url.clone(),
+            timing.initiator_type,
+            Some(timing.start_monotonic_millis()),
+            network,
+        );
+        timing.apply_native_timing(&mut entry, network, expose_document_response);
+        self.record_frame_owner_resource_timing(scope, timing, entry)
+    }
+
     pub(in crate::native_bridge::context_host) fn pending_frame_owner_resource_timing(
         &self,
         handle: DomHandle,
@@ -163,10 +168,11 @@ impl PageScriptHost {
             .frame_owner_store
             .current_child_document_creation_kind(action.child_handle())
             != Some(crate::frame_owner_model::DocumentCreationKind::Error);
-        if self.record_frame_owner_resource_timing(
+        if self.record_frame_owner_response_timing(
             scope,
             &timing.timing,
-            timing.performance_entry(expose_response),
+            &timing.network,
+            expose_response,
         ) && let Some(entry) = self.child_browsing_contexts.get_mut(&action.child_handle())
         {
             entry.clear_frame_owner_resource_timing_if_owner(action.owner());
