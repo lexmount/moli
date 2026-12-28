@@ -49,6 +49,23 @@ impl EventTargetHandle {
     }
 }
 
+pub(crate) struct EventPath<'a> {
+    pub(crate) targets: &'a [EventTargetHandle],
+    pub(crate) light_tree: Option<LightTreePath>,
+}
+
+/// A single tree scope has one target and one visible path. Only skip a
+/// prefix of invocations proven empty *before* the first callback. Later
+/// phases must still see listeners installed by earlier ones.
+#[derive(Clone, Copy)]
+pub(crate) struct LightTreePath {
+    /// Exclusive upper bound, counting from the target at index zero.
+    pub(crate) capture_end: usize,
+    /// First possible non-capturing invocation, including either phase on
+    /// the target. Meaningful only if there are no ancestor captures.
+    pub(crate) forward_start: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SelectorDebugSnapshot {
     pub(crate) query_selector: u32,

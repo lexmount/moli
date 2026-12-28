@@ -2,7 +2,13 @@ use super::*;
 use crate::context_bootstrap::shared_event_targets::{
     ResolvedEventTarget, resolve_event_target, shared_target_owner,
 };
-use crate::util::{get_private_object, new_null_prototype_object, set_private_value};
+use crate::util::new_null_prototype_object;
+use moli_v8_util::CachedPrivateSlot;
+
+struct Listeners;
+impl CachedPrivateSlot for Listeners {
+    const NAME: &'static str = SIMPLE_EVENT_TARGET_LISTENERS_SLOT;
+}
 
 // A call-local view, not an event-type array snapshot. Listener arrays can be
 // replaced by removals or reentrant callbacks while the registry stays shared.
@@ -18,8 +24,7 @@ impl<'s> SimpleEventListenerRegistry<'s> {
         owner: v8::Local<'s, v8::Object>,
     ) -> Option<Self> {
         // Read only the owner's own state; prototypes cannot supply a registry.
-        get_private_object(scope, owner, SIMPLE_EVENT_TARGET_LISTENERS_SLOT)
-            .map(|registry| Self(registry, owner))
+        Listeners::get_object(scope, owner).map(|registry| Self(registry, owner))
     }
 }
 
@@ -73,14 +78,9 @@ pub(crate) fn initialize_simple_event_target<'s>(
     target: v8::Local<'s, v8::Object>,
 ) {
     let target = shared_target_owner(scope, target);
-    if get_private_object(scope, target, SIMPLE_EVENT_TARGET_LISTENERS_SLOT).is_none() {
+    if Listeners::get_object(scope, target).is_none() {
         let registry = new_null_prototype_object(scope);
-        set_private_value(
-            scope,
-            target,
-            SIMPLE_EVENT_TARGET_LISTENERS_SLOT,
-            registry.into(),
-        );
+        Listeners::set(scope, target, registry.into());
     }
 }
 
