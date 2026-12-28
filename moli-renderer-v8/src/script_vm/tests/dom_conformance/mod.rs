@@ -226,3 +226,36 @@ fn svg_rotation_items() {
 fn canvas_attribute_receivers() {
     check_cases(include_str!("canvas_attribute_receivers.js"), 16);
 }
+
+#[test]
+fn attribute_observer_delivery_drains_the_old_value_queue() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://dom-cases.test/");
+    vm.eval(
+        r#"
+        document.body.innerHTML = '<iframe id=child></iframe>';
+        const values = ['', 'plain', '\0', '\ufffd', '😀'];
+        const observed = [window, document.getElementById('child').contentWindow].map(w => {
+          const delivered = [], target = w.document.createElement('div');
+          const observer = new w.MutationObserver(records => delivered.push(...records));
+          observer.observe(target, {attributes: true, attributeOldValue: true});
+          for (const value of values) target.setAttribute('data-value', value);
+          target.removeAttribute('data-value');
+          return {delivered, observer};
+        });
+    "#,
+    )
+    .unwrap();
+    let result = vm
+        .eval(
+            r#"
+        observed.every(({delivered, observer}) => {
+          const records = observer.takeRecords();
+          observer.disconnect();
+          return records.length === 0 &&
+            JSON.stringify(delivered.map(r => r.oldValue)) === JSON.stringify([null, ...values]);
+        })
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
