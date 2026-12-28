@@ -1925,13 +1925,17 @@ impl MetaCspProcessing {
         if node.owner_document() != Some(document) || !element.is_meta_csp_candidate() {
             return;
         }
-        // A detached head also has an owner document. Wait until it enters
-        // that document's tree before consuming the meta's delivery.
-        let head_root =
-            std::iter::successors(node.parent_node(), |&parent| dom.parent_node(parent))
-                .find(|&parent| dom.is_html_element_named(parent, "head"))
-                .and_then(|head| dom.root_node_handle(head));
-        if head_root != Some(document) {
+        // Delivery is scoped to the owning document's head. A disconnected
+        // head, the body or a shadow tree cannot consume the element's turn.
+        let Some(mut current) = dom.dom().node_ref(handle) else {
+            return;
+        };
+        let mut in_head = false;
+        while let Some(parent) = current.parent() {
+            in_head |= parent.value().is_html_element_named("head");
+            current = parent;
+        }
+        if !in_head || current.id() != document || !current.value().is_document() {
             return;
         }
 
@@ -2674,6 +2678,48 @@ mod tests {
         assert_eq!(delivered.len(), 1);
         assert_eq!(delivered[0].as_str(), "style-src 'self'");
         assert_eq!(runtime.meta_csp_processing.borrow()[&document].scans, 2);
+    }
+
+    #[test]
+    fn meta_policy_is_first_delivered_under_a_document_head() {
+        let mut runtime = runtime_for_html("<!doctype html><head></head><body></body>");
+        let document = runtime.document_handle();
+        let head = runtime.dom_host().document_head_handle().unwrap();
+        let body = runtime.dom_host().document_body_handle().unwrap();
+        let detached = runtime.dom_host_mut().create_element("head");
+        let meta = runtime.dom_host_mut().create_element("meta");
+        assert!(runtime.dom_host_mut().set_attribute(
+            meta,
+            "http-equiv",
+            "Content-Security-Policy"
+        ));
+        assert!(
+            runtime
+                .dom_host_mut()
+                .set_attribute(meta, "content", "img-src 'none'")
+        );
+        for parent in [detached, body] {
+            assert!(runtime.dom_host_mut().append_child(parent, meta));
+            runtime.process_meta_content_security_policy_handle(document, meta);
+            assert!(
+                runtime
+                    .meta_content_security_policies_for_document(document)
+                    .is_empty()
+            );
+        }
+        assert!(
+            runtime
+                .dom_host_mut()
+                .set_attribute(meta, "content", "style-src 'none'")
+        );
+        let container = runtime.dom_host_mut().create_element("div");
+        assert!(runtime.dom_host_mut().append_child(container, meta));
+        assert!(runtime.dom_host_mut().append_child(head, container));
+        runtime.process_meta_content_security_policy_handle(document, meta);
+        assert!(runtime.dom_host_mut().append_child(body, meta));
+        let policies = runtime.meta_content_security_policies_for_document(document);
+        assert_eq!(policies.len(), 1);
+        assert_eq!(policies[0].as_str(), "style-src 'none'");
     }
 
     #[test]
