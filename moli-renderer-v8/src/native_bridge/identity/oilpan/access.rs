@@ -1,7 +1,9 @@
 //! Only a synchronous native edit may reuse resolved records. Never put an
 //! UnsafePtr in the ID index, a snapshot, or any persistent per-page cache.
 use super::*;
-use moli_dom::native::oilpan::{AppendCheck, Splice, SpliceChanges, TracedNode, TreeWriter};
+use moli_dom::native::oilpan::{
+    AppendCheck, FragmentBuild, FragmentCursor, Splice, SpliceChanges, TracedNode, TreeWriter,
+};
 
 type Handle = UnsafePtr<HeapNode>;
 
@@ -32,9 +34,6 @@ struct Edit {
     arena: Rc<RefCell<Arena>>,
     slots: RefCell<[Option<(DomHandle, Handle)>; 16]>,
     document: Option<(DomHandle, Handle)>,
-    // Only populated by the synchronous fragment builder. The parent
-    // edges on the traced tree serve as its stack of open elements.
-    fragment_cursor: RefCell<Option<Handle>>,
 }
 
 scoped_tls::scoped_thread_local!(static EDIT: Edit);
@@ -52,7 +51,6 @@ fn with_edit<R>(key: u64, task: impl FnOnce() -> R) -> R {
         arena: owner_arena(key),
         slots: Default::default(),
         document: None,
-        fragment_cursor: RefCell::default(),
     };
     // Scoped TLS borrows the stack frame and restores the previous scope on
     // unwind. No arena borrow or edge lock crosses a DOM operation.
@@ -101,7 +99,6 @@ impl FragmentNodes {
             arena,
             slots: Default::default(),
             document,
-            fragment_cursor: RefCell::default(),
         };
         EDIT.set(&edit, parse)
     }
@@ -127,43 +124,65 @@ pub(super) fn insert(key: u64, node: Node) {
     });
 }
 
-/// Allocate and attach in the same edit. The fresh record goes directly
-/// from the allocator to the splice, without a trip through the ID table.
-pub(super) fn append_new(key: u64, parent: DomHandle, node: Node) -> SpliceChanges {
-    current(key, |state| {
-        let owner;
-        let arena = match state {
-            Some(edit) => &edit.arena,
-            None => {
-                owner = owner_arena(key);
-                &owner
-            }
-        };
-        let is_element = node.is_element();
-        let document = state.and_then(|edit| edit.document.as_ref());
-        let child = arena.borrow_mut().allocate(key, node, document);
-        // Resolve only after allocation. No payload or link borrow crosses
-        // a safepoint. The allocator has already pinned the new record.
-        let parent = match state {
-            Some(edit) => edit
-                .fragment_parent(parent)
-                .or_else(|| edit.resolve(parent)),
-            None => arena.borrow_mut().resolve(parent),
-        }
-        .expect("open fragment parent");
-        if let Some(edit) = state {
-            let cursor = if is_element { &child } else { &parent };
-            // SAFETY: the handle stays on the owner stack. All new nodes
-            // stay pinned until the fragment has been handed to its owner.
-            *edit.fragment_cursor.borrow_mut() = unsafe { UnsafePtr::new(cursor) };
+/// The insertion point lives on the stack for one validated fragment.
+/// The rooted staging tree owns the open element chain through Member
+/// edges. No raw node pointer escapes into the tokenizer or a Rust Vec.
+pub(super) fn build_fragment(key: u64, root: DomHandle, build: &mut FragmentBuild<'_>) {
+    with_edit(key, || {
+        EDIT.with(|edit| {
+            let parent = edit.resolve(root).expect("validated fragment");
+            build(&mut OpenElement { edit, parent });
+        })
+    });
+}
+
+struct OpenElement<'a> {
+    edit: &'a Edit,
+    parent: Handle,
+}
+
+impl OpenElement<'_> {
+    fn attach(&mut self, child: Handle, descend: bool) -> SpliceChanges {
+        // SAFETY: Both records are already protected. Copy the stack
+        // handle, not the payload, and do not allocate during the splice.
+        let parent = unsafe { UnsafePtr::new(&self.parent) }.expect("open element");
+        if descend {
+            // SAFETY: The fresh child becomes the insertion point. Its
+            // connection to the staging tree is published before return.
+            self.parent = unsafe { UnsafePtr::new(&child) }.expect("new element");
         }
         let mut writer = Writer {
-            state,
-            arena,
+            state: Some(self.edit),
+            arena: &self.edit.arena,
             detached: true,
         };
         Splice::InsertBefore(None).apply_resolved(&mut writer, parent, child)
-    })
+    }
+}
+
+impl FragmentCursor for OpenElement<'_> {
+    fn append_new(&mut self, node: Node, descend: bool) -> SpliceChanges {
+        let child =
+            self.edit
+                .arena
+                .borrow_mut()
+                .allocate(self.edit.key, node, self.edit.document.as_ref());
+        self.attach(child, descend)
+    }
+
+    fn append_indexed(&mut self, node: DomHandle, descend: bool) -> SpliceChanges {
+        // Attribute repair and query index registration may have required
+        // a separately allocated element. It is still in the edit cache.
+        let child = self.edit.resolve(node).expect("fresh indexed element");
+        self.attach(child, descend)
+    }
+
+    fn ascend(&mut self) {
+        // SAFETY: Only strong parent edges of this rooted staging tree
+        // are read. Neither payload mutation nor allocation is possible.
+        self.parent = unsafe { UnsafePtr::new(self.parent.as_ref().edge(Link::Parent)) }
+            .expect("open element");
+    }
 }
 
 #[inline]
@@ -176,25 +195,6 @@ fn current<R>(key: u64, f: impl FnOnce(Option<&Edit>) -> R) -> R {
 }
 
 impl Edit {
-    fn fragment_parent(&self, id: DomHandle) -> Option<Handle> {
-        // Most appends use the current element or its enclosing container.
-        // Bound the climb for runs of end tags and unrelated insertion sites.
-        let cursor = self.fragment_cursor.borrow();
-        // SAFETY: the cursor points to a pinned parser record. Follow only
-        // strong edges on the owner stack, finishing before the first write.
-        unsafe {
-            let mut current = UnsafePtr::new(cursor.as_ref()?)?;
-            for _ in 0..4 {
-                let node = current.as_ref();
-                if node.id == id {
-                    return Some(current);
-                }
-                current = UnsafePtr::new(node.edge(Link::Parent))?;
-            }
-            None
-        }
-    }
-
     #[inline]
     fn index(id: DomHandle) -> usize {
         // Mix upper bits so corresponding elements in parallel batches
@@ -238,7 +238,6 @@ pub(super) fn protect(key: u64, id: DomHandle) {
 pub(super) fn discard(key: u64, id: DomHandle) {
     current(key, |state| {
         if let Some(edit) = state {
-            edit.fragment_cursor.borrow_mut().take();
             let mut slots = edit.slots.borrow_mut();
             let index = Edit::index(id);
             slots[index] = None;

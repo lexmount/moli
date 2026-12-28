@@ -209,30 +209,28 @@ pub(super) fn try_parse(
             }
         }
     }
-    let Some(mut builder) = ParserFragment::new(host, fragment, document) else {
-        return false;
-    };
-    // The preflight bounded the attributes on each token. Reuse the same
-    // borrowed slices for every tag and allocate only the final attributes.
-    let mut attributes = [("", ""); MAX_ATTRIBUTES];
-    // No callbacks, parser pauses or parse failures beyond this point.
-    while !source.is_empty() {
-        match token(&mut source).expect("preflighted token") {
-            Token::Start(name, mut attrs) => {
-                let mut count = 0;
-                while !attrs.is_empty() {
-                    attributes[count] = attribute(&mut attrs).expect("preflighted attribute");
-                    count += 1;
+    ParserFragment::build(host, fragment, document, |builder| {
+        // The preflight bounded the attributes on each token. Reuse the same
+        // borrowed slices for every tag and allocate only the final attributes.
+        let mut attributes = [("", ""); MAX_ATTRIBUTES];
+        // No callbacks, parser pauses or parse failures beyond this point.
+        while !source.is_empty() {
+            match token(&mut source).expect("preflighted token") {
+                Token::Start(name, mut attrs) => {
+                    let mut count = 0;
+                    while !attrs.is_empty() {
+                        attributes[count] = attribute(&mut attrs).expect("preflighted attribute");
+                        count += 1;
+                    }
+                    builder.start(
+                        name.into(),
+                        &attributes[..count],
+                        content(name) == Some(Content::Void),
+                    );
                 }
-                builder.start(
-                    name.into(),
-                    &attributes[..count],
-                    content(name) == Some(Content::Void),
-                );
+                Token::End(_) => builder.end(),
+                Token::Text(text) => builder.text(text),
             }
-            Token::End(_) => builder.end(),
-            Token::Text(text) => builder.text(text),
         }
-    }
-    true
+    })
 }

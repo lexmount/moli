@@ -30,12 +30,24 @@ pub const LINKS: [Link; 6] = [
 #[doc(hidden)]
 pub type AppendCheck<'a> = dyn for<'dom> Fn(NodeRef<'dom>, NodeRef<'dom>) -> bool + 'a;
 
+/// A stack-scoped insertion point in a fresh, unpublished fragment.
+/// The renderer holds the actual records. The tokenizer never sees a
+/// managed pointer and closing a tag follows the traced parent edge.
+#[doc(hidden)]
+pub trait FragmentCursor {
+    fn append_new(&mut self, node: Node, descend: bool) -> SpliceChanges;
+    fn append_indexed(&mut self, node: Id, descend: bool) -> SpliceChanges;
+    fn ascend(&mut self);
+}
+
+pub type FragmentBuild<'a> = dyn FnMut(&mut dyn FragmentCursor) + 'a;
+
 /// The renderer implements these operations against its thread-local owner.
 /// Only scalar IDs and function pointers can escape into ordinary DOM values.
 pub struct NodeHeap {
     pub lookup: fn(u64, Id) -> *mut Node,
     pub insert: fn(u64, Node),
-    pub append_new: fn(u64, Id, Node) -> SpliceChanges,
+    pub build_fragment: fn(u64, Id, &mut FragmentBuild<'_>),
     pub links: fn(u64, Id) -> [Option<Id>; 6],
     /// Weak IDs already absent from lookup but not yet retired by the owner.
     /// No pins, script or mutating cleanup during this query.
@@ -73,9 +85,10 @@ impl Owner {
     /// exclusive access to the store. Foreign threads must reject access.
     /// Resolve must protect the starting record for the whole DOM borrow.
     /// Strong edges keep the reachable records stable until the next edit.
-    /// Append_new allocates a fresh, unlinked node, then performs a tail
-    /// splice. No payload borrow or edge lock may span the allocation.
-    /// Append_new, splice and try_append must not reenter the DOM or invoke script.
+    /// Build_fragment runs exactly once and protects the staging root
+    /// throughout the callback. The cursor owns its insertion point until
+    /// it is dropped. No payload borrow or edge lock may span an allocation.
+    /// Cursor operations, splice and try_append must not invoke script.
     /// The latter must run the check before changing any link, and may
     /// commit only if it returns true. Edit must execute
     /// its argument once, synchronously, without retaining any handles.
@@ -111,8 +124,8 @@ impl Owner {
         (self.api.insert)(self.key, node);
     }
 
-    pub(super) fn append_new(self, parent: Id, node: Node) -> SpliceChanges {
-        (self.api.append_new)(self.key, parent, node)
+    pub(super) fn build_fragment(self, root: Id, build: &mut FragmentBuild<'_>) {
+        (self.api.build_fragment)(self.key, root, build);
     }
 
     pub(super) fn links(self, id: Id) -> [Option<Id>; 6] {

@@ -1,17 +1,53 @@
 use super::*;
+use crate::native::oilpan::FragmentCursor;
 use crate::native::{Attribute, NodeFlags, NodeRef, Text};
 
 /// A single synchronous build of a fresh, unpublished fragment. Only this
-/// builder can modify the tree until it drops. Its stack can contain only
-/// the staging root and elements freshly allocated in the same document.
+/// builder can modify the tree until it drops. The open element chain
+/// itself serves as the parser stack in both storage implementations.
 pub struct ParserFragment<'a> {
     host: &'a mut DomHost,
     document: DomHandle,
-    parents: Vec<DomHandle>,
+    cursor: InsertionPoint<'a>,
 }
 
-impl<'a> ParserFragment<'a> {
-    pub fn new(host: &'a mut DomHost, root: DomHandle, document: DomHandle) -> Option<Self> {
+enum InsertionPoint<'a> {
+    Local(DomHandle),
+    Traced(&'a mut dyn FragmentCursor),
+}
+
+impl ParserFragment<'_> {
+    pub fn build(
+        host: &mut DomHost,
+        root: DomHandle,
+        document: DomHandle,
+        build: impl FnOnce(&mut ParserFragment<'_>),
+    ) -> bool {
+        if Self::validate(host, root, document).is_none() {
+            return false;
+        }
+        if let Some(owner) = host.dom.edit_owner() {
+            let mut build = Some(build);
+            owner.build_fragment(root, &mut |cursor| {
+                let build = build.take().expect("single fragment construction");
+                build(&mut ParserFragment {
+                    host,
+                    document,
+                    cursor: InsertionPoint::Traced(cursor),
+                });
+            });
+            debug_assert!(build.is_none());
+        } else {
+            build(&mut ParserFragment {
+                host,
+                document,
+                cursor: InsertionPoint::Local(root),
+            });
+        }
+        true
+    }
+
+    fn validate(host: &DomHost, root: DomHandle, document: DomHandle) -> Option<()> {
         let cursor = host.dom.node_ref(root)?;
         let node = cursor.value();
         if node.as_document_fragment()?.host().is_some()
@@ -34,28 +70,27 @@ impl<'a> ParserFragment<'a> {
         {
             return None;
         }
-        let mut parents = Vec::with_capacity(8);
-        parents.push(root);
-        Some(Self {
-            host,
-            document,
-            parents,
-        })
+        Some(())
     }
 
-    fn parent(&self) -> DomHandle {
-        *self.parents.last().expect("fragment root")
-    }
-
-    fn append_new(&mut self, data: NodeData, parser_created: bool) -> DomHandle {
+    fn append_new(&mut self, data: NodeData, parser_created: bool, descend: bool) {
         let id = NativeNodeId::new(self.host.dom.len());
         let mut flags = NodeFlags::new(false);
         flags.set_parser_created(parser_created);
         let child = Node::new(id, None, Some(self.document), flags, data);
-        self.host
-            .dom
-            .append_new_fragment_child(self.parent(), child);
-        id
+        match &mut self.cursor {
+            InsertionPoint::Traced(cursor) => {
+                let changes = cursor.append_new(child, descend);
+                self.host.dom.record_fragment_allocation(id, changes);
+            }
+            InsertionPoint::Local(parent) => {
+                self.host.dom.nodes.push(child);
+                self.host.dom.link_child_before(*parent, id, None);
+                if descend {
+                    *parent = id;
+                }
+            }
+        }
     }
 
     /// For ordinary HTML tokens only. The full parser owns templates,
@@ -64,7 +99,7 @@ impl<'a> ParserFragment<'a> {
         let name = html5ever::QualName::new(None, html5ever::ns!(html), name);
         let mut element = Element::parser_token(name);
         assert!(!element.begin_parsing_children() && !element.is_html_element("template"));
-        let child = if !attrs.is_empty()
+        if !attrs.is_empty()
             || self
                 .host
                 .element_query_index
@@ -84,24 +119,35 @@ impl<'a> ParserFragment<'a> {
                         .map(|&(name, value)| Attribute::html_token(name, value)),
                 );
             }
-            self.host.dom.link_child_before(self.parent(), child, None);
-            child
+            match &mut self.cursor {
+                InsertionPoint::Traced(cursor) => {
+                    let changes = cursor.append_indexed(child, !void);
+                    self.host.dom.record_live_splice(child, changes);
+                }
+                InsertionPoint::Local(parent) => {
+                    self.host.dom.link_child_before(*parent, child, None);
+                    if !void {
+                        *parent = child;
+                    }
+                }
+            }
         } else {
-            self.append_new(NodeData::Element(element), true)
-        };
-        if !void {
-            self.parents.push(child);
+            self.append_new(NodeData::Element(element), true, !void);
         }
     }
 
     pub fn end(&mut self) {
-        assert!(self.parents.len() > 1);
-        self.parents.pop();
+        match &mut self.cursor {
+            InsertionPoint::Traced(cursor) => cursor.ascend(),
+            InsertionPoint::Local(parent) => {
+                *parent = self.host.dom.parent_node(*parent).expect("open element");
+            }
+        }
     }
 
     /// The scanner emits a single run per insertion point.
     pub fn text(&mut self, data: &str) {
-        self.append_new(NodeData::Text(Text::from(data)), false);
+        self.append_new(NodeData::Text(Text::from(data)), false, false);
     }
 }
 
@@ -452,14 +498,14 @@ mod tests {
         let template = host.create_element("template");
         let contents = host.parser_template_contents_handle(template).unwrap();
         let inert = host.owner_document_handle(contents).unwrap();
-        assert!(ParserFragment::new(&mut host, owner, document).is_none());
-        assert!(ParserFragment::new(&mut host, shadow, document).is_none());
-        assert!(ParserFragment::new(&mut host, contents, inert).is_none());
-        assert!(ParserFragment::new(&mut host, xml_fragment, xml).is_none());
-        assert!(ParserFragment::new(&mut host, fragment, other).is_none());
-        assert!(ParserFragment::new(&mut host, fragment, document).is_some());
+        assert!(ParserFragment::validate(&host, owner, document).is_none());
+        assert!(ParserFragment::validate(&host, shadow, document).is_none());
+        assert!(ParserFragment::validate(&host, contents, inert).is_none());
+        assert!(ParserFragment::validate(&host, xml_fragment, xml).is_none());
+        assert!(ParserFragment::validate(&host, fragment, other).is_none());
+        assert!(ParserFragment::validate(&host, fragment, document).is_some());
         assert!(host.append_child(fragment, owner));
-        assert!(ParserFragment::new(&mut host, fragment, document).is_none());
+        assert!(ParserFragment::validate(&host, fragment, document).is_none());
     }
 
     #[test]
