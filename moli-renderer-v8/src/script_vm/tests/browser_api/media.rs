@@ -140,6 +140,45 @@ fn borrowed_track_apis_create_objects_in_the_receiver_realm() {
 }
 
 #[test]
+fn media_remove_text_track_checks_manual_membership_across_realms() {
+    let mut vm = new_storage_html_test_vm("https://remove-manual-track.test/");
+    vm.eval(
+        r#"
+        const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        for (const [owner, caller] of [[window, child], [child, window]]) {
+          const media = owner.document.createElement('video');
+          const element = media.appendChild(owner.document.createElement('track'));
+          const list = media.textTracks;
+          const first = media.addTextTrack('subtitles');
+          const middle = media.addTextTrack('metadata');
+          const last = media.addTextTrack('captions');
+          const other = caller.document.createElement('audio').addTextTrack('metadata');
+          const remove = caller.HTMLMediaElement.prototype.removeTextTrack;
+          const reject = (candidate, name) => {
+            try {
+              remove.call(media, candidate);
+            } catch (e) {
+              const expected = name === 'TypeError' ? caller.TypeError : caller.DOMException;
+              if (e instanceof expected && e.name === name) return;
+              throw e;
+            }
+            throw Error('expected ' + name);
+          };
+          reject(Object.create(owner.TextTrack.prototype), 'TypeError');
+          reject(element.track, 'NotFoundError');
+          reject(other, 'NotFoundError');
+          if (remove.call(media, middle) !== undefined) throw Error('return value');
+          reject(middle, 'NotFoundError');
+          if (media.textTracks !== list || list.length !== 3 || list[0] !== element.track ||
+              list[1] !== first || list[2] !== last || list[3] !== undefined)
+            throw Error('unexpected live track list');
+        }
+    "#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn duplicate_cue_ids_resolve_in_the_current_order_after_retiming_and_renaming() {
     let mut vm = new_parsed_test_vm(
         "https://duplicate-cue-id-order.test/base.html",
@@ -2952,6 +2991,48 @@ async fn media_text_track_list_addtrack_events_are_queued() {
         .expect("media text track addtrack events should fire");
 
     assert_eq!(after, "2|true:true:true|true:true:true");
+}
+
+#[tokio::test]
+async fn media_remove_text_track_queues_one_event_and_detaches_the_track() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://remove-track-events.test/",
+        &loader,
+    );
+    let initial = vm
+        .eval(
+            r#"
+        const audio = document.createElement('audio');
+        const list = audio.textTracks;
+        const events = [];
+        list.onaddtrack = list.onremovetrack = list.onchange = event => {
+          events.push([event.type, event.target === list, event.track === track,
+                       event instanceof TrackEvent, event.isTrusted].join(':'));
+        };
+        const track = audio.addTextTrack('metadata');
+        const cue = new VTTCue(0, 1, 'retained');
+        track.addCue(cue);
+        audio.removeTextTrack(track);
+        track.mode = 'showing';
+        if (track.cues[0] !== cue || cue.track !== track) throw Error('lost cue');
+        [list.length, events.length].join(':')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(initial, "0:0");
+    for event in ["addtrack", "removetrack"] {
+        run_next_page_media_element_event_for_test(&mut vm, &loader, event).await;
+        assert_eq!(
+            vm.eval("events.shift()").unwrap(),
+            format!("{event}:true:true:true:true")
+        );
+    }
+    assert!(
+        !vm.run_one_media_element_event_executor_turn(&loader)
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]

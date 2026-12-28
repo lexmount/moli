@@ -50,9 +50,9 @@ pub(crate) use text_tracks::{
 };
 pub(in crate::native_bridge) use text_tracks::{
     apply_default_text_track_modes_for_media, media_add_text_track_callback,
-    media_text_tracks_getter_function, queue_text_track_load_if_source,
-    refresh_media_active_text_track_cues, track_ready_state_for_handle,
-    track_text_track_getter_function,
+    media_remove_text_track_callback, media_text_tracks_getter_function,
+    queue_text_track_load_if_source, refresh_media_active_text_track_cues,
+    track_ready_state_for_handle, track_text_track_getter_function,
 };
 pub(in crate::native_bridge) use time_ranges::{
     media_buffered_getter_function, media_played_getter_function, media_seekable_getter_function,

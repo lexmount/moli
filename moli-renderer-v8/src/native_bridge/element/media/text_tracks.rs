@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::context_bootstrap::{
     dispatch_simple_event_target_event, initialize_simple_event_target, set_text_track_cue_track,
     simple_object_event_set_handler, text_track_cue_id, text_track_cue_times, text_track_cue_track,
@@ -262,8 +264,8 @@ fn private_dom_handle<'s>(
     object: v8::Local<'s, v8::Object>,
     slot: &str,
 ) -> Option<DomHandle> {
-    let raw = get_private_value(scope, object, slot)?.uint32_value(scope)?;
-    Some(DomHandle::new(raw as usize))
+    let value = v8::Local::<v8::Uint32>::try_from(get_private_value(scope, object, slot)?).ok()?;
+    Some(DomHandle::new(value.value() as usize))
 }
 
 fn text_track_metadata<'s>(
@@ -296,7 +298,15 @@ fn indexed_items<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     list: v8::Local<'s, v8::Object>,
 ) -> Vec<v8::Local<'s, v8::Value>> {
-    let Some(items) = get_private_value(scope, list, TEXT_TRACK_LIST_ITEMS_SLOT)
+    private_array_items(scope, list, TEXT_TRACK_LIST_ITEMS_SLOT)
+}
+
+fn private_array_items<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    slot: &str,
+) -> Vec<v8::Local<'s, v8::Value>> {
+    let Some(items) = get_private_value(scope, object, slot)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
     else {
         return Vec::new();
@@ -622,6 +632,60 @@ pub(in crate::native_bridge) fn media_add_text_track_callback<'s>(
     rv.set(track.into());
 }
 
+pub(in crate::native_bridge) fn media_remove_text_track_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(track) = v8::Local::<v8::Object>::try_from(args.get(0))
+        .ok()
+        .and_then(|object| {
+            web_api_interfaces::TextTrack::DESCRIPTOR.resolve_instance(scope, object)
+        })
+    else {
+        throw_type_error(
+            scope,
+            "Failed to execute 'removeTextTrack' on 'HTMLMediaElement': expected a TextTrack.",
+        );
+        return;
+    };
+    let media = instance.target();
+    let track = track.target();
+    // Only tracks created by addTextTrack() on this element can be removed.
+    let mut manual = private_array_items(scope, media, TEXT_TRACKS_MANUAL_SLOT);
+    let Some(index) = manual
+        .iter()
+        .position(|item| item.strict_equals(track.into()))
+    else {
+        throw_dom_exception(
+            scope,
+            "NotFoundError",
+            8,
+            "The text track was not added to this media element.",
+        );
+        return;
+    };
+    let Some(context) = crate::native_bridge::node_relevant_context(scope, media) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    manual.remove(index);
+    let remaining = v8::Array::new_with_elements(scope, &manual);
+    set_private_value(scope, media, TEXT_TRACKS_MANUAL_SLOT, remaining.into());
+    if let Some(active) = get_private_value(scope, track, TEXT_TRACK_ACTIVE_CUES_SLOT)
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        && !indexed_items(scope, active).is_empty()
+    {
+        update_indexed_list(scope, active, &[]);
+    }
+    let detached = v8::undefined(scope).into();
+    set_private_value(scope, track, TEXT_TRACK_MEDIA_HANDLE_SLOT, detached);
+    if let Some(list) = media_text_track_list(scope, media) {
+        update_media_text_track_list(scope, media, list);
+    }
+}
+
 fn optional_callback_string(
     scope: &mut v8::PinScope<'_, '_>,
     args: &v8::FunctionCallbackArguments<'_>,
@@ -681,24 +745,31 @@ fn update_media_text_track_list<'s>(
         }
     }
     update_indexed_list(scope, list, &items);
-    for item in items {
-        if previous_items
-            .iter()
-            .any(|previous| previous.strict_equals(item))
-        {
-            continue;
-        }
-        if let Ok(track) = v8::Local::<v8::Object>::try_from(item)
-            && let Some((runtime_ptr, media_handle)) = media_target
-        {
-            queue_text_track_list_track_event(
-                scope,
-                runtime_ptr,
-                media_handle,
-                list,
-                track,
-                "addtrack",
-            );
+    let Some((runtime_ptr, media_handle)) = media_target else {
+        return;
+    };
+    if previous_items == items {
+        return;
+    }
+    let previous: HashSet<_> = previous_items.iter().copied().collect();
+    let current: HashSet<_> = items.iter().copied().collect();
+    for (tracks, retained, event_type) in [
+        (&previous_items, &current, "removetrack"),
+        (&items, &previous, "addtrack"),
+    ] {
+        for &item in tracks {
+            if !retained.contains(&item)
+                && let Ok(track) = v8::Local::<v8::Object>::try_from(item)
+            {
+                queue_text_track_list_track_event(
+                    scope,
+                    runtime_ptr,
+                    media_handle,
+                    list,
+                    track,
+                    event_type,
+                );
+            }
         }
     }
 }
