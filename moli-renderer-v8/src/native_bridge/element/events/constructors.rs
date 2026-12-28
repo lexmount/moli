@@ -60,7 +60,9 @@ pub(crate) enum TextEditInputType {
     InsertHorizontalRule,
     InsertLineBreak,
     InsertLink,
+    InsertOrderedList,
     InsertParagraph,
+    InsertUnorderedList,
     #[cfg(feature = "devtools")]
     InsertFromDrop,
     #[cfg(feature = "molio")]
@@ -85,7 +87,9 @@ impl TextEditInputType {
             Self::InsertHorizontalRule => "insertHorizontalRule",
             Self::InsertLineBreak => "insertLineBreak",
             Self::InsertLink => "insertLink",
+            Self::InsertOrderedList => "insertOrderedList",
             Self::InsertParagraph => "insertParagraph",
+            Self::InsertUnorderedList => "insertUnorderedList",
             #[cfg(feature = "devtools")]
             Self::InsertFromDrop => "insertFromDrop",
             #[cfg(feature = "molio")]
@@ -113,7 +117,9 @@ impl TextEditInputType {
             Self::None
             | Self::InsertHorizontalRule
             | Self::InsertLineBreak
+            | Self::InsertOrderedList
             | Self::InsertParagraph
+            | Self::InsertUnorderedList
             | Self::DeleteContentBackward
             | Self::DeleteContentForward => None,
         }
