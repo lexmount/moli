@@ -223,6 +223,11 @@ impl ParserMutationEffectConsumer for ChildFrameLiveParserOwner<'_, '_, '_> {
             runtime.note_parser_meta_refresh_mutation(self.scope, host_ptr, &effects);
             runtime
                 .process_connected_meta_content_security_policies(effects.tree().connected_roots());
+            for &root in effects.tree().connected_roots() {
+                if runtime.dom_host().node(root).is_some_and(Node::is_element) {
+                    runtime.check_connected_inline_style_attribute(self.scope, host_ptr, root);
+                }
+            }
             let mut checked_inline_styles = Vec::new();
             for change in effects.stylesheet_owners().changes() {
                 let owner = change.owner();

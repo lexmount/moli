@@ -145,10 +145,11 @@ impl ScriptVm {
             }
             let result = self.with_default_context_scope(|scope, host_ptr| {
                 unsafe { &mut *host_ptr }
-                    .dispatch_content_security_policy_violation_event_for_owner_best_effort(
+                    .dispatch_content_security_policy_violation_event_for_owner_with_target_best_effort(
                         scope,
                         host_ptr,
                         target.dispatch_scope(),
+                        task.target(),
                         task.violation(),
                     );
                 Ok(())

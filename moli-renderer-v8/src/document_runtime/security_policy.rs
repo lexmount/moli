@@ -349,18 +349,8 @@ impl DocumentRuntime {
             stack.push(root);
             while let Some(handle) = stack.pop() {
                 if self.dom_host.node(handle).is_some_and(Node::is_element) {
-                    if !checked_attributes.contains(&handle)
-                        && unsafe { &*host_ptr }.element_inline_style_csp_state(handle)
-                            == crate::style_engine::InlineStyleCspState::Unchecked
-                        && let Some(source) = self.dom_host.get_attribute(handle, "style")
-                    {
-                        checked_attributes.insert(handle);
-                        self.apply_inline_style_attribute_csp_check(
-                            scope,
-                            host_ptr,
-                            handle,
-                            Some(&source),
-                        );
+                    if !checked_attributes.contains(&handle) {
+                        self.check_connected_inline_style_attribute(scope, host_ptr, handle);
                     }
                     if (self.dom_host.is_inline_style_sheet_owner(handle)
                         || self.dom_host.is_html_element_named(handle, "link"))
@@ -409,6 +399,20 @@ impl DocumentRuntime {
             .is_blocked()
     }
 
+    pub(crate) fn check_connected_inline_style_attribute(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        target: DomHandle,
+    ) {
+        if unsafe { &*host_ptr }.element_inline_style_csp_state(target)
+            == crate::style_engine::InlineStyleCspState::Unchecked
+            && let Some(source) = self.dom_host.get_attribute(target, "style")
+        {
+            self.apply_inline_style_attribute_csp_check(scope, host_ptr, target, Some(&source));
+        }
+    }
+
     fn apply_inline_style_attribute_csp_check<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -423,18 +427,14 @@ impl DocumentRuntime {
             );
             return;
         };
-        // CSP is document-scoped: a node inside a child frame or popup answers to
-        // that document's policy, never to the top-level document's.
         let host = unsafe { &*host_ptr };
-        let check = host
-            .owner_dispatch_scope_for_node(target)
-            .and_then(|owner| {
-                host.inline_source_csp_check_for_owner(
-                    owner,
-                    ContentSecurityPolicyNonUrlKind::DocumentInlineStyleAttribute,
-                    source,
-                )
-            });
+        let check = host.csp_owner_for_node(target).and_then(|owner| {
+            host.inline_source_csp_check_for_owner(
+                owner,
+                ContentSecurityPolicyNonUrlKind::DocumentInlineStyleAttribute,
+                source,
+            )
+        });
         let Some(check) = check else {
             // No active document owns the node yet; connecting it checks it again.
             unsafe { &mut *host_ptr }.set_element_inline_style_csp_state(
@@ -716,12 +716,6 @@ impl DocumentRuntime {
         endpoints: ContentSecurityPolicyReportingEndpoints,
     ) {
         self.policy_container.content_security_reporting_endpoints = endpoints;
-    }
-
-    pub(crate) fn content_security_reporting_endpoints(
-        &self,
-    ) -> &ContentSecurityPolicyReportingEndpoints {
-        &self.policy_container.content_security_reporting_endpoints
     }
 
     #[cfg(test)]
@@ -1734,7 +1728,7 @@ impl DocumentRuntime {
             .ok_or_else(|| anyhow::anyhow!("main CSP violation document owner is unavailable"))?;
         if send_report
             && let Some(element) = target
-            && let Some(owner) = host.owner_dispatch_scope_for_node(element)
+            && let Some(owner) = host.csp_owner_for_node(element)
             && !matches!(owner, crate::native_bridge::OwnerDispatchScope::Top)
         {
             let window_target = host
@@ -1745,9 +1739,10 @@ impl DocumentRuntime {
             // Parser admission cannot run author code. Reuse the queued exact
             // Window target so a retired child cannot receive this event later.
             self.enqueue_content_security_policy_violation_event_task(
-                crate::page_task_queue::ContentSecurityPolicyViolationEventTask::for_window(
+                crate::page_task_queue::ContentSecurityPolicyViolationEventTask::for_element(
                     document_owner,
-                    window_target,
+                    Some(window_target),
+                    element,
                     violation.clone(),
                 ),
             );
@@ -1770,6 +1765,7 @@ impl DocumentRuntime {
             Some(target) => {
                 crate::page_task_queue::ContentSecurityPolicyViolationEventTask::for_element(
                     document_owner,
+                    None,
                     target,
                     violation.clone(),
                 )

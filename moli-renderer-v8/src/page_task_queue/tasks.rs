@@ -106,12 +106,13 @@ impl ContentSecurityPolicyViolationEventTask {
 
     pub(crate) fn for_element(
         owner: crate::frame_owner_model::FrameDocumentTaskOwner,
+        window_target: Option<crate::native_bridge::WindowDocumentTaskTarget>,
         target: DomHandle,
         violation: ContentSecurityPolicyUrlViolation,
     ) -> Self {
         Self {
             owner,
-            window_target: None,
+            window_target,
             target: Some(target),
             violation,
         }

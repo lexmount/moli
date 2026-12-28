@@ -122,9 +122,20 @@ impl PageScriptHost {
                 )
             }
             ChildBrowsingContextBootstrap::Srcdoc { base_url, markup } => {
-                Some(self.apply_page_csp_bypass_to_child_snapshot(
-                    ChildBrowsingContextSnapshot::srcdoc(base_url.clone(), markup.clone()),
-                ))
+                let inherited = self.initial_child_about_blank_policy_container_from_parent(handle);
+                let mut snapshot =
+                    ChildBrowsingContextSnapshot::srcdoc(base_url.clone(), markup.clone());
+                snapshot.policy_container.response_content_security_policies =
+                    inherited.response_content_security_policies;
+                snapshot
+                    .policy_container
+                    .response_content_security_report_only_policies =
+                    inherited.response_content_security_report_only_policies;
+                snapshot
+                    .policy_container
+                    .content_security_reporting_endpoints =
+                    inherited.content_security_reporting_endpoints;
+                Some(self.apply_page_csp_bypass_to_child_snapshot(snapshot))
             }
             ChildBrowsingContextBootstrap::Url(url) => {
                 self.materialize_local_child_snapshot_for_navigation_url(handle, url)

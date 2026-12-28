@@ -528,6 +528,35 @@ fn hyperlink_javascript_url_csp_checks_the_source_document_before_target_selecti
 }
 
 #[test]
+fn inline_style_csp_checks_inert_documents_before_cssom_mutation() {
+    let mut vm = new_storage_test_vm("https://inert-style-csp.test/");
+    vm.set_response_content_security_policies(&["style-src 'none'".to_owned()]);
+    vm.document_runtime
+        .dom_host_mut()
+        .reset_html_document_shell();
+    let result = vm.eval(r#"
+        (() => {
+          globalThis.violations = [];
+          document.addEventListener("securitypolicyviolation", e => violations.push(e.effectiveDirective));
+          const doc = document.implementation.createHTMLDocument("");
+          const target = doc.createElement("div");
+          target.setAttribute("style", "margin-left: 7px");
+          const before = target.style.marginLeft;
+          target.style.color = "green";
+          document.body.append(target);
+          const style = getComputedStyle(target);
+          return [before, style.marginLeft, style.color].join("|");
+        })()
+    "#).unwrap();
+    assert_eq!(result, "|0px|rgb(0, 128, 0)");
+    assert_eq!(
+        drain_pre_domcontentloaded_non_script_page_tasks_for_test(&mut vm),
+        1
+    );
+    assert_eq!(vm.eval("violations.join(',')").unwrap(), "style-src-attr");
+}
+
+#[test]
 fn inline_style_csp_blocks_cascade_preserves_text_and_targets_source_elements() {
     let mut vm = new_storage_test_vm("https://inline-style-csp.test/page.html");
     let policies = [

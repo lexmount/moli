@@ -1,15 +1,12 @@
-use crate::content_security_policy::ContentSecurityPolicy;
-
 use super::{OwnerDispatchScope, PageScriptHost};
 use crate::network_host::controlled_resource::{ControlledXhrContext, XhrInterceptionRoute};
 use crate::types::SubresourceResourceType;
 use crate::{
     content_security_policy::{
         ContentSecurityPolicyDisposition, ContentSecurityPolicyNonUrlKind,
-        ContentSecurityPolicyRedirectStatus, ContentSecurityPolicyReportingEndpoints,
-        ContentSecurityPolicyScriptElementRequest, ContentSecurityPolicyStyleElementRequest,
-        ContentSecurityPolicyViolationEventFields, IsolatedWorldTrustedTypesPolicy,
-        TrustedTypesForScriptRequirements,
+        ContentSecurityPolicyRedirectStatus, ContentSecurityPolicyScriptElementRequest,
+        ContentSecurityPolicyStyleElementRequest, ContentSecurityPolicyViolationEventFields,
+        IsolatedWorldTrustedTypesPolicy, TrustedTypesForScriptRequirements,
     },
     context_bootstrap::CHILD_BROWSING_CONTEXT_HANDLE_SLOT,
     document_runtime::{
@@ -115,21 +112,13 @@ impl PageScriptHost {
                     policy_container: runtime.document_policy_container().clone(),
                 })
             }
-            OwnerDispatchScope::Child(handle) => {
-                let mut policy_container =
-                    self.child_browsing_context_policy_container_snapshot(handle)?;
-                policy_container.response_content_security_policies =
-                    self.child_effective_enforced_content_security_policies(handle);
-                policy_container.response_content_security_report_only_policies =
-                    self.child_effective_response_content_security_report_only_policies(handle);
-                policy_container.content_security_reporting_endpoints =
-                    self.child_effective_content_security_reporting_endpoints(handle);
-                Some(OwnerDocumentPolicySnapshot {
-                    document_handle: self.child_browsing_context_document_handle(handle),
-                    document_url: self.child_browsing_context_current_url(handle)?,
-                    policy_container,
-                })
-            }
+            // Local documents already captured their creator's policies on creation.
+            // Combining them with the live parent here would report policies twice.
+            OwnerDispatchScope::Child(handle) => Some(OwnerDocumentPolicySnapshot {
+                document_handle: self.child_browsing_context_document_handle(handle),
+                document_url: self.child_browsing_context_current_url(handle)?,
+                policy_container: self.child_browsing_context_policy_container_snapshot(handle)?,
+            }),
             OwnerDispatchScope::LightweightPopup(popup_id) => Some(OwnerDocumentPolicySnapshot {
                 document_handle: self.lightweight_popup_document_handle(popup_id),
                 document_url: self.lightweight_popup_document_url(popup_id)?,
@@ -154,6 +143,18 @@ impl PageScriptHost {
         if let Some(document) = snapshot.document_handle {
             // Capture the creator's effective meta policy at Document creation.
             // Subsequent mutations of the creator must not change the child.
+            let meta = unsafe { &*self.document_runtime }
+                .meta_content_security_policies_for_document(document);
+            if !meta.is_empty() {
+                let origin = self
+                    .window_document_origin(owner)
+                    .and_then(|origin| url::Url::parse(&origin).ok());
+                policy
+                    .response_content_security_policies
+                    .extend(meta.into_iter().map(|policy| {
+                        policy.with_self_origin(origin.as_ref().unwrap_or(&snapshot.document_url))
+                    }));
+            }
             policy.referrer_policy =
                 crate::context_bootstrap::document_referrer_policy_for_native_document(
                     self, document,
@@ -929,143 +930,6 @@ impl PageScriptHost {
         )
     }
 
-    fn child_effective_enforced_content_security_policies(
-        &self,
-        child_handle: DomHandle,
-    ) -> Vec<ContentSecurityPolicy> {
-        let mut policies = Vec::new();
-        if self
-            .child_browsing_contexts
-            .get(&child_handle)
-            .is_some_and(|entry| entry.content_security_policy_inherited())
-        {
-            policies.extend(self.parent_effective_enforced_content_security_policies(child_handle));
-        }
-        policies.extend(
-            self.child_browsing_contexts
-                .get(&child_handle)
-                .map(|entry| entry.response_content_security_policies().to_vec())
-                .unwrap_or_default(),
-        );
-        policies
-    }
-
-    fn child_effective_response_content_security_report_only_policies(
-        &self,
-        child_handle: DomHandle,
-    ) -> Vec<ContentSecurityPolicy> {
-        let mut policies = Vec::new();
-        if self
-            .child_browsing_contexts
-            .get(&child_handle)
-            .is_some_and(|entry| entry.content_security_policy_inherited())
-        {
-            policies.extend(
-                self.parent_effective_response_content_security_report_only_policies(child_handle),
-            );
-        }
-        policies.extend(
-            self.child_browsing_contexts
-                .get(&child_handle)
-                .map(|entry| {
-                    entry
-                        .response_content_security_report_only_policies()
-                        .to_vec()
-                })
-                .unwrap_or_default(),
-        );
-        policies
-    }
-
-    fn parent_effective_enforced_content_security_policies(
-        &self,
-        child_handle: DomHandle,
-    ) -> Vec<ContentSecurityPolicy> {
-        let mut policies = match self.owner_dispatch_scope_for_node(child_handle) {
-            Some(OwnerDispatchScope::Child(parent)) => {
-                self.child_effective_enforced_content_security_policies(parent)
-            }
-            Some(OwnerDispatchScope::LightweightPopup(popup)) => self
-                .lightweight_popup_policy_container(popup)
-                .map(|policy| policy.response_content_security_policies.clone())
-                .unwrap_or_default(),
-            Some(OwnerDispatchScope::Top) => unsafe { &*self.document_runtime }
-                .response_content_security_policies()
-                .to_vec(),
-            None => Vec::new(),
-        };
-        if let Some(document) = self.dom_host().owner_document_handle(child_handle) {
-            policies.extend(
-                unsafe { &*self.document_runtime }
-                    .meta_content_security_policies_for_document(document),
-            );
-        }
-        policies
-    }
-
-    fn parent_effective_response_content_security_report_only_policies(
-        &self,
-        child_handle: DomHandle,
-    ) -> Vec<ContentSecurityPolicy> {
-        match self.owner_dispatch_scope_for_node(child_handle) {
-            Some(OwnerDispatchScope::Child(parent)) => {
-                self.child_effective_response_content_security_report_only_policies(parent)
-            }
-            Some(OwnerDispatchScope::LightweightPopup(popup)) => self
-                .lightweight_popup_policy_container(popup)
-                .map(|policy| {
-                    policy
-                        .response_content_security_report_only_policies
-                        .clone()
-                })
-                .unwrap_or_default(),
-            Some(OwnerDispatchScope::Top) => unsafe { &*self.document_runtime }
-                .response_content_security_report_only_policies()
-                .to_vec(),
-            None => Vec::new(),
-        }
-    }
-
-    fn child_effective_content_security_reporting_endpoints(
-        &self,
-        child_handle: DomHandle,
-    ) -> ContentSecurityPolicyReportingEndpoints {
-        let inherits_parent = self
-            .child_browsing_contexts
-            .get(&child_handle)
-            .is_some_and(|entry| entry.content_security_policy_inherited());
-        let has_own_response_policies = self
-            .child_browsing_contexts
-            .get(&child_handle)
-            .is_some_and(|entry| entry.has_response_content_security_policies());
-        if inherits_parent && !has_own_response_policies {
-            return self.parent_effective_content_security_reporting_endpoints(child_handle);
-        }
-        self.child_browsing_contexts
-            .get(&child_handle)
-            .map(|entry| entry.content_security_reporting_endpoints())
-            .unwrap_or_default()
-    }
-
-    fn parent_effective_content_security_reporting_endpoints(
-        &self,
-        child_handle: DomHandle,
-    ) -> ContentSecurityPolicyReportingEndpoints {
-        match self.owner_dispatch_scope_for_node(child_handle) {
-            Some(OwnerDispatchScope::Child(parent)) => {
-                self.child_effective_content_security_reporting_endpoints(parent)
-            }
-            Some(OwnerDispatchScope::LightweightPopup(popup)) => self
-                .lightweight_popup_policy_container(popup)
-                .map(|policy| policy.content_security_reporting_endpoints.clone())
-                .unwrap_or_default(),
-            Some(OwnerDispatchScope::Top) => unsafe { &*self.document_runtime }
-                .content_security_reporting_endpoints()
-                .clone(),
-            None => ContentSecurityPolicyReportingEndpoints::default(),
-        }
-    }
-
     pub(crate) fn allows_eval_code_generation_by_csp<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -1375,30 +1239,30 @@ impl PageScriptHost {
         handle: DomHandle,
         violation: &DocumentContentSecurityPolicyViolation,
     ) {
-        if let Err(error) = self
-            .dispatch_child_content_security_policy_violation_event(scope, handle, violation, true)
-        {
+        self.dispatch_child_content_security_policy_violation_event_with_target_best_effort(
+            scope, handle, None, violation, true,
+        );
+    }
+
+    fn dispatch_child_content_security_policy_violation_event_with_target_best_effort<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        handle: DomHandle,
+        target: Option<DomHandle>,
+        violation: &DocumentContentSecurityPolicyViolation,
+        send_report: bool,
+    ) {
+        if let Err(error) = self.dispatch_child_content_security_policy_violation_event(
+            scope,
+            handle,
+            target,
+            violation,
+            send_report,
+        ) {
             tracing::error!(
                 blocked_uri = violation.blocked_uri.as_str(),
                 message = error.to_string().as_str(),
                 "child securitypolicyviolation dispatch failed"
-            );
-        }
-    }
-
-    fn dispatch_child_content_security_policy_violation_event_without_report_best_effort<'s>(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        handle: DomHandle,
-        violation: &DocumentContentSecurityPolicyViolation,
-    ) {
-        if let Err(error) = self
-            .dispatch_child_content_security_policy_violation_event(scope, handle, violation, false)
-        {
-            tracing::error!(
-                blocked_uri = violation.blocked_uri.as_str(),
-                message = error.to_string().as_str(),
-                "child securitypolicyviolation event-only dispatch failed"
             );
         }
     }
@@ -1433,8 +1297,8 @@ impl PageScriptHost {
                     );
             }
             OwnerDispatchScope::Child(handle) => self
-                .dispatch_child_content_security_policy_violation_event_without_report_best_effort(
-                    scope, handle, violation,
+                .dispatch_child_content_security_policy_violation_event_with_target_best_effort(
+                    scope, handle, None, violation, false,
                 ),
             OwnerDispatchScope::LightweightPopup(popup_id) => self
                 .dispatch_lightweight_popup_content_security_policy_violation_event_without_report_best_effort(
@@ -1472,7 +1336,9 @@ impl PageScriptHost {
         );
     }
 
-    fn dispatch_content_security_policy_violation_event_for_owner_with_target_best_effort<'s>(
+    pub(crate) fn dispatch_content_security_policy_violation_event_for_owner_with_target_best_effort<
+        's,
+    >(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         host_ptr: *mut PageScriptHost,
@@ -1499,8 +1365,8 @@ impl PageScriptHost {
                 // issue storage even though their DOM event targets differ.
                 unsafe { &mut *self.document_runtime }
                     .record_content_security_policy_inspector_issue(target, violation);
-                self.dispatch_child_content_security_policy_violation_event_best_effort(
-                    scope, handle, violation,
+                self.dispatch_child_content_security_policy_violation_event_with_target_best_effort(
+                    scope, handle, target, violation, true,
                 );
             }
             OwnerDispatchScope::LightweightPopup(popup_id) => {
@@ -1556,21 +1422,25 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         handle: DomHandle,
+        target: Option<DomHandle>,
         violation: &DocumentContentSecurityPolicyViolation,
         send_report: bool,
     ) -> anyhow::Result<()> {
         let document_handle = self
             .child_browsing_context_document_handle(handle)
             .ok_or_else(|| anyhow::anyhow!("child document is unavailable"))?;
-        let document = self
-            .child_browsing_context_document_wrapper(scope, handle)
-            .ok_or_else(|| anyhow::anyhow!("child document wrapper is unavailable"))?;
-        let event = create_content_security_policy_violation_event(
-            scope,
-            document.into(),
-            document.into(),
-            violation,
-        )?;
+        // A queued violation still belongs to the captured Document if
+        // the element has since been removed or adopted by another Document.
+        let target = target.filter(|&node| {
+            self.dom_host().owner_document_handle(node) == Some(document_handle)
+                && self.dom_host().is_connected_to_document(node)
+        });
+        let event_target =
+            crate::document_runtime::EventTargetHandle::Node(target.unwrap_or(document_handle));
+        let host_ptr = self as *mut Self;
+        let value = crate::host::event_target_value(scope, host_ptr, event_target)
+            .map_err(anyhow::Error::msg)?;
+        let event = create_content_security_policy_violation_event(scope, value, value, violation)?;
         if send_report {
             let fields = ContentSecurityPolicyViolationEventFields::from(violation);
             let document_owner =
@@ -1588,14 +1458,8 @@ impl PageScriptHost {
                 &violation.report_to_endpoints,
             );
         }
-        let host_ptr = self as *mut Self;
-        self.dispatch_public_event(
-            scope,
-            host_ptr,
-            crate::document_runtime::EventTargetHandle::Node(document_handle),
-            event,
-        )
-        .map(|_| ())
-        .map_err(anyhow::Error::msg)
+        self.dispatch_public_event(scope, host_ptr, event_target, event)
+            .map(|_| ())
+            .map_err(anyhow::Error::msg)
     }
 }
