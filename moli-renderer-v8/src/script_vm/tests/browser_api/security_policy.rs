@@ -1983,3 +1983,63 @@ async fn dedicated_worker_csp_error_is_asynchronous_and_cancelable() {
         std::io::ErrorKind::WouldBlock
     );
 }
+
+#[test]
+fn nonce_insertion_records_follow_source_removal_and_precede_target_change() {
+    let mut vm = new_storage_test_vm("https://nonce-record-order.test/");
+    vm.document_runtime
+        .dom_host_mut()
+        .reset_html_document_shell();
+    vm.set_response_content_security_policies(&["script-src 'unsafe-inline'".to_owned()]);
+    assert_eq!(
+        vm.eval(r#"(() => {
+            const p = document.body.appendChild(document.createElement("div"));
+            const old = p.appendChild(document.createElement("i"));
+            const template = document.createElement("template");
+            template.innerHTML = '<div nonce="a"><i nonce="b"></i></div><span nonce="c"></span>';
+            const f = template.content;
+            const observer = new MutationObserver(() => {});
+            observer.observe(f, {childList:true});
+            observer.observe(p, {childList:true, subtree:true, attributes:true, attributeOldValue:true});
+            p.replaceChild(f,old);
+            const records = observer.takeRecords().map(m =>
+                m.target === f ? "source" : m.target === p ? "target" : m.oldValue);
+            return [records.join(","),p.lastChild.getAttribute("nonce"),p.lastChild.nonce].join("|");
+        })()"#).unwrap(),
+        "source,a,b,c,target||c"
+    );
+}
+
+#[test]
+fn nonce_is_hidden_before_connected_callbacks_can_read_mutations() {
+    let mut vm = new_storage_test_vm("https://nonce-connected-order.test/");
+    vm.document_runtime
+        .dom_host_mut()
+        .reset_html_document_shell();
+    vm.set_response_content_security_policies(&["script-src 'unsafe-inline'".to_owned()]);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const log = [];
+            const observer = new MutationObserver(() => {});
+            observer.observe(document.body, {childList:true, attributes:true, subtree:true});
+            customElements.define("x-check-nonce", class extends HTMLElement {
+                static observedAttributes = ["nonce"];
+                connectedCallback() {
+                    log.push("connected",this.getAttribute("nonce"),this.nonce);
+                    for (const r of observer.takeRecords()) log.push(r.type);
+                }
+                attributeChangedCallback(name,old,value) {
+                    log.push([name,old,value].join(":"));
+                }
+            });
+            const node = document.createElement("x-check-nonce");
+            node.setAttribute("nonce","x");
+            document.body.appendChild(node);
+            return log.join("|");
+        })()"#
+        )
+        .unwrap(),
+        "nonce::x|connected||x|attributes|childList|nonce:x:"
+    );
+}

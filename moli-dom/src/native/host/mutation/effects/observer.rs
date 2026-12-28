@@ -173,6 +173,29 @@ impl DomMutationRecord {
 }
 
 impl DomMutationEffects {
+    /// An insertion step changes an attribute on a distinct newly connected
+    /// element. Source removals have already been recorded. The destination's
+    /// child-list scope closes only after all such steps, including for a
+    /// combined replaceChild record. Never reorder an observer's older queue.
+    pub fn merge_insertion_attribute(&mut self, parent: DomHandle, mut attribute: Self) {
+        let records = &mut self.observer_records.records;
+        if !attribute.observer_records.records.is_empty()
+            && let Some(index) = records.iter().rposition(|record| {
+                record.target == parent
+                    && matches!(&record.kind, DomMutationRecordKind::ChildList(change)
+                        if !change.added_nodes().is_empty())
+            })
+        {
+            records.splice(index..index, attribute.observer_records.records.drain(..));
+        }
+        // Each element is visited only once. Avoid a quadratic deduplication
+        // scan for a fragment containing many independent attribute changes.
+        self.style
+            .attribute_mutations
+            .append(&mut attribute.style.attribute_mutations);
+        self.merge(attribute);
+    }
+
     pub(super) fn push_mutation_record(&mut self, record: DomMutationRecord) {
         self.changed = true;
         self.observer_records.records.push(record);

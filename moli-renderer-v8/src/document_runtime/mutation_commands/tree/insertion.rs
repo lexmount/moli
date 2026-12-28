@@ -116,14 +116,15 @@ impl DocumentRuntime {
             .map(|started| started.elapsed().as_micros())
             .unwrap_or_default();
         let effects_started = cpu_profile_enabled.then(std::time::Instant::now);
-        let (effects, prepublished_removals) = match self.tree_insertion_effects_with_dom_debugger(
-            host_ptr,
-            parent,
-            child,
-            insertion_plan.insertion_roots,
-            None,
-            false,
-        ) {
+        let (mut effects, prepublished_removals) = match self
+            .tree_insertion_effects_with_dom_debugger(
+                host_ptr,
+                parent,
+                child,
+                insertion_plan.insertion_roots,
+                None,
+                false,
+            ) {
             Some(result) => (result.effects, result.prepublished_removals),
             None => {
                 let effects = self.append_child_effects_in_structural_scope(parent, child);
@@ -151,6 +152,7 @@ impl DocumentRuntime {
             .map(|started| started.elapsed().as_micros())
             .unwrap_or_default();
         let mutation_started = cpu_profile_enabled.then(std::time::Instant::now);
+        self.apply_insertion_nonce_steps(&mut insertion_plan, &mut effects, source_profile);
         let changed = self.apply_runtime_mutation_effects_with_prepublished_removals(
             scope,
             host_ptr,
@@ -374,14 +376,15 @@ impl DocumentRuntime {
                 was_connected,
             );
         }
-        let (effects, prepublished_removals) = match self.tree_insertion_effects_with_dom_debugger(
-            host_ptr,
-            parent,
-            child,
-            insertion_plan.insertion_roots,
-            reference_child,
-            is_atomic_move,
-        ) {
+        let (mut effects, prepublished_removals) = match self
+            .tree_insertion_effects_with_dom_debugger(
+                host_ptr,
+                parent,
+                child,
+                insertion_plan.insertion_roots,
+                reference_child,
+                is_atomic_move,
+            ) {
             Some(result) => (result.effects, result.prepublished_removals),
             None => {
                 let effects = self
@@ -407,6 +410,7 @@ impl DocumentRuntime {
         if effects.did_change() {
             self.apply_tree_insertion_context_changes(host_ptr, &insertion_plan);
         }
+        self.apply_insertion_nonce_steps(&mut insertion_plan, &mut effects, source_profile);
         let changed = self.apply_runtime_mutation_effects_with_prepublished_removals(
             scope,
             host_ptr,
