@@ -251,7 +251,6 @@ fn unsupported_fragments_fall_back_before_the_first_write() {
         ("div", "<span/>after<br/>"),
         ("div", "<li>a<li>b"),
         ("div", "<p>&#xD800;&#xDFFF;&#x1F642;</p>"),
-        ("div", "\u{feff}<p>leading BOM</p>"),
         ("div", "<table>before<tr><td>x</table>after"),
         ("form-child", "<output>inside form</output>"),
         ("svg", "<title>SVG</title>"),
@@ -264,8 +263,26 @@ fn unsupported_fragments_fall_back_before_the_first_write() {
     compare("div", "<div>declarative shadow mode</div>", true, false);
     let deep = "<div>".repeat(300) + "x" + &"</div>".repeat(300);
     compare("div", &deep, false, false);
-    // html5ever handles a BOM at the beginning of a feed as well as
-    // at the beginning of the HTML string.
-    let split = "x".repeat(crate::STREAM_CHUNK_BYTES) + "\u{feff}<span>after</span>";
-    compare("div", &split, false, false);
+}
+
+#[test]
+fn fragments_preserve_feff_in_text_and_attributes_across_tokenizer_feeds() {
+    let check = |html: &str| {
+        for direct in [false, true] {
+            let result = parse("div", html, direct, false);
+            assert_eq!(result.host.inner_html(result.root).as_deref(), Some(html));
+            if direct {
+                assert_eq!(result.reads, 0);
+            }
+        }
+    };
+    check("\u{feff}<span>after</span>");
+    for split in crate::STREAM_CHUNK_BYTES - 2..=crate::STREAM_CHUNK_BYTES + 1 {
+        // A UTF-8 code point straddling the limit moves to the next feed.
+        let text = "x".repeat(split);
+        check(&format!("{text}\u{feff}<span>after</span>"));
+        let prefix = "<span title=\"";
+        let value = "x".repeat(split - prefix.len());
+        check(&format!("{prefix}{value}\u{feff}y\">z</span>"));
+    }
 }

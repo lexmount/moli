@@ -133,7 +133,7 @@ fn literal_attributes(mut attributes: &str) -> bool {
 fn valid(context: &str, mut source: &str) -> bool {
     // Tokenizer preprocessing, character references, and raw text require
     // the full parser. The allowlist below excludes raw-text contexts.
-    if source.contains(['\r', '\0', '&', '\u{feff}']) {
+    if source.contains(['\r', '\0', '&']) {
         return false;
     }
     let context_content = match context {
