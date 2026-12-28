@@ -186,7 +186,7 @@ fn app_manifest_link_changed(dom_host: &DomHost, effects: &DomMutationEffects) -
         .iter()
         .any(|mutation| manifest_link_attribute_changed(dom_host, mutation))
         || dom
-            .root_refs(tree.connected_roots())
+            .root_refs(tree.inserted_style_and_metadata_roots(dom_host))
             // Detached insertions cannot change the document's link. A
             // removed link is already disconnected when we see the effect.
             .filter(|root| root.value().is_connected())

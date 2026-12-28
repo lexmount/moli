@@ -66,6 +66,64 @@ impl OwnerLifecycleTraversal {
     }
 }
 
+/// Only a synchronous, validated splice may consume this result. A move
+/// that was already inspected with the removal facts should not need a
+/// second walk of the same light descendants to establish eligibility.
+#[derive(Clone, Copy, Default)]
+pub(super) enum Relink {
+    #[default]
+    Unchecked,
+    Retarget,
+    Unchanged {
+        document: NativeNodeId,
+        connected: bool,
+    },
+}
+
+impl Relink {
+    pub(super) fn observe(&mut self, node: &Node) {
+        match *self {
+            Self::Retarget => return,
+            Self::Unchecked => {
+                if let Some(document) = node.owner_document() {
+                    *self = Self::Unchanged {
+                        document,
+                        connected: node.is_connected(),
+                    };
+                } else {
+                    *self = Self::Retarget;
+                }
+            }
+            Self::Unchanged { .. } => {}
+        }
+        if let Self::Unchanged {
+            document,
+            connected,
+        } = *self
+            && !NativeDom::can_relink_node(node, document, connected)
+        {
+            *self = Self::Retarget;
+        }
+    }
+
+    fn permits(
+        self,
+        dom: &NativeDom,
+        root: NativeNodeId,
+        document: NativeNodeId,
+        connected: bool,
+    ) -> bool {
+        match self {
+            Self::Unchecked => dom.can_relink_in_document(root, document, connected),
+            Self::Retarget => false,
+            Self::Unchanged {
+                document: previous,
+                connected: was_connected,
+            } => previous == document && was_connected == connected,
+        }
+    }
+}
+
 impl NativeDom {
     pub(super) fn update_top_layer(
         &mut self,
@@ -99,28 +157,24 @@ impl NativeDom {
         child: NativeNodeId,
         reference_child: Option<NativeNodeId>,
     ) -> Option<StylesheetCandidateChanges> {
-        self.insert_before_with_stylesheet_candidate_changes_and_registration(
-            parent,
-            child,
-            reference_child,
-            true,
-            false,
-        )
-        .map(|changes| changes.stylesheet_candidates)
+        self.insert_before_with_relink(parent, child, reference_child, false, Relink::Unchecked)
     }
 
-    pub(crate) fn insert_before_preserving_state_with_stylesheet_candidate_changes(
+    pub(super) fn insert_before_with_relink(
         &mut self,
         parent: NativeNodeId,
         child: NativeNodeId,
         reference_child: Option<NativeNodeId>,
+        is_atomic_move: bool,
+        relink: Relink,
     ) -> Option<StylesheetCandidateChanges> {
         self.insert_before_with_stylesheet_candidate_changes_and_registration(
             parent,
             child,
             reference_child,
             true,
-            true,
+            is_atomic_move,
+            relink,
         )
         .map(|changes| changes.stylesheet_candidates)
     }
@@ -177,6 +231,7 @@ impl NativeDom {
         mut reference_child: Option<NativeNodeId>,
         commit_candidate_registration: bool,
         is_atomic_move: bool,
+        relink: Relink,
     ) -> Option<OwnerLifecycleChanges> {
         let parent_ref = self.node_ref(parent)?;
         let parent_type = parent_ref.value().node_type();
@@ -231,6 +286,7 @@ impl NativeDom {
                         reference_child,
                         false,
                         is_atomic_move,
+                        Relink::Unchecked,
                     ));
                 }
                 changes
@@ -259,6 +315,7 @@ impl NativeDom {
             reference_child,
             commit_candidate_registration,
             is_atomic_move,
+            relink,
         ))
     }
 
@@ -273,6 +330,7 @@ impl NativeDom {
         reference_child: Option<NativeNodeId>,
         commit_candidate_registration: bool,
         is_atomic_move: bool,
+        relink: Relink,
     ) -> OwnerLifecycleChanges {
         debug_assert!(self.can_have_children(parent));
         debug_assert!(self.node(child).is_some_and(|node| {
@@ -297,7 +355,7 @@ impl NativeDom {
         let parent_connected = target.is_connected();
         let mut changes = if let Some(from) = self.parent_node(child) {
             if let Some(document) = owner_document
-                && self.can_relink_in_document(child, document, parent_connected)
+                && relink.permits(self, child, document, parent_connected)
             {
                 // Only combine the link writes. Ordinary moves still deliver
                 // removal and insertion effects, even in a windowless document.
@@ -354,18 +412,21 @@ impl NativeDom {
         // Check the flags the insertion would install on each light descendant.
         // A detached shadow tree can still have a stylesheet registry, so the
         // exclusions below apply regardless of connectivity.
-        self.light_subtree_nodes(root, true).all(|node| {
-            node.is_connected() == parent_connected
-                && node.flags().in_document_tree() == parent_connected
-                && node.owner_document() == Some(document)
-                && !Self::is_stylesheet_candidate(node)
-                && !Self::is_base_state_owner(node)
-                && !node.is_html_element_named("meta")
-                && !node.is_html_element_named("img")
-                && !node
-                    .as_element()
-                    .is_some_and(|element| element.dialog_modal())
-        })
+        self.light_subtree_nodes(root, true)
+            .all(|node| Self::can_relink_node(node, document, parent_connected))
+    }
+
+    fn can_relink_node(node: &Node, document: NativeNodeId, parent_connected: bool) -> bool {
+        node.is_connected() == parent_connected
+            && node.flags().in_document_tree() == parent_connected
+            && node.owner_document() == Some(document)
+            && !Self::is_stylesheet_candidate(node)
+            && !Self::is_base_state_owner(node)
+            && !node.is_html_element_named("meta")
+            && !node.is_html_element_named("img")
+            && !node
+                .as_element()
+                .is_some_and(|element| element.dialog_modal())
     }
 
     // Structural operations only. The caller validates the insertion and

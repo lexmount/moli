@@ -2007,6 +2007,7 @@ pub(crate) struct RuntimeMutationApplyResult {
     stylesheet_owner_changes: Vec<crate::dom::native::DomStylesheetOwnerChange>,
     inline_style_attribute_csp_mutations: Vec<DomHandle>,
     connected_style_csp_roots: smallvec::SmallVec<[DomHandle; 2]>,
+    style_free_insertion: Option<crate::dom::native::StyleFreeInsertion>,
 }
 
 /// Consumes runtime/V8 followups only after the low-level mutation function
@@ -2029,6 +2030,7 @@ pub(super) fn finish_runtime_mutation_effects(
         stylesheet_owner_changes,
         inline_style_attribute_csp_mutations,
         connected_style_csp_roots,
+        style_free_insertion,
     } = result;
 
     runtime.queue_devtools_dom_mutations(devtools_dom_mutations);
@@ -2049,7 +2051,14 @@ pub(super) fn finish_runtime_mutation_effects(
         runtime.apply_style_csp_mutation_followups(
             host_ptr,
             inline_style_attribute_csp_mutations.into_iter(),
-            &connected_style_csp_roots,
+            // A callback can mutate a previously plain root. Check the
+            // stamp only now and always handle explicit attribute and
+            // stylesheet-owner work, including changes to the parent.
+            if style_free_insertion.is_some_and(|s| s.is_current(&runtime.dom_host)) {
+                &[]
+            } else {
+                &connected_style_csp_roots
+            },
             &stylesheet_owner_changes,
         );
     }
@@ -2366,7 +2375,8 @@ pub(super) fn prepare_runtime_mutation_effects(
         })
         .collect();
     // Script scan roots are already included in the tree connection roots.
-    let connected_style_csp_roots = smallvec::SmallVec::from_slice(effects.tree().connected_roots());
+    let connected_style_csp_roots =
+        smallvec::SmallVec::from_slice(effects.tree().connected_roots());
     let devtools_dom_mutations =
         super::devtools_mutations::capture_devtools_dom_mutation_facts(dom_host, effects);
     RuntimeMutationApplyResult {
@@ -2385,6 +2395,7 @@ pub(super) fn prepare_runtime_mutation_effects(
         stylesheet_owner_changes,
         inline_style_attribute_csp_mutations,
         connected_style_csp_roots,
+        style_free_insertion: effects.tree().style_free_insertion(),
     }
 }
 

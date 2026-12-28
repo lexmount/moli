@@ -174,6 +174,7 @@ impl ParserFragment<'_> {
         for &(name, _) in attrs {
             self.children.has_ids |= name == "id";
             self.children.has_nonce |= name == "nonce";
+            self.children.has_style |= name.eq_ignore_ascii_case("style");
         }
         let name = html5ever::QualName::new(None, html5ever::ns!(html), name.into());
         let mut element = Element::parser_token(name);
@@ -567,6 +568,122 @@ mod tests {
         DomHost::from_dom(NativeDom::new_html(
             url::Url::parse("https://parser-element.test/").expect("test url"),
         ))
+    }
+
+    #[test]
+    fn ordinary_fragment_transfer_keeps_early_and_late_indexes() {
+        for early in [false, true] {
+            let mut host = test_host();
+            let document = host.document_handle();
+            let target = host.create_element("div");
+            let fragment = host.create_document_fragment();
+            assert!(host.append_child(document, target));
+            let ns = "http://www.w3.org/1999/xhtml";
+            let warm = |host: &DomHost| {
+                assert_eq!(host.element_handle_by_id("row"), None);
+                assert_eq!(host.element_handle_by_name("part"), None);
+                assert!(
+                    host.elements_by_tag_name_ns(document, Some(ns), "b", false)
+                        .is_empty()
+                );
+            };
+            if early {
+                warm(&host);
+            }
+            assert!(ParserFragment::build(
+                &mut host,
+                fragment,
+                document,
+                |builder| {
+                    builder.start("li", &[("id", "row")]);
+                    builder.start("b", &[]);
+                    builder.start("i", &[("name", "part")]);
+                    builder.end();
+                    builder.end();
+                    builder.end();
+                }
+            ));
+            let row = host.first_child(fragment).unwrap();
+            let bold = host.first_child(row).unwrap();
+            let item = host.first_child(bold).unwrap();
+            if !early {
+                warm(&host);
+            }
+            assert!(host.dom.parsed_fragment_children(fragment).is_some());
+            assert!(host.append_child_effects(target, fragment).did_change());
+            assert_eq!(host.element_handle_by_id("row"), Some(row));
+            assert_eq!(host.element_handle_by_name("part"), Some(item));
+            assert_eq!(
+                host.elements_by_tag_name_ns(document, Some(ns), "b", false),
+                [bold]
+            );
+            assert!(host.remove_child(target, row));
+            warm(&host);
+        }
+    }
+
+    #[test]
+    fn plain_insertion_requires_every_descendant_to_be_style_free() {
+        for tag in ["style", "link", "meta", "span", "b"] {
+            let mut host = test_host();
+            let target = host.create_element("section");
+            let root = host.create_element("div");
+            let item = host.create_element(tag);
+            if tag == "span" {
+                assert!(host.set_attribute(item, "style", "color:red"));
+            }
+            assert!(host.append_child(root, item));
+            let effects = host.append_child_effects(target, root);
+            assert_eq!(effects.tree().style_free_insertion().is_some(), tag == "b");
+            let roots = effects.tree().inserted_style_and_metadata_roots(&host);
+            assert_eq!(roots.is_empty(), tag == "b");
+            assert!(host.set_attribute(root, "style", "color:green"));
+            assert_eq!(
+                effects.tree().inserted_style_and_metadata_roots(&host),
+                &[root]
+            );
+        }
+    }
+
+    #[test]
+    fn plain_fragment_style_summary_only_covers_the_original_unedited_insertion() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let target = host.create_element("div");
+        let fragment = host.create_document_fragment();
+        assert!(host.append_child(document, target));
+        for styled in [true, false] {
+            assert!(ParserFragment::build(
+                &mut host,
+                fragment,
+                document,
+                |builder| {
+                    builder.start("li", &[]);
+                    let attrs: &[(&str, &str)] = if styled { &[("style", "")] } else { &[] };
+                    builder.start("i", attrs);
+                    builder.end();
+                    builder.end();
+                }
+            ));
+            let root = host.first_child(fragment).unwrap();
+            let effects = host.append_child_effects(target, fragment);
+            let mut merged = crate::native::DomMutationEffects::default();
+            merged.merge(effects.clone());
+            assert!(effects.did_change());
+            if styled {
+                assert!(merged.tree().style_free_insertion().is_none());
+                continue;
+            }
+            let proof = merged.tree().style_free_insertion().unwrap();
+            assert!(proof.is_current(&host));
+            assert!(!proof.is_current(&host.clone()));
+            merged.merge(effects);
+            assert!(merged.tree().style_free_insertion().is_none());
+            let version = host.dom_version();
+            host.node_mut(root).unwrap();
+            assert_eq!(host.dom_version(), version);
+            assert!(!proof.is_current(&host));
+        }
     }
 
     #[test]

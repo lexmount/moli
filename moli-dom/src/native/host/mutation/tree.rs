@@ -161,7 +161,9 @@ impl DomHost {
                 self.record_svg_id_subtree_change(parent, &[child]);
             }
             self.record_mutation(MutationScope::QueryState, [parent]);
-            if let Some(document) = owner_document {
+            if let Some(document) = owner_document
+                && (removed_tree_was_connected || document != self.document_handle())
+            {
                 self.update_document_target_from_url(document);
             }
             effects.mark_disconnected_root(child);
@@ -343,10 +345,12 @@ impl DomHost {
             inserted_fragment_children.as_slice()
         };
         let mut context = document::SubtreeRemovalContext::default();
-        let snapshot = if !is_single
-            && !self.has_shadow_roots()
-            && let Some(children) = self.dom.parsed_fragment_children(child)
-        {
+        let fresh_children = if is_single || self.has_shadow_roots() {
+            None
+        } else {
+            self.dom.parsed_fragment_children(child)
+        };
+        let snapshot = if let Some(children) = fresh_children {
             state::TreeMutationSnapshot::from_parser_fragment(children)
         } else {
             self.tree_mutation_snapshot(inserted_roots, true, old_parent.map(|_| &mut context))
@@ -434,17 +438,13 @@ impl DomHost {
             };
         let previous_shadow_root = self.containing_shadow_root(child);
         let focus_before_insert = self.focus_before_tree_change(parent, inserted_roots);
-        let candidate_changes = if is_atomic_move {
-            self.dom
-                .insert_before_preserving_state_with_stylesheet_candidate_changes(
-                    parent,
-                    child,
-                    reference_child,
-                )
-        } else {
-            self.dom
-                .insert_before_with_stylesheet_candidate_changes(parent, child, reference_child)
-        };
+        let candidate_changes = self.dom.insert_before_with_relink(
+            parent,
+            child,
+            reference_child,
+            is_atomic_move,
+            snapshot.relink,
+        );
         if let Some(candidate_changes) = candidate_changes {
             if inserted_fragment_children.is_empty()
                 && self.node(child).is_some_and(Node::is_document_fragment)
@@ -486,8 +486,15 @@ impl DomHost {
             };
             let mut shadow_stylesheet_owner_changes = Vec::new();
             self.forget_removed_tool_forms(&tool_forms);
-            let inserted_shadow_hosts =
-                self.record_inserted_subtree_candidates_in_subtrees(inserted_roots);
+            // ParserFragment registers materialized tag indexes on allocation
+            // and named indexes when applying attributes. Indexes created later
+            // also inspect detached elements. A fresh ordinary fragment has no
+            // frame owners, and the revision check above excludes later edits.
+            let inserted_shadow_hosts = if snapshot.check_candidates {
+                self.record_inserted_subtree_candidates_in_subtrees(inserted_roots)
+            } else {
+                Vec::new()
+            };
             shadow_stylesheet_owner_changes.extend(
                 self.sync_shadow_tree_scopes_for_inserted_subtrees(
                     roots_in_shadow_tree,
@@ -527,11 +534,19 @@ impl DomHost {
                     self.note_tracked_layout_subtree(root);
                 }
             }
-            if let Some(document) = old_owner_document {
+            // The lifecycle connection flag only covers the host document.
+            // Secondary documents (e.g. DOMParser results) also resolve URL
+            // fragments. Refresh each affected document once, even on reorder.
+            let removed_from = old_owner_document.filter(|&document| {
+                single_child_was_connected_before_insert
+                    || (old_parent.is_some() && document != self.document_handle())
+            });
+            if let Some(document) = removed_from {
                 self.update_document_target_from_url(document);
             }
-            if new_owner_document != old_owner_document
+            if new_owner_document != removed_from
                 && let Some(document) = new_owner_document
+                && (document != self.document_handle() || self.is_connected(parent))
             {
                 self.update_document_target_from_url(document);
             }
@@ -656,6 +671,11 @@ impl DomHost {
                 roots_in_shadow_tree,
             );
             self.finish_focus_tree_change(focus_before_insert, is_atomic_move, &mut effects);
+            // No callbacks can run between taking the snapshot and committing
+            // the insertion. Later effects may reenter script before CSP runs.
+            if snapshot.style_free {
+                effects.mark_style_free_insertion(&mut self.dom);
+            }
             return effects;
         }
         DomMutationEffects::default()

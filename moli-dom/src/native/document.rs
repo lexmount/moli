@@ -470,6 +470,7 @@ pub struct ParsedFragmentChildren {
     pub node_count: u32,
     pub has_ids: bool,
     pub has_nonce: bool,
+    pub(crate) has_style: bool,
 }
 
 #[derive(Debug, Default)]
