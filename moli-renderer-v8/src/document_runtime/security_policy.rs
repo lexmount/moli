@@ -423,12 +423,27 @@ impl DocumentRuntime {
             );
             return;
         };
-        let (report_only_violations, enforced_violations) = self
-            .inline_source_csp_check(
-                ContentSecurityPolicyNonUrlKind::DocumentInlineStyleAttribute,
-                source,
-            )
-            .into_violations();
+        // CSP is document-scoped: a node inside a child frame or popup answers to
+        // that document's policy, never to the top-level document's.
+        let host = unsafe { &*host_ptr };
+        let check = host
+            .owner_dispatch_scope_for_node(target)
+            .and_then(|owner| {
+                host.inline_source_csp_check_for_owner(
+                    owner,
+                    ContentSecurityPolicyNonUrlKind::DocumentInlineStyleAttribute,
+                    source,
+                )
+            });
+        let Some(check) = check else {
+            // No active document owns the node yet; connecting it checks it again.
+            unsafe { &mut *host_ptr }.set_element_inline_style_csp_state(
+                target,
+                crate::style_engine::InlineStyleCspState::Unchecked,
+            );
+            return;
+        };
+        let (report_only_violations, enforced_violations) = check.into_violations();
         unsafe { &mut *host_ptr }.set_element_inline_style_csp_state(
             target,
             if !enforced_violations.is_empty() {
@@ -1019,24 +1034,6 @@ impl DocumentRuntime {
             report_only_violation,
             enforced_violation,
         }
-    }
-
-    pub(crate) fn inline_source_csp_check(
-        &self,
-        kind: ContentSecurityPolicyNonUrlKind,
-        source: &str,
-    ) -> DocumentContentSecurityPolicyCheck<Vec<DocumentContentSecurityPolicyViolation>> {
-        self.inline_source_csp_check_for_document(
-            Some(self.document_handle()),
-            self.document_url(),
-            &self.policy_container.response_content_security_policies,
-            &self
-                .policy_container
-                .response_content_security_report_only_policies,
-            &self.policy_container.content_security_reporting_endpoints,
-            kind,
-            source,
-        )
     }
 
     pub(crate) fn inline_style_element_csp_check_for_document(
