@@ -37,6 +37,9 @@ pub struct NodeHeap {
     pub insert: fn(u64, Node),
     pub append_new: fn(u64, Id, Node) -> SpliceChanges,
     pub links: fn(u64, Id) -> [Option<Id>; 6],
+    /// Weak IDs already absent from lookup but not yet retired by the owner.
+    /// No pins, script or mutating cleanup during this query.
+    pub pending_clears: fn(u64) -> Option<Arc<RetiredNodes>>,
     pub copy_page: fn(u64, usize, &mut dyn FnMut(Node)),
     pub inspect_elements: fn(u64, &mut dyn FnMut(Id, &Element)),
     pub has_page: fn(u64, usize) -> bool,
@@ -162,12 +165,45 @@ pub(super) fn edit<R>(owner: Option<Owner>, operation: impl FnOnce() -> R) -> R 
 
 type Chunks = Arc<Vec<Option<Arc<Vec<Node>>>>>;
 
+#[derive(Debug, Default)]
+struct SnapshotCache {
+    chunks: Chunks,
+    valid: bool,
+    pending: Option<Arc<RetiredNodes>>,
+}
+
+impl SnapshotCache {
+    // Each observation includes all outstanding deaths. Merge the two
+    // ordered runs so subsequent GCs preserve previously rebuilt pages.
+    fn invalidate_clears(&mut self, dead: &RetiredNodes) {
+        let prior = self.pending.take();
+        let mut seen = prior
+            .as_deref()
+            .map_or(&[][..], |batch| batch.pages.as_slice());
+        for page in &dead.pages {
+            while seen.first().is_some_and(|old| old.0 < page.0) {
+                seen = &seen[1..];
+            }
+            if seen.first() != Some(page) {
+                self.invalidate_page(page.0);
+            }
+        }
+    }
+
+    fn invalidate_page(&mut self, page: usize) {
+        self.valid = false;
+        if self.chunks.get(page).is_some_and(Option::is_some) {
+            Arc::make_mut(&mut self.chunks)[page] = None;
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Live {
     pub(super) owner: Owner,
     // Lazily export value-only snapshots. A mutation invalidates just its
     // chunk. A snapshot retained across a mutation owns the old values.
-    snapshot: parking_lot::Mutex<(Chunks, bool)>,
+    snapshot: parking_lot::Mutex<SnapshotCache>,
 }
 
 impl Live {
@@ -179,19 +215,35 @@ impl Live {
     }
 
     pub(super) fn changed(&mut self, index: usize) {
-        let (chunks, valid) = self.snapshot.get_mut();
-        *valid = false;
-        let page = index / PAGE;
-        if chunks.get(page).is_some_and(Option::is_some) {
-            Arc::make_mut(chunks)[page] = None;
-        }
+        self.snapshot.get_mut().invalidate_page(index / PAGE);
     }
 
-    pub(super) fn snapshot(&self, len: usize) -> Chunks {
+    pub(super) fn pending_clears(&self) -> Option<Arc<RetiredNodes>> {
+        (self.owner.api.pending_clears)(self.owner.key)
+    }
+
+    pub(super) fn snapshot(&self, len: usize) -> (Chunks, usize) {
+        let pending = self.pending_clears();
+        let count = pending.as_ref().map_or(0, |dead| dead.len());
         let mut state = self.snapshot.lock();
-        let (cached, valid) = &mut *state;
+        // A GC may have invalidated a cached chunk between two reads.
+        // Preserve sharing on unaffected pages and on repeated exports.
+        if let Some(dead) = &pending
+            && state
+                .pending
+                .as_ref()
+                .is_none_or(|seen| !Arc::ptr_eq(seen, dead))
+        {
+            state.invalidate_clears(dead);
+        }
+        state.pending = pending;
+        let SnapshotCache {
+            chunks: cached,
+            valid,
+            ..
+        } = &mut *state;
         if *valid {
-            return cached.clone();
+            return (cached.clone(), count);
         }
         let pages = len.div_ceil(PAGE);
         if cached.len() < pages {
@@ -221,7 +273,7 @@ impl Live {
             }
         }
         *valid = true;
-        cached.clone()
+        (cached.clone(), count)
     }
 }
 
@@ -246,7 +298,7 @@ pub fn page_members(page: usize, mask: PageMask) -> impl Iterator<Item = Id> {
 /// Cleared IDs from one maintenance pass, in allocation order. Keep a mask
 /// only for pages that lost nodes. Neither holes in the ID space nor the
 /// number of surviving nodes increase the size of the batch.
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct RetiredNodes {
     pages: Vec<(usize, PageMask)>,
     count: usize,
@@ -329,9 +381,7 @@ impl super::NativeDom {
             .live
             .as_mut()
             .expect("reaping requires a live node heap");
-        for &(page, _) in &dead.pages {
-            live.changed(page * PAGE);
-        }
+        live.snapshot.get_mut().invalidate_clears(dead);
         nodes.retired += dead.len();
         nodes.write_revision = nodes.write_revision.wrapping_add(dead.len() as u64);
     }
@@ -339,7 +389,36 @@ impl super::NativeDom {
 
 #[cfg(test)]
 mod retirement_tests {
-    use super::{Id, PAGE, PageMask, RetiredNodes};
+    use super::{Id, PAGE, PageMask, RetiredNodes, SnapshotCache};
+    use std::sync::Arc;
+
+    #[test]
+    fn successive_weak_observations_only_invalidate_changed_pages() {
+        let chunk = Arc::new(Vec::new());
+        let mut cache = SnapshotCache {
+            chunks: Arc::new(vec![Some(chunk.clone()); 5]),
+            valid: true,
+            pending: Some(Arc::new(RetiredNodes::from_ids(
+                &[0, PAGE * 2, PAGE * 4].map(Id::new),
+            ))),
+        };
+        let next =
+            RetiredNodes::from_ids(&[0, PAGE, PAGE * 2, PAGE * 2 + 1, PAGE * 4].map(Id::new));
+        cache.invalidate_clears(&next);
+        assert!(!cache.valid);
+        assert!(cache.pending.is_none());
+        for page in [0, 3, 4] {
+            assert!(Arc::ptr_eq(cache.chunks[page].as_ref().unwrap(), &chunk));
+        }
+        for page in [1, 2] {
+            assert!(cache.chunks[page].is_none());
+        }
+        cache.pending = Some(Arc::new(next));
+        cache.valid = true;
+        let prior = cache.pending.clone().unwrap();
+        cache.invalidate_clears(&prior);
+        assert!(cache.valid);
+    }
 
     #[test]
     fn sparse_deaths_keep_only_affected_pages_and_clear_partial_registration_words() {

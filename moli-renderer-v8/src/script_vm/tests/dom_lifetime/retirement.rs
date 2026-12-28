@@ -113,3 +113,147 @@ fn oilpan_reaps_only_dead_listeners_and_cache_entries_across_batches() {
         );
     }
 }
+
+#[test]
+fn oilpan_snapshot_and_iteration_agree_after_gc_before_reaping() {
+    let mut vm = detached_vm();
+    collect_at_boundary(&mut vm);
+    let start = vm._context_host.borrow().dom_host().dom().len();
+    vm.eval(
+        r#"
+        globalThis.kept = Array.from({length: 300}, () => document.createElement("p"));
+        globalThis.doomed = Array.from({length: 600}, () => document.createElement("i"));
+        globalThis.tail = document.createElement("span");
+        void 0;
+        "#,
+    )
+    .unwrap();
+    let (before, pages) = {
+        let host = vm._context_host.borrow();
+        let dom = host.dom_host().dom();
+        let nodes = dom.nodes();
+        assert_eq!(nodes.size_hint().0, 0);
+        assert!(nodes.size_hint().1.unwrap() >= nodes.len());
+        assert!(!nodes.is_empty());
+        (dom.clone(), host.oilpan_active_pages_for_test())
+    };
+    let kept = DomHandle::new(start);
+    let tail = DomHandle::new(before.len() - 1);
+    vm.eval("doomed = null").unwrap();
+
+    // Exercise V8 alone, without the pressure controller or Graph::reap.
+    // No live storage borrow or native handle crosses this collection.
+    vm.renderer_document_isolate
+        .with_renderer_document_isolate_mut(|isolate| {
+            if PRECISE_GC.get() == Some(&true) {
+                // SAFETY: The previous turn published all roots. The snapshot
+                // above contains only owned Rust values, never cppgc pointers.
+                unsafe {
+                    isolate
+                        .get_cpp_heap()
+                        .unwrap()
+                        .collect_garbage_for_testing(v8::cppgc::EmbedderStackState::NoHeapPointers);
+                }
+            } else {
+                isolate.low_memory_notification();
+            }
+        });
+
+    let count = {
+        let host = vm._context_host.borrow();
+        let dom = host.dom_host().dom();
+        let after = dom.clone();
+        let again = dom.clone();
+        let ids = dom.nodes().map(|node| node.id()).collect::<Vec<_>>();
+        assert!(
+            ids.len() < before.nodes().len(),
+            "V8 must clear some weak slots"
+        );
+        assert_eq!(dom.nodes().len(), ids.len());
+        assert_eq!(after.nodes().len(), ids.len());
+        assert_eq!(after.nodes().size_hint(), (ids.len(), Some(ids.len())));
+        assert_eq!(after.len(), before.len());
+        assert!(after.nodes().map(|node| node.id()).eq(ids.iter().copied()));
+        assert!(
+            again
+                .nodes()
+                .rev()
+                .map(|node| node.id())
+                .eq(ids.iter().copied().rev())
+        );
+        for node in before.nodes() {
+            assert_eq!(
+                after.node(node.id()).is_some(),
+                dom.node(node.id()).is_some()
+            );
+        }
+        // The unaffected page remains shared, as does the rebuilt tail page
+        // on the second export. Reading the view must not reap arena pages.
+        assert!(std::ptr::eq(
+            before.node(kept).unwrap(),
+            after.node(kept).unwrap()
+        ));
+        assert!(std::ptr::eq(
+            after.node(tail).unwrap(),
+            again.node(tail).unwrap()
+        ));
+        assert_eq!(host.oilpan_active_pages_for_test(), pages);
+        ids.len()
+    };
+    collect_at_boundary(&mut vm);
+    assert!(live_nodes(&vm) <= count);
+    assert!(before.nodes().len() > count);
+    assert_eq!(
+        vm.eval("kept.length + ':' + tail.localName").unwrap(),
+        "300:span"
+    );
+}
+
+#[test]
+fn oilpan_live_iterator_keeps_yielded_nodes_when_gc_clears_unread_slots() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"
+        globalThis.batch = Array.from({length: 512}, () => document.createElement("div"));
+        void 0;
+        "#,
+    )
+    .unwrap();
+    vm.eval("batch = null").unwrap();
+
+    let last = {
+        let host = vm._context_host.borrow();
+        let dom = host.dom_host().dom();
+        let mut nodes = dom.nodes();
+        let first = nodes.next().unwrap();
+        let last = nodes.next_back().unwrap();
+        let before = nodes.len();
+        let mut fork = nodes.iter();
+        let bounds = nodes.size_hint();
+        assert_eq!(bounds.0, 0);
+        assert!(bounds.1.unwrap() >= before);
+        assert_eq!(last.id().index() + 1, dom.len());
+        // Keep only the normal iterator borrow. A conservative V8 collection
+        // may run before the iterator advances again. Do not publish or reap.
+        vm.renderer_document_isolate
+            .with_renderer_document_isolate_mut(|isolate| isolate.low_memory_notification());
+        let remaining = nodes.len();
+        assert!(remaining < before);
+        assert_eq!(fork.len(), remaining);
+        assert_eq!(nodes.size_hint(), bounds);
+        assert_eq!(fork.by_ref().count(), remaining);
+        assert_eq!(nodes.by_ref().rev().count(), remaining);
+        for cursor in [&mut nodes, &mut fork] {
+            assert!(cursor.is_empty());
+            assert_eq!(cursor.len(), 0);
+            assert_eq!(cursor.size_hint(), (0, Some(0)));
+            assert!(cursor.next().is_none());
+            assert!(cursor.next_back().is_none());
+        }
+        assert!(std::ptr::eq(first, dom.node(first.id()).unwrap()));
+        assert!(std::ptr::eq(last, dom.node(last.id()).unwrap()));
+        last.id()
+    };
+    collect_at_boundary(&mut vm);
+    assert!(vm._context_host.borrow().dom_host().node(last).is_none());
+}

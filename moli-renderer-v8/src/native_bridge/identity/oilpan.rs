@@ -155,6 +155,8 @@ struct Arena {
     immediate: usize,
     allocated: usize,
     retired: usize,
+    observed_gc: Option<u64>,
+    observed_dead: Option<Arc<RetiredNodes>>,
     bound: usize,
 }
 
@@ -187,6 +189,26 @@ impl HeapNode {
 }
 
 impl Block {
+    fn cleared_detached(&self) -> Mask {
+        let mut cleared = Mask::default();
+        if self.detached != Mask::default() {
+            let slots = self.page().0.lock();
+            // Stay in page coordinates while checking weak slots. Only
+            // consumers that need individual IDs expand the bit mask.
+            for (word, mut pending) in self.detached.into_iter().enumerate() {
+                while pending != 0 {
+                    let bit = pending.trailing_zeros() as usize;
+                    // SAFETY: All weak members are traced by the rooted page.
+                    if unsafe { slots[word * 64 + bit].weak.get() }.is_none() {
+                        cleared[word] |= 1 << bit;
+                    }
+                    pending &= pending - 1;
+                }
+            }
+        }
+        cleared
+    }
+
     // Read-only inspection of weak slots must never promote them. In
     // particular the inspector may schedule collection after the page has
     // already published its metrics. No managed allocation or JS reentry
@@ -401,6 +423,14 @@ impl Arena {
         if block.live[word] & mask == 0 {
             return;
         }
+        if self
+            .observed_dead
+            .as_ref()
+            .is_some_and(|dead| dead.contains(id))
+        {
+            self.observed_gc = None;
+            self.observed_dead = None;
+        }
         block.live[word] &= !mask;
         block.wrapped[word] &= !mask;
         block.child_lists[word] &= !mask;
@@ -412,27 +442,37 @@ impl Arena {
         slot.weak.set(&std::ptr::null_mut());
     }
 
+    // Observe weak clearing without pinning anything or retiring host state.
+    // Only GC can clear published weak members. Explicit removal updates
+    // this cache in discard, and publication can only move live records.
+    fn pending_clears(&mut self) -> Option<Arc<RetiredNodes>> {
+        let epoch = GC_EPOCH.get();
+        if self.observed_gc != Some(epoch) {
+            let mut dead = RetiredNodes::default();
+            for &index in &self.active_pages {
+                let block = self.blocks[index].as_ref().expect("active index page");
+                dead.push_page(index, block.cleared_detached());
+            }
+            if dead.is_empty() {
+                self.observed_dead = None;
+            } else if self.observed_dead.as_deref() != Some(&dead) {
+                self.observed_dead = Some(Arc::new(dead));
+            }
+            self.observed_gc = Some(epoch);
+        }
+        self.observed_dead.clone()
+    }
+
     fn take_dead(&mut self) -> RetiredNodes {
+        // Actual retirement always checks the slots independently.
+        self.observed_gc = Some(GC_EPOCH.get());
+        self.observed_dead = None;
         let mut dead = RetiredNodes::default();
         self.active_pages.retain(|&index| {
             let entry = &mut self.blocks[index];
             let block = entry.as_mut().expect("active index page");
-            if block.detached != Mask::default() {
-                let mut cleared = Mask::default();
-                let slots = block.root.get().unwrap().0.lock();
-                // Stay in page coordinates while checking weak slots. Only
-                // consumers that need individual IDs expand the bit mask.
-                for (word, mut pending) in block.detached.into_iter().enumerate() {
-                    while pending != 0 {
-                        let bit = pending.trailing_zeros() as usize;
-                        // SAFETY: All weak members are traced by the rooted page.
-                        if unsafe { slots[word * 64 + bit].weak.get() }.is_none() {
-                            cleared[word] |= 1 << bit;
-                        }
-                        pending &= pending - 1;
-                    }
-                }
-                drop(slots);
+            let cleared = block.cleared_detached();
+            if cleared != Mask::default() {
                 for (word, &mask) in cleared.iter().enumerate() {
                     debug_assert_eq!(block.temporary[word] & mask, 0);
                     block.live[word] &= !mask;
@@ -457,6 +497,12 @@ impl Arena {
 
 #[cfg(test)]
 impl PageScriptHost {
+    pub(crate) fn oilpan_index_len_for_test(&self) -> usize {
+        let graph = self.bridge.identity.oilpan.as_ref().unwrap();
+        let arena = graph.arena.borrow();
+        arena.allocated - arena.retired
+    }
+
     pub(crate) fn oilpan_active_pages_for_test(&self) -> Vec<usize> {
         let graph = self.bridge.identity.oilpan.as_ref().unwrap();
         graph.arena.borrow().active_pages.clone()
@@ -475,6 +521,21 @@ struct OwnerRegistry {
 
 thread_local! {
     static ARENAS: RefCell<OwnerRegistry> = RefCell::default();
+    static GC_EPOCH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+struct ObservesNodeClearing;
+
+// A GC can interrupt an edit with the arena already borrowed. Never touch
+// an owner or allocate here. Other isolates on this thread can only cause
+// a redundant observation on demand. No pointer survives isolate reuse.
+extern "C" fn observed_gc(
+    _isolate: v8::UnsafeRawIsolatePtr,
+    _kind: v8::GCType,
+    _flags: v8::GCCallbackFlags,
+    _data: *mut std::ffi::c_void,
+) {
+    let _ = GC_EPOCH.try_with(|epoch| epoch.set(epoch.get().wrapping_add(1)));
 }
 
 fn owner_arena(key: u64) -> Rc<RefCell<Arena>> {
@@ -511,6 +572,7 @@ static API: NodeHeap = NodeHeap {
             arena.blocks.get(page).is_some_and(Option::is_some)
         })
     },
+    pending_clears: |key| with_arena(key, Arena::pending_clears),
     copy_page: |key, page, emit| {
         with_arena(key, |arena| {
             if let Some(Some(block)) = arena.blocks.get(page) {
@@ -1036,6 +1098,18 @@ impl PageScriptHost {
         let Some(heap) = isolate.get_cpp_heap() else {
             return;
         };
+        let heap = std::ptr::from_ref(heap);
+        if isolate.get_slot::<ObservesNodeClearing>().is_none() {
+            isolate.set_slot(ObservesNodeClearing);
+            isolate.add_gc_epilogue_callback(
+                observed_gc,
+                std::ptr::null_mut(),
+                v8::GCType::kGCTypeScavenge
+                    | v8::GCType::kGCTypeMinorMarkSweep
+                    | v8::GCType::kGCTypeMarkSweepCompact
+                    | v8::GCType::kGCTypeProcessWeakCallbacks,
+            );
+        }
         static KEY: AtomicU64 = AtomicU64::new(1);
         let key = KEY.fetch_add(1, Ordering::Relaxed);
         let arena = Rc::new(RefCell::new(Arena {

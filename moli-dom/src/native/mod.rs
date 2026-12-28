@@ -77,15 +77,16 @@ struct NativeNodeStorage {
 
 impl Clone for NativeNodeStorage {
     fn clone(&self) -> Self {
+        let (chunks, pending) = match &self.live {
+            Some(live) => live.snapshot(self.len),
+            None => (self.chunks.clone(), 0),
+        };
         Self {
             live: None,
-            chunks: match &self.live {
-                Some(live) => live.snapshot(self.len),
-                None => self.chunks.clone(),
-            },
+            chunks,
             len: self.len,
-            retired: self.retired,
-            write_revision: self.write_revision,
+            retired: self.retired + pending,
+            write_revision: self.write_revision.wrapping_add(pending as u64),
         }
     }
 }
@@ -220,6 +221,12 @@ impl NativeNodeStorage {
     }
 }
 
+/// Double-ended iteration over the nodes still present in a DOM.
+///
+/// This iterator intentionally does not implement [`ExactSizeIterator`].
+/// A live document can lose unread detached nodes to GC between calls.
+/// [`Self::len`] observes the current population without pinning it. An
+/// owned snapshot has an exact [`Iterator::size_hint`] throughout iteration.
 #[derive(Clone)]
 pub struct NativeDomNodes<'a> {
     storage: &'a NativeNodeStorage,
@@ -229,8 +236,32 @@ pub struct NativeDomNodes<'a> {
 }
 
 impl<'a> NativeDomNodes<'a> {
+    /// Clone the current cursor, including progress from either end.
     pub fn iter(&self) -> Self {
         self.clone()
+    }
+
+    /// Number of nodes readable now. Collection may reduce this count
+    /// before the next call, even when the cursor has not advanced.
+    pub fn len(&self) -> usize {
+        if self.front == self.back || self.remaining == 0 {
+            return 0;
+        }
+        // Yielded nodes are pinned through this borrow. Every weak death
+        // since maintenance is therefore still in remaining, including
+        // cleared slots already skipped from either end.
+        let cleared = self
+            .storage
+            .live
+            .as_ref()
+            .and_then(|live| live.pending_clears())
+            .map_or(0, |dead| dead.len());
+        self.remaining - cleared
+    }
+
+    /// Whether this cursor currently has no readable nodes left.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -255,7 +286,13 @@ impl<'a> Iterator for NativeDomNodes<'a> {
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.remaining, Some(self.remaining))
+        if self.storage.live.is_some() {
+            // Never scan or pin weak slots for an allocation hint. The
+            // cursor bounds tighten even when next skips an entire page.
+            (0, Some(self.remaining.min(self.back - self.front)))
+        } else {
+            (self.remaining, Some(self.remaining))
+        }
     }
 }
 
@@ -277,7 +314,6 @@ impl<'a> DoubleEndedIterator for NativeDomNodes<'a> {
     }
 }
 
-impl ExactSizeIterator for NativeDomNodes<'_> {}
 impl std::iter::FusedIterator for NativeDomNodes<'_> {}
 
 #[derive(Debug)]
@@ -1185,6 +1221,32 @@ mod tests {
 
     fn test_url() -> url::Url {
         url::Url::parse("https://example.test/").expect("valid test url")
+    }
+
+    #[test]
+    fn snapshot_node_cursors_keep_exact_hints_across_holes_and_both_ends() {
+        let mut dom = NativeDom::new_html(test_url());
+        let a = dom.create_element("a");
+        let hole = dom.create_element("i");
+        let b = dom.create_element("b");
+        dom.retire_private_nodes(&[hole]);
+        let mut nodes = dom.nodes();
+        assert_eq!(nodes.size_hint(), (3, Some(3)));
+        assert_eq!(nodes.next().unwrap().id(), dom.document_node_id());
+        let mut fork = nodes.iter();
+        assert_eq!(nodes.next_back().unwrap().id(), b);
+        assert_eq!(nodes.size_hint(), (1, Some(1)));
+        assert_eq!(nodes.len(), 1);
+        assert!(!nodes.is_empty());
+        assert_eq!(nodes.next_back().unwrap().id(), a);
+        assert!(nodes.is_empty());
+        assert_eq!(nodes.size_hint(), (0, Some(0)));
+        assert!(nodes.next().is_none());
+        assert!(nodes.next_back().is_none());
+        assert_eq!(fork.len(), 2);
+        assert_eq!(fork.next().unwrap().id(), a);
+        assert_eq!(fork.next().unwrap().id(), b);
+        assert!(fork.is_empty());
     }
 
     #[test]

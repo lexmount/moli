@@ -557,10 +557,19 @@ fn detached_subtree_collection_observes_subsequent_gc_without_explicit_pressure(
         .with_renderer_document_isolate_mut(|isolate| {
             isolate.low_memory_notification();
         });
-    assert_eq!(live_nodes(&vm), before);
+    // Physical cleanup remains deferred. The iterator already skips
+    // cleared weak slots, so inspect the actual arena index here.
+    assert_eq!(
+        vm._context_host.borrow().oilpan_index_len_for_test(),
+        before
+    );
     vm.maintain_renderer_document_isolate_memory_pressure(now + std::time::Duration::from_secs(4));
     assert_eq!(vm.eval("dead.every(r => !r.deref())").unwrap(), "true");
     assert_eq!(live_nodes(&vm), before - 2);
+    assert_eq!(
+        vm._context_host.borrow().oilpan_index_len_for_test(),
+        before - 2
+    );
 }
 
 #[test]
@@ -1166,7 +1175,9 @@ fn oilpan_document_identity_follows_adoption_and_survives_page_switches() {
 #[test]
 fn cached_window_document_is_specific_to_its_receiver_and_realm() {
     let mut vm = detached_vm();
-    let result = vm.eval(r#"
+    let result = vm
+        .eval(
+            r#"
         (() => {
             const first = document;
             const frame = document.body.appendChild(document.createElement("iframe"));
@@ -1186,6 +1197,8 @@ fn cached_window_document_is_specific_to_its_receiver_and_realm() {
             return child.document === second && second.body.textContent === "replacement" &&
                 first === window.document && localGet.call(child) === second;
         })()
-    "#).unwrap();
+    "#,
+        )
+        .unwrap();
     assert_eq!(result, "true");
 }
