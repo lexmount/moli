@@ -281,6 +281,21 @@ impl RasterCache {
         format: RasterPixelFormat,
         rows: Range<u32>,
     ) -> Result<RasterBufferLayout, PaintError> {
+        self.raster_ranges_into(snapshot, pixels, format, std::slice::from_ref(&rows))
+            .map(|(layout, _)| layout)
+    }
+
+    /// Repaint disjoint device row runs, validating the snapshot once. Returns
+    /// the layout and the number of rows rendered after backend tile alignment.
+    /// Sorted inputs let adjacent aligned runs coalesce. Disjoint runs share
+    /// the recorded scene unless image decode pressure requires smaller inputs.
+    pub fn raster_ranges_into(
+        &mut self,
+        snapshot: &PaintSnapshot,
+        pixels: &mut [u8],
+        format: RasterPixelFormat,
+        rows: &[Range<u32>],
+    ) -> Result<(RasterBufferLayout, u32), PaintError> {
         let (layout, filter_depth) = validated_snapshot_layout(snapshot)?;
         if pixels.len() != layout.byte_len {
             return Err(PaintError::UnexpectedBufferLength {
@@ -288,21 +303,34 @@ impl RasterCache {
                 actual: pixels.len(),
             });
         }
-        let start = rows.start.min(layout.height);
-        let end = rows.end.min(layout.height);
-        if start >= end {
-            return Ok(layout);
-        }
-        // Vello CPU rasterizes 4-pixel-high tile rows. Keep the original device
-        // alignment so edges take the same coverage path as a full viewport.
-        let start = start / TILE_HEIGHT * TILE_HEIGHT;
-        let end = (end.div_ceil(TILE_HEIGHT) * TILE_HEIGHT).min(layout.height);
-        let full = (start == 0 && end == layout.height) || filter_depth > 0;
+        let mut aligned = rows
+            .iter()
+            .filter_map(|range| {
+                let end = range.end.min(layout.height);
+                // Keep Vello CPU's four-pixel tile grid anchored at the origin.
+                (range.start < end).then(|| {
+                    let start = range.start / TILE_SIZE * TILE_SIZE;
+                    start..(end.div_ceil(TILE_SIZE) * TILE_SIZE).min(layout.height)
+                })
+            })
+            .peekable();
+        let mut runs = std::iter::from_fn(|| {
+            let mut run = aligned.next()?;
+            while let Some(next) = aligned.next_if(|r| r.start <= run.end && r.end >= run.start) {
+                run.start = run.start.min(next.start);
+                run.end = run.end.max(next.end);
+            }
+            Some(run)
+        });
+        let Some(first) = runs.next() else {
+            return Ok((layout, 0));
+        };
+        let full = (first.start == 0 && first.end == layout.height) || filter_depth > 0;
         if full {
             self.text_shadows.begin_frame(snapshot, layout);
         }
         let mut resources = self.resources(layout.byte_len);
-        let target = if full {
+        if full {
             resources.viewport = true;
             match render_snapshot_with_resources(
                 snapshot,
@@ -320,28 +348,56 @@ impl RasterCache {
                 }
                 result => result?,
             }
-            pixels
-        } else {
-            render_bands(
-                snapshot,
-                layout,
-                pixels,
-                start..end,
-                end - start,
-                &mut resources,
-            )?;
+            convert_raster_output(pixels, format);
+            return Ok((layout, layout.height));
+        }
+
+        let mut rendered = 0u32;
+        let mut recorded: Option<VelloCpuImageRenderer> = None;
+        for run in std::iter::once(first).chain(runs) {
+            let height = run.end - run.start;
             let stride = layout.width as usize * 4;
-            &mut pixels[start as usize * stride..end as usize * stride]
-        };
-        convert_raster_output(target, format);
-        Ok(layout)
+            let span = run.start as usize * stride..run.end as usize * stride;
+            if let Some(renderer) = &mut recorded {
+                // Vello keeps the flushed scene until reset. Change only the
+                // output window so these rows use the exact same coverage.
+                renderer.render_rows(run, |_| {}, &mut pixels[span.clone()]);
+            } else {
+                recorded =
+                    render_rows_with_resources(snapshot, layout, pixels, run, &mut resources)?;
+            }
+            convert_raster_output(&mut pixels[span], format);
+            rendered = rendered.saturating_add(height);
+        }
+        Ok((layout, rendered))
     }
 }
 
-const TILE_HEIGHT: u32 = 4;
+const TILE_SIZE: u32 = 4;
+// Vello rounds each extent in u16 coordinates. The horizontal depth
+// buckets span 128 pixels, while rows only need four-pixel tile alignment.
+// Offscreen targets such as shadow masks have the same constraints.
+const DEPTH_BUCKET_WIDTH: u32 = 128;
+const MAX_WIDTH: u32 = (u16::MAX as u32 / DEPTH_BUCKET_WIDTH) * DEPTH_BUCKET_WIDTH;
+const MAX_HEIGHT: u32 = (u16::MAX as u32 / TILE_SIZE) * TILE_SIZE;
+
+fn check_backend_size(width: f64, height: f64) -> Result<(), PaintError> {
+    let max_dimension = if width > f64::from(MAX_WIDTH) {
+        MAX_WIDTH
+    } else if height > f64::from(MAX_HEIGHT) {
+        MAX_HEIGHT
+    } else {
+        return Ok(());
+    };
+    Err(PaintError::BackendDimensionLimit {
+        width,
+        height,
+        max_dimension,
+    })
+}
 
 fn half_band(height: u32) -> u32 {
-    (height.div_ceil(TILE_HEIGHT) / 2) * TILE_HEIGHT
+    (height.div_ceil(TILE_SIZE) / 2) * TILE_SIZE
 }
 
 // Only pixel pressure can be relieved by painting less at a time. Stop at
@@ -360,10 +416,16 @@ fn render_bands(
     while start < rows.end {
         let end = (start + step).min(rows.end);
         let remaining = resources.remaining_bytes;
-        let result = render_snapshot_band(snapshot, layout, pixels, start..end, resources);
+        let images = Rect::new(
+            0.,
+            f64::from(start),
+            f64::from(layout.width),
+            f64::from(end),
+        );
+        let result = render_snapshot_band(snapshot, layout, pixels, start..end, images, resources);
         resources.remaining_bytes = remaining;
         match result {
-            Err(PaintError::ImageBudget) if end - start > TILE_HEIGHT => {
+            Err(PaintError::ImageBudget) if end - start > TILE_SIZE => {
                 step = half_band(end - start);
             }
             other => {
@@ -380,38 +442,39 @@ fn render_snapshot_band(
     layout: RasterBufferLayout,
     pixels: &mut [u8],
     rows: Range<u32>,
+    images: Rect,
     resources: &mut RasterPaintResources,
-) -> Result<(), PaintError> {
+) -> Result<VelloCpuImageRenderer, PaintError> {
     let row_bytes = layout.width as usize * 4;
     let target = &mut pixels[rows.start as usize * row_bytes..rows.end as usize * row_bytes];
-    let region = RasterBufferLayout {
-        width: layout.width,
-        height: rows.end - rows.start,
-        byte_len: target.len(),
-    };
-    let mut recording = anyrender::Scene::new();
-    paint_fragment_stream(
-        &mut recording,
-        snapshot,
-        &snapshot.fragments,
-        f64::from(snapshot.surface.device_scale),
-        Rect::new(
-            0.0,
-            f64::from(rows.start),
-            f64::from(layout.width),
-            f64::from(rows.end),
-        ),
-        resources,
-    )?;
-    let mut renderer = VelloCpuImageRenderer::new(region.width, region.height);
-    renderer.render(
+    // Retain the full scene's origin through path flattening and coverage
+    // calculation. Translating an already recorded scene can change edge
+    // alpha even for an integer translation by a whole tile.
+    // A smaller image decode window must not narrow the sampling region
+    // of unchanged shadows and other scene content.
+    let mut renderer = VelloCpuImageRenderer::new(layout.width, layout.height);
+    let mut result = Ok(());
+    renderer.render_rows(
+        rows,
         |scene| {
-            paint_canvas(scene, snapshot.canvas_color, region.bounds());
-            scene.append_scene(recording, Affine::translate((0.0, -f64::from(rows.start))));
+            paint_canvas(scene, snapshot.canvas_color, layout.bounds());
+            result = paint_fragment_stream_with_images(
+                scene,
+                snapshot,
+                &snapshot.fragments,
+                f64::from(snapshot.surface.device_scale),
+                layout.bounds(),
+                images,
+                resources,
+            )
+            .and_then(|()| resources.check_budget(scene.filter_memory_bytes()));
+            if result.is_err() {
+                scene.reset();
+            }
         },
         target,
     );
-    Ok(())
+    result.map(|()| renderer)
 }
 
 fn convert_raster_output(pixels: &mut [u8], format: RasterPixelFormat) {
@@ -488,7 +551,7 @@ fn render_snapshot_with_resources(
         pixels,
     );
     if matches!(result, Err(PaintError::ImageBudget))
-        && dimensions.height > TILE_HEIGHT
+        && dimensions.height > TILE_SIZE
         && filter_depth == 0
     {
         drop(renderer);
@@ -518,6 +581,41 @@ fn render_snapshot_with_resources(
         });
     }
     result
+}
+
+// Keep the visible input identical to full paint. A band-sized mask can
+// change a blurred shadow's sampling even when the caster did not move.
+// Only the memory-pressure fallback limits scene construction to a band.
+#[cfg(feature = "molio")]
+fn render_rows_with_resources(
+    snapshot: &PaintSnapshot,
+    dimensions: RasterBufferLayout,
+    pixels: &mut [u8],
+    rows: Range<u32>,
+    resources: &mut RasterPaintResources,
+) -> Result<Option<VelloCpuImageRenderer>, PaintError> {
+    let remaining = resources.remaining_bytes;
+    let result = render_snapshot_band(
+        snapshot,
+        dimensions,
+        pixels,
+        rows.clone(),
+        dimensions.bounds(),
+        resources,
+    );
+    resources.remaining_bytes = remaining;
+    if matches!(result, Err(PaintError::ImageBudget)) && dimensions.height > TILE_SIZE {
+        render_bands(
+            snapshot,
+            dimensions,
+            pixels,
+            rows,
+            half_band(dimensions.height),
+            resources,
+        )?;
+        return Ok(None);
+    }
+    result.map(Some)
 }
 
 fn paint_snapshot_contents(
@@ -636,15 +734,7 @@ pub(crate) fn capture_bounds(surface: PaintCaptureSurface) -> Result<Rect, Paint
 fn validate_dimensions(surface: PaintCaptureSurface) -> Result<RasterBufferLayout, PaintError> {
     let bounds = capture_bounds(surface)?;
     let (width, height) = (bounds.width(), bounds.height());
-    const MAX_DIMENSION: u32 = u16::MAX as u32;
-    if width > f64::from(MAX_DIMENSION) || height > f64::from(MAX_DIMENSION) {
-        return Err(PaintError::BackendDimensionLimit {
-            width,
-            height,
-            max_dimension: MAX_DIMENSION,
-        });
-    }
-
+    check_backend_size(width, height)?;
     let width = width as u32;
     let height = height as u32;
     let byte_len = usize::try_from(width)
@@ -822,6 +912,18 @@ pub(crate) fn paint_fragment_stream(
     output: Rect,
     resources: &mut RasterPaintResources,
 ) -> Result<(), PaintError> {
+    paint_fragment_stream_with_images(scene, snapshot, fragments, scale, output, output, resources)
+}
+
+fn paint_fragment_stream_with_images(
+    scene: &mut impl PaintScene,
+    snapshot: &PaintSnapshot,
+    fragments: &[PaintFragment],
+    scale: f64,
+    output: Rect,
+    image_output: Rect,
+    resources: &mut RasterPaintResources,
+) -> Result<(), PaintError> {
     // Each open scope contributes its clip or effect and the region
     // required by its children, including input beyond a filter's output.
     let mut layers = Vec::<PaintScope>::new();
@@ -830,7 +932,7 @@ pub(crate) fn paint_fragment_stream(
         let fragment = &fragments[index];
         let (input, images) = layers
             .last()
-            .map_or((output, output), |scope| (scope.input, scope.images));
+            .map_or((output, image_output), |scope| (scope.input, scope.images));
         let mut backend = None;
         let mut isolated_filter = None;
         if let PaintFragment::PushLayer { filters, clip, .. } = fragment

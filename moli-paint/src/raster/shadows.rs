@@ -17,7 +17,7 @@ use peniko::kurbo::{Affine, BezPath, Rect, Vec2};
 use peniko::{Blob, Color, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality};
 
 use self::blur::MaskBlur;
-use super::RasterPaintResources;
+use super::{MAX_HEIGHT, MAX_WIDTH, RasterPaintResources};
 use crate::PaintError;
 use crate::geometry::{
     device_transform, finite_nonnegative, finite_or_zero, normalize_radii, outset_radii, rect_path,
@@ -48,7 +48,14 @@ struct MaskAxis {
 }
 
 impl MaskAxis {
-    fn new(near: f64, far: f64, near_radius: f32, far_radius: f32, halo: usize) -> Option<Self> {
+    fn new(
+        near: f64,
+        far: f64,
+        near_radius: f32,
+        far_radius: f32,
+        halo: usize,
+        limit: u32,
+    ) -> Option<Self> {
         let near_phase = near - near.floor();
         let far_phase = far.ceil() - far;
         let first = (f64::from(near_radius) + near_phase).ceil() + (2 * halo) as f64;
@@ -56,7 +63,7 @@ impl MaskAxis {
         let full = far.ceil() - near.floor() + (2 * halo) as f64;
         let compact = first + 1.0 + last;
         let length = compact.min(full);
-        if !(1.0..=f64::from(u16::MAX)).contains(&length) {
+        if !(1.0..=f64::from(limit)).contains(&length) {
             return None;
         }
         // A small box has no invariant center column/row. Keep that axis at
@@ -251,6 +258,7 @@ impl ShadowGeometry {
             left,
             right,
             blur_x.radius(),
+            MAX_WIDTH,
         )?;
         let y = MaskAxis::new(
             self.mask.caster.y0,
@@ -258,6 +266,7 @@ impl ShadowGeometry {
             top,
             bottom,
             blur_y.radius(),
+            MAX_HEIGHT,
         )?;
         (x.length().checked_mul(y.length())? <= MAX_MASK_BYTES).then_some(MaskKey {
             radii: self.mask.radii,
