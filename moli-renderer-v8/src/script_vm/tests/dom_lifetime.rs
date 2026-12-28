@@ -114,7 +114,7 @@ fn collect_at_boundary(vm: &mut ScriptVm) {
                 crate::native_bridge::PageScriptHost::collect_detached_elements(
                     &vm._context_host,
                     isolate,
-                    usize::MAX,
+                    crate::native_bridge::DomGcTrigger::Explicit,
                     |isolate| {
                         if let Some(heap) = isolate.get_cpp_heap() {
                             // SAFETY: called only between turns in a standalone VM.

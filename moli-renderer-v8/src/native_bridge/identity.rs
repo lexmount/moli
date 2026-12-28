@@ -1095,6 +1095,14 @@ impl BridgeIdentityStore {
     }
 }
 
+/// Scheduled document maintenance can run between two inspector requests.
+/// Only the fallback store uses an explicit work budget.
+#[derive(Clone, Copy)]
+pub(crate) enum DomGcTrigger {
+    Explicit,
+    Scheduled { budget: usize },
+}
+
 #[cfg(test)]
 mod tests {
     use std::{cell::RefCell, mem::size_of, rc::Rc, sync::Arc};

@@ -159,12 +159,16 @@ impl PageScriptHost {
     pub(crate) fn collect_detached_elements<R>(
         host: &RefCell<Self>,
         isolate: &mut v8::Isolate,
-        budget: usize,
+        trigger: DomGcTrigger,
         collect: impl FnOnce(&mut v8::Isolate) -> R,
     ) -> R {
         if isolate.get_cpp_heap().is_some() {
-            return Self::collect_oilpan_nodes(host, isolate, collect);
+            return Self::collect_oilpan_nodes(host, isolate, trigger, collect);
         }
+        let budget = match trigger {
+            DomGcTrigger::Explicit => usize::MAX,
+            DomGcTrigger::Scheduled { budget } => budget,
+        };
         let pending = host.borrow().prepare_detached_elements(isolate, budget);
         // The batch holds only IDs, never a registry borrow or a local root.
         let result = collect(isolate);

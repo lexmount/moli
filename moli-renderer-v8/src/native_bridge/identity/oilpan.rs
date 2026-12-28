@@ -880,6 +880,80 @@ impl BridgeIdentityStore {
     }
 }
 
+// Keep the frame on the stack during collection small. cppgc conservatively
+// scans native stack slots, including unused spill space from a previous
+// script turn. Only the graph and scalar counters cross this boundary.
+struct PendingCollection {
+    graph: Box<Graph>,
+    writes: usize,
+    delayed: usize,
+    started: Instant,
+    before: Instant,
+}
+
+impl PendingCollection {
+    #[inline(never)]
+    fn prepare(host: &RefCell<PageScriptHost>, isolate: &mut v8::Isolate) -> Option<Self> {
+        let started = Instant::now();
+        let mut owner = host.borrow_mut();
+        if !owner.can_collect_detached_elements() {
+            return None;
+        }
+        owner.install_oilpan(isolate);
+        let mut graph = owner.bridge.identity.oilpan.take().unwrap();
+        let delayed = graph.reap(&mut owner);
+        let writes = graph.publish(&mut owner);
+        Some(Self {
+            graph,
+            writes,
+            delayed,
+            started,
+            before: Instant::now(),
+        })
+    }
+
+    #[inline(never)]
+    fn finish(self, host: &RefCell<PageScriptHost>, trigger: DomGcTrigger) {
+        let after = Instant::now();
+        let Self {
+            mut graph,
+            writes,
+            delayed,
+            started,
+            before,
+        } = self;
+        let mut owner = host.borrow_mut();
+        let dead = delayed + graph.reap(&mut owner);
+        if std::env::var_os("MOLI_DOM_GC_STATS").is_some() {
+            let elapsed = after.elapsed().as_micros();
+            let prefix = match trigger {
+                DomGcTrigger::Explicit => "DOM",
+                DomGcTrigger::Scheduled { .. } => "DOM_MAINTENANCE",
+            };
+            let mut arena = graph.arena.borrow_mut();
+            eprintln!(
+                "{prefix}_GC,{},{},{},{},{},{},{},{}",
+                owner.dom_host().dom().len(),
+                arena.allocated - arena.retired,
+                std::mem::take(&mut arena.bound),
+                dead,
+                arena.retired,
+                (before - started).as_micros(),
+                (after - before).as_micros(),
+                elapsed
+            );
+            eprintln!(
+                "{prefix}_ALLOC,{},{},{},{}",
+                arena.immediate,
+                arena.allocated,
+                writes,
+                arena.active_pages.len()
+            );
+        }
+        owner.bridge.identity.oilpan = Some(graph);
+    }
+}
+
 impl PageScriptHost {
     /// Read directly from a canonical wrapper while its V8 local roots the
     /// node. A proxy, foreign realm or unbound wrapper can still use the
@@ -1030,49 +1104,14 @@ impl PageScriptHost {
     pub(super) fn collect_oilpan_nodes<R>(
         host: &RefCell<Self>,
         isolate: &mut v8::Isolate,
+        trigger: DomGcTrigger,
         collect: impl FnOnce(&mut v8::Isolate) -> R,
     ) -> R {
-        let started = Instant::now();
-        let (mut graph, (writes, delayed)) = {
-            let mut owner = host.borrow_mut();
-            if !owner.can_collect_detached_elements() {
-                drop(owner);
-                return collect(isolate);
-            }
-            owner.install_oilpan(isolate);
-            let mut graph = owner.bridge.identity.oilpan.take().unwrap();
-            let delayed = graph.reap(&mut owner);
-            let writes = graph.publish(&mut owner);
-            (graph, (writes, delayed))
-        };
-        let before = Instant::now();
+        let pending = PendingCollection::prepare(host, isolate);
         let result = collect(isolate);
-        let after = Instant::now();
-        let mut owner = host.borrow_mut();
-        let dead = delayed + graph.reap(&mut owner);
-        if std::env::var_os("MOLI_DOM_GC_STATS").is_some() {
-            let elapsed = after.elapsed().as_micros();
-            let mut arena = graph.arena.borrow_mut();
-            eprintln!(
-                "DOM_GC,{},{},{},{},{},{},{},{}",
-                owner.dom_host().dom().len(),
-                arena.allocated - arena.retired,
-                std::mem::take(&mut arena.bound),
-                dead,
-                arena.retired,
-                (before - started).as_micros(),
-                (after - before).as_micros(),
-                elapsed
-            );
-            eprintln!(
-                "DOM_ALLOC,{},{},{},{}",
-                arena.immediate,
-                arena.allocated,
-                writes,
-                arena.active_pages.len()
-            );
+        if let Some(pending) = pending {
+            pending.finish(host, trigger);
         }
-        owner.bridge.identity.oilpan = Some(graph);
         result
     }
 

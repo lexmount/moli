@@ -78,8 +78,9 @@ async fn oilpan_queued_toggle_only_keeps_its_own_target_alive() {
     .unwrap();
     vm.collect_renderer_document_isolate_garbage().unwrap();
     assert_eq!(
-        vm.eval("!!targetRef.deref() && !otherRef.deref()").unwrap(),
-        "true"
+        vm.eval("JSON.stringify([!!targetRef.deref(), !!otherRef.deref()])")
+            .unwrap(),
+        "[true,false]"
     );
     assert!(
         vm.run_one_dom_manipulation_task_executor_turn(

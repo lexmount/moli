@@ -466,7 +466,7 @@ impl ScriptVm {
                 crate::native_bridge::PageScriptHost::collect_detached_elements(
                     &self._context_host,
                     isolate,
-                    usize::MAX,
+                    crate::native_bridge::DomGcTrigger::Explicit,
                     |isolate| {
                         isolate.memory_pressure_notification(v8::MemoryPressureLevel::Critical);
                         isolate.low_memory_notification();
@@ -491,7 +491,7 @@ impl ScriptVm {
                     crate::native_bridge::PageScriptHost::collect_detached_elements(
                         &self._context_host,
                         isolate,
-                        8192,
+                        crate::native_bridge::DomGcTrigger::Scheduled { budget: 8192 },
                         |isolate| {
                             if notify {
                                 isolate.memory_pressure_notification(
