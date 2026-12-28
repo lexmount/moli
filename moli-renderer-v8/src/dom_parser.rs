@@ -42,23 +42,23 @@ impl DetachedDocumentKind {
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "DOMParser.parseFromString")]
-struct DomParserParseFromStringArgs {
+struct DomParserParseFromStringArgs<'s> {
     #[webidl(required, with = dom_parser_source_arg)]
-    source: DomParserSource,
+    source: DomParserSource<'s>,
     #[webidl(required, converter = "enum")]
     mime: DomParserSupportedType,
 }
 
-enum DomParserSource {
+enum DomParserSource<'s> {
     TrustedHtml(String),
-    String(String),
+    String(v8::Local<'s, v8::String>),
 }
 
 fn dom_parser_source_arg<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
     index: i32,
-) -> Result<DomParserSource, webidl::WebIdlError> {
+) -> Result<DomParserSource<'s>, webidl::WebIdlError> {
     if args.length() <= index {
         return Err(webidl::WebIdlError::custom_message(
             "Failed to execute 'parseFromString' on 'DOMParser': 2 arguments required, but only 0 present.",
@@ -68,12 +68,14 @@ fn dom_parser_source_arg<'s>(
     if let Some(value) = crate::context_bootstrap::trusted_html_value_string(scope, value) {
         return Ok(DomParserSource::TrustedHtml(value));
     }
-    webidl::convert::<webidl::DomString>(
+    // Complete ToString before converting the MIME type. Keep the result in
+    // V8 until the Trusted Types check can consume it after both arguments.
+    webidl::convert::<v8::Local<v8::String>>(
         scope,
         value,
         webidl::Context::argument("DOMParser.parseFromString", (index + 1) as usize),
     )
-    .map(|value| DomParserSource::String(value.0))
+    .map(DomParserSource::String)
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -95,13 +97,10 @@ pub(super) fn dom_parser_parse_from_string_callback<'s>(
     };
     let source = match parsed.source {
         DomParserSource::TrustedHtml(source) => source,
-        DomParserSource::String(source) => {
+        DomParserSource::String(value) => {
             let requirements = context_host_ptr_from_global_bridge(scope)
                 .map(|host_ptr| unsafe { &*host_ptr }.trusted_types_for_script_requirements(scope))
                 .unwrap_or_default();
-            let Some(value) = crate::util::v8_string(scope, &source) else {
-                return;
-            };
             let Some(source) = crate::context_bootstrap::trusted_html_string_or_throw(
                 scope,
                 value.into(),

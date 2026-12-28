@@ -7,6 +7,21 @@ use crate::{
     is_nullish, property_result, symbol_property_result, throw_error, throw_type_error,
 };
 
+/// DOMString conversion for consumers that still need a JavaScript string.
+/// Perform ToString here so later argument conversions keep their Web IDL order.
+impl<'s> WebIdlConverter<'s> for v8::Local<'s, v8::String> {
+    type Options = StringOptions;
+
+    fn convert(
+        scope: &mut v8::PinScope<'s, '_>,
+        value: v8::Local<'s, v8::Value>,
+        context: Context,
+        options: &Self::Options,
+    ) -> Result<Self, WebIdlError> {
+        string_value(scope, value, context, options, "DOMString")
+    }
+}
+
 impl<'s> WebIdlConverter<'s> for DomString {
     type Options = StringOptions;
 
@@ -16,7 +31,7 @@ impl<'s> WebIdlConverter<'s> for DomString {
         context: Context,
         options: &Self::Options,
     ) -> Result<Self, WebIdlError> {
-        let text = string_value(scope, value, context, options, "DOMString")?;
+        let text = v8::Local::<v8::String>::convert(scope, value, context, options)?;
         Ok(Self(text.to_rust_string_lossy(scope)))
     }
 }
@@ -30,7 +45,7 @@ impl<'s> WebIdlConverter<'s> for DomString16 {
         context: Context,
         options: &Self::Options,
     ) -> Result<Self, WebIdlError> {
-        let text = string_value(scope, value, context, options, "DOMString")?;
+        let text = v8::Local::<v8::String>::convert(scope, value, context, options)?;
         let mut buffer = vec![0; text.length()];
         text.write_v2(scope, 0, &mut buffer, v8::WriteFlags::empty());
         Ok(Self(buffer))
