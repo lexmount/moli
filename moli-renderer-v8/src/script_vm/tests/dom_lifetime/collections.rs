@@ -1330,3 +1330,99 @@ fn oilpan_live_index_of_resolves_adoption_after_conversion_and_after_close() {
         assert_eq!(eval(&mut vm, "checkRetiredIndex()").unwrap(), "true");
     }
 }
+
+#[test]
+fn oilpan_live_child_positions_follow_moves_and_interleaved_reads() {
+    let mut vm = detached_vm();
+    let probe = r#"(() => {
+        const rows = Array.from({length: 6}, () => {
+            const root = document.createElement('section');
+            root.innerHTML = 't<i></i><!--gap--><b></b>'.repeat(16);
+            const all = [];
+            for (let child = root.firstChild; child; child = child.nextSibling) all.push(child);
+            return {root, nodes: root.childNodes, children: root.children,
+                    all, elements: all.filter(node => node.nodeType === 1)};
+        });
+        for (const indices of [[12, 13, 14, 15], [19, 18, 17, 16], [10, 26, 18, 27]]) {
+            for (const index of indices) {
+                for (const {nodes, children, all, elements} of rows) {
+                    if (children[index] !== elements[index] || nodes.item(index) !== all[index] ||
+                        children.item(index) !== elements[index] || nodes[index] !== all[index])
+                        return 'interleaved';
+                }
+            }
+        }
+        const [a, b] = rows;
+        const {root, nodes, children, all, elements} = a;
+        if (children[11] !== elements[11] || children[12] !== elements[12] ||
+            nodes[24] !== all[24] || nodes[23] !== all[23]) return 'mixed';
+        const item = children.item({valueOf() {
+            b.root.appendChild(elements[0]);
+            return 13;
+        }});
+        if (item !== elements[14] || nodes[24] !== all[25] || b.children[32] !== elements[0])
+            return 'moved during conversion';
+        const gap = Array.from({length: 17}, () => document.createComment('gap'));
+        elements[15].before(...gap);
+        if (children[13] !== elements[14] || children[14] !== elements[15] ||
+            children[13] !== elements[14]) return 'gap';
+        root.replaceChildren(...elements.slice(1).reverse());
+        if (nodes[13] !== elements[18] || children.item(14) !== elements[17])
+            return 'reordered';
+        root.replaceChildren();
+        if (children[15] !== undefined || nodes.item(14) !== null ||
+            13 in nodes || Object.getOwnPropertyDescriptor(children, '13'))
+            return 'empty';
+        return 'ok';
+    })()"#;
+    assert_eq!(vm.eval(probe).unwrap(), "ok");
+    let world = vm.create_isolated_world("child-positions", false).unwrap();
+    assert_eq!(vm.eval_in_isolated_context(world, probe).unwrap(), "ok");
+}
+
+#[test]
+fn oilpan_live_child_positions_do_not_retain_removed_members_or_dropped_lists() {
+    let mut vm = detached_vm();
+    let baseline = live_nodes(&vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                const owner = document.createElement('section');
+                owner.innerHTML = '<span></span>'.repeat(24);
+                const elements = owner.children;
+                const nodes = owner.childNodes;
+                const child = elements[13];
+                if (child !== nodes.item(13)) return false;
+                globalThis.positionRefs = [child, owner, elements, nodes].map(x => new WeakRef(x));
+                child.remove();
+                globalThis.heldList = elements;
+                return true;
+            })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    collect_at_boundary(&mut vm);
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                const [removed, owner, list, nodes] = positionRefs;
+                if (removed.deref() || owner.deref() !== heldList[12].parentNode ||
+                    list.deref() !== heldList || nodes.deref()[13] !== heldList[13])
+                    return false;
+                heldList = null;
+                return true;
+            })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    collect_at_boundary(&mut vm);
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval("positionRefs.every(ref => !ref.deref())").unwrap(),
+        "true"
+    );
+    assert_eq!(live_nodes(&vm), baseline);
+}
