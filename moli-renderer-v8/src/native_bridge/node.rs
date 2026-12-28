@@ -439,16 +439,16 @@ fn document_type_system_id_getter_function<'s>(
 }
 
 pub(super) fn element_name_for_owner_document(node: moli_dom::native::NodeRef<'_>) -> String {
-    if let Some(element) = node.value().as_element()
+    if let Some(element) = node.data().as_element()
         && let Some(owner) = node.owner_document()
         && !owner
-            .value()
+            .data()
             .as_document()
             .is_some_and(|d| d.is_html_document())
     {
         return element.qualified_name();
     }
-    node.value().node_name()
+    node.data().node_name()
 }
 
 pub(super) enum RelatedNode<'s> {
@@ -533,7 +533,7 @@ fn child_list_for_receiver<'s>(
         target,
         NodeAccess::General,
         |_, _, node, canonical| {
-            if kind == LiveCollectionQueryKind::Children && !node.value().can_have_children() {
+            if kind == LiveCollectionQueryKind::Children && !node.data().can_have_children() {
                 return None;
             }
             Some((node.id(), canonical.filter(|_| receiver == target)))
@@ -634,7 +634,7 @@ fn element_relation_getter<'s>(
     };
     let Some((runtime_ptr, target)) = node_backing_object(scope, args.this()).and_then(|target| {
         PageScriptHost::read_related_node(scope, args.this(), target, NodeAccess::General, |node| {
-            let kind = node.value().node_type();
+            let kind = node.data().node_type();
             let valid = if parent {
                 matches!(
                     kind,
@@ -718,7 +718,7 @@ fn parent_node_child_element_count_getter_function<'s>(
 ) {
     let Some((_, count)) = node_backing_object(scope, args.this()).and_then(|target| {
         PageScriptHost::read_node_target(scope, target, NodeAccess::General, |_, _, node, _| {
-            node.value()
+            node.data()
                 .can_have_children()
                 .then(|| node.element_children().count())
         })
