@@ -1,7 +1,7 @@
 use super::{ConstructorKind, ConstructorSpec};
 use crate::context_bootstrap::bridge_descriptor::node_bridge_descriptors;
 use crate::context_bootstrap::css_runtime::{
-    colors as css_colors, math as css_math, transforms as css_transforms,
+    colors as css_colors, math as css_math, parser as css_parser, transforms as css_transforms,
 };
 use crate::web_api_interfaces;
 
@@ -550,6 +550,12 @@ pub(in crate::context_bootstrap) const SHARED_TYPED_OM_SPECS: &[ConstructorSpec]
         interface: web_api_interfaces::StylePropertyMapReadOnly::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
     },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSParserValue::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    css_parser::BLOCK,
+    css_parser::FUNCTION,
     ConstructorSpec {
         interface: web_api_interfaces::CSSStyleValue::DESCRIPTOR,
         kind: ConstructorKind::Illegal,

@@ -211,6 +211,7 @@ pub(in crate::context_bootstrap) enum ConstructorKind {
     CssUnparsedValue,
     CssVariableReferenceValue,
     CssMath(style::typed_om::expression::MathOperator),
+    CssParser(crate::context_bootstrap::css_runtime::parser::Kind),
     CssTransformValue,
     CssTransform(crate::context_bootstrap::css_runtime::transforms::Kind),
     CssUnitValue,

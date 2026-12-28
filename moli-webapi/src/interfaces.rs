@@ -239,6 +239,9 @@ moli_webapi_declare::declare_web_api_catalog! {
     CSSOKLCH: CSSColorValue;
     CSSPageDescriptors: CSSStyleDeclaration;
     CSSPageRule: CSSGroupingRule;
+    CSSParserValue;
+    CSSParserBlock: CSSParserValue;
+    CSSParserFunction: CSSParserValue;
     CSSPropertyRule: CSSRule;
     CSSRGB: CSSColorValue;
     CSSRule;
