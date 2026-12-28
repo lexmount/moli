@@ -9666,6 +9666,7 @@ quirks/unitless-length/limited-quirks.html
 quirks/unitless-length/no-quirks.html
 quirks/unitless-length/quirks.html
 referrer-policy/generic/subresource-test/attr-referrer-invalid-value.html
+reporting/crashReport-test.html
 requestidlecallback/basic.html
 requestidlecallback/callback-exception.html
 requestidlecallback/callback-idle-periods.html
