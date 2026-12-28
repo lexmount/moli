@@ -31,7 +31,17 @@
       const form = document.createElement("form");
       form.target = "frame2";
       form.action = "resources/a-page.html";
+      let entries = 0;
+      form.addEventListener("formdata", () => entries++);
       form.submit();
+      const detachedEntries = entries;
+
+      document.body.appendChild(form);
+      form.submit();
+      test(function () {
+        assert_equals(detachedEntries, 0, "a detached form cannot submit");
+        assert_equals(entries, 1, "the connected form submits exactly once");
+      }, "Named targets require a connected form");
 
       document.body.setAttribute(
         "data-form-submit",
