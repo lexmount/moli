@@ -1464,3 +1464,89 @@ fn detached_snapshot_item_ignores_inherited_indices_and_backing_array_properties
     let world = vm.create_isolated_world("detached-item", false).unwrap();
     assert_eq!(vm.eval_in_isolated_context(world, check).unwrap(), "ok");
 }
+
+#[test]
+fn oilpan_fresh_child_holders_never_copy_a_previous_object_or_its_native_owner() {
+    for isolated in [false, true] {
+        let mut vm = detached_vm();
+        let world = isolated.then(|| vm.create_isolated_world("child-factory", false).unwrap());
+        let eval = |vm: &mut ScriptVm, source: &str| match world {
+            Some(world) => vm.eval_in_isolated_context(world, source),
+            None => vm.eval(source),
+        };
+        let create = r#"
+        (() => {
+          const elementPrototype = HTMLCollection.prototype;
+          const nodesPrototype = NodeList.prototype;
+          const probes = [];
+          function create(index) {
+            const owner = document.createElement('div');
+            owner.innerHTML = 't<i id="cell"></i><!--gap--><b></b>';
+            const elements = owner.children, nodes = owner.childNodes;
+            if (elements !== owner.children || nodes !== owner.childNodes ||
+                Object.getPrototypeOf(elements) !== elementPrototype ||
+                Object.getPrototypeOf(nodes) !== nodesPrototype ||
+                Object.hasOwn(elements,'marker') || Object.hasOwn(nodes,'marker') ||
+                Object.hasOwn(elements,'length') || Object.hasOwn(nodes,'length') ||
+                elements.length !== 2 || nodes.length !== 4 ||
+                elements.namedItem('cell') !== elements[0] ||
+                nodes.item(1) !== elements[0] || elements.item(1) !== nodes[3] ||
+                Object.getOwnPropertyDescriptor(elements,'1').value !== nodes[3] ||
+                Array.prototype.indexOf.call(nodes,elements[1]) !== 3)
+              throw Error('wrong private view ' + index);
+            elements.marker = index;
+            nodes.marker = index + 100;
+            probes.push([owner,elements,nodes,elements[1]].map(x => new WeakRef(x)));
+            return {owner,elements,nodes};
+          }
+          for(let i=0;i<6;++i) {
+            const {owner,elements,nodes} = create(i);
+            if (i < 2) {
+              Object.setPrototypeOf(elements, Object.create(elementPrototype));
+              Object.setPrototypeOf(nodes, Object.create(nodesPrototype));
+              Object.defineProperty(elements, 'length', {value:0});
+              Object.defineProperty(nodes, 'length', {value:0});
+            }
+            if(i===2)globalThis.keepChildList = nodes;
+            if(i===3) {
+              owner.replaceChildren();
+              if (elements[0] !== undefined || nodes.item(0) !== null) return 'stale';
+            }
+          }
+          globalThis.childListProbes = probes;
+          return 'ok';
+        })()
+        "#;
+        let release = r#"
+        (() => {
+          for (const [i,row] of childListProbes.entries()) {
+            if (i===2) {
+              const [owner, elements, nodes, last] = row.map(ref => ref.deref());
+              if (!owner || owner.childNodes !== keepChildList || nodes !== keepChildList ||
+                  owner.children !== elements || elements.marker !== 2 || nodes.marker !== 102 ||
+                  last !== nodes[3] || last !== elements[1]) return 'lost';
+              owner.appendChild(document.createElement('strong'));
+              if (elements[2] !== nodes[4]) return 'change';
+            } else if (row.some(ref => ref.deref())) return 'unexpected ' + i;
+          }
+          globalThis.keepChildList = null;
+          return 'ok';
+        })()
+        "#;
+        assert_eq!(eval(&mut vm, create).unwrap(), "ok");
+        collect_at_boundary(&mut vm);
+        collect_at_boundary(&mut vm);
+        assert_eq!(eval(&mut vm, release).unwrap(), "ok", "isolated={isolated}");
+        collect_at_boundary(&mut vm);
+        collect_at_boundary(&mut vm);
+        assert_eq!(
+            eval(
+                &mut vm,
+                "childListProbes.every(row => row.every(ref => !ref.deref()))"
+            )
+            .unwrap(),
+            "true",
+            "isolated={isolated}"
+        );
+    }
+}

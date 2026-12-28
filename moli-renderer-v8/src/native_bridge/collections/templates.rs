@@ -4,6 +4,10 @@ use std::cell::OnceCell;
 use std::rc::Rc;
 
 unsafe extern "C" {
+    fn moli_clone_node_wrapper(
+        isolate: v8::UnsafeRawIsolatePtr,
+        boilerplate: &v8::Object,
+    ) -> v8::SealedLocal<v8::Object>;
     fn moli_install_child_list_handlers(
         template: &v8::ObjectTemplate,
         getter: v8::IndexedPropertyGetterCallback,
@@ -86,8 +90,8 @@ pub(in crate::native_bridge) fn build_live_collection_wrapper_template<'s, 'i>(
 struct PrimaryChildTemplates {
     children: WebApiObjectTemplate,
     child_nodes: WebApiObjectTemplate,
-    linked_children: OnceCell<Rc<LinkedTemplate>>,
-    linked_child_nodes: OnceCell<Rc<LinkedTemplate>>,
+    linked_children: OnceCell<LinkedTemplate>,
+    linked_child_nodes: OnceCell<LinkedTemplate>,
 }
 
 // An independent constructor installs the trusted prototype at allocation.
@@ -100,13 +104,15 @@ struct LinkedTemplate {
 
 #[derive(Default)]
 struct RealmChildTemplates {
-    children: OnceCell<Rc<LinkedTemplate>>,
-    child_nodes: OnceCell<Rc<LinkedTemplate>>,
+    // A number is published only after this context owns its boilerplate.
+    // Neither the isolate nor a Rust Global keeps this realm alive.
+    children: OnceCell<i32>,
+    child_nodes: OnceCell<i32>,
 }
 
 /// Link each private constructor only after the first wrapper has safely
 /// materialized its public prototype outside all native borrows. The
-/// per-realm slots point to isolate templates, never to JS instances.
+/// context itself retains each unbound object, including its prototype.
 pub(super) fn link_primary_child_template(scope: &mut v8::PinScope<'_, '_>, kind: CollectionKind) {
     let context = scope.get_current_context();
     let realm = context
@@ -120,16 +126,18 @@ pub(super) fn link_primary_child_template(scope: &mut v8::PinScope<'_, '_>, kind
         .get_slot::<Rc<PrimaryChildTemplates>>()
         .unwrap()
         .clone();
-    let (ready, shared, interface) = match kind {
+    let (ready, shared, interface, slot) = match kind {
         CollectionKind::HtmlCollection => (
             &realm.children,
             &templates.linked_children,
             web_api_interfaces::HTMLCollection::DESCRIPTOR,
+            moli_v8_util::context_slots::PRIMARY_CHILDREN_TEMPLATE,
         ),
         CollectionKind::NodeList => (
             &realm.child_nodes,
             &templates.linked_child_nodes,
             web_api_interfaces::NodeList::DESCRIPTOR,
+            moli_v8_util::context_slots::PRIMARY_CHILD_NODES_TEMPLATE,
         ),
         _ => unreachable!("only fixed child lists have a private prototype binding"),
     };
@@ -149,10 +157,10 @@ pub(super) fn link_primary_child_template(scope: &mut v8::PinScope<'_, '_>, kind
         // retain the runtime External in field zero.
         moli_webapi_declare::register_web_api_type_field(scope, constructor)
             .expect("one private constructor per child-list interface");
-        Rc::new(LinkedTemplate {
+        LinkedTemplate {
             constructor: v8::Global::new(scope, constructor),
             objects: WebApiObjectTemplate::new(v8::Global::new(scope, template), interface),
-        })
+        }
     });
     let constructor = v8::Local::new(scope, &linked.constructor)
         .get_function(scope)
@@ -165,7 +173,16 @@ pub(super) fn link_primary_child_template(scope: &mut v8::PinScope<'_, '_>, kind
         constructor.define_property(scope, key.into(), &property),
         Some(true)
     );
-    assert!(ready.set(linked.clone()).is_ok());
+    // Only the immutable Web IDL type is initialized. This object never
+    // receives a child-list binding, a JS expando or a live owner. Keep
+    // the first, already bound holder separate from this private source.
+    let source = linked
+        .objects
+        .new_instance(scope)
+        .expect("unbound child holder");
+    assert!(source.is_api_wrapper());
+    context.set_embedder_data(slot, source.into());
+    assert!(ready.set(slot).is_ok());
 }
 
 /// # Safety
@@ -179,19 +196,24 @@ pub(in crate::native_bridge) unsafe fn new_primary_child_holder<'s>(
 ) -> (v8::Local<'s, v8::Object>, bool) {
     debug_assert_eq!(context, scope.get_current_context());
     if let Some(realm) = context.get_slot::<RealmChildTemplates>() {
-        let linked = match kind {
+        let ready = match kind {
             LiveCollectionQueryKind::Children => realm.children.get(),
             LiveCollectionQueryKind::ChildNodes => realm.child_nodes.get(),
             _ => unreachable!("only fixed children use this holder"),
         };
-        if let Some(linked) = linked {
-            return (
-                linked
-                    .objects
-                    .new_instance(scope)
-                    .expect("linked child holder"),
-                true,
-            );
+        if let Some(&slot) = ready {
+            let value = context
+                .get_embedder_data(scope, slot)
+                .expect("initialized child template");
+            let source =
+                v8::Local::<v8::Object>::try_from(value).expect("child template is an object");
+            // SAFETY: The active context owns this unbound API object.
+            // Its indexed and named handlers live on the immutable map.
+            // The new object stays private until its own CHILD_LIST_TAG
+            // and isolate marker have both been installed by the caller.
+            let isolate = unsafe { scope.as_raw_isolate_ptr() };
+            let holder = unsafe { scope.unseal(moli_clone_node_wrapper(isolate, &source)) };
+            return (holder, true);
         }
     }
     let templates = if let Some(slot) = scope.get_slot::<Rc<PrimaryChildTemplates>>() {
