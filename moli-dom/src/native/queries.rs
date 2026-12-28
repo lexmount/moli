@@ -284,8 +284,8 @@ impl NativeDom {
         mut predicate: impl FnMut(&Element, NativeNodeId) -> bool,
     ) -> Vec<NativeNodeId> {
         let mut out = Vec::new();
-        for node in self.light_subtree_nodes(root, include_root) {
-            if let Some(element) = node.as_element()
+        for node in self.light_subtree_refs(root, include_root) {
+            if let Some(element) = node.data().as_element()
                 && predicate(element, node.id())
             {
                 out.push(node.id());

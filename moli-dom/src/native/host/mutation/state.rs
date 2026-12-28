@@ -58,12 +58,12 @@ impl DomHost {
         for root in self.dom.root_refs(roots) {
             for node in std::iter::once(root).chain(root.descendants()) {
                 if moving {
-                    snapshot.relink.observe(node.value());
+                    snapshot.relink.observe(node);
                 }
-                let handle = node.id();
-                let Some(element) = node.value().as_element() else {
+                let Some(element) = node.data().as_element() else {
                     continue;
                 };
+                let handle = node.id();
                 if let Some(context) = removal.as_deref_mut() {
                     self.record_removal_context(context, handle, element);
                 }
@@ -1289,9 +1289,9 @@ impl DomHost {
         // no worklist and resolve their root just once.
         let scripts: Vec<_> = self
             .dom
-            .light_subtree_nodes(root, true)
+            .light_subtree_refs(root, true)
             .filter_map(|node| {
-                let element = node.as_element()?;
+                let element = node.data().as_element()?;
                 (element.is_script_element() && element.script_already_started() != already_started)
                     .then_some(node.id())
             })

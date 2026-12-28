@@ -72,6 +72,18 @@ impl<'dom> NodeRef<'dom> {
         }
     }
 
+    /// Compare the metadata a move would install without publishing
+    /// stable handles for nodes that need no writes.
+    pub(super) fn has_tree_state(self, owner: Option<Id>, connected: bool, in_tree: bool) -> bool {
+        let flags = self.flags();
+        flags.connected() == connected
+            && flags.in_document_tree() == in_tree
+            && match self.0 {
+                Location::Local(_, node) => node.owner_document() == owner,
+                Location::Heap(_) => self.owner_document().map(Self::id) == owner,
+            }
+    }
+
     #[inline]
     pub fn is_element(self) -> bool {
         self.data().as_element().is_some()
@@ -301,6 +313,19 @@ impl NativeDom {
         Walk::Local(std::iter::successors(first, move |id| {
             self.nodes.get_local(id.index())?.link(step)
         }))
+    }
+
+    pub(super) fn light_subtree_refs(
+        &self,
+        root: Id,
+        include_root: bool,
+    ) -> impl Iterator<Item = NodeRef<'_>> {
+        self.node_ref(root).into_iter().flat_map(move |root| {
+            include_root
+                .then_some(root)
+                .into_iter()
+                .chain(root.descendants())
+        })
     }
 
     pub(super) fn light_subtree_nodes(

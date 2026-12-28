@@ -121,7 +121,11 @@ impl DocumentRuntime {
         request_initiator_type: crate::types::SubresourceRequestInitiatorType,
     ) {
         if let [root] = roots
-            && self.dom_host.first_child(*root).is_none()
+            && self
+                .dom_host
+                .node_ref(*root)
+                .and_then(NodeRef::first_child)
+                .is_none()
         {
             if self
                 .dom_host
@@ -142,7 +146,7 @@ impl DocumentRuntime {
         let images: Vec<_> = self
             .insertion_nodes(roots)
             .filter(|node| {
-                node.value()
+                node.data()
                     .as_element()
                     .is_some_and(|element| element.is_image_resource_element())
             })
@@ -162,40 +166,41 @@ impl DocumentRuntime {
         let mut plan = InsertionSubtreePlan::default();
         let inspect_shadow_uses = self.dom_host.has_svg_use_candidates();
         for node in self.insertion_nodes(roots) {
-            let handle = node.id();
             plan.node_count += 1;
-            if let Some(element) = node.value().as_element() {
-                plan.details.observe_element(handle, element);
-                plan.may_have_frame_owners |=
-                    PageScriptHost::is_child_browsing_context_host_node(node.value());
-                if element.is_svg_element("use") && element.svg_href().is_some() {
-                    plan.svg_uses.push(handle);
+            let Some(element) = node.data().as_element() else {
+                continue;
+            };
+            let handle = node.id();
+            plan.details.observe_element(handle, element);
+            plan.may_have_frame_owners |=
+                PageScriptHost::is_child_browsing_context_host_element(element);
+            if element.is_svg_element("use") && element.svg_href().is_some() {
+                plan.svg_uses.push(handle);
+            }
+            if element.is_image_resource_element() {
+                plan.may_have_images = true;
+            }
+            match element.local_name() {
+                "img" => {
+                    plan.may_have_image_relevant_picture_source = true;
                 }
-                if element.is_image_resource_element() {
-                    plan.may_have_images = true;
+                "source" => {
+                    plan.may_have_image_relevant_picture_source = true;
+                    plan.may_have_media_sources = true;
                 }
-                match element.local_name() {
-                    "img" => {
-                        plan.may_have_image_relevant_picture_source = true;
-                    }
-                    "source" => {
-                        plan.may_have_image_relevant_picture_source = true;
-                        plan.may_have_media_sources = true;
-                    }
-                    "audio" | "video" => {
-                        plan.may_have_lazy_media = true;
-                    }
-                    "track" => {
-                        plan.may_have_text_tracks = true;
-                    }
-                    "option" => {
-                        plan.may_have_options = true;
-                    }
-                    _ => {}
+                "audio" | "video" => {
+                    plan.may_have_lazy_media = true;
                 }
-                if element.attribute("nonce").is_some() {
-                    plan.may_have_nonce = true;
+                "track" => {
+                    plan.may_have_text_tracks = true;
                 }
+                "option" => {
+                    plan.may_have_options = true;
+                }
+                _ => {}
+            }
+            if element.attribute("nonce").is_some() {
+                plan.may_have_nonce = true;
             }
             if inspect_shadow_uses
                 && let Some(shadow) = self.dom_host.author_shadow_root_handle(handle)
@@ -204,7 +209,7 @@ impl DocumentRuntime {
                     self.dom_host
                         .shadow_including_subtree_refs(shadow)
                         .filter(|node| {
-                            node.value().as_element().is_some_and(|element| {
+                            node.data().as_element().is_some_and(|element| {
                                 element.is_svg_element("use") && element.svg_href().is_some()
                             })
                         })
@@ -341,14 +346,14 @@ impl DocumentRuntime {
     ) {
         let mut media = Vec::new();
         for node in self.insertion_nodes(roots) {
-            let Some(element) = node.value().as_element() else {
+            let Some(element) = node.data().as_element() else {
                 continue;
             };
             if element.is_html_element("audio") || element.is_html_element("video") {
                 push_unique_handle(&mut media, node.id());
             } else if element.is_html_element("source")
                 && let Some(parent) = node.parent()
-                && parent.value().as_element().is_some_and(|element| {
+                && parent.data().as_element().is_some_and(|element| {
                     (element.is_html_element("audio") || element.is_html_element("video"))
                         && !element.has_attribute("src")
                         && element.media_network_state() == 0
@@ -424,7 +429,11 @@ impl DocumentRuntime {
         roots: &[DomHandle],
     ) {
         if let [root] = roots
-            && self.dom_host.first_child(*root).is_none()
+            && self
+                .dom_host
+                .node_ref(*root)
+                .and_then(NodeRef::first_child)
+                .is_none()
         {
             if self.dom_host.is_html_element_named(*root, "track") {
                 crate::native_bridge::element::queue_default_text_track_mode_if_needed(
@@ -438,7 +447,11 @@ impl DocumentRuntime {
         }
         let tracks: Vec<_> = self
             .insertion_nodes(roots)
-            .filter(|node| node.value().is_html_element_named("track"))
+            .filter(|node| {
+                node.data()
+                    .as_element()
+                    .is_some_and(|element| element.is_html_element("track"))
+            })
             .map(NodeRef::id)
             .collect();
         for track in tracks {

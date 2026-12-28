@@ -226,7 +226,7 @@ fn manifest_link_attribute_changed(
 
 fn subtree_contains_manifest_link(root: NodeRef<'_>) -> bool {
     std::iter::once(root).chain(root.descendants()).any(|node| {
-        node.value()
+        node.data()
             .as_element()
             .filter(|element| element.local_name().eq_ignore_ascii_case("link"))
             .and_then(|element| element.attribute("rel"))

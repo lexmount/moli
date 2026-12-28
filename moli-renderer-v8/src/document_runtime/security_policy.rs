@@ -314,30 +314,31 @@ impl DocumentRuntime {
                 stylesheet_owners.push(owner);
             }
         }
-        let mut stack = Vec::new();
-        for &root in connected_roots {
-            stack.push(root);
-            while let Some(handle) = stack.pop() {
-                if self.dom_host.node(handle).is_some_and(Node::is_element) {
-                    self.admit_inline_style_attribute(host_ptr, handle);
-                    if (self.dom_host.is_inline_style_sheet_owner(handle)
-                        || self.dom_host.is_html_element_named(handle, "link"))
-                        && !stylesheet_owners.contains(&handle)
-                    {
-                        stylesheet_owners.push(handle);
-                    }
-                }
-                if let Some(shadow_root) = self.dom_host.shadow_root_handle(handle) {
-                    stack.push(shadow_root);
-                }
-                let mut child = self.dom_host.first_child(handle);
-                while let Some(current) = child {
-                    stack.push(current);
-                    child = self.dom_host.next_sibling(current);
-                }
+        // Inspect pending attributes by reference. Admission can mutate the
+        // attribute, so perform it only after the borrowed walk has ended.
+        let mut pending_attributes = Vec::new();
+        for node in self
+            .dom_host
+            .shadow_including_subtrees_last_child_first(connected_roots)
+        {
+            let Some(element) = node.data().as_element() else {
+                continue;
+            };
+            if element
+                .find_attribute("style")
+                .is_some_and(moli_dom::native::Attribute::style_needs_admission)
+            {
+                pending_attributes.push(node.id());
+            }
+            if (element.is_inline_style_element() || element.is_html_element("link"))
+                && !stylesheet_owners.contains(&node.id())
+            {
+                stylesheet_owners.push(node.id());
             }
         }
-
+        for handle in pending_attributes {
+            self.admit_inline_style_attribute(host_ptr, handle);
+        }
         for owner in stylesheet_owners {
             if self.dom_host.is_inline_style_sheet_owner(owner) {
                 self.apply_inline_style_element_csp_check(host_ptr, owner);
@@ -1846,7 +1847,10 @@ impl DocumentRuntime {
 
     pub(crate) fn process_connected_meta_content_security_policies(&self, roots: &[DomHandle]) {
         for node in self.dom_host.light_subtrees_last_child_first(roots) {
-            if node.value().is_html_element_named("meta")
+            if node
+                .data()
+                .as_element()
+                .is_some_and(|element| element.is_html_element("meta"))
                 && let Some(document) = node.owner_document()
             {
                 self.process_meta_content_security_policy_node(document.id(), node);
@@ -1882,7 +1886,7 @@ impl DocumentRuntime {
             return;
         }
         let policy = {
-            let Some(element) = node.value().as_element() else {
+            let Some(element) = node.data().as_element() else {
                 return;
             };
             if element.namespace() != "http://www.w3.org/1999/xhtml"

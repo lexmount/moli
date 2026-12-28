@@ -17,7 +17,10 @@ enum ChildFrameOwnerElementKind {
 
 impl ChildFrameOwnerElementKind {
     fn from_node(node: &Node) -> Option<Self> {
-        let element = node.as_element()?;
+        Self::from_element(node.as_element()?)
+    }
+
+    fn from_element(element: &crate::dom::native::Element) -> Option<Self> {
         let kind = match element.local_name() {
             "iframe" => Self::Iframe,
             "frame" => Self::Frame,
@@ -61,8 +64,10 @@ impl PageScriptHost {
         self.child_frame_owner_element_kind(handle).is_some()
     }
 
-    pub(crate) fn is_child_browsing_context_host_node(node: &Node) -> bool {
-        ChildFrameOwnerElementKind::from_node(node).is_some()
+    pub(crate) fn is_child_browsing_context_host_element(
+        element: &crate::dom::native::Element,
+    ) -> bool {
+        ChildFrameOwnerElementKind::from_element(element).is_some()
     }
 
     pub(super) fn embedded_document_owner_is_undisplayed(&self, handle: DomHandle) -> bool {
@@ -304,7 +309,8 @@ impl PageScriptHost {
             self.dom_host()
                 .shadow_including_subtree_refs(root)
                 .filter_map(|node| {
-                    ChildFrameOwnerElementKind::from_node(node.value()).map(|_| node.id())
+                    ChildFrameOwnerElementKind::from_element(node.data().as_element()?)
+                        .map(|_| node.id())
                 }),
         );
     }
