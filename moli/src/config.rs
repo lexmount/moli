@@ -269,28 +269,17 @@ fn apply_common_args(config: &mut AppConfig, common: &CommonArgs) -> Result<()> 
         .browser
         .set_scrollbars_hidden(layout_policy.uses_real_layout() && !common.scrollbars);
     config.fetch.cookie_files = common.cookie_file.clone();
-    if !common.allow_private_hosts.is_empty() {
-        if !common.block_private_networks {
-            bail!("--allow-private-host requires --block-private-networks");
-        }
-        let hosts = common
-            .allow_private_hosts
-            .iter()
-            .map(|raw| {
-                let name = raw.trim();
-                if name.contains(['*', '%']) {
-                    bail!("invalid --allow-private-host entry `{name}`: expected an exact host");
-                }
-                url::Host::parse(name)
-                    .with_context(|| format!("invalid --allow-private-host entry `{name}`"))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        config.browser.fetch_mut().set_allowed_private_hosts(hosts);
-    }
+    let exceptions = &common.private_network_exceptions;
     config.browser.fetch_mut().set_network_blocking(
-        common.block_private_networks,
+        common.block_private_networks || !exceptions.is_empty(),
         parse_block_cidrs(common.block_cidrs.as_deref())?,
     );
+    if !exceptions.is_empty() {
+        config
+            .browser
+            .fetch_mut()
+            .set_allowed_private_hosts(exceptions.clone());
+    }
     config
         .browser
         .fetch_mut()
