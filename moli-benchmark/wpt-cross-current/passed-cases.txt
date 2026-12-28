@@ -9209,6 +9209,7 @@ navigation-api/navigate-event/navigate-form.html
 navigation-api/navigate-event/navigate-history-back-after-fragment.html
 navigation-api/navigate-event/navigate-history-back-after-pushState.html
 navigation-api/navigate-event/navigate-history-back-cross-document.html
+navigation-api/navigate-event/navigate-history-back-noop.html
 navigation-api/navigate-event/navigate-history-go-0.html
 navigation-api/navigate-event/navigate-history-pushState.html
 navigation-api/navigate-event/navigate-history-replaceState.html
