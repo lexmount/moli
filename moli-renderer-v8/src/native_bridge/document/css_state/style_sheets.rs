@@ -3,10 +3,8 @@ use crate::{
     context_bootstrap::set_style_sheet_list_contents,
     document_runtime::DomHandle,
     dom::native::DomHost,
-    native_bridge::document::detached_native_object_for_handle,
-    util::{
-        context_host_ptr_from_global_bridge, node_wrapper_from_handle, object_property_as_object,
-    },
+    native_bridge::wrapped_handle_value,
+    util::{context_host_ptr_from_global_bridge, object_property_as_object},
 };
 
 pub(super) fn sync_document_style_sheets<'s>(
@@ -17,7 +15,7 @@ pub(super) fn sync_document_style_sheets<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let list = object_property_as_object(scope, holder, STYLE_SHEETS_SLOT)?;
     let mut sheets = Vec::new();
-    let document_is_connected = dom_host.is_connected(handle);
+    let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
 
     let candidates = dom_host.stylesheet_candidate_handles_for_tree_scope(handle);
     for sheet_handle in candidates.iter().copied() {
@@ -30,14 +28,10 @@ pub(super) fn sync_document_style_sheets<'s>(
         if !crate::style_engine::stylesheet_owner_type_is_supported(element) {
             continue;
         }
-        let wrapper = if document_is_connected {
-            node_wrapper_from_handle(scope, sheet_handle)
-        } else {
-            context_host_ptr_from_global_bridge(scope).and_then(|runtime_ptr| {
-                detached_native_object_for_handle(scope, runtime_ptr, sheet_handle)
-            })
-        };
-        let Some(wrapper) = wrapper else {
+        // Adoption keeps the public wrapper, even when the document changes.
+        let Some(wrapper) = wrapped_handle_value(scope, runtime_ptr, sheet_handle)
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        else {
             continue;
         };
         if element.local_name() == "link"

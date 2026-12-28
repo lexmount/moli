@@ -98,13 +98,8 @@ pub(crate) fn style_sheet_for_element<'s>(
         )
         .map(|handle| (runtime_ptr, handle))
     });
-    let (runtime_ptr, handle, detached_owner) = if let Some((runtime_ptr, handle)) = detached_owner
-    {
-        (runtime_ptr, handle, true)
-    } else {
-        let (runtime_ptr, handle) = node_runtime_and_handle_from_object(scope, receiver).ok()?;
-        (runtime_ptr, handle, false)
-    };
+    let (runtime_ptr, handle) =
+        detached_owner.or_else(|| node_runtime_and_handle_from_object(scope, receiver).ok())?;
     let runtime = unsafe { &mut *runtime_ptr };
     let node = runtime.dom_host().node(handle)?;
     if let Some(processing_instruction) = node.as_processing_instruction() {
@@ -128,12 +123,11 @@ pub(crate) fn style_sheet_for_element<'s>(
     {
         return None;
     }
-    let owner_is_connected = if detached_owner {
-        crate::native_bridge::document::detached_node_is_connected(scope, receiver)
-    } else {
-        runtime.dom_host().is_connected(handle)
-    };
-    if !owner_is_connected {
+    // Adoption preserves the element wrapper. Check the current tree even
+    // when a regular Window-created element moved into a windowless Document.
+    if !runtime.dom_host().is_connected(handle)
+        && !runtime.dom_host().is_connected_to_document(handle)
+    {
         return None;
     }
     if is_style && runtime.owner_style_sheet_source(handle).is_none() {
