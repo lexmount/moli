@@ -231,8 +231,8 @@ impl DomHost {
 
     /// A cleared weak ID no longer has an element to read for its index keys.
     /// Rebuild lazy indexes on demand instead of dereferencing dead records.
-    pub fn reap_oilpan_nodes(&mut self, handles: &[DomHandle]) {
-        if !handles.is_empty() {
+    pub fn reap_oilpan_nodes(&mut self, dead: &super::super::oilpan::RetiredNodes) {
+        if !dead.is_empty() {
             *self.id_index.get_mut() = None;
             *self.name_index.get_mut() = None;
             *self.element_query_index.get_mut() = Default::default();
@@ -244,16 +244,15 @@ impl DomHost {
             if !assignments.is_empty() {
                 // Manual assignments are weak. A slot only exposes assigned
                 // nodes that are still children of its shadow host.
-                let dead: HashSet<_> = handles.iter().copied().collect();
                 assignments.retain(|slot, children| {
-                    if dead.contains(slot) {
+                    if dead.contains(*slot) {
                         return false;
                     }
-                    children.retain(|child| !dead.contains(child));
+                    children.retain(|child| !dead.contains(*child));
                     !children.is_empty()
                 });
             }
-            self.dom.retire_private_nodes(handles);
+            self.dom.reap_oilpan_nodes(dead);
         }
     }
 
