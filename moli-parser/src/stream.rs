@@ -855,6 +855,14 @@ impl HtmlTreeSinkStream {
         self.finish_dom_host_with_discovery_signals().0
     }
 
+    pub(super) fn finish_with_closed_scripts(self) -> (DomHost, Vec<NativeNodeId>) {
+        // Finish the tokenizer first. Its final feed can still close a
+        // script. The sink also reports SVG end tags and self-closing tags.
+        let mut target = self.parser.finish();
+        let scripts = target.drain_ready_parser_scripts();
+        (target.finish_dom_host(), scripts)
+    }
+
     pub(super) fn finish_dom_host_with_discovery_signals(
         self,
     ) -> (DomHost, ParserFinishDiscoverySignals) {

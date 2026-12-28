@@ -726,3 +726,42 @@ fn html_parser_materializes_the_same_element_interface_for_small_and_large_trees
         "true"
     );
 }
+
+#[test]
+fn windowless_parser_preserves_script_start_state_after_clone_and_adoption() {
+    let mut vm = detached_vm();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        globalThis.executions = 0;
+        const parser = new DOMParser();
+        const changes = [];
+        for (const parse of [
+            html => parser.parseFromString(html, "text/html"),
+            html => Document.parseHTMLUnsafe(html),
+        ]) {
+            const d = parse("<body><script>/* classic */</script>" +
+                "<script src=''></script><script></script>" +
+                "<script type='application/json'>{}</script>" +
+                "<template><script>/* inert */</script></template>");
+            const scripts = Array.from(d.getElementsByTagName("script"));
+            const classic = scripts[0];
+            for (const el of [classic.cloneNode(true), document.importNode(classic, true),
+                    ...scripts, d.body.lastChild.content.firstChild, d.createElement("script")]) {
+                el.remove();
+                el.removeAttribute("src");
+                el.type = "text/javascript";
+                el.textContent = "globalThis.executions++";
+                const before = executions;
+                document.body.appendChild(el);
+                changes.push(executions - before);
+                el.remove();
+            }
+        }
+        return changes.join();
+    })()"#
+        )
+        .unwrap(),
+        "0,0,0,0,1,1,1,1,0,0,0,0,1,1,1,1"
+    );
+}

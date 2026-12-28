@@ -36,6 +36,7 @@ use super::{
 };
 
 mod fragment;
+mod inert;
 mod pending_text;
 use pending_text::PendingText;
 

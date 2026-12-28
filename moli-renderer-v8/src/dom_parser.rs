@@ -367,8 +367,7 @@ pub(crate) fn parse_detached_html_document_from_source<'s>(
     document_url: Url,
     source: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let parsed = HtmlParser::with_scripting_enabled(false)
-        .parse_dom_host_without_declarative_shadow_roots(document_url, source);
+    let parsed = HtmlParser::parse_windowless_html(document_url, source, false);
     build_detached_document_object_from_dom_host(scope, parsed)
 }
 
@@ -377,7 +376,7 @@ pub(crate) fn parse_detached_html_document_from_source_with_declarative_shadow_r
     document_url: Url,
     source: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let parsed = HtmlParser::with_scripting_enabled(false).parse_dom_host(document_url, source);
+    let parsed = HtmlParser::parse_windowless_html(document_url, source, true);
     build_detached_document_object_from_dom_host(scope, parsed)
 }
 
