@@ -5449,3 +5449,114 @@ fn exec_command_insert_paragraph_wraps_inline_styled_paragraphs_in_divs() {
 "#).expect("a split inline paragraph should get a block wrapper");
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn design_mode_deletion_beside_the_body_leaves_it_connected() {
+    let mut vm = new_parsed_test_vm(
+        "https://design-mode-body-edge.test/",
+        "<!doctype html><body><p>unchanged</p></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+    const root = document.documentElement;
+    const body = document.body;
+    const index = Array.from(root.childNodes).indexOf(body);
+    document.designMode = "on";
+    let inputs = 0;
+    document.addEventListener("input", () => ++inputs);
+    for (const [command, offset] of [["delete", index + 1], ["forwardDelete", index]]) {
+        getSelection().collapse(root, offset);
+        document.execCommand(command);
+        if (document.body !== body || body.innerHTML !== "<p>unchanged</p>" || inputs)
+            return command + " " + root.innerHTML + " inputs " + inputs;
+    }
+    return "ok";
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn exec_command_insert_paragraph_preserves_explicit_and_adjacent_empty_blocks() {
+    let mut vm = new_parsed_test_vm(
+        "https://explicit-paragraphs.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  document.execCommand("defaultParagraphSeparator", false, "p");
+  function split(html) {
+    host.innerHTML = html;
+    host.focus();
+    const first = host.firstChild;
+    const text = first.firstChild;
+    getSelection().setBaseAndExtent(text, 0, text, 3);
+    return document.execCommand("insertParagraph") && first.isConnected && host.innerHTML;
+  }
+  for (const html of ["<table><tr><td>abc</td></tr></table>", "abc<img>"]) {
+    host.innerHTML = html;
+    host.focus();
+    getSelection().selectAllChildren(host);
+    if (!document.execCommand("insertParagraph") || host.innerHTML !== "<p><br></p><p><br></p>")
+      return html + ": " + host.innerHTML;
+  }
+  for (const command of ["delete", "forwardDelete", "insertParagraph"]) {
+    for (const tail of ["<br>", "<br><br>"]) {
+      host.innerHTML = "<div>abc" + tail + "</div>";
+      const first = host.firstChild;
+      getSelection().selectAllChildren(first);
+      const line = "<div><br></div>";
+      if (!document.execCommand(command) || host.firstChild !== first ||
+          host.innerHTML !== (command === "insertParagraph" ? line + line : line))
+        return command + " " + tail + ": " + host.innerHTML;
+    }
+  }
+  return [split('<div class="keep">abc</div>'), split("<div>abc</div><p>x</p>"),
+          split("<div>abc<br></div>")].join("|");
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        concat!(
+            r#"<div class="keep"><br></div><div class="keep"><br></div>"#,
+            "|<div><br></div><div><br></div><p>x</p>",
+            "|<div><br></div><div><br></div>"
+        )
+    );
+}
+
+#[test]
+fn selection_add_range_routes_enter_to_the_nested_editor() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-enter.test/",
+        "<!doctype html><body><div id=outer contenteditable>xy<div contenteditable=false><div id=inner contenteditable=plaintext-only><p>abc</p></div></div></div>",
+    );
+    vm.eval(r##"
+        const outer = document.querySelector("#outer");
+        const inner = document.querySelector("#inner");
+        const text = inner.firstChild.firstChild;
+        outer.focus();
+        const range = document.createRange();
+        range.setStart(text, 1);
+        range.setEnd(text, 2);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        const events = [];
+        outer.addEventListener("beforeinput", event => events.push(event.target.id, event.inputType));
+    "##).unwrap();
+    vm.dispatch_key_event("keydown", "Enter", "Enter", "\r", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("[...events, inner.innerHTML].join('|')").unwrap(),
+        "inner|insertLineBreak|<p>a<br>c</p>"
+    );
+}
