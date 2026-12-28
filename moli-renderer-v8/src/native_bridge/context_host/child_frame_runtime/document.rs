@@ -4,9 +4,10 @@ use crate::context_bootstrap::bind_current_child_window_document;
 use crate::document_runtime::DomHandle;
 use crate::document_script_scheduler::FrameDocumentClassicScriptSchedulerWork;
 use crate::dom::native::Node;
-use crate::dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT;
+use crate::dom_parser::foreign_node_key;
 use crate::native_bridge::{OwnerDispatchScope, node::remove_child_to_current_reaction_queue};
 use crate::util::set_private_value;
+
 use url::Url;
 
 pub(crate) const CHILD_DOCUMENT_CONTEXT_HANDLE_SLOT: &str = "__lmChildDocumentContextHandle";
@@ -187,6 +188,9 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         document_handle: DomHandle,
     ) {
+        let Some(key) = foreign_node_key(scope) else {
+            return;
+        };
         let mut stack = vec![document_handle];
         while let Some(current) = stack.pop() {
             let children = self.dom_host().child_handles(current).collect::<Vec<_>>();
@@ -195,13 +199,7 @@ impl PageScriptHost {
                 .native_bridge_mut()
                 .cached_handle_wrapper(scope, current)
             {
-                let undefined = v8::undefined(scope);
-                set_private_value(
-                    scope,
-                    wrapper,
-                    DOM_PARSER_FOREIGN_NODE_SLOT,
-                    undefined.into(),
-                );
+                let _ = wrapper.delete_private(scope, key);
             }
         }
     }

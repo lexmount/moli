@@ -6,10 +6,8 @@ use super::element_state::set_dom_custom_element_state;
 use crate::dom::native::CustomElementState;
 
 use super::super::{
-    document_runtime::DomHandle,
-    dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
-    native_bridge::PageScriptHost,
-    util::{get_private_object, global_constructor_prototype},
+    document_runtime::DomHandle, dom_parser::foreign_node, native_bridge::PageScriptHost,
+    util::global_constructor_prototype,
 };
 
 pub(super) fn fail_existing_custom_element_construction<'s>(
@@ -64,7 +62,7 @@ fn set_wrapper_failed_custom_element_prototype<'s>(
         return;
     };
     let _ = wrapper.set_prototype(scope, prototype);
-    if let Some(foreign) = get_private_object(scope, wrapper, DOM_PARSER_FOREIGN_NODE_SLOT) {
+    if let Some(foreign) = foreign_node(scope, wrapper) {
         let _ = foreign.set_prototype(scope, prototype);
     }
 }

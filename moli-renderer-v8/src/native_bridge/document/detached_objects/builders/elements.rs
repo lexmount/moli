@@ -103,12 +103,7 @@ pub(in crate::native_bridge::document) fn generic_html_element_proxy<'s>(
     moli_webapi_declare::register_web_api_proxy(scope, proxy).ok()?;
     // This factory publishes the canonical wrapper. Native aliases register
     // their brand separately and do not replace this identity association.
-    set_private_value(
-        scope,
-        target,
-        crate::dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
-        proxy.into(),
-    );
+    crate::dom_parser::set_foreign_node(scope, target, proxy.into());
     let proxy: v8::Local<'s, v8::Value> = proxy.into();
     v8::Local::<v8::Object>::try_from(proxy).ok()
 }
@@ -126,12 +121,7 @@ pub(in crate::native_bridge::document) fn select_html_element_proxy<'s>(
     .ok()?;
     let proxy = v8::Proxy::new(scope, target, handler)?;
     moli_webapi_declare::register_web_api_proxy(scope, proxy).ok()?;
-    set_private_value(
-        scope,
-        target,
-        crate::dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
-        proxy.into(),
-    );
+    crate::dom_parser::set_foreign_node(scope, target, proxy.into());
     let proxy: v8::Local<'s, v8::Value> = proxy.into();
     v8::Local::<v8::Object>::try_from(proxy).ok()
 }

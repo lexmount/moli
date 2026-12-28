@@ -17,7 +17,6 @@ use super::{
     util::{context_host_ptr_from_global_bridge, get_private_object, throw_type_error},
 };
 
-pub(crate) const DOM_PARSER_FOREIGN_NODE_SLOT: &str = "__moliDomParserForeignNode";
 use moli_webapi::dom_parser_values::{DOM_PARSER_CONSTRUCTION_REALM_SLOT, DomParserSupportedType};
 const HTML_NAMESPACE: &str = "http://www.w3.org/1999/xhtml";
 const PARSER_ERROR_STYLE: &str = "display: block; white-space: pre; border: 2px solid #c77; padding: 0 1em 0 1em; margin: 1em; background-color: #fdd; color: black";
@@ -492,11 +491,40 @@ fn build_detached_document_from_dom_host_with_content_type<'s>(
     )
 }
 
-fn dom_parser_foreign_wrapper_for_live_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+/// The association lives on the wrapper. Only the key is shared by the
+/// isolate, so references across realms survive adoption without rooting
+/// any node or document. Until the first pairing, all lookups are misses.
+struct ForeignNodeKey(v8::Global<v8::Private>);
+
+pub(crate) fn foreign_node_key<'s>(
+    scope: &v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Private>> {
+    let key = scope.get_slot::<ForeignNodeKey>()?;
+    Some(v8::Local::new(scope, &key.0))
+}
+
+pub(crate) fn set_foreign_node(
+    scope: &mut v8::PinScope<'_, '_>,
+    object: v8::Local<'_, v8::Object>,
+    foreign: v8::Local<'_, v8::Object>,
+) {
+    let key = foreign_node_key(scope).unwrap_or_else(|| {
+        let key = v8::Private::new(scope, None);
+        let entry = ForeignNodeKey(v8::Global::new(scope, key));
+        scope.set_slot(entry);
+        key
+    });
+    let _ = object.set_private(scope, key, foreign.into());
+}
+
+pub(crate) fn foreign_node<'s>(
+    scope: &v8::PinScope<'s, '_>,
+    object: v8::Local<'_, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    get_private_object(scope, object, DOM_PARSER_FOREIGN_NODE_SLOT)
+    object
+        .get_private(scope, foreign_node_key(scope)?)?
+        .try_into()
+        .ok()
 }
 
 pub(crate) fn map_live_value_to_foreign<'s>(
@@ -506,9 +534,7 @@ pub(crate) fn map_live_value_to_foreign<'s>(
     let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
         return value;
     };
-    dom_parser_foreign_wrapper_for_live_object(scope, object)
-        .map(Into::into)
-        .unwrap_or(value)
+    foreign_node(scope, object).map(Into::into).unwrap_or(value)
 }
 
 fn native_document_has_element_child(dom: &NativeDom) -> bool {

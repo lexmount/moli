@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     custom_elements,
     dom::native::{DomHost, DomMutationEffects},
-    dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
+    dom_parser::foreign_node,
     native_bridge::node::node_backing_object,
     util::{
         context_host_ptr_from_global_bridge, get_private_object, get_private_value,
@@ -476,9 +476,7 @@ pub(crate) fn detached_native_object_for_handle<'s>(
             .native_bridge_mut()
             .wrap_handle(scope, runtime_ptr, handle)
     }?;
-    let object = if let Some(object) =
-        get_private_object(scope, wrapper, DOM_PARSER_FOREIGN_NODE_SLOT)
-    {
+    let object = if let Some(object) = foreign_node(scope, wrapper) {
         object
     } else {
         let owner_document_handle = unsafe { &*runtime_ptr }
@@ -511,7 +509,7 @@ pub(crate) fn paired_detached_native_object_for_handle<'s>(
             .native_bridge_mut()
             .cached_handle_wrapper(scope, handle)
     }?;
-    get_private_object(scope, wrapper, DOM_PARSER_FOREIGN_NODE_SLOT)
+    foreign_node(scope, wrapper)
 }
 
 pub(in crate::native_bridge) fn canonical_detached_node_object<'s>(
@@ -522,7 +520,7 @@ pub(in crate::native_bridge) fn canonical_detached_node_object<'s>(
     // This slot is an identity association, not a copy of native state. Keep
     // it on the backing too so aliases need no realm or host lookup to find
     // the canonical Proxy after adoption.
-    Some(get_private_object(scope, backing, DOM_PARSER_FOREIGN_NODE_SLOT).unwrap_or(backing))
+    Some(foreign_node(scope, backing).unwrap_or(backing))
 }
 
 fn detached_native_related_object<'s>(
@@ -1093,7 +1091,7 @@ pub(in crate::native_bridge::document) fn pair_detached_native_handle_with_wrapp
     let Some(wrapper) = wrapper else {
         return;
     };
-    set_private_value(scope, wrapper, DOM_PARSER_FOREIGN_NODE_SLOT, node.into());
+    crate::dom_parser::set_foreign_node(scope, wrapper, node);
 }
 
 pub(in crate::native_bridge::document) fn detached_tree_root_object<'s>(
