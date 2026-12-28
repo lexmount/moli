@@ -43,7 +43,7 @@ mod oof;
 mod quirks;
 pub(crate) mod relayout_scope;
 mod subgrid;
-use measurement::FullMeasurementTree;
+use measurement::ContainerTree;
 pub(crate) use measurement::{CompleteMeasureCache, MeasuredSizes};
 pub(crate) use oof::InlineContainingEdges;
 
@@ -571,7 +571,7 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
                         width: Some(content_right - content_left),
                         height: Some(content_bottom - content_top),
                     },
-                    direction,
+                    &parent_box.style,
                 )
             } else {
                 Point::ZERO
@@ -1747,7 +1747,39 @@ where
     }
 
     fn get_block_child_style(&self, child_node_id: NodeId) -> Self::BlockItemStyle<'_> {
-        self.get_core_container_style(child_node_id)
+        if let Some(viewport) = self.viewport_layout_for_node(child_node_id) {
+            return LayoutStyleView::explicit(&viewport.style);
+        }
+        let child_id = LayoutBoxId::from_taffy(child_node_id);
+        let child = &self.boxes[child_id];
+        let style = child.style.numeric();
+        if child.style.uses_horizontal_writing_mode() {
+            return style;
+        }
+        // The width of an orthogonal paragraph comes from its stack of
+        // columns. Ask block layout to measure it before assigning a stretch
+        // width. Explicit stretch (including the parent's justify-items)
+        // still wins. Flex and grid supply their own constraints.
+        let Some(parent) = child.layout_parent else {
+            return style;
+        };
+        let parent = &self.boxes[parent].style;
+        let align = style
+            .justify_self()
+            .unwrap_or_else(|| parent.numeric().justify_items());
+        if parent.uses_horizontal_writing_mode()
+            && child
+                .inline_layout
+                .as_ref()
+                .is_some_and(|c| !c.text_mode.is_horizontal())
+            && !style.position().is_out_of_flow()
+            && !box_is_effectively_floated(self, child_id)
+            && align != taffy::AlignSelf::STRETCH
+        {
+            style.fit_auto_width()
+        } else {
+            style
+        }
     }
 
     fn get_inherited_block_percentage_resolution_height(
@@ -2124,26 +2156,20 @@ where
             return self.layout_grid(id, inputs, full_measurement, measured_sizes);
         }
 
+        // Pseudo elements retain their own box kind. Dispatch by computed
+        // display so they use the same algorithm as principal boxes.
+        if display.is_flex_container() {
+            return ContainerTree::layout_items(self, id, inputs, full_measurement, measured_sizes);
+        }
         if full_measurement && !kind.is_table_wrapper() {
-            let mut tree = FullMeasurementTree::new(self, measured_sizes);
+            let mut tree = ContainerTree::new(self, measured_sizes);
             let full_inputs = LayoutInput {
                 run_mode: RunMode::PerformLayout,
                 ..inputs
             };
-            return if display.is_flex_container() {
-                compute_flexbox_layout(&mut tree, node_id, full_inputs)
-            } else {
-                compute_block_layout(&mut tree, node_id, full_inputs, block_context)
-            };
+            return compute_block_layout(&mut tree, node_id, full_inputs, block_context);
         }
 
-        // Pseudo origins retain a pseudo-specific box kind, so their computed
-        // display cannot be recovered from the kind. Dispatch their formatting
-        // context exactly like a principal box. Table remains the explicit
-        // conservative block fallback until its dedicated numeric phase.
-        if display.is_flex_container() {
-            return compute_flexbox_layout(self, node_id, inputs);
-        }
         if kind.is_table_wrapper() {
             // Isolate temporary cell styles and percentage height bases.
             let outer_measurements = self.complete_measurements.take();
@@ -2379,7 +2405,7 @@ where
         // A fixed-size leaf can skip its measure callback. Baselines and
         // inline child sizes need that callback, while the original inputs
         // keep Parley on its measurement path.
-        let mut leaf_inputs = if (self.measure_baselines || needs_inline_child_sizes)
+        let leaf_inputs = if (self.measure_baselines || needs_inline_child_sizes)
             && inputs.run_mode == RunMode::ComputeSize
         {
             LayoutInput {
@@ -2394,24 +2420,6 @@ where
             .take()
             .unwrap_or_else(|| Box::new(empty_inline_context(id)));
         let text_mode = inline_context.text_mode;
-        // A horizontal block parent supplies its line width for auto-width
-        // children. For orthogonal text this is the size *across* columns,
-        // which follows from line breaking. Preserve explicit sizes and
-        // the constraints imposed by flex, grid and positioned layout.
-        if !text_mode.is_horizontal()
-            && inputs.parent_writing_mode.is_horizontal()
-            && inputs.known_dimensions.width.is_some()
-            && style.size().width.is_auto()
-            && style.justify_self() != Some(taffy::AlignSelf::STRETCH)
-            && !self.boxes[id].style.is_out_of_flow()
-            && !is_floated
-            && self.boxes[id].layout_parent.is_some_and(|parent| {
-                let display = self.boxes[parent].style.display();
-                !display.is_flex_container() && !display.is_grid_container()
-            })
-        {
-            leaf_inputs.known_dimensions.width = None;
-        }
         // Reuse one mutable Parley paragraph throughout the ordinary
         // intrinsic -> final sequence. A later intrinsic probe clones lazily
         // from the accepted result, and only if Taffy actually invokes the
@@ -2567,7 +2575,7 @@ where
                     &measurement,
                     content_offset,
                     containing_block_size,
-                    self.boxes[id].style.direction(),
+                    coordinates,
                 );
                 inline_context.fragments = fragments;
                 inline_context.relative_height_is_definite = relative_height_is_definite;
@@ -2648,9 +2656,13 @@ where
             block_auto_behavior: AutoSizeBehavior::FitContent,
             vertical_margins_are_collapsible: Line::FALSE,
         };
-        child_inputs.parent_size.height = definite_content_size
-            .height
-            .or_else(|| self.inherited_percentage_height_for_children(owner.to_taffy(), inputs));
+        if text_mode.is_horizontal() {
+            child_inputs.parent_size.height = definite_content_size.height.or_else(|| {
+                self.inherited_percentage_height_for_children(owner.to_taffy(), inputs)
+            });
+        } else {
+            child_inputs.parent_size.width = definite_content_size.width;
+        }
         // A float's max-content contribution is measured independently from
         // the finite line slot it will eventually occupy. Final fit-content
         // layout still uses the IFC owner's content width; it must not use
@@ -2691,7 +2703,7 @@ where
                     let child_output = self.compute_atomic_inline_layout(
                         object.box_id,
                         child_inputs,
-                        margins.left + margins.right,
+                        margins,
                         baseline.is_some()
                             && object.vertical_align.kind == crate::LayoutInlineAlignment::Baseline,
                         measured_sizes.as_deref_mut(),
@@ -2699,22 +2711,18 @@ where
                     if let Some(sizes) = &mut measured_sizes {
                         sizes.insert(object.box_id, child_output.size);
                     }
-                    inline_box.width =
-                        (margins.left + margins.right + child_output.size.width).max(0.0);
-                    inline_box.height =
-                        (margins.top + margins.bottom + child_output.size.height).max(0.0);
+                    let margin_size = text_mode.to_logical(margins.sum_axes() + child_output.size);
+                    inline_box.width = margin_size.inline_size.max(0.0);
+                    inline_box.height = margin_size.block_size.max(0.0);
                     let object_index = usize::try_from(inline_box.id)
                         .expect("Parley returned an inline object id outside usize");
-                    atomic_baseline_ascents[object_index] = baseline
-                        .and_then(|baseline| match baseline {
-                            AtomicInlineBaseline::First => child_output.baselines.first,
-                            AtomicInlineBaseline::Last => child_output.baselines.last,
-                        })
-                        .map(|baseline| margins.top + baseline);
-                    atomic[object_index] = Some(AtomicMeasurement {
+                    let measurement = AtomicMeasurement {
                         output: child_output,
                         margins,
-                    });
+                    };
+                    atomic_baseline_ascents[object_index] =
+                        measurement.baseline_ascent(text_mode, baseline, inline_box.height);
+                    atomic[object_index] = Some(measurement);
                 }
                 InlineObjectRole::OutOfFlow => {
                     inline_box.width = 0.0;
@@ -2760,6 +2768,16 @@ where
                     };
                     inline_box.width = (margin + padding + border).max(0.0);
                     inline_box.height = 0.0;
+                    // An opening tag with no advance is a structural marker.
+                    // Giving it its own soft break would strand it after a
+                    // wrapping atom and create an empty fragment on that line.
+                    if logical_start {
+                        inline_box.kind = if inline_box.width == 0.0 {
+                            parley::InlineBoxKind::OutOfFlow
+                        } else {
+                            parley::InlineBoxKind::InFlow
+                        };
+                    }
                     let object_index = usize::try_from(inline_box.id)
                         .expect("Parley returned an inline object id outside usize");
                     structural_edge_contributions[object_index] = InlineEdgeContribution {
@@ -3264,13 +3282,14 @@ where
         measurement: &InlineMeasurement,
         content_offset: Point<f32>,
         containing_block_size: Size<Option<f32>>,
-        container_direction: InlineDirection,
+        coordinates: crate::inline::InlineCoordinates,
     ) {
-        let flow_start_x = if container_direction == InlineDirection::Rtl {
-            containing_block_size.width.unwrap_or_default()
-        } else {
-            0.0
-        };
+        let flow_start_x =
+            if self.boxes[context.root_style].style.direction() == InlineDirection::Rtl {
+                containing_block_size.width.unwrap_or_default()
+            } else {
+                0.0
+            };
         // Even an empty or clamped paragraph has a static flow start. A
         // positioned line fragment below supplies the more specific anchor.
         if self
@@ -3379,17 +3398,21 @@ where
                 let inset_offset = relative_atomic_inset_offset(
                     self.boxes[object.box_id].style.numeric().inset(),
                     containing_block_size,
-                    container_direction,
+                    &self.boxes[context.root_style].style,
                 );
+                // Project the margin box first. Physical margins and relative
+                // insets move the child without rotating its contents.
+                let rect = coordinates.rect(crate::LayoutRect::new(
+                    positioned.x,
+                    positioned.y + vertical_offset,
+                    positioned.width,
+                    positioned.height,
+                ));
                 self.set_inline_child_layout(
                     object.box_id,
                     Point {
-                        x: content_offset.x + positioned.x + atomic.margins.left + inset_offset.x,
-                        y: content_offset.y
-                            + positioned.y
-                            + atomic.margins.top
-                            + vertical_offset
-                            + inset_offset.y,
+                        x: content_offset.x + rect.x + atomic.margins.left + inset_offset.x,
+                        y: content_offset.y + rect.y + atomic.margins.top + inset_offset.y,
                     },
                     &atomic.output,
                     object_index,
@@ -3405,18 +3428,18 @@ where
         location: Point<f32>,
         output: &LayoutOutput,
         order: usize,
-        parent_width: Option<f32>,
+        percentage_basis: Option<f32>,
     ) {
         let style = self.boxes[child].style.numeric();
         let padding = style
             .padding()
-            .resolve_or_zero(parent_width, resolve_stylo_calc_value);
+            .resolve_or_zero(percentage_basis, resolve_stylo_calc_value);
         let border = style
             .border()
-            .resolve_or_zero(parent_width, resolve_stylo_calc_value);
+            .resolve_or_zero(percentage_basis, resolve_stylo_calc_value);
         let margin = style
             .margin()
-            .resolve_or_zero(parent_width, resolve_stylo_calc_value);
+            .resolve_or_zero(percentage_basis, resolve_stylo_calc_value);
         self.boxes[child].unrounded_layout = Layout {
             order: u32::try_from(order).unwrap_or(u32::MAX),
             location,
@@ -3463,6 +3486,36 @@ enum AtomicInlineBaseline {
 struct AtomicMeasurement {
     output: LayoutOutput,
     margins: taffy::Rect<f32>,
+}
+
+impl AtomicMeasurement {
+    /// Measure from line-over: the top margin edge in horizontal text and
+    /// the right margin edge in both vertical modes.
+    fn baseline_ascent(
+        &self,
+        mode: taffy::WritingMode,
+        kind: Option<AtomicInlineBaseline>,
+        block_size: f32,
+    ) -> Option<f32> {
+        let baselines = if mode.is_horizontal() {
+            self.output.baselines
+        } else {
+            self.output.horizontal_baselines
+        };
+        let offset = match kind {
+            Some(AtomicInlineBaseline::First) => baselines.first,
+            Some(AtomicInlineBaseline::Last) => baselines.last,
+            None => None,
+        };
+        if mode.is_horizontal() {
+            offset.map(|y| self.margins.top + y)
+        } else {
+            // A replaced or baselineless box sits on the central baseline.
+            Some(offset.map_or(block_size * 0.5, |x| {
+                self.margins.right + self.output.size.width - x
+            }))
+        }
+    }
 }
 
 #[derive(Clone)]

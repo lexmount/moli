@@ -25,8 +25,8 @@ use taffy::{CoreStyle, MaybeResolve as _, Point, ResolveOrZero, Size};
 use crate::text_normalization::{TextCharacter, TextTransformState, classify_text_character};
 
 use crate::{
-    LayoutBox, LayoutBoxId, LayoutBoxKind, LayoutFragmentBoxModel, LayoutPoint, LayoutRect,
-    LayoutWorld, PaintColor, PaintRect,
+    LayoutBox, LayoutBoxId, LayoutBoxKind, LayoutFragmentBoxModel, LayoutPoint, LayoutWorld,
+    PaintColor, PaintRect,
     overflow::{inset_rect, outset_rect},
     style::{
         InlineDirection, InlineTextTransform, InlineUnicodeBidi, InlineVerticalAlign,
@@ -37,9 +37,11 @@ use crate::{
     text::{DocumentLayoutServices, InlineFontMetrics},
 };
 
+mod coordinates;
 mod line_clamp;
 mod numeric_reuse;
 mod tabs;
+pub(crate) use coordinates::InlineCoordinates;
 use line_clamp::InlineLineClamp;
 pub(crate) use numeric_reuse::{
     ComparisonLengths, InlineMeasurementInputs, InlineNumericInputs, InlineNumericReuse,
@@ -52,7 +54,7 @@ pub(crate) use numeric_reuse::{
 pub(crate) fn relative_atomic_inset_offset(
     inset: taffy::Rect<taffy::LengthPercentageAuto>,
     containing_block_size: Size<Option<f32>>,
-    container_direction: InlineDirection,
+    container: &ResolvedLayoutStyle,
 ) -> Point<f32> {
     let inset = taffy::Rect {
         left: inset.left.maybe_resolve(
@@ -72,23 +74,20 @@ pub(crate) fn relative_atomic_inset_offset(
             crate::style::resolve_stylo_calc_value,
         ),
     };
-    Point {
-        x: if container_direction == InlineDirection::Rtl {
-            inset
-                .right
-                .map(|value| -value)
-                .or(inset.left)
-                .unwrap_or(0.0)
+    let mode = container.writing_mode();
+    let direction = container.numeric().direction();
+    let offset = |axis, low: Option<f32>, high: Option<f32>| {
+        let high = high.map(|value| -value);
+        if mode.is_axis_flow_reversed(axis, direction) {
+            high.or(low)
         } else {
-            inset
-                .left
-                .or(inset.right.map(|value| -value))
-                .unwrap_or(0.0)
-        },
-        y: inset
-            .top
-            .or(inset.bottom.map(|value| -value))
-            .unwrap_or(0.0),
+            low.or(high)
+        }
+        .unwrap_or_default()
+    };
+    Point {
+        x: offset(taffy::AbsoluteAxis::Horizontal, inset.left, inset.right),
+        y: offset(taffy::AbsoluteAxis::Vertical, inset.top, inset.bottom),
     }
 }
 
@@ -846,50 +845,6 @@ impl InlineFormattingContext {
     }
 }
 
-/// Parley lays out every paragraph in line-relative coordinates. Both vertical
-/// modes turn Latin text clockwise. Only the order of the columns differs.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) enum InlineCoordinates {
-    #[default]
-    Horizontal,
-    Vertical {
-        right: f32,
-    },
-}
-
-impl InlineCoordinates {
-    pub(crate) fn for_lines(
-        mode: taffy::WritingMode,
-        width: f32,
-        lines: &mut [InlineLinePlacement],
-    ) -> Self {
-        if mode.is_horizontal() {
-            return Self::Horizontal;
-        }
-        if !mode.is_block_flow_reversed() {
-            // Reverse the column positions before rotation, leaving the
-            // baseline and alignments *within* each column unchanged.
-            for line in lines {
-                line.translate_block_axis(width - line.rect.bottom() - line.rect.y);
-            }
-        }
-        Self::Vertical { right: width }
-    }
-
-    pub(crate) fn is_vertical(self) -> bool {
-        matches!(self, Self::Vertical { .. })
-    }
-
-    pub(crate) fn rect(self, rect: LayoutRect) -> LayoutRect {
-        match self {
-            Self::Horizontal => rect,
-            Self::Vertical { right } => {
-                LayoutRect::new(right - rect.bottom(), rect.x, rect.height, rect.width)
-            }
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 pub(crate) struct InlineFragments {
     pub(crate) coordinates: InlineCoordinates,
@@ -921,18 +876,13 @@ pub(crate) struct InlineLineFragment {
 
 impl InlineLineFragment {
     pub(crate) fn scrollable_rect(&self, rtl: bool, vertical: bool) -> PaintRect {
-        let mut rect = self.rect;
-        let (start, size) = if vertical {
-            (&mut rect.y, &mut rect.height)
-        } else {
-            (&mut rect.x, &mut rect.width)
-        };
-        let hanging = self.hanging_advance.min(*size);
-        *size -= hanging;
+        let mut rect = self.rect.inline_axes(vertical);
+        let hanging = self.hanging_advance.min(rect.width);
+        rect.width -= hanging;
         if rtl {
-            *start += hanging;
+            rect.x += hanging;
         }
-        rect
+        rect.inline_axes(vertical)
     }
 }
 
@@ -1417,10 +1367,10 @@ pub(crate) fn build_inline_fragments(
             rect,
         );
     }
-    if let InlineCoordinates::Vertical { right } = coordinates {
+    if coordinates.is_vertical() {
         for line in &mut fragments.lines {
             line.rect = coordinates.rect(line.rect);
-            line.baseline = right - line.baseline;
+            line.baseline = coordinates.baseline(line.baseline);
         }
         for fragment in &mut fragments.boxes {
             fragment.rect = coordinates.rect(fragment.rect);
@@ -2222,8 +2172,15 @@ fn resolve_inline_lines(
 
         if !phantom && line_index < visible_lines {
             result.has_non_phantom_line = true;
-            result.first_baseline.get_or_insert(root_baseline);
-            result.last_baseline = Some(root_baseline);
+            // Report baselines from block-start. In vertical-lr each column
+            // starts on its line-under side, even for asymmetric line boxes.
+            let baseline = if context.text_mode == taffy::WritingMode::VerticalLr {
+                raw_top + preceding_adjustment + bounds.bottom
+            } else {
+                root_baseline
+            };
+            result.first_baseline.get_or_insert(baseline);
+            result.last_baseline = Some(baseline);
         }
         if line_index + 1 == visible_lines && visible_lines < layout.len() {
             result.clamped_block_size = Some(raw_top + preceding_adjustment + line_height);
@@ -3196,20 +3153,22 @@ impl InlineBuildInput {
         let mut root_text_style = text_style(strut);
         parley.resolve_font_families(&mut root_text_style, None);
         let quantize = true;
-        // Editors transform their own contents. Float and atomic object
-        // placement still operates in horizontal lines.
-        let only_text = self.objects.iter().all(|(_, object, _)| {
-            matches!(
-                object.role,
-                InlineObjectRole::StartEdge | InlineObjectRole::EndEdge
-            )
-        });
-        let text_mode =
-            if only_text && !root.is_form_control_content() && !root.kind.is_internal_table_box() {
-                root.style.writing_mode()
-            } else {
-                taffy::WritingMode::HorizontalTb
-            };
+        // Editors transform their own contents. Float exclusions and static
+        // positions still use horizontal lines. In-flow atomic boxes occupy
+        // their margin box along the same inline axis as the text.
+        let text_mode = if root.style.uses_horizontal_writing_mode()
+            || root.is_form_control_content()
+            || root.kind.is_internal_table_box()
+            || self.objects.iter().any(|(_, object, _)| {
+                matches!(
+                    object.role,
+                    InlineObjectRole::Float | InlineObjectRole::OutOfFlow
+                )
+            }) {
+            taffy::WritingMode::HorizontalTb
+        } else {
+            root.style.writing_mode()
+        };
         let vertical = !text_mode.is_horizontal();
         let mut style_table = InlineStyleTable::default();
         let mut resolved_runs = Vec::<(Range<usize>, usize)>::new();
@@ -3359,6 +3318,12 @@ impl InlineBuildInput {
                 }
             });
         }
+        let only_text = self.objects.iter().all(|(_, object, _)| {
+            matches!(
+                object.role,
+                InlineObjectRole::StartEdge | InlineObjectRole::EndEdge
+            )
+        });
         let line_clamp = only_text
             .then(|| InlineLineClamp::new(root_style, parley, vertical))
             .flatten()
@@ -3423,17 +3388,16 @@ fn inline_strut_metrics(
         let half_leading = (metrics.line_height - metrics.ascent - metrics.descent) * 0.5;
         (metrics.ascent, metrics.descent, half_leading, half_leading)
     };
-    if central {
-        let text_half = (ascent + descent) * 0.5;
-        let line_half = text_half + (leading_above + leading_below) * 0.5;
-        return InlineStrutMetrics {
-            line_ascent: line_half,
-            line_descent: line_half,
-            text_ascent: text_half,
-            text_descent: text_half,
-            x_height: metrics.x_height,
-        };
-    }
+    let (ascent, descent) = if central {
+        // Keep the full font height. With integer metrics the extra pixel
+        // belongs above the central baseline, before distributing leading.
+        let height = ascent + descent;
+        let half = height * 0.5;
+        let below = if quantize { half.floor() } else { half };
+        (height - below, below)
+    } else {
+        (ascent, descent)
+    };
     InlineStrutMetrics {
         line_ascent: ascent + leading_above,
         line_descent: descent + leading_below,

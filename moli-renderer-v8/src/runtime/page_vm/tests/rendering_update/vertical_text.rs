@@ -127,7 +127,9 @@ async fn vertical_block_auto_width_and_inline_edges_follow_the_columns() {
                     div { writing-mode: vertical-rl }
                     span { padding: 3px 5px 7px 6px; border: 1px solid }
                 </style>
-                <div id="autoWidth" style="max-height:52px">ABC DEF GHI</div>
+                <section style="width:300px">
+                    <div id="autoWidth" style="max-height:52px">ABC DEF GHI</div>
+                </section>
                 <div id="fixedWidth" style="width:120px;max-height:52px">ABC DEF GHI</div>
                 <div id="column"><span id="innerTextBox">AB</span></div>`;
             const auto = autoWidth.getBoundingClientRect();
@@ -139,8 +141,91 @@ async fn vertical_block_auto_width_and_inline_edges_follow_the_columns() {
                 text.left - span.left, span.right - text.right].map(Math.round).join(',');
         })()"#)?;
         assert_eq!(geometry, "75,52,120,25,4,8,7,6");
+        for mode in ["vertical-rl", "vertical-lr"] {
+            vm.eval(&format!("autoWidth.style.writingMode='{mode}'"))?;
+            let widths = vm.eval(r#"(() => {
+                const width = () => autoWidth.getBoundingClientRect().width;
+                autoWidth.parentElement.style.justifyItems = 'stretch';
+                autoWidth.style.justifySelf = 'auto';
+                const stretched = width();
+                autoWidth.style.justifySelf = 'normal';
+                return [stretched, width()].join(',');
+            })()"#)?;
+            assert_eq!(widths, "300,75", "{mode}");
+        }
         Ok::<_, anyhow::Error>(())
     }).await.expect("vertical inline edges must follow the physical sides");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn vertical_atomic_inlines_share_text_columns_and_keep_physical_dimensions() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/vertical-atom")?,
+        );
+        let vm = page.vm_mut();
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        vm.eval(r#"
+            document.body.innerHTML = `
+              <style>
+                body { margin: 0; font: 16px/24px monospace }
+                section { height: 52px; padding: 2px 4px 6px 8px; border: 1px solid }
+                img, i { display: inline-block; width: 36px; height: 28px; background: red }
+                i { margin: 2px 3px 4px 5px }
+              </style>
+              <section id="wrap"><span>AB</span><img alt=""><span>CD</span></section>
+              <section id="column" style="height:110px"><span>A</span><i>xy</i><span>Z</span></section>`;
+        "#)?;
+        for (mode, x) in [("vertical-rl", 33), ("vertical-lr", 9)] {
+            vm.eval(&format!("wrap.style.writingMode = column.style.writingMode = '{mode}'"))?;
+            let wrapped = vm.eval(r#"(() => {
+                const [first, img, last] = wrap.children;
+                const r = img.getBoundingClientRect();
+                const tail = last.getBoundingClientRect();
+                return [wrap.offsetWidth, r.left, r.width, r.height,
+                    Math.abs(r.top - first.getBoundingClientRect().bottom) < .02,
+                    last.getClientRects().length, tail.top,
+                    document.elementFromPoint(r.left+18, r.top+14) === img].join(',');
+            })()"#)?;
+            assert_eq!(wrapped, format!("74,{x},36,28,true,1,3,true"), "{mode}");
+            let inline = vm.eval(r#"(() => {
+                const [first, box, last] = column.children;
+                const range = document.createRange();
+                range.selectNodeContents(box);
+                const sameBaseline = () => Math.abs(
+                    range.getBoundingClientRect().left - first.getBoundingClientRect().left
+                ) < .02;
+                const measure = () => {
+                    const a = first.getBoundingClientRect(), b = box.getBoundingClientRect();
+                    return [column.offsetWidth, b.left, b.width, Math.round(b.top-a.bottom),
+                        Math.round(last.getBoundingClientRect().top-b.bottom), sameBaseline()];
+                };
+                const fixed = measure();
+                box.style.cssText = 'width:auto; height:auto';
+                const fit = measure();
+                const aligned = ['inline-flex', 'inline-grid'].every(display => {
+                    box.style.cssText = 'display:' + display;
+                    const initial = sameBaseline();
+                    box.style.width = '58px';
+                    return initial && sameBaseline();
+                });
+                box.style.cssText = '';
+                return fixed.concat(fit, aligned).join(',');
+            })()"#)?;
+            assert_eq!(inline, "58,14,36,2,4,true,46,14,24,2,4,true,true", "{mode}");
+            let snapshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(180, 200, 1.0))?
+                .expect("the embedded box should paint");
+            let image = moli_paint::raster_snapshot(&snapshot)?;
+            let (pixels, _) = image.rgba.as_chunks::<4>();
+            let row = &pixels[36 * image.width as usize..][..image.width as usize];
+            // The missing-image placeholder can draw a one-pixel rim.
+            assert!(row[x+1..x+35].iter().all(|p| *p == [255, 0, 0, 255]), "{mode}");
+            assert_eq!(row[x-1], [255; 4], "{mode}");
+            assert_eq!(row[x+36], [255; 4], "{mode}");
+        }
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("atomic boxes must agree across sizing, wrapping, hit testing and paint");
 }
 
 #[tokio::test(flavor = "current_thread")]
