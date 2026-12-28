@@ -429,6 +429,30 @@ impl PageScriptHost {
         ))
     }
 
+    /// Only a direct node in its original graph qualifies. A forwarded
+    /// facade can have a marker of its own, so check its delegate first.
+    /// The caller must keep the target Local alive and the native pointer
+    /// on the stack until the read or traced binding is complete.
+    #[inline]
+    pub(super) fn inline_node_target<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        target: v8::Local<'s, v8::Object>,
+        active_only: bool,
+    ) -> Option<(*mut Self, v8::Local<'s, v8::Context>, UnsafePtr<HeapNode>)> {
+        if crate::native_bridge::node::live_delegate(scope, target).is_some() {
+            return None;
+        }
+        let context = target.get_creation_context(scope)?;
+        let runtime = if active_only {
+            crate::util::active_document_host_from_context_slot(context)?
+        } else {
+            crate::util::context_host_ptr_from_context_slot(context)?
+        };
+        // SAFETY: the context slot verifies that the host is still live.
+        let graph = unsafe { &*runtime }.bridge.identity.oilpan.as_ref()?;
+        Some((runtime, context, graph.inline_receiver(scope, target)?))
+    }
+
     /// Read a branded, unwrapped receiver. A V8 Local roots the native
     /// node for this synchronous read, including V8 string allocation.
     /// The callback cannot return a borrowed node or run author script.
@@ -445,15 +469,7 @@ impl PageScriptHost {
         ) -> R,
     ) -> anyhow::Result<(*mut Self, Option<R>)> {
         use crate::native_bridge::node;
-        // An adopted facade can have its own binding and still forward
-        // reads to a different host. Check that forwarding first.
-        if node::live_delegate(scope, target).is_none()
-            && let Some(context) = target.get_creation_context(scope)
-            && let Some(runtime) = crate::util::context_host_ptr_from_context_slot(context)
-            // SAFETY: The owner slot has verified the host is still available.
-            && let Some(graph) = &unsafe { &*runtime }.bridge.identity.oilpan
-            && let Some(ptr) = graph.inline_receiver(scope, target)
-        {
+        if let Some((runtime, context, ptr)) = Self::inline_node_target(scope, target, false) {
             // SAFETY: The context owns a live host and the marker proves
             // the wrapper traces exactly this graph's HeapNode.
             let node = NodeRef::from_traced(unsafe { ptr.as_ref() });

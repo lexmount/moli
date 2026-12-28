@@ -516,43 +516,31 @@ pub(super) fn node_collection_context<'s>(
 }
 
 /// A direct primary wrapper already identifies the owner and its world.
-/// Only a miss or a different realm needs the descriptor-based factory.
+/// Other receivers retain the descriptor-based factory and realm routing.
 fn child_list_for_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
     target: v8::Local<'s, v8::Object>,
     kind: LiveCollectionQueryKind,
 ) -> anyhow::Result<Option<v8::Local<'s, v8::Object>>> {
-    enum Source<'s> {
-        Cached(v8::Local<'s, v8::Object>),
-        Root(DomHandle, Option<v8::Local<'s, v8::Context>>),
+    if receiver == target
+        && let Some(view) = PageScriptHost::primary_child_for_target(scope, target, kind)
+    {
+        return Ok(Some(view));
     }
-
     let (runtime, source) = PageScriptHost::read_node_target(
         scope,
         target,
         NodeAccess::General,
-        |_, scope, node, canonical| {
+        |_, _, node, canonical| {
             if kind == LiveCollectionQueryKind::Children && !node.value().can_have_children() {
                 return None;
             }
-            if receiver == target
-                && let Some(context) = canonical
-                && !crate::util::page_context_is_detached_document(context)
-                && let Some(view) = PageScriptHost::cached_child_list(scope, node, kind)
-            {
-                return Some(Source::Cached(view));
-            }
-            Some(Source::Root(
-                node.id(),
-                canonical.filter(|_| receiver == target),
-            ))
+            Some((node.id(), canonical.filter(|_| receiver == target)))
         },
     )?;
-    let (root, context) = match source.flatten() {
-        None => return Ok(None),
-        Some(Source::Cached(wrapper)) => return Ok(Some(wrapper)),
-        Some(Source::Root(root, context)) => (root, context),
+    let Some((root, context)) = source.flatten() else {
+        return Ok(None);
     };
     let Some(context) = context else {
         let collection_kind = match kind {
