@@ -11,7 +11,7 @@ webgpu = ["moli-renderer-v8/webgpu"]
 default = ["devtools"]
 devtools = ["moli-renderer-v8/devtools"]
 media-ext = ["moli-renderer-v8/media-ext"]
-molio = ["devtools", "dep:moli-paint", "moli-paint?/molio", "moli-renderer-v8/molio"]
+molio = ["devtools", "dep:moli-paint", "dep:moli-trace", "moli-paint?/molio", "moli-renderer-v8/molio"]
 ace-protocol = ["devtools", "moli-renderer-v8/ace-protocol"]
 # Compile renderer-only testing and diagnostic projections. This is not part of
 # normal browser behavior and must stay disabled in production builds.
@@ -37,6 +37,7 @@ moli-selector = { path = "../moli-selector" }
 moli-sqlite = { path = "../moli-sqlite" }
 moli-storage-key = { path = "../moli-storage-key" }
 moli-storage-service = { path = "../moli-storage-service" }
+moli-trace = { path = "../moli-trace", optional = true }
 moli-url = { path = "../moli-url" }
 moli-web-mime = { path = "../moli-web-mime" }
 moli-cookie-db = { path = "../moli-cookie-db" }
