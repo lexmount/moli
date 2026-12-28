@@ -10,6 +10,7 @@ type Handle = UnsafePtr<HeapNode>;
 
 impl TracedNode for HeapNode {
     fn id(&self) -> DomHandle {
+        count_access!(traced_id);
         self.export_id()
     }
 
@@ -29,6 +30,7 @@ impl TracedNode for HeapNode {
     }
 
     fn value(&self) -> &Node {
+        count_access!(traced_value);
         self.export_id();
         // SAFETY: a NodeRef is borrowed from the live store. No mutable
         // access to the store is possible during that borrow.
@@ -36,6 +38,7 @@ impl TracedNode for HeapNode {
     }
 
     fn follow(&self, link: Link) -> Option<&dyn TracedNode> {
+        count_access!(follow);
         // SAFETY: The owner DOM borrow protects the root and forbids
         // writes along this path. The returned reference points into the
         // non-moving target, not into the array of strong slots.
@@ -214,6 +217,7 @@ impl OpenElement<'_> {
     /// Only existing objects need updates. Publish the child through
     /// barriered slots under their respective trace locks.
     fn link_new(&mut self, child: Handle, descend: bool) {
+        count_access!(link_document);
         // SAFETY: The staging tree protects the parent, the child is on
         // this stack, and no allocations or callbacks run during the splice.
         let parent = unsafe { self.parent.as_ref() };
@@ -383,6 +387,7 @@ impl Edit {
         if let Some((document, ptr)) = &self.document
             && *document == id
         {
+            count_access!(document_hit);
             // SAFETY: this is the owner of the active fragment and remains
             // rooted for the synchronous parse. Copies stay on the stack.
             return unsafe { UnsafePtr::new(ptr) };
@@ -393,10 +398,12 @@ impl Edit {
         if let Some((found, ptr)) = slot
             && *found == id
         {
+            count_access!(edit_hit);
             // SAFETY: both copies stay on this owner stack. Only live
             // records protected by the tree or a temporary pin enter here.
             return unsafe { UnsafePtr::new(ptr) };
         }
+        count_access!(edit_miss);
         let record = self.arena.borrow_mut().resolve(id)?;
         // SAFETY: this table lives in the synchronous edit's stack frame.
         *slot = Some((id, unsafe { UnsafePtr::new(&record).unwrap() }));
@@ -544,6 +551,7 @@ impl TreeWriter for Writer<'_> {
     }
 
     fn follow(&self, from: &Handle, link: Link) -> Option<Handle> {
+        count_access!(tree_follow);
         // SAFETY: all handles stay on the stack for this non-reentrant splice.
         unsafe { UnsafePtr::new(from.as_ref().edge(link)) }
     }
