@@ -3931,6 +3931,7 @@ css/css-typed-om/the-stylepropertymap/properties/animation-name.html
 css/css-typed-om/the-stylepropertymap/properties/animation-play-state.html
 css/css-typed-om/the-stylepropertymap/properties/animation-timing-function.html
 css/css-typed-om/the-stylepropertymap/properties/animation.html
+css/css-typed-om/the-stylepropertymap/properties/backdrop-filter.html
 css/css-typed-om/the-stylepropertymap/properties/backface-visibility.html
 css/css-typed-om/the-stylepropertymap/properties/background-attachment.html
 css/css-typed-om/the-stylepropertymap/properties/background-blend-mode.html
@@ -3978,6 +3979,7 @@ css/css-typed-om/the-stylepropertymap/properties/dominant-baseline.html
 css/css-typed-om/the-stylepropertymap/properties/empty-cells.html
 css/css-typed-om/the-stylepropertymap/properties/fill-opacity.html
 css/css-typed-om/the-stylepropertymap/properties/fill-rule.html
+css/css-typed-om/the-stylepropertymap/properties/filter.html
 css/css-typed-om/the-stylepropertymap/properties/flex-basis.html
 css/css-typed-om/the-stylepropertymap/properties/flex-direction.html
 css/css-typed-om/the-stylepropertymap/properties/flex-flow.html
