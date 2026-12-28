@@ -176,6 +176,29 @@ impl HeapNode {
         unsafe { &(*self.edges.data_ptr()).tree[link as usize] }
     }
 
+    /// Recover cppgc's native handle from a traced neighbour. A Rust
+    /// payload reference alone does not describe cppgc's object header.
+    /// A detached top-level parent can still be reached through its child.
+    ///
+    /// # Safety
+    /// Only in a synchronous read of a stable light tree. The caller must
+    /// keep a rooted path to this node until the last use of the copy.
+    unsafe fn incoming(&self) -> Option<UnsafePtr<Self>> {
+        // SAFETY: Each pair of links is reciprocal throughout this read.
+        // No allocation or write occurs while borrowing the slots.
+        unsafe {
+            let edge = if let Some(previous) = self.edge(Link::Previous).get() {
+                previous.edge(Link::Next)
+            } else if let Some(parent) = self.edge(Link::Parent).get() {
+                parent.edge(Link::First)
+            } else {
+                self.edge(Link::First).get()?.edge(Link::Parent)
+            };
+            let record = UnsafePtr::new(edge)?;
+            std::ptr::eq(self, record.as_ref()).then_some(record)
+        }
+    }
+
     fn has_edge(&self, link: Link) -> bool {
         // SAFETY: called by the owner while publishing construction pins.
         unsafe { UnsafePtr::new(self.edge(link)).is_some() }
@@ -1056,10 +1079,12 @@ impl PageScriptHost {
         self.with_receiver(scope, receiver, id, |node, _, _| read(node))
     }
 
-    /// A missing JS wrapper is allocated after all native borrows end.
+    /// The receiver Local retains the entire light tree while looking up
+    /// a relative. Finish all payload borrows before allocating a wrapper.
     pub(in crate::native_bridge) fn read_related_node<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         receiver: v8::Local<'s, v8::Object>,
+        target: v8::Local<'s, v8::Object>,
         access: crate::native_bridge::helpers::NodeAccess,
         select: impl for<'n> FnOnce(NodeRef<'n>) -> Option<Option<NodeRef<'n>>>,
     ) -> anyhow::Result<(
@@ -1067,31 +1092,57 @@ impl PageScriptHost {
         Option<crate::native_bridge::node::RelatedNode<'s>>,
     )> {
         use crate::native_bridge::node::RelatedNode;
-        let (runtime, related) =
-            Self::read_node_target(scope, receiver, access, |host, scope, root, canonical| {
-                let Some(target) = select(root)? else {
-                    return Some(RelatedNode::Null);
+        enum Selection<'s> {
+            Ready(RelatedNode<'s>),
+            Cold(UnsafePtr<HeapNode>, v8::Local<'s, v8::Context>),
+        }
+        let (runtime, selected) =
+            Self::read_node_target(scope, target, access, |host, scope, root, canonical| {
+                let Some(relative) = select(root)? else {
+                    return Some(Selection::Ready(RelatedNode::Null));
                 };
-                // The reverse edge only belongs to the primary world. Detached
-                // documents, adopted nodes and DOMParser facades need pairing.
+                // Keep wrapper pairing for adopted facades and detached
+                // documents. A proxy can have a distinct creation context.
                 if let Some(context) = canonical
                     && !crate::dom_parser::ForeignNodeKey::exists(scope)
-                    && let Some(record) = target.traced::<HeapNode>()
-                    && target
-                        .owner_document()
-                        .is_some_and(|doc| doc.id() == host.dom_host().document_handle())
+                    && let Some(record) = relative.traced::<HeapNode>()
+                    && record.in_primary_document(host)
+                    && !crate::util::page_context_is_detached_document(context)
                 {
                     let wrapper = record.edges.lock().wrapper.get(scope);
-                    if let Some(wrapper) = wrapper
-                        && wrapper.get_creation_context(scope) == Some(context)
-                        && !crate::util::page_context_is_detached_document(context)
+                    if let Some(wrapper) = wrapper {
+                        if wrapper.get_creation_context(scope) == Some(context) {
+                            return Some(Selection::Ready(RelatedNode::Wrapper(wrapper)));
+                        }
+                    } else if receiver == target
+                        && context == scope.get_current_context()
+                        && host.is_page_default_context(context)
+                        // SAFETY: Both selectors return only relatives along
+                        // light-tree edges of the branded, live receiver.
+                        && let Some(node) = unsafe { record.incoming() }
                     {
-                        return Some(RelatedNode::Wrapper(wrapper));
+                        return Some(Selection::Cold(node, context));
                     }
                 }
-                Some(RelatedNode::Handle(target.id()))
+                Some(Selection::Ready(RelatedNode::Handle(relative.id())))
             })?;
-        Ok((runtime, related.flatten()))
+        let related = selected.flatten().map(|selection| match selection {
+            Selection::Ready(result) => result,
+            Selection::Cold(node, context) => {
+                // SAFETY: No script, context switch or mutation since
+                // inline_receiver validated this graph. The receiver Local
+                // still traces the relative through its light-tree edges.
+                let host = unsafe { &*runtime };
+                let graph = host.bridge.identity.oilpan.as_ref().expect("live receiver");
+                graph
+                    .member_wrapper(scope, context, host, &node)
+                    .map_or_else(
+                        || RelatedNode::Handle(graph.export_handle(&node)),
+                        RelatedNode::Wrapper,
+                    )
+            }
+        });
+        Ok((runtime, related))
     }
 
     pub(in crate::native_bridge) fn with_receiver<'s, R>(

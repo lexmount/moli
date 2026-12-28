@@ -301,3 +301,79 @@ fn oilpan_numeric_registration_does_not_replace_an_inline_wrapper() {
         (false, false)
     );
 }
+
+#[test]
+fn oilpan_borrowed_relatives_survive_split_reentry_and_retirement() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+            const holder = document.createElement("div");
+            holder.innerHTML = "<section><b>first</b>gap<i>last</i></section>";
+            globalThis.keptChild = holder.querySelector("b");
+            holder.replaceChildren();
+        })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    let section = {
+        let host = vm._context_host.borrow();
+        let snapshot = host.dom_host().dom().clone();
+        let section = snapshot
+            .nodes()
+            .find(|node| node.is_html_element_named("section"))
+            .unwrap()
+            .id();
+        assert_eq!(snapshot.parent_node(section), None);
+        assert_eq!(host.node_reflector_status_for_test(section), (false, false));
+        section
+    };
+    // The parent has never had a wrapper. Its first child is now the
+    // only incoming light-tree edge to this detached top-level element.
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const section = keptChild.parentNode;
+        const gap = keptChild.nextSibling;
+        const last = gap.nextElementSibling;
+        const first = keptChild.firstChild;
+        section.mark = 7;
+        first.mark = 13;
+        last.mark = 17;
+        return section.parentNode === null && section.firstElementChild === keptChild &&
+            section.lastChild === last && last.previousSibling === gap &&
+            last.previousElementSibling === keptChild &&
+            gap.data === "gap" && first.data === "first" &&
+            section.querySelectorAll("i")[0] === last;
+    })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm._context_host
+            .borrow()
+            .node_reflector_status_for_test(section),
+        (false, true)
+    );
+    assert_eq!(vm.eval(r#"(() => {
+        const section = keptChild.parentElement;
+        const last = section.lastElementChild;
+        if (section.mark !== 7 || last.mark !== 17 || keptChild.firstChild.mark !== 13) return false;
+        last.setAttribute("data-move", {toString() {
+            document.body.appendChild(last);
+            return "done";
+        }});
+        return last === document.body.lastChild && last.getAttribute("data-move") === "done" &&
+            keptChild.nextElementSibling === null && last.mark === 17;
+    })()"#).unwrap(), "true");
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval("keptChild.parentNode.mark === 7 && document.body.lastChild.mark === 17")
+            .unwrap(),
+        "true"
+    );
+    vm.close_page_context_resources_for_context_teardown();
+    let host = vm._context_host.borrow();
+    assert_eq!(host.node_reflector_status_for_test(section), (true, true));
+}

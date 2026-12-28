@@ -233,8 +233,12 @@ fn node_tree_relation_getter<'s>(
         }
         return;
     }
-    let Ok((runtime, related)) =
-        PageScriptHost::read_related_node(scope, receiver.target(), NodeAccess::Tree, |node| {
+    let Ok((runtime, related)) = PageScriptHost::read_related_node(
+        scope,
+        args.this(),
+        receiver.target(),
+        NodeAccess::Tree,
+        |node| {
             Some(match relation {
                 NodeTreeRelation::Parent => node.parent(),
                 NodeTreeRelation::ParentElement => node.parent().filter(|p| p.value().is_element()),
@@ -243,8 +247,8 @@ fn node_tree_relation_getter<'s>(
                 NodeTreeRelation::PreviousSibling => node.previous_sibling(),
                 NodeTreeRelation::NextSibling => node.next_sibling(),
             })
-        })
-    else {
+        },
+    ) else {
         throw_incompatible_method_receiver(scope, "Node", "tree relation");
         return;
     };

@@ -645,7 +645,7 @@ fn element_relation_getter<'s>(
         "NonDocumentTypeChildNode"
     };
     let Some((runtime_ptr, target)) = node_backing_object(scope, args.this()).and_then(|target| {
-        PageScriptHost::read_related_node(scope, target, NodeAccess::General, |node| {
+        PageScriptHost::read_related_node(scope, args.this(), target, NodeAccess::General, |node| {
             let kind = node.value().node_type();
             let valid = if parent {
                 matches!(

@@ -160,9 +160,14 @@ impl HeapNode {
         host: &PageScriptHost,
     ) -> Option<v8::Local<'s, v8::Object>> {
         let wrapper = self.edges.lock().wrapper.get(scope)?;
+        self.in_primary_document(host).then_some(wrapper)
+    }
+
+    #[inline]
+    pub(super) fn in_primary_document(&self, host: &PageScriptHost) -> bool {
         // SAFETY: This native read cannot reenter JS or edit the tree.
-        let document = unsafe { self.edge(Link::Document).get()? };
-        (document.id == host.dom_host().document_handle()).then_some(wrapper)
+        unsafe { self.edge(Link::Document).get() }
+            .is_some_and(|document| document.id == host.dom_host().document_handle())
     }
 }
 
@@ -187,17 +192,6 @@ impl PageScriptHost {
         context: v8::Local<'_, v8::Context>,
     ) -> bool {
         !crate::dom_parser::ForeignNodeKey::exists(scope) && self.is_page_default_context(context)
-    }
-
-    /// Use only within the primary context checked above. No V8 call that
-    /// can reenter JS may intervene between validating the walk and taking
-    /// its Locals. Misses are handled after the query's native borrow ends.
-    pub(in crate::native_bridge) fn primary_member<'s>(
-        &self,
-        scope: &v8::PinScope<'s, '_>,
-        node: NodeRef<'_>,
-    ) -> Option<v8::Local<'s, v8::Object>> {
-        node.traced::<HeapNode>()?.primary_wrapper(scope, self)
     }
 
     /// A live member can already have a canonical wrapper in this realm.
