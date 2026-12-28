@@ -637,10 +637,15 @@ fn navigate_event_scroll_callback<'s>(
     else {
         return;
     };
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+    let Some((host_ptr, document)) = navigation
+        .map(|navigation| runtime_window_owner(scope, navigation))
+        .and_then(|owner| {
+            crate::context_bootstrap::window_accessors::window_current_document(scope, owner)
+        })
+    else {
         return;
     };
-    if let Err(error) = scroll_to_url_fragment_or_top(scope, host_ptr, &target_url)
+    if let Err(error) = scroll_to_url_fragment_or_top(scope, host_ptr, document, &target_url)
         && let Some(message) = v8_string(
             scope,
             &format!("Layout failed while scrolling navigation: {error}"),

@@ -580,13 +580,13 @@ fn navigate_location_object_with_options<'s>(
         // Hyperlink fragment activation runs after navigate accepts it.
         // Intercepted navigation controls its own scroll timing.
         if source_element.is_some()
-            && runtime_window_is_global(scope, owner)
             && !navigate_outcome
                 .as_ref()
                 .is_some_and(|outcome| outcome.intercepted)
-            && let Some(host_ptr) = context_host_ptr_from_global_bridge(scope)
+            && let Some((host_ptr, document)) =
+                window_accessors::window_current_document(scope, owner)
             && let Err(error) = crate::native_bridge::element::scroll_to_document_fragment_target(
-                scope, host_ptr, &resolved,
+                scope, host_ptr, document, &resolved,
             )
         {
             if let Some(message) = v8_string(

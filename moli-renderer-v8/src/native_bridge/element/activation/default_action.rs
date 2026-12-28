@@ -2054,17 +2054,23 @@ fn same_document_fragment_target(current: &url::Url, target: &url::Url) -> bool 
 pub(crate) fn scroll_to_url_fragment_or_top(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
     target_url: &str,
 ) -> Result<(), moli_layout::LayoutError> {
     let Ok(target_url) = url::Url::parse(target_url) else {
         return Ok(());
     };
-    if target_url.fragment().is_none() {
-        crate::window_host::scroll_window_to(scope, runtime_ptr, 0.0, 0.0);
+    if scroll_to_document_fragment_target(scope, runtime_ptr, document, &target_url)? {
         return Ok(());
     }
-    if !scroll_to_document_fragment_target(scope, runtime_ptr, &target_url)? {
-        crate::window_host::scroll_window_to(scope, runtime_ptr, 0.0, 0.0);
+
+    // Any other fragment without an element leaves the position alone.
+    // https://html.spec.whatwg.org/multipage/browsing-the-web.html#scroll-to-the-fragment-identifier
+    let is_top_of_document = target_url
+        .fragment()
+        .is_none_or(|fragment| fragment.is_empty() || fragment.eq_ignore_ascii_case("top"));
+    if is_top_of_document {
+        crate::window_host::scroll_document_to(scope, runtime_ptr, document, 0.0, 0.0);
     }
     Ok(())
 }
@@ -2072,6 +2078,7 @@ pub(crate) fn scroll_to_url_fragment_or_top(
 pub(crate) fn scroll_to_document_fragment_target(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
     target_url: &url::Url,
 ) -> Result<bool, moli_layout::LayoutError> {
     let Some(fragment) = target_url.fragment() else {
@@ -2080,7 +2087,8 @@ pub(crate) fn scroll_to_document_fragment_target(
     let fragment = percent_encoding::percent_decode_str(fragment)
         .decode_utf8_lossy()
         .into_owned();
-    let Some(target) = document_tree_fragment_target(unsafe { &*runtime_ptr }, &fragment) else {
+    let runtime = unsafe { &*runtime_ptr };
+    let Some(target) = document_tree_fragment_target(runtime, document, &fragment) else {
         return Ok(false);
     };
     reveal_details_ancestors_for_fragment_target(scope, runtime_ptr, target);
@@ -2105,9 +2113,13 @@ fn reveal_details_ancestors_for_fragment_target(
     }
 }
 
-fn document_tree_fragment_target(runtime: &PageScriptHost, fragment: &str) -> Option<DomHandle> {
+fn document_tree_fragment_target(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+    fragment: &str,
+) -> Option<DomHandle> {
     let mut stack = Vec::new();
-    let mut current = Some(runtime.dom_host().document_handle());
+    let mut current = Some(document);
     while let Some(handle) = current {
         if !runtime.dom_host().is_shadow_root(handle)
             && runtime

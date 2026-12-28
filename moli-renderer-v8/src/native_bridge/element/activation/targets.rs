@@ -11,7 +11,7 @@ use crate::{
         ChildBrowsingContextNavigationRequest, LocationNavigationSource,
     },
     runtime::RendererNavigationInitiator,
-    util::v8str,
+    util::{node_wrapper_from_handle, v8str},
 };
 use moli_page_types::NavigationHistoryMutation;
 
@@ -557,6 +557,12 @@ pub(super) fn navigate_hyperlink_source_browsing_context(
     match dispatch_scope {
         crate::native_bridge::OwnerDispatchScope::Top => false,
         crate::native_bridge::OwnerDispatchScope::Child(handle) => {
+            let source_element = node_wrapper_from_handle(scope, source_handle);
+            if navigate_child_to_fragment(scope, runtime_ptr, handle, resolved_url, source_element)
+            {
+                return true;
+            }
+
             let runtime = unsafe { &mut *runtime_ptr };
             let queued =
                 runtime.navigate_child_browsing_context_to_url(scope, handle, resolved_url);
@@ -876,6 +882,55 @@ pub(in crate::native_bridge) fn navigate_named_iframe_target_from_document<'s>(
     )
 }
 
+/// Moves a frame to a fragment of the document that it shows. Returns false when the
+/// address needs a new document.
+fn navigate_child_to_fragment<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    frame: DomHandle,
+    resolved_url: &str,
+    source_element: Option<v8::Local<'s, v8::Object>>,
+) -> bool {
+    let runtime = unsafe { &*runtime_ptr };
+    let Ok(target) = url::Url::parse(resolved_url) else {
+        return false;
+    };
+    let Some(current) = runtime.child_browsing_context_current_url(frame) else {
+        return false;
+    };
+    if target.fragment().is_none() || !urls_refer_to_same_document(&current, &target) {
+        return false;
+    }
+
+    let Some(window) = runtime.existing_child_browsing_context_window_wrapper(scope, frame) else {
+        return false;
+    };
+    let Some(context) = window.get_creation_context(scope) else {
+        return false;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let Some(location) = window
+        .get(scope, v8str(scope, "location").into())
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    else {
+        return false;
+    };
+
+    let kind = if current == target {
+        LocationNavigationKind::Replace
+    } else {
+        LocationNavigationKind::Assign
+    };
+    navigate_location_object_with_source_element(
+        scope,
+        location,
+        kind,
+        Some(resolved_url.to_owned()),
+        source_element,
+    );
+    true
+}
+
 pub(crate) fn navigate_iframe_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -884,6 +939,16 @@ pub(crate) fn navigate_iframe_target<'s>(
     source_document: Option<DomHandle>,
     source_element: Option<v8::Local<'s, v8::Object>>,
 ) -> bool {
+    if navigate_child_to_fragment(
+        scope,
+        runtime_ptr,
+        target_iframe,
+        resolved_url,
+        source_element,
+    ) {
+        return true;
+    }
+
     let runtime = unsafe { &mut *runtime_ptr };
     let target_url = url::Url::parse(resolved_url).ok();
     let target_is_same_origin_with_top = target_url

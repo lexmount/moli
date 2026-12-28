@@ -212,9 +212,6 @@ pub(super) fn perform_navigation_scroll_if_needed<'s>(
     fallback_href: &str,
     succeeded: bool,
 ) {
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        return;
-    };
     let active_event = navigation_active_scroll_event(scope, navigation);
     let target_href = navigation_scroll_target_href(scope, navigation);
     clear_navigation_scroll_state(scope, navigation);
@@ -255,14 +252,26 @@ pub(super) fn perform_navigation_scroll_if_needed<'s>(
         {
             return;
         }
-        if let Err(error) = scroll_to_url_fragment_or_top(scope, host_ptr, &target_href) {
-            tracing::warn!(%error, "failed to resolve navigation fragment geometry");
-        }
+        scroll_navigated_document(scope, owner, &target_href);
         return;
     }
-    if !fallback_href.is_empty()
-        && let Err(error) = scroll_to_url_fragment_or_top(scope, host_ptr, fallback_href)
-    {
+    if !fallback_href.is_empty() {
+        let owner = super::navigation_window::runtime_window_owner(scope, navigation);
+        scroll_navigated_document(scope, owner, fallback_href);
+    }
+}
+
+// The navigation of a frame can finish in the realm of another window.
+fn scroll_navigated_document<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+    href: &str,
+) {
+    let Some((host_ptr, document)) = window_accessors::window_current_document(scope, owner) else {
+        return;
+    };
+
+    if let Err(error) = scroll_to_url_fragment_or_top(scope, host_ptr, document, href) {
         tracing::warn!(%error, "failed to resolve navigation fragment geometry");
     }
 }
