@@ -1530,3 +1530,58 @@ async fn opener_publishes_edits_to_idle_auxiliary_documents() {
         .unwrap();
     opener.close_async().await.unwrap();
 }
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unread_static_members_follow_their_target_in_the_readers_world() {
+    check_isolated_popup_world(&[
+        (false, r#"(() => {
+            const root = globalThis.root = document.body.appendChild(document.createElement('section'));
+            root.innerHTML = '<i></i>'.repeat(1001);
+            return 'ok';
+        })()"#),
+        (true, r#"(() => {
+            const root = document.querySelector('section');
+            const native = root.querySelectorAll('i');
+            const frame = document.body.appendChild(document.createElement('iframe'));
+            void frame.contentWindow;
+            frame.remove();
+            const other = root.querySelectorAll('i');
+            const first = root.firstChild;
+            first.marker = 'isolated';
+            globalThis.checkMembers = away => {
+                const last = root.lastChild;
+                const next = native.item(999);
+                for (const list of [native, other]) {
+                    if (list.length !== 1001 || list[0] !== first ||
+                        first.marker !== 'isolated') return 'existing';
+                    if (list[1000] !== last || list.item(999) !== next ||
+                        next !== last.previousSibling || last.sourceOnly ||
+                        last.ownerDocument !== root.ownerDocument ||
+                        (last.ownerDocument !== document) !== away) return 'cold';
+                    if (Object.getOwnPropertyDescriptor(list, '1000').value !== last ||
+                        Array.prototype.indexOf.call(list, last, 999) !== 1000) return 'lookup';
+                }
+                if (away) last.readerOnly = 17;
+                return last.readerOnly === 17 ? 'ok' : 'identity';
+            };
+            return 'ok';
+        })()"#),
+        (false, r#"(() => {
+            const popup = globalThis.popup = open('about:blank', '_blank');
+            const doc = popup.document;
+            doc.body.appendChild(doc.adoptNode(root));
+            root.lastChild.sourceOnly = 21;
+            return 'ok';
+        })()"#),
+        (true, "checkMembers(true)"),
+        (false, r#"(() => {
+            document.body.appendChild(document.adoptNode(root));
+            popup.close();
+            return root.lastChild.sourceOnly === 21 && !root.lastChild.readerOnly
+                ? 'ok' : 'world';
+        })()"#),
+        (true, "checkMembers(false)"),
+    ])
+    .await;
+}

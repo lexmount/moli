@@ -141,7 +141,10 @@ pub(super) fn static_member_in_realm<'s>(
     Some(match member {
         RelatedNode::Null => None,
         RelatedNode::Wrapper(wrapper) => Some(wrapper.into()),
-        RelatedNode::Handle(handle) => collection_member_value(scope, runtime, handle),
+        RelatedNode::Handle(handle) => {
+            PageScriptHost::adopted_snapshot_member(scope, runtime, handle)
+                .or_else(|| collection_member_value(scope, runtime, handle))
+        }
     })
 }
 
