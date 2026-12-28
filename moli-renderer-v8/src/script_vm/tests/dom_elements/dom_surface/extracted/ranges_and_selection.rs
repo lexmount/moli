@@ -4895,3 +4895,44 @@ fn exec_command_typing_resolves_the_caret_after_a_break() {
         .expect("typing should resolve the caret after a break");
     assert_eq!(result, "[true,true,true]");
 }
+
+#[test]
+fn exec_commands_realign_and_clear_block_formatting_without_moving_the_selection() {
+    let mut vm = new_parsed_test_vm(
+        "https://editing-alignment.test/",
+        "<!doctype html><div id='editor' contenteditable>abc</div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("#editor");
+  const selection = getSelection();
+  const text = editor.firstChild;
+  const events = [];
+  editor.addEventListener("input", event => events.push(event.inputType));
+  selection.setBaseAndExtent(text, 2, text, 1);
+  const range = selection.getRangeAt(0);
+
+  document.execCommand("justifyRight");
+  const block = editor.firstChild;
+  const aligned = document.execCommand("justifyLeft")
+    && editor.firstChild === block
+    && block.firstChild === text
+    && block.style.textAlign === "left";
+  const cleared = document.execCommand("removeFormat")
+    && editor.firstChild === block
+    && editor.innerHTML === '<div style="">abc</div>';
+  const preserved = selection.getRangeAt(0) === range && selection.anchorNode === text
+    && selection.anchorOffset === 2 && selection.focusNode === text && selection.focusOffset === 1;
+  const input = events.join("|") === "formatJustifyRight|formatJustifyLeft|formatRemove";
+  return JSON.stringify({aligned, cleared, preserved, input});
+})()
+"##,
+        )
+        .expect("editing block alignment should preserve the selected text");
+    assert_eq!(
+        result,
+        r#"{"aligned":true,"cleared":true,"preserved":true,"input":true}"#
+    );
+}
