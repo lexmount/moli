@@ -1017,3 +1017,187 @@ fn oilpan_unpublished_chains_are_absent_after_weak_clearing_before_reap() {
         0
     );
 }
+
+#[test]
+fn oilpan_primary_wrappers_keep_unissued_relatives_alive_until_the_first_numeric_use() {
+    let mut vm = detached_vm();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const root = document.createElement("div");
+            root.innerHTML = "<article><span><b>held</b></span></article>";
+            const span = root.firstElementChild.firstElementChild;
+            span.state = 41;
+            const bold = span.firstElementChild;
+            const text = bold.firstChild;
+            text.state = 42;
+            globalThis.kept = bold;
+            globalThis.textProbe = new WeakRef(text);
+            return bold.nodeType === Node.ELEMENT_NODE && bold.nodeValue === null &&
+                bold.textContent === "held" && text.nodeType === Node.TEXT_NODE &&
+                text.nodeValue === "held" && text.data === "held" && text.length === 4 &&
+                span.firstElementChild === bold && text.parentNode === bold;
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    let initial = vm._context_host.borrow().oilpan_number_counts_for_test();
+    assert_eq!((initial.1, initial.2), (3, 0));
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const text = textProbe.deref();
+            return !!text && text === kept.firstChild && text.state === 42 &&
+                kept.parentElement.state === 41 && kept.parentElement.firstChild === kept;
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        vm._context_host.borrow().oilpan_number_counts_for_test(),
+        initial
+    );
+
+    // Publishing the b must register the wrappers on span and b only.
+    // Its text remains on its new owner's first-child edge.
+    vm.with_default_context_scope_and_checkpoint_for_test(|_, host| {
+        // SAFETY: The owner and the retained wrapper keep the chain alive.
+        let host = unsafe { &*host };
+        let dom = host.dom_host().dom();
+        let article = dom
+            .indexed_nodes()
+            .find(|node| node.is_html_element_named("article"))
+            .unwrap();
+        let span = dom.node_ref(article.id()).unwrap().first_child().unwrap();
+        let bold = span.first_child().unwrap();
+        let text = bold.first_child().unwrap();
+        assert!(span.existing_id().is_none() && bold.existing_id().is_none());
+        assert_eq!(bold.id().index(), initial.0 + 1);
+        assert_eq!(
+            host.node_reflector_status_for_test(span.id()),
+            (false, true)
+        );
+        assert_eq!(
+            host.node_reflector_status_for_test(bold.id()),
+            (false, true)
+        );
+        assert!(text.existing_id().is_none());
+        assert_eq!(host.oilpan_number_counts_for_test(), (initial.0 + 2, 1, 2));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const observed = new MutationObserver(() => {});
+            observed.observe(kept, {childList:true});
+            kept.setAttribute("data-registered", "yes");
+            kept.replaceChildren();
+            globalThis.removed = observed.takeRecords()[0].removedNodes;
+            observed.disconnect();
+            return removed[0] === textProbe.deref() && kept.parentElement.firstChild === kept;
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm._context_host.borrow().oilpan_number_counts_for_test().1,
+        0
+    );
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            if (removed[0].parentNode || removed[0].state !== 42 ||
+                    kept.getAttribute("data-registered") !== "yes") return false;
+            kept.appendChild(removed[0]);
+            const foreign = document.implementation.createHTMLDocument("other");
+            return foreign.adoptNode(kept) === kept &&
+                kept.firstChild.ownerDocument === foreign && kept.firstChild === removed[0];
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn oilpan_retirement_publishes_wrapped_prefixes_before_the_complete_snapshot() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"globalThis.root = document.createElement("div");
+        root.innerHTML = "<article><b>one</b></article><article><b>two</b></article>";
+        globalThis.last = root.lastElementChild.firstElementChild;
+        last.state = 28;
+        void 0"#,
+    )
+    .unwrap();
+    let initial = vm._context_host.borrow().oilpan_number_counts_for_test();
+    assert_eq!((initial.1, initial.2), (4, 0));
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval("root.lastChild.firstChild === last && last.state === 28")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        vm._context_host.borrow().oilpan_number_counts_for_test(),
+        initial
+    );
+    vm.close_page_context_resources_for_context_teardown();
+    let host = vm._context_host.borrow();
+    let dom = host.dom_host().dom();
+    let registered = DomHandle::new(initial.0);
+    assert_eq!(
+        host.node_reflector_status_for_test(registered),
+        (true, true)
+    );
+    assert_eq!(dom.text_content(registered).as_deref(), Some("two"));
+    let first = dom
+        .nodes()
+        .find(|node| node.is_html_element_named("article"))
+        .unwrap();
+    let unwrapped = first.first_child().unwrap();
+    assert!(unwrapped.index() > registered.index());
+    assert_eq!(
+        host.node_reflector_status_for_test(unwrapped),
+        (false, false)
+    );
+    assert_eq!(dom.text_content(unwrapped).as_deref(), Some("one"));
+}
+
+#[test]
+fn oilpan_unissued_wrapper_cycles_do_not_root_detached_owners() {
+    let mut vm = detached_vm();
+    collect_at_boundary(&mut vm);
+    let baseline = live_nodes(&vm);
+    vm.eval(
+        r#"globalThis.probes=Array.from({length:16}, () => {
+        const root = document.createElement("div");
+        root.innerHTML = "<article><b>gone</b></article>";
+        const bold = root.firstElementChild.firstElementChild;
+        bold.firstChild.again = bold;
+        return new WeakRef(bold);
+    }); void 0"#,
+    )
+    .unwrap();
+    let initial = vm._context_host.borrow().oilpan_number_counts_for_test();
+    assert_eq!((initial.1, initial.2), (32, 0));
+    collect_at_boundary(&mut vm);
+    vm.eval("void 0").unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval("probes.every(ref => ref.deref() === undefined)")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(live_nodes(&vm), baseline);
+    assert_eq!(
+        vm._context_host.borrow().oilpan_number_counts_for_test(),
+        (initial.0, 0, 0)
+    );
+}

@@ -36,6 +36,9 @@ type TracedObject = v8::TracedReference<v8::Object>;
 #[repr(C)]
 struct HeapNode {
     id: std::cell::Cell<Option<DomHandle>>,
+    // Mutator-only. A direct primary wrapper can precede the first ID.
+    // The tracer only needs the actual traced reference in NodeEdges.
+    pending_wrapper: std::cell::Cell<bool>,
     edges: Mutex<NodeEdges>,
     // Only the owning live store can borrow the payload. GC traces the
     // links separately, never reading the Rust data during an edit.
@@ -194,6 +197,7 @@ impl HeapNode {
     fn new(id: Option<DomHandle>, node: Node) -> Self {
         Self {
             id: std::cell::Cell::new(id),
+            pending_wrapper: std::cell::Cell::new(false),
             payload: UnsafeCell::new(node),
             edges: Mutex::new(NodeEdges {
                 tree: std::array::from_fn(|_| Member::empty()),
@@ -1264,12 +1268,11 @@ impl PageScriptHost {
                     // The receiver Local roots this light tree. Its live
                     // registration bits can distinguish a cold edge without
                     // locking or opening an empty V8 TracedReference.
-                    // An unnumbered first Text cannot have a wrapper.
-                    // Delay publishing its number until all traversal
-                    // borrows have ended.
+                    // A parsed relative may already have a wrapper and
+                    // still be reachable only by its traced edges.
                     let wrapped = match record.id.get() {
                         Some(id) => graph.arena.borrow().wrapper_state(id),
-                        None => Some(false),
+                        None => Some(record.has_pending_wrapper()),
                     };
                     if wrapped == Some(true) {
                         if let Some(wrapper) = record.primary_wrapper(scope, host)
@@ -1323,7 +1326,7 @@ impl PageScriptHost {
             // SAFETY: The receiver roots this node through the read.
             // A paired or adopted facade may describe a different handle.
             let node = unsafe { ptr.as_ref() };
-            if node.issued() == id {
+            if node.id.get() == Some(id) {
                 return Some(read(NodeRef::from_traced(node), scope, true));
             }
         }

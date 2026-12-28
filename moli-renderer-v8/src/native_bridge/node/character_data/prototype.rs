@@ -133,7 +133,7 @@ fn character_data_data_getter_callback<'a>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     if let Some(value) = read_character_data(scope, receiver, |host, scope, node| {
-        host.character_data_string(scope, node.value())
+        host.character_data_string(scope, node)
     }) {
         match value {
             Some(value) => rv.set(value.into()),
@@ -214,7 +214,7 @@ fn character_data_length_getter_callback<'a>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let length = read_character_data(scope, receiver, |host, _, node| {
-        host.character_data_length(node.value()).unwrap_or(0) as i32
+        host.character_data_ref_length(node).unwrap_or(0) as i32
     })
     .unwrap_or_else(|| document::detached_character_data_length(scope, args.this()));
     rv.set_int32(length);

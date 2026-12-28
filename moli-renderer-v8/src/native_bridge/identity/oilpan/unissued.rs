@@ -6,6 +6,19 @@ use super::*;
 use moli_dom::native::oilpan::TracedNode;
 
 impl HeapNode {
+    /// The active primary realm has installed both directions of the
+    /// binding. No V8 access is needed to copy this fact into the index.
+    pub(super) fn note_pending_wrapper(&self) {
+        debug_assert!(self.id.get().is_none());
+        debug_assert!(!self.pending_wrapper.get());
+        self.pending_wrapper.set(true);
+    }
+
+    #[inline]
+    pub(super) fn has_pending_wrapper(&self) -> bool {
+        self.pending_wrapper.get()
+    }
+
     /// For installed handles or nonallocating code after an export pass.
     #[inline]
     pub(super) fn issued(&self) -> DomHandle {
@@ -125,6 +138,30 @@ impl Arena {
         ) {
             return;
         }
+        self.publish_matching_prefixes(|node| {
+            let Some(element) = node.data().as_element() else {
+                return false;
+            };
+            match selection {
+                ElementInspection::All => true,
+                ElementInspection::Named(ns, name) => {
+                    element.namespace() == ns && element.local_name() == name
+                }
+                _ => false,
+            }
+        });
+    }
+
+    /// Called before collecting retiring wrappers into V8 Locals. Resolve
+    /// only prefixes needed to reach live wrappers. The reciprocal tree
+    /// edges keep each unnumbered child and its numbered owner together.
+    pub(super) fn export_pending_wrappers(&mut self) {
+        self.publish_matching_prefixes(HeapNode::has_pending_wrapper);
+    }
+
+    fn publish_matching_prefixes(&mut self, needs_id: impl Fn(&HeapNode) -> bool) {
+        // A published prefix may re-register the suffix on a later page.
+        // Never revisit it during the same pass.
         let end = self.numbers.issued();
         let pages = self.pending_pages.len();
         for position in 0..pages {
@@ -144,18 +181,7 @@ impl Arena {
                     .unwrap()
                     .pending_chain(unsafe { root.as_ref() })
                     .enumerate()
-                    .filter_map(|(i, node)| {
-                        let element = node.data().as_element()?;
-                        match selection {
-                            ElementInspection::All => Some(i + 1),
-                            ElementInspection::Named(ns, name)
-                                if element.namespace() == ns && element.local_name() == name =>
-                            {
-                                Some(i + 1)
-                            }
-                            _ => None,
-                        }
-                    })
+                    .filter_map(|(i, node)| needs_id(node).then_some(i + 1))
                     .max()
                     .unwrap_or(0);
                 let mut owner = id;
@@ -229,6 +255,11 @@ impl Arena {
         block.page().0.lock()[id.index() % PAGE].weak.set(&child);
         block.live[slot_word] |= slot_bit;
         block.detached[slot_word] |= slot_bit;
+        // No script or V8 allocation may observe a half-published binding.
+        // All later numeric and primary lookups must see the same wrapper.
+        if record.pending_wrapper.replace(false) {
+            block.wrapped[slot_word] |= slot_bit;
+        }
         // SAFETY: No mutable borrow is possible until the ID exists.
         // Shared text bytes may be borrowed, so initialize only the
         // atomic number, without replacing or moving the payload.

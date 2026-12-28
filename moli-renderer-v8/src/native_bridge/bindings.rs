@@ -379,13 +379,20 @@ impl NativeBridgeTemplates {
     pub(super) fn inline_node_template(
         &self,
         host: &PageScriptHost,
-        node: &crate::dom::native::Node,
+        node: crate::dom::native::NodeRef<'_>,
     ) -> Option<&NodeWrapperTemplate> {
         use crate::context_bootstrap::bridge_descriptor::InstanceCleanup;
-        if node.is_document() {
-            return None;
-        }
-        let prototype = node_prototype_name(host, node);
+        use crate::dom::native::NodeData;
+        let prototype = match node.data() {
+            NodeData::Document(_) => return None,
+            NodeData::Text(_) => "Text",
+            // Fresh parser elements with no handle have never run custom
+            // construction. Other kinds keep document and registry checks.
+            NodeData::Element(element) if node.existing_id().is_none() => {
+                element.wrapper_prototype_name()
+            }
+            _ => node_prototype_name(host, node.value()),
+        };
         let template = self.node_wrapper_templates.entries.get(prototype)?;
         (template.uses_interface_template()
             && matches!(template.descriptor.instance_cleanup, InstanceCleanup::None))
