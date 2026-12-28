@@ -72,6 +72,12 @@
       paint(g);
       return near([0, 255, 0, 255]);
     });
+    check('paint union falls back to DOMString for ordinary objects', () => {
+      ctx.reset();
+      let count = 0;
+      paint({toString() { count++; return 'blue'; }});
+      return count === 1 && near([0, 0, 255, 255]);
+    });
     check('invalid color uses SyntaxError', () =>
       throws(() => stop(linear(0, 0, 4, 0), 0, 'definitely-not-a-color'), 'SyntaxError'),
     );
