@@ -365,6 +365,7 @@ fn navigate_hyperlink_popup_target<'s>(
             creator.base_url,
             creator.policy_container,
             false,
+            None,
         ) {
             Ok(opened) => opened,
             Err(error) => {
