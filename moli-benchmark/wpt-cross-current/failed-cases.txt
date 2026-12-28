@@ -1396,11 +1396,6 @@ html/browsers/browsing-the-web/history-traversal/pagereveal/order-in-bfcache-res
 html/browsers/browsing-the-web/history-traversal/pagereveal/order-in-bfcache-restore.html
 html/browsers/browsing-the-web/navigating-across-documents/012.html
 html/browsers/browsing-the-web/navigating-across-documents/abort-document-load.html
-html/browsers/browsing-the-web/navigating-across-documents/initial-empty-document/iframe-src-204-fragment.html
-html/browsers/browsing-the-web/navigating-across-documents/initial-empty-document/iframe-src-204-pushState-replaceState.html
-html/browsers/browsing-the-web/navigating-across-documents/initial-empty-document/initial-content-replacement.html
-html/browsers/browsing-the-web/navigating-across-documents/initial-empty-document/load-event-iframe-element.html
-html/browsers/browsing-the-web/navigating-across-documents/initial-empty-document/load-pageshow-events-iframe-contentWindow.html
 html/browsers/browsing-the-web/navigating-across-documents/multiple-globals/context-for-location-assign.html
 html/browsers/browsing-the-web/navigating-across-documents/multiple-globals/context-for-location-href.html
 html/browsers/browsing-the-web/navigating-across-documents/multiple-globals/context-for-location.html
