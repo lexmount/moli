@@ -978,7 +978,7 @@ impl DocumentRuntime {
         ) else {
             return false;
         };
-        let added_children = self.dom_host().child_handles(fragment).collect::<Vec<_>>();
+        let added_children = self.dom_host_mut().fragment_insertion_roots(fragment);
         let records_enabled = self.dom_host().mutation_records_enabled();
         let changed = crate::observer_runtime::with_child_list_scope(
             scope,
@@ -988,7 +988,11 @@ impl DocumentRuntime {
             |scope| {
                 self.remove_children_for_replacement(scope, host_ptr, target, &existing_children);
                 self.append_html_fragment_child_appending_to_current_reaction_queue(
-                    scope, host_ptr, target, fragment,
+                    scope,
+                    host_ptr,
+                    target,
+                    fragment,
+                    added_children.as_ref(),
                 ) || !existing_children.is_empty()
             },
         );
@@ -997,7 +1001,7 @@ impl DocumentRuntime {
                 scope,
                 host_ptr,
                 target,
-                &added_children,
+                added_children.as_ref().map_or(&[], |roots| roots.roots()),
             )
         {
             return false;
@@ -1032,7 +1036,7 @@ impl DocumentRuntime {
         ) else {
             return false;
         };
-        let added_children = self.dom_host().child_handles(fragment).collect::<Vec<_>>();
+        let added_children = self.dom_host_mut().fragment_insertion_roots(fragment);
         let existing_children = self
             .dom_host()
             .node(target)
@@ -1043,14 +1047,18 @@ impl DocumentRuntime {
                 .remove_child_appending_to_current_reaction_queue(scope, host_ptr, target, child);
         }
         let changed = self.append_html_fragment_child_appending_to_current_reaction_queue(
-            scope, host_ptr, target, fragment,
+            scope,
+            host_ptr,
+            target,
+            fragment,
+            added_children.as_ref(),
         );
         if changed
             && !self.upgrade_inserted_html_fragment_custom_elements(
                 scope,
                 host_ptr,
                 target,
-                &added_children,
+                added_children.as_ref().map_or(&[], |roots| roots.roots()),
             )
         {
             return false;

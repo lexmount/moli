@@ -856,4 +856,137 @@ mod tests {
         );
         assert_eq!(before.as_slice(), [style]);
     }
+    #[test]
+    fn captured_parser_roots_preserve_ordered_child_list_records_and_style_inputs() {
+        use crate::native::{DomMutationRecordKind, ParserFragment};
+        let mut host = test_host();
+        let document = host.document_handle();
+        let target = host.create_element("div");
+        let anchor = host.create_element("span");
+        assert!(host.append_child(target, anchor));
+        let fragment = host.create_document_fragment();
+        assert!(ParserFragment::build(
+            &mut host,
+            fragment,
+            document,
+            |parser| {
+                for _ in 0..257 {
+                    parser.start("span", &[]);
+                    parser.text("item");
+                    parser.end();
+                }
+            }
+        ));
+        host.set_mutation_observer_records_enabled(true);
+        let captured = host.fragment_insertion_roots(fragment).unwrap();
+        assert_eq!(captured.roots().len(), 257);
+        assert!(captured.is_current(&host, fragment));
+        assert!(host.fragment_insertion_roots(target).is_none());
+        let effects = host.append_fragment_effects(target, fragment, &captured);
+        assert!(effects.did_change());
+        assert!(!captured.is_current(&host, fragment));
+        assert!(host.first_child(fragment).is_none());
+        assert!(
+            host.child_handles(target)
+                .skip(1)
+                .eq(captured.roots().iter().copied())
+        );
+        let records = effects.observer_records().records();
+        assert_eq!(records.len(), 2);
+        let DomMutationRecordKind::ChildList(removed) = records[0].kind() else {
+            panic!("expected fragment removal")
+        };
+        let DomMutationRecordKind::ChildList(added) = records[1].kind() else {
+            panic!("expected insertion")
+        };
+        assert_eq!(removed.target(), fragment);
+        assert_eq!(removed.removed_nodes(), captured.roots());
+        assert_eq!(added.target(), target);
+        assert_eq!(added.added_nodes(), captured.roots());
+        assert_eq!(added.previous_sibling(), Some(anchor));
+        assert_eq!(added.next_sibling(), None);
+        let styles = effects.style().child_list_mutations();
+        assert!(styles.iter().any(
+            |change| change.target() == fragment && change.removed_nodes() == captured.roots()
+        ));
+        assert!(styles.iter().any(|change| change.target() == target && change.added_nodes() == captured.roots()));
+    }
+
+    #[test]
+    fn fragment_capture_rejects_other_stores_other_fragments_and_silent_writes() {
+        let mut host = test_host();
+        let other = host.create_detached_html_document();
+        let target = host.create_document_fragment_for_document(other);
+        let fragment = host.create_document_fragment();
+        let second = host.create_document_fragment();
+        let old = host.create_element("section");
+        let replacement = host.create_element("i");
+        let late = host.create_text_node("late");
+        assert!(host.append_child(fragment, old));
+        assert!(host.append_child(second, replacement));
+        let captured = host.fragment_insertion_roots(fragment).unwrap();
+        let mut copied = DomHost::from_dom(host.dom().clone());
+        assert!(!captured.is_current(&copied, fragment));
+        assert!(!captured.is_current(&host, second));
+        let other_capture = copied.fragment_insertion_roots(fragment).unwrap();
+        assert!(!other_capture.is_current(&host, fragment));
+        assert!(
+            host.append_fragment_effects(target, second, &captured)
+                .did_change()
+        );
+        assert_eq!(host.first_child(target), Some(replacement));
+        assert_eq!(host.first_child(fragment), Some(old));
+
+        let captured = host.fragment_insertion_roots(fragment).unwrap();
+        let previous = host.dom_version();
+        assert!(host.remove_child_without_mutation_effects(fragment, old));
+        assert!(host.append_child_without_mutation_effects(fragment, late));
+        assert_eq!(host.dom_version(), previous);
+        assert!(!captured.is_current(&host, fragment));
+        assert_eq!(captured.roots(), &[old]);
+        let effects = host.append_fragment_effects(target, fragment, &captured);
+        assert!(effects.did_change());
+        assert_eq!(
+            host.child_handles(target).collect::<Vec<_>>(),
+            [replacement, late]
+        );
+        assert_eq!(host.owner_document_handle(late), Some(other));
+        assert_eq!(
+            host.owner_document_handle(old),
+            Some(host.document_handle())
+        );
+        assert!(host.dom().parent_node(old).is_none());
+        assert!(host.first_child(fragment).is_none());
+    }
+
+    #[test]
+    fn current_parser_capture_rejects_document_text_before_the_first_edge_write() {
+        use crate::native::ParserFragment;
+        let mut host = test_host();
+        let document = host.document_handle();
+        let fragment = host.create_document_fragment();
+        assert!(ParserFragment::build(
+            &mut host,
+            fragment,
+            document,
+            |parser| {
+                parser.start("div", &[]);
+                parser.end();
+                parser.text("forbidden");
+            }
+        ));
+        let captured = host.fragment_insertion_roots(fragment).unwrap();
+        assert!(host.dom().parsed_fragment_children(fragment).is_some());
+        let original = host.child_handles(document).collect::<Vec<_>>();
+        let effects = host.append_fragment_effects(document, fragment, &captured);
+        assert!(!effects.did_change());
+        assert!(captured.is_current(&host, fragment));
+        assert_eq!(host.child_handles(document).collect::<Vec<_>>(), original);
+        assert_eq!(
+            host.child_handles(fragment).collect::<Vec<_>>(),
+            captured.roots()
+        );
+        assert!(effects.style().child_list_mutations().is_empty());
+        assert!(effects.observer_records().records().is_empty());
+    }
 }

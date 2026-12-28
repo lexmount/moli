@@ -37,10 +37,11 @@ pub use host::{
     DomHost, DomMutationEffects, DomMutationRecord, DomMutationRecordBatch, DomMutationRecordKind,
     DomScriptMutationEffects, DomSlotAssignmentChange, DomSlotMutationEffects,
     DomStyleInvalidationInputs, DomStylesheetOwnerChange, DomStylesheetOwnerChangeKind,
-    DomStylesheetOwnerTransitions, DomStylesheetOwnerTreeScopes, DomToolFormChange, DomTreeMutationEffects,
-    LayoutTargetChange, LayoutUpdateScope, ParserFragment, ParserFragmentContent,
-    ScriptPrepareTrigger, ScriptPrepareTriggerKind, StylesheetCandidateTreeScopeSnapshots,
-    first_strong_text_direction, html_auto_directionality_root,
+    DomStylesheetOwnerTransitions, DomStylesheetOwnerTreeScopes, DomToolFormChange,
+    DomTreeMutationEffects, LayoutTargetChange, LayoutUpdateScope, ParserFragment,
+    ParserFragmentContent, ScriptPrepareTrigger, ScriptPrepareTriggerKind,
+    StylesheetCandidateTreeScopeSnapshots, first_strong_text_direction,
+    html_auto_directionality_root,
 };
 pub use host::{
     HostElementSnapshot, LabelAssociation, ShadowRootBindingSnapshot, ShadowRootInclusion,
@@ -102,15 +103,15 @@ impl Clone for NativeNodeStorage {
     }
 }
 
-/// An insertion whose roots contain no style attributes, stylesheet owners
-/// or meta policies. This fact is only usable on the original unedited tree.
+/// Identifies a single store incarnation at one write revision. A snapshot
+/// may have the same revision but receives a distinct store identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct StyleFreeInsertion {
+struct DomWriteStamp {
     store: std::num::NonZeroU64,
     revision: u64,
 }
 
-impl StyleFreeInsertion {
+impl DomWriteStamp {
     fn capture(dom: &mut NativeDom) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -126,11 +127,45 @@ impl StyleFreeInsertion {
         }
     }
 
-    pub fn is_current(self, host: &DomHost) -> bool {
+    fn is_current(self, host: &DomHost) -> bool {
         let nodes = &host.dom().nodes;
-        nodes.stamp_owner == Some(self.store)
-            && nodes.write_revision == self.revision
-            && !host.has_shadow_roots()
+        nodes.stamp_owner == Some(self.store) && nodes.write_revision == self.revision
+    }
+}
+
+/// An insertion whose roots contain no style attributes, stylesheet owners
+/// or meta policies. This fact is only usable on the original unedited tree.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StyleFreeInsertion(DomWriteStamp);
+
+impl StyleFreeInsertion {
+    fn capture(dom: &mut NativeDom) -> Self {
+        Self(DomWriteStamp::capture(dom))
+    }
+
+    pub fn is_current(self, host: &DomHost) -> bool {
+        self.0.is_current(host) && !host.has_shadow_roots()
+    }
+}
+
+/// An owned list of a fragment's original direct children, in tree order.
+/// No tree borrow or GC pointer crosses a callback. To use the list for a
+/// new structural step, check the fragment, store and write revision again.
+pub struct FragmentInsertionRoots {
+    stamp: DomWriteStamp,
+    fragment: NativeNodeId,
+    roots: Vec<NativeNodeId>,
+}
+
+impl FragmentInsertionRoots {
+    pub fn roots(&self) -> &[NativeNodeId] {
+        &self.roots
+    }
+
+    pub fn is_current(&self, host: &DomHost, fragment: NativeNodeId) -> bool {
+        self.fragment == fragment
+            && self.stamp.is_current(host)
+            && host.node(fragment).is_some_and(Node::is_document_fragment)
     }
 }
 

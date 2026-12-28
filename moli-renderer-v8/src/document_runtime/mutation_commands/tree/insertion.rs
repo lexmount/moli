@@ -12,6 +12,8 @@ use crate::{
     native_bridge::PageScriptHost,
 };
 
+use moli_dom::native::FragmentInsertionRoots;
+
 impl DocumentRuntime {
     pub(crate) fn append_child(
         &mut self,
@@ -26,6 +28,7 @@ impl DocumentRuntime {
             parent,
             child,
             TreeMutationSourceProfile::js_dom_api(),
+            None,
         )
     }
 
@@ -42,6 +45,7 @@ impl DocumentRuntime {
             parent,
             child,
             TreeMutationSourceProfile::js_dom_api_appending_to_current_reaction_queue(),
+            None,
         )
     }
 
@@ -51,6 +55,7 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         parent: DomHandle,
         child: DomHandle,
+        roots: Option<&FragmentInsertionRoots>,
     ) -> bool {
         self.append_child_with_source_profile(
             scope,
@@ -59,6 +64,7 @@ impl DocumentRuntime {
             child,
             TreeMutationSourceProfile::html_fragment_insertion_appending_to_current_reaction_queue(
             ),
+            roots,
         )
     }
 
@@ -69,6 +75,7 @@ impl DocumentRuntime {
         parent: DomHandle,
         child: DomHandle,
         source_profile: TreeMutationSourceProfile,
+        prepared: Option<&FragmentInsertionRoots>,
     ) -> bool {
         let cpu_profile_enabled = moli_trace::cpu_profile_enabled();
         let total_started = cpu_profile_enabled.then(std::time::Instant::now);
@@ -79,12 +86,20 @@ impl DocumentRuntime {
         // the document has no live ranges, which is the common case (e.g. the
         // benchmark dom-heavy fixture appending 2000 buttons in a tight loop).
         let fragment_started = cpu_profile_enabled.then(std::time::Instant::now);
-        let fragment_children = self.fragment_insertion_children(child);
+        // Removing old children may have run script or debugger callbacks.
+        // Preserve the original IDs for post-insertion CE processing, but
+        // refresh the insertion plan whenever that capture went stale.
+        let fresh;
+        let fragment_children =
+            if let Some(roots) = prepared.filter(|roots| roots.is_current(&self.dom_host, child)) {
+                Some(roots)
+            } else {
+                fresh = self.dom_host.fragment_insertion_roots(child);
+                fresh.as_ref()
+            };
         let inserting_fragment_children = fragment_children.is_some();
-        let insertion_roots: &[DomHandle] = match fragment_children.as_deref() {
-            Some(handles) => handles,
-            None => std::slice::from_ref(&child),
-        };
+        let insertion_roots =
+            fragment_children.map_or(std::slice::from_ref(&child), FragmentInsertionRoots::roots);
         let fragment_us = fragment_started
             .map(|started| started.elapsed().as_micros())
             .unwrap_or_default();
@@ -127,7 +142,8 @@ impl DocumentRuntime {
             ) {
             Some(result) => (result.effects, result.prepublished_removals),
             None => {
-                let effects = self.append_child_effects_in_structural_scope(parent, child);
+                let effects =
+                    self.append_child_effects_in_structural_scope(parent, child, fragment_children);
                 insertion_plan.note_commit_without_debugger(self.dom_host.dom_version());
                 (effects, Vec::new())
             }
@@ -141,7 +157,9 @@ impl DocumentRuntime {
                 || !insertion_plan.subtree_plan_is_current(self.dom_host.dom_version()))
         {
             crate::native_bridge::element::queue_parser_details_toggle_events_in_subtrees(
-                scope, host_ptr, insertion_plan.insertion_roots,
+                scope,
+                host_ptr,
+                insertion_plan.insertion_roots,
             );
         }
         let iterator_started = cpu_profile_enabled.then(std::time::Instant::now);
@@ -404,7 +422,9 @@ impl DocumentRuntime {
                 || !insertion_plan.subtree_plan_is_current(self.dom_host.dom_version()))
         {
             crate::native_bridge::element::queue_parser_details_toggle_events_in_subtrees(
-                scope, host_ptr, insertion_plan.insertion_roots,
+                scope,
+                host_ptr,
+                insertion_plan.insertion_roots,
             );
         }
         if effects.did_change() {
