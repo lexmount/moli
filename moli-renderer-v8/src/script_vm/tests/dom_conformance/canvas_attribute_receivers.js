@@ -20,6 +20,15 @@
           typeof attributes.desynchronized !== 'boolean' || fresh.colorSpace !== 'srgb' ||
           image.colorSpace !== 'srgb') throw Error(kind + ' context settings');
       checks++;
+      let traps = 0, caught;
+      const proxy = new owner.Proxy(context, {get() { traps++; }});
+      try {
+        Reflect.apply(proto.getContextAttributes, proxy, []);
+      } catch (error) {
+        caught = error;
+      }
+      if (!(caught instanceof callee.TypeError) || traps !== 0) throw Error(kind + ' attribute receiver');
+      checks++;
     }
   }
   return checks;
