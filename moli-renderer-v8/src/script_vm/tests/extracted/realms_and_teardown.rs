@@ -3338,6 +3338,7 @@ fn inspector_context_created_matches_same_name_child_isolated_world_by_frame_id(
             false,
             Some("child-frame".to_owned()),
             None,
+            None,
         )
         .expect("child-frame isolated world should be created");
     assert_ne!(root_context_id, child_context_id);
