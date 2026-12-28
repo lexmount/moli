@@ -1446,8 +1446,6 @@ css/css-typed-om/the-stylepropertymap/properties/alignment-baseline.html
 css/css-typed-om/the-stylepropertymap/properties/all.html
 css/css-typed-om/the-stylepropertymap/properties/background-position.html
 css/css-typed-om/the-stylepropertymap/properties/background.html
-css/css-typed-om/the-stylepropertymap/properties/border-color.html
-css/css-typed-om/the-stylepropertymap/properties/border-image-repeat.html
 css/css-typed-om/the-stylepropertymap/properties/border-radius.html
 css/css-typed-om/the-stylepropertymap/properties/break.html
 css/css-typed-om/the-stylepropertymap/properties/caret-color.html
