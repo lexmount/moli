@@ -2,8 +2,7 @@ use super::*;
 use crate::{
     context_bootstrap::{
         CHILD_BROWSING_CONTEXT_HANDLE_SLOT, clear_event_composed_path,
-        error_event_handler_arguments, event_internal_bool_flag, mark_event_trusted,
-        set_event_internal_flag,
+        error_event_handler_arguments, mark_event_trusted,
     },
     dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
     native_bridge::{IsolatedWindowWorldId, element},
@@ -322,7 +321,7 @@ impl ListenerDispatch {
         target: EventTargetHandle,
         in_shadow_tree: bool,
         event_type: &str,
-        event: v8::Local<'s, v8::Object>,
+        state: EventState<'s>,
     ) -> DispatchStatus {
         for filter in [ListenerFilter::Capturing, ListenerFilter::Bubbling] {
             let status = invoke_listener_phase(
@@ -331,7 +330,7 @@ impl ListenerDispatch {
                 target,
                 in_shadow_tree,
                 event_type,
-                event,
+                state,
                 filter,
                 true,
             );
@@ -351,10 +350,11 @@ fn invoke_listener_phase<'s>(
     path_target: EventTargetHandle,
     invocation_target_in_shadow_tree: bool,
     event_type: &str,
-    event: v8::Local<'s, v8::Object>,
+    state: EventState<'s>,
     filter: ListenerFilter,
     at_target: bool,
 ) -> DispatchStatus {
+    let event = state.event;
     let (host_ptr, target) = dispatch.location(path_target);
     if !event_target_is_current(host_ptr, target) {
         return DispatchStatus::StopPropagation;
@@ -367,7 +367,14 @@ fn invoke_listener_phase<'s>(
             event,
             filter == ListenerFilter::Capturing,
         );
-        return event_dispatch_status(scope, event);
+        let flags = state.flags(scope);
+        return if flags.immediate_propagation_stopped() {
+            DispatchStatus::StopImmediate
+        } else if flags.propagation_stopped() {
+            DispatchStatus::StopPropagation
+        } else {
+            DispatchStatus::Continue
+        };
     }
     if filter != ListenerFilter::Capturing {
         unsafe { &mut *host_ptr }.ensure_inline_handlers(target);
@@ -463,7 +470,7 @@ fn invoke_listener_phase<'s>(
                 describe_listener(scope, callback)
             });
             if entry.passive {
-                set_event_internal_flag(scope, event, EVENT_PASSIVE_SLOT, true);
+                state.set_passive(scope, true);
             }
             let name = if is_handler {
                 format!("on{event_type}")
@@ -484,7 +491,7 @@ fn invoke_listener_phase<'s>(
                     .map_or(arguments.as_slice(), |args| args.as_slice()),
             );
             if entry.passive {
-                set_event_internal_flag(scope, event, EVENT_PASSIVE_SLOT, false);
+                state.set_passive(scope, false);
             }
             if is_handler && let Some(returned) = returned {
                 let value = v8::Local::new(scope, returned);
@@ -533,11 +540,15 @@ fn invoke_listener_phase<'s>(
             if !event_target_is_current(host_ptr, target) {
                 return DispatchStatus::StopPropagation;
             }
-            if event_internal_bool_flag(scope, event, EVENT_STOP_IMMEDIATE_SLOT) {
+            if state.flags(scope).immediate_propagation_stopped() {
                 return DispatchStatus::StopImmediate;
             }
         }
-        event_dispatch_status(scope, event)
+        if state.flags(scope).propagation_stopped() {
+            DispatchStatus::StopPropagation
+        } else {
+            DispatchStatus::Continue
+        }
     };
     match target {
         EventTargetHandle::ChildWindow(child) => PageScriptHost::with_child_window_event_dispatch(
@@ -995,7 +1006,7 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
                     *ancestor,
                     invocation_targets_in_shadow_tree.contains(ancestor),
                     event_type,
-                    event,
+                    state,
                     ListenerFilter::Capturing,
                     false,
                 );
@@ -1017,7 +1028,7 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
                 dispatch_target,
                 invocation_targets_in_shadow_tree.contains(&dispatch_target),
                 event_type,
-                event,
+                state,
             ) != DispatchStatus::Continue;
         }
 
@@ -1062,13 +1073,11 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
                     *ancestor,
                     invocation_targets_in_shadow_tree.contains(ancestor),
                     event_type,
-                    event,
+                    state,
                     ListenerFilter::Bubbling,
                     phase == 2,
                 );
-                if status != DispatchStatus::Continue
-                    || state.flag(scope, EVENT_STOP_PROPAGATION_SLOT)
-                {
+                if status != DispatchStatus::Continue {
                     break;
                 }
             }
@@ -1157,18 +1166,17 @@ pub(crate) fn dispatch_host_event(
 
     let invocation_target_in_shadow_tree =
         invocation_target_is_in_shadow_tree(host_ptr, dispatch_target);
+    let state = EventState::new(scope, event);
     ListenerDispatch::new(scope, host_ptr).invoke_at_target(
         scope,
         dispatch_target,
         invocation_target_in_shadow_tree,
         event_type,
-        event,
+        state,
     );
-    let _ = crate::context_bootstrap::event_backing(scope, event).set(
-        scope,
-        current_target_key.into(),
-        v8::null(scope).into(),
-    );
+    let _ = state
+        .backing()
+        .set(scope, current_target_key.into(), v8::null(scope).into());
     Ok(())
 }
 
@@ -1179,19 +1187,6 @@ fn set_event_current_target(
 ) {
     let key = v8str(scope, "currentTarget");
     let _ = crate::context_bootstrap::event_backing(scope, event).set(scope, key.into(), value);
-}
-
-pub(crate) fn event_dispatch_status<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    event: v8::Local<'s, v8::Object>,
-) -> DispatchStatus {
-    if event_internal_bool_flag(scope, event, EVENT_STOP_IMMEDIATE_SLOT) {
-        DispatchStatus::StopImmediate
-    } else if event_internal_bool_flag(scope, event, EVENT_STOP_PROPAGATION_SLOT) {
-        DispatchStatus::StopPropagation
-    } else {
-        DispatchStatus::Continue
-    }
 }
 
 /// Per-spec `(bubbles, cancelable)` defaults for host-dispatched events.

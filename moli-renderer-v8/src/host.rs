@@ -23,7 +23,6 @@ mod timers;
 mod window_callbacks;
 
 pub(crate) use self::document::*;
-use self::document::{EVENT_STOP_IMMEDIATE_SLOT, EVENT_STOP_PROPAGATION_SLOT};
 pub(crate) use self::events::{HandlerValue, ListenerTarget};
 pub(super) use self::events::{
     HostEventTargetRegistry, ListenerDispatch, PublicEventDispatchResult, create_animation_event,

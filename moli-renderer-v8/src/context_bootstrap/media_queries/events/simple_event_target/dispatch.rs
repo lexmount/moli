@@ -3,28 +3,17 @@ pub(crate) use propagation::dispatch_simple_event_target_event_with_ancestors;
 
 use super::*;
 use crate::context_bootstrap::event_target_dispatch;
-use crate::context_bootstrap::shared_event_targets::{ResolvedEventTarget, resolve_event_target};
+use crate::context_bootstrap::shared_event_targets::resolve_event_target;
 use crate::event_listener_args::{EventType, EventTypeKey};
 use crate::{
     callback_invocation::{CallbackInvocation, CallbackInvocationOutcome, CallbackInvoker},
-    context_bootstrap::events::{
-        EVENT_PASSIVE_SLOT, EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT, EVENT_STOP_PROPAGATION_SLOT,
-        error_event_handler_arguments, event_internal_bool_flag, set_event_default_prevented,
-        set_event_internal_flag,
-    },
+    context_bootstrap::events::{error_event_handler_arguments, set_event_default_prevented},
     exception_reporting::CallbackExceptionLogLevel,
     host::report_event_callback_exception,
     util::context_host_ptr_from_global_bridge,
     v8_execution_watchdog::V8ExecutionWatchdog,
 };
 use moli_webapi::events::state::EventState;
-
-fn event_stop_immediate_propagation<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    event: v8::Local<'s, v8::Object>,
-) -> bool {
-    event_internal_bool_flag(scope, event, EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT)
-}
 
 pub(in crate::context_bootstrap::media_queries::events::simple_event_target) fn simple_object_event_target_dispatch<
     's,
@@ -57,16 +46,8 @@ pub(in crate::context_bootstrap::media_queries::events::simple_event_target) fn 
         return;
     }
     let event_type = EventType::from_v8(scope, key);
-    let dispatch_result = dispatch_resolved_event(
-        scope,
-        target.identity,
-        target.registry,
-        &event_type,
-        state,
-        projected,
-        None,
-        None,
-    );
+    let dispatch_result =
+        dispatch_resolved_event(scope, target, &event_type, state, projected, None, None);
     rv.set_bool(dispatch_result.uncanceled);
 }
 
@@ -125,28 +106,21 @@ fn dispatch_object_event<'s>(
             did_listeners_throw: false,
         };
     };
-    let Some(registry) = SimpleEventListenerRegistry::from_owner(scope, target.listener_owner)
-    else {
-        // A native producer may dispatch before listener state is initialized.
-        // It still owes the event its target, checkpoint and dispatch cleanup.
-        crate::context_bootstrap::event_target_dispatch::begin_dispatch(
-            scope,
-            target.dispatch_target,
-            event,
-        );
-        return SimpleEventDispatchResult {
-            uncanceled: finish_event_dispatch(scope, event, checkpoint),
-            dispatched: false,
-            did_listeners_throw: false,
-        };
-    };
     let state = EventState::new(scope, event);
     let projected =
         event_target_dispatch::target_in_event_realm(scope, state, target.dispatch_target);
+    let Some(target) = ResolvedSimpleEventTarget::from_identity(scope, target) else {
+        // A native producer may dispatch before listener state is initialized.
+        // It still owes the event its target, checkpoint and dispatch cleanup.
+        event_target_dispatch::begin_at_target(scope, projected, projected, state);
+        return SimpleEventDispatchResult {
+            uncanceled: finish_event_state(scope, state, checkpoint),
+            ..Default::default()
+        };
+    };
     dispatch_resolved_event(
         scope,
         target,
-        registry,
         event_type,
         state,
         projected,
@@ -155,19 +129,15 @@ fn dispatch_object_event<'s>(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn dispatch_resolved_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    target: ResolvedEventTarget<'s>,
-    registry: SimpleEventListenerRegistry<'s>,
+    target: ResolvedSimpleEventTarget<'s>,
     event_type: &(impl EventTypeKey + ?Sized),
     state: EventState<'s>,
     projected: v8::Local<'s, v8::Object>,
     mut callback_errors: Option<&mut Vec<crate::exception_reporting::V8ExceptionReport>>,
     checkpoint: Option<fn(&mut v8::PinScope<'s, '_>)>,
 ) -> SimpleEventDispatchResult {
-    let target = target.dispatch_target;
-    let event = state.event;
     let can_invoke = event_target_dispatch::begin_at_target(scope, projected, projected, state);
     let mut result = SimpleEventDispatchResult::default();
     if can_invoke {
@@ -176,16 +146,15 @@ fn dispatch_resolved_event<'s>(
         for capture in [true, false] {
             let phase = invoke_simple_event_listeners(
                 scope,
-                target,
-                registry,
+                &target,
                 event_type,
-                event,
-                Some(capture),
+                state,
+                capture,
                 callback_errors.as_deref_mut(),
             );
             result.dispatched |= phase.dispatched;
             result.did_listeners_throw |= phase.did_listeners_throw;
-            if state.flag(scope, EVENT_STOP_PROPAGATION_SLOT) {
+            if state.flags(scope).propagation_stopped() {
                 break;
             }
         }
@@ -203,31 +172,23 @@ pub(crate) fn invoke_simple_event_target_phase<'s>(
     event: v8::Local<'s, v8::Object>,
     capture: bool,
 ) {
-    if let Some(target) = resolve_event_target(scope, receiver)
-        && let Some(registry) =
-            SimpleEventListenerRegistry::from_owner(scope, target.listener_owner)
-    {
-        invoke_simple_event_listeners(
-            scope,
-            target.dispatch_target,
-            registry,
-            event_type,
-            event,
-            Some(capture),
-            None,
-        );
+    if let Some(target) = resolve_simple_event_target(scope, receiver) {
+        let state = EventState::new(scope, event);
+        invoke_simple_event_listeners(scope, &target, event_type, state, capture, None);
     }
 }
 
 fn invoke_simple_event_listeners<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-    registry: SimpleEventListenerRegistry<'s>,
+    target: &ResolvedSimpleEventTarget<'s>,
     event_type: &(impl EventTypeKey + ?Sized),
-    event: v8::Local<'s, v8::Object>,
-    capture: Option<bool>,
+    state: EventState<'s>,
+    capture: bool,
     mut callback_errors: Option<&mut Vec<crate::exception_reporting::V8ExceptionReport>>,
 ) -> SimpleEventDispatchResult {
+    let registry = target.registry;
+    let target = target.identity.dispatch_target;
+    let event = state.event;
     let mut dispatched = false;
     let mut did_listeners_throw = false;
     let error_arguments = if event_type.label() == "error"
@@ -253,7 +214,7 @@ fn invoke_simple_event_listeners<'s>(
         if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
             break;
         }
-        if capture.is_some_and(|capture| listener.capture != capture)
+        if listener.capture != capture
             || !policy.allows(crate::native_bridge::isolated_window_world_for_context(
                 listener.incumbent_context,
             ))
@@ -263,7 +224,6 @@ fn invoke_simple_event_listeners<'s>(
         let Some(listener) = listener.prepare_in_registry(scope, registry, event_type) else {
             continue;
         };
-        set_event_internal_flag(scope, event, EVENT_PASSIVE_SLOT, listener.passive);
         let callback_target = crate::context_bootstrap::shared_event_targets::target_in_realm(
             scope,
             target,
@@ -279,6 +239,9 @@ fn invoke_simple_event_listeners<'s>(
         else {
             continue;
         };
+        if listener.passive {
+            state.set_passive(scope, true);
+        }
         let callback_arguments = [callback_event.into()];
         let outcome = invoke_simple_event_listener_collecting_errors(
             scope,
@@ -303,13 +266,15 @@ fn invoke_simple_event_listeners<'s>(
         {
             apply_handler_return_value(
                 scope,
-                event,
+                state,
                 v8::Local::new(scope, &returned),
                 error_arguments.is_some(),
             );
         }
-        set_event_internal_flag(scope, event, EVENT_PASSIVE_SLOT, false);
-        if event_stop_immediate_propagation(scope, event) {
+        if listener.passive {
+            state.set_passive(scope, false);
+        }
+        if state.flags(scope).immediate_propagation_stopped() {
             break;
         }
     }
@@ -319,15 +284,6 @@ fn invoke_simple_event_listeners<'s>(
         dispatched,
         did_listeners_throw,
     }
-}
-
-fn finish_event_dispatch<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    event: v8::Local<'s, v8::Object>,
-    checkpoint: Option<fn(&mut v8::PinScope<'s, '_>)>,
-) -> bool {
-    let state = EventState::new(scope, event);
-    finish_event_state(scope, state, checkpoint)
 }
 
 fn finish_event_state<'s>(
@@ -463,7 +419,7 @@ fn invoke_simple_event_callback_with_invocation<'s>(
 
 fn apply_handler_return_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    event: v8::Local<'s, v8::Object>,
+    state: EventState<'s>,
     returned: v8::Local<'s, v8::Value>,
     error_handler: bool,
 ) {
@@ -471,9 +427,9 @@ fn apply_handler_return_value<'s>(
         returned.is_true()
     } else {
         returned.is_false()
-    }) && crate::context_bootstrap::event_bool_attribute(scope, event, "cancelable")
-        && !event_internal_bool_flag(scope, event, EVENT_PASSIVE_SLOT)
+    }) && state.boolean(scope, "cancelable")
+        && !state.flags(scope).passive()
     {
-        set_event_default_prevented(scope, event);
+        set_event_default_prevented(scope, state.event);
     }
 }

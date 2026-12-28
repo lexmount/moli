@@ -396,7 +396,7 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
             return;
         }
     }
-    if state.flag(scope, crate::host::EVENT_DISPATCHING_SLOT) {
+    if state.flags(scope).dispatching() {
         throw_dom_exception(
             scope,
             "InvalidStateError",
