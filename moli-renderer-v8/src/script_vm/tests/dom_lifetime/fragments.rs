@@ -160,3 +160,128 @@ fn oilpan_fragment_parse_keeps_deep_parents_and_inert_document_owners_distinct()
         "#,
     ).unwrap(), "true");
 }
+
+#[test]
+fn tree_insertion_validates_wrapped_positions_in_dom_order() {
+    let mut vm = detached_vm();
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const outer = document.createElement("div");
+            const inner = outer.appendChild(document.createElement("span"));
+            const elsewhere = document.createElement("h1");
+            const text = inner.appendChild(document.createTextNode("ok"));
+            const attr = document.createAttribute("test");
+            const error = operation => {
+                try { operation(); return "accepted"; } catch (e) { return e.name; }
+            };
+            const errors = [
+                error(() => inner.insertBefore(outer, elsewhere)),
+                error(() => inner.insertBefore(attr, elsewhere)),
+                error(() => text.insertBefore(elsewhere, inner)),
+                error(() => inner.insertBefore(elsewhere, elsewhere)),
+                error(() => document.appendChild(inner)),
+                error(() => outer.appendChild(outer)),
+                error(() => outer.appendChild(document)),
+                error(() => outer.insertBefore({}, text)),
+            ];
+            const host = document.createElement("div");
+            const shadow = host.attachShadow({mode:"open"});
+            const child = shadow.appendChild(document.createElement("div"));
+            errors.push(error(() => child.appendChild(host)));
+            if (outer.firstChild !== inner || text.parentNode !== inner ||
+                elsewhere.parentNode !== null || host.parentNode !== null ||
+                child.parentNode !== shadow) return "tree changed";
+            return errors.join(",");
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        concat!(
+            "HierarchyRequestError,NotFoundError,HierarchyRequestError,NotFoundError,",
+            "HierarchyRequestError,HierarchyRequestError,HierarchyRequestError,TypeError,",
+            "HierarchyRequestError"
+        )
+    );
+}
+
+#[test]
+fn tree_insertion_releases_positions_before_reactions_and_moves() {
+    let mut vm = detached_vm();
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const parent = document.createElement("div");
+            const sibling = parent.appendChild(document.createTextNode("tail"));
+            const next = document.createElement("p");
+            document.body.appendChild(parent);
+            document.body.appendChild(next);
+            const seen = [];
+            customElements.define("x-insert-move", class extends HTMLElement {
+                connectedCallback() {
+                    seen.push(this.parentNode);
+                    if (this.parentNode === parent) {
+                        next.appendChild(this);
+                        parent.removeChild(sibling);
+                    }
+                }
+            });
+            const node = document.createElement("x-insert-move");
+            const view = parent.childNodes;
+            const result = parent.insertBefore(node, sibling);
+            if (seen.length !== 2 || seen[0] !== parent || seen[1] !== next ||
+                result !== node || view.length || next.firstChild !== node) return false;
+            const fragment = document.createDocumentFragment();
+            const a = fragment.appendChild(document.createElement("b"));
+            const b = fragment.appendChild(document.createElement("i"));
+            const c = fragment.insertBefore(document.createTextNode("b"), b);
+            fragment.insertBefore(a, a);
+            if (parent.insertBefore(fragment, null) !== fragment) return false;
+            return fragment.firstChild === null && view === parent.childNodes &&
+                   view.length === 3 && view[0] === a && view[1] === c && view[2] === b;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn ordinary_reparent_keeps_only_form_state_inside_the_moving_subtree() {
+    let mut vm = detached_vm();
+    let events = vm
+        .eval(
+            r#"
+        (() => {
+            const log = [];
+            customElements.define("x-moved-control", class extends HTMLElement {
+                static formAssociated = true;
+                connectedCallback() { log.push("connect"); }
+                disconnectedCallback() { log.push("disconnect"); }
+                formAssociatedCallback(form) { log.push(form?.id ?? null); }
+                formDisabledCallback(value) { log.push(value); }
+            });
+            const form = document.body.appendChild(document.createElement("form"));
+            form.id = "owner";
+            const left = form.appendChild(document.createElement("fieldset"));
+            const right = form.appendChild(document.createElement("fieldset"));
+            left.disabled = right.disabled = true;
+            const node = left.appendChild(document.createElement("x-moved-control"));
+            log.length = 0;
+            right.appendChild(node);
+            form.insertBefore(right, left);
+            document.body.appendChild(form);
+            return JSON.stringify(log);
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        events,
+        r#"["disconnect",null,false,"connect","owner",true,"disconnect",null,"connect","owner","disconnect","connect"]"#
+    );
+}

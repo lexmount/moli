@@ -365,6 +365,7 @@ impl DocumentRuntime {
             ),
         );
         let was_connected = insertion_plan.was_lifecycle_connected_before_insert();
+        insertion_plan.state_preserving_move = is_atomic_move;
         if !is_atomic_move {
             self.reset_focus_for_non_preserving_connected_move_before_insert(
                 scope,

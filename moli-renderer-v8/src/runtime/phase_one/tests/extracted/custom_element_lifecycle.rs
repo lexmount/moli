@@ -622,7 +622,7 @@ document.body.appendChild(parserRemoveTarget);
         }));
 }
 #[test]
-fn parser_reparent_connected_custom_element_does_not_reconnect_callback() {
+fn parser_reparent_connected_custom_element_disconnects_and_reconnects() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -686,13 +686,13 @@ b.appendChild(jsTarget);
                 )
             };
             assert!(
-                custom_element_reaction_roots.is_empty(),
-                "moving an already-connected custom element should not defer a connected reaction"
+                !custom_element_reaction_roots.is_empty(),
+                "parser reparent must defer both lifecycle callbacks"
             );
             page_vm
                 .vm_mut()
                 .queue_and_run_pending_parser_post_step_runtime_work_in_default_context_for_test(custom_element_reaction_roots)
-                .expect("empty parser move reactions should dispatch as a no-op");
+                .expect("parser move reactions should dispatch");
 
             let result = page_vm
                 .evaluate_expression(
@@ -706,9 +706,9 @@ b.appendChild(jsTarget);
             assert_eq!(
                 result.get("value").and_then(serde_json::Value::as_str),
                 Some(
-                    r#"{"events":["parser-target:connected:parser-move-a","js-target:connected:parser-move-a"],"parserParent":"parser-move-b","jsParent":"parser-move-b"}"#
+                    r#"{"events":["parser-target:connected:parser-move-a","js-target:connected:parser-move-a","js-target:disconnected:parser-move-b","js-target:connected:parser-move-b","parser-target:disconnected:parser-move-b","parser-target:connected:parser-move-b"],"parserParent":"parser-move-b","jsParent":"parser-move-b"}"#
                 ),
-                "parser reparent should match JS insertBefore and avoid reconnecting an already-connected custom element"
+                "parser reparent should match JS insertBefore including disconnection and reconnection"
             );
         }));
 }
@@ -787,13 +787,13 @@ c.moveBefore(jsMoveTarget, null);
                 )
             };
             assert!(
-                custom_element_reaction_roots.is_empty(),
-                "parser ordinary reparent should not defer connected or atomic move reactions"
+                !custom_element_reaction_roots.is_empty(),
+                "ordinary reparent must defer disconnection and reconnection"
             );
             page_vm
                 .vm_mut()
                 .queue_and_run_pending_parser_post_step_runtime_work_in_default_context_for_test(custom_element_reaction_roots)
-                .expect("empty parser atomic move comparison reactions should dispatch as a no-op");
+                .expect("ordinary parser reactions should dispatch");
 
             let result = page_vm
                 .evaluate_expression(
@@ -808,7 +808,7 @@ c.moveBefore(jsMoveTarget, null);
             assert_eq!(
                 result.get("value").and_then(serde_json::Value::as_str),
                 Some(
-                    r#"{"events":["js-move-target:move:parser-atomic-c"],"parserParent":"parser-atomic-b","jsInsertParent":"parser-atomic-b","jsMoveParent":"parser-atomic-c"}"#
+                    r#"{"events":["js-insert-target:disconnected:parser-atomic-b","js-insert-target:connected:parser-atomic-b","js-move-target:move:parser-atomic-c","parser-atomic-target:disconnected:parser-atomic-b","parser-atomic-target:connected:parser-atomic-b"],"parserParent":"parser-atomic-b","jsInsertParent":"parser-atomic-b","jsMoveParent":"parser-atomic-c"}"#
                 ),
                 "parser reparent should match JS insertBefore and must not dispatch connectedMoveCallback"
             );
@@ -908,9 +908,9 @@ fieldset.appendChild(jsTarget);
             assert_eq!(
                 result.get("value").and_then(serde_json::Value::as_str),
                 Some(
-                    r#"{"events":["js-face-target:form:parser-face-form-b","js-face-target:disabled:true","parser-face-target:form:parser-face-form-b","parser-face-target:disabled:true"],"parserParent":"parser-face-fieldset","jsParent":"parser-face-fieldset"}"#
+                    r#"{"events":["js-face-target:form:null","js-face-target:connected:parser-face-fieldset","js-face-target:form:parser-face-form-b","js-face-target:disabled:true","parser-face-target:form:null","parser-face-target:connected:parser-face-fieldset","parser-face-target:form:parser-face-form-b","parser-face-target:disabled:true"],"parserParent":"parser-face-fieldset","jsParent":"parser-face-fieldset"}"#
                 ),
-                "parser FACE reparent should match JS insertion form association and disabled callbacks without reconnecting"
+                "parser FACE reparent should match JS insertion form disassociation, reconnection, and disabled callbacks"
             );
         }));
 }

@@ -16,6 +16,7 @@ pub(super) struct TreeInsertionPlan<'a> {
     pub(super) parent: DomHandle,
     pub(super) insertion_roots: &'a [DomHandle],
     pub(super) inserting_fragment_children: bool,
+    pub(super) state_preserving_move: bool,
     pub(super) lifecycle_connected_roots_before_insert: Vec<DomHandle>,
     pub(super) adoption: TreeAdoptionPlan,
     pub(super) focus_reset_handle_before_insert: Option<DomHandle>,
@@ -154,6 +155,7 @@ impl DocumentRuntime {
         );
         TreeInsertionPlan {
             committed_version: None,
+            state_preserving_move: false,
             parent,
             insertion_roots,
             inserting_fragment_children: options.fragment.is_some(),
