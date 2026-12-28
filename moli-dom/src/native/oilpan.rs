@@ -37,7 +37,13 @@ pub type AppendCheck<'a> = dyn for<'dom> Fn(NodeRef<'dom>, NodeRef<'dom>) -> boo
 pub trait FragmentCursor {
     /// A fresh ordinary child never needs to export the identities of
     /// either adjacent endpoint to the parser.
-    fn append_new(&mut self, node: Node, descend: bool);
+    fn append_new(
+        &mut self,
+        document: Id,
+        flags: super::NodeFlags,
+        data: super::NodeData,
+        descend: bool,
+    );
     fn ascend(&mut self);
 }
 
@@ -46,6 +52,7 @@ pub type FragmentBuild<'a> = dyn FnMut(&mut dyn FragmentCursor) + 'a;
 /// The renderer implements these operations against its thread-local owner.
 /// Only scalar IDs and function pointers can escape into ordinary DOM values.
 pub struct NodeHeap {
+    pub numbers: fn(u64) -> Arc<LiveNumbers>,
     pub lookup: fn(u64, Id) -> *mut Node,
     pub insert: fn(u64, Node),
     pub build_fragment: fn(u64, Id, &mut FragmentBuild<'_>),
@@ -212,9 +219,38 @@ impl SnapshotCache {
     }
 }
 
+/// One watermark shared by the registered owner and live value store.
+/// All changes occur on the owner thread. A late ID never overwrites a
+/// retired number, and its issuance leaves tree order unchanged.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct LiveNumbers {
+    issued: std::sync::atomic::AtomicUsize,
+}
+
+impl LiveNumbers {
+    pub fn new(issued: usize) -> Self {
+        Self {
+            issued: issued.into(),
+        }
+    }
+
+    #[inline]
+    pub fn issued(&self) -> usize {
+        self.issued.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn publish(&self, id: Id) {
+        assert_eq!(self.issued(), id.index());
+        self.issued
+            .store(id.index() + 1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Live {
     pub(super) owner: Owner,
+    pub(super) numbers: Arc<LiveNumbers>,
     // Lazily export value-only snapshots. A mutation invalidates just its
     // chunk. A snapshot retained across a mutation owns the old values.
     snapshot: parking_lot::Mutex<SnapshotCache>,
@@ -224,6 +260,7 @@ impl Live {
     pub(super) fn new(owner: Owner) -> Self {
         Self {
             owner,
+            numbers: (owner.api.numbers)(owner.key),
             snapshot: Default::default(),
         }
     }

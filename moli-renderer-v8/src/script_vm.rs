@@ -174,7 +174,18 @@ const PERFORMANCE_METRICS_SNAPSHOT_EXPRESSION: &str = r#"
 })()
 "#;
 
-fn moli_dom_memory_counters(document: &NativeDom) -> RendererMoliDomMemoryDiagnostics {
+/// The only constructor is in this module. Graph statistics must not
+/// invoke DOM or inspector callbacks while inspecting a weak record.
+pub(crate) struct DomMemoryVisitor<'a>(&'a mut dyn FnMut(&crate::dom::native::Node, bool));
+
+impl DomMemoryVisitor<'_> {
+    pub(crate) fn record(&mut self, node: &crate::dom::native::Node, script_parent: bool) {
+        (self.0)(node, script_parent);
+    }
+}
+
+fn moli_dom_memory_counters(host: &PageScriptHost) -> RendererMoliDomMemoryDiagnostics {
+    let document = host.dom_host().dom();
     let mut node_counts = BTreeMap::<String, usize>::new();
     let mut element_tags = BTreeMap::<String, usize>::new();
     let mut connected_nodes = 0usize;
@@ -199,7 +210,9 @@ fn moli_dom_memory_counters(document: &NativeDom) -> RendererMoliDomMemoryDiagno
     let mut link_stylesheet_count = 0usize;
     let mut template_content_count = 0usize;
 
-    for node in document.nodes() {
+    // Read only value data and flags. In particular never request an
+    // ID, parent handle, V8 allocation or script operation in this visitor.
+    let mut record = |node: &crate::dom::native::Node, script_parent: bool| {
         *node_counts.entry(node.kind_name().to_owned()).or_default() += 1;
         if node.is_connected() {
             connected_nodes += 1;
@@ -253,7 +266,7 @@ fn moli_dom_memory_counters(document: &NativeDom) -> RendererMoliDomMemoryDiagno
                 text_node_count += 1;
                 let len = text.data().len();
                 text_bytes += len;
-                if parent_is_html_element(document, node.parent_node(), "script") {
+                if script_parent {
                     inline_script_text_bytes += len;
                 }
             }
@@ -269,6 +282,14 @@ fn moli_dom_memory_counters(document: &NativeDom) -> RendererMoliDomMemoryDiagno
             }
             NodeData::Document(_) | NodeData::DocumentType(_) | NodeData::DocumentFragment(_) => {}
         }
+    };
+
+    if !host.visit_oilpan_memory(&mut DomMemoryVisitor(&mut record)) {
+        for node in document.nodes() {
+            let script_parent =
+                node.is_text() && parent_is_html_element(document, node.parent_node(), "script");
+            record(node, script_parent);
+        }
     }
 
     let string_payload_bytes = attribute_name_bytes
@@ -280,7 +301,7 @@ fn moli_dom_memory_counters(document: &NativeDom) -> RendererMoliDomMemoryDiagno
         + processing_instruction_bytes;
 
     RendererMoliDomMemoryDiagnostics {
-        node_count: document.len(),
+        node_count: node_counts.values().sum(),
         connected_node_count: connected_nodes,
         in_document_tree_node_count: in_document_tree_nodes,
         parser_created_node_count: parser_created_nodes,

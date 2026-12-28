@@ -141,20 +141,20 @@ impl ParserFragment<'_> {
     }
 
     fn append_new(&mut self, data: NodeData, parser_created: bool, descend: bool) {
-        let id = NativeNodeId::new(self.host.dom.len());
         let mut flags = NodeFlags::new(false);
         flags.set_parser_created(parser_created);
-        let child = Node::new(id, None, Some(self.document), flags, data);
         match &mut self.cursor {
             InsertionPoint::Traced {
                 cursor,
                 root,
                 first,
             } => {
-                cursor.append_new(child, descend);
-                self.host.dom.record_fragment_allocation(id, *root, *first);
+                cursor.append_new(self.document, flags, data, descend);
+                self.host.dom.record_fragment_append(*root, *first);
             }
             InsertionPoint::Local(parent) => {
+                let id = NativeNodeId::new(self.host.dom.len());
+                let child = Node::new(id, None, Some(self.document), flags, data);
                 self.host.dom.nodes.push(child);
                 self.host.dom.link_child_before(*parent, id, None);
                 if descend {

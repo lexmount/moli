@@ -86,30 +86,41 @@ fn join_runs<'s, 'a>(
     TextRun::Utf8(&joined).to_v8(scope)
 }
 
-fn is_text(node: &Node) -> bool {
-    node.is_text() || node.is_cdata_section()
+fn is_text(node: NodeRef<'_>) -> bool {
+    node.is_text() || node.data().as_cdata_section().is_some()
 }
 
 impl PageScriptHost {
-    fn character_data<'a>(&'a self, node: &'a Node) -> Option<TextRun<'a>> {
-        let text = node.data_value()?;
+    fn data_run<'a>(
+        &'a self,
+        text: &'a str,
+        id: impl FnOnce() -> Option<DomHandle>,
+    ) -> TextRun<'a> {
         if !self.character_data_utf16_overrides.is_empty()
-            && let Some(raw) = self.character_data_utf16_overrides.get(&node.id())
+            && let Some(id) = id()
+            && let Some(raw) = self.character_data_utf16_overrides.get(&id)
         {
-            return Some(TextRun::Utf16(raw.as_slice()));
+            return TextRun::Utf16(raw.as_slice());
         }
-        Some(TextRun::Utf8(text))
+        TextRun::Utf8(text)
+    }
+
+    fn character_data<'a>(&'a self, node: &'a Node) -> Option<TextRun<'a>> {
+        Some(self.data_run(node.data_value()?, || Some(node.id())))
+    }
+
+    fn text_run<'a>(&'a self, node: NodeRef<'a>) -> Option<TextRun<'a>> {
+        if !is_text(node) {
+            return None;
+        }
+        // CharacterData overrides are keyed by an existing handle. Reading
+        // the scalar payload must not create one merely to query that map.
+        Some(self.data_run(node.data().data_value()?, || node.existing_id()))
     }
 
     fn descendant_text<'a>(&'a self, root: NodeRef<'a>) -> impl Iterator<Item = TextRun<'a>> {
-        root.descendants().filter_map(move |child| {
-            let node = child.value();
-            if is_text(node) {
-                self.character_data(node)
-            } else {
-                None
-            }
-        })
+        root.descendants()
+            .filter_map(move |child| self.text_run(child))
     }
 
     pub(in crate::native_bridge) fn character_data_string<'s>(
@@ -139,8 +150,10 @@ impl PageScriptHost {
         let Some(first) = root.first_child() else {
             return Some(v8::String::empty(scope));
         };
-        if is_text(first.value()) && first.next_sibling().is_none() {
-            return self.character_data_string(scope, first.value());
+        if first.next_sibling().is_none()
+            && let Some(run) = self.text_run(first)
+        {
+            return run.to_v8(scope);
         }
         join_runs(scope, self.descendant_text(root))
     }
@@ -150,15 +163,14 @@ impl PageScriptHost {
         scope: &v8::PinScope<'s, '_>,
         mut start: NodeRef<'_>,
     ) -> Option<v8::Local<'s, v8::String>> {
-        if !is_text(start.value()) {
+        if !is_text(start) {
             return None;
         }
-        while let Some(previous) = start.previous_sibling().filter(|n| is_text(n.value())) {
+        while let Some(previous) = start.previous_sibling().filter(|n| is_text(*n)) {
             start = previous;
         }
         let adjacent = std::iter::successors(Some(start), |node| node.next_sibling())
-            .take_while(|node| is_text(node.value()))
-            .filter_map(|node| self.character_data(node.value()));
+            .map_while(|node| self.text_run(node));
         join_runs(scope, adjacent)
     }
 

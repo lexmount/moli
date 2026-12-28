@@ -405,18 +405,7 @@ impl Node {
     }
 
     pub fn data_value(&self) -> Option<&str> {
-        match self.data() {
-            NodeData::Text(text) => Some(text.data()),
-            NodeData::CDataSection(cdata) => Some(cdata.data()),
-            NodeData::Comment(comment) => Some(comment.data()),
-            NodeData::ProcessingInstruction(processing_instruction) => {
-                Some(processing_instruction.data())
-            }
-            NodeData::Document(_)
-            | NodeData::DocumentType(_)
-            | NodeData::Element(_)
-            | NodeData::DocumentFragment(_) => None,
-        }
+        self.data.data_value()
     }
 
     pub fn target(&self) -> Option<&str> {
@@ -750,10 +739,7 @@ impl Node {
     }
 
     pub fn can_have_children(&self) -> bool {
-        matches!(
-            self.data,
-            NodeData::Document(_) | NodeData::DocumentFragment(_) | NodeData::Element(_)
-        )
+        self.data.can_have_children()
     }
 
     pub fn is_html_element_named(&self, local_name: &str) -> bool {

@@ -14,7 +14,8 @@ use crate::util::private_key;
 use eligibility::ordinary;
 pub(super) use inline::InlineWrappers;
 use moli_dom::native::oilpan::{
-    LINKS, Link, NodeHeap, Owner, PageMask as Mask, RetiredNodes, page_members as members,
+    LINKS, Link, LiveNumbers, NodeHeap, Owner, PageMask as Mask, RetiredNodes,
+    page_members as members,
 };
 use moli_dom::native::{Node, NodeRef};
 use parking_lot::Mutex;
@@ -166,6 +167,7 @@ struct Arena {
     // Allocations and initial import visit IDs in increasing order. Keep
     // only populated blocks on the sweep path, regardless of older gaps.
     active_pages: Vec<usize>,
+    numbers: Arc<LiveNumbers>,
     pins: Vec<DomHandle>,
     publication: Option<Publication>,
     immediate: usize,
@@ -337,6 +339,9 @@ impl Arena {
             block.detached[word] |= mask;
         }
         self.allocated += 1;
+        if !self.importing {
+            self.numbers.publish(id);
+        }
         (record, links)
     }
 
@@ -639,6 +644,7 @@ fn with_arena<T>(key: u64, op: impl FnOnce(&mut Arena) -> T) -> T {
 }
 
 static API: NodeHeap = NodeHeap {
+    numbers: |key| with_arena(key, |arena| arena.numbers.clone()),
     lookup: |key, id| {
         let Some(ptr) = access::lookup(key, id) else {
             return std::ptr::null_mut();
@@ -1253,6 +1259,33 @@ impl PageScriptHost {
         arena.publication = Some(publication);
     }
 
+    /// Visit weak records once without pinning them or exporting a
+    /// full Rust snapshot. The fixed memory visitor cannot enter script
+    /// or ask for additional DOM data while the page lock is held.
+    pub(crate) fn visit_oilpan_memory(
+        &self,
+        tally: &mut crate::script_vm::DomMemoryVisitor<'_>,
+    ) -> bool {
+        let Some(graph) = self.bridge.identity.oilpan.as_ref() else {
+            return false;
+        };
+        let arena = graph.arena.borrow();
+        for &page in &arena.active_pages {
+            let block = arena.blocks[page].as_ref().expect("active index page");
+            block.inspect(|record, node| {
+                // SAFETY: inspect skipped cleared entries. Strong links are
+                // stable until the visitor returns. There is no safepoint,
+                // script or mutation during this read of parent and child.
+                let script_parent = node.is_text()
+                    && unsafe { record.edge(Link::Parent).get() }.is_some_and(|parent| {
+                        unsafe { &*parent.payload.get() }.is_html_element_named("script")
+                    });
+                tally.record(node, script_parent);
+            });
+        }
+        true
+    }
+
     pub(crate) fn install_oilpan(&mut self, isolate: &mut v8::Isolate) {
         if self.bridge.identity.oilpan.is_some() {
             return;
@@ -1277,6 +1310,7 @@ impl PageScriptHost {
         let arena = Rc::new(RefCell::new(Arena {
             heap,
             importing: true,
+            numbers: Arc::new(LiveNumbers::new(self.dom_host().dom().len())),
             ..Default::default()
         }));
         ARENAS.with_borrow_mut(|all| all.pages.insert(key, Rc::downgrade(&arena)));

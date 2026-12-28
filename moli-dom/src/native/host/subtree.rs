@@ -3,13 +3,14 @@ use crate::native::NodeRef;
 
 struct ShadowIncludingSubtree<'a> {
     shadows: Option<&'a DomHost>,
-    root: DomHandle,
+    root: NodeRef<'a>,
     next: Option<NodeRef<'a>>,
 }
 
 impl<'a> ShadowIncludingSubtree<'a> {
     fn following(&self, mut current: NodeRef<'a>) -> Option<NodeRef<'a>> {
         if let Some(host) = self.shadows
+            && current.is_element()
             && let Some(shadow) = host.shadow_root_handle(current.id())
         {
             return host.dom().node_ref(shadow);
@@ -17,8 +18,9 @@ impl<'a> ShadowIncludingSubtree<'a> {
         if let Some(child) = current.first_child() {
             return Some(child);
         }
-        while current.id() != self.root {
+        while !current.same_node(self.root) {
             if let Some(tree) = self.shadows
+                && current.data().is_document_fragment()
                 && let Some(host) = tree.shadow_root_host(current.id())
             {
                 // Shadow roots have no ordinary parent/sibling links. Return
@@ -67,15 +69,26 @@ impl DomHost {
         outer_scope: DomHandle,
         mut visit: impl FnMut(DomHandle, &str),
     ) {
+        let Some(root) = self.dom().node_ref(root) else {
+            return;
+        };
         let mut stack = vec![(root, outer_scope)];
         while let Some((node, scope)) = stack.pop() {
-            if let Some(id) = self.element(node).and_then(|element| element.id()) {
-                visit(scope, id);
+            if let Some(element) = node.data().as_element() {
+                if let Some(id) = element.id() {
+                    visit(scope, id);
+                }
+                if let Some(shadow) = self.author_shadow_root_handle(node.id())
+                    && let Some(root) = self.dom().node_ref(shadow)
+                {
+                    stack.push((root, shadow));
+                }
             }
-            if let Some(shadow) = self.author_shadow_root_handle(node) {
-                stack.push((shadow, shadow));
-            }
-            stack.extend(self.child_handles(node).map(|child| (child, scope)));
+            stack.extend(
+                node.children()
+                    .filter(|child| child.can_have_children())
+                    .map(|child| (child, scope)),
+            );
         }
     }
 
@@ -95,11 +108,15 @@ impl DomHost {
         &self,
         root: DomHandle,
     ) -> impl std::iter::FusedIterator<Item = NodeRef<'_>> + '_ {
-        ShadowIncludingSubtree {
-            shadows: self.has_shadow_roots().then_some(self),
-            root,
-            next: self.dom().node_ref(root),
-        }
+        let shadows = self.has_shadow_roots().then_some(self);
+        self.dom()
+            .node_ref(root)
+            .into_iter()
+            .flat_map(move |root| ShadowIncludingSubtree {
+                shadows,
+                root,
+                next: Some(root),
+            })
     }
 
     /// Visit roots in caller order and each light tree in preorder, with
@@ -121,7 +138,7 @@ impl DomHost {
         let shadows = self.has_shadow_roots().then_some(self);
         self.subtrees_last_child_first(roots, move |node| {
             let host = shadows?;
-            node.value().as_element()?;
+            node.data().as_element()?;
             host.shadow_root_handle(node.id())
         })
         .map(|(node, _)| node)
@@ -134,7 +151,7 @@ impl DomHost {
         roots: &'a [DomHandle],
     ) -> impl Iterator<Item = (NodeRef<'a>, bool)> + 'a {
         self.subtrees_last_child_first(roots, move |node| {
-            node.value().as_element()?.template_contents()?;
+            node.data().as_element()?.template_contents()?;
             self.dom().template_contents_fragment(node.id())
         })
     }
@@ -150,9 +167,8 @@ impl DomHost {
         self.dom()
             .root_refs(roots)
             .flat_map(move |root| {
-                let boundary = root.id();
                 std::iter::successors(Some((root, 0usize)), move |&(mut node, mut depth)| {
-                    if node.value().can_have_children()
+                    if node.can_have_children()
                         && let Some(child) = node.last_child()
                     {
                         return Some((child, depth));
@@ -163,15 +179,15 @@ impl DomHost {
                         {
                             return Some((fragment, depth + 1));
                         }
-                        if node.id() == boundary {
+                        if node.same_node(root) {
                             return None;
                         }
                         if depth != 0
-                            && let Some(fragment) = node.value().data().as_document_fragment()
+                            && let Some(fragment) = node.data().as_document_fragment()
                         {
                             node = self.dom().node_ref(fragment.host()?)?;
                             depth -= 1;
-                            if node.id() == boundary {
+                            if node.same_node(root) {
                                 return None;
                             }
                         }
@@ -198,7 +214,7 @@ impl DomHost {
             .filter(|root| root.value().is_connected())
             .flat_map(move |root| ShadowIncludingSubtree {
                 shadows,
-                root: root.id(),
+                root,
                 next: Some(root),
             })
     }
@@ -213,6 +229,30 @@ mod tests {
         DomHost::from_dom(NativeDom::new_html(
             url::Url::parse("https://subtree.test/").unwrap(),
         ))
+    }
+
+    #[test]
+    fn borrowed_positions_distinguish_shared_snapshot_pages_and_stop_at_the_root() {
+        let mut host = host();
+        let parent = host.create_element("div");
+        let root = host.create_element("section");
+        let child = host.create_text_node("inside");
+        let outside = host.create_text_node("outside");
+        assert!(host.append_child(parent, root));
+        assert!(host.append_child(root, child));
+        assert!(host.append_child(parent, outside));
+        let snapshot = host.dom().clone();
+        let boundary = host.dom().node_ref(root).unwrap();
+        assert!(boundary.same_node(boundary.first_child().unwrap().parent().unwrap()));
+        assert!(!boundary.same_node(snapshot.node_ref(root).unwrap()));
+        assert!(!boundary.same_node(boundary.next_sibling().unwrap()));
+        assert!(boundary.descendants().map(NodeRef::id).eq([child]));
+        assert!(host.shadow_including_subtree(root).eq([root, child]));
+        assert!(
+            host.shadow_including_subtree(DomHandle::new(snapshot.len()))
+                .next()
+                .is_none()
+        );
     }
 
     #[test]

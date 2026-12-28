@@ -17,6 +17,28 @@ pub enum NodeData {
 }
 
 impl NodeData {
+    pub fn data_value(&self) -> Option<&str> {
+        match self {
+            NodeData::Text(text) => Some(text.data()),
+            NodeData::CDataSection(cdata) => Some(cdata.data()),
+            NodeData::Comment(comment) => Some(comment.data()),
+            NodeData::ProcessingInstruction(processing_instruction) => {
+                Some(processing_instruction.data())
+            }
+            NodeData::Document(_)
+            | NodeData::DocumentType(_)
+            | NodeData::Element(_)
+            | NodeData::DocumentFragment(_) => None,
+        }
+    }
+
+    pub fn can_have_children(&self) -> bool {
+        matches!(
+            self,
+            NodeData::Document(_) | NodeData::DocumentFragment(_) | NodeData::Element(_)
+        )
+    }
+
     pub fn node_type(&self) -> NodeType {
         match self {
             Self::Document(_) => NodeType::Document,

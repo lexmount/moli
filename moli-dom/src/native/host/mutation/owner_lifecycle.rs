@@ -1,6 +1,6 @@
 use crate::native::host::StylesheetCandidateChanges;
 use crate::native::oilpan::Splice;
-use crate::native::{NativeDom, NativeNodeId, Node};
+use crate::native::{NativeDom, NativeNodeId, Node, NodeRef};
 
 #[derive(Clone, Copy)]
 enum StylesheetCandidateRegistryMutation {
@@ -81,14 +81,14 @@ pub(super) enum Relink {
 }
 
 impl Relink {
-    pub(super) fn observe(&mut self, node: &Node) {
+    pub(super) fn observe(&mut self, node: NodeRef<'_>) {
         match *self {
             Self::Retarget => return,
             Self::Unchecked => {
-                if let Some(document) = node.owner_document() {
+                if let Some(document) = node.owner_document().map(NodeRef::id) {
                     *self = Self::Unchanged {
                         document,
-                        connected: node.is_connected(),
+                        connected: node.flags().connected(),
                     };
                 } else {
                     *self = Self::Retarget;
@@ -210,11 +210,9 @@ impl NativeDom {
                 && self
                     .node(fragment)
                     .is_some_and(|node| node.owner_document() == owner))
-                || self.light_subtree_nodes(fragment, false).all(|node| {
-                    !node.is_connected()
-                        && !node.flags().in_document_tree()
-                        && node.owner_document() == owner
-                }));
+                || self
+                    .light_subtree_refs(fragment, false)
+                    .all(|node| node.has_tree_state(owner, false, false)));
         self.splice_fragment(parent, fragment, roots, reference);
         if unchanged {
             return OwnerLifecycleChanges::default();
@@ -412,15 +410,19 @@ impl NativeDom {
         // Check the flags the insertion would install on each light descendant.
         // A detached shadow tree can still have a stylesheet registry, so the
         // exclusions below apply regardless of connectivity.
-        self.light_subtree_nodes(root, true)
+        self.light_subtree_refs(root, true)
             .all(|node| Self::can_relink_node(node, document, parent_connected))
     }
 
-    fn can_relink_node(node: &Node, document: NativeNodeId, parent_connected: bool) -> bool {
-        node.is_connected() == parent_connected
-            && node.flags().in_document_tree() == parent_connected
-            && node.owner_document() == Some(document)
-            && !Self::is_stylesheet_candidate(node)
+    fn can_relink_node(entry: NodeRef<'_>, document: NativeNodeId, parent_connected: bool) -> bool {
+        if !entry.has_tree_state(Some(document), parent_connected, parent_connected) {
+            return false;
+        }
+        if !entry.is_element() {
+            return true;
+        }
+        let node = entry.value();
+        !Self::is_stylesheet_candidate(node)
             && !Self::is_base_state_owner(node)
             && !node.is_html_element_named("meta")
             && !node.is_html_element_named("img")
@@ -726,6 +728,15 @@ impl NativeDom {
             if current.can_have_children() {
                 let mut child = cursor.last_child();
                 while let Some(entry) = child {
+                    // A non-container leaf with unchanged ownership has no
+                    // candidate registration or lifecycle action. Any real
+                    // adoption or connectivity change still takes the full path.
+                    if !entry.can_have_children()
+                        && entry.has_tree_state(owner_document, connected, in_document_tree)
+                    {
+                        child = entry.previous_sibling();
+                        continue;
+                    }
                     push((
                         entry.id(),
                         owner_document,

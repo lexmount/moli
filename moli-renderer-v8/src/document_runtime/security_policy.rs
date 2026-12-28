@@ -347,22 +347,31 @@ impl DocumentRuntime {
             }
         }
 
-        // Visit each root in insertion order, then its light children last to
-        // first, then its shadow tree (including newly reconciled SVG uses).
-        let mut roots = connected_roots.iter().copied();
-        let mut stack = Vec::new();
-        while let Some(handle) = stack.pop().or_else(|| roots.next()) {
-            if let Some(element) = self.dom_host.node(handle).and_then(Node::as_element) {
-                let is_sheet = element.is_inline_style_element() || element.is_html_element("link");
-                self.admit_inline_style_attribute(host_ptr, handle);
-                if is_sheet && !stylesheet_owners.contains(&handle) {
-                    stylesheet_owners.push(handle);
-                }
+        // Inspect pending attributes by reference. Admission can mutate the
+        // attribute, so perform it only after the borrowed walk has ended.
+        let mut pending_attributes = Vec::new();
+        for node in self
+            .dom_host
+            .shadow_including_subtrees_last_child_first(connected_roots)
+        {
+            let Some(element) = node.data().as_element() else {
+                continue;
+            };
+            if element
+                .find_attribute("style")
+                .is_some_and(moli_dom::native::Attribute::style_needs_admission)
+            {
+                pending_attributes.push(node.id());
             }
-            stack.extend(self.dom_host.shadow_root_handle(handle));
-            stack.extend(self.dom_host.child_handles(handle));
+            if (element.is_inline_style_element() || element.is_html_element("link"))
+                && !stylesheet_owners.contains(&node.id())
+            {
+                stylesheet_owners.push(node.id());
+            }
         }
-
+        for handle in pending_attributes {
+            self.admit_inline_style_attribute(host_ptr, handle);
+        }
         for owner in stylesheet_owners {
             if self.dom_host.is_inline_style_sheet_owner(owner) {
                 self.apply_inline_style_element_csp_check(host_ptr, owner);

@@ -63,7 +63,7 @@ fn queue_details_toggle_event(
     );
 }
 
-fn is_open_details(node: &crate::dom::native::Node) -> bool {
+fn is_open_details(node: &moli_dom::native::NodeData) -> bool {
     node.as_element()
         .is_some_and(|element| element.is_html_element("details") && element.has_attribute("open"))
 }
@@ -74,7 +74,11 @@ pub(crate) fn queue_parser_details_toggle_event(
     handle: DomHandle,
 ) {
     let runtime = unsafe { &*runtime_ptr };
-    if runtime.dom_host().node(handle).is_some_and(is_open_details) {
+    if runtime
+        .dom_host()
+        .node(handle)
+        .is_some_and(|node| is_open_details(node.data()))
+    {
         queue_details_toggle_event(scope, runtime_ptr, handle, true);
     }
 }
@@ -94,7 +98,7 @@ pub(crate) fn queue_parser_details_toggle_events_in_subtrees(
         for root in dom.root_refs(roots) {
             stack.push(root);
             while let Some(node) = stack.pop() {
-                if is_open_details(node.value()) {
+                if is_open_details(node.data()) {
                     pending.push(node.id());
                 }
                 stack.extend(node.children());

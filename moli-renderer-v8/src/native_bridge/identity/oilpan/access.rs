@@ -4,12 +4,28 @@ use super::*;
 use moli_dom::native::oilpan::{
     AppendCheck, FragmentBuild, FragmentCursor, Splice, SpliceChanges, TracedNode, TreeWriter,
 };
+use moli_dom::native::{NodeData, NodeFlags};
 
 type Handle = UnsafePtr<HeapNode>;
 
 impl TracedNode for HeapNode {
     fn id(&self) -> DomHandle {
         self.id
+    }
+
+    fn existing_id(&self) -> Option<DomHandle> {
+        Some(self.id)
+    }
+
+    fn data(&self) -> &NodeData {
+        // SAFETY: NodeRef borrows the DOM. Publication initializes only
+        // the number, without mutating or moving this read-only payload.
+        unsafe { &*self.payload.get() }.data()
+    }
+
+    fn flags(&self) -> &NodeFlags {
+        // SAFETY: The NodeRef borrow excludes a concurrent DOM write.
+        unsafe { &*self.payload.get() }.flags()
     }
 
     fn value(&self) -> &Node {
@@ -150,18 +166,7 @@ impl OpenElement<'_> {
     /// All four tree endpoints are known at construction time. Install the
     /// child's document, parent and sibling under one trace lock. The first
     /// child also updates both ends of the parent under a single lock.
-    fn append_ordinary(&mut self, node: Node, document: &Handle, descend: bool) {
-        let mut arena = self.edit.arena.borrow_mut();
-        debug_assert!(!arena.importing);
-        let (child, links) = arena.allocate_record(self.edit.key, node, ConstructionRoot::Fragment);
-        arena.immediate += 1;
-        drop(arena);
-        debug_assert!(
-            links
-                .iter()
-                .enumerate()
-                .all(|(slot, target)| slot == Link::Document as usize || target.is_none())
-        );
+    fn link_new(&mut self, child: Handle, document: &Handle, descend: bool) {
         // SAFETY: The staging tree and document are rooted throughout the
         // parse. The fresh child is on the stack until publication. No JS,
         // payload borrow, allocation or nested lock during these writes.
@@ -211,24 +216,36 @@ impl OpenElement<'_> {
 }
 
 impl FragmentCursor for OpenElement<'_> {
-    fn append_new(&mut self, node: Node, descend: bool) {
-        // The rooted staging tree retains fresh ordinary nodes through
-        // parent and sibling edges. Reparenting protects them before an
-        // incoming edge is removed. Keep index pins for foreign documents.
-        let document = self.edit.document.as_ref();
-        if self.edit.primary_fragment
-            && let Some((id, owner)) = document
-            && node.owner_document() == Some(*id)
+    fn append_new(&mut self, document: DomHandle, flags: NodeFlags, data: NodeData, descend: bool) {
+        let owner = self
+            .edit
+            .document
+            .as_ref()
+            .filter(|(id, _)| self.edit.primary_fragment && *id == document)
+            .map(|(_, owner)| owner);
+        let mut arena = self.edit.arena.borrow_mut();
+        debug_assert!(!arena.importing);
+
+        let id = DomHandle::new(arena.numbers.issued());
+        let node = Node::new(id, None, Some(document), flags, data);
+        if let Some(owner) = owner
             && ordinary(&node)
         {
-            self.append_ordinary(node, owner, descend);
+            let (child, links) =
+                arena.allocate_record(self.edit.key, node, ConstructionRoot::Fragment);
+            arena.immediate += 1;
+            drop(arena);
+            debug_assert!(
+                links
+                    .iter()
+                    .enumerate()
+                    .all(|(slot, target)| slot == Link::Document as usize || target.is_none())
+            );
+            self.link_new(child, owner, descend);
             return;
         }
-        let child = self
-            .edit
-            .arena
-            .borrow_mut()
-            .allocate(self.edit.key, node, document);
+        let child = arena.allocate(self.edit.key, node, self.edit.document.as_ref());
+        drop(arena);
         self.attach(child, descend);
     }
 

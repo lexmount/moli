@@ -1000,13 +1000,22 @@ impl DomHost {
         roots: &'a [DomHandle],
     ) -> impl Iterator<Item = DomHandle> + 'a {
         self.connected_subtrees(roots)
-            .filter(|node| node.value().is_script_element() && node.value().is_connected())
+            .filter(|node| {
+                node.data()
+                    .as_element()
+                    .is_some_and(|element| element.is_script_element())
+                    && node.value().is_connected()
+            })
             .map(|node| node.id())
     }
 
     pub fn script_handles_in_subtree(&self, root: DomHandle) -> Vec<DomHandle> {
         self.shadow_including_subtree_refs(root)
-            .filter(|node| node.value().is_script_element())
+            .filter(|node| {
+                node.data()
+                    .as_element()
+                    .is_some_and(|element| element.is_script_element())
+            })
             .map(|node| node.id())
             .collect()
     }
@@ -1057,9 +1066,9 @@ impl DomHost {
         {
             return false;
         }
-        self.dom.light_subtree_nodes(child, true).all(|node| {
+        self.dom.light_subtree_refs(child, true).all(|node| {
             node.is_text()
-                || node.as_element().is_some_and(|element| {
+                || node.data().as_element().is_some_and(|element| {
                     (element.is_html_element("div") || element.is_html_element("span"))
                         && element.custom_element_is_name().is_none()
                         && !element.popover_open()

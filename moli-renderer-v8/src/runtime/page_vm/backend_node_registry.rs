@@ -118,8 +118,12 @@ impl RendererBackendNodeRegistry {
         })
     }
 
+    pub(super) fn existing_id_for_key(&self, key: RendererBackendNodeKey) -> Option<u32> {
+        self.node_ids.get(&key).copied()
+    }
+
     fn id_for_key(&mut self, key: RendererBackendNodeKey) -> u32 {
-        if let Some(backend_node_id) = self.node_ids.get(&key).copied() {
+        if let Some(backend_node_id) = self.existing_id_for_key(key) {
             return backend_node_id;
         }
 

@@ -309,9 +309,13 @@ impl ElementQueryScope {
 impl DomHost {
     pub fn script_handles_in_light_subtree(&self, root: DomHandle) -> Vec<DomHandle> {
         self.dom
-            .light_subtree_nodes(root, true)
-            .filter(|node| node.is_script_element())
-            .map(Node::id)
+            .light_subtree_refs(root, true)
+            .filter(|node| {
+                node.data()
+                    .as_element()
+                    .is_some_and(Element::is_script_element)
+            })
+            .map(|node| node.id())
             .collect()
     }
 
@@ -455,13 +459,13 @@ impl DomHost {
         let (root, inclusion) = scope.traversal_root();
         let mut nodes = self
             .dom
-            .light_subtree_nodes(root, inclusion == QueryRootInclusion::Inclusive);
+            .light_subtree_refs(root, inclusion == QueryRootInclusion::Inclusive);
         let mut handles = Vec::new();
         for _ in 0..candidate_count {
             let Some(node) = nodes.next() else {
                 return Some(handles);
             };
-            if node.as_element().is_some_and(matches) {
+            if node.data().as_element().is_some_and(matches) {
                 handles.push(node.id());
             }
         }
@@ -477,9 +481,12 @@ impl DomHost {
         let mut handles = Vec::with_capacity(candidates.len());
         for node in self
             .dom
-            .light_subtree_nodes(root, root_inclusion == QueryRootInclusion::Inclusive)
+            .light_subtree_refs(root, root_inclusion == QueryRootInclusion::Inclusive)
         {
-            if candidates.contains(&node.id()) {
+            if node
+                .existing_id()
+                .is_some_and(|handle| candidates.contains(&handle))
+            {
                 handles.push(node.id());
                 if handles.len() == candidates.len() {
                     break;

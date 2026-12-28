@@ -119,11 +119,11 @@ pub(in crate::stylo) struct QueryShadowRoot<'a>(QueryNode<'a>);
 
 impl NodeInfo for QueryNode<'_> {
     fn is_element(&self) -> bool {
-        self.position.value().is_element()
+        self.position.is_element()
     }
 
     fn is_text_node(&self) -> bool {
-        self.position.value().is_text()
+        self.position.is_text()
     }
 }
 
