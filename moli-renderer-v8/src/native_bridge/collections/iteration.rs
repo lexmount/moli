@@ -214,7 +214,16 @@ fn collection_item_callback_for<'s>(
     // the realm or removed the entire subtree. Validate only afterwards.
     let target = instance.target();
     let index = parsed.index as usize;
-    let value = if kind == CollectionKind::NodeList
+    // Both live templates end at the descriptor or private child marker.
+    // Use the layout only to choose which resolver to try first. The
+    // resolver still follows transfers and validates the binding in its
+    // creation realm. An unrecognized holder keeps the ordinary fallback.
+    let value = if target.internal_field_count() == LIVE_COLLECTION_ID_INTERNAL_FIELD + 1
+        && target.get_creation_context(scope) == Some(scope.get_current_context())
+        && let Ok(live) = live_member_in_realm(scope, target, index)
+    {
+        live
+    } else if kind == CollectionKind::NodeList
         && let Some(item) = primary_query_value(scope, target, index)
     {
         item
