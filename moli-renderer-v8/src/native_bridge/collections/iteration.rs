@@ -107,6 +107,14 @@ fn collection_value_in_realm<'s>(
         }
         snapshot.get_index(scope, index as u32)
     } else {
+        // A detached native snapshot can store handles instead of eager
+        // members. Its public length and prototype may both be replaced.
+        if let Some(length) = get_private_value(scope, object, STATIC_COLLECTION_LENGTH_SLOT)
+            .and_then(|value| v8::Local::<v8::Uint32>::try_from(value).ok())
+            && index >= length.value() as usize
+        {
+            return None;
+        }
         object.get_index(scope, index as u32)
     }?;
     (!value.is_null_or_undefined()).then_some(value)
@@ -214,7 +222,17 @@ fn collection_item_callback_for<'s>(
     // the realm or removed the entire subtree. Validate only afterwards.
     let target = instance.target();
     let index = parsed.index as usize;
-    let value = if kind == CollectionKind::NodeList
+    // Child views store a marker. Other live collections also carry a host.
+    // Static snapshots have at least one additional field for the length.
+    // Use the layout only to choose which resolver to try first. The
+    // resolver still follows transfers and validates the binding in its
+    // creation realm. An unrecognized holder keeps the ordinary fallback.
+    let value = if matches!(target.internal_field_count(), 2 | 3)
+        && target.get_creation_context(scope) == Some(scope.get_current_context())
+        && let Ok(live) = live_member_in_realm(scope, target, index)
+    {
+        live
+    } else if kind == CollectionKind::NodeList
         && let Some(item) = primary_query_value(scope, target, index)
     {
         item

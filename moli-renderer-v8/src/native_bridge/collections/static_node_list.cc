@@ -8,6 +8,11 @@ extern "C" uint32_t moli_static_list_index_of(
     const v8::Object* holder, const v8::Value* needle,
     uint32_t start, uint32_t end, uint32_t* actual_length);
 
+extern "C" uint32_t moli_child_list_index_of(
+    const v8::PropertyCallbackInfo<void>* info,
+    const v8::Object* holder, const v8::Value* needle,
+    uint32_t start, uint32_t end, uint32_t* actual_length);
+
 extern "C" void moli_static_list_to_array(
     const v8::PropertyCallbackInfo<v8::Value>* info,
     const v8::Object* holder);
@@ -22,6 +27,13 @@ uint32_t IndexOf(v8::Local<v8::Value> value, uint32_t start, uint32_t end,
                  const v8::PropertyCallbackInfo<void>& info) {
   return moli_static_list_index_of(&info, *info.Holder(), *value, start, end,
                                    actual_length);
+}
+
+uint32_t ChildIndexOf(v8::Local<v8::Value> value, uint32_t start, uint32_t end,
+                      uint32_t* actual_length,
+                      const v8::PropertyCallbackInfo<void>& info) {
+  return moli_child_list_index_of(&info, *info.Holder(), *value, start, end,
+                                  actual_length);
 }
 
 // Web IDL ignores non-throwing indexed writes to a readonly NodeList.
@@ -52,4 +64,21 @@ extern "C" void moli_install_static_list_handlers(
           getter, Set, query, deleter, enumerator, Define, descriptor, IndexOf,
           iterable ? ToArray : nullptr, v8::Local<v8::Value>(),
           v8::PropertyHandlerFlags::kNone));
+}
+
+// Only the two private child-list templates have this native binding.
+// Keep live setters and definers distinct from the static NodeList handlers.
+extern "C" void moli_install_child_list_handlers(
+    const v8::ObjectTemplate* instance,
+    v8::IndexedPropertyGetterCallback getter,
+    v8::IndexedPropertySetterCallback setter,
+    v8::IndexedPropertyQueryCallback query,
+    v8::IndexedPropertyDeleterCallback deleter,
+    v8::IndexedPropertyEnumeratorCallback enumerator,
+    v8::IndexedPropertyDefinerCallback definer,
+    v8::IndexedPropertyDescriptorCallback descriptor) {
+  support::ptr_to_local(instance)->SetHandler(
+      v8::IndexedPropertyHandlerConfiguration(
+          getter, setter, query, deleter, enumerator, definer, descriptor,
+          ChildIndexOf, v8::Local<v8::Value>(), v8::PropertyHandlerFlags::kNone));
 }

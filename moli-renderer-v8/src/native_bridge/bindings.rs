@@ -1,5 +1,10 @@
 use crate::web_api_interfaces;
-use std::{cell::OnceCell, collections::HashMap, ffi::c_void, rc::Rc};
+use std::{
+    cell::{Cell, OnceCell},
+    collections::HashMap,
+    ffi::c_void,
+    rc::Rc,
+};
 
 use moli_webapi_declare::WebApiObjectTemplate;
 
@@ -98,10 +103,12 @@ impl NodeWrapperTemplates {
         }
         let entries = node_bridge_descriptors()
             .iter()
-            .map(|descriptor| {
+            .enumerate()
+            .map(|(index, descriptor)| {
                 (
                     descriptor.interface.name(),
                     NodeWrapperTemplate {
+                        index,
                         descriptor,
                         factory: OnceCell::new(),
                     },
@@ -115,6 +122,7 @@ impl NodeWrapperTemplates {
 }
 
 pub(super) struct NodeWrapperTemplate {
+    index: usize,
     descriptor: &'static BridgeDescriptor,
     factory: OnceCell<NodeFactory>,
 }
@@ -165,10 +173,7 @@ impl NodeWrapperTemplate {
         })
     }
 
-    pub(super) fn allocate<'s>(
-        &self,
-        scope: &mut v8::PinScope<'s, '_>,
-    ) -> v8::Local<'s, v8::Object> {
+    fn allocate<'s>(&self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
         self.try_allocate(scope)
             .expect("native node wrapper should initialize")
     }
@@ -233,7 +238,23 @@ fn set_reflector_id(
     );
 }
 
+unsafe extern "C" {
+    fn moli_clone_node_wrapper(
+        isolate: v8::UnsafeRawIsolatePtr,
+        boilerplate: &v8::Object,
+    ) -> v8::SealedLocal<v8::Object>;
+}
+
+// The realm owns its unbound objects through V8 context slots. Rust keeps
+// only readiness bits and a weak realm identity, so retiring a realm does
+// not leave its prototype chain rooted by the bridge.
+struct ReadyNodeInterfaces {
+    realm: v8::Weak<v8::Context>,
+    entries: Box<[Cell<bool>]>,
+}
+
 pub(crate) struct NativeBridgeTemplates {
+    ready_nodes: OnceCell<ReadyNodeInterfaces>,
     isolate_ptr: v8::UnsafeRawIsolatePtr,
     window_global_template: v8::Global<v8::ObjectTemplate>,
     cross_origin_window_global_template: v8::Global<v8::ObjectTemplate>,
@@ -306,6 +327,42 @@ fn node_prototype_name(host: &PageScriptHost, node: &crate::dom::native::Node) -
 }
 
 impl NativeBridgeTemplates {
+    pub(super) fn allocate_primary_node<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        context: v8::Local<'_, v8::Context>,
+        template: &NodeWrapperTemplate,
+    ) -> v8::Local<'s, v8::Object> {
+        debug_assert_eq!(scope.get_current_context(), context);
+        let ready = self.ready_nodes.get_or_init(|| ReadyNodeInterfaces {
+            realm: v8::Weak::new(scope, context),
+            entries: vec![Cell::new(false); node_bridge_descriptors().len()].into_boxed_slice(),
+        });
+        if ready.realm != context {
+            return template.allocate(scope);
+        }
+        let initialized = &ready.entries[template.index];
+        let slot = moli_v8_util::context_slots::node_wrapper_template(template.index);
+        let boilerplate = if initialized.get() {
+            let object = context
+                .get_embedder_data(scope, slot)
+                .expect("initialized Node template");
+            v8::Local::<v8::Object>::try_from(object).expect("Node template is an object")
+        } else {
+            // This private instance has only the immutable Web IDL type.
+            // Never expose it to script or bind it to a native record.
+            let object = template.allocate(scope);
+            context.set_embedder_data(slot, object.into());
+            initialized.set(true);
+            object
+        };
+        // SAFETY: The caller verified this host and the active main realm.
+        // The source and clone are rooted in the current handle scope.
+        // Only plain interface templates with no instance cleanup reach
+        // here. Each clone receives its own native binding after return.
+        unsafe { scope.unseal(moli_clone_node_wrapper(self.isolate_ptr, &boilerplate)) }
+    }
+
     /// Resolve the template during the native borrow. Only ordinary
     /// interface instances can be published directly after allocation.
     /// Documents, interceptors and instance cleanup use the full factory.
@@ -356,6 +413,7 @@ impl NativeBridgeTemplates {
             document::build_named_node_map_wrapper_template(scope);
 
         Self {
+            ready_nodes: OnceCell::new(),
             isolate_ptr,
             window_global_template: v8::Global::new(scope, window_global_template),
             cross_origin_window_global_template: v8::Global::new(

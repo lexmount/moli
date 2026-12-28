@@ -47,14 +47,17 @@ impl ChildList {
 }
 
 impl LiveCollectionDescriptor {
-    fn for_child_list(root: DomHandle, query_kind: LiveCollectionQueryKind) -> Self {
-        let collection_kind = match query_kind {
+    fn child_kind(query_kind: LiveCollectionQueryKind) -> CollectionKind {
+        match query_kind {
             LiveCollectionQueryKind::Children => CollectionKind::HtmlCollection,
             LiveCollectionQueryKind::ChildNodes => CollectionKind::NodeList,
             _ => unreachable!("only fixed child lists use a deferred descriptor"),
-        };
+        }
+    }
+
+    fn for_child_list(root: DomHandle, query_kind: LiveCollectionQueryKind) -> Self {
         Self {
-            collection_kind,
+            collection_kind: Self::child_kind(query_kind),
             query_kind,
             root,
             query: None,
@@ -119,29 +122,20 @@ impl HeapNode {
         &self,
         mut visit: impl FnMut(&Arc<LiveCollectionDescriptor>, &TracedObject),
     ) {
-        let _: Option<()> = self.find_child_list(|list, view| {
-            visit(list.descriptor(), view);
-            None
-        });
+        self.for_each_child_list(|list, wrapper| visit(list.descriptor(), wrapper));
     }
 
-    fn find_child_list<T>(
-        &self,
-        mut find: impl FnMut(&ChildList, &TracedObject) -> Option<T>,
-    ) -> Option<T> {
+    fn for_each_child_list(&self, mut visit: impl FnMut(&ChildList, &TracedObject)) {
         // SAFETY: The owner is on the stack throughout this synchronous
         // traversal. No script, managed allocation or edge mutation is permitted.
         let mut link = unsafe { UnsafePtr::new(&self.edges.lock().views) };
         while let Some(ptr) = link {
             let view = unsafe { ptr.as_ref() };
-            if let Some(list) = &view.child_list
-                && let Some(result) = find(list, &view.wrapper)
-            {
-                return Some(result);
+            if let Some(list) = &view.child_list {
+                visit(list, &view.wrapper);
             }
             link = unsafe { UnsafePtr::new(&*view.next.lock()) };
         }
-        None
     }
 }
 
@@ -169,20 +163,30 @@ impl InlineWrappers {
 }
 
 impl HeapNode {
+    #[inline]
     pub(super) fn cached_child<'s>(
         &self,
         scope: &v8::PinScope<'s, '_>,
         kind: LiveCollectionQueryKind,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        // Each primary owner has at most one list of each kind. A hit
-        // needs neither the next link's lock nor any older cached views.
-        self.find_child_list(|list, view| {
-            if list.kind == kind {
-                view.get(scope)
-            } else {
-                None
+        // SAFETY: As for HeapNode::edge, the sole mutator holds the
+        // owner live and cannot enter script or splice a view during
+        // this read. The concurrent visitor reads these strong Members
+        // by shared reference. All writes and marking still take locks.
+        // Do not extend this protocol to weak slots or a mutable JS edge.
+        let mut slot = unsafe { &(*self.edges.data_ptr()).views };
+        while let Some(view) = unsafe { slot.get() } {
+            // attach_view puts every primary child list before all other
+            // views. Removing a realm only unlinks non-primary entries.
+            let list = view.child_list.as_ref()?;
+            if list.kind == kind
+                && let Some(wrapper) = view.wrapper.get(scope)
+            {
+                return Some(wrapper);
             }
-        })
+            slot = unsafe { &*view.next.data_ptr() };
+        }
+        None
     }
 }
 
@@ -208,7 +212,9 @@ impl PageScriptHost {
         {
             return Err(descriptor);
         }
-        let cache = context_wrapper_cache(scope);
+        let Some(cache) = context.get_slot::<RefCell<BridgeContextWrapperCache>>() else {
+            return Err(descriptor);
+        };
         if !Rc::ptr_eq(&cache, &identity.default_world_wrapper_cache) {
             return Err(descriptor);
         }
@@ -218,7 +224,9 @@ impl PageScriptHost {
             return Err(descriptor);
         };
         // SAFETY: The arena pin covers the allocation in this graph.
-        Ok(unsafe { graph.bind_primary_child(scope, owner, descriptor.query_kind, &cache) })
+        Ok(unsafe {
+            graph.bind_primary_child(scope, context, owner, descriptor.query_kind, &cache)
+        })
     }
 }
 
@@ -229,6 +237,7 @@ impl Graph {
     unsafe fn bind_primary_child<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
+        context: v8::Local<'s, v8::Context>,
         owner: UnsafePtr<HeapNode>,
         kind: LiveCollectionQueryKind,
         cache: &RefCell<BridgeContextWrapperCache>,
@@ -239,8 +248,9 @@ impl Graph {
         // ObjectTemplate does not call script or expose the new holder.
         // SAFETY: Only the CHILD_LIST_TAG binding below can be installed
         // on this holder. The holder is private until that step completes.
-        let (wrapper, linked) =
-            unsafe { crate::native_bridge::collections::new_primary_child_holder(scope, kind) };
+        let (wrapper, linked) = unsafe {
+            crate::native_bridge::collections::new_primary_child_holder(scope, context, kind)
+        };
         assert!(wrapper.is_api_wrapper());
         let marker = if let Some(key) = scope.get_slot::<ChildListKey>() {
             v8::Local::new(scope, &key.0)
@@ -423,6 +433,59 @@ impl PageScriptHost {
         Some((runtime, child.primary_child_value(scope, host)))
     }
 
+    /// Search only actual virtual indices. A hole begins the potentially
+    /// observable prototype tail, which remains V8's responsibility.
+    pub(in crate::native_bridge) fn primary_child_index_of<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        holder: v8::Local<'s, v8::Object>,
+        needle: v8::Local<'s, v8::Object>,
+        range: std::ops::Range<u32>,
+    ) -> Option<(u32, u32)> {
+        let context = scope.get_current_context();
+        if holder.get_creation_context(scope)? != context {
+            return None;
+        }
+        let runtime = crate::util::active_document_host_from_context_slot(context)?;
+        // SAFETY: The active context owns this host for the entire native
+        // comparison. The holder's private binding traces the list and root.
+        let host = unsafe { &*runtime };
+        let graph = host.bridge.identity.oilpan.as_ref()?;
+        if !host.is_primary_view_realm(scope, context) {
+            return None;
+        }
+        let field = holder.get_internal_field(scope, 1)?;
+        let view = ChildList::unwrap(scope, holder, field)?;
+        let list = unsafe { view.as_ref() }.child_list.as_ref()?;
+        if list.graph != graph.key {
+            return None;
+        }
+        let target = graph.inline_receiver(scope, needle)?;
+        // SAFETY: Verify canonical JS identity before comparing nodes. No
+        // author code, heap allocation, coercion or mutation during the walk.
+        // The holder retains the light tree and the needle roots the target.
+        let target = unsafe { target.as_ref() };
+        if target.primary_wrapper(scope, host)? != needle {
+            return None;
+        }
+        let elements_only = list.kind == LiveCollectionQueryKind::Children;
+        let mut position = 0;
+        let owner = unsafe { list.owner.get()? };
+        let mut edge = unsafe { owner.edge(Link::First) };
+        while position < range.end {
+            let Some(child) = (unsafe { edge.get() }) else {
+                break;
+            };
+            if !elements_only || child.data().as_element().is_some() {
+                if position >= range.start && std::ptr::eq(child, target) {
+                    return Some((position, position + 1));
+                }
+                position += 1;
+            }
+            edge = unsafe { child.edge(Link::Next) };
+        }
+        Some((u32::MAX, position.max(range.start)))
+    }
+
     /// Reuse the owner's direct binding for a same-realm property read.
     /// The target Local traces the node, including through a GC during
     /// holder creation. No native borrow crosses prototype installation.
@@ -447,28 +510,32 @@ impl PageScriptHost {
             return None;
         }
         let identity = &host.bridge.identity;
-        let cache = context_wrapper_cache(scope);
+        let cache = context.get_slot::<RefCell<BridgeContextWrapperCache>>()?;
         if !Rc::ptr_eq(&cache, &identity.default_world_wrapper_cache) {
             return None;
         }
-        let descriptor = LiveCollectionDescriptor::for_child_list(root, kind);
         {
-            // A prior non-inline binding still wins. The ordinary factory
-            // handles stale entries and any required realm transitions.
+            // Check for prior non-inline bindings. A page using only
+            // primary lists needs no temporary descriptor or hash.
             let cache = cache.borrow();
-            if cache.live_collection_wrappers.contains_key(&descriptor) {
+            if !cache.live_collection_wrappers.is_empty()
+                && cache
+                    .live_collection_wrappers
+                    .contains_key(&LiveCollectionDescriptor::for_child_list(root, kind))
+            {
                 return None;
             }
         }
         let graph = identity.oilpan.as_ref()?;
         // SAFETY: The canonical target Local traces this exact HeapNode.
         // No operation above can call script or replace its graph.
-        let (wrapper, linked) = unsafe { graph.bind_primary_child(scope, owner, kind, &cache) };
+        let (wrapper, linked) =
+            unsafe { graph.bind_primary_child(scope, context, owner, kind, &cache) };
         if !linked {
             crate::native_bridge::collections::finish_primary_child_list(
                 scope,
                 wrapper,
-                descriptor.collection_kind,
+                LiveCollectionDescriptor::child_kind(kind),
             );
         }
         Some(wrapper)
@@ -482,10 +549,9 @@ impl PageScriptHost {
         let owner = graph.arena.borrow().lookup(root).unwrap();
         let mut counts = (0, 0);
         // SAFETY: the test holds the root in JS throughout this read.
-        let _: Option<()> = unsafe { owner.as_ref() }.find_child_list(|list, _| {
+        unsafe { owner.as_ref() }.for_each_child_list(|list, _| {
             counts.0 += 1;
             counts.1 += usize::from(list.descriptor.get().is_some());
-            None
         });
         counts
     }

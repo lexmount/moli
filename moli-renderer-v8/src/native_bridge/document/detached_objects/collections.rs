@@ -42,6 +42,11 @@ fn detached_native_node_list_handle_at<'s>(
     handles: v8::Local<'s, v8::Array>,
     index: u32,
 ) -> Option<DomHandle> {
+    // Missing indices fall through to the public NodeList prototype.
+    // Never consult inherited properties of the private backing array.
+    if index >= handles.length() {
+        return None;
+    }
     let value = handles.get_index(scope, index)?;
     let big = v8::Local::<v8::BigInt>::try_from(value).ok()?;
     let (raw, lossless) = big.u64_value();

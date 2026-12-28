@@ -47,16 +47,42 @@ impl CachedView {
         realm: Option<NonZeroU64>,
         child_list: Option<super::child_lists::ChildList>,
     ) -> UnsafePtr<Self> {
+        // Keep the primary children and childNodes at the head of the
+        // owner's traced chain. Arbitrary named queries, CSS views and
+        // other worlds must not lengthen the path to either fixed list.
+        // A primary list always prepends. Other insertions skip at most
+        // those two lists and leave the remainder in its existing order.
+        let wrapper = TracedObject::new(scope, wrapper);
+        let mut previous = None;
+        let mut next = Member::new(&owner.edges.lock().views);
+        if child_list.is_none() {
+            // SAFETY: The caller roots the owner and the entire existing
+            // chain. No mutation, script or allocation occurs in this walk.
+            while let Some(link) = unsafe { UnsafePtr::new(&next) } {
+                let entry = unsafe { link.as_ref() };
+                if entry.child_list.is_none() {
+                    break;
+                }
+                next = Member::new(&*entry.next.lock());
+                previous = Some(link);
+            }
+        }
         let view = Self {
-            wrapper: TracedObject::new(scope, wrapper),
+            wrapper,
             child_list,
-            next: Mutex::new(Member::new(&owner.edges.lock().views)),
+            next: Mutex::new(next),
             realm,
         };
-        // SAFETY: The wrapper traces the owner and its old head. Only the
-        // document thread mutates this chain. No lock crosses allocation.
+        // SAFETY: The old chain remains traced by the owner through this
+        // allocation. Only this document thread can splice it. Keep no
+        // slot borrows or locks across allocation and use the write barrier
+        // on the exact link whose previous contents were copied above.
         let ptr = unsafe { cppgc::make_garbage_collected(scope.get_cpp_heap().unwrap(), view) };
-        owner.edges.lock().views.set(&ptr);
+        if let Some(link) = previous {
+            unsafe { link.as_ref() }.next.lock().set(&ptr);
+        } else {
+            owner.edges.lock().views.set(&ptr);
+        }
         ptr
     }
 }

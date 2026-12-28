@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 use std::{env, fs, process::Command};
 
 fn main() {
-    let sources = ["src/native_bridge/collections/static_node_list.cc"];
+    let sources = [
+        "src/native_bridge/collections/static_node_list.cc",
+        "src/native_bridge/node_wrapper.cc",
+    ];
     for source in sources {
         println!("cargo:rerun-if-changed={source}");
     }

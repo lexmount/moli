@@ -31,6 +31,14 @@ pub use symbols::*;
 pub mod context_slots {
     pub const INTRINSIC_OBJECTS: i32 = 0;
     pub const MEMORY_INFO_PROTOTYPE: i32 = 1;
+    pub const PRIMARY_CHILDREN_TEMPLATE: i32 = 2;
+    pub const PRIMARY_CHILD_NODES_TEMPLATE: i32 = 3;
+
+    /// Final variable-sized range. Only ordinary Node interfaces whose
+    /// factory has run in this context have an initialized entry.
+    pub fn node_wrapper_template(index: usize) -> i32 {
+        i32::try_from(index).expect("node template index") + 4
+    }
 }
 
 #[cfg(test)]

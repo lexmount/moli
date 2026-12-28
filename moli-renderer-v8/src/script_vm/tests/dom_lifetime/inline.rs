@@ -517,3 +517,80 @@ fn oilpan_cold_primary_child_reads_keep_direct_members_through_gc_and_reentry() 
         "true"
     );
 }
+
+#[test]
+fn primary_node_copies_start_with_fresh_bindings_and_unmodified_prototypes() {
+    let mut vm = detached_vm();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+  const make = () => {
+    const box = document.createElement("section");
+    box.innerHTML = "<span>source</span><span>second</span>";
+    return box;
+  };
+  const first = make(), original = first.firstChild;
+  const marker = Symbol("first");
+  original[marker] = 41;
+  original.firstChild[marker] = 42;
+  original.setAttribute("data-n", "a");
+  let hits = 0;
+  original.addEventListener("ping", () => ++hits);
+  Object.setPrototypeOf(original, Object.create(HTMLSpanElement.prototype));
+  Object.freeze(original);
+  // A fresh native instance must not inherit instance state, a changed
+  // prototype, an expando or the native binding of an earlier instance.
+  for (let i = 0; i < 128; ++i) {
+    const tree = make(), node = tree.firstElementChild;
+    if (node === original || node === node.nextSibling || node !== tree.childNodes[0])
+      return "identity";
+    if (Object.getPrototypeOf(node) !== HTMLSpanElement.prototype ||
+        !Object.isExtensible(node) || marker in node || marker in node.firstChild)
+      return "state";
+    if (node.ownerDocument !== document || node.parentNode !== tree ||
+        node.firstChild.data !== "source" || node.firstChild.parentNode !== node ||
+        node.hasAttribute("data-n")) return "native";
+    node.dispatchEvent(new Event("ping"));
+    if (i === 0) globalThis.keptTemplateTestNode = node;
+  }
+  original.dispatchEvent(new Event("ping"));
+  if (original !== first.firstChild || hits !== 1 || original[marker] !== 41 ||
+      original.firstChild[marker] !== 42) return "original";
+  return "ok";
+})()"#
+        )
+        .unwrap(),
+        "ok"
+    );
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+  const iframe = document.createElement("iframe");
+  document.body.appendChild(iframe);
+  const child = iframe.contentWindow;
+  const make = target => {
+    const root = target.createElement("div");
+    root.innerHTML = "<span>a</span><span>b</span>";
+    return root.firstElementChild;
+  };
+  const a = make(document), b = make(child.document), c = make(document);
+  if (Object.getPrototypeOf(a) !== HTMLSpanElement.prototype ||
+      Object.getPrototypeOf(c) !== HTMLSpanElement.prototype ||
+      Object.getPrototypeOf(b) !== child.HTMLSpanElement.prototype) return "realm";
+  const get = Object.getOwnPropertyDescriptor(Node.prototype, "firstChild").get;
+  if (get.call(b) !== b.firstChild || get.call(a).data !== "a") return "borrowed";
+  b.remember = 7;
+  iframe.remove();
+  if (b.remember !== 7 || b.firstChild.data !== "a" || c.remember !== undefined) return "retired";
+  return "ok";
+})()"#
+        )
+        .unwrap(),
+        "ok"
+    );
+    assert_eq!(
+        vm.eval("keptTemplateTestNode.parentNode.firstChild === keptTemplateTestNode")
+            .unwrap(),
+        "true"
+    );
+}

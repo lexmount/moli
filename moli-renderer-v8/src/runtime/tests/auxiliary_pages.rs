@@ -1639,3 +1639,41 @@ async fn unread_static_members_follow_their_target_in_the_readers_world() {
     ])
     .await;
 }
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_index_of_borrows_the_adopting_windows_array_intrinsic() {
+    // A standalone VM exposes the auxiliary document but has no separate
+    // Array constructor. Exercise borrowing in a real second Window realm.
+    let probe = r#"(() => {
+        const owner = document.createElement('section');
+        owner.innerHTML = 't<i></i><b></b>';
+        const elements = owner.children, nodes = owner.childNodes;
+        const first = elements[0], last = elements[1];
+        const popup = open('about:blank', '_blank');
+        try {
+            const borrowed = popup.Array.prototype.indexOf;
+            if (borrowed === Array.prototype.indexOf) return 'same realm';
+            const start = {valueOf() {
+                popup.document.adoptNode(owner);
+                owner.insertBefore(last, first);
+                return -2;
+            }};
+            if (Array.prototype.indexOf.call(elements, first, start) !== 1 ||
+                owner.ownerDocument !== popup.document) return 'move';
+            if (borrowed.call(elements, last) !== 0 || borrowed.call(nodes, last) !== 1)
+                return 'borrow';
+            const back = {valueOf() {
+                document.adoptNode(owner);
+                owner.appendChild(last);
+                return -1;
+            }};
+            return borrowed.call(nodes, last, back) === 2 &&
+                borrowed.call(elements, last) === 1 && owner.ownerDocument === document
+                ? 'ok' : 'return';
+        } finally {
+            popup.close();
+        }
+    })()"#;
+    check_isolated_popup_world(&[(false, probe), (true, probe)]).await;
+}
