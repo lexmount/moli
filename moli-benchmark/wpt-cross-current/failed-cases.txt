@@ -1617,7 +1617,6 @@ service-workers/service-worker/fetch-mixed-content-to-outscope.https.html
 service-workers/service-worker/fetch-request-css-cross-origin.https.html
 service-workers/service-worker/fetch-request-xhr-sync-on-worker.https.html
 service-workers/service-worker/fetch-request-xhr-sync.https.html
-service-workers/service-worker/fetch-waits-for-activate.https.html
 service-workers/service-worker/import-scripts-cross-origin.https.html
 service-workers/service-worker/import-scripts-resource-map.https.html
 service-workers/service-worker/local-url-inherit-controller.https.html

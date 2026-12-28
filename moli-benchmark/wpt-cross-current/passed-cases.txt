@@ -10690,6 +10690,7 @@ service-workers/service-worker/fetch-request-no-freshness-headers.https.html
 service-workers/service-worker/fetch-request-redirect.https.html
 service-workers/service-worker/fetch-request-xhr.https.html
 service-workers/service-worker/fetch-response-xhr.https.html
+service-workers/service-worker/fetch-waits-for-activate.https.html
 service-workers/service-worker/getregistration.https.html
 service-workers/service-worker/getregistrations.https.html
 service-workers/service-worker/http-to-https-redirect-and-register.https.html
