@@ -85,6 +85,9 @@ struct DocumentMetadata {
 // Document identity. Only a whole-arena snapshot may copy them unchanged.
 #[derive(Debug, Clone, Default)]
 struct DocumentArenaState {
+    // Observation history belongs to this Document. Keep it separate from
+    // the live registration count and the DOM tree's write revision.
+    child_list_observed: std::sync::OnceLock<()>,
     source_response_status: Option<u16>,
     is_inert_template_document: bool,
     associated_inert_template_document: Option<NativeNodeId>,
@@ -100,6 +103,16 @@ pub(super) struct SvgUseResourceDocument {
 }
 
 impl Document {
+    /// Observer registration is monotonic for the life of this Document.
+    /// Clones and imported documents start with a new arena state.
+    pub fn note_child_list_observation(&self) {
+        self.arena_state.child_list_observed.get_or_init(|| ());
+    }
+
+    pub fn has_observed_child_list(&self) -> bool {
+        self.arena_state.child_list_observed.get().is_some()
+    }
+
     pub(super) fn set_svg_use_resource(&mut self, resource: SvgUseResourceDocument) {
         self.arena_state.svg_use_resource = Some(Arc::new(resource));
     }

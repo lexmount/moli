@@ -23,7 +23,7 @@ pub(crate) use mutation_record::install_template_bindings as install_mutation_re
 pub(crate) use dom_access::{
     ObserverStoreAccessToken, flush_slotchange_microtask, observes_attribute_old_value,
     queue_intersection_checks, queue_mutation_records, retire_context_token,
-    retire_execution_context_owner, with_child_list_scope,
+    retire_execution_context_owner, sync_observed_documents_after_adoption, with_child_list_scope,
 };
 pub(crate) use dom_access::{
     activate_resize_observer, begin_realtime_resize_observer_sampling, deactivate_resize_observer,
@@ -103,6 +103,7 @@ pub(super) struct ObserverStore {
     next_mutation_observer_id: u32,
     mutation_observers: HashMap<u32, MutationObserverState>,
     mutation_delivery_scheduled: bool,
+    observed_child_list: bool,
     child_list_scopes: Vec<child_list::ChildListScope>,
     next_intersection_observer_id: u32,
     intersection_observers: HashMap<u32, IntersectionObserverState>,
@@ -453,7 +454,9 @@ impl ObserverStore {
     pub(crate) fn has_active_mutation_observation(&self) -> bool {
         // A reentrant disconnect clears registrations and previously queued
         // records, but an open accumulator keeps its original recipients.
-        !self.child_list_scopes.is_empty()
+        self.child_list_scopes
+            .iter()
+            .any(child_list::ChildListScope::has_recipients)
             || self
                 .mutation_observers
                 .values()

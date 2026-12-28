@@ -36,6 +36,10 @@ impl ChildListScope {
         roots.extend(self.next);
     }
 
+    pub(super) fn has_recipients(&self) -> bool {
+        !self.interested.is_empty()
+    }
+
     fn is_empty(&self) -> bool {
         self.added.is_empty() && self.removed.is_empty()
     }
@@ -65,15 +69,18 @@ impl ChildListScope {
 }
 
 impl ObserverStore {
-    /// Snapshot registrations before any script can move the target or
-    /// change observer options. An attributes-only document has no outer
-    /// child-list scope. A first child-list observer registered by script
-    /// inside the replacement must see its own subsequent mutations.
+    /// Snapshot registrations at entry. A previously observed document
+    /// keeps an empty scope after disconnect, so reentrant script cannot
+    /// join the already open group by registering a new observer.
     pub(super) fn child_list_interest(
         &self,
         dom: &DomHost,
         target: NativeNodeId,
+        records_enabled: bool,
     ) -> Option<Vec<u32>> {
+        if !self.observed_child_list {
+            return None;
+        }
         if self
             .child_list_scopes
             .iter()
@@ -81,26 +88,28 @@ impl ObserverStore {
         {
             return Some(Vec::new());
         }
-        let document = dom.owner_document_handle(target);
-        let mut interested = Vec::new();
-        let mut observed_document = false;
-        for (&id, state) in &self.mutation_observers {
-            for registration in &state.registrations {
-                if !registration.options.child_list {
-                    continue;
-                }
-                if registration.matches_target(dom, target) {
-                    observed_document = true;
-                    interested.push(id);
-                    break;
-                }
-                if !observed_document && dom.owner_document_handle(registration.target) == document
-                {
-                    observed_document = true;
-                }
-            }
+        let document = dom.owner_document_handle(target)?;
+        if !dom.node(document)?.as_document()?.has_observed_child_list() {
+            return None;
         }
-        observed_document.then_some(interested)
+        if !records_enabled {
+            return Some(Vec::new());
+        }
+        Some(
+            self.mutation_observers
+                .iter()
+                .filter_map(|(&id, state)| {
+                    state
+                        .registrations
+                        .iter()
+                        .any(|registration| {
+                            registration.options.child_list
+                                && registration.matches_target(dom, target)
+                        })
+                        .then_some(id)
+                })
+                .collect(),
+        )
     }
 
     pub(super) fn begin_child_list_scope(&mut self, target: NativeNodeId, interested: Vec<u32>) {
