@@ -1419,3 +1419,91 @@ fn earlier_observer_callback_can_drain_and_disconnect_later_observers() {
     .unwrap();
     assert_eq!(vm.eval("deliveries.join()").unwrap(), "first,1");
 }
+
+#[test]
+fn transient_mutation_registrations_follow_removals_until_the_observer_turn() {
+    let mut vm = new_storage_html_test_vm("https://transient-records.test/");
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const parent=document.body;
+            const outer=parent.appendChild(document.createElement("div"));
+            const inner=outer.appendChild(document.createElement("span"));
+            const text=inner.appendChild(document.createTextNode("a"));
+            const observer=new MutationObserver(()=>{});
+            observer.observe(parent,{attributes:true,characterData:true,subtree:true,
+                attributeOldValue:true,characterDataOldValue:true});
+            inner.id="old";
+            outer.remove();
+            inner.remove();
+            observer.takeRecords();
+            inner.id="new";
+            text.data="b";
+            globalThis.afterDelivery=()=>{
+                inner.id="later";
+                text.data="c";
+                return observer.takeRecords().length;
+            };
+            return observer.takeRecords().map(r=>r.oldValue).join();
+        })()"#
+        )
+        .unwrap(),
+        "old,a"
+    );
+    assert_eq!(vm.eval("afterDelivery()").unwrap(), "0");
+}
+
+#[test]
+fn transient_mutation_old_value_is_combined_and_reobserve_retires_only_its_own_roots() {
+    let mut vm = new_storage_html_test_vm("https://transient-old-value.test/");
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const parent=document.body;
+            const child=parent.appendChild(document.createElement("span"));
+            child.id="first";
+            const observer=new MutationObserver(()=>{});
+            const options={subtree:true,attributeOldValue:true};
+            observer.observe(parent,options);
+            observer.observe(child,{attributes:true});
+            child.remove();
+            child.id="second";
+            observer.observe(parent,options);
+            child.id="third";
+            return observer.takeRecords().map(r=>r.oldValue??"null").join();
+        })()"#
+        )
+        .unwrap(),
+        "first,null"
+    );
+}
+
+#[test]
+fn mutation_delivery_drains_each_observer_after_earlier_callbacks() {
+    let mut vm = new_storage_html_test_vm("https://transient-delivery.test/");
+    vm.eval(
+        r#"(() => {
+        const parent=document.body;
+        const child=parent.appendChild(document.createElement("span"));
+        globalThis.seen=[];
+        const first=new MutationObserver(()=>{
+            child.id="during";
+            seen.push("taken:"+third.takeRecords().length);
+            fourth.disconnect();
+        });
+        const second=new MutationObserver(records=>seen.push(...records.map(r=>r.type)));
+        const third=new MutationObserver(()=>seen.push("third"));
+        const fourth=new MutationObserver(()=>seen.push("fourth"));
+        first.observe(parent,{childList:true});
+        second.observe(parent,{childList:true,subtree:true,attributes:true});
+        third.observe(parent,{childList:true});
+        fourth.observe(parent,{childList:true});
+        child.remove();
+    })()"#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("seen.join()").unwrap(),
+        "taken:1,childList,attributes"
+    );
+}

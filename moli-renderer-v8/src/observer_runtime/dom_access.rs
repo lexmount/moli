@@ -139,6 +139,9 @@ pub(crate) fn sync_observed_documents_after_adoption(host_ptr: *mut PageScriptHo
             for registration in &observer.registrations {
                 if registration.options.child_list {
                     note_child_list_document(host.dom_host(), registration.target);
+                    for &root in &registration.transient_roots {
+                        note_child_list_document(host.dom_host(), root);
+                    }
                 }
             }
         }

@@ -40,7 +40,7 @@ pub(crate) use dom_access::{
 use crate::web_api_interfaces;
 use std::{
     cmp::Ordering,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     mem,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -228,6 +228,9 @@ struct MutationObserverState {
 struct MutationObserverRegistration {
     target: NativeNodeId,
     options: MutationObserverOptions,
+    // One subtree registration may follow several removed roots until
+    // its observer's next turn. Empty sets have no heap allocation.
+    transient_roots: HashSet<NativeNodeId>,
 }
 
 #[derive(Clone)]
@@ -370,12 +373,10 @@ impl ObserverStore {
         roots: &mut std::collections::HashSet<NativeNodeId>,
     ) {
         for observer in self.mutation_observers.values() {
-            roots.extend(
-                observer
-                    .registrations
-                    .iter()
-                    .map(|registration| registration.target),
-            );
+            for registration in &observer.registrations {
+                roots.insert(registration.target);
+                roots.extend(registration.transient_roots.iter().copied());
+            }
             for record in &observer.queued_records {
                 roots.insert(record.target);
                 if let QueuedMutationRecordKind::ChildList {
@@ -444,11 +445,14 @@ impl ObserverStore {
             .iter_mut()
             .find(|registration| registration.target == target)
         {
+            existing.transient_roots = HashSet::new();
             existing.options = options;
         } else {
-            state
-                .registrations
-                .push(MutationObserverRegistration { target, options });
+            state.registrations.push(MutationObserverRegistration {
+                target,
+                options,
+                transient_roots: HashSet::new(),
+            });
         }
         true
     }
@@ -524,6 +528,28 @@ impl ObserverStore {
         let records = effects.observer_records().records();
         let mut queued_any = false;
         for record in records {
+            // The committed source record carries the old parent even
+            // after a move. Preserve its subtree registrations before
+            // processing any insertion-time mutations or publishing a
+            // destination batch. Attributes-only observers also need a
+            // delivery checkpoint to retire these transient registrations.
+            if let DomMutationRecordKind::ChildList(change) = record.kind()
+                && !change.removed_nodes().is_empty()
+            {
+                for state in self.mutation_observers.values_mut() {
+                    for registration in &mut state.registrations {
+                        if registration.options.subtree
+                            && registration.matches_target(dom_host, record.target())
+                        {
+                            registration
+                                .transient_roots
+                                .extend(change.removed_nodes().iter().copied());
+                            state.pending = true;
+                            queued_any = true;
+                        }
+                    }
+                }
+            }
             if !self.child_list_scopes.is_empty()
                 && let Some(queued) = self.accumulate_child_list(record)
             {
@@ -741,6 +767,13 @@ impl ObserverStore {
         if !observer.strict_equals(v8::Local::new(scope, &state.observer).into()) {
             return None;
         }
+        // takeRecords() drains records but cannot shorten this interval.
+        // Earlier callbacks can still mutate one of these detached subtrees.
+        for registration in &mut state.registrations {
+            if !registration.transient_roots.is_empty() {
+                registration.transient_roots = HashSet::new();
+            }
+        }
         if state.queued_records.is_empty() {
             return None;
         }
@@ -881,19 +914,47 @@ impl MutationObserverState {
         dom_host: &DomHost,
         record: &DomMutationRecord,
     ) -> Option<QueuedMutationRecord> {
-        let registration = self
-            .registrations
-            .iter()
-            .rev()
-            .find(|registration| registration.matches(dom_host, record))?;
-        Some(registration.project_record(record))
+        // Multiple overlapping registrations of a single observer produce
+        // one record. Any matching request for an old value takes precedence.
+        let mut candidate = None;
+        for registration in &self.registrations {
+            if !registration.matches(dom_host, record) {
+                continue;
+            }
+            candidate = Some(registration);
+            if match record.kind() {
+                DomMutationRecordKind::Attributes(_) => registration.options.attribute_old_value,
+                DomMutationRecordKind::CharacterData { .. } => {
+                    registration.options.character_data_old_value
+                }
+                DomMutationRecordKind::ChildList(_) => true,
+            } {
+                break;
+            }
+        }
+        candidate.map(|registration| registration.project_record(record))
     }
 }
 
 impl MutationObserverRegistration {
     fn matches_target(&self, dom_host: &DomHost, target: NativeNodeId) -> bool {
-        self.target == target
-            || (self.options.subtree && is_ancestor_or_self(dom_host, self.target, target))
+        if self.target == target {
+            return true;
+        }
+        if !self.options.subtree {
+            return false;
+        }
+        // Walk the light-tree lineage once, including the target itself.
+        // No node references survive a script callback or a tree edit.
+        let mut current = dom_host.dom().node_ref(target);
+        while let Some(node) = current {
+            let id = node.id();
+            if id == self.target || self.transient_roots.contains(&id) {
+                return true;
+            }
+            current = node.parent();
+        }
+        false
     }
 
     fn matches_attribute(&self, namespace: Option<&str>, name: &str) -> bool {
