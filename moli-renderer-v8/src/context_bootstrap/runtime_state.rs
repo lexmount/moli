@@ -613,10 +613,18 @@ fn define_legacy_unforgeable_window_property<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Result<()> {
-    let getter = v8::Function::builder(legacy_unforgeable_window_getter)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
+    // The WindowProxy lives in this inner global's private slot. V8 can
+    // load it directly for ordinary access and still run the receiver and
+    // world checks in the callback for a borrowed getter.
+    let cache = crate::util::private_key(scope, WINDOW_SELF_SLOT)
+        .ok_or_else(|| anyhow!("failed to allocate Window.window cache key"))?;
+    let template =
+        v8::FunctionTemplate::new_with_cache(scope, legacy_unforgeable_window_getter, cache);
+    template.remove_prototype();
+    let getter = template
+        .get_function(scope)
         .ok_or_else(|| anyhow!("failed to build window getter"))?;
+    getter.set_name(v8str(scope, "get window"));
     define_get_set_property(
         scope,
         object,
