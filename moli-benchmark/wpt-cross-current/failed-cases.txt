@@ -1452,11 +1452,9 @@ css/css-typed-om/the-stylepropertymap/properties/clip-path.html
 css/css-typed-om/the-stylepropertymap/properties/column-rule-width.html
 css/css-typed-om/the-stylepropertymap/properties/fill-color.html
 css/css-typed-om/the-stylepropertymap/properties/fill.html
-css/css-typed-om/the-stylepropertymap/properties/flood-color.html
 css/css-typed-om/the-stylepropertymap/properties/font-palette.html
 css/css-typed-om/the-stylepropertymap/properties/font-presentation.html
 css/css-typed-om/the-stylepropertymap/properties/image-rendering.html
-css/css-typed-om/the-stylepropertymap/properties/lighting-color.html
 css/css-typed-om/the-stylepropertymap/properties/logical.html
 css/css-typed-om/the-stylepropertymap/properties/margin.html
 css/css-typed-om/the-stylepropertymap/properties/object-position.html
@@ -1469,7 +1467,6 @@ css/css-typed-om/the-stylepropertymap/properties/paint-order.html
 css/css-typed-om/the-stylepropertymap/properties/perspective-origin.html
 css/css-typed-om/the-stylepropertymap/properties/scroll-snap-align.html
 css/css-typed-om/the-stylepropertymap/properties/scroll-snap-type.html
-css/css-typed-om/the-stylepropertymap/properties/stop-color.html
 css/css-typed-om/the-stylepropertymap/properties/stroke-dasharray.html
 css/css-typed-om/the-stylepropertymap/properties/stroke-dashoffset.html
 css/css-typed-om/the-stylepropertymap/properties/stroke-linejoin.html

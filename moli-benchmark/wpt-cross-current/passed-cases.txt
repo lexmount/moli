@@ -3993,6 +3993,7 @@ css/css-typed-om/the-stylepropertymap/properties/flex-shrink.html
 css/css-typed-om/the-stylepropertymap/properties/flex-wrap.html
 css/css-typed-om/the-stylepropertymap/properties/flex.html
 css/css-typed-om/the-stylepropertymap/properties/float.html
+css/css-typed-om/the-stylepropertymap/properties/flood-color.html
 css/css-typed-om/the-stylepropertymap/properties/flood-opacity.html
 css/css-typed-om/the-stylepropertymap/properties/font-family.html
 css/css-typed-om/the-stylepropertymap/properties/font-feature-settings.html
@@ -4030,6 +4031,7 @@ css/css-typed-om/the-stylepropertymap/properties/inline-size.html
 css/css-typed-om/the-stylepropertymap/properties/isolation.html
 css/css-typed-om/the-stylepropertymap/properties/left.html
 css/css-typed-om/the-stylepropertymap/properties/letter-spacing.html
+css/css-typed-om/the-stylepropertymap/properties/lighting-color.html
 css/css-typed-om/the-stylepropertymap/properties/line-break.html
 css/css-typed-om/the-stylepropertymap/properties/line-height.html
 css/css-typed-om/the-stylepropertymap/properties/list-style-image.html
@@ -4074,6 +4076,7 @@ css/css-typed-om/the-stylepropertymap/properties/shape-margin.html
 css/css-typed-om/the-stylepropertymap/properties/shape-outside.html
 css/css-typed-om/the-stylepropertymap/properties/shape-rendering.html
 css/css-typed-om/the-stylepropertymap/properties/speak.html
+css/css-typed-om/the-stylepropertymap/properties/stop-color.html
 css/css-typed-om/the-stylepropertymap/properties/stop-opacity.html
 css/css-typed-om/the-stylepropertymap/properties/stroke-linecap.html
 css/css-typed-om/the-stylepropertymap/properties/stroke-miterlimit.html
