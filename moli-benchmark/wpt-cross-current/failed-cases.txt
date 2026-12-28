@@ -1463,7 +1463,6 @@ css/css-typed-om/the-stylepropertymap/properties/flood-color.html
 css/css-typed-om/the-stylepropertymap/properties/font-palette.html
 css/css-typed-om/the-stylepropertymap/properties/font-presentation.html
 css/css-typed-om/the-stylepropertymap/properties/font-variant-caps.html
-css/css-typed-om/the-stylepropertymap/properties/grid.html
 css/css-typed-om/the-stylepropertymap/properties/image-rendering.html
 css/css-typed-om/the-stylepropertymap/properties/lighting-color.html
 css/css-typed-om/the-stylepropertymap/properties/logical.html
