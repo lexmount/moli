@@ -1,6 +1,6 @@
 use smallvec::SmallVec;
 
-use super::PageScriptHost;
+use super::{PageScriptHost, insert_html::plaintext_insertion};
 use crate::context_bootstrap::{
     replace_editable_selection_paragraph, replace_editable_selection_text,
 };
@@ -61,6 +61,21 @@ pub(crate) fn is_plaintext_editing_host(runtime: &PageScriptHost, host: DomHandl
                 .and_then(Node::as_document)
                 .is_some_and(|node| node.body_handle(dom.dom(), document) == Some(host))
     })
+}
+
+pub(super) fn rich_editing_host_for_selection(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+) -> Option<DomHandle> {
+    let EditingInsertionTarget::EditingHost(host) = editing_insertion_target(runtime, document)?
+    else {
+        return None;
+    };
+    let selection = runtime.document_editing_selection(document)?;
+    [selection.start, selection.end]
+        .into_iter()
+        .all(|point| !plaintext_insertion(runtime, document, host, point.container))
+        .then_some(host)
 }
 
 pub(super) fn editing_host_at_boundary(
