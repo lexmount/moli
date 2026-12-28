@@ -761,13 +761,16 @@ impl StorageBucketRegistryHandle {
             }
             // Keep the durable tombstone and the same quota reservation until
             // every backend acknowledges this exact identity.
-            let retired = identity.clone();
-            store
+            // Admit one bounded page at a time so unrelated buckets can
+            // run between transactions. A failed page leaves a retryable tombstone.
+            let bucket = identity.bucket_id();
+            while store
                 .cache
-                .execute_or(Some(()), move |registry| {
-                    registry.remove_retired_cache_storage(&retired)
+                .execute_or(Some(false), move |registry| {
+                    registry.reap_bucket_page(bucket)
                 })
-                .await?;
+                .await?
+            {}
             let clear = match (prepared, &store.indexed_db_manager) {
                 (Some(clear), _) => Some(clear),
                 (None, Some(manager)) => Some(
@@ -1195,7 +1198,7 @@ impl StorageBucketRegistry {
         #[cfg(test)]
         if self.cache.0.is_some() {
             for identity in &identities {
-                self.cache.remove_retired_cache_storage(identity)?;
+                while self.cache.reap_bucket_page(identity.bucket_id())? {}
             }
         }
         Ok(identities)
