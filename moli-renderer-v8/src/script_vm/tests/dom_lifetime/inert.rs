@@ -243,3 +243,31 @@ fn adopting_a_factory_tree_accepts_a_second_adoption_during_delivery() {
         "HierarchyRequestError,true,two"
     );
 }
+
+#[test]
+fn adoption_rejects_live_and_factory_documents_without_detaching_their_contents() {
+    let mut vm = detached_vm();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const docs = [document, document.implementation.createHTMLDocument("test")];
+        for (const target of docs) {
+            for (const source of docs) {
+                const root = source.documentElement;
+                try {
+                    target.adoptNode(source);
+                    return "no exception";
+                } catch (e) {
+                    if (e.name !== "NotSupportedError" || e.code !== 9) return e.name;
+                }
+                if (source.documentElement !== root || root.ownerDocument !== source)
+                    return "changed document";
+            }
+        }
+        return "ok";
+    })()"#
+        )
+        .unwrap(),
+        "ok"
+    );
+}

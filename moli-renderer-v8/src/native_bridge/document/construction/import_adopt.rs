@@ -227,6 +227,17 @@ pub(in crate::native_bridge) fn node_adopt_node_callback<'a>(
         return;
     };
     let runtime = unsafe { &mut *runtime_ptr };
+    // The live same-host path bypasses detached_node_type above. Reject
+    // Documents before any removal or custom element reactions.
+    if node_is_document(runtime, node) {
+        throw_dom_exception(
+            scope,
+            "NotSupportedError",
+            9,
+            "This operation is not supported for Document nodes.",
+        );
+        return;
+    }
     if runtime.dom_host().is_shadow_root(node) {
         throw_dom_exception(
             scope,
