@@ -156,11 +156,16 @@ fn css_style_property_maps_use_destination_numeric_grammars() {
       if (!(result instanceof CSSUnitValue) || result.unit !== unit.unit || result.value !== unit.value)
         throw new Error(name + " lost the unit or precision of a single-term sum");
     }
-    map.set("grid-template-columns", CSS.fr(0));
+    for (const n of [0, -0, 0]) {
+      map.set("grid-template-columns", CSS.fr(n));
+      if (!Object.is(map.get("grid-template-columns").value, n)) throw new Error("signed zero fraction");
+    }
     const before = style.cssText;
-    let error;
-    try { map.set("grid-template-columns", CSS.fr(-0)); } catch (e) { error = e; }
-    if (!(error instanceof TypeError) || style.cssText !== before) throw new Error("negative zero fraction");
+    for (const fraction of [CSS.fr(-1e-40), CSS.fr(-Number.MIN_VALUE), "-1e-46fr"]) {
+      let error;
+      try { map.set("grid-template-columns", fraction); } catch (e) { error = e; }
+      if (!(error instanceof TypeError) || style.cssText !== before) throw new Error("negative fraction");
+    }
     map.set("transform", new CSSTransformValue([new CSSTranslate(length, CSS.px(0)), new CSSRotate(angle)]));
     const transform = map.get("transform");
     if (!transform[0].x.equals(length) || !transform[1].angle.equals(angle))
