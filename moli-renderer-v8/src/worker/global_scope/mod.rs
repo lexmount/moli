@@ -150,6 +150,7 @@ use event_handlers::install_worker_global_event_handler_accessors;
 pub(super) use event_handlers::service_worker_fetch_handler_type;
 use extendable_events::install_service_worker_extendable_event_constructors;
 mod fetch_events;
+mod payment_events;
 pub(super) use extendable_events::{
     PendingServiceWorkerFetchEvent, PendingServiceWorkerLifecycleEvent,
     PendingServiceWorkerMessageEvent, PendingServiceWorkerNavigationPreload,
