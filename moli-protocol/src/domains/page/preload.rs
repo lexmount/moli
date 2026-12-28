@@ -48,6 +48,7 @@ use moli_page_types::DevToolsSessionKey;
 #[serde(rename_all = "camelCase")]
 struct CreateIsolatedWorldParams {
     frame_id: String,
+    #[serde(default)]
     world_name: String,
     content_security_policy: Option<String>,
     // Chromium's CDP schema contains this historical misspelling.
@@ -212,7 +213,7 @@ fn build_cdp_add_preload_script_command(
     DevToolsAddPreloadScriptCommand {
         context: cmd.automation_context(target_id, browser_context_id),
         source: DevToolsPreloadScriptSource::RawScript(params.source),
-        world_name: params.world_name,
+        world_name: params.world_name.filter(|name| !name.is_empty()),
         target_ids: target_id.map(|target_id| vec![target_id.into()]),
         browser_context_ids: browser_context_id
             .map(|browser_context_id| vec![browser_context_id.into()])
@@ -1120,6 +1121,9 @@ pub(crate) fn finish_isolated_world_runtime(
         .map_err(|error| PageCommandTaskStep::Complete(CommandOutputPlan::error(-32000, error)))?;
     context.consume_renderer_command_turn_output(output);
     conn.with_target_devtools_session_state_for_owner_mut(&owner, |session| {
+        if task.params.world_name.is_empty() {
+            return;
+        }
         if let Some(policy) = &task.params.content_security_policy {
             session
                 .isolated_world_policies
