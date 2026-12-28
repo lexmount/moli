@@ -566,3 +566,232 @@ fn oilpan_index_of_respects_start_length_and_inherited_properties() {
         "1,-1,1"
     );
 }
+
+#[test]
+fn oilpan_selector_first_read_of_clone_survives_gc_and_migrates_only_live_wrappers() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+            const root = document.createElement('section');
+            root.innerHTML = '<i></i>'.repeat(33);
+            const copy = root.cloneNode(true);
+            document.body.append(root, copy);
+            globalThis.matches = document.querySelectorAll('i');
+        })()"#,
+    )
+    .unwrap();
+    let (original, cloned) = {
+        let host = vm._context_host.borrow();
+        let dom = host.dom_host().dom();
+        let body = dom.document_body_handle().unwrap();
+        let original = dom.first_child(dom.first_child(body).unwrap()).unwrap();
+        let cloned = dom.last_child(dom.last_child(body).unwrap()).unwrap();
+        for id in [original, cloned] {
+            assert_eq!(host.node_reflector_status_for_test(id), (false, false));
+        }
+        (original, cloned)
+    };
+
+    // Detach all members from one another before any wrapper exists.
+    vm.eval(
+        r#"document.body.firstChild.replaceChildren();
+           document.body.lastChild.replaceChildren();
+           document.body.replaceChildren();"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                const a = matches[0], b = matches.item(65);
+                if (a === b || a.parentNode || b.parentNode || a !== matches.item(0) ||
+                    b !== Object.getOwnPropertyDescriptor(matches, '65').value) return false;
+                a.marker = 17;
+                b.marker = 23;
+                globalThis.gone = new WeakRef(a);
+                globalThis.held = b;
+                return a instanceof HTMLElement && b.ownerDocument === document;
+            })()"#,
+        )
+        .unwrap(),
+        "true"
+    );
+    collect_at_boundary(&mut vm);
+    {
+        let host = vm._context_host.borrow();
+        for id in [original, cloned] {
+            assert_eq!(host.node_reflector_status_for_test(id), (false, true));
+        }
+    }
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                if (matches[0].marker !== 17 || matches[65] !== held || held.marker !== 23)
+                    return false;
+                matches = null;
+                return true;
+            })()"#,
+        )
+        .unwrap(),
+        "true"
+    );
+    collect_at_boundary(&mut vm);
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval("!gone.deref() && held.marker === 23").unwrap(),
+        "true"
+    );
+    vm.close_page_context_resources_for_context_teardown();
+    let host = vm._context_host.borrow();
+    assert!(!host.dom_host().has_node_heap());
+    assert_eq!(
+        host.node_reflector_status_for_test(original),
+        (false, false)
+    );
+    assert_eq!(host.node_reflector_status_for_test(cloned), (true, true));
+}
+
+#[test]
+fn oilpan_selector_cold_read_after_isolated_registration_preserves_each_world() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"document.body.innerHTML = '<i></i><i></i>';
+           globalThis.matches = document.querySelectorAll('i');
+           void 0"#,
+    )
+    .unwrap();
+    let world = vm.create_isolated_world("first-read", false).unwrap();
+    vm.eval_in_isolated_context(
+        world,
+        r#"globalThis.other = document.body.lastChild;
+           other.fromIsolated = 51; void 0"#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                const node = matches[1];
+                if (node.fromIsolated || node !== document.body.lastChild) return false;
+                node.fromMain = 37;
+                document.body.replaceChildren();
+                return true;
+            })()"#,
+        )
+        .unwrap(),
+        "true"
+    );
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval("matches[1] === matches.item(1) && matches[1].fromMain === 37 && !matches[1].fromIsolated").unwrap(),
+        "true"
+    );
+    assert_eq!(
+        vm.eval_in_isolated_context(
+            world,
+            "other.fromIsolated === 51 && !other.fromMain && other.parentNode === null"
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn oilpan_selector_retained_list_never_reads_a_new_frame_document() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"globalThis.frame = document.createElement('iframe');
+           frame.srcdoc = '<i class="before"></i>'.repeat(33);
+           document.body.appendChild(frame); void 0"#,
+    )
+    .unwrap();
+    vm.drain_pending_child_frame_work_for_test();
+    vm.eval(
+        r#"globalThis.before = frame.contentDocument.querySelectorAll('i');
+           globalThis.first = before[0];
+           first.marker = 41;
+           frame.srcdoc = '<i class="after"></i>'.repeat(33); void 0"#,
+    )
+    .unwrap();
+    vm.drain_pending_child_frame_work_for_test();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                const after = frame.contentDocument.querySelectorAll('i');
+                const tail = NodeList.prototype.item.call(before, 32);
+                return before.length === 33 && first === before[0] && first.marker === 41 &&
+                    tail === before[32] && tail.className === 'before' && tail !== after[32] &&
+                    after[32].className === 'after' && first !== after[0] && !after[0].marker;
+            })()"#,
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn live_lists_follow_cross_page_adoption_in_their_wrapper_world() {
+    for isolated in [false, true] {
+        let mut vm = new_storage_test_vm("https://adopted-views.test/");
+        let world = isolated.then(|| {
+            vm.create_isolated_world("transferred-lists", false)
+                .unwrap()
+        });
+        let run = |vm: &mut ScriptVm, source: &str| {
+            let value = match world {
+                Some(world) => vm.eval_in_isolated_context(world, source).unwrap(),
+                None => vm.eval(source).unwrap(),
+            };
+            assert_eq!(value, "true", "isolated={isolated}, source={source}");
+        };
+        run(
+            &mut vm,
+            r#"(() => {
+                const popup = window.open('about:blank');
+                const other = popup.document;
+                const root = document.createElement('section');
+                root.innerHTML = '<span id="first"><b></b></span>';
+                const first = root.firstChild;
+                const read = () => [root.children, root.childNodes,
+                    root.getElementsByTagName('span'), root.getElementsByClassName('hit'),
+                    first.children, root.getElementsByTagNameNS('http://www.w3.org/1999/xhtml', 'span')];
+                const views = read();
+                const prototypes = views.map(Object.getPrototypeOf);
+                views.forEach((view, index) => { view.marker = 71 + index; });
+                let last, count = 1;
+                globalThis.moveToDocument = (back) => {
+                    const doc = back ? document : other;
+                    if (doc.adoptNode(root) !== root) return false;
+                    last = doc.createElement('span');
+                    last.className = 'hit';
+                    root.appendChild(last);
+                    ++count;
+                    return root.ownerDocument === doc;
+                };
+                globalThis.checkViews = () =>
+                    read().every((view, index) => view === views[index] &&
+                        Object.getPrototypeOf(view) === prototypes[index] && view.marker === 71 + index) &&
+                    views[0].length === count && views[0][count - 1] === last &&
+                    views[0].namedItem('first') === first && views[0].first === first &&
+                    views[1].item(count - 1) === last &&
+                    Object.getOwnPropertyDescriptor(views[1], String(count - 1)).value === last &&
+                    views[2].length === count && views[2].item(count - 1) === last &&
+                    views[3].length === count - 1 && views[3][count - 2] === last &&
+                    views[4][0] === first.firstChild &&
+                    views[5].length === count && views[5][count - 1] === last;
+                globalThis.reenter = () => views[0].item({
+                    valueOf() { return moveToDocument(true) ? count - 1 : -1; }
+                }) === last;
+                globalThis.closePopup = () => popup.close();
+                return moveToDocument(false) && checkViews();
+            })()"#,
+        );
+        for operation in ["reenter()", "moveToDocument(false)", "closePopup(), true"] {
+            collect_at_boundary(&mut vm);
+            run(&mut vm, "checkViews()");
+            run(&mut vm, operation);
+        }
+        collect_at_boundary(&mut vm);
+        run(&mut vm, "checkViews()");
+    }
+}

@@ -7,7 +7,7 @@ pub(in crate::native_bridge::collections) fn live_collection_indexed_getter(
     args: v8::PropertyCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    let holder = args.holder();
+    let holder = live_view_backend(scope, args.holder()).unwrap_or_else(|| args.holder());
     let value = if !holder.is_proxy()
         && holder.get_creation_context(scope) == Some(scope.get_current_context())
     {
@@ -57,18 +57,13 @@ pub(in crate::native_bridge::collections) fn live_collection_indexed_query(
     args: v8::PropertyCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_, v8::Integer>,
 ) -> v8::Intercepted {
-    let Ok((runtime_ptr, descriptor)) =
-        live_collection_descriptor_from_object(scope, args.holder())
+    let holder = live_view_backend(scope, args.holder()).unwrap_or_else(|| args.holder());
+    let Ok((runtime_ptr, descriptor)) = live_collection_descriptor_from_object(scope, holder)
     else {
         return v8::Intercepted::kNo;
     };
     if descriptor
-        .item(
-            scope,
-            args.holder(),
-            unsafe { &*runtime_ptr },
-            index as usize,
-        )
+        .item(scope, holder, unsafe { &*runtime_ptr }, index as usize)
         .is_none()
     {
         return v8::Intercepted::kNo;
@@ -88,18 +83,13 @@ pub(in crate::native_bridge::collections) fn live_collection_indexed_deleter(
     args: v8::PropertyCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_, v8::Boolean>,
 ) -> v8::Intercepted {
-    let Ok((runtime_ptr, descriptor)) =
-        live_collection_descriptor_from_object(scope, args.holder())
+    let holder = live_view_backend(scope, args.holder()).unwrap_or_else(|| args.holder());
+    let Ok((runtime_ptr, descriptor)) = live_collection_descriptor_from_object(scope, holder)
     else {
         return v8::Intercepted::kNo;
     };
     if descriptor
-        .item(
-            scope,
-            args.holder(),
-            unsafe { &*runtime_ptr },
-            index as usize,
-        )
+        .item(scope, holder, unsafe { &*runtime_ptr }, index as usize)
         .is_none()
     {
         return v8::Intercepted::kNo;
@@ -114,21 +104,16 @@ pub(in crate::native_bridge::collections) fn live_collection_indexed_descriptor(
     args: v8::PropertyCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    let Ok((runtime_ptr, descriptor)) =
-        live_collection_descriptor_from_object(scope, args.holder())
+    let holder = live_view_backend(scope, args.holder()).unwrap_or_else(|| args.holder());
+    let Ok((runtime_ptr, descriptor)) = live_collection_descriptor_from_object(scope, holder)
     else {
         return v8::Intercepted::kNo;
     };
-    let Some(handle) = descriptor.item(
-        scope,
-        args.holder(),
-        unsafe { &*runtime_ptr },
-        index as usize,
-    ) else {
+    let Some(handle) = descriptor.item(scope, holder, unsafe { &*runtime_ptr }, index as usize)
+    else {
         return v8::Intercepted::kNo;
     };
-    let Some(value) = wrapped_handle_value_for_receiver(scope, runtime_ptr, args.holder(), handle)
-    else {
+    let Some(value) = wrapped_handle_value_for_receiver(scope, runtime_ptr, holder, handle) else {
         return v8::Intercepted::kNo;
     };
     let Ok(descriptor) = DataPropertyDescriptorDeclaration::new(
@@ -372,6 +357,7 @@ fn live_collection_named_value<'s>(
     descriptor: &LiveCollectionDescriptor,
     key: String,
 ) -> Option<v8::Local<'s, v8::Value>> {
+    let receiver = live_view_backend(scope, receiver).unwrap_or(receiver);
     let context = receiver.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     named_item_value(

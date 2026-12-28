@@ -143,7 +143,7 @@ impl QueryBlock {
     /// # Safety
     /// Only on an already published tree. Its wrapper Local must stay
     /// alive through the whole read, including use of the returned node.
-    unsafe fn published_item(&self, index: usize) -> Option<&HeapNode> {
+    unsafe fn published_item(&self, index: usize) -> Option<UnsafePtr<HeapNode>> {
         // High bits must never alias a supported index. Null slots in the
         // final partially filled leaf also denote out-of-range indices.
         if index >> self.shift >= BLOCK_SIZE {
@@ -157,7 +157,7 @@ impl QueryBlock {
             // tracing shares immutable Member reads, as for HeapNode::edge.
             unsafe {
                 match &*block.edges.data_ptr() {
-                    Edges::Nodes(nodes) => return nodes[slot].get(),
+                    Edges::Nodes(nodes) => return UnsafePtr::new(&nodes[slot]),
                     Edges::Branches(children) => block = children[slot].get()?,
                 }
             }
@@ -233,18 +233,9 @@ impl Matches {
         // Copy a traced incoming edge, never reconstruct a header pointer.
         let record = node
             .traced::<HeapNode>()
-            .and_then(|record| {
-                // SAFETY: The selector's read-only walk protects both endpoints.
-                // No mutation or allocation occurs while following these edges.
-                unsafe {
-                    let incoming = if let Some(prev) = record.edge(Link::Previous).get() {
-                        prev.edge(Link::Next)
-                    } else {
-                        record.edge(Link::Parent).get()?.edge(Link::First)
-                    };
-                    UnsafePtr::new(incoming)
-                }
-            })
+            // SAFETY: The receiver protects the read-only selector walk
+            // through the publication of this match in the traced list.
+            .and_then(|record| unsafe { record.incoming() })
             .unwrap_or_else(|| {
                 // A scope root need not have an incoming tree edge.
                 graph
@@ -396,7 +387,7 @@ impl PageScriptHost {
             }
             let target = graph.inline_receiver(scope, needle)?;
             let node = target.as_ref();
-            let wrapper = host.primary_member(scope, NodeRef::from_traced(node))?;
+            let wrapper = node.primary_wrapper(scope, host)?;
             if wrapper != needle {
                 return None;
             }
@@ -410,39 +401,42 @@ impl PageScriptHost {
         index: usize,
     ) -> Option<(*mut Self, RelatedNode<'s>)> {
         let snapshot = Snapshot::open(scope, wrapper)?;
-        let runtime = wrapper_runtime_ptr(scope, wrapper).ok()?;
-        // SAFETY: This fresh or retained list holds the original graph's
-        // nodes. Its Local is live for the entire read. Only a verified
-        // query template's host is used, in its own creation context.
-        let (member, graph) = unsafe {
-            match &snapshot {
+        // SAFETY: The list Local roots its immutable entries through
+        // lookup and any direct wrapper allocation. Keep only a cppgc
+        // handle on the stack. Never carry a node payload across either.
+        let (member, source) = unsafe {
+            match snapshot {
                 Snapshot::Empty => (None, None),
-                Snapshot::Single(node) => ((index == 0).then(|| node.as_ref()), None),
+                Snapshot::Single(node) => ((index == 0).then_some(node), None),
                 Snapshot::Tree(root) => {
                     let root = root.as_ref();
                     (root.published_item(index), Some(root.graph))
                 }
             }
         };
-        let Some(node) = member else {
-            return Some((runtime, RelatedNode::Null));
-        };
-        let host = unsafe { &*runtime };
-        // A retired or foreign list can still read immutable IDs. Only
-        // consult native wrappers in the original live primary context.
-        if let Some(graph) = graph
-            && host
-                .bridge
-                .identity
-                .oilpan
-                .as_ref()
-                .is_some_and(|active| active.key == graph)
-            && host.can_read_primary_views(scope)
-            && let Some(cached) = host.primary_member(scope, NodeRef::from_traced(node))
-        {
-            return Some((runtime, RelatedNode::Wrapper(cached)));
+        if let (Some(node), Some(key)) = (&member, source) {
+            let context = scope.get_current_context();
+            if let Some(runtime) = crate::util::active_document_host_from_context_slot(context) {
+                // SAFETY: The context owns this live host. A graph key is
+                // unique to one installation, including across navigation.
+                let host = unsafe { &*runtime };
+                if let Some(graph) = &host.bridge.identity.oilpan
+                    && graph.key == key
+                    && host.is_primary_view_realm(scope, context)
+                    && let Some(wrapper) = graph.member_wrapper(scope, context, host, node)
+                {
+                    return Some((runtime, RelatedNode::Wrapper(wrapper)));
+                }
+            }
         }
-        Some((runtime, RelatedNode::Handle(node.id)))
+        // A singleton carries no graph key. As with retired and foreign
+        // documents use the holder's original host and stable identity.
+        let runtime = wrapper_runtime_ptr(scope, wrapper).ok()?;
+        let item = member.map_or(RelatedNode::Null, |node| {
+            // SAFETY: The immutable ID remains readable in a retained list.
+            RelatedNode::Handle(unsafe { node.as_ref().id })
+        });
+        Some((runtime, item))
     }
 }
 

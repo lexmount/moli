@@ -1,4 +1,7 @@
 use super::*;
+use moli_webapi_declare::WebApiObjectTemplate;
+use std::cell::OnceCell;
+use std::rc::Rc;
 
 unsafe extern "C" {
     fn moli_install_static_list_handlers(
@@ -52,28 +55,155 @@ pub(in crate::native_bridge) fn build_live_collection_wrapper_template<'s, 'i>(
 
 // This template contains only native callbacks. Cache it lazily on the
 // isolate, never an instance, a prototype, a realm or a host pointer.
-struct PrimaryChildTemplate(v8::Global<v8::ObjectTemplate>);
+struct PrimaryChildTemplates {
+    children: WebApiObjectTemplate,
+    child_nodes: WebApiObjectTemplate,
+    linked_children: OnceCell<Rc<LinkedTemplate>>,
+    linked_child_nodes: OnceCell<Rc<LinkedTemplate>>,
+}
+
+// An independent constructor installs the trusted prototype at allocation.
+// Never mutate the public constructor template. It can be reflected or
+// subclassed, and must not produce objects with the native interceptor.
+struct LinkedTemplate {
+    constructor: v8::Global<v8::FunctionTemplate>,
+    objects: WebApiObjectTemplate,
+}
+
+#[derive(Default)]
+struct RealmChildTemplates {
+    children: OnceCell<Rc<LinkedTemplate>>,
+    child_nodes: OnceCell<Rc<LinkedTemplate>>,
+}
+
+/// Link each private constructor only after the first wrapper has safely
+/// materialized its public prototype outside all native borrows. The
+/// per-realm slots point to isolate templates, never to JS instances.
+pub(super) fn link_primary_child_template(scope: &mut v8::PinScope<'_, '_>, kind: CollectionKind) {
+    let context = scope.get_current_context();
+    let realm = context
+        .get_slot::<RealmChildTemplates>()
+        .unwrap_or_else(|| {
+            let realm = Rc::new(RealmChildTemplates::default());
+            context.set_slot(realm.clone());
+            realm
+        });
+    let templates = scope
+        .get_slot::<Rc<PrimaryChildTemplates>>()
+        .unwrap()
+        .clone();
+    let (ready, shared, interface) = match kind {
+        CollectionKind::HtmlCollection => (
+            &realm.children,
+            &templates.linked_children,
+            web_api_interfaces::HTMLCollection::DESCRIPTOR,
+        ),
+        CollectionKind::NodeList => (
+            &realm.child_nodes,
+            &templates.linked_child_nodes,
+            web_api_interfaces::NodeList::DESCRIPTOR,
+        ),
+        _ => unreachable!("only fixed child lists have a private prototype binding"),
+    };
+    if ready.get().is_some() {
+        return;
+    }
+    let prototype =
+        crate::context_bootstrap::ensure_intrinsic_interface_prototype(scope, interface.name())
+            .expect("the first holder materialized its trusted prototype");
+    let linked = shared.get_or_init(|| {
+        let constructor = interface.illegal_constructor_template(scope);
+        let template = constructor.instance_template(scope);
+        assert!(template.set_internal_field_count(2));
+        configure_live_template(
+            template,
+            v8::IndexedPropertyHandlerConfiguration::new().getter(primary_child_indexed_getter),
+        );
+        // The private holder needs only its view marker in field one.
+        // Reserve field zero for Web IDL before allocating any instances.
+        moli_webapi_declare::register_web_api_constructor(scope, interface, constructor)
+            .expect("one private constructor per child-list interface");
+        Rc::new(LinkedTemplate {
+            constructor: v8::Global::new(scope, constructor),
+            objects: WebApiObjectTemplate::new(v8::Global::new(scope, template), interface),
+        })
+    });
+    let constructor = v8::Local::new(scope, &linked.constructor)
+        .get_function(scope)
+        .expect("private child constructor");
+    let mut property = v8::PropertyDescriptor::new_from_value_writable(prototype.into(), false);
+    property.set_enumerable(false);
+    property.set_configurable(false);
+    let key = crate::util::v8str(scope, "prototype");
+    assert_eq!(
+        constructor.define_property(scope, key.into(), &property),
+        Some(true)
+    );
+    assert!(ready.set(linked.clone()).is_ok());
+}
 
 /// # Safety
 /// The caller must install the primary child-list binding before publishing
 /// this object. Its indexed getter relies on that exact binding type.
 pub(in crate::native_bridge) unsafe fn new_primary_child_holder<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-) -> v8::Local<'s, v8::Object> {
-    let template = if let Some(slot) = scope.get_slot::<PrimaryChildTemplate>() {
-        v8::Local::new(scope, &slot.0)
+    kind: LiveCollectionQueryKind,
+) -> (v8::Local<'s, v8::Object>, bool) {
+    if let Some(realm) = scope
+        .get_current_context()
+        .get_slot::<RealmChildTemplates>()
+    {
+        let linked = match kind {
+            LiveCollectionQueryKind::Children => realm.children.get(),
+            LiveCollectionQueryKind::ChildNodes => realm.child_nodes.get(),
+            _ => unreachable!("only fixed children use this holder"),
+        };
+        if let Some(linked) = linked {
+            return (
+                linked
+                    .objects
+                    .new_instance(scope)
+                    .expect("linked child holder"),
+                true,
+            );
+        }
+    }
+    let templates = if let Some(slot) = scope.get_slot::<Rc<PrimaryChildTemplates>>() {
+        slot.clone()
     } else {
         let template = live_template(
             scope,
             v8::IndexedPropertyHandlerConfiguration::new().getter(primary_child_indexed_getter),
         );
-        let global = v8::Global::new(scope, template);
-        scope.set_slot(PrimaryChildTemplate(global));
-        template
+        // Both types have the same native layout and interceptors. Their
+        // Web IDL brands belong to this isolate, their prototypes to the
+        // creation or receiver realm selected by the caller.
+        let templates = Rc::new(PrimaryChildTemplates {
+            linked_children: OnceCell::new(),
+            linked_child_nodes: OnceCell::new(),
+            children: WebApiObjectTemplate::new(
+                v8::Global::new(scope, template),
+                web_api_interfaces::HTMLCollection::DESCRIPTOR,
+            ),
+            child_nodes: WebApiObjectTemplate::new(
+                v8::Global::new(scope, template),
+                web_api_interfaces::NodeList::DESCRIPTOR,
+            ),
+        });
+        scope.set_slot(templates.clone());
+        templates
     };
-    template
-        .new_instance(scope)
-        .expect("primary child list holder")
+    let factory = match kind {
+        LiveCollectionQueryKind::Children => &templates.children,
+        LiveCollectionQueryKind::ChildNodes => &templates.child_nodes,
+        _ => unreachable!("only fixed child lists have this template"),
+    };
+    (
+        factory
+            .new_instance(scope)
+            .expect("primary child list holder"),
+        false,
+    )
 }
 
 fn primary_child_indexed_getter(
@@ -114,6 +244,14 @@ fn live_template<'s>(
     indexed: v8::IndexedPropertyHandlerConfiguration<'s>,
 ) -> v8::Local<'s, v8::ObjectTemplate> {
     let template = moli_webapi_declare::web_api_object_template(scope, 3);
+    configure_live_template(template, indexed);
+    template
+}
+
+fn configure_live_template<'s>(
+    template: v8::Local<'s, v8::ObjectTemplate>,
+    indexed: v8::IndexedPropertyHandlerConfiguration<'s>,
+) {
     template.set_indexed_property_handler(
         indexed
             .setter(live_collection_indexed_setter)
@@ -137,5 +275,4 @@ fn live_template<'s>(
                     | v8::PropertyHandlerFlags::ONLY_INTERCEPT_STRINGS,
             ),
     );
-    template
 }

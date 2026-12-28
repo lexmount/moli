@@ -9,7 +9,7 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 pub(in crate::native_bridge) const STATIC_COLLECTION_LENGTH_SLOT: &str =
     "__lmStaticCollectionLength";
 // Only live collections set this field. Snapshots leave it undefined.
-pub(super) const LIVE_COLLECTION_ID_INTERNAL_FIELD: usize = 1;
+pub(in crate::native_bridge) const LIVE_COLLECTION_ID_INTERNAL_FIELD: usize = 1;
 const STATIC_COLLECTION_LENGTH_INTERNAL_FIELD: usize = 3;
 // Only the indexed static template has this field. A private marker
 // identifies a traced query. Numeric payloads belong to legacy snapshots.
@@ -556,7 +556,7 @@ fn build_live_collection_in_realm<'s>(
         .native_bridge_mut()
         .cached_live_collection_wrapper(scope, &descriptor)
     {
-        return wrapper;
+        return live_view_identity(scope, wrapper).unwrap_or(wrapper);
     }
     instantiate_live_collection_wrapper(scope, runtime_ptr, descriptor, true, prototype)
 }
@@ -586,31 +586,33 @@ fn instantiate_live_collection_wrapper<'s>(
     } else {
         Err(descriptor)
     };
-    let (wrapper, binding) = match child {
-        Ok(pair) => pair,
-        Err(descriptor) => {
-            let wrapper = if collection_kind == CollectionKind::HtmlAllCollection {
-                // Only document.all is callable and has [[IsHTMLDDA]].
-                let template = build_live_collection_wrapper_template(scope);
-                template.mark_as_undetectable();
-                template.set_call_as_function_handler_with_data(
-                    html_all_collection_item_callback,
-                    None,
-                );
-                template.new_instance(scope)
-            } else {
-                unsafe { &mut *runtime_ptr }
-                    .native_bridge_mut()
-                    .live_collection_wrapper_template()
-                    .new_instance(scope)
+    let descriptor = match child {
+        Ok((wrapper, linked)) => {
+            if prototype.is_some() {
+                set_branded_collection_prototype(scope, wrapper, collection_kind, prototype);
+            } else if !linked {
+                finish_primary_child_list(scope, wrapper, collection_kind);
             }
-            .expect("failed to instantiate live collection wrapper");
-            let binding = unsafe { &mut *runtime_ptr }
-                .native_bridge_mut()
-                .register_live_collection(scope, descriptor, wrapper, cached, main_realm);
-            (wrapper, binding)
+            return wrapper;
         }
+        Err(descriptor) => descriptor,
     };
+    let wrapper = if collection_kind == CollectionKind::HtmlAllCollection {
+        // Only document.all is callable and has [[IsHTMLDDA]].
+        let template = build_live_collection_wrapper_template(scope);
+        template.mark_as_undetectable();
+        template.set_call_as_function_handler_with_data(html_all_collection_item_callback, None);
+        template.new_instance(scope)
+    } else {
+        unsafe { &mut *runtime_ptr }
+            .native_bridge_mut()
+            .live_collection_wrapper_template()
+            .new_instance(scope)
+    }
+    .expect("failed to instantiate live collection wrapper");
+    let binding = unsafe { &mut *runtime_ptr }
+        .native_bridge_mut()
+        .register_live_collection(scope, descriptor, wrapper, cached, main_realm);
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
     assert!(
         wrapper.set_internal_field(
@@ -664,6 +666,25 @@ fn set_collection_prototype<'s>(
     prototype: Option<v8::Local<'s, v8::Context>>,
 ) {
     initialize_collection_identity(scope, wrapper, kind);
+    set_branded_collection_prototype(scope, wrapper, kind, prototype);
+}
+
+/// Called after releasing all native borrows on a fresh primary list.
+pub(in crate::native_bridge) fn finish_primary_child_list<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    wrapper: v8::Local<'s, v8::Object>,
+    kind: CollectionKind,
+) {
+    set_branded_collection_prototype(scope, wrapper, kind, None);
+    super::templates::link_primary_child_template(scope, kind);
+}
+
+fn set_branded_collection_prototype<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    wrapper: v8::Local<'s, v8::Object>,
+    kind: CollectionKind,
+    prototype: Option<v8::Local<'s, v8::Context>>,
+) {
     let prototype_name = collection_interface_name(kind);
     // Install the receiver's trusted intrinsic only during creation. A cache
     // hit must preserve any user changes to the collection's prototype.

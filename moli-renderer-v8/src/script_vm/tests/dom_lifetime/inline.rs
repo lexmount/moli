@@ -301,3 +301,219 @@ fn oilpan_numeric_registration_does_not_replace_an_inline_wrapper() {
         (false, false)
     );
 }
+
+#[test]
+fn oilpan_borrowed_relatives_survive_split_reentry_and_retirement() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+            const holder = document.createElement("div");
+            holder.innerHTML = "<section><b>first</b>gap<i>last</i></section>";
+            globalThis.keptChild = holder.querySelector("b");
+            holder.replaceChildren();
+        })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    let section = {
+        let host = vm._context_host.borrow();
+        let snapshot = host.dom_host().dom().clone();
+        let section = snapshot
+            .nodes()
+            .find(|node| node.is_html_element_named("section"))
+            .unwrap()
+            .id();
+        assert_eq!(snapshot.parent_node(section), None);
+        assert_eq!(host.node_reflector_status_for_test(section), (false, false));
+        section
+    };
+    // The parent has never had a wrapper. Its first child is now the
+    // only incoming light-tree edge to this detached top-level element.
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const section = keptChild.parentNode;
+        const gap = keptChild.nextSibling;
+        const last = gap.nextElementSibling;
+        const first = keptChild.firstChild;
+        section.mark = 7;
+        first.mark = 13;
+        last.mark = 17;
+        return section.parentNode === null && section.firstElementChild === keptChild &&
+            section.lastChild === last && last.previousSibling === gap &&
+            last.previousElementSibling === keptChild &&
+            gap.data === "gap" && first.data === "first" &&
+            section.querySelectorAll("i")[0] === last;
+    })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm._context_host
+            .borrow()
+            .node_reflector_status_for_test(section),
+        (false, true)
+    );
+    assert_eq!(vm.eval(r#"(() => {
+        const section = keptChild.parentElement;
+        const last = section.lastElementChild;
+        if (section.mark !== 7 || last.mark !== 17 || keptChild.firstChild.mark !== 13) return false;
+        last.setAttribute("data-move", {toString() {
+            document.body.appendChild(last);
+            return "done";
+        }});
+        return last === document.body.lastChild && last.getAttribute("data-move") === "done" &&
+            keptChild.nextElementSibling === null && last.mark === 17;
+    })()"#).unwrap(), "true");
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval("keptChild.parentNode.mark === 7 && document.body.lastChild.mark === 17")
+            .unwrap(),
+        "true"
+    );
+    vm.close_page_context_resources_for_context_teardown();
+    let host = vm._context_host.borrow();
+    assert_eq!(host.node_reflector_status_for_test(section), (true, true));
+}
+
+#[test]
+fn oilpan_primary_child_views_defer_descriptors_until_general_access() {
+    let mut vm = detached_vm();
+    vm.eval("void document.body").unwrap();
+    let root = DomHandle::new(vm._context_host.borrow().dom_host().dom().len());
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const owner = document.createElement("div");
+            owner.innerHTML = '<span id="first"></span><b></b>';
+            globalThis.elementView = owner.children;
+            globalThis.nodeView = owner.childNodes;
+            return elementView[1] === nodeView[1] &&
+                elementView[0] === owner.firstChild &&
+                elementView === owner.children && nodeView === owner.childNodes;
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    let counts = |vm: &ScriptVm| vm._context_host.borrow().child_view_counts_for_test(root);
+    assert_eq!(counts(&vm), (2, 0));
+    collect_at_boundary(&mut vm);
+    assert_eq!(counts(&vm), (2, 0));
+    assert_eq!(
+        vm.eval("elementView.namedItem('first') === nodeView[0] && elementView.length === 2")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(counts(&vm), (2, 1));
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const owner = nodeView[0].parentNode;
+            owner.prepend(document.createTextNode("prefix"));
+            return nodeView.length === 3 && nodeView.item(1) === elementView[0] &&
+                elementView.length === 2 && owner.childNodes === nodeView;
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(counts(&vm), (2, 2));
+}
+
+#[test]
+fn oilpan_child_factories_use_trusted_prototypes_and_keep_distinct_brands() {
+    let mut vm = detached_vm();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const makeViews = () => {
+                const node = document.createElement('div');
+                node.innerHTML = '<i></i><b></b>';
+                return [node.children, node.childNodes];
+            };
+            const names = ['HTMLCollection', 'NodeList'];
+            const constructors = names.map(key => window[key]);
+            const globals = names.map(key => Object.getOwnPropertyDescriptor(window,key));
+            const views = makeViews();
+            for (const view of views) Object.setPrototypeOf(view, null);
+            try {
+                for (const name of names) Object.defineProperty(window, name, {
+                    configurable: true, get() { throw new Error('global constructor lookup'); }
+                });
+                for (let i = 0; i < 12; ++i) {
+                    const pair = makeViews();
+                    for (const [index, view] of pair.entries()) {
+                        const ctor = constructors[index];
+                        if (Object.getPrototypeOf(view)!==ctor.prototype ||
+                            !(view instanceof ctor) || view.constructor!==ctor ||
+                            view[0]!==pair[0][0] || view.length!==2 ||
+                            ctor.prototype.item.call(view,1)!==pair[1][1]) return false;
+                        const spoof = Object.create(view);
+                        let rejected = false;
+                        try { ctor.prototype.item.call(spoof, 1); }
+                        catch (e) { rejected = e instanceof TypeError; }
+                        if (!rejected || spoof[0]!==view[0]) return false;
+                    }
+                }
+                return views.every(view => Object.getPrototypeOf(view)===null);
+            } finally {
+                names.forEach((name,i)=>Object.defineProperty(window,name,globals[i]));
+            }
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn oilpan_cold_primary_child_reads_keep_direct_members_through_gc_and_reentry() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        const root = document.createElement("div");
+        root.innerHTML = "a<b>one</b>gap<i>two</i>" + "<u></u>".repeat(12);
+        globalThis.elements = root.children;
+        globalThis.nodes = root.childNodes;
+    })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const second = elements[1], first = elements.item(0), text = nodes[2];
+        second.mark = 11;
+        first.mark = 19;
+        text.mark = 23;
+        return second === nodes[3] && first === nodes.item(1) &&
+            text.data === "gap" && second.previousSibling === text &&
+            elements.item(13) === nodes[15];
+    })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const root = nodes[0].parentNode;
+        const saved = elements[1];
+        const added = document.createElement("em");
+        const shifted = elements.item({valueOf() {
+            root.prepend(added);
+            return 2;
+        }});
+        return shifted === saved && shifted.mark === 11 &&
+            elements[1].mark === 19 && nodes[3].mark === 23 &&
+            elements[0] === added && elements[14] === nodes.item(16);
+    })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+}

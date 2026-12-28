@@ -234,7 +234,7 @@ fn node_tree_relation_getter<'s>(
         return;
     }
     let Ok((runtime, related)) =
-        PageScriptHost::read_related_node(scope, receiver.target(), |node| {
+        PageScriptHost::read_related_node(scope, args.this(), receiver.target(), |node| {
             Some(match relation {
                 NodeTreeRelation::Parent => node.parent(),
                 NodeTreeRelation::ParentElement => node.parent().filter(|p| p.value().is_element()),
