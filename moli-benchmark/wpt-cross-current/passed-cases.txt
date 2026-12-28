@@ -3182,6 +3182,7 @@ css/css-nesting/top-level-parent-pseudo-specificity.html
 css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html
 css/css-overscroll-behavior/parsing/overscroll-behavior-invalid.html
 css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html
+css/css-parser-api/idlharness.html
 css/css-properties-values-api/animate-invalid.html
 css/css-properties-values-api/at-property-cssom.html
 css/css-properties-values-api/at-property-non-matching-media-crash.html
