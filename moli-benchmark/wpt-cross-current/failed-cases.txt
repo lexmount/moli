@@ -1449,7 +1449,6 @@ css/css-typed-om/the-stylepropertymap/properties/background.html
 css/css-typed-om/the-stylepropertymap/properties/border-radius.html
 css/css-typed-om/the-stylepropertymap/properties/break.html
 css/css-typed-om/the-stylepropertymap/properties/clip-path.html
-css/css-typed-om/the-stylepropertymap/properties/column-rule-color.html
 css/css-typed-om/the-stylepropertymap/properties/column-rule-width.html
 css/css-typed-om/the-stylepropertymap/properties/fill-color.html
 css/css-typed-om/the-stylepropertymap/properties/fill.html
