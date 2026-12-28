@@ -1162,3 +1162,30 @@ fn oilpan_document_identity_follows_adoption_and_survives_page_switches() {
         assert_eq!(adopted.node(id).unwrap().owner_document(), Some(other));
     }
 }
+
+#[test]
+fn cached_window_document_is_specific_to_its_receiver_and_realm() {
+    let mut vm = detached_vm();
+    let result = vm.eval(r#"
+        (() => {
+            const first = document;
+            const frame = document.body.appendChild(document.createElement("iframe"));
+            const child = frame.contentWindow;
+            const second = child.document;
+            const localGet = Object.getOwnPropertyDescriptor(window, "document").get;
+            const childGet = Object.getOwnPropertyDescriptor(child, "document").get;
+            for (let i = 0; i < 512; ++i) {
+                if (first !== document || first !== window.document ||
+                    second !== child.document || first === second) return false;
+            }
+            if (childGet.call(window) !== first || localGet.call(child) !== second)
+                return false;
+            second.open();
+            second.write("<body>replacement</body>");
+            second.close();
+            return child.document === second && second.body.textContent === "replacement" &&
+                first === window.document && localGet.call(child) === second;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}

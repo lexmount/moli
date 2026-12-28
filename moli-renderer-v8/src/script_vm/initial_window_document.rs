@@ -160,6 +160,8 @@ impl ScriptVm {
                         );
                 }
                 vm.with_default_context_scope(|scope, host_ptr| {
+                    crate::context_bootstrap::rebind_initial_window_document(scope)
+                        .ok_or_else(|| anyhow!("cannot rebind the initial Window's Document"))?;
                     crate::native_bridge::PageScriptHost::rebind_service_worker_containers_after_navigation(
                         scope, host_ptr, transition.retired_owner(), transition.current_owner(),
                     );
