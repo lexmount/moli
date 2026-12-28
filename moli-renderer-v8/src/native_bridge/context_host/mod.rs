@@ -2,6 +2,7 @@ use super::{bridge::NativeDomBridge, history_queue::HistoryQueueState};
 use crate::SharedWebStorageStore;
 mod detached;
 mod session_history;
+mod text;
 use crate::{
     network::context::DocumentResourceLoaderRegistry,
     {
@@ -39,9 +40,7 @@ use crate::{
             RunningSubresourceFetchState, ScriptErrorConstructorKind,
             StreamingSubresourceFetchState,
         },
-        util::{
-            string_from_utf16_units_lossy, utf16_units, utf16_units_contain_unpaired_surrogate,
-        },
+        util::{string_from_utf16_units_lossy, utf16_units_contain_unpaired_surrogate},
     },
 };
 #[cfg(test)]

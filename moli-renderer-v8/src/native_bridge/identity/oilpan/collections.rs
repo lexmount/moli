@@ -73,21 +73,12 @@ impl Graph {
 }
 
 impl LiveCollectionDescriptor {
-    pub(in crate::native_bridge::identity) fn child_at(
+    fn owner(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         wrapper: v8::Local<'_, v8::Object>,
         host: &PageScriptHost,
-        index: usize,
-    ) -> Option<DomHandle> {
-        let read = |node: moli_dom::native::NodeRef<'_>| {
-            match self.query_kind {
-                LiveCollectionQueryKind::Children => node.element_children().nth(index),
-                LiveCollectionQueryKind::ChildNodes => node.children().nth(index),
-                _ => unreachable!("only child lists use direct sibling traversal"),
-            }
-            .map(|child| child.id())
-        };
+    ) -> Option<UnsafePtr<HeapNode>> {
         let identity = &host.bridge.identity;
         let bound = |cache: &RefCell<BridgeContextWrapperCache>| {
             let cache = cache.borrow();
@@ -103,23 +94,108 @@ impl LiveCollectionDescriptor {
                     .and_then(|context| context.get_slot::<RefCell<BridgeContextWrapperCache>>())
                     .is_some_and(|cache| bound(&cache)))
         {
-            // SAFETY: bind_node_view and bind_isolated_view both install
-            // VIEW_OWNER_TAG before caching this exact traced wrapper.
-            // Its Local roots the native owner and tree until the read
-            // finishes. Only the scalar ID escapes.
-            if let Some(owner) =
-                unsafe { v8::Object::unwrap::<VIEW_OWNER_TAG, HeapNode>(scope, wrapper) }
-            {
-                let node = unsafe { owner.as_ref() };
-                debug_assert_eq!(node.id, self.root);
-                return read(moli_dom::native::NodeRef::from_traced(node));
+            // SAFETY: Both view factories bind VIEW_OWNER_TAG before
+            // caching the exact traced wrapper. Callers keep the Local
+            // alive and use the returned pointer only on the owner stack.
+            return unsafe { v8::Object::unwrap::<VIEW_OWNER_TAG, HeapNode>(scope, wrapper) };
+        }
+        None
+    }
+
+    /// Resolve short child walks directly from the live owner. Cap the
+    /// number of links (including text and comments) so sparse elements
+    /// and long indexed walks still use the versioned snapshot cache.
+    pub(in crate::native_bridge) fn nearby_child<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        wrapper: v8::Local<'_, v8::Object>,
+        host: &PageScriptHost,
+        mut index: usize,
+    ) -> Option<crate::native_bridge::node::RelatedNode<'s>> {
+        use crate::native_bridge::node::RelatedNode;
+        const MAX_LINKS: usize = 8;
+        let elements_only = match self.query_kind {
+            LiveCollectionQueryKind::Children => true,
+            LiveCollectionQueryKind::ChildNodes => false,
+            _ => return None,
+        };
+        if index >= MAX_LINKS || !host.can_read_primary_views(scope) {
+            return None;
+        }
+        let owner = self.owner(scope, wrapper, host)?;
+        // SAFETY: The live view traces the owner until all Locals are made.
+        let root = NodeRef::from_traced(unsafe { owner.as_ref() });
+        debug_assert_eq!(self.root, root.id());
+        for (steps, child) in root.children().enumerate() {
+            if steps == MAX_LINKS {
+                return None;
             }
+            if elements_only && !child.value().is_element() {
+                continue;
+            }
+            if index == 0 {
+                return Some(match host.primary_member(scope, child) {
+                    Some(wrapper) => RelatedNode::Wrapper(wrapper),
+                    None => RelatedNode::Handle(child.id()),
+                });
+            }
+            index -= 1;
+        }
+        Some(RelatedNode::Null)
+    }
+
+    pub(in crate::native_bridge::identity) fn child_at(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        wrapper: v8::Local<'_, v8::Object>,
+        host: &PageScriptHost,
+        index: usize,
+    ) -> Option<DomHandle> {
+        let read = |node: moli_dom::native::NodeRef<'_>| {
+            match self.query_kind {
+                LiveCollectionQueryKind::Children => node.element_children().nth(index),
+                LiveCollectionQueryKind::ChildNodes => node.children().nth(index),
+                _ => unreachable!("only child lists use direct sibling traversal"),
+            }
+            .map(|child| child.id())
+        };
+        if let Some(owner) = self.owner(scope, wrapper, host) {
+            // SAFETY: The wrapper roots the native owner for this walk.
+            let node = unsafe { owner.as_ref() };
+            debug_assert_eq!(node.id, self.root);
+            return read(NodeRef::from_traced(node));
         }
         host.dom_host().dom().node_ref(self.root).and_then(read)
     }
 }
 
 impl PageScriptHost {
+    /// Only an active main-world collection can consume wrappers from the
+    /// ordinary node edges. Check this once for a read-only selector walk.
+    pub(in crate::native_bridge) fn can_read_primary_views(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+    ) -> bool {
+        let context = scope.get_current_context();
+        self.bridge.identity.oilpan.is_some()
+            && !crate::dom_parser::ForeignNodeKey::exists(scope)
+            && self.page_default_context(scope) == Some(context)
+            && !crate::util::page_context_is_detached_document(context)
+    }
+
+    /// Use only within the primary context checked above. No V8 call that
+    /// can reenter JS may intervene between validating the walk and taking
+    /// its Locals. Misses are handled after the query's native borrow ends.
+    pub(in crate::native_bridge) fn primary_member<'s>(
+        &self,
+        scope: &v8::PinScope<'s, '_>,
+        node: NodeRef<'_>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let record = node.traced::<HeapNode>()?;
+        let wrapper = record.edges.lock().wrapper.get(scope)?;
+        (node.owner_document()?.id() == self.dom_host().document_handle()).then_some(wrapper)
+    }
+
     /// A live member can already have a canonical wrapper in this realm.
     /// Recover it without materializing a new reflector or pinning an
     /// otherwise short-lived component. A missing or foreign object still
@@ -129,32 +205,17 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'s, '_>,
         id: DomHandle,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        // A foreign alias may belong to the document or the node itself.
-        if crate::dom_parser::ForeignNodeKey::exists(scope) {
+        if !self.can_read_primary_views(scope) {
             return None;
         }
         let identity = &self.bridge.identity;
-        identity.oilpan.as_ref()?;
-        let reflector = identity.existing_reflector_id(&BridgeHandle::Node(id))?;
-        let wrapper = {
-            let cache = identity.default_world_wrapper_cache.borrow();
-            let entry = cache.wrappers.get(&reflector)?;
-            let RealmObjectHandle::Traced(weak, WrapperLifetime::Detachable) = &entry.wrapper
-            else {
-                return None;
-            };
-            weak.to_local(scope)?
-        };
-        let context = scope.get_current_context();
-        if wrapper.get_creation_context(scope) != Some(context)
-            || self.page_default_context(scope) != Some(context)
-            || crate::util::page_context_is_detached_document(context)
-        {
-            return None;
-        }
-        // SAFETY: Only Graph::bind publishes a detachable canonical Node
-        // under this reflector in the main world. Its Local roots the node.
-        let owner = unsafe { v8::Object::unwrap::<NODE_TAG, HeapNode>(scope, wrapper) }?;
+        let wrapper = identity
+            .default_world_wrapper_cache
+            .borrow()
+            .inline
+            .get(scope, id)?;
+        let owner = identity.oilpan.as_ref()?.inline_receiver(scope, wrapper)?;
+        // SAFETY: The active main-world wrapper roots this exact node.
         let node = unsafe { owner.as_ref() };
         debug_assert_eq!(node.id, id);
         if NodeRef::from_traced(node).owner_document()?.id() != self.dom_host().document_handle() {

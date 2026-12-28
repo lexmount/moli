@@ -1,0 +1,269 @@
+//! The top Document's Node wrappers live on the traced nodes themselves.
+//! A private, host-local Symbol in the second template field identifies the
+//! binding. It is never exposed as a JS property or shared with another graph.
+//! Other realms and wrapper kinds use the ordinary reflector table.
+use super::*;
+
+#[derive(Debug, Default)]
+pub(in crate::native_bridge::identity) struct InlineWrappers {
+    owner: Weak<RefCell<Arena>>,
+    realm: Option<NonZeroU64>,
+}
+
+impl InlineWrappers {
+    pub(super) fn get<'s>(
+        &self,
+        scope: &v8::PinScope<'s, '_>,
+        id: DomHandle,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let owner = self.owner.upgrade()?;
+        let arena = owner.borrow();
+        let block = arena.blocks.get(id.index() / PAGE)?.as_ref()?;
+        let (word, mask) = bit(id);
+        if block.wrapped[word] & block.live[word] & mask == 0 {
+            return None;
+        }
+        let node = arena.lookup(id)?;
+        // SAFETY: The stack reference lives until the V8 Local is made.
+        // Getting a handle never calls JS or mutates the arena.
+        unsafe { node.as_ref() }.edges.lock().wrapper.get(scope)
+    }
+
+    #[cfg(test)]
+    pub(in crate::native_bridge::identity) fn len(&self) -> usize {
+        let Some(owner) = self.owner.upgrade() else {
+            return 0;
+        };
+        let arena = owner.borrow();
+        arena
+            .blocks
+            .iter()
+            .flatten()
+            .map(|block| {
+                block
+                    .wrapped
+                    .iter()
+                    .zip(block.live)
+                    .map(|(wrapped, live)| (wrapped & live).count_ones() as usize)
+                    .sum::<usize>()
+            })
+            .sum()
+    }
+
+    #[cfg(test)]
+    pub(in crate::native_bridge::identity) fn len_for_realm(
+        &self,
+        realm: RuntimeObservableContextToken,
+    ) -> usize {
+        if self.realm.map(NonZeroU64::get) == Some(realm.as_u64()) {
+            self.len()
+        } else {
+            0
+        }
+    }
+}
+
+impl BridgeContextWrapperCache {
+    pub(in crate::native_bridge::identity) fn lookup<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        key: ReflectorId,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        if let Some(id) = key.node_id()
+            && let Some(wrapper) = self.inline.get(scope, id)
+        {
+            return Some(wrapper);
+        }
+        self.wrappers.get(&key)?.wrapper.to_local(scope)
+    }
+
+    /// DOM storage leaves cppgc at teardown. First root each still-live
+    /// wrapper on the V8 handle stack. Only then build the retiring realm's
+    /// JS roots and restore numeric identity for use after the graph is gone.
+    pub(in crate::native_bridge::identity) fn retire_inline_wrappers(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        all_entries: bool,
+        realm: Option<u64>,
+    ) {
+        if !all_entries && realm != self.inline.realm.map(NonZeroU64::get) {
+            return;
+        }
+        let Some(owner) = self.inline.owner.upgrade() else {
+            return;
+        };
+        let mut wrappers = Vec::new();
+        {
+            let arena = owner.borrow();
+            for &page in &arena.active_pages {
+                let block = arena.blocks[page].as_ref().expect("active index page");
+                for id in members(page, block.wrapped) {
+                    let Some(node) = arena.lookup(id) else {
+                        continue;
+                    };
+                    // SAFETY: Synchronous read under the same lock as the
+                    // tracer. No managed allocation until all Locals exist.
+                    if let Some(wrapper) = unsafe { node.as_ref() }.edges.lock().wrapper.get(scope)
+                    {
+                        wrappers.push((id, wrapper));
+                    }
+                }
+            }
+        }
+        let creation_realm = std::mem::take(&mut self.inline).realm;
+        for (id, wrapper) in wrappers {
+            let key = ReflectorId::node(id);
+            assert!(wrapper.set_internal_field(1, v8::Number::new(scope, key.raw() as f64).into()));
+            let entry = BridgeCachedWrapper {
+                wrapper: RealmObjectHandle::new(scope, wrapper),
+                creation_realm,
+            };
+            self.wrappers.insert(key, entry);
+        }
+    }
+}
+
+impl Graph {
+    pub(super) fn bind_record(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        wrapper: v8::Local<'_, v8::Object>,
+        node: &UnsafePtr<HeapNode>,
+    ) {
+        let reference = TracedObject::new(scope, wrapper);
+        // SAFETY: Both objects belong to this heap. The node is protected
+        // by a pin or a connected tree. No edge lock spans a V8 allocation.
+        unsafe {
+            node.as_ref().edges.lock().wrapper = reference;
+            v8::Object::wrap::<NODE_TAG, HeapNode>(scope, wrapper, node);
+        }
+        self.arena.borrow_mut().bound += 1;
+    }
+
+    pub(in crate::native_bridge::identity) fn publish_wrapper(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        wrapper: v8::Local<'_, v8::Object>,
+        id: DomHandle,
+        cache: &mut BridgeContextWrapperCache,
+    ) {
+        if cache.inline.owner.strong_count() == 0 {
+            cache.inline = InlineWrappers {
+                owner: Rc::downgrade(&self.arena),
+                realm: scope
+                    .get_current_context()
+                    .get_slot::<RuntimeObservableContextToken>()
+                    .and_then(|token| NonZeroU64::new(token.as_u64())),
+            };
+        }
+        let key = self
+            .wrapper_key
+            .get_or_init(|| v8::Global::new(scope, v8::Symbol::new(scope, None)));
+        assert!(wrapper.set_internal_field(1, v8::Local::new(scope, key).into()));
+        let mut arena = self.arena.borrow_mut();
+        let block = arena.blocks[id.index() / PAGE].as_mut().unwrap();
+        let (word, mask) = bit(id);
+        block.wrapped[word] |= mask;
+    }
+
+    pub(super) fn inline_receiver(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        receiver: v8::Local<'_, v8::Object>,
+    ) -> Option<UnsafePtr<HeapNode>> {
+        let key = self.wrapper_key.get()?;
+        if *key != receiver.get_internal_field(scope, 1)? || !receiver.is_api_wrapper() {
+            return None;
+        }
+        // SAFETY: Only a successful main-world NODE_TAG binding can install
+        // this graph's private key. The caller uses the pointer on the stack
+        // while the receiver is a strong Local.
+        unsafe { v8::Object::unwrap::<NODE_TAG, HeapNode>(scope, receiver) }
+    }
+}
+
+impl BridgeIdentityStore {
+    /// The caller has already checked this world's canonical cache.
+    /// Resolve and protect the native node only once, then use the same
+    /// record to publish the two directions of the JS binding.
+    pub(in crate::native_bridge) fn create_inline_wrapper<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        runtime: *mut PageScriptHost,
+        bindings: &crate::native_bridge::bindings::NativeBridgeTemplates,
+        id: DomHandle,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let graph = self.oilpan.as_ref()?;
+        let context = scope.get_current_context();
+        let cache = context.get_slot::<RefCell<BridgeContextWrapperCache>>()?;
+        if !Rc::ptr_eq(&cache, &self.default_world_wrapper_cache)
+            || crate::util::page_context_is_detached_document(context)
+        {
+            return None;
+        }
+        let node = graph.arena.borrow_mut().resolve(id)?;
+        let template = {
+            // SAFETY: The caller validated the current owning context.
+            // Resolve protects the node. Only the template (owned by the
+            // bindings) escapes this read, never a reference to the payload.
+            let root = NodeRef::from_traced(unsafe { node.as_ref() });
+            bindings.inline_node_template(unsafe { &*runtime }, root.value())?
+        };
+        let wrapper = template.allocate(scope);
+        assert!(wrapper.is_api_wrapper());
+        graph.bind_record(scope, wrapper, &node);
+        graph.publish_wrapper(scope, wrapper, id, &mut cache.borrow_mut());
+        Some(wrapper)
+    }
+
+    pub(in crate::native_bridge) fn inline_node_id(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        receiver: v8::Local<'_, v8::Object>,
+    ) -> Option<DomHandle> {
+        let graph = self.oilpan.as_ref()?;
+        let node = graph.inline_receiver(scope, receiver)?;
+        // SAFETY: The receiver keeps its native object live through this read.
+        let id = unsafe { node.as_ref().id };
+        graph.pin_member(id);
+        Some(id)
+    }
+}
+
+impl PageScriptHost {
+    /// Read a branded, unwrapped receiver. A V8 Local roots the native
+    /// node for this synchronous read, including V8 string allocation.
+    /// The callback cannot return a borrowed node or run author script.
+    /// Mutations and conversions that may reenter JS keep using a pin.
+    pub(in crate::native_bridge) fn read_node_target<'s, R>(
+        scope: &mut v8::PinScope<'s, '_>,
+        target: v8::Local<'s, v8::Object>,
+        read: impl FnOnce(&Self, &v8::PinScope<'s, '_>, NodeRef<'_>, bool) -> R,
+    ) -> anyhow::Result<(*mut Self, Option<R>)> {
+        use crate::native_bridge::node;
+        // An adopted facade can have its own binding and still forward
+        // reads to a different host. Check that forwarding first.
+        if node::live_delegate(scope, target).is_none()
+            && let Some(runtime) = target
+            .get_creation_context(scope)
+            .and_then(crate::util::context_host_ptr_from_context_slot)
+            // SAFETY: The owner slot has verified the host is still available.
+            && let Some(graph) = &unsafe { &*runtime }.bridge.identity.oilpan
+            && let Some(ptr) = graph.inline_receiver(scope, target)
+        {
+            // SAFETY: The context owns a live host and the marker proves
+            // the wrapper traces exactly this graph's HeapNode.
+            let node = NodeRef::from_traced(unsafe { ptr.as_ref() });
+            let host = unsafe { &*runtime };
+            return Ok((runtime, Some(read(host, scope, node, true))));
+        }
+        let (runtime, id) = node::node_runtime_and_handle_from_target_or_detached(scope, target)?;
+        let host = unsafe { &*runtime };
+        let value = host
+            .dom_host()
+            .dom()
+            .node_ref(id)
+            .map(|node| read(host, scope, node, false));
+        Ok((runtime, value))
+    }
+}

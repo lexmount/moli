@@ -36,6 +36,28 @@ pub(super) fn collection_member_value<'s>(
     wrapped_handle_value(scope, runtime_ptr, handle)
 }
 
+/// Both the indexed interceptor and item() enter the collection's own
+/// context before using its native owner or returning a cached wrapper.
+pub(super) fn live_member_in_realm<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'_, v8::Object>,
+    runtime_ptr: *mut PageScriptHost,
+    descriptor: &LiveCollectionDescriptor,
+    index: usize,
+) -> Option<v8::Local<'s, v8::Value>> {
+    use crate::native_bridge::node::RelatedNode;
+    let host = unsafe { &*runtime_ptr };
+    if let Some(child) = descriptor.nearby_child(scope, object, host, index) {
+        return match child {
+            RelatedNode::Null => None,
+            RelatedNode::Wrapper(wrapper) => Some(wrapper.into()),
+            RelatedNode::Handle(handle) => wrapped_handle_value(scope, runtime_ptr, handle),
+        };
+    }
+    let handle = descriptor.item(scope, object, host, index)?;
+    collection_member_value(scope, runtime_ptr, handle)
+}
+
 pub(in crate::native_bridge::collections) fn collection_value_at<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -55,14 +77,7 @@ fn collection_value_in_realm<'s>(
     index: usize,
 ) -> Option<v8::Local<'s, v8::Value>> {
     if let Ok((runtime_ptr, descriptor)) = live_collection_descriptor_from_object(scope, object) {
-        let handle = descriptor.item(scope, object, unsafe { &*runtime_ptr }, index)?;
-        return Some(
-            collection_member_value(scope, runtime_ptr, handle).unwrap_or_else(|| {
-                panic!(
-                    "failed to materialize live collection handle `{handle:?}` at index `{index}`"
-                )
-            }),
-        );
+        return live_member_in_realm(scope, object, runtime_ptr, &descriptor, index);
     }
     if let Some((runtime_ptr, handle)) = static_node_list_item(scope, object, index) {
         let handle = handle?;

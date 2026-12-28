@@ -33,11 +33,22 @@ impl DocumentRuntime {
         root: Option<DomHandle>,
         selector: &str,
     ) -> Result<Vec<DomHandle>, SelectorError> {
+        let mut handles = Vec::new();
+        self.visit_selector_all(root, selector, &mut |node| handles.push(node.id()))?;
+        Ok(handles)
+    }
+
+    pub(crate) fn visit_selector_all(
+        &self,
+        root: Option<DomHandle>,
+        selector: &str,
+        visit: &mut dyn FnMut(moli_dom::native::NodeRef<'_>),
+    ) -> Result<(), SelectorError> {
         self.selector_debug.record_query_selector_all();
         trace_hot_selector_api("querySelectorAll", root, selector);
         let root = root.unwrap_or_else(|| self.document_handle());
         self.selector_engine
-            .query_selector_all_in_host(&self.dom_host, root, selector)
+            .visit_selector_all_in_host(&self.dom_host, root, selector, visit)
     }
 
     pub(crate) fn matches(&self, node: DomHandle, selector: &str) -> Result<bool, SelectorError> {

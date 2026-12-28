@@ -23,7 +23,20 @@ fn native_node_identity_requires_a_live_wrapper_or_explicit_owner_context() {
         assert!(crate::web_api_interfaces::HTMLDivElement::is_instance(
             scope, native
         ));
-        let reflector = native.get_internal_field(scope, 1).unwrap();
+        let marker = native.get_internal_field(scope, 1).unwrap();
+        assert!(v8::Local::<v8::Symbol>::try_from(marker).is_ok());
+        // A marker with no cppgc binding does not identify a node, even
+        // when its holder is an API object in the right creation context.
+        let template = v8::ObjectTemplate::new(scope);
+        template.set_internal_field_count(2);
+        let unbound = template.new_instance(scope).unwrap();
+        assert!(unbound.is_api_wrapper());
+        assert!(unbound.set_internal_field(0, type_field));
+        assert!(unbound.set_internal_field(1, marker));
+        assert!(node_runtime_and_handle_from_object(scope, unbound).is_err());
+
+        let id = crate::native_bridge::identity::numeric_node_reflector_for_test(handle);
+        let reflector = v8::Number::new(scope, id as f64).into();
 
         // The same numeric value in a collection's descriptor slot must
         // never resolve through the node reflector table, even with a host.

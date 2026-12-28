@@ -1,7 +1,9 @@
 mod collections;
 mod eligibility;
 mod fragments;
+mod inline;
 mod retirement;
+mod text;
 mod worlds;
 
 use super::*;

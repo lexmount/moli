@@ -4,12 +4,14 @@
 mod access;
 mod collections;
 mod eligibility;
+mod inline;
 mod static_lists;
 mod worlds;
 use super::*;
 use crate::native_bridge::EventCallbackId;
 use crate::util::private_key;
 use eligibility::ordinary;
+pub(super) use inline::InlineWrappers;
 use moli_dom::native::oilpan::{
     LINKS, Link, NodeHeap, Owner, PageMask as Mask, RetiredNodes, page_members as members,
 };
@@ -108,6 +110,7 @@ struct Block {
     live: Mask,
     detached: Mask,
     temporary: Mask,
+    wrapped: Mask,
 }
 
 impl Block {
@@ -123,6 +126,7 @@ impl Block {
             live: [0; 4],
             detached: [0; 4],
             temporary: [0; 4],
+            wrapped: [0; 4],
         }
     }
 
@@ -425,6 +429,7 @@ impl Arena {
             self.observed_dead = None;
         }
         block.live[word] &= !mask;
+        block.wrapped[word] &= !mask;
         block.detached[word] &= !mask;
         block.temporary[word] &= !mask;
         self.retired += 1;
@@ -467,6 +472,7 @@ impl Arena {
                 for (word, &mask) in cleared.iter().enumerate() {
                     debug_assert_eq!(block.temporary[word] & mask, 0);
                     block.live[word] &= !mask;
+                    block.wrapped[word] &= !mask;
                     block.detached[word] &= !mask;
                 }
                 dead.push_page(index, cleared);
@@ -624,6 +630,7 @@ static API: NodeHeap = NodeHeap {
 pub(super) struct Graph {
     key: u64,
     arena: Rc<RefCell<Arena>>,
+    wrapper_key: std::cell::OnceCell<v8::Global<v8::Symbol>>,
     roots: Vec<Persistent<HeapNode>>,
     fallback: RefCell<Vec<(DomHandle, v8::Weak<v8::Object>)>>,
     removed: Vec<(DomHandle, EventCallbackId)>,
@@ -729,14 +736,7 @@ impl Graph {
                 let Some(ptr) = self.arena.borrow_mut().resolve(id) else {
                     return false;
                 };
-                let reference = TracedObject::new(scope, wrapper);
-                // SAFETY: The canonical wrapper and the record have the same
-                // heap. A pin or a connected tree protects the record here.
-                unsafe {
-                    ptr.as_ref().edges.lock().wrapper = reference;
-                    v8::Object::wrap::<NODE_TAG, HeapNode>(scope, wrapper, &ptr);
-                }
-                self.arena.borrow_mut().bound += 1;
+                self.bind_record(scope, wrapper, &ptr);
                 true
             }
             BridgeHandle::ClassList(id, _)
@@ -1047,42 +1047,42 @@ impl PageScriptHost {
         self.with_receiver(scope, receiver, id, |node, _, _| read(node))
     }
 
-    /// Local handles may escape a walk. Neither the native target nor
-    /// its Member slot may cross allocation of a missing JS wrapper.
+    /// A missing JS wrapper is allocated after all native borrows end.
     pub(in crate::native_bridge) fn read_related_node<'s>(
-        &self,
         scope: &mut v8::PinScope<'s, '_>,
-        receiver: v8::Local<'_, v8::Object>,
-        id: DomHandle,
+        receiver: v8::Local<'s, v8::Object>,
         select: impl for<'n> FnOnce(NodeRef<'n>) -> Option<Option<NodeRef<'n>>>,
-    ) -> Option<crate::native_bridge::node::RelatedNode<'s>> {
+    ) -> anyhow::Result<(
+        *mut Self,
+        Option<crate::native_bridge::node::RelatedNode<'s>>,
+    )> {
         use crate::native_bridge::node::RelatedNode;
-        self.with_receiver(scope, receiver, id, |root, scope, canonical| {
-            let Some(target) = select(root)? else {
-                return Some(RelatedNode::Null);
-            };
-            // Only canonical wrappers in the same live realm can use the
-            // reverse edge. Adopted nodes and DOMParser facades require the
-            // normal pairing logic. No JS call while the edge lock is held.
-            if canonical
-                && !crate::dom_parser::ForeignNodeKey::exists(scope)
-                && let Some(record) = target.traced::<HeapNode>()
-                && target
-                    .owner_document()
-                    .is_some_and(|doc| doc.id() == self.dom_host().document_handle())
-            {
-                let wrapper = record.edges.lock().wrapper.get(scope);
-                if let Some(wrapper) = wrapper
-                    && let Some(context) = receiver.get_creation_context(scope)
-                    && wrapper.get_creation_context(scope) == Some(context)
-                    && !crate::util::page_context_is_detached_document(context)
+        let (runtime, related) =
+            Self::read_node_target(scope, receiver, |host, scope, root, canonical| {
+                let Some(target) = select(root)? else {
+                    return Some(RelatedNode::Null);
+                };
+                // The reverse edge only belongs to the primary world. Detached
+                // documents, adopted nodes and DOMParser facades need pairing.
+                if canonical
+                    && !crate::dom_parser::ForeignNodeKey::exists(scope)
+                    && let Some(record) = target.traced::<HeapNode>()
+                    && target
+                        .owner_document()
+                        .is_some_and(|doc| doc.id() == host.dom_host().document_handle())
                 {
-                    return Some(RelatedNode::Wrapper(wrapper));
+                    let wrapper = record.edges.lock().wrapper.get(scope);
+                    if let Some(wrapper) = wrapper
+                        && let Some(context) = receiver.get_creation_context(scope)
+                        && wrapper.get_creation_context(scope) == Some(context)
+                        && !crate::util::page_context_is_detached_document(context)
+                    {
+                        return Some(RelatedNode::Wrapper(wrapper));
+                    }
                 }
-            }
-            Some(RelatedNode::Handle(target.id()))
-        })
-        .flatten()
+                Some(RelatedNode::Handle(target.id()))
+            })?;
+        Ok((runtime, related.flatten()))
     }
 
     pub(in crate::native_bridge) fn with_receiver<'s, R>(
@@ -1092,25 +1092,13 @@ impl PageScriptHost {
         id: DomHandle,
         read: impl FnOnce(NodeRef<'_>, &v8::PinScope<'s, '_>, bool) -> R,
     ) -> Option<R> {
-        let identity = &self.bridge.identity;
-        if identity.oilpan.is_some()
-            && let Some(key) = identity.existing_reflector_id(&BridgeHandle::Node(id))
-            && let Some(entry) = identity
-                .default_world_wrapper_cache
-                .borrow()
-                .wrappers
-                .get(&key)
-            && let RealmObjectHandle::Traced(weak, WrapperLifetime::Detachable) = &entry.wrapper
-            && *weak == receiver
+        if let Some(graph) = &self.bridge.identity.oilpan
+            && let Some(ptr) = graph.inline_receiver(scope, receiver)
         {
-            // SAFETY: Graph::bind installs NODE_TAG on this exact cached
-            // Node wrapper. Checking its identity also excludes collections
-            // and legacy detached links, which use different cppgc tags.
-            // The pointer stays on the stack and the result cannot borrow it.
-            if let Some(ptr) = unsafe { v8::Object::unwrap::<NODE_TAG, HeapNode>(scope, receiver) }
-            {
-                let node = unsafe { ptr.as_ref() };
-                debug_assert_eq!(node.id, id);
+            // SAFETY: The receiver roots this node through the read.
+            // A paired or adopted facade may describe a different handle.
+            let node = unsafe { ptr.as_ref() };
+            if node.id == id {
                 return Some(read(NodeRef::from_traced(node), scope, true));
             }
         }
@@ -1161,6 +1149,7 @@ impl PageScriptHost {
         self.bridge.identity.oilpan = Some(Box::new(Graph {
             key,
             arena,
+            wrapper_key: Default::default(),
             roots: Vec::new(),
             fallback: RefCell::default(),
             removed: Vec::new(),

@@ -114,7 +114,7 @@ impl NodeWrapperTemplates {
     }
 }
 
-struct NodeWrapperTemplate {
+pub(super) struct NodeWrapperTemplate {
     descriptor: &'static BridgeDescriptor,
     factory: OnceCell<NodeFactory>,
 }
@@ -140,6 +140,15 @@ pub(crate) fn prepare_node_instance_template<'s>(
 }
 
 impl NodeWrapperTemplate {
+    // Interceptors use the intrinsic template too, but their wrappers
+    // still need the full factory instead of cloning a plain instance.
+    fn has_interceptors(&self) -> bool {
+        matches!(
+            self.descriptor.interface.name(),
+            "HTMLDocument" | "HTMLFormElement" | "HTMLSelectElement"
+        )
+    }
+
     fn factory(&self, scope: &mut v8::PinScope<'_, '_>) -> &NodeFactory {
         self.factory.get_or_init(|| {
             v8::scope!(let scope, scope);
@@ -156,15 +165,30 @@ impl NodeWrapperTemplate {
         })
     }
 
+    pub(super) fn allocate<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> v8::Local<'s, v8::Object> {
+        self.try_allocate(scope)
+            .expect("native node wrapper should initialize")
+    }
+
+    fn try_allocate<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> anyhow::Result<v8::Local<'s, v8::Object>> {
+        let factory = self.factory(scope);
+        factory.interface.ensure_ready(scope)?;
+        factory.objects.new_instance(scope).map_err(Into::into)
+    }
+
     fn instantiate<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
         reflector_id: Option<ReflectorId>,
     ) -> anyhow::Result<v8::Local<'s, v8::Object>> {
         let prototype_name = self.descriptor.interface.name();
-        let factory = self.factory(scope);
-        factory.interface.ensure_ready(scope)?;
-        let wrapper = factory.objects.new_instance(scope)?;
+        let wrapper = self.try_allocate(scope)?;
         if let Some(id) = reflector_id {
             set_reflector_id(scope, wrapper, id);
         }
@@ -251,32 +275,56 @@ fn prototype_name_for_handle(host_ptr: *mut PageScriptHost, handle: &BridgeHandl
         BridgeHandle::ClassList(_, _) => "DOMTokenList",
         BridgeHandle::Dataset(_) => "DOMStringMap",
         BridgeHandle::Style(_) | BridgeHandle::ComputedStyle(_, _) => "CSSStyleProperties",
-        BridgeHandle::Node(node_handle) => {
-            use crate::dom::native::NodeData;
+        BridgeHandle::Node(id) => {
             let runtime = unsafe { &*host_ptr };
-            let dom = runtime.dom_host();
-            let Some(node) = dom.node(*node_handle) else {
-                return "Node";
-            };
-            match node.data() {
-                NodeData::Document(document) => document.interface_name(),
-                NodeData::DocumentFragment(_) if dom.is_shadow_root(*node_handle) => "ShadowRoot",
-                NodeData::Element(element)
-                    if crate::custom_elements::is_valid_custom_element_name(
-                        element.local_name(),
-                    ) && runtime
-                        .custom_elements_for_node_handle(*node_handle)
-                        .is_some_and(|store| store.is_failed_construction_handle(*node_handle)) =>
-                {
-                    "HTMLUnknownElement"
-                }
-                _ => node.wrapper_prototype_name(),
-            }
+            runtime
+                .dom_host()
+                .node(*id)
+                .map(|node| node_prototype_name(runtime, node))
+                .unwrap_or("Node")
         }
     }
 }
 
+fn node_prototype_name(host: &PageScriptHost, node: &crate::dom::native::Node) -> &'static str {
+    match node.data() {
+        crate::dom::native::NodeData::Document(document) => document.interface_name(),
+        _ if node.is_document_fragment() && host.dom_host().is_shadow_root(node.id()) => {
+            "ShadowRoot"
+        }
+        _ if node
+            .local_name()
+            .is_some_and(crate::custom_elements::is_valid_custom_element_name)
+            && host
+                .custom_elements_for_node_handle(node.id())
+                .is_some_and(|store| store.is_failed_construction_handle(node.id())) =>
+        {
+            "HTMLUnknownElement"
+        }
+        _ => node.wrapper_prototype_name(),
+    }
+}
+
 impl NativeBridgeTemplates {
+    /// Resolve the template during the native borrow. Only ordinary
+    /// interface instances can be published directly after allocation.
+    /// Documents, interceptors and instance cleanup use the full factory.
+    pub(super) fn inline_node_template(
+        &self,
+        host: &PageScriptHost,
+        node: &crate::dom::native::Node,
+    ) -> Option<&NodeWrapperTemplate> {
+        use crate::context_bootstrap::bridge_descriptor::InstanceCleanup;
+        if node.is_document() {
+            return None;
+        }
+        let prototype = node_prototype_name(host, node);
+        let template = self.node_wrapper_templates.entries.get(prototype)?;
+        (!template.has_interceptors()
+            && matches!(template.descriptor.instance_cleanup, InstanceCleanup::None))
+        .then_some(template)
+    }
+
     pub(crate) fn build_peer_in_scope(&self, scope: &mut v8::PinScope<'_, '_>) -> Self {
         let window_template = v8::Local::new(scope, &self.window_global_template);
         let cross_origin_template =

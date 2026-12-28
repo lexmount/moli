@@ -63,6 +63,11 @@ impl ReflectorId {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn numeric_node_reflector_for_test(id: DomHandle) -> u64 {
+    ReflectorId::node(id).raw()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum BridgeHandle {
     Window,
@@ -514,6 +519,7 @@ impl StaticHandleCollectionStore {
 
 #[derive(Debug, Default)]
 struct BridgeContextWrapperCache {
+    inline: oilpan::InlineWrappers,
     wrappers: DenseReflectorMap<BridgeCachedWrapper>,
     live_collection_wrappers: HashMap<Rc<LiveCollectionDescriptor>, BridgeCachedWrapper>,
 }
@@ -652,8 +658,13 @@ pub(crate) struct BridgeContextWrapperCacheRetainForTest {
 
 #[cfg(test)]
 impl BridgeContextWrapperCacheRetainForTest {
+    pub(crate) fn inline_node_count(&self) -> usize {
+        self.cache.borrow().inline.len()
+    }
+
     pub(crate) fn wrapper_entry_count(&self) -> usize {
-        self.cache.borrow().wrappers.len()
+        let cache = self.cache.borrow();
+        cache.wrappers.len() + cache.inline.len()
     }
 
     pub(crate) fn strong_wrapper_entry_count(&self) -> usize {
@@ -669,8 +680,8 @@ impl BridgeContextWrapperCacheRetainForTest {
         &self,
         realm_token: RuntimeObservableContextToken,
     ) -> usize {
-        self.cache
-            .borrow()
+        let cache = self.cache.borrow();
+        cache
             .wrappers
             .values()
             .filter(|entry| {
@@ -678,6 +689,7 @@ impl BridgeContextWrapperCacheRetainForTest {
                     && entry.creation_realm.map(NonZeroU64::get) == Some(realm_token.as_u64())
             })
             .count()
+            + cache.inline.len_for_realm(realm_token)
     }
 
     pub(crate) fn strong_wrapper_entry_count_for_realm(
@@ -727,6 +739,7 @@ pub(crate) fn clear_context_wrapper_cache_for_teardown(
         .map(|token| token.as_u64());
     if let Some(cache) = context.get_slot::<RefCell<BridgeContextWrapperCache>>() {
         let mut entries = cache.borrow_mut();
+        entries.retire_inline_wrappers(scope, all_entries, realm);
         // Recover the entire retiring realm before clearing any edge.
         // Transferring a root into JS can itself allocate and trigger GC.
         for entry in entries.wrappers.values_mut() {
@@ -923,9 +936,7 @@ impl BridgeIdentityStore {
         self.retain_node_wrapper(reflector_id);
         context_wrapper_cache(scope)
             .borrow()
-            .wrappers
-            .get(&reflector_id)
-            .and_then(|entry| entry.wrapper.to_local(scope))
+            .lookup(scope, reflector_id)
     }
 
     /// Take local handles so callers can enter each Realm without holding a cache borrow.
@@ -942,13 +953,7 @@ impl BridgeIdentityStore {
             .filter_map(Weak::upgrade);
         std::iter::once(self.default_world_wrapper_cache.clone())
             .chain(isolated_caches)
-            .filter_map(|cache| {
-                cache
-                    .borrow()
-                    .wrappers
-                    .get(&reflector_id)
-                    .and_then(|entry| entry.wrapper.to_local(scope))
-            })
+            .filter_map(|cache| cache.borrow().lookup(scope, reflector_id))
             .collect()
     }
 
@@ -973,7 +978,15 @@ impl BridgeIdentityStore {
                 && Rc::ptr_eq(&cache, &self.default_world_wrapper_cache)
                 && !crate::util::page_context_is_detached_document(scope.get_current_context())
             {
-                graph.bind(self, scope, handle, wrapper)
+                let traced = graph.bind(self, scope, handle, wrapper);
+                if traced
+                    && wrapper.internal_field_count() == 2
+                    && let Some(id) = reflector_id.node_id()
+                {
+                    graph.publish_wrapper(scope, wrapper, id, &mut cache.borrow_mut());
+                    return;
+                }
+                traced
             } else if self.is_active_isolated_cache(scope.get_current_context(), &cache)
                 && graph.bind_isolated_wrapper(scope, &handle, wrapper)
             {

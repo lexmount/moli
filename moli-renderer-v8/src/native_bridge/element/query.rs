@@ -199,16 +199,9 @@ pub(in crate::native_bridge) fn node_query_selector_all_callback<'s>(
     let Some(parsed) = webidl::parse_args::<ElementQuerySelectorAllArgs>(scope, &args) else {
         return;
     };
-    match unsafe { &*runtime_ptr }.query_selector_all(Some(handle), &parsed.selectors) {
-        Ok(handles) => {
-            let Some(context) = args.this().get_creation_context(scope) else {
-                rv.set_null();
-                return;
-            };
-            let scope = &mut v8::ContextScope::new(scope, context);
-            let list = collections::build_node_list_from_handles(scope, runtime_ptr, &handles);
-            rv.set(list.into());
-        }
+    match collections::query_node_list(scope, runtime_ptr, args.this(), handle, &parsed.selectors) {
+        Ok(Some(list)) => rv.set(list.into()),
+        Ok(None) => rv.set_null(),
         Err(error) => throw_native_selector_error_for_selector(scope, &parsed.selectors, &error),
     }
 }
