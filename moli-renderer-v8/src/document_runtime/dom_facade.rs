@@ -759,6 +759,7 @@ impl DocumentRuntime {
         if plan.documents().is_none_or(|(old, new)| old == new) {
             return;
         }
+        crate::observer_runtime::sync_observed_documents_after_adoption(host_ptr);
         plan.clear_shadow_root_adopted_style_sheets(scope, host_ptr);
         unsafe { &mut *host_ptr }.apply_stylesheet_owner_changes(stylesheet_owner_changes);
         let mut result =

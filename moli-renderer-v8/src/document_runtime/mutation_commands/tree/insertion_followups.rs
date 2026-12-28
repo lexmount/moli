@@ -6,6 +6,7 @@ use super::{
 use crate::{
     custom_elements,
     document_runtime::{DocumentRuntime, DomHandle},
+    dom::native::DomMutationEffects,
     mutation_coordinator::{ConnectedScriptMutationPolicy, RuntimeMutationOptions},
     native_bridge::PageScriptHost,
 };
@@ -80,16 +81,41 @@ impl DocumentRuntime {
             profile.subresource_request_initiator_type(),
         );
         self.sync_tree_insertion_context_followups(scope, host_ptr, insertion_plan);
-        if profile.nonce_policy.hides_inserted_content_attributes()
-            && insertion_plan.subtree_plan.may_have_nonce
-            && self.dom_host.is_connected(insertion_plan.parent)
+    }
+
+    /// JS insertion keeps the destination child-list scope open during
+    /// InsertedInto. Finish the DOM changes in tree order before observer
+    /// delivery, dynamic script execution or any custom element callback.
+    /// The streaming parser closes its scope before insertion notifications
+    /// and continues to use its separate post-commit path.
+    pub(super) fn apply_insertion_nonce_steps(
+        &mut self,
+        plan: &mut TreeInsertionPlan<'_>,
+        effects: &mut DomMutationEffects,
+        profile: TreeMutationSourceProfile,
+    ) {
+        if !effects.did_change()
+            || !plan.subtree_plan.may_have_nonce
+            || !profile.nonce_policy.hides_inserted_content_attributes()
+            || !self.dom_host.is_connected(plan.parent)
         {
-            self.hide_inserted_nonce_content_attributes(
-                scope,
-                host_ptr,
-                insertion_plan.insertion_roots,
-                profile.reaction_policy,
-            );
+            return;
+        }
+        let mut stack: Vec<_> = plan.insertion_roots.iter().rev().copied().collect();
+        while let Some(handle) = stack.pop() {
+            if let Some(nonce) = self.dom_host.get_attribute(handle, "nonce")
+                && !nonce.is_empty()
+            {
+                let attribute = self.dom_host.set_attribute_effects(handle, "nonce", "");
+                let _ = self
+                    .dom_host
+                    .set_cryptographic_nonce(handle, Some(nonce.clone()));
+                if attribute.did_change() {
+                    effects.merge_insertion_attribute(plan.parent, attribute);
+                    plan.hidden_nonces.push((handle, nonce));
+                }
+            }
+            self.push_child_handles(&mut stack, handle);
         }
     }
 
@@ -159,6 +185,17 @@ impl DocumentRuntime {
                 host_ptr,
                 insertion_plan.insertion_roots,
                 upgrade_connected_subtrees,
+            );
+        }
+        for (handle, old) in &insertion_plan.hidden_nonces {
+            custom_elements::enqueue_attribute_changed_callback(
+                scope,
+                host_ptr,
+                *handle,
+                "nonce",
+                None,
+                Some(old.as_str()),
+                Some(""),
             );
         }
         self.enforce_details_exclusivity_after_insertion(

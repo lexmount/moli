@@ -76,7 +76,7 @@ impl DocumentRuntime {
             Some(handles) => handles,
             None => std::slice::from_ref(&new_child),
         };
-        let insertion_plan = self.tree_insertion_plan(
+        let mut insertion_plan = self.tree_insertion_plan(
             parent,
             insertion_roots,
             host_ptr,
@@ -208,6 +208,14 @@ impl DocumentRuntime {
                 next_sibling,
             );
         }
+        self.apply_insertion_nonce_steps(
+            &mut insertion_plan,
+            &mut effects,
+            TreeMutationSourceProfile::js_dom_api_with(
+                reaction_policy,
+                TreeNoncePolicy::HideInsertedContentAttributes,
+            ),
+        );
         let changed = self.apply_runtime_mutation_effects_with_prepublished_removals(
             scope,
             host_ptr,

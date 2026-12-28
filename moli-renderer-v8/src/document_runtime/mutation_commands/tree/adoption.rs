@@ -144,6 +144,7 @@ impl DocumentRuntime {
         if !insertion_plan.adoption.crosses_documents() {
             return;
         }
+        crate::observer_runtime::sync_observed_documents_after_adoption(host_ptr);
         insertion_plan
             .adoption
             .clear_shadow_root_adopted_style_sheets(scope, host_ptr);

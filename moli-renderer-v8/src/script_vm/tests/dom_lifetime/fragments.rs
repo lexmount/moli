@@ -436,3 +436,213 @@ fn oilpan_unwound_fragment_keeps_its_partial_links_without_completion_metadata()
     })
     .unwrap();
 }
+
+#[test]
+fn replacement_scopes_leave_earlier_records_for_reused_children_intact() {
+    let mut vm = detached_vm();
+    assert_eq!(
+        vm.eval(r#"(() => {
+            const parent = document.body;
+            const child = parent.appendChild(document.createElement("i"));
+            const observer = new MutationObserver(() => {});
+            observer.observe(parent, {childList:true,attributes:true});
+            parent.removeChild(child);
+            parent.id = "first";
+            parent.appendChild(child);
+            parent.replaceChildren(child);
+            parent.innerHTML = "<b></b><span></span>";
+            return observer.takeRecords().map(record =>
+                record.attributeName || [record.addedNodes.length,record.removedNodes.length].join(":")
+            ).join(",");
+        })()"#).unwrap(),
+        "0:1,id,1:0,1:1,2:1"
+    );
+}
+
+#[test]
+fn replacement_scope_holds_contiguous_additions_until_script_returns() {
+    let mut vm = detached_vm();
+    assert_eq!(
+        vm.eval(r#"(() => {
+            const parent = document.body;
+            const old = parent.appendChild(document.createElement("i"));
+            const observer = new MutationObserver(() => {});
+            observer.observe(parent, {childList:true});
+            const script = document.createElement("script");
+            let seen;
+            globalThis.checkReplacement = () => {
+                parent.appendChild(document.createElement("b"));
+                seen = observer.takeRecords().length;
+            };
+            script.textContent = "checkReplacement()";
+            parent.replaceChildren(script);
+            delete globalThis.checkReplacement;
+            const records = observer.takeRecords();
+            return [seen,records.length,records[0].removedNodes[0] === old,
+                records[0].addedNodes[0] === script,records[0].addedNodes[1] === parent.lastChild].join();
+        })()"#).unwrap(),
+        "0,1,true,true,true"
+    );
+}
+
+#[test]
+fn replacement_publishes_complete_siblings_before_replace_with_script_runs() {
+    let mut vm = detached_vm();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const p = document.body;
+            p.innerHTML = "<b></b><i></i><u></u>";
+            const [left,old,right] = p.children;
+            const observer = new MutationObserver(() => {});
+            observer.observe(p, {childList:true});
+            const script = document.createElement("script");
+            let seen;
+            globalThis.inspectReplacement = () => { seen = observer.takeRecords(); };
+            script.textContent = "inspectReplacement()";
+            old.replaceWith(script);
+            delete globalThis.inspectReplacement;
+            const record = seen[0];
+            return [seen.length,record.previousSibling === left,record.nextSibling === right,
+                record.removedNodes[0] === old,record.addedNodes[0] === script,
+                observer.takeRecords().length].join();
+        })()"#
+        )
+        .unwrap(),
+        "1,true,true,true,true,0"
+    );
+}
+
+#[test]
+fn replacement_flushes_prior_additions_when_reentrant_script_prepends() {
+    let mut vm = detached_vm();
+    assert_eq!(
+        vm.eval(r#"(() => {
+            const parent = document.body;
+            const old = parent.appendChild(document.createElement("i"));
+            const observer = new MutationObserver(() => {});
+            observer.observe(parent, {childList:true});
+            const script = document.createElement("script");
+            const first = document.createElement("u");
+            let seen;
+            globalThis.prependChild = () => {
+                parent.insertBefore(first,script);
+                seen = observer.takeRecords();
+            };
+            script.textContent = "prependChild()";
+            parent.replaceChildren(script);
+            delete globalThis.prependChild;
+            const records = observer.takeRecords();
+            return [seen.length,seen[0].removedNodes[0] === old,seen[0].addedNodes[0] === script,
+                records.length,records[0].addedNodes[0] === first,records[0].nextSibling === script].join();
+        })()"#).unwrap(),
+        "1,true,true,1,true,true"
+    );
+}
+
+#[test]
+fn replacement_keeps_open_batch_after_last_observer_disconnects() {
+    let mut vm = detached_vm();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const parent = document.body;
+            const old = parent.appendChild(document.createElement("i"));
+            const observer = new MutationObserver(() => {});
+            observer.observe(parent, {childList:true});
+            const script = document.createElement("script");
+            const extra = document.createElement("b");
+            globalThis.disconnectAndAppend = () => {
+                observer.disconnect();
+                parent.appendChild(extra);
+            };
+            script.textContent = "disconnectAndAppend()";
+            parent.replaceChildren(script);
+            delete globalThis.disconnectAndAppend;
+            parent.appendChild(document.createElement("i"));
+            const records = observer.takeRecords();
+            return [records.length,records[0].removedNodes[0] === old,
+                records[0].addedNodes.length,records[0].addedNodes[0] === script,
+                records[0].addedNodes[1] === extra].join();
+        })()"#
+        )
+        .unwrap(),
+        "1,true,2,true,true"
+    );
+}
+
+#[test]
+fn replacement_does_not_suppress_first_child_list_observer_in_script() {
+    let mut vm = detached_vm();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const parent = document.body;
+            parent.appendChild(document.createElement("i"));
+            const observer = new MutationObserver(() => {});
+            observer.observe(parent, {attributes:true});
+            const script = document.createElement("script");
+            const extra = document.createElement("b");
+            let inside;
+            globalThis.observeAndAppend = () => {
+                observer.observe(parent, {childList:true});
+                parent.appendChild(extra);
+                inside = observer.takeRecords();
+            };
+            script.textContent = "observeAndAppend()";
+            parent.replaceChildren(script);
+            delete globalThis.observeAndAppend;
+            return [inside.length,inside[0].addedNodes[0] === extra,
+                inside[0].previousSibling === script,observer.takeRecords().length].join();
+        })()"#
+        )
+        .unwrap(),
+        "1,true,true,0"
+    );
+}
+
+#[test]
+fn replacement_keeps_child_list_history_after_disconnection_and_adoption() {
+    for (setup, expected) in [
+        ("observer.observe(other, config)", "0,0"),
+        ("observer.observe(root, config)", "1,0"),
+        (
+            "observer.observe(root, config); document.adoptNode(outer)",
+            "0,0",
+        ),
+        (
+            "observer.observe(root, config); parent.appendChild(outer)",
+            "0,0",
+        ),
+        (
+            "observer.observe(root, config); document.importNode(outer,true)",
+            "1,0",
+        ),
+    ] {
+        let mut vm = detached_vm();
+        let source = r#"(() => {
+            const parent = document.body;
+            const other = document.createElement("i");
+            const foreign = document.implementation.createHTMLDocument("other");
+            const outer = foreign.createElement("div");
+            const root = outer.appendChild(foreign.createElement("span"));
+            const observer = new MutationObserver(() => {});
+            const config = {childList:true};
+            SETUP;
+            observer.disconnect();
+            let inside;
+            globalThis.observeDuringReplace = () => {
+                observer.observe(parent,config);
+                parent.appendChild(other);
+                inside=observer.takeRecords().length;
+            };
+            const script=document.createElement("script");
+            script.textContent="observeDuringReplace()";
+            parent.replaceChildren(script);
+            delete globalThis.observeDuringReplace;
+            return [inside,observer.takeRecords().length].join();
+        })()"#
+            .replace("SETUP", setup);
+        assert_eq!(vm.eval(&source).unwrap(), expected, "{setup}");
+    }
+}

@@ -17,6 +17,9 @@ pub(super) struct TreeInsertionPlan<'a> {
     pub(super) insertion_roots: &'a [DomHandle],
     pub(super) inserting_fragment_children: bool,
     pub(super) state_preserving_move: bool,
+    // The DOM attributes are hidden before script entry. Reactions retain
+    // only the old values until connected callbacks have been enqueued.
+    pub(super) hidden_nonces: Vec<(DomHandle, String)>,
     pub(super) lifecycle_connected_roots_before_insert: smallvec::SmallVec<[DomHandle; 2]>,
     pub(super) adoption: TreeAdoptionPlan,
     pub(super) focus_reset_handle_before_insert: Option<DomHandle>,
@@ -114,6 +117,7 @@ impl DocumentRuntime {
             insertion_roots: roots,
             inserting_fragment_children: false,
             state_preserving_move: false,
+            hidden_nonces: Vec::new(),
             lifecycle_connected_roots_before_insert: smallvec::SmallVec::new(),
             adoption: Default::default(),
             focus_reset_handle_before_insert: None,
@@ -188,6 +192,7 @@ impl DocumentRuntime {
         TreeInsertionPlan {
             committed_version: None,
             state_preserving_move: false,
+            hidden_nonces: Vec::new(),
             parent,
             insertion_roots,
             inserting_fragment_children: options.fragment.is_some(),
