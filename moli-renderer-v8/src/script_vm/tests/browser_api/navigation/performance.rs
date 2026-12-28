@@ -351,6 +351,43 @@ fn clearing_same_named_marks_and_measures_respects_the_entry_type() {
 }
 
 #[test]
+fn first_long_task_and_its_attribution_share_the_window_navigation_id() {
+    let mut vm = new_storage_test_vm("https://long-task-identity.test/");
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        crate::context_bootstrap::record_long_task_entry(
+            scope,
+            "self",
+            moli_time::monotonic_epoch_millis(),
+            73.0,
+            Default::default(),
+        );
+        Ok(())
+    })
+    .expect("record a long task before script reads the navigation entry");
+
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const observer = new PerformanceObserver(() => {});
+              observer.observe({type: "longtask", buffered: true});
+              const task = observer.takeRecords().find(entry => entry.duration === 73);
+              observer.disconnect();
+              const [navigation] = performance.getEntriesByType("navigation");
+              const [attribution] = task.attribution;
+              return navigation.id > 0 && task.id > navigation.id
+                && task.navigationId === navigation.id
+                && attribution.navigationId === navigation.id
+                && attribution.toJSON().navigationId === navigation.id
+                && performance.getEntriesByType("taskattribution").length === 0;
+            })()
+            "#,
+        )
+        .expect("read the buffered task and its attribution");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn performance_entry_ids_follow_the_current_navigation() {
     let mut vm = new_storage_test_vm("https://performance-entry-identity.test/");
 

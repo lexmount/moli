@@ -149,7 +149,7 @@ pub fn create<'s>(
     start_time: f64,
     duration: f64,
     attribution: TaskAttribution,
-) -> v8::Local<'s, v8::Object> {
+) -> (v8::Local<'s, v8::Object>, v8::Local<'s, v8::Object>) {
     let context = performance
         .get_creation_context(scope)
         .expect("native Performance must retain its relevant Realm");
@@ -185,7 +185,7 @@ pub fn create<'s>(
     }
     .initialize(scope, entry)
     .expect("long task slots should initialize");
-    entry
+    (entry, container)
 }
 
 fn attribution_getter<'s>(

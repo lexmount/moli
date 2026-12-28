@@ -3,8 +3,8 @@ use moli_webapi::performance::long_task;
 use super::super::performance_observer_runtime::queue_matching_performance_observers;
 use super::entries::assign_queued_performance_entry_identity;
 use super::{
-    ensure_current_window_performance, performance_clock, performance_slot_array,
-    performance_slot_value,
+    PERFORMANCE_ENTRY_NAVIGATION_ID_SLOT, ensure_current_window_performance, performance_clock,
+    performance_slot_array, performance_slot_value, set_performance_entry_slot_number,
 };
 use crate::util::{define_v8_array_data_property, set_private_value};
 
@@ -33,8 +33,16 @@ pub(crate) fn record_long_task_entry(
         return;
     };
     let start_time = performance_clock(scope, performance).relative_millis(start_monotonic_millis);
-    let entry = long_task::create(scope, performance, name, start_time, duration, attribution);
-    assign_queued_performance_entry_identity(scope, performance, entry);
+    let (entry, container) =
+        long_task::create(scope, performance, name, start_time, duration, attribution);
+    let navigation_id = assign_queued_performance_entry_identity(scope, performance, entry);
+    // The attribution belongs to this navigation but is never queued independently.
+    set_performance_entry_slot_number(
+        scope,
+        container,
+        PERFORMANCE_ENTRY_NAVIGATION_ID_SLOT,
+        navigation_id,
+    );
     let buffer =
         performance_slot_array(scope, performance, LONG_TASK_BUFFER_SLOT).unwrap_or_else(|| {
             let buffer = v8::Array::new(scope, 0);
