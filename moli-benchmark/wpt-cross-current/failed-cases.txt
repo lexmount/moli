@@ -1998,10 +1998,6 @@ editing/other/insert-br-tag-on-text-node-removal-with-non-editable-elements.html
 editing/other/inserttext-after-bold-in-font-face-monospace.html
 editing/other/paste_text_with_text_transform.html
 editing/other/restoration.html
-editing/plaintext-only/insertParagraph.html?white-space=normal
-editing/plaintext-only/insertParagraph.html?white-space=pre
-editing/plaintext-only/insertParagraph.html?white-space=pre-line
-editing/plaintext-only/insertParagraph.html?white-space=pre-wrap
 editing/run/backcolor.html
 editing/run/bold.html?1-1000
 editing/run/bold.html?1001-2000
