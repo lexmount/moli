@@ -30,22 +30,10 @@ impl PageScriptHost {
     // locked. Inspect host metadata only. Hover matching requires a
     // connected node, so there is no hover root here.
     pub(in crate::native_bridge) fn oilpan_detached_owner(&self, node: DomHandle) -> bool {
-        use crate::custom_elements::{CustomElementRegistryAssociation, CustomElementRegistryKey};
-        // Adoption can leave an ordinary node explicitly associated with
-        // the page's registry. The association records lookup order, not an
-        // upgrade candidate. Keep scoped and child registries conservative.
-        self.custom_element_registry_associations
-            .get(&node)
-            .is_some_and(|association| {
-                !matches!(
-                    association,
-                    CustomElementRegistryAssociation::Null
-                        | CustomElementRegistryAssociation::Registry(
-                            CustomElementRegistryKey::Global
-                        )
-                )
-            })
-            || self.dom_host().shadow_root_handle(node).is_some()
+        // A registry association describes the registry of a live node.
+        // It does not own that node. In particular every ordinary clone
+        // can have an explicit registry, even with the document default.
+        self.dom_host().shadow_root_handle(node).is_some()
     }
 
     // Called under the Oilpan index page lock. Never resolve a DOM
@@ -149,15 +137,16 @@ impl PageScriptHost {
             self.form_past_named_items
                 .retain(|(form, _), item| !dead.contains(*form) && !dead.contains(*item));
         }
-        // An adopted node can outlive its original Document. Remove its
-        // ordered registration independently of the factory document set.
+        // Retarget order among surviving associations matters to scoped
+        // upgrades. Remove only dead keys. Weak clearing never needs to
+        // inspect a dead payload or touch a registry's JS wrapper.
         let associations = &mut self.custom_element_registry_associations;
         if !associations.is_empty() {
-            if associations.capacity() <= dead.len() {
-                associations.retain(|&node, _| !dead.contains(node));
+            if associations.len() <= dead.len() {
+                associations.retain_with_order(|&node, _| !dead.contains(node));
             } else {
-                for id in dead.ids() {
-                    associations.remove(&id);
+                for node in dead.ids() {
+                    associations.remove(&node);
                 }
             }
             if associations.capacity() > 1024 && associations.len() < associations.capacity() / 4 {
