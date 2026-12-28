@@ -160,6 +160,7 @@ fn parses_explicit_fetch_command_with_compatibility_flags() {
                 document_start_script: Vec::new(),
                 document_start_script_file: Vec::new(),
                 block_private_networks: false,
+                allow_private_hosts: vec![],
                 block_host_file_access: false,
                 block_cidrs: None,
                 log_level: Some(LogLevel::Info),
@@ -1769,6 +1770,52 @@ fn app_config_rejects_prefixed_http_host_resolve_entries() {
             "{error:#}"
         );
     }
+}
+
+#[test]
+fn app_config_parses_exact_private_hosts_for_fetch_and_serve() {
+    for command in ["serve", "fetch"] {
+        let mut args = vec!["moli", command];
+        if command == "fetch" {
+            args.push("http://localhost/");
+        }
+        args.extend([
+            "--block-private-networks",
+            "--allow-private-host",
+            "LOCALHOST,127.0.0.1",
+            "--allow-private-host",
+            "[::1]",
+        ]);
+        let config = AppConfig::from_cli(&Cli::try_parse_from(args).unwrap()).unwrap();
+        let hosts: Vec<_> = config
+            .browser
+            .fetch()
+            .allowed_private_hosts()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(hosts, ["localhost", "127.0.0.1", "[::1]"]);
+    }
+    for name in [
+        "*.test",
+        "localhost,",
+        "localhost:80",
+        "http://localhost",
+        "u@host",
+        "x%2etest",
+    ] {
+        let cli = Cli::try_parse_from([
+            "moli",
+            "serve",
+            "--block-private-networks",
+            "--allow-private-host",
+            name,
+        ])
+        .unwrap();
+        assert!(AppConfig::from_cli(&cli).is_err(), "{name}");
+    }
+    let cli = Cli::try_parse_from(["moli", "serve", "--allow-private-host", "localhost"]).unwrap();
+    assert!(AppConfig::from_cli(&cli).is_err());
 }
 
 #[test]

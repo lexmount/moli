@@ -767,6 +767,15 @@ pub struct CommonArgs {
     )]
     pub block_private_networks: bool,
 
+    /// Allow private addresses for these exact hosts with --block-private-networks.
+    /// Repeat or separate hosts with commas. Explicit --block-cidrs still apply.
+    #[arg(
+        long = "allow-private-host",
+        value_delimiter = ',',
+        value_name = "HOST"
+    )]
+    pub allow_private_hosts: Vec<String>,
+
     /// Block file URLs and automation-selected host paths.
     /// Also enabled by MOLI_BLOCK_HOST_FILE_ACCESS=1.
     #[arg(long)]

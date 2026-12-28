@@ -1,4 +1,7 @@
-use std::net::{IpAddr, Ipv4Addr};
+use std::{
+    net::{IpAddr, Ipv4Addr},
+    sync::Arc,
+};
 
 use anyhow::{Result, bail};
 use cidr::AnyIpCidr;
@@ -13,6 +16,7 @@ use cidr::AnyIpCidr;
 pub struct NetworkAddressPolicy {
     block_private_networks: bool,
     block_cidrs: Vec<AnyIpCidr>,
+    allowed_private_hosts: Arc<[url::Host]>,
 }
 
 impl NetworkAddressPolicy {
@@ -20,7 +24,23 @@ impl NetworkAddressPolicy {
         Self {
             block_private_networks,
             block_cidrs,
+            allowed_private_hosts: Arc::default(),
         }
+    }
+
+    pub fn with_allowed_private_hosts(mut self, hosts: Arc<[url::Host]>) -> Self {
+        self.allowed_private_hosts = hosts;
+        self
+    }
+
+    // The target is the URL of this hop, including for deferred DNS. An
+    // exception for one hostname never follows its addresses to another host.
+    fn allows_private_host(&self, target: &str) -> bool {
+        !self.allowed_private_hosts.is_empty()
+            && url::Url::parse(target).is_ok_and(|url| {
+                url.host()
+                    .is_some_and(|host| self.allowed_private_hosts.contains(&host.to_owned()))
+            })
     }
 
     pub fn is_enforced(&self) -> bool {
@@ -37,7 +57,10 @@ impl NetworkAddressPolicy {
     pub fn check_address(&self, address: IpAddr, target: &str) -> Result<()> {
         let embedded = embedded_ipv4(address).map(IpAddr::V4);
         let candidates = [Some(address), embedded].into_iter().flatten();
-        if self.block_private_networks && candidates.clone().any(is_private_or_internal_ip) {
+        if self.block_private_networks
+            && candidates.clone().any(is_private_or_internal_ip)
+            && !self.allows_private_host(target)
+        {
             bail!("blocked private network address `{address}` for `{target}`");
         }
         if let Some(cidr) = self
@@ -103,6 +126,44 @@ fn is_private_or_internal_ip(ip: IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_host_exceptions_are_exact_and_cannot_override_cidrs() {
+        let hosts: Arc<[url::Host]> = ["MOCK.test", "127.0.0.1", "[::1]"]
+            .map(|name| url::Host::parse(name).unwrap())
+            .into();
+        let policy = NetworkAddressPolicy::new(true, vec!["10.0.0.0/8".parse().unwrap()])
+            .with_allowed_private_hosts(hosts);
+        let local = "127.0.0.1".parse().unwrap();
+        for url in [
+            "http://mock.test:18080/",
+            "ws://127.0.0.1/",
+            "https://[::1]/",
+        ] {
+            let address = if url.contains("[::1]") {
+                "::1".parse().unwrap()
+            } else {
+                local
+            };
+            policy.check_address(address, url).unwrap();
+        }
+        for url in [
+            "http://sub.mock.test/",
+            "http://mock.test@other.test/",
+            "http://127.0.0.2/",
+            "mock.test",
+        ] {
+            assert!(policy.check_address(local, url).is_err(), "{url}");
+        }
+        assert!(
+            policy
+                .check_addresses(
+                    &[local, "::ffff:10.0.0.1".parse().unwrap()],
+                    "wss://mock.test/"
+                )
+                .is_err()
+        );
+    }
 
     #[test]
     fn private_policy_rejects_ipv4_mapped_loopback() {
