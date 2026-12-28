@@ -24,7 +24,7 @@ pub(in crate::native_bridge::context_host) struct ChildInitialEmptyDocumentIniti
 }
 
 impl PageScriptHost {
-    pub(in crate::native_bridge::context_host) fn initial_child_about_blank_policy_container_from_parent(
+    pub(in crate::native_bridge::context_host) fn inherited_child_policy_container(
         &self,
         handle: DomHandle,
     ) -> DocumentPolicyContainer {

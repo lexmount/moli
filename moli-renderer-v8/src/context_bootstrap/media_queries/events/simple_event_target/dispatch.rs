@@ -172,6 +172,31 @@ fn dispatch_resolved_event<'s>(
     result
 }
 
+/// A Window can be the last ancestor on a DOM path while retaining a
+/// simple listener registry. The DOM dispatcher owns the event and its flags.
+pub(crate) fn invoke_simple_event_target_phase<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    event_type: &str,
+    event: v8::Local<'s, v8::Object>,
+    capture: bool,
+) {
+    if let Some(target) = resolve_event_target(scope, receiver)
+        && let Some(registry) =
+            SimpleEventListenerRegistry::from_owner(scope, target.listener_owner)
+    {
+        invoke_simple_event_listeners(
+            scope,
+            target.dispatch_target,
+            registry,
+            event_type,
+            event,
+            Some(capture),
+            None,
+        );
+    }
+}
+
 fn invoke_simple_event_listeners<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,

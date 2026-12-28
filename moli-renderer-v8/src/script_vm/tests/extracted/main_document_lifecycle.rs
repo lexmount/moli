@@ -658,17 +658,15 @@ fn main_document_open_preserves_accepted_csp_report_but_rejects_stale_owner_reus
         accepted
     );
 
-    let fields =
-        crate::content_security_policy::ContentSecurityPolicyViolationEventFields::from(&violation);
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, host_ptr| {
         crate::network_host::send_content_security_policy_reports_for_window(
             scope,
             unsafe { &mut *host_ptr },
-            before_owner,
-            None,
-            &fields,
-            &violation.report_uri_endpoints,
-            &violation.report_to_endpoints,
+            crate::native_bridge::WindowDocumentTaskTarget::new(
+                crate::native_bridge::WindowDocumentOwner::Frame(before_owner),
+                crate::native_bridge::OwnerDispatchScope::Top,
+            ),
+            &violation,
         );
         Ok(())
     })
@@ -736,7 +734,10 @@ async fn main_document_replacement_preserves_queued_service_worker_lifecycle() {
         .into_iter()
         .next()
         .expect("pending main service worker register");
-    assert_eq!(register_owner.document_owner(), Some(retired_owner));
+    assert_eq!(
+        register_owner.owner().frame_document_owner(),
+        Some(retired_owner)
+    );
     let registration_scope = url::Url::parse("https://service-worker-main-rebind.test/").unwrap();
     let registration_snapshot =
         crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot::active_for_binding_test(
@@ -746,7 +747,7 @@ async fn main_document_replacement_preserves_queued_service_worker_lifecycle() {
     vm.current_service_worker_task_sender_for_test()
         .send_service_worker_registration(crate::types::ServiceWorkerRegistrationCompletion {
             request_id,
-            document_owner: register_owner.window_document_owner(),
+            document_owner: register_owner.owner(),
             result: crate::types::ServiceWorkerRegistrationResult::Register(Ok(
                 crate::service_worker_runtime::ServiceWorkerRegistrationObjectInfo::for_binding_test(registration_snapshot.clone()),
             )),
@@ -777,7 +778,7 @@ async fn main_document_replacement_preserves_queued_service_worker_lifecycle() {
     vm.current_service_worker_task_sender_for_test()
         .send_service_worker_lifecycle(crate::types::ServiceWorkerLifecycleNotification {
             window: vm
-                .service_worker_subscription_for_test(register_owner.window_document_owner())
+                .service_worker_subscription_for_test(register_owner.owner())
                 .unwrap(),
             storage_key,
             change: crate::types::ServiceWorkerRegistrationChange {

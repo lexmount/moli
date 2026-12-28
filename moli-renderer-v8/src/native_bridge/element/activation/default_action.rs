@@ -920,6 +920,7 @@ pub(crate) fn dispatched_click_activation_target(
             }
             EventTargetHandle::Window
             | EventTargetHandle::ChildWindow(_)
+            | EventTargetHandle::PopupWindow(_)
             | EventTargetHandle::Node(_) => None,
         })
 }
@@ -1799,7 +1800,7 @@ fn anchor_download_activation(
         .browser_context_runtime()
         .has_desktop_download_receiver();
     let navigation_initiator = if desktop && matches!(url.scheme(), "http" | "https") {
-        super::targets::hyperlink_download_initiator(scope, runtime_ptr, handle)
+        super::targets::hyperlink_download_initiator(runtime, handle)
     } else {
         None
     };

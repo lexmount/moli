@@ -56,10 +56,7 @@ pub(crate) fn element_has_inline_css_lifecycle(
     let Some(attribute) = runtime.dom_host().dom().find_attribute(handle, "style") else {
         return false;
     };
-    if attribute
-        .cssom_style()
-        .is_some_and(|style| style.is_cssom_authored())
-    {
+    if attribute.style_is_blocked() || attribute.style_is_cssom_authored() {
         return runtime
             .element_inline_style_declaration_state(handle)
             .is_some_and(|style| {

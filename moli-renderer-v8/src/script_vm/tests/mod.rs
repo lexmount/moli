@@ -528,7 +528,7 @@ fn register_pending_window_fetch_with_connect_policy_for_test(
         v8::Global::new(scope, resolver),
         crate::context_bootstrap::FetchResourceTiming::capture(scope, &(&document_url).into()),
         keepalive,
-        crate::document_runtime::DocumentConnectPolicySnapshot::from_policy_container(&policy),
+        crate::document_runtime::DocumentConnectPolicySnapshot::from_policy_container(&policy, []),
         csp_report_context,
         Some(cancel_handle.clone()),
         moli_fetch::RequestCredentialsMode::SameOrigin,

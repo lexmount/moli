@@ -36,12 +36,16 @@ impl ChildWindowEventTarget {
 pub(crate) enum EventTargetHandle {
     Window,
     ChildWindow(ChildWindowEventTarget),
+    PopupWindow(crate::native_bridge::LightweightPopupDocumentOwner),
     Node(NativeNodeId),
 }
 
 impl EventTargetHandle {
     pub(crate) fn is_window(self) -> bool {
-        matches!(self, Self::Window | Self::ChildWindow(_))
+        matches!(
+            self,
+            Self::Window | Self::ChildWindow(_) | Self::PopupWindow(_)
+        )
     }
 }
 

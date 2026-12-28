@@ -1,5 +1,3 @@
-use crate::content_security_policy::ContentSecurityPolicy;
-
 use super::*;
 
 pub(crate) struct ScriptVmCapturedDocumentEnvironment {
@@ -165,13 +163,6 @@ impl ScriptVm {
             }
             Ok(())
         });
-    }
-
-    pub(crate) fn document_content_security_policies(&self) -> Vec<ContentSecurityPolicy> {
-        self._context_host
-            .borrow()
-            .document_content_security_policies()
-            .to_vec()
     }
 
     pub(crate) fn set_stored_document_start_scripts(&mut self, scripts: &[DocumentStartScript]) {

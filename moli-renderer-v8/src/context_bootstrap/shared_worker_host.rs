@@ -6,8 +6,7 @@ use super::{
     CHILD_BROWSING_CONTEXT_HANDLE_SLOT, MessagePortRealmBinding,
     ensure_message_port_wrapper_for_id_in_realm,
     navigation_serialize::{
-        current_document_content_security_policies, current_document_referrer_policy,
-        document_referrer_policy_for_native_document,
+        current_document_referrer_policy, document_referrer_policy_for_native_document,
     },
     shared::SIMPLE_EVENT_TARGET_LISTENERS_SLOT,
     simple_object_event_set_handler,
@@ -341,12 +340,9 @@ fn shared_worker_constructor_context(
     SharedWorkerConstructorContext,
     *mut crate::native_bridge::PageScriptHost,
 )> {
-    let (current_context_document_referrer_policy, document_meta_content_security_policies) = {
+    let current_context_document_referrer_policy = {
         let global = scope.get_current_context().global(scope);
-        (
-            current_document_referrer_policy(scope, global),
-            current_document_content_security_policies(scope, global),
-        )
+        current_document_referrer_policy(scope, global)
     };
     if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
         let host = unsafe { &mut *host_ptr };
@@ -389,18 +385,7 @@ fn shared_worker_constructor_context(
             .unwrap_or_else(|| worker_constructor_base_url(host));
         let storage_key = storage_context.storage_key().clone();
         let top_level_site = storage_key.top_level_site().to_owned();
-        let mut document_content_security_policies = if let Some(handle) = child_handle {
-            host.child_browsing_context_content_security_policies(handle)
-                .map(<[_]>::to_vec)
-                .unwrap_or_else(|| host.document_content_security_policies().to_vec())
-        } else if let Some(policies) =
-            host.active_lightweight_popup_content_security_policies(scope)
-        {
-            policies.to_vec()
-        } else {
-            host.document_content_security_policies().to_vec()
-        };
-        document_content_security_policies.extend(document_meta_content_security_policies);
+        let document_content_security_policies = host.enforced_policies_for_owner(owner_scope)?;
         let client_owner_id = child_handle
             .map(|handle| host.shared_worker_client_owner_id_for_child_context(handle))
             .unwrap_or_else(|| host.shared_worker_client_owner_id());
