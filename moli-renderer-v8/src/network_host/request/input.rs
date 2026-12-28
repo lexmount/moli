@@ -220,6 +220,9 @@ pub(crate) fn mark_request_input_body_used_for_fetch<'s>(
     let has_body = request_slot_value(scope, object, REQUEST_BODY_SLOT)
         .is_some_and(|body| !body.is_null_or_undefined());
     if has_body {
+        if let Some(stream) = crate::network_host::body_stream_object(scope, object) {
+            crate::context_bootstrap::begin_readable_stream_body_consumption(scope, stream);
+        }
         set_request_slot_bool(scope, object, REQUEST_BODY_USED_SLOT, true);
     }
 }

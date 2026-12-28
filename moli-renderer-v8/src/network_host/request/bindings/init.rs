@@ -233,8 +233,8 @@ pub(super) fn apply_request_init_overrides<'s>(
             "Request with a ReadableStream body requires duplex",
         ));
     }
-    if let Some(duplex) = parsed.duplex {
-        state.duplex = duplex;
+    if parsed.duplex.is_some() {
+        state.duplex = "half".to_owned();
     }
     if let Some(keepalive) = parsed.keepalive {
         state.keepalive = keepalive;

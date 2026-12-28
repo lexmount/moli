@@ -50,9 +50,9 @@ pub(crate) use self::async_fetch::{
 pub(crate) use self::beacon::{navigator_send_beacon_callback, send_link_audit_ping};
 pub(super) use self::bindings::install_window_network_bindings;
 pub(crate) use self::body::append_default_body_content_type;
+pub(crate) use self::body::body_stream_object;
 pub(in crate::network_host) use self::body::{
-    PreparedBodyInit, PreparedBodySource, body_init, body_stream_object,
-    readable_body_stream_unusable,
+    PreparedBodyInit, PreparedBodySource, body_init, readable_body_stream_unusable,
 };
 pub(crate) use self::body_source::consume_response_body_into_sink;
 #[cfg(test)]
@@ -140,7 +140,8 @@ pub(in crate::network_host) use self::preflight_events::CorsPreflightNetworkObse
 pub(in crate::network_host) use self::request::normalize_request_method;
 pub(crate) use self::request::request_constructor_callback;
 pub(crate) use self::request::{
-    FetchArgs, parse_fetch_init, parse_request_redirect_mode_label, request_object_credentials_mode,
+    FetchArgs, parse_fetch_init, parse_request_redirect_mode_label,
+    request_object_credentials_mode, validate_fetch_body,
 };
 pub(crate) use self::request::{FetchArgumentError, convert_fetch_arguments};
 pub(crate) use self::request::{

@@ -27,6 +27,13 @@ pub struct RequestRedirectModeWebIdl(pub RequestRedirectMode);
 #[webidl(name = "RequestPriority", parse_with = parse_request_priority_webidl)]
 pub struct RequestPriorityWebIdl(pub FetchPriorityHint);
 
+#[derive(Clone, Copy, webidl::WebIdlEnum)]
+#[webidl(name = "RequestDuplex")]
+pub enum RequestDuplexWebIdl {
+    #[webidl(token = "half")]
+    Half,
+}
+
 #[derive(webidl::WebIdlDictionary)]
 #[webidl(prefix = "RequestInit")]
 pub struct RequestInitMembers<'s> {
@@ -44,7 +51,8 @@ pub struct RequestInitMembers<'s> {
     pub referrer: Option<String>,
     pub referrer_policy: Option<String>,
     pub integrity: Option<String>,
-    pub duplex: Option<String>,
+    #[webidl(converter = "enum")]
+    pub duplex: Option<RequestDuplexWebIdl>,
     #[webidl(with = request_init_headers_member)]
     pub headers: Option<Vec<(String, String)>>,
     #[webidl(name = "credentials", converter = "enum")]
@@ -52,6 +60,8 @@ pub struct RequestInitMembers<'s> {
     #[webidl(converter = "enum")]
     pub priority: Option<RequestPriorityWebIdl>,
     pub keepalive: Option<bool>,
+    #[webidl(name = "window", with = request_init_window_member)]
+    pub window_non_null: bool,
 }
 
 impl RequestInitMembers<'_> {
@@ -76,6 +86,20 @@ impl RequestInitMembers<'_> {
         // Explicit null is an init member but does not replace an input body.
         self.body.is_some_and(|body| !body.is_null_or_undefined())
     }
+}
+
+fn request_init_window_member<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    _key: &str,
+) -> Result<bool, webidl::WebIdlError> {
+    webidl::property_result(
+        scope,
+        object,
+        "window",
+        webidl::Context::member("RequestInit", "window"),
+    )
+    .map(|value| value.is_some_and(|value| !value.is_null_or_undefined()))
 }
 
 fn request_init_signal_member<'s>(
