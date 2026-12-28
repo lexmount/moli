@@ -162,14 +162,13 @@ pub(in crate::native_bridge) fn node_query_selector_callback<'s>(
         rv.set_null();
         return;
     };
-    match unsafe { &*runtime_ptr }.query_selector(Some(handle), &parsed.selectors) {
-        Ok(handle) => set_wrapped_handle_or_null_for_receiver(
-            scope,
-            &mut rv,
-            runtime_ptr,
-            args.this(),
-            handle,
-        ),
+    match unsafe { &*runtime_ptr }.query_selector_result(
+        scope,
+        args.this(),
+        handle,
+        &parsed.selectors,
+    ) {
+        Ok(node) => node.set(scope, &mut rv, runtime_ptr, args.this()),
         Err(error) => throw_native_selector_error_for_selector(scope, &parsed.selectors, &error),
     }
 }

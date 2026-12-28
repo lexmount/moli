@@ -458,7 +458,7 @@ pub(super) enum RelatedNode<'s> {
 }
 
 impl<'s> RelatedNode<'s> {
-    fn set(
+    pub(super) fn set(
         self,
         scope: &mut v8::PinScope<'s, '_>,
         rv: &mut v8::ReturnValue<'_, v8::Value>,
@@ -467,7 +467,7 @@ impl<'s> RelatedNode<'s> {
     ) {
         match self {
             Self::Null => rv.set_null(),
-            // read_related_node has already excluded foreign aliases.
+            // The direct path has already excluded foreign aliases.
             Self::Wrapper(live) => rv.set(live.into()),
             Self::Handle(id) => {
                 set_wrapped_handle_or_null_for_receiver(scope, rv, runtime_ptr, receiver, Some(id))

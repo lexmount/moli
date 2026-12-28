@@ -285,6 +285,61 @@ impl Matches {
 }
 
 impl PageScriptHost {
+    /// querySelector has the same member identity rules as a static query,
+    /// but its match is consumed immediately, without constructing a list.
+    /// The caller resolves the receiver again after DOMString conversion.
+    pub(in crate::native_bridge) fn query_selector_result<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        receiver: v8::Local<'s, v8::Object>,
+        root: DomHandle,
+        selector: &str,
+    ) -> Result<RelatedNode<'s>, moli_selector::SelectorError> {
+        enum Hit {
+            Member(UnsafePtr<HeapNode>),
+            Handle(DomHandle),
+        }
+
+        let context = scope.get_current_context();
+        if self.is_primary_view_realm(scope, context)
+            && let Some(graph) = &self.bridge.identity.oilpan
+            && let Some((runtime, realm, owner)) = Self::inline_node_target(scope, receiver, true)
+            && std::ptr::eq(runtime, self)
+            && realm == context
+            // SAFETY: This exact Local traces the active graph's bound node.
+            && unsafe { owner.as_ref() }.id.get() == Some(root)
+        {
+            let hit = self.map_query_selector(Some(root), selector, |match_node| {
+                if let Some(node) = match_node.traced::<HeapNode>()
+                    // SAFETY: Only light-tree descendants can match. The
+                    // receiver Local retains this path through publication.
+                    && let Some(member) = unsafe { node.incoming() }
+                {
+                    return Hit::Member(member);
+                }
+                Hit::Handle(match_node.id())
+            })?;
+            // No selector or native payload borrow survives into allocation.
+            return Ok(match hit {
+                None => RelatedNode::Null,
+                Some(Hit::Handle(id)) => RelatedNode::Handle(id),
+                Some(Hit::Member(member)) => graph
+                    .member_wrapper(scope, context, self, &member)
+                    .filter(|wrapper| wrapper.get_creation_context(scope) == Some(context))
+                    .map_or_else(
+                        || RelatedNode::Handle(graph.export_handle(&member)),
+                        RelatedNode::Wrapper,
+                    ),
+            });
+        }
+
+        // Preserve receiver-realm wrapping and private pairings for isolated
+        // worlds, retained documents, proxies and cross-Page adoption.
+        Ok(self
+            .query_selector(Some(root), selector)?
+            .map_or(RelatedNode::Null, RelatedNode::Handle))
+    }
+
     pub(in crate::native_bridge) fn can_trace_static_query(
         &self,
         scope: &mut v8::PinScope<'_, '_>,

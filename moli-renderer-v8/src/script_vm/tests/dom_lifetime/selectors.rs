@@ -55,3 +55,69 @@ fn oilpan_compound_selectors_do_not_publish_ids_for_traversal_or_matching() {
     );
     assert!(counts(&vm).2 > initial.2);
 }
+
+#[test]
+fn oilpan_query_selector_keeps_the_first_match_unissued_until_native_use() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"globalThis.box = document.createElement("div");
+        box.innerHTML = "<output>1</output><article><span>ab</span><span>cd</span></article>";
+        void 0"#,
+    )
+    .unwrap();
+    let counts = |vm: &ScriptVm| vm._context_host.borrow().oilpan_number_counts_for_test();
+    let initial = counts(&vm);
+    assert!(initial.1 >= 4);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                globalThis.head = box.querySelector("output");
+                globalThis.span = box.querySelector("span");
+                if (box.querySelector("i") !== null) return "miss";
+                if (head.textContent !== "1" || span.textContent !== "ab") return "text";
+                if (head !== box.querySelector("*") || span !== box.querySelectorAll("span")[0])
+                    return "identity";
+                head.note = 29;
+                span.note = 42;
+                return "ok";
+            })()"#
+        )
+        .unwrap(),
+        "ok"
+    );
+    assert_eq!(counts(&vm), initial);
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"box.querySelector("output").note === 29 &&
+            box.querySelector("span").note === 42 && span === box.querySelector("span")"#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(counts(&vm), initial);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                const next = box.querySelector({toString() {
+                    span.remove();
+                    return "span";
+                }});
+                if (next === span || next.textContent !== "cd" || span.parentNode !== null)
+                    return "conversion";
+                const other = document.implementation.createHTMLDocument("");
+                const retained = box.querySelector({toString() {
+                    other.body.appendChild(box);
+                    return "output";
+                }});
+                if (retained !== head || retained.note !== 29 ||
+                    retained.ownerDocument !== other) return "adoption";
+                try { box.querySelector("["); }
+                catch (e) { return e.name === "SyntaxError" ? "ok" : e.name; }
+                return "syntax";
+            })()"#
+        )
+        .unwrap(),
+        "ok"
+    );
+}

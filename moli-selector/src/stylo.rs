@@ -155,12 +155,20 @@ impl<'a> DomQuery<'a> {
         root: NodeId,
         selector: &str,
     ) -> Result<Option<NodeId>, SelectorError> {
+        Ok(self.first_match(root, selector)?.map(NodeRef::id))
+    }
+
+    pub(super) fn first_match<'q>(
+        &'q self,
+        root: NodeId,
+        selector: &'q str,
+    ) -> Result<Option<NodeRef<'q>>, SelectorError> {
         if let Some(mut matches) = self.type_matches(root, selector) {
-            return Ok(matches.next().map(NodeRef::id));
+            return Ok(matches.next());
         }
         let mut first = None;
         self.query::<QueryFirst>(root, selector, &mut first)?;
-        Ok(first.map(QueryElement::handle))
+        Ok(first.map(QueryElement::position))
     }
 
     pub(super) fn query_selector_all(
