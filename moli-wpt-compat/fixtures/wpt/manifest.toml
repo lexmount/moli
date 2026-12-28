@@ -2181,7 +2181,7 @@ wait_until = "load"
 timeout_ms = 5000
 suite = "smoke"
 tags = ["fileapi", "drag-and-drop", "datatransfer", "file"]
-notes = "Manual compat port for DataTransferItemList mutation methods: add() rejects duplicate string item types with NotSupportedError while still allowing files of the same MIME type, add()/item()/remove() apply WebIDL conversion, remove() compacts indexed wrappers and synchronizes files/types, and clear() removes both file and string items and updates DataTransfer surface state."
+notes = "Manual compat port for DataTransferItemList mutation methods: add() rejects duplicate string item types with NotSupportedError while still allowing files of the same MIME type, add() and remove() apply WebIDL conversion, the anonymous indexed getter exposes read-only items, remove() compacts indexed wrappers and synchronizes files/types, and clear() removes both file and string items and updates DataTransfer surface state."
 
 [[test]]
 id = "data-transfer-entry-basic"

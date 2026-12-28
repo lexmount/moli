@@ -1,4 +1,4 @@
-//! Web IDL read-only indexed properties shared by live CSSOM lists.
+//! Web IDL read-only indexed properties shared by live lists.
 use moli_webapi_declare::DataPropertyDescriptorDeclaration;
 
 pub(super) trait IndexedList {
@@ -30,7 +30,7 @@ pub(super) fn new_object<'s, L: IndexedList>(
     configure::<L>(template);
     template
         .new_instance(scope)
-        .expect("CSSOM list should instantiate")
+        .expect("indexed list should instantiate")
 }
 
 fn indexed_getter<'s, L: IndexedList>(

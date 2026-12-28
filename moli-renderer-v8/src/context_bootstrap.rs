@@ -66,6 +66,7 @@ pub(crate) use self::idle_detection::{
     apply_idle_override_to_current_context, retire_idle_detectors_in_current_context,
 };
 mod indexed_db;
+mod indexed_list;
 #[cfg(test)]
 pub(crate) use exposed_interfaces::{
     interface_materialization_count as lazy_constructor_materialization_count,
