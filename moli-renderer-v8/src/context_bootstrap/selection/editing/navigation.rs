@@ -15,6 +15,8 @@ use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot as Boundary
 use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
 use crate::word_movement::WordRun;
 use icu_segmenter::GraphemeClusterSegmenter;
+use style::properties::generated::longhands::direction::computed_value::T as Direction;
+use unicode_bidi::{Level, utf16::ParagraphBidiInfo};
 use unicode_segmentation::UnicodeSegmentation;
 
 // A hit on an empty editor descendant has no text fragment and therefore
@@ -86,6 +88,7 @@ pub(crate) fn keyboard_editing_caret(
 
 pub(in crate::context_bootstrap) enum SelectionStep {
     Character,
+    VisualCharacter,
     Word,
     HardLine,
     HardLineBoundary,
@@ -101,6 +104,9 @@ pub(in crate::context_bootstrap) fn selection_step_target(
 ) -> Option<Boundary> {
     let movement = match step {
         SelectionStep::Character => Walk::Step,
+        SelectionStep::VisualCharacter => {
+            return visual_character(runtime, root, point, forward).filter(|&next| next != point);
+        }
         SelectionStep::Word => Walk::Word,
         SelectionStep::HardLine => return adjacent_hard_line(runtime, root, point, forward),
         SelectionStep::HardLineBoundary => {
@@ -118,6 +124,64 @@ pub(in crate::context_bootstrap) fn selection_step_target(
     };
     let next = walk_line(runtime, root, point, forward, movement)?;
     (next != point).then_some(next)
+}
+
+#[derive(Default)]
+struct BidiLine {
+    text: Vec<u16>,
+    // One UTF-16 index per visible grapheme or atomic inline.
+    starts: Vec<usize>,
+}
+
+fn visual_character(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    point: Boundary,
+    right: bool,
+) -> Option<Boundary> {
+    let mut column = 0;
+    let start = walk_line(runtime, host, point, false, Walk::Measure(&mut column))?;
+    let mut line = BidiLine::default();
+    walk_line(runtime, host, start, true, Walk::Bidi(&mut line))?;
+    let block = editing_block(runtime, host, point.container);
+    let base = ComputedStyleRead::new(runtime, block)
+        .computed_values()
+        .map(|style| match style.clone_direction() {
+            Direction::Ltr => Level::ltr(),
+            Direction::Rtl => Level::rtl(),
+        });
+    let bidi = ParagraphBidiInfo::new(&line.text, base);
+    if !bidi.has_rtl() || line.starts.is_empty() {
+        return walk_line(runtime, host, point, right, Walk::Step);
+    }
+
+    // Reorder caret stops, not UTF-16 units. At a run boundary the primary
+    // caret belongs to the less deeply embedded run. Both outer stops follow
+    // the outermost resolved run, including a whole line opposite to its block.
+    let levels = bidi.reordered_levels(0..line.text.len());
+    let outer = *levels.iter().min()?;
+    let mut stops = Vec::with_capacity(line.starts.len() + 1);
+    stops.push(outer);
+    for pair in line.starts.windows(2) {
+        stops.push(levels[pair[0]].min(levels[pair[1]]));
+    }
+    stops.push(outer);
+    let order = ParagraphBidiInfo::reorder_visual(&stops);
+    let position = order.iter().position(|&stop| stop == column)?;
+    let target = position
+        .checked_add_signed(if right { 1 } else { -1 })
+        .and_then(|i| order.get(i));
+    let Some(&target) = target else {
+        // Let the normal character walk cross a hard break.
+        return walk_line(runtime, host, point, right != outer.is_rtl(), Walk::Step);
+    };
+    if target.abs_diff(column) == 1 {
+        return walk_line(runtime, host, point, target > column, Walk::Step);
+    }
+    if target == 0 {
+        return Some(start);
+    }
+    walk_line(runtime, host, start, true, Walk::ToColumn(target))
 }
 
 // A line can span several text nodes or contain only a placeholder BR.
@@ -160,10 +224,15 @@ enum Walk<'a> {
     Edge,
     ExtendToParagraphBoundary,
     Measure(&'a mut usize),
+    Bidi(&'a mut BidiLine),
     ToColumn(usize),
 }
 
 impl Walk<'_> {
+    fn tracks_columns(&self) -> bool {
+        matches!(self, Self::Measure(_) | Self::ToColumn(_) | Self::Bidi(_))
+    }
+
     // All offsets returned to the DOM are UTF-16 offsets.
     fn text_column(
         &mut self,
@@ -172,33 +241,41 @@ impl Walk<'_> {
         to: u32,
         collapse: ComputedWhiteSpaceCollapseKind,
     ) -> Option<u32> {
-        if !matches!(self, Self::Measure(_) | Self::ToColumn(_)) {
+        if !self.tracks_columns() {
             return None;
         }
         let start = from.min(to) as usize;
         let end = from.max(to) as usize;
         let text = &units[start..end];
         let mut previous_space = false;
-        let boundaries = GraphemeClusterSegmenter::new()
-            .segment_utf16(text)
-            .skip(1)
-            .filter(|&offset| {
-                let space = collapses_white_space(collapse, text[offset - 1]);
-                let visible = !space || !previous_space;
-                previous_space = space;
-                visible
-            });
-        match self {
-            Self::Measure(count) => **count += boundaries.count(),
-            Self::ToColumn(left) => {
-                for offset in boundaries {
+        let mut previous = 0;
+        for offset in GraphemeClusterSegmenter::new().segment_utf16(text).skip(1) {
+            let from = previous;
+            previous = offset;
+            let space = collapses_white_space(collapse, text[offset - 1]);
+            let visible = !space || !previous_space;
+            previous_space = space;
+            if !visible {
+                continue;
+            }
+            match self {
+                Self::Measure(count) => **count += 1,
+                Self::Bidi(line) => {
+                    line.starts.push(line.text.len());
+                    if space {
+                        line.text.push(b' ' as u16);
+                    } else {
+                        line.text.extend_from_slice(&text[from..offset]);
+                    }
+                }
+                Self::ToColumn(left) => {
                     *left -= 1;
                     if *left == 0 {
                         return Some((start + offset) as u32);
                     }
                 }
+                _ => {}
             }
-            _ => {}
         }
         None
     }
@@ -236,7 +313,7 @@ fn walk_line(
                 let edge = if forward { units.len() as u32 } else { 0 };
                 if !hard_break
                     && offset != edge
-                    && matches!(movement, Walk::Measure(_) | Walk::ToColumn(_))
+                    && movement.tracks_columns()
                     && adjacent_inline_content(runtime, node, forward)
                 {
                     offset = edge;
@@ -380,6 +457,10 @@ fn walk_line(
                 }
                 match &mut movement {
                     Walk::Measure(count) => **count += 1,
+                    Walk::Bidi(line) => {
+                        line.starts.push(line.text.len());
+                        line.text.push(0xfffc);
+                    }
                     Walk::ToColumn(left) => {
                         *left -= 1;
                         if *left == 0 {

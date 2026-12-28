@@ -16,6 +16,7 @@ pub(super) fn selection_modify_target<'s>(
     granularity: &str,
     extend: bool,
 ) -> Option<(v8::Local<'s, v8::Object>, u32)> {
+    let visual = matches!(direction, "left" | "right");
     let direction = normalized_modify_direction(direction)?;
     let host_ptr = context_host_ptr_from_global_bridge(scope)?;
     let handle = callback_value_dom_handle(scope, node.into())?;
@@ -24,6 +25,7 @@ pub(super) fn selection_modify_target<'s>(
     // Paragraph movement uses hard breaks in either a document or an
     // editing host. Editors also use these stops for line navigation.
     let step = match granularity {
+        "character" if visual => Some(SelectionStep::VisualCharacter),
         "character" => Some(SelectionStep::Character),
         "word" => Some(SelectionStep::Word),
         "paragraph" => Some(SelectionStep::HardLine),

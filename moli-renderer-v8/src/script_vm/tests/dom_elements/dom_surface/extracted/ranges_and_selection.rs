@@ -1388,6 +1388,49 @@ fn selection_modify_steps_over_visible_characters_across_inline_boundaries() {
 }
 
 #[test]
+fn selection_modify_visual_characters_follow_bidi_runs_and_keep_the_logical_anchor() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-modify-bidi.test/",
+        "<!doctype html><div dir=ltr></div><p dir=auto>אבג abc</p>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  host.innerHTML = "<span>a </span><b>א\u05b7😊ב</b> z";
+  const a = host.firstChild.firstChild;
+  const b = host.children[1].firstChild;
+  const s = getSelection();
+  const out = [];
+  const step = (alter, direction) => {
+    s.modify(alter, direction, "character");
+    out.push(s.focusNode.parentNode.localName + s.focusOffset);
+  };
+  s.collapse(a, 2);
+  step("extend", "right");
+  step("extend", "right");
+  out.push(s.anchorNode === a && s.anchorOffset === 2 && s.toString() === "א\u05b7");
+  step("extend", "left");
+  step("extend", "left");
+  out.push(s.isCollapsed);
+  s.collapse(b, 2);
+  step("move", "forward");
+  step("move", "right");
+  s.collapse(document.querySelector("p").firstChild, 6);
+  step("move", "right");
+  step("move", "right");
+  step("move", "left");
+  step("move", "left");
+  return out.join(" ");
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "b4 b2 true b4 span2 true b4 b2 p4 p3 p4 p6");
+}
+
+#[test]
 fn selection_modify_skips_contenteditable_false_islands() {
     let mut vm = new_storage_test_vm("https://selection-modify-non-editable.test/");
 

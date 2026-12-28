@@ -161,6 +161,7 @@ strum = { version = "0.28.0", features = ["derive"] }
 # I/O drivers and leak an eventpoll/eventfd pair per closed target on Linux.
 tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1.41"
+unicode-bidi = "0.3.18"
 unicode-normalization = { version = "0.1.25", optional = true }
 unicode-segmentation = "1.13.2"
 url = "2.5.7"
