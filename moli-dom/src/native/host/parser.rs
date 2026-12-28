@@ -106,6 +106,68 @@ impl ParserFragment<'_> {
         true
     }
 
+    /// Build the initial light children of an empty, standalone HTML
+    /// element. The parser validates the complete ordinary grammar first.
+    /// Without observers, breakpoints, custom reactions, attributes or
+    /// shadow distribution no consumer needs an array of inserted IDs.
+    /// A rejected precondition leaves the parent untouched.
+    pub fn build_initial_contents(
+        host: &mut DomHost,
+        root: DomHandle,
+        build: impl FnOnce(&mut ParserFragment<'_>),
+    ) -> Option<DomMutationEffects> {
+        let document = host.document_handle();
+        if host.mutation_records_enabled() || host.has_shadow_roots() {
+            return None;
+        }
+        let cursor = host.dom.node_ref(root)?;
+        let node = cursor.value();
+        let element = node.as_element()?;
+        if node.owner_document() != Some(document)
+            || node.is_connected()
+            || node.flags().in_document_tree()
+            || cursor.parent().is_some()
+            || cursor.first_child().is_some()
+            || element.custom_element_is_name().is_some()
+            || host
+                .dom
+                .stylesheet_candidate_registries
+                .tree_scope_for_ref(cursor)
+                .is_some()
+            || !cursor
+                .owner_document()?
+                .value()
+                .as_document()?
+                .is_html_document()
+        {
+            return None;
+        }
+        let owner = host.dom.edit_owner()?;
+        let first = host.dom.len();
+        let mut children = ParsedFragmentChildren::default();
+        let mut build = Some(build);
+        owner.build_fragment(root, &mut |cursor| {
+            let build = build.take().expect("one initial construction");
+            build(&mut ParserFragment {
+                host,
+                document,
+                cursor: InsertionPoint::Traced {
+                    cursor,
+                    root,
+                    first,
+                },
+                children: &mut children,
+            });
+        });
+        debug_assert!(build.is_none());
+        debug_assert!(children.node_count > 0);
+        debug_assert!(!children.has_ids && !children.has_nonce && !children.has_style);
+        // Every new descendant already has the right owner and tree state.
+        // The existing parent is the only pre-existing layout input.
+        host.record_mutation(MutationScope::QueryState, [root]);
+        Some(DomMutationEffects::initial_contents(root))
+    }
+
     /// Capture only owned values while a test still has an open element.
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]

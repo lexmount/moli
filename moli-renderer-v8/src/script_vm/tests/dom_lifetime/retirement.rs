@@ -404,7 +404,7 @@ fn oilpan_snapshot_never_reanimates_unissued_text_after_gc_before_reap() {
     )
     .unwrap();
     let (high, pending, late) = vm._context_host.borrow().oilpan_number_counts_for_test();
-    assert_eq!(pending, 128 * 6);
+    assert_eq!(pending, 128 * 6 * 2);
     vm.eval("batch = null").unwrap();
     vm.renderer_document_isolate
         .with_renderer_document_isolate_mut(|isolate| {
@@ -425,11 +425,13 @@ fn oilpan_snapshot_never_reanimates_unissued_text_after_gc_before_reap() {
         let dom = host.dom_host().dom();
         let live = dom.nodes().len();
         let visible = crate::script_vm::moli_dom_memory_counters(&host);
-        let survivors = visible.text_node_count - before.text_node_count;
+        let text = visible.text_node_count - before.text_node_count;
+        // A span and its text now share one unnumbered branch.
+        let survivors = text * 2;
         let bytes = visible.text_bytes - before.text_bytes;
         assert_eq!(visible.node_count, live);
         assert!(survivors < pending);
-        assert_eq!(bytes, survivors * 7);
+        assert_eq!(bytes, text * 7);
         assert_eq!(dom.len(), high);
         assert_eq!(dom.indexed_nodes().count() + survivors, live);
         assert_eq!(dom.len(), high);
@@ -643,7 +645,7 @@ fn oilpan_unobserved_text_materializes_at_splice_and_callback_boundaries() {
     )
     .unwrap();
     let counts = vm._context_host.borrow().oilpan_number_counts_for_test();
-    assert_eq!(counts.1, 3);
+    assert_eq!(counts.1, 6);
     assert_eq!(
         vm.eval(
             r#"(() => {
@@ -683,7 +685,7 @@ fn oilpan_unobserved_text_materializes_at_splice_and_callback_boundaries() {
     );
     assert_eq!(
         vm._context_host.borrow().oilpan_number_counts_for_test().2,
-        counts.2 + 3
+        counts.2 + 6
     );
 }
 
@@ -701,7 +703,7 @@ fn oilpan_memory_inspection_counts_each_unissued_leaf_without_publishing_or_pinn
     )
     .unwrap();
     let counters = vm._context_host.borrow().oilpan_number_counts_for_test();
-    assert_eq!(counters.1, 257);
+    assert_eq!(counters.1, 257 * 2);
     for _ in 0..2 {
         let reading = vm.moli_memory_counters().dom;
         let host = vm._context_host.borrow();
@@ -1050,7 +1052,7 @@ fn oilpan_primary_wrappers_keep_unissued_relatives_alive_until_the_first_numeric
         "true"
     );
     let initial = vm._context_host.borrow().oilpan_number_counts_for_test();
-    assert_eq!((initial.1, initial.2), (3, 0));
+    assert_eq!((initial.1, initial.2), (4, 0));
     collect_at_boundary(&mut vm);
     assert_eq!(
         vm.eval(
@@ -1068,21 +1070,27 @@ fn oilpan_primary_wrappers_keep_unissued_relatives_alive_until_the_first_numeric
         initial
     );
 
-    // Publishing the b must register the wrappers on span and b only.
+    // Publishing the b must register its complete path through the article.
     // Its text remains on its new owner's first-child edge.
     vm.with_default_context_scope_and_checkpoint_for_test(|_, host| {
         // SAFETY: The owner and the retained wrapper keep the chain alive.
         let host = unsafe { &*host };
         let dom = host.dom_host().dom();
-        let article = dom
+        let root = dom
             .indexed_nodes()
-            .find(|node| node.is_html_element_named("article"))
+            .find(|node| node.is_html_element_named("div"))
             .unwrap();
-        let span = dom.node_ref(article.id()).unwrap().first_child().unwrap();
+        let article = dom.node_ref(root.id()).unwrap().first_child().unwrap();
+        assert!(article.existing_id().is_none());
+        let span = article.first_child().unwrap();
         let bold = span.first_child().unwrap();
         let text = bold.first_child().unwrap();
         assert!(span.existing_id().is_none() && bold.existing_id().is_none());
-        assert_eq!(bold.id().index(), initial.0 + 1);
+        assert_eq!(bold.id().index(), initial.0 + 2);
+        assert_eq!(
+            host.node_reflector_status_for_test(article.id()),
+            (false, true)
+        );
         assert_eq!(
             host.node_reflector_status_for_test(span.id()),
             (false, true)
@@ -1092,7 +1100,7 @@ fn oilpan_primary_wrappers_keep_unissued_relatives_alive_until_the_first_numeric
             (false, true)
         );
         assert!(text.existing_id().is_none());
-        assert_eq!(host.oilpan_number_counts_for_test(), (initial.0 + 2, 1, 2));
+        assert_eq!(host.oilpan_number_counts_for_test(), (initial.0 + 3, 1, 3));
         Ok(())
     })
     .unwrap();
@@ -1144,7 +1152,7 @@ fn oilpan_retirement_publishes_wrapped_prefixes_before_the_complete_snapshot() {
     )
     .unwrap();
     let initial = vm._context_host.borrow().oilpan_number_counts_for_test();
-    assert_eq!((initial.1, initial.2), (4, 0));
+    assert_eq!((initial.1, initial.2), (6, 0));
     collect_at_boundary(&mut vm);
     assert_eq!(
         vm.eval("root.lastChild.firstChild === last && last.state === 28")
@@ -1158,16 +1166,21 @@ fn oilpan_retirement_publishes_wrapped_prefixes_before_the_complete_snapshot() {
     vm.close_page_context_resources_for_context_teardown();
     let host = vm._context_host.borrow();
     let dom = host.dom_host().dom();
-    let registered = DomHandle::new(initial.0);
+    let registered = DomHandle::new(initial.0 + 1);
+    assert_eq!(
+        host.node_reflector_status_for_test(DomHandle::new(initial.0)),
+        (true, true)
+    );
     assert_eq!(
         host.node_reflector_status_for_test(registered),
         (true, true)
     );
     assert_eq!(dom.text_content(registered).as_deref(), Some("two"));
-    let first = dom
+    let root = dom
         .nodes()
-        .find(|node| node.is_html_element_named("article"))
+        .find(|node| node.is_html_element_named("div"))
         .unwrap();
+    let first = dom.node(root.first_child().unwrap()).unwrap();
     let unwrapped = first.first_child().unwrap();
     assert!(unwrapped.index() > registered.index());
     assert_eq!(
@@ -1193,7 +1206,7 @@ fn oilpan_unissued_wrapper_cycles_do_not_root_detached_owners() {
     )
     .unwrap();
     let initial = vm._context_host.borrow().oilpan_number_counts_for_test();
-    assert_eq!((initial.1, initial.2), (32, 0));
+    assert_eq!((initial.1, initial.2), (48, 0));
     collect_at_boundary(&mut vm);
     vm.eval("void 0").unwrap();
     collect_at_boundary(&mut vm);
@@ -1496,7 +1509,7 @@ fn oilpan_unissued_middle_sibling_keeps_its_wrapper_through_gc_splices_and_adopt
         "true"
     );
     let first = vm._context_host.borrow().oilpan_number_counts_for_test();
-    assert_eq!((first.1, first.2), (10, 0));
+    assert_eq!((first.1, first.2), (11, 0));
     collect_at_boundary(&mut vm);
     assert_eq!(
         vm._context_host.borrow().oilpan_number_counts_for_test(),
@@ -1567,7 +1580,7 @@ fn oilpan_pending_sibling_counts_disappear_with_mixed_weak_owners_without_issuin
     )
     .unwrap();
     let (high, pending, late) = vm._context_host.borrow().oilpan_number_counts_for_test();
-    assert_eq!((pending, late), (48 * 5, 48));
+    assert_eq!((pending, late), (48 * 5, 48 * 2));
     vm.eval("rows = null").unwrap();
     vm.renderer_document_isolate
         .with_renderer_document_isolate_mut(|isolate| {

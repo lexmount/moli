@@ -931,6 +931,42 @@ impl DocumentRuntime {
         {
             return false;
         }
+        // A new standalone container has no old tree to remove. Publish
+        // the parent change through the same runtime coordinator. Keep
+        // the complete fragment path whenever a callback or an observer
+        // may need to see individual additions.
+        if existing_children.is_empty()
+            && !html.is_empty()
+            && target == context
+            && document_handle == self.dom_host().document_handle()
+            && !self.dom_host().is_connected(target)
+            && !self.dom_host().mutation_records_enabled()
+            && !unsafe { &*host_ptr }.has_dom_debugger_dom_breakpoints()
+            && self.fragment_context_custom_element_registry_association(host_ptr, target)
+                == unsafe { &*host_ptr }
+                    .default_custom_element_registry_association_for_document(document_handle)
+            && let Some(nodes) = unsafe { &*host_ptr }
+                .fragment_nodes(document_handle)
+                .for_initial_contents()
+        {
+            let result = self.with_dom_host_parse_step(|runtime| {
+                nodes.parse(|| {
+                    HtmlParser::try_initial_contents(
+                        runtime.dom_host_mut_for_active_parser_step(),
+                        target,
+                        html,
+                    )
+                })
+            });
+            if let Some(effects) = result {
+                return self.apply_runtime_mutation_effects(
+                    scope,
+                    host_ptr,
+                    effects,
+                    RuntimeMutationOptions::js_dom_api(),
+                );
+            }
+        }
         let Some(fragment) = self.build_fragment_from_html(
             scope,
             host_ptr,

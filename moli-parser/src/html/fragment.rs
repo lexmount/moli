@@ -109,7 +109,7 @@ fn literal_attributes(mut attributes: &str) -> bool {
     true
 }
 
-fn valid<const REFERENCES: bool>(context: &str, mut source: &str) -> bool {
+fn valid<const REFERENCES: bool, const INITIAL: bool>(context: &str, mut source: &str) -> bool {
     let context_content = match context {
         "body" => Content::Flow,
         _ => match Content::for_tag(context) {
@@ -131,7 +131,9 @@ fn valid<const REFERENCES: bool>(context: &str, mut source: &str) -> bool {
                 };
                 if stack.len() == MAX_DEPTH
                     || (!attrs.is_empty()
-                        && (!literal_attributes(attrs) || (REFERENCES && attrs.contains('&'))))
+                        && (INITIAL
+                            || !literal_attributes(attrs)
+                            || (REFERENCES && attrs.contains('&'))))
                 {
                     return false;
                 }
@@ -189,9 +191,9 @@ fn parse<const REFERENCES: bool>(
     fragment: NativeNodeId,
     document: NativeNodeId,
     context: &HtmlFragmentContext,
-    mut source: &str,
+    source: &str,
 ) -> bool {
-    if !valid::<REFERENCES>(&context.name.local, source) {
+    if !valid::<REFERENCES, false>(&context.name.local, source) {
         return false;
     }
     if let Some(element) = context.element {
@@ -213,29 +215,64 @@ fn parse<const REFERENCES: bool>(
         }
     }
     ParserFragment::build(host, fragment, document, |builder| {
-        // The preflight bounded the attributes on each token. Reuse the same
-        // borrowed slices for every tag and allocate only the final attributes.
-        let mut attributes = [("", ""); MAX_ATTRIBUTES];
-        // Reuse one buffer for all escaped runs. The builder copies each
-        // final text value before the next token can reuse this buffer.
-        let mut scratch = String::new();
-        // No callbacks, parser pauses or parse failures beyond this point.
-        while !source.is_empty() {
-            match token(&mut source).expect("preflighted token") {
-                Token::Start(name, mut attrs) => {
-                    let mut count = 0;
-                    while !attrs.is_empty() {
-                        attributes[count] = attribute(&mut attrs).expect("preflighted attribute");
-                        count += 1;
-                    }
-                    builder.start(name, &attributes[..count]);
-                }
-                Token::End(_) => builder.end(),
-                Token::Text(text) if REFERENCES => {
-                    builder.text(references::decode(text, &mut scratch))
-                }
-                Token::Text(text) => builder.text(text),
-            }
-        }
+        replay::<REFERENCES>(builder, source);
     })
+}
+
+pub(super) fn try_initial_contents(
+    host: &mut DomHost,
+    target: NativeNodeId,
+    source: &str,
+) -> Option<moli_dom::native::DomMutationEffects> {
+    let node = host.node(target)?;
+    let name = node.local_name()?;
+    if source.is_empty()
+        || !node.is_html_element_named(name)
+        || Content::for_tag(name).is_none()
+        || source.contains(['\r', '\0'])
+    {
+        return None;
+    }
+    // An unsupported token must route the entire string to the ordinary
+    // fragment builder before any mutation. There is no partial commit.
+    if source.contains('&') {
+        if !valid::<true, true>(name, source) {
+            return None;
+        }
+        ParserFragment::build_initial_contents(host, target, |builder| {
+            replay::<true>(builder, source)
+        })
+    } else {
+        if !valid::<false, true>(name, source) {
+            return None;
+        }
+        ParserFragment::build_initial_contents(host, target, |builder| {
+            replay::<false>(builder, source)
+        })
+    }
+}
+
+fn replay<const REFERENCES: bool>(builder: &mut ParserFragment<'_>, mut source: &str) {
+    // The preflight bounded the attributes on each token. Reuse the same
+    // borrowed slices for every tag and allocate only the final attributes.
+    let mut attributes = [("", ""); MAX_ATTRIBUTES];
+    // Reuse one buffer for all escaped runs. The builder copies each
+    // final text value before the next token can reuse this buffer.
+    let mut scratch = String::new();
+    // No callbacks, parser pauses or parse failures beyond this point.
+    while !source.is_empty() {
+        match token(&mut source).expect("preflighted token") {
+            Token::Start(name, mut attrs) => {
+                let mut count = 0;
+                while !attrs.is_empty() {
+                    attributes[count] = attribute(&mut attrs).expect("preflighted attribute");
+                    count += 1;
+                }
+                builder.start(name, &attributes[..count]);
+            }
+            Token::End(_) => builder.end(),
+            Token::Text(text) if REFERENCES => builder.text(references::decode(text, &mut scratch)),
+            Token::Text(text) => builder.text(text),
+        }
+    }
 }

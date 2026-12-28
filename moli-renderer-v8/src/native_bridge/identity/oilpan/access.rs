@@ -105,6 +105,12 @@ impl PageScriptHost {
 }
 
 impl FragmentNodes {
+    // Creation stack recording and non-live hosts need the normal
+    // fragment path with individually addressable nodes.
+    pub(crate) fn for_initial_contents(self) -> Option<Self> {
+        (self.primary && self.key.is_some()).then_some(self)
+    }
+
     /// The detached tree sink runs without script or owner publication.
     /// Drop every stack handle before custom element upgrades can reenter.
     pub(crate) fn parse<R>(self, parse: impl FnOnce() -> R) -> R {

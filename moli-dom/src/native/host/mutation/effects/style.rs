@@ -207,6 +207,23 @@ impl DomMutationEffects {
         self.style.mark_character_data_mutation(target);
     }
 
+    /// The target had no children or parent before construction and
+    /// neither observers nor DevTools requested a child list. Invalidate
+    /// the existing container without publishing its fresh subtree to the
+    /// style engine. No previously styled nodes entered or left the tree.
+    pub(in crate::native::host) fn initial_contents(target: DomHandle) -> Self {
+        let mut effects = Self::changed();
+        effects.push_style_child_list_mutation(DomChildListMutation::new(
+            None,
+            target,
+            &[],
+            &[],
+            None,
+            None,
+        ));
+        effects
+    }
+
     pub(in crate::native::host::mutation) fn mark_style_child_list_mutation(
         &mut self,
         target: DomHandle,

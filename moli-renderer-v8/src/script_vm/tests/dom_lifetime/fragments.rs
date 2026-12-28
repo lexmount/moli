@@ -869,3 +869,138 @@ fn oilpan_fragment_retains_reciprocal_links_from_one_new_text_wrapper() {
         "a"
     );
 }
+
+#[test]
+fn initial_html_children_refresh_cached_views_ranges_and_iterators() {
+    let mut vm = detached_vm();
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const parent = document.createElement("div");
+          const children = parent.children;
+          const nodes = parent.childNodes;
+          if (children.length || nodes.length) return "initial";
+
+          const range = document.createRange();
+          range.selectNodeContents(parent);
+          const it = document.createNodeIterator(parent);
+          if (it.nextNode() !== parent) return "iterator-root";
+
+          const text = "café π 🐈";
+          parent.innerHTML = "lead<span>a &amp; b</span><ul><li><b>" + text +
+                             "</b></li><li>second</li></ul>tail";
+          if (parent.getRootNode() !== parent || parent.isConnected ||
+              parent.matches(":empty") || parent.ownerDocument !== document) return "state";
+          if (!range.collapsed || range.startOffset || range.endOffset) return "range";
+          if (children !== parent.children || nodes !== parent.childNodes ||
+              nodes.length !== 4 || children.length !== 2) return "views";
+          if (it.nextNode() !== nodes[0] || it.nextNode() !== children[0]) return "iterator";
+
+          const list = parent.querySelectorAll("li");
+          const first = list.item(0);
+          const held = first.firstChild.firstChild;
+          if (list.length !== 2 || held.data !== text ||
+              children[0].textContent !== "a & b") return "text";
+          const obs = new MutationObserver(() => {});
+          obs.observe(parent, {childList: true, subtree: true, characterData: true});
+          parent.insertBefore(list[1], children[0]);
+          held.appendData("?");
+          const records = obs.takeRecords();
+          if (records.length !== 3 || records[0].removedNodes[0] !== list[1] ||
+              records[1].target !== parent || records[2].target !== held) return "records";
+
+          parent.innerHTML = "<b>reset</b><i>end</i>";
+          const swap = obs.takeRecords();
+          if (swap.length !== 1 || swap[0].addedNodes.length !== 2 ||
+              swap[0].removedNodes.length !== 5) return "replace";
+          obs.disconnect();
+          if (list.length !== 2 || children.length !== 2 || children[0].tagName !== "B" ||
+              held.parentNode.parentNode !== first) return "identity";
+          return "ok";
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn initial_html_supports_adoption_and_publishes_observed_additions() {
+    let mut vm = detached_vm();
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const parent = document.createElement("div");
+          parent.innerHTML = "<span><b>left</b></span><output>other</output>";
+          const old = parent.firstElementChild;
+          const other = document.implementation.createHTMLDocument();
+          other.body.appendChild(parent);
+          if (old.ownerDocument !== other || old.firstChild.ownerDocument !== other ||
+              other.querySelector("span") !== old) return "adopt";
+          document.body.appendChild(parent);
+          if (!old.isConnected || old.ownerDocument !== document) return "connect";
+          parent.remove();
+
+          const obs = new MutationObserver(() => {});
+          const watched = document.createElement("div");
+          obs.observe(watched, {childList: true});
+          watched.innerHTML = "<b>first</b><span>second</span>";
+          const change = obs.takeRecords();
+          if (change.length !== 1 || change[0].addedNodes.length !== 2 ||
+              change[0].addedNodes[1] !== watched.lastChild) return "observed";
+          obs.disconnect();
+          return "ok";
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn initial_html_publishes_only_the_container_until_a_numeric_consumer_runs() {
+    let mut vm = detached_vm();
+    vm.eval(r#"globalThis.host = document.createElement("section"); void host.children.length;"#)
+        .unwrap();
+    let counts = |vm: &ScriptVm| vm._context_host.borrow().oilpan_number_counts_for_test();
+    let (issued, pending, late) = counts(&vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        host.innerHTML = "<article><b>1</b><i>2</i></article>".repeat(100);
+        globalThis.first = host.firstChild;
+        globalThis.last = host.lastChild;
+        last.state = 5;
+        return first.parentNode === host && first.textContent === "12" && last.state === 5;
+    })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(counts(&vm), (issued, pending + 500, late));
+    collect_at_boundary(&mut vm);
+    assert_eq!(counts(&vm), (issued, pending + 500, late));
+    assert_eq!(
+        vm.eval(
+            r#"host.firstChild === first && host.lastChild === last &&
+        host.children.length === 100 && last.state === 5"#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        vm.eval(
+            r##"(() => {
+        const old = host.firstChild;
+        host.innerHTML = "<div id='numbered'><span>hi</span></div>";
+        const copy = host.cloneNode(true);
+        return !old.parentNode && host.querySelector("#numbered").textContent === "hi" &&
+          copy.isEqualNode(host) && copy.firstChild !== host.firstChild && last.state === 5;
+    })()"##
+        )
+        .unwrap(),
+        "true"
+    );
+}
