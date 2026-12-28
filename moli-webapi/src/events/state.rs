@@ -95,6 +95,11 @@ impl<'s> EventState<'s> {
         self.backing
     }
 
+    /// Only private backing fields can be updated without invoking author accessors.
+    pub fn has_private_backing(self) -> bool {
+        self.event != self.backing
+    }
+
     pub fn initialized(self, scope: &mut v8::PinScope<'s, '_>) -> Option<bool> {
         Initialized::get(scope, self.backing).map(|value| value.boolean_value(scope))
     }

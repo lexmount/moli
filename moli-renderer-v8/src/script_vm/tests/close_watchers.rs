@@ -1,5 +1,39 @@
 use super::*;
 
+#[test]
+fn close_watcher_event_redispatch_uses_private_state() {
+    let mut vm = new_parsed_test_vm("https://close-watcher.test/", "<!doctype html><body>");
+    let result = vm.eval(r#"
+        (() => {
+            const watcher = new CloseWatcher();
+            let event;
+            watcher.onclose = e => { event = e; };
+            watcher.close();
+            const trusted = event.isTrusted;
+
+            const standalone = new EventTarget();
+            let setterCalled = false;
+            Object.defineProperty(event, "currentTarget", {
+                set(value) {
+                    setterCalled = true;
+                    if (value === null) event.initEvent("changed", false, true);
+                }
+            });
+            standalone.dispatchEvent(event);
+            const empty = event.type === "close" && event.target === standalone;
+
+            const parent = document.createElement("div");
+            const target = parent.appendChild(document.createElement("span"));
+            let atTarget = false;
+            parent.addEventListener("close", e => Reflect.set(e, "target", null), true);
+            target.addEventListener("close", e => { atTarget = e.target === target; });
+            target.dispatchEvent(event);
+            return [trusted, event.isTrusted, setterCalled, empty, atTarget, event.target === target].join();
+        })()
+    "#).expect("redispatch a trusted close event on standalone and DOM targets");
+    assert_eq!(result, "true,false,false,true,true,true");
+}
+
 #[cfg(feature = "devtools")]
 fn close_watcher_input_vm() -> StandaloneScriptVmHarness {
     let mut vm = new_storage_test_vm("https://close-watcher-input.test/");
