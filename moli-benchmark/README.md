@@ -45,6 +45,58 @@ uv run moli-benchmark synthetic \
   --runs 5
 ```
 
+### blood-bench
+
+Run the [pinned Field workload](blood-bench/NOTICE.md) against Moli and
+Chromium on Linux. Install Node.js 22 or newer, Xvfb, xauth and
+`dbus-run-session`. From `moli-benchmark/`, install the two locked Node
+dependencies once. The five catalog pages and their expected results live in
+[`blood-bench/fixtures/`](blood-bench/fixtures/). The workload then runs entirely
+on loopback and records a SHA-256 digest for each input file.
+
+```bash
+npm ci --prefix blood-bench
+uv run moli-benchmark blood-bench --runs 2
+```
+
+The default targets are `moli` and `chrome`. Use `--target moli` to run only
+Moli or `--target chrome` to run only Chromium. `run --suite blood-bench`
+also works alongside other suites. Moli uses `serve --layout --resource`
+over CDP. Chromium uses Playwright with the selected executable.
+
+For a longer paired run, choose CPUs available to the current process and
+provide the same browser binaries when comparing results across machines.
+
+```bash
+uv run moli-benchmark blood-bench --runs 16 \
+  --moli-bin ../target/release/moli --chrome-bin /path/to/chromium \
+  --blood-bench-cpus 2,4,6,8,10,12,14 --blood-bench-quiet \
+  --blood-bench-variant baseline=/path/to/another/moli
+```
+
+- Each run starts a fresh process per target. The order reverses on every
+  second run, then the first target rotates. Use even run counts for balanced
+  pairs. The optional CPU list applies to the driver and its children.
+- `--blood-bench-quiet` waits up to 30 seconds for 92% host CPU idle before
+  launch and requires 91% during the run. It retries a busy sample up to twice
+  and records every attempt. Leave it off on small machines.
+- Repeat `--blood-bench-variant NAME=PATH` to compare more Moli builds.
+  Moli inherits `MOLI_PA_THREAD_CACHE` and `MOLI_PA_RENDERER_34` when set.
+  For different settings on the same binary, supply separate launcher scripts.
+  The recorded hash identifies the file passed to the runner.
+- Each process runs five cycles with 16 waves each. Every wave fetches four
+  400-row lists concurrently. Throughput is 320 validated jobs divided by
+  total wave seconds. Wave P95 is the 76th fastest of 80 waves. Catalog,
+  12,000-row DOM, API, click, capture and WebGL times are outside this score.
+- A launch must pass 100 task checks, request counts and four dashboard frames.
+  WebGL is reported independently. A failed launch makes the command fail.
+  The report shows per-engine medians and median percentage changes from
+  matching valid runs only.
+
+Open `index.html` in the printed output directory. Its `blood-bench/`
+subdirectory contains input hashes, raw events and frames, `runs.csv`,
+`waves.csv`, `paired.csv` and `summary.json`. Use a fresh directory for each run.
+
 ### Realtime layout cost against Chromium
 
 On Linux, the standalone probe runs identical geometry and input-state tasks
@@ -376,6 +428,7 @@ network connection or a local web server.
 | Suite | What it measures |
 | --- | --- |
 | `startup` | Binary/package size, startup latency, readiness, optional first/warm CDP pages, and idle resource use |
+| `blood-bench` | Verified local Field throughput, wave P95 and paired Moli/Chromium comparisons |
 | `synthetic` | Correctness and performance on deterministic local HTML, JavaScript, DOM, storage, and event fixtures |
 | `synthetic-matrix` | Stability across repeated concurrency levels |
 | `synthetic-compare` | The same fetch-style fixture workload across multiple engines |
