@@ -10,11 +10,11 @@ type Handle = UnsafePtr<HeapNode>;
 
 impl TracedNode for HeapNode {
     fn id(&self) -> DomHandle {
-        self.id
+        self.export_id()
     }
 
     fn existing_id(&self) -> Option<DomHandle> {
-        Some(self.id)
+        self.id.get()
     }
 
     fn data(&self) -> &NodeData {
@@ -29,6 +29,7 @@ impl TracedNode for HeapNode {
     }
 
     fn value(&self) -> &Node {
+        self.export_id();
         // SAFETY: a NodeRef is borrowed from the live store. No mutable
         // access to the store is possible during that borrow.
         unsafe { &*self.payload.get() }
@@ -97,7 +98,8 @@ impl PageScriptHost {
         FragmentNodes {
             key: self.bridge.identity.oilpan.as_ref().map(|graph| graph.key),
             document,
-            primary: document == self.dom_host().document_handle(),
+            primary: document == self.dom_host().document_handle()
+                && !self.captures_node_creation_stacks(),
         }
     }
 }
@@ -198,6 +200,10 @@ impl OpenElement<'_> {
     }
 
     fn attach(&mut self, child: Handle, descend: bool) -> SpliceChanges {
+        // SAFETY: A rooted open element. Resolve the former first
+        // child before an ID-based edit can expose or cut its edge.
+        let id = unsafe { self.parent.as_ref() }.issued();
+        self.edit.arena.borrow_mut().export_first(id, None);
         // SAFETY: Both records are already protected. Copy the stack
         // handle, not the payload, and do not allocate during the splice.
         let parent = unsafe { UnsafePtr::new(&self.parent) }.expect("open element");
@@ -225,6 +231,25 @@ impl FragmentCursor for OpenElement<'_> {
             .map(|(_, owner)| owner);
         let mut arena = self.edit.arena.borrow_mut();
         debug_assert!(!arena.importing);
+
+        // The fast parser constructs only stateless primary HTML content.
+        // Initially only a first Text may remain unnumbered. An element
+        // still needs a slot for host indexes, and the staging fragment's
+        // top-level children move in bulk using published handles.
+        if let Some(owner) = owner
+            && !descend
+            && matches!(data, NodeData::Text(_))
+        {
+            // SAFETY: The staging tree retains its open parent during the parse.
+            let parent = unsafe { self.parent.as_ref() };
+            if !parent.has_edge(Link::First) && parent.data().as_element().is_some() {
+                let child =
+                    arena.allocate_unissued(self.edit.key, parent.issued(), document, flags, data);
+                drop(arena);
+                self.link_new(child, owner, false);
+                return;
+            }
+        }
 
         let id = DomHandle::new(arena.numbers.issued());
         let node = Node::new(id, None, Some(document), flags, data);
@@ -359,6 +384,10 @@ pub(super) fn try_append(
         if !allowed {
             return None;
         }
+        // SAFETY: Both handles remain protected after preflight.
+        arena
+            .borrow_mut()
+            .export_first(unsafe { parent.as_ref() }.issued(), None);
         let mut writer = Writer {
             state,
             arena,
@@ -385,7 +414,16 @@ pub(super) fn splice(
         };
         // Protect before cutting any incoming link, including for a move
         // where connectedness is unchanged at publication.
-        arena.borrow_mut().protect(child, true);
+        {
+            let mut arena = arena.borrow_mut();
+            arena.protect(child, true);
+            arena.export_first(parent, None);
+            if let Splice::MoveBefore { from, .. } = change
+                && from != parent
+            {
+                arena.export_first(from, None);
+            }
+        }
         let detached = matches!(change, Splice::InsertBefore(_));
         change.apply(
             &mut Writer {
@@ -435,10 +473,10 @@ impl TreeWriter for Writer<'_> {
             // Fragment children were reached through strong sibling links,
             // without resolving each ID. Publish every changed owner before
             // dropping the fragment's incoming links, even on disconnected moves.
-            self.arena.borrow_mut().protect(record.id, true);
+            self.arena.borrow_mut().protect(record.issued(), true);
         }
         store(&mut record.edges.lock().tree[link as usize], to);
-        record.id
+        record.issued()
     }
 
     fn reparent(

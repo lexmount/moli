@@ -263,9 +263,17 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         first_node_index: usize,
     ) {
-        let node_count = self.dom_host().dom().len();
-        for index in first_node_index..node_count {
-            self.capture_node_creation_stack_trace(scope, DomHandle::new(index));
+        if !self.captures_node_creation_stacks() {
+            return;
+        }
+        // Creation-stack capture forces eager numbering for new nodes.
+        // A preexisting lazy text can still surface in a nested callback.
+        let dom = self.dom_host().dom();
+        let created = dom
+            .created_in(first_node_index..dom.len())
+            .collect::<Vec<_>>();
+        for id in created {
+            self.capture_node_creation_stack_trace(scope, id);
         }
     }
 

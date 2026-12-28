@@ -9,8 +9,9 @@ use super::{
 
 impl DomHost {
     /// Construct a resource Document in this arena. XML parsing is synchronous,
-    /// so its entire allocation range belongs to the inert resource, including
-    /// nodes the parser never inserted and any template contents.
+    /// so its allocation range includes nodes the parser never inserted
+    /// and any template contents. A preexisting Text can still receive
+    /// a number during that window and must survive resource retirement.
     pub fn install_svg_use_resource_document(
         &mut self,
         url: url::Url,
@@ -90,7 +91,8 @@ impl DomHost {
         self.child_browsing_context_host_candidates
             .borrow_mut()
             .retain(|handle| !range.contains(&handle.index()));
-        self.retire_private_nodes(&range.map(DomHandle::new).collect::<Vec<_>>());
+        let private = self.dom.created_in(range).collect::<Vec<_>>();
+        self.retire_private_nodes(&private);
     }
 
     pub fn svg_use_source_for_node(&self, node: DomHandle) -> Option<(DomHandle, DomHandle)> {

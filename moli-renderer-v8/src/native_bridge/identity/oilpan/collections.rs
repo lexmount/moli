@@ -142,7 +142,7 @@ impl LiveCollectionDescriptor {
         if let Some(owner) = self.owner(scope, wrapper, host) {
             // SAFETY: The wrapper roots the native owner for this walk.
             let node = unsafe { owner.as_ref() };
-            debug_assert_eq!(node.id, self.root);
+            debug_assert_eq!(node.issued(), self.root);
             return read(NodeRef::from_traced(node));
         }
         host.dom_host().dom().node_ref(self.root).and_then(read)
@@ -167,7 +167,7 @@ impl HeapNode {
     pub(super) fn in_primary_document(&self, host: &PageScriptHost) -> bool {
         // SAFETY: This native read cannot reenter JS or edit the tree.
         unsafe { self.edge(Link::Document).get() }
-            .is_some_and(|document| document.id == host.dom_host().document_handle())
+            .is_some_and(|document| document.issued() == host.dom_host().document_handle())
     }
 }
 
@@ -215,7 +215,7 @@ impl PageScriptHost {
         let owner = identity.oilpan.as_ref()?.inline_receiver(scope, wrapper)?;
         // SAFETY: The active main-world wrapper roots this exact node.
         let node = unsafe { owner.as_ref() };
-        debug_assert_eq!(node.id, id);
+        debug_assert_eq!(node.issued(), id);
         if NodeRef::from_traced(node).owner_document()?.id() != self.dom_host().document_handle() {
             return None;
         }

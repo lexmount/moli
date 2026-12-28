@@ -53,6 +53,10 @@ pub type FragmentBuild<'a> = dyn FnMut(&mut dyn FragmentCursor) + 'a;
 /// Only scalar IDs and function pointers can escape into ordinary DOM values.
 pub struct NodeHeap {
     pub numbers: fn(u64) -> Arc<LiveNumbers>,
+    pub export_texts: fn(u64),
+    pub export_next_text: fn(u64, &mut usize) -> bool,
+    pub readable_texts: fn(u64) -> usize,
+    pub unissued_text_stats: fn(u64) -> (usize, usize),
     pub lookup: fn(u64, Id) -> *mut Node,
     pub insert: fn(u64, Node),
     pub build_fragment: fn(u64, Id, &mut FragmentBuild<'_>),
@@ -102,6 +106,10 @@ impl Owner {
     /// its argument once, synchronously, without retaining any handles.
     pub unsafe fn new(key: u64, api: &'static NodeHeap) -> Self {
         Self { key, api }
+    }
+
+    pub(super) fn key(self) -> u64 {
+        self.key
     }
 
     pub(super) fn resolve(&self, id: Id) -> Option<&dyn TracedNode> {
@@ -226,12 +234,14 @@ impl SnapshotCache {
 #[derive(Debug, Default)]
 pub struct LiveNumbers {
     issued: std::sync::atomic::AtomicUsize,
+    unissued: std::sync::atomic::AtomicUsize,
 }
 
 impl LiveNumbers {
     pub fn new(issued: usize) -> Self {
         Self {
             issued: issued.into(),
+            unissued: Default::default(),
         }
     }
 
@@ -244,6 +254,16 @@ impl LiveNumbers {
         assert_eq!(self.issued(), id.index());
         self.issued
             .store(id.index() + 1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn unissued(&self) -> usize {
+        self.unissued.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn set_unissued(&self, count: usize) {
+        self.unissued
+            .store(count, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -263,6 +283,30 @@ impl Live {
             numbers: (owner.api.numbers)(owner.key),
             snapshot: Default::default(),
         }
+    }
+
+    pub(super) fn export_texts(&self) {
+        if self.numbers.unissued() != 0 {
+            (self.owner.api.export_texts)(self.owner.key);
+        }
+    }
+
+    pub(super) fn export_next_text(&self, cursor: &mut usize) -> bool {
+        self.numbers.unissued() != 0 && (self.owner.api.export_next_text)(self.owner.key, cursor)
+    }
+
+    pub(super) fn readable_texts(&self) -> usize {
+        if self.numbers.unissued() == 0 {
+            return 0;
+        }
+        (self.owner.api.readable_texts)(self.owner.key)
+    }
+
+    pub(super) fn unissued_text_stats(&self) -> (usize, usize) {
+        if self.numbers.unissued() == 0 {
+            return (0, 0);
+        }
+        (self.owner.api.unissued_text_stats)(self.owner.key)
     }
 
     pub(super) fn changed(&mut self, index: usize) {

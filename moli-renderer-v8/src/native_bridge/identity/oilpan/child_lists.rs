@@ -234,7 +234,7 @@ impl Graph {
         cache: &RefCell<BridgeContextWrapperCache>,
     ) -> (v8::Local<'s, v8::Object>, bool) {
         // SAFETY: The caller holds the owner live and the ID is immutable.
-        let id = unsafe { owner.as_ref() }.id;
+        let id = unsafe { owner.as_ref() }.issued();
         // No arena or cache borrow crosses object allocation. This plain
         // ObjectTemplate does not call script or expose the new holder.
         // SAFETY: Only the CHILD_LIST_TAG binding below can be installed
@@ -305,7 +305,7 @@ impl ChildList {
         // or script entry. On a cold read, copy only the incoming strong
         // edge, protected by the list Local until wrapper publication.
         let root = unsafe { self.owner.get()? };
-        debug_assert_eq!(root.id, self.root);
+        debug_assert_eq!(root.issued(), self.root);
         let mut edge = unsafe { root.edge(Link::First) };
         for _ in 0..MAX_LINKS {
             // SAFETY: The owner retains the whole sibling chain.
@@ -343,7 +343,7 @@ impl HeapNode {
     ) -> RelatedNode<'s> {
         match self.primary_wrapper(scope, host) {
             Some(wrapper) => RelatedNode::Wrapper(wrapper),
-            None => RelatedNode::Handle(self.id),
+            None => RelatedNode::Handle(self.export_id()),
         }
     }
 }
@@ -419,7 +419,7 @@ impl PageScriptHost {
         // SAFETY: The current-version result is a child of the traced
         // owner. No JS call or allocation occurs during this read.
         let child = unsafe { node.as_ref() };
-        debug_assert_eq!(child.id, id);
+        debug_assert_eq!(child.issued(), id);
         Some((runtime, child.primary_child_value(scope, host)))
     }
 
@@ -440,7 +440,7 @@ impl PageScriptHost {
         if let Some(wrapper) = node.cached_child(scope, kind) {
             return Some(wrapper);
         }
-        let root = node.id;
+        let root = node.issued();
         // SAFETY: The target's context slot validated this host above.
         let host = unsafe { &*runtime };
         if context != scope.get_current_context() || !host.is_page_default_context(context) {

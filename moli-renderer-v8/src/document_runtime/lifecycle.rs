@@ -560,7 +560,8 @@ impl DocumentRuntime {
         let handles = self
             .dom_host
             .dom()
-            .nodes()
+            .indexed_nodes()
+            .filter(|node| node.is_element())
             .map(crate::dom::native::Node::id)
             .collect::<Vec<_>>();
         for handle in handles {
@@ -598,7 +599,8 @@ impl DocumentRuntime {
         let handles = self
             .dom_host
             .dom()
-            .nodes()
+            .indexed_nodes()
+            .filter(|node| node.is_element())
             .map(crate::dom::native::Node::id)
             .collect::<Vec<_>>();
         for handle in handles {

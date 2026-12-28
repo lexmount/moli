@@ -257,3 +257,451 @@ fn oilpan_live_iterator_keeps_yielded_nodes_when_gc_clears_unread_slots() {
     collect_at_boundary(&mut vm);
     assert!(vm._context_host.borrow().dom_host().node(last).is_none());
 }
+
+#[test]
+fn oilpan_first_text_receives_no_id_until_observed_and_keeps_real_tree_order() {
+    use moli_dom::native::{Node, ParserFragment};
+    let mut vm = detached_vm();
+    vm.with_default_context_scope_and_checkpoint_for_test(|_, host| {
+        // SAFETY: Exclusive synchronous test scope. No DOM borrow crosses JS.
+        let host = unsafe { &mut *host };
+        let document = host.document_handle();
+        let parse = host.fragment_nodes(document);
+        let root = host.dom_host_mut().create_document_fragment();
+        while host.dom_host().dom().len() % 256 != 252 {
+            host.dom_host_mut().create_text_node("pad");
+        }
+        let old = host.dom_host().dom().clone();
+        let (start, pending, late) = host.oilpan_number_counts_for_test();
+        assert_eq!(pending, 0);
+        let pages = host.oilpan_active_pages_for_test();
+        let count = old.nodes().len();
+        parse.parse(|| {
+            assert!(ParserFragment::build(
+                host.dom_host_mut(),
+                root,
+                document,
+                |parser| {
+                    parser.start("span", &[]);
+                    parser.text("first");
+                    parser.start("b", &[]);
+                    parser.end();
+                    parser.end();
+                    parser.start("span", &[]);
+                    parser.text("second");
+                    parser.end();
+                    parser.start("span", &[]);
+                    parser.text("third");
+                    parser.end();
+                }
+            ));
+        });
+        let dom = host.dom_host().dom();
+        let high = start + 4;
+        let expected = (high, 3, late);
+        assert_eq!(host.oilpan_number_counts_for_test(), expected);
+        assert_eq!(dom.len(), high);
+        assert_eq!(dom.nodes().len(), count + 7);
+        assert_eq!(dom.indexed_nodes().count(), count + 4);
+        assert_eq!(dom.nodes().next().unwrap().id(), dom.document_node_id());
+        assert_eq!(dom.unissued_text_stats(), (3, 16));
+        assert_eq!(host.oilpan_active_pages_for_test(), pages);
+        assert!(dom.node(DomHandle::new(high)).is_none());
+        let mut forward = dom.nodes();
+        assert_eq!(forward.by_ref().take(count + 4).count(), count + 4);
+        let mut reverse = forward.iter();
+        assert_eq!(forward.len(), 3);
+        let top = dom.node_ref(root).unwrap();
+        let first = top.first_child().unwrap();
+        let second = first.next_sibling().unwrap();
+        let third = second.next_sibling().unwrap();
+        let a = first.first_child().unwrap();
+        let b = first.first_element_child().unwrap();
+        assert!(a.existing_id().is_none());
+        let text = a.data().as_text().unwrap().data();
+        assert_eq!(text, "first");
+        assert!(a.next_sibling().unwrap().same_node(b));
+        assert!(a.is_text() && !a.is_element());
+        assert_eq!(host.oilpan_number_counts_for_test(), expected);
+
+        // Read the second text first, crossing into a new physical page.
+        // The first borrowed bytes remain valid when its own ID is issued.
+        let second_text = second.first_child().unwrap();
+        let second_id = second_text.id();
+        assert_eq!(second_id.index(), high);
+        assert_eq!(dom.first_child(second.id()), Some(second_id));
+        assert_eq!(host.oilpan_active_pages_for_test().len(), pages.len() + 1);
+        assert_eq!(forward.len(), 3);
+        assert_eq!(forward.next().unwrap().id(), second_id);
+        assert_eq!(
+            host.oilpan_number_counts_for_test(),
+            (high + 1, 2, late + 1)
+        );
+        let first_id = forward.next().unwrap().id();
+        assert_eq!(first_id, a.id());
+        assert_eq!(text, "first");
+        assert_eq!(first_id.index(), high + 1);
+        assert!(first_id.index() > b.id().index());
+        assert_eq!(
+            host.oilpan_number_counts_for_test(),
+            (high + 2, 1, late + 2)
+        );
+        assert_eq!(dom.previous_sibling(b.id()), Some(first_id));
+        assert_eq!(
+            dom.node(first_id)
+                .unwrap()
+                .compare_document_position(dom, b.id()),
+            Node::DOCUMENT_POSITION_FOLLOWING
+        );
+        let final_id = reverse.next_back().unwrap().id();
+        assert_eq!(final_id.index(), high + 2);
+        assert_eq!(third.first_child().unwrap().id(), final_id);
+        assert_eq!(reverse.len(), 2);
+        assert_eq!(forward.next_back().unwrap().id(), final_id);
+        assert!(forward.is_empty());
+        assert!(forward.next().is_none());
+        assert_eq!(
+            reverse.map(Node::id).collect::<Vec<_>>(),
+            vec![second_id, first_id]
+        );
+        let snapshot = dom.clone();
+        assert_eq!(snapshot.len(), high + 3);
+        assert_eq!(snapshot.nodes().len(), count + 7);
+        assert_eq!(snapshot.first_child(first.id()), Some(first_id));
+        assert_eq!(
+            snapshot.text_content(root).as_deref(),
+            Some("firstsecondthird")
+        );
+        assert!(old.first_child(root).is_none());
+        assert!(old.node(first_id).is_none());
+        assert_eq!(
+            host.oilpan_number_counts_for_test(),
+            (high + 3, 0, late + 3)
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn oilpan_snapshot_never_reanimates_unissued_text_after_gc_before_reap() {
+    let mut vm = detached_vm();
+    collect_at_boundary(&mut vm);
+    vm.eval(
+        r#"globalThis.batch = Array.from({length: 128}, () => {
+        const box = document.createElement("div");
+        box.innerHTML = "<span>payload</span>".repeat(6);
+        return box;
+    }); void 0"#,
+    )
+    .unwrap();
+    let (high, pending, late) = vm._context_host.borrow().oilpan_number_counts_for_test();
+    assert_eq!(pending, 128 * 6);
+    vm.eval("batch = null").unwrap();
+    vm.renderer_document_isolate
+        .with_renderer_document_isolate_mut(|isolate| {
+            if PRECISE_GC.get() == Some(&true) {
+                // SAFETY: No managed pointer or DOM borrow crosses this call.
+                unsafe {
+                    isolate
+                        .get_cpp_heap()
+                        .unwrap()
+                        .collect_garbage_for_testing(v8::cppgc::EmbedderStackState::NoHeapPointers);
+                }
+            } else {
+                isolate.low_memory_notification();
+            }
+        });
+    let after = {
+        let host = vm._context_host.borrow();
+        let dom = host.dom_host().dom();
+        let live = dom.nodes().len();
+        let (survivors, bytes) = dom.unissued_text_stats();
+        assert!(survivors < pending);
+        assert_eq!(bytes, survivors * 7);
+        assert_eq!(dom.len(), high);
+        assert_eq!(dom.indexed_nodes().count() + survivors, live);
+        assert_eq!(dom.len(), high);
+        let after = dom.clone();
+        assert_eq!(after.len(), high + survivors);
+        assert_eq!(after.nodes().len(), live);
+        assert_eq!(dom.nodes().len(), live);
+        assert_eq!(dom.nodes().count(), live);
+        assert_eq!(dom.nodes().rev().count(), live);
+        assert_eq!(host.oilpan_number_counts_for_test().2, late + survivors);
+        after
+    };
+    collect_at_boundary(&mut vm);
+    let host = vm._context_host.borrow();
+    let dom = host.dom_host().dom();
+    assert_eq!(dom.len(), after.len());
+    assert_eq!(host.oilpan_number_counts_for_test().1, 0);
+    assert_eq!(dom.clone().nodes().len(), dom.nodes().len());
+}
+#[test]
+fn oilpan_late_ids_survive_js_reordering_observers_and_teardown() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"globalThis.box = document.createElement("div");
+        box.innerHTML = "<span>one</span><span>two</span><span>three</span>";
+        void 0"#,
+    )
+    .unwrap();
+    let old = vm._context_host.borrow().dom_host().dom().clone();
+    let ids = old
+        .nodes()
+        .filter(|node| node.is_html_element_named("span"))
+        .map(|node| node.first_child().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ids.len(), 3);
+    vm.eval(
+        r#"(() => {
+        const first = box.firstElementChild;
+        const second = first.nextElementSibling;
+        const third = second.nextElementSibling;
+        globalThis.held = first.firstChild;
+        held.tag = 41;
+        second.prepend(document.createElement("i"));
+        const observer = new MutationObserver(() => {});
+        observer.observe(third, {childList: true});
+        third.replaceChildren();
+        globalThis.removed = observer.takeRecords()[0].removedNodes;
+        observer.disconnect();
+        first.replaceChildren();
+    })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        if (held.data !== "one" || held.tag !== 41 || held.parentNode !== null ||
+            box.children[1].childNodes[1].data !== "two" ||
+            removed[0].data !== "three" || removed[0].parentNode !== null) return false;
+        document.body.appendChild(removed[0]);
+        document.body.appendChild(held);
+        return document.body.lastChild === held;
+    })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    collect_at_boundary(&mut vm);
+    {
+        let host = vm._context_host.borrow();
+        let after = host.dom_host().dom().clone();
+        for id in &ids {
+            assert!(old.parent_node(*id).is_some());
+            assert!(after.node(*id).is_some());
+            assert!(host.node_reflector_status_for_test(*id).1);
+        }
+        assert_ne!(old.parent_node(ids[0]), after.parent_node(ids[0]));
+        assert_eq!(after.previous_sibling(ids[0]), Some(ids[2]));
+    }
+    vm.close_page_context_resources_for_context_teardown();
+    let host = vm._context_host.borrow();
+    for id in ids {
+        assert_eq!(host.node_reflector_status_for_test(id), (true, true));
+    }
+}
+
+#[test]
+fn oilpan_late_id_during_failed_xml_parse_does_not_belong_to_resource() {
+    use moli_dom::native::ParserFragment;
+    let mut vm = detached_vm();
+    vm.with_default_context_scope_and_checkpoint_for_test(|_, host| {
+        // SAFETY: The parser and the resource callback are synchronous.
+        let host = unsafe { &mut *host };
+        let document = host.document_handle();
+        let parse = host.fragment_nodes(document);
+        let root = host.dom_host_mut().create_document_fragment();
+        parse.parse(|| {
+            assert!(ParserFragment::build(
+                host.dom_host_mut(),
+                root,
+                document,
+                |parser| {
+                    parser.start("span", &[]);
+                    parser.text("survives");
+                    parser.end();
+                }
+            ));
+        });
+        let parent = host.dom_host().dom().first_child(root).unwrap();
+        let before = host.dom_host().dom().len();
+        let mut retained = None;
+        let mut copied = None;
+        let resource = host.dom_host_mut().install_svg_use_resource_document(
+            url::Url::parse("https://example.test/invalid.svg").unwrap(),
+            |tree, resource| {
+                assert_eq!(resource.index(), before);
+                // This first observation occurs *inside* the private XML
+                // allocation range. The previous tree still owns its Text.
+                retained = tree.dom().first_child(parent);
+                assert_eq!(retained.unwrap().index(), before + 1);
+                let copied_dom = tree.dom().clone();
+                assert_eq!(
+                    copied_dom
+                        .created_in(before..copied_dom.len())
+                        .collect::<Vec<_>>(),
+                    vec![resource]
+                );
+                copied = Some(copied_dom);
+                None
+            },
+        );
+        assert!(resource.is_none());
+        let dom = host.dom_host().dom();
+        let text = retained.unwrap();
+        assert!(dom.node(DomHandle::new(before)).is_none());
+        assert!(copied.unwrap().node(DomHandle::new(before)).is_some());
+        assert_eq!(dom.first_child(parent), Some(text));
+        assert_eq!(dom.node(text).unwrap().data_value(), Some("survives"));
+        assert_eq!(dom.text_content(root).as_deref(), Some("survives"));
+        let following = host.dom_host_mut().create_text_node("next");
+        assert!(following.index() > text.index());
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn oilpan_snapshot_with_open_parser_and_unwind_preserves_each_publication() {
+    use moli_dom::native::ParserFragment;
+    let mut vm = detached_vm();
+    vm.with_default_context_scope_and_checkpoint_for_test(|_, host| {
+        // SAFETY: Catch the unwind entirely inside this synchronous Rust
+        // callback, before unwinding through any V8 frame.
+        let host = unsafe { &mut *host };
+        let document = host.document_handle();
+        let parse = host.fragment_nodes(document);
+        let root = host.dom_host_mut().create_document_fragment();
+        let mut first = None;
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            parse.parse(|| {
+                ParserFragment::build(host.dom_host_mut(), root, document, |parser| {
+                    parser.start("span", &[]);
+                    parser.text("a");
+                    first = Some(parser.snapshot_for_test());
+                    parser.end();
+                    parser.start("b", &[]);
+                    parser.text("b");
+                    panic!("stop on an open element");
+                });
+            });
+        }));
+        assert!(failure.is_err());
+        let first = first.unwrap();
+        let old = first.first_child(root).unwrap();
+        let first_id = first.first_child(old).unwrap();
+        let dom = host.dom_host().dom();
+        assert_eq!(dom.unissued_text_stats(), (1, 1));
+        let second = dom.clone();
+        assert_eq!(second.text_content(root).as_deref(), Some("ab"));
+        assert_eq!(first.text_content(root).as_deref(), Some("a"));
+        assert_eq!(second.first_child(old), Some(first_id));
+        let new_text = second
+            .first_child(second.next_sibling(old).unwrap())
+            .unwrap();
+        assert!(first.node(new_text).is_none());
+        assert_eq!(second.len(), first.len() + 2);
+        assert_eq!(dom.nodes().len(), second.nodes().len());
+        assert_eq!(dom.unissued_text_stats(), (0, 0));
+        let fresh = host.dom_host_mut().create_text_node("outside");
+        assert_eq!(fresh.index(), second.len());
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn oilpan_unobserved_text_materializes_at_splice_and_callback_boundaries() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"
+        globalThis.box = document.createElement("div");
+        box.innerHTML = "<span>a</span><span>b</span><span>c</span>";
+        void 0"#,
+    )
+    .unwrap();
+    let counts = vm._context_host.borrow().oilpan_number_counts_for_test();
+    assert_eq!(counts.1, 3);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        if (box.textContent !== "abc" || box.querySelectorAll("span").length !== 3)
+            return false;
+        const [a,b,c] = [box.children[0], box.children[1], box.children[2]];
+        const observer = new MutationObserver(() => {});
+        observer.observe(c, {childList:true});
+        a.prepend(document.createElement("b"));
+        const range = document.createRange();
+        range.selectNodeContents(b);
+        globalThis.moved = b.firstChild;
+        moved.expando = 99;
+        range.deleteContents();
+        c.replaceChildren();
+        globalThis.held = observer.takeRecords()[0].removedNodes;
+        observer.disconnect();
+        return a.lastChild.data === "a" && !b.hasChildNodes() && held[0].data === "c";
+    })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        if (held[0].parentNode !== null || moved.parentNode !== null || moved.expando !== 99)
+            return false;
+        box.appendChild(moved);
+        box.appendChild(held[0]);
+        return box.lastChild === held[0] && box.lastChild.previousSibling === moved;
+    })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        vm._context_host.borrow().oilpan_number_counts_for_test().2,
+        counts.2 + 3
+    );
+}
+
+#[test]
+fn oilpan_memory_inspection_counts_each_unissued_leaf_without_publishing_or_pinning() {
+    let mut vm = detached_vm();
+    collect_at_boundary(&mut vm);
+    let initial = vm.moli_memory_counters().dom;
+    vm.eval(
+        r#"
+        globalThis.probe = document.createElement("div");
+        probe.innerHTML = "<span>alpha</span>".repeat(257);
+        void 0
+    "#,
+    )
+    .unwrap();
+    let counters = vm._context_host.borrow().oilpan_number_counts_for_test();
+    assert_eq!(counters.1, 257);
+    for _ in 0..2 {
+        let reading = vm.moli_memory_counters().dom;
+        let host = vm._context_host.borrow();
+        assert_eq!(reading.node_count, host.dom_host().dom().nodes().len());
+        assert_eq!(reading.text_node_count, initial.text_node_count + 257);
+        assert_eq!(reading.text_bytes, initial.text_bytes + 257 * 5);
+        assert_eq!(
+            reading.inline_script_text_bytes,
+            initial.inline_script_text_bytes
+        );
+        assert_eq!(host.oilpan_number_counts_for_test(), counters);
+    }
+    vm.eval("probe = null").unwrap();
+    collect_at_boundary(&mut vm);
+    collect_at_boundary(&mut vm);
+    let after = vm.moli_memory_counters().dom;
+    assert_eq!(after.text_node_count, initial.text_node_count);
+    assert_eq!(after.node_count, initial.node_count);
+    let final_counts = vm._context_host.borrow().oilpan_number_counts_for_test();
+    assert_eq!(final_counts, (counters.0, 0, counters.2));
+}

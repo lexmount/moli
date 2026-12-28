@@ -207,7 +207,7 @@ impl QueryBlock {
             match &*self.edges.lock() {
                 Edges::Nodes(nodes) => {
                     for node in nodes.iter().map_while(|node| node.get()) {
-                        ids.push(node.id);
+                        ids.push(node.issued());
                     }
                 }
                 Edges::Branches(children) => {
@@ -248,7 +248,7 @@ impl Matches {
                     .expect("live selector match")
             });
         // SAFETY: The match is held by the current read-only tree walk.
-        debug_assert_eq!(unsafe { record.as_ref() }.id, node.id());
+        debug_assert_eq!(unsafe { record.as_ref() }.issued(), node.id());
         self.pending[self.len & MASK] = Some(record);
         self.len += 1;
         if self.len & MASK == 0 {
@@ -426,7 +426,7 @@ impl PageScriptHost {
                     Some(node) => match graph.member_wrapper(scope, context, host, &node) {
                         Some(wrapper) => RelatedNode::Wrapper(wrapper),
                         // SAFETY: The holder retains the record through this copy.
-                        None => RelatedNode::Handle(unsafe { node.as_ref().id }),
+                        None => RelatedNode::Handle(unsafe { node.as_ref().issued() }),
                     },
                 };
                 (runtime, result)
@@ -473,7 +473,7 @@ impl PageScriptHost {
         unsafe {
             match snapshot {
                 Snapshot::Empty => Some(Arc::from([])),
-                Snapshot::Single(node) => Some(Arc::from([node.as_ref().id])),
+                Snapshot::Single(node) => Some(Arc::from([node.as_ref().issued()])),
                 Snapshot::Tree(root) => {
                     let length =
                         crate::native_bridge::collections::static_node_list_length(scope, wrapper);
@@ -558,7 +558,7 @@ impl PageScriptHost {
         let runtime = runtime_ptr_from_object(scope, wrapper).ok()?;
         let item = member.map_or(RelatedNode::Null, |node| {
             // SAFETY: The immutable ID remains readable in a retained list.
-            RelatedNode::Handle(unsafe { node.as_ref().id })
+            RelatedNode::Handle(unsafe { node.as_ref().issued() })
         });
         Some((runtime, item))
     }
