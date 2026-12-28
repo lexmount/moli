@@ -2561,3 +2561,28 @@ fn app_config_from_cli_loads_document_start_scripts() {
 
     let _ = std::fs::remove_file(path);
 }
+
+#[cfg(any(
+    target_os = "macos",
+    target_env = "msvc",
+    all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")
+    )
+))]
+#[test]
+fn cli_can_require_or_disable_the_partition_alloc_thread_cache() {
+    for policy in ["1", "0"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_moli"))
+            .env("MOLI_PA_THREAD_CACHE", policy)
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "MOLI_PA_THREAD_CACHE={policy}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
