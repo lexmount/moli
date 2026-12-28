@@ -443,7 +443,7 @@ fn drag_event_retains_the_original_transfer_through_dispatch() {
 }
 
 #[test]
-fn constructed_transfer_remains_writable_after_synthetic_event_dispatch() {
+fn adding_a_format_after_synthetic_drop_preserves_existing_items() {
     let mut vm = new_storage_test_vm("https://synthetic-transfer.test/");
     assert_eq!(
         vm.eval(
@@ -451,12 +451,12 @@ fn constructed_transfer_remains_writable_after_synthetic_event_dispatch() {
 const transfer = new DataTransfer();
 const item = transfer.items.add('before', 'text/plain');
 document.dispatchEvent(new DragEvent('drop', {dataTransfer: transfer}));
-transfer.setData('text/plain', 'after');
-JSON.stringify([transfer.getData('text/plain'), transfer.items[0] === item, item.kind, transfer.items.length])
+transfer.setData('text/html', 'after');
+JSON.stringify([transfer.getData('text/html'), transfer.items[0] === item, item.kind, transfer.items.length])
     "#
         )
         .unwrap(),
-        r#"["after",true,"string",1]"#
+        r#"["after",true,"string",2]"#
     );
 }
 

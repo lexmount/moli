@@ -808,6 +808,38 @@ fn constructed_data_transfer_defaults_to_none_effects() {
 }
 
 #[test]
+fn data_transfer_set_data_disables_the_replaced_item_and_appends_a_new_one() {
+    let mut vm = new_storage_test_vm("https://data-transfer-replacement.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const dt = new DataTransfer();
+  const items = dt.items;
+  const old = items.add("old", "text/plain");
+  const html = items.add("<b>text</b>", "text/html");
+  const file = new File(["file"], "a.txt", {type: "text/plain"});
+  const fileItem = items.add(file);
+  const before = dt.types;
+  dt.setData("Text", "new");
+  return JSON.stringify([
+    [old.kind, old.type, items[2] !== old],
+    [items === dt.items, items.length, items[0] === html, items[1] === fileItem, dt.files[0] === file],
+    [items[2].kind, items[2].type, dt.getData("text/plain")],
+    before, dt.types
+  ]);
+})()
+"#,
+        )
+        .expect("setData should replace only the matching string item");
+
+    assert_eq!(
+        result,
+        r#"[["","",true],[true,3,true,true,true],["string","text/plain","new"],["text/plain","text/html","Files"],["text/html","text/plain","Files"]]"#
+    );
+}
+
+#[test]
 fn data_transfer_item_removals_disable_existing_wrappers() {
     let mut vm = new_storage_test_vm("https://data-transfer-item-disabled-mode.test/");
 
