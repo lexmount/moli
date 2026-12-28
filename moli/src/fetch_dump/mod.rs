@@ -1,4 +1,3 @@
-mod document;
 mod dom;
 mod node_details;
 mod pdf;
@@ -64,7 +63,7 @@ impl RawDocumentOutputPolicy {
         match self {
             Self::Passthrough | Self::Json => RawDocumentFetchPolicy::Materialize,
             Self::Markdown => {
-                RawDocumentFetchPolicy::MaterializeSuccessfulTypes(document::MIME_TYPES)
+                RawDocumentFetchPolicy::MaterializeSuccessfulTypes(moli_document::MIME_TYPES)
             }
             Self::RequiresPage(_) => RawDocumentFetchPolicy::RequirePage,
         }
@@ -134,7 +133,7 @@ pub(crate) fn render_raw_document_output(
         RawDocumentOutputPolicy::Markdown if raw.body_bytes().is_empty() => {
             Err(raw_document_requires_page_error(DumpFormat::Markdown))
         }
-        RawDocumentOutputPolicy::Markdown => document::markdown(raw.body_bytes()),
+        RawDocumentOutputPolicy::Markdown => moli_document::markdown(raw.body_bytes()),
         RawDocumentOutputPolicy::Json => {
             let redirect_chain = raw.navigation_redirect_chain().to_vec();
             let payload = dom::render_raw_json_payload(

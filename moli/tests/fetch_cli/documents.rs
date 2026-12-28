@@ -1,7 +1,7 @@
 use std::io::{Cursor, Write};
 
 use anyhow::Result;
-use axum::{Router, routing::get};
+use axum::{Router, response::Html, routing::get};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use lopdf::{Document, Stream, dictionary};
 use zip::{ZipWriter, write::SimpleFileOptions};
@@ -70,13 +70,16 @@ pub(super) fn routes() -> Router {
         .route("/report.PDF", get(|| async { ([("content-type", "application/octet-stream")], pdf()) }))
         .route("/book", get(|| async {
             ([("content-type", DOCX)], docx(&[
-                ("document", "<w:body><w:p><w:r><w:t>Hello </w:t></w:r><w:r><w:t>reader</w:t></w:r></w:p>
+                ("document", "<w:body><w:p><w:pPr><w:pStyle w:val=\"Heading2\"/></w:pPr><w:r><w:t>Hello </w:t></w:r><w:r><w:t>reader</w:t></w:r></w:p>
                     <w:tbl><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>
                     <w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body>"),
                 ("endnotes", "<w:endnote><w:p><w:r><w:t>End</w:t></w:r></w:p></w:endnote>"),
                 ("footnotes", "<w:footnote><w:p><w:r><w:t>Note</w:t></w:r></w:p></w:footnote>"),
                 ("settings", "<w:t>ignored</w:t>"),
             ]))
+        }))
+        .route("/book.html", get(|| async {
+            Html("<h2>Hello reader</h2><table><tr><td>A</td><td>B</td></tr></table><p>Note</p><p>End</p>")
         }))
         .route("/empty", get(|| async { ([("content-type", DOCX)], docx(&[("document", "<w:body/>")])) }))
 }
@@ -88,7 +91,10 @@ fn markdown_reads_direct_documents_without_changing_downloads() -> Result<()> {
     for (path, expected) in [
         ("/report", "First ﬁeld\n\nSecond page at .5."),
         ("/report.PDF", "First ﬁeld\n\nSecond page at .5."),
-        ("/book", "Hello reader\n\nA\n\nB\n\nNote\n\nEnd"),
+        (
+            "/book",
+            "## Hello reader\n\n|  |  |\n| --- | --- |\n| A | B |\n\nNote\n\nEnd",
+        ),
     ] {
         let url = server.url(path);
         for args in [&[][..], &["--fail"], &["--fail-with-body"]] {
@@ -109,6 +115,19 @@ fn markdown_reads_direct_documents_without_changing_downloads() -> Result<()> {
             original.stdout
         );
     }
+    runtime.block_on(server.shutdown());
+    Ok(())
+}
+
+#[test]
+fn docx_and_equivalent_html_share_the_same_markdown_format() -> Result<()> {
+    let runtime = fixture_runtime()?;
+    let server = runtime.block_on(BinaryDocumentFixtureServer::spawn())?;
+    let render = |path| run_fetch_cli_with_dump_and_args(&server.url(path), "markdown", &[]);
+    let docx = render("/book")?;
+    let html = render("/book.html")?;
+    assert!(docx.status.success() && html.status.success());
+    assert_eq!(clean_output(&docx.stdout), clean_output(&html.stdout));
     runtime.block_on(server.shutdown());
     Ok(())
 }

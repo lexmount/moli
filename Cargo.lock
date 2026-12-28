@@ -5019,6 +5019,7 @@ dependencies = [
  "moli-cookie-import",
  "moli-cookie-jar",
  "moli-core",
+ "moli-document",
  "moli-fetch",
  "moli-process-signal",
  "moli-protocol",
@@ -5029,7 +5030,6 @@ dependencies = [
  "moli-webgl",
  "parking_lot 0.13.0",
  "regex",
- "roxmltree 0.21.2",
  "serde_json",
  "strip-ansi-escapes",
  "tikv-jemalloc-sys",
@@ -5354,6 +5354,19 @@ dependencies = [
  "crossbeam-channel",
  "hickory-proto",
  "parking_lot 0.13.0",
+]
+
+[[package]]
+name = "moli-document"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "kurbo",
+ "lopdf",
+ "moli-html2md",
+ "roxmltree 0.21.2",
+ "url",
+ "zip",
 ]
 
 [[package]]

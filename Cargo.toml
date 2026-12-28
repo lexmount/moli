@@ -47,6 +47,7 @@ members = [
     "moli-module-syntax",
     "moli-owner-queue",
     "moli-opfs",
+    "moli-document",
     "moli-dom",
     "moli-parser",
     "moli-paint",
