@@ -46,6 +46,14 @@ enum ElementCreationSource {
     Parser,
 }
 
+/// Written values are borrowed from their final slot while control state
+/// is updated. Removed attributes are already owned by the caller.
+enum AttributeChange<'a> {
+    Added(usize),
+    Updated(usize),
+    Removed(&'a Attribute),
+}
+
 fn initial_custom_element_state_for_identity(
     namespace: &str,
     local_name: &str,
@@ -1574,15 +1582,25 @@ impl Element {
         self.rare_data.set_template_contents(template_contents);
     }
 
-    fn sync_control_state_from_attribute(
-        &mut self,
-        attribute_name: &str,
-        attribute_value: Option<&str>,
-        presence_changed: bool,
-    ) {
-        if attribute_name == "selected" && self.is_html_option() && !presence_changed {
+    fn sync_control_state_from_attribute(&mut self, change: AttributeChange<'_>) {
+        let attribute = match change {
+            AttributeChange::Added(i) | AttributeChange::Updated(i) => &self.attributes[i],
+            AttributeChange::Removed(attribute) => attribute,
+        };
+        let attribute_name = attribute.local_name();
+        let present = !matches!(change, AttributeChange::Removed(_));
+        if !attribute.namespace().is_empty()
+            || !self.rare_data.needs_attribute_sync(attribute_name, present)
+        {
             return;
         }
+        if matches!(change, AttributeChange::Updated(_))
+            && attribute_name == "selected"
+            && self.is_html_option()
+        {
+            return;
+        }
+        let attribute_value = present.then(|| attribute.value());
         let input_type = if self.namespace() == "http://www.w3.org/1999/xhtml"
             && self.local_name() == "input"
             && attribute_name == "type"
@@ -1592,39 +1610,73 @@ impl Element {
             self.input_type()
         };
         let input_multiple = self.is_html_input() && self.has_attribute("multiple");
-        let range_attribute = |name| {
-            (input_type == InputType::Range)
-                .then(|| self.attribute(name).map(str::to_owned))
-                .flatten()
+        // Split the attribute borrow from the rare-data write. Range and email
+        // controls can inspect the other live values without copying them.
+        let value = |name: &str| {
+            self.attributes
+                .iter()
+                .find(|attribute| {
+                    attribute.namespace().is_empty() && attribute.local_name() == name
+                })
+                .map(Attribute::value)
         };
-        let input_min = range_attribute("min");
-        let input_max = range_attribute("max");
-        let input_step = range_attribute("step");
-        let input_value = if input_type == InputType::Email && attribute_name == "multiple" {
-            self.attribute_ns("", "value").map(str::to_owned)
-        } else {
-            range_attribute("value")
-        };
-        self.rare_data.sync_control_state_from_attribute(
-            self.namespace.as_ref(),
-            self.local_name.as_ref(),
-            input_type,
-            InputValueSanitizationContext {
-                multiple: input_multiple,
-                min: input_min.as_deref(),
-                max: input_max.as_deref(),
-                step: input_step.as_deref(),
-                value_attribute: input_value.as_deref(),
-            },
-            attribute_name,
-            attribute_value,
-        );
+        let range = input_type == InputType::Range;
+        let email_multiple = input_type == InputType::Email && attribute_name == "multiple";
+        self.rare_data
+            .control_state_mut()
+            .sync_from_attribute_parts(
+                self.namespace.as_ref(),
+                self.local_name.as_ref(),
+                input_type,
+                InputValueSanitizationContext {
+                    multiple: input_multiple,
+                    min: range.then(|| value("min")).flatten(),
+                    max: range.then(|| value("max")).flatten(),
+                    step: range.then(|| value("step")).flatten(),
+                    value_attribute: (range || email_multiple).then(|| value("value")).flatten(),
+                },
+                attribute_name,
+                attribute_value,
+            );
     }
 
     fn invalidate_svg_attribute_at(&mut self, index: usize) {
         let attribute = &self.attributes[index];
         self.rare_data
             .invalidate_svg_attribute(attribute.namespace(), attribute.local_name());
+    }
+
+    fn append_attribute(&mut self, attribute: Attribute) {
+        let index = self.attributes.len();
+        self.rare_data
+            .invalidate_svg_attribute(attribute.namespace(), attribute.local_name());
+        self.attributes.push(attribute);
+        self.sync_control_state_from_attribute(AttributeChange::Added(index));
+    }
+
+    /// A parser token already owns its qualified names and values. Existing
+    /// attributes win by namespace and local name, irrespective of prefix.
+    pub(in crate::native) fn add_parser_attribute_if_missing(
+        &mut self,
+        attribute: Attribute,
+        token_attribute_count: usize,
+    ) -> Option<&Attribute> {
+        if self
+            .find_attribute_ns(attribute.namespace(), attribute.local_name())
+            .is_some()
+        {
+            return None;
+        }
+        if self.attributes.is_empty() {
+            self.attributes.reserve_exact(token_attribute_count);
+        }
+        self.synchronize_attribute_state_before_change(
+            attribute.namespace(),
+            attribute.local_name(),
+            Some(attribute.value()),
+        );
+        self.append_attribute(attribute.into_parser_attribute());
+        self.attributes.last()
     }
 
     pub fn set_attribute(
@@ -1635,7 +1687,6 @@ impl Element {
         value: String,
     ) -> bool {
         self.synchronize_attribute_state_before_change(&namespace, &local_name, Some(&value));
-        let next_value = value.clone();
         if let Some(index) = self
             .attributes
             .iter()
@@ -1652,29 +1703,11 @@ impl Element {
             }
             self.attributes[index].set_value(value);
             self.invalidate_svg_attribute_at(index);
-            if !self.attributes[index].namespace().is_empty() {
-                return true;
-            }
-            let attribute_local_name = self.attributes[index].local_name.clone();
-            self.sync_control_state_from_attribute(
-                attribute_local_name.as_ref(),
-                Some(&next_value),
-                false,
-            );
+            self.sync_control_state_from_attribute(AttributeChange::Updated(index));
             return true;
         }
 
-        let attribute = Attribute::new(local_name, namespace, prefix, value);
-        let attribute_local_name = attribute
-            .namespace()
-            .is_empty()
-            .then(|| attribute.local_name.clone());
-        self.rare_data
-            .invalidate_svg_attribute(attribute.namespace(), attribute.local_name());
-        self.attributes.push(attribute);
-        if let Some(name) = attribute_local_name {
-            self.sync_control_state_from_attribute(name.as_ref(), Some(&next_value), true);
-        }
+        self.append_attribute(Attribute::new(local_name, namespace, prefix, value));
         true
     }
 
@@ -1697,7 +1730,6 @@ impl Element {
         replace_existing_prefix: bool,
     ) -> bool {
         self.synchronize_attribute_state_before_change(&namespace, &local_name, Some(&value));
-        let next_value = value.clone();
         if let Some(index) = self.attributes.iter().position(|attribute| {
             attribute.local_name() == local_name && attribute.namespace() == namespace
         }) {
@@ -1712,23 +1744,11 @@ impl Element {
             }
             attribute.set_value(value);
             self.invalidate_svg_attribute_at(index);
-            if namespace.is_empty() {
-                self.sync_control_state_from_attribute(&local_name, Some(&next_value), false);
-            }
+            self.sync_control_state_from_attribute(AttributeChange::Updated(index));
             return true;
         }
 
-        let attribute = Attribute::new(local_name, namespace, prefix, value);
-        let attribute_local_name = attribute
-            .namespace()
-            .is_empty()
-            .then(|| attribute.local_name.clone());
-        self.rare_data
-            .invalidate_svg_attribute(attribute.namespace(), attribute.local_name());
-        self.attributes.push(attribute);
-        if let Some(name) = attribute_local_name {
-            self.sync_control_state_from_attribute(name.as_ref(), Some(&next_value), true);
-        }
+        self.append_attribute(Attribute::new(local_name, namespace, prefix, value));
         true
     }
 
@@ -1744,9 +1764,7 @@ impl Element {
             // removing steps or changing its modal/top-layer registration.
             self.control_state_mut().invalidate_dialog_modal_opening();
         }
-        if attribute.namespace().is_empty() {
-            self.sync_control_state_from_attribute(attribute.local_name.as_ref(), None, true);
-        }
+        self.sync_control_state_from_attribute(AttributeChange::Removed(attribute));
     }
 
     pub fn remove_attribute(&mut self, name: &str) -> bool {

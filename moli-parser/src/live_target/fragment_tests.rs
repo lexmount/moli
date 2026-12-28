@@ -210,6 +210,19 @@ fn synchronous_fragment_matches_html5ever_for_balanced_content() {
 }
 
 #[test]
+fn literal_attribute_slices_are_bounded_and_reset_for_each_tag() {
+    use std::fmt::Write;
+    for count in [16, 17] {
+        let mut input = String::from("<span");
+        for i in 0..count {
+            write!(input, " data-{i}='row={i}字'").unwrap();
+        }
+        input.push_str("></span><i></i><b nonce='' style='color:red' id='present'></b>");
+        compare("div", &input, false, count == 16);
+    }
+}
+
+#[test]
 fn unsupported_fragments_fall_back_before_the_first_write() {
     for (context, input) in [
         (

@@ -5,7 +5,7 @@
 //! Validate the whole input first. Replaying the same borrowed slices costs
 //! one extra scan but needs no token tape and can never abandon a partial DOM.
 
-use super::{DomHost, HtmlFragmentContext, NativeAttribute, NativeNodeId};
+use super::{DomHost, HtmlFragmentContext, NativeNodeId};
 use moli_dom::native::ParserFragment;
 
 const MAX_DEPTH: usize = 256;
@@ -212,23 +212,21 @@ pub(super) fn try_parse(
     let Some(mut builder) = ParserFragment::new(host, fragment, document) else {
         return false;
     };
+    // The preflight bounded the attributes on each token. Reuse the same
+    // borrowed slices for every tag and allocate only the final attributes.
+    let mut attributes = [("", ""); MAX_ATTRIBUTES];
     // No callbacks, parser pauses or parse failures beyond this point.
     while !source.is_empty() {
         match token(&mut source).expect("preflighted token") {
             Token::Start(name, mut attrs) => {
-                let mut attributes = Vec::new();
+                let mut count = 0;
                 while !attrs.is_empty() {
-                    let (name, value) = attribute(&mut attrs).expect("preflighted attribute");
-                    attributes.push(NativeAttribute::new(
-                        name.to_owned(),
-                        String::new(),
-                        None,
-                        value.to_owned(),
-                    ));
+                    attributes[count] = attribute(&mut attrs).expect("preflighted attribute");
+                    count += 1;
                 }
                 builder.start(
                     name.into(),
-                    attributes,
+                    &attributes[..count],
                     content(name) == Some(Content::Void),
                 );
             }
