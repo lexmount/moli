@@ -1117,6 +1117,7 @@ fn htmlelement_standard_accessors_live_on_owner_prototypes() {
                 "dir",
                 "hidden",
                 "inert",
+                "focusGroupRow",
                 "accessKey",
                 "draggable",
                 "spellcheck",
@@ -1226,6 +1227,19 @@ fn htmlelement_standard_accessors_live_on_owner_prototypes() {
                 math.focusGroup === "tablist inline" && math.focusGroupStart === true,
                 "MathML focusgroup behavior"
               );
+              assert(div.focusGroupRow === false, "row membership defaults to false");
+              div.focusGroupRow = true;
+              assert(div.getAttribute("focusgrouprow") === "", "row membership sets a boolean attribute");
+              div.setAttribute("focusgrouprow", "false");
+              assert(div.focusGroupRow === true, "row membership reflects attribute presence");
+              div.focusGroupRow = false;
+              assert(!div.hasAttribute("focusgrouprow"), "clearing membership removes the attribute");
+              const row = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "focusGroupRow");
+              for (const element of [svg, math]) {
+                assert(!("focusGroupRow" in element), "row membership is HTML-only");
+                assert(throwsTypeError(() => row.get.call(element)), "focusGroupRow getter brand");
+                assert(throwsTypeError(() => row.set.call(element, true)), "focusGroupRow setter brand");
+              }
               return "ok";
             })()
             "#,
