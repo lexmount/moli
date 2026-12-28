@@ -116,6 +116,7 @@ fn specified_formatting(runtime: &PageScriptHost, element: DomHandle) -> Vec<&'s
         "font-style",
         "text-decoration-line",
         "vertical-align",
+        "text-align",
     ]
     .into_iter()
     .filter(|property| {
@@ -125,6 +126,7 @@ fn specified_formatting(runtime: &PageScriptHost, element: DomHandle) -> Vec<&'s
         match *property {
             "background-color" => is_inline_node(runtime, element),
             "vertical-align" => matches!(value.as_str(), "sub" | "super"),
+            "text-align" => !is_inline_node(runtime, element),
             _ => true,
         }
     })
@@ -150,6 +152,7 @@ impl RemoveFormatting<'_, '_, '_> {
         let bounds = [self.endpoint(host, false)?, self.endpoint(host, true)?];
         let mut elements = Vec::new();
         let mut inherited_edits = Vec::new();
+        let mut partially_selected_aligned_blocks = Vec::new();
         let mut pending = self.dom().child_handles_reversed(host).collect::<Vec<_>>();
         while let Some(handle) = pending.pop() {
             let Some(cuts) = selection_overlap(self.dom(), handle, bounds)? else {
@@ -161,10 +164,18 @@ impl RemoveFormatting<'_, '_, '_> {
             pending.extend(self.dom().child_handles_reversed(handle));
             if cuts.iter().all(Option::is_none) {
                 elements.push(handle);
-            } else if let Some(edit) =
-                InheritedFormattingEdit::plan(self.runtime(), handle, bounds, is_editable)?
-            {
-                inherited_edits.push(edit);
+            } else {
+                if !is_inline_node(self.runtime(), handle)
+                    && raw_inline_style_property_value(self.runtime(), handle, "text-align")
+                        .is_some()
+                {
+                    partially_selected_aligned_blocks.push(handle);
+                }
+                if let Some(edit) =
+                    InheritedFormattingEdit::plan(self.runtime(), handle, bounds, is_editable)?
+                {
+                    inherited_edits.push(edit);
+                }
             }
         }
         for edit in inherited_edits {
@@ -179,6 +190,9 @@ impl RemoveFormatting<'_, '_, '_> {
                 let properties = specified_formatting(self.runtime(), handle);
                 changed |= self.clear_style(handle, &properties)?;
             }
+        }
+        for handle in partially_selected_aligned_blocks {
+            changed |= self.clear_style(handle, &["text-align"])?;
         }
         Some(changed)
     }
@@ -248,11 +262,12 @@ impl RemoveFormatting<'_, '_, '_> {
         for &property in properties {
             set_style_property_from_object(self.scope, style, property, "", false);
         }
-        if self
-            .dom()
-            .get_attribute_ns(handle, None, "style")
-            .as_deref()
-            == Some("")
+        if !properties.contains(&"text-align")
+            && self
+                .dom()
+                .get_attribute_ns(handle, None, "style")
+                .as_deref()
+                == Some("")
         {
             unsafe { &mut *self.runtime_ptr }
                 .remove_attribute_ns_appending_to_current_reaction_queue(
