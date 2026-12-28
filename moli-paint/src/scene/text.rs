@@ -299,7 +299,6 @@ fn decoration_wave_amplitude(thickness: f64) -> f64 {
     (thickness * 1.5).max(1.0)
 }
 
-#[cfg(feature = "pdf")]
 pub(crate) fn text_decoration_bounds(decoration: &PaintTextDecoration) -> Option<Rect> {
     let width = f64::from(finite_nonnegative(decoration.width));
     let thickness = f64::from(finite_nonnegative(decoration.thickness));

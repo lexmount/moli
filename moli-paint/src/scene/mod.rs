@@ -32,10 +32,10 @@ pub(crate) use image::{
 use moli_layout::{PaintBlendMode, PaintColor, PaintCompositeMode, PaintFragment, PaintSnapshot};
 use peniko::kurbo::Rect;
 use peniko::{BlendMode, Color, Compose, Mix};
-pub(crate) use text::paint_text_shadow;
 #[cfg(feature = "pdf")]
-pub(crate) use text::{glyph_pixel_snap, text_decoration_bounds};
+pub(crate) use text::glyph_pixel_snap;
 use text::{paint_glyph_run, paint_text_decoration};
+pub(crate) use text::{paint_text_shadow, text_decoration_bounds};
 
 pub(crate) fn paint_fragment(
     scene: &mut impl PaintScene,

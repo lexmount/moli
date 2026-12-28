@@ -21,7 +21,7 @@ use crate::{
     scene::{positioned_svg_image, raster_brush},
 };
 
-// One budget for all streams on the raster worker. Bound the number of
+// One retention budget across raster workers. Bound the number of
 // entries too, since an image can be as small as a single pixel.
 const MAX_BYTES: usize = crate::MAX_TRANSIENT_RASTER_BYTES / 16;
 pub(super) const MAX_ENTRIES: usize = 512;
@@ -57,6 +57,7 @@ pub struct RasterCache {
     #[cfg(feature = "molio")]
     pub(super) text_shadows: super::text_shadow::ShadowCache,
     images: LinkedHashMap<SvgRasterKey, RasterizedSvg>,
+    retained_limit: Option<usize>,
     bytes: usize,
     paint: u64,
 }
@@ -83,6 +84,15 @@ impl RasterPaintResources<'_> {
 }
 
 impl RasterCache {
+    /// Each serial worker owns its own cache. Share the retained byte ceiling
+    /// without locking on the hot path or sharing a renderer between threads.
+    pub fn for_workers(count: usize) -> Self {
+        Self {
+            retained_limit: Some(MAX_BYTES / count.max(1)),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn resources(&mut self, surface_bytes: usize) -> RasterPaintResources<'_> {
         self.paint = self.paint.wrapping_add(1);
         self.images.retain(|_, entry| {
@@ -220,7 +230,9 @@ impl RasterCache {
     }
 
     fn make_room(&mut self, bytes: usize) -> bool {
-        while self.bytes + bytes > MAX_BYTES || self.images.len() >= MAX_ENTRIES {
+        while self.bytes + bytes > self.retained_limit.unwrap_or(MAX_BYTES)
+            || self.images.len() >= MAX_ENTRIES
+        {
             // The current scene may still hold the pixels of any image it
             // used. Evicting those entries would not reclaim their memory.
             let Some(oldest) = self.images.front_entry() else {
@@ -244,6 +256,14 @@ impl RasterCache {
 mod tests {
     use super::super::tests::native_svg_scene;
     use super::*;
+
+    #[test]
+    fn concurrent_workers_share_the_retained_image_budget() {
+        let mut cache = RasterCache::for_workers(2);
+        assert!(cache.make_room(MAX_BYTES / 2));
+        assert!(!cache.make_room(MAX_BYTES / 2 + 1));
+        assert!(RasterCache::default().make_room(MAX_BYTES));
+    }
 
     #[test]
     fn raster_budget_evicts_oldest_unused_pixels_and_protects_the_current_paint() {

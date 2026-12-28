@@ -165,6 +165,7 @@ pub struct PaintCaptureCrop {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ResolvedPaintCapture {
+    pub(crate) viewport_scroll: LayoutPoint,
     /// Captured rectangle in the projection's viewport coordinate system.
     pub(crate) viewport_rect: LayoutRect,
     /// Transform applied after local-to-viewport transforms.
@@ -290,6 +291,7 @@ impl PaintCaptureRequest {
             _ => None,
         };
         let mut capture = ResolvedPaintCapture {
+            viewport_scroll,
             viewport_rect,
             viewport_to_surface,
             surface,
