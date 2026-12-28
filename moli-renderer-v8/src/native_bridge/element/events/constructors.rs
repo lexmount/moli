@@ -54,6 +54,10 @@ impl ClickEventSource<'_> {
 #[derive(Clone, Copy)]
 pub(crate) enum TextEditInputType {
     None,
+    FormatJustifyCenter,
+    FormatJustifyFull,
+    FormatJustifyLeft,
+    FormatJustifyRight,
     InsertText,
     #[cfg(feature = "molio")]
     InsertCompositionText,
@@ -81,6 +85,10 @@ impl TextEditInputType {
     fn as_str(self) -> &'static str {
         match self {
             Self::None => "",
+            Self::FormatJustifyCenter => "formatJustifyCenter",
+            Self::FormatJustifyFull => "formatJustifyFull",
+            Self::FormatJustifyLeft => "formatJustifyLeft",
+            Self::FormatJustifyRight => "formatJustifyRight",
             Self::InsertText => "insertText",
             #[cfg(feature = "molio")]
             Self::InsertCompositionText => "insertCompositionText",
@@ -115,6 +123,10 @@ impl TextEditInputType {
             #[cfg(feature = "molio")]
             Self::DeleteByCut | Self::HistoryUndo | Self::HistoryRedo => None,
             Self::None
+            | Self::FormatJustifyCenter
+            | Self::FormatJustifyFull
+            | Self::FormatJustifyLeft
+            | Self::FormatJustifyRight
             | Self::InsertHorizontalRule
             | Self::InsertLineBreak
             | Self::InsertOrderedList

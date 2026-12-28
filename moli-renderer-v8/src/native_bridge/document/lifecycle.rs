@@ -1,4 +1,5 @@
 use super::super::node::{node_is_document, node_runtime_and_handle_from_object_or_detached};
+use super::alignment::{alignment_command_state, exec_command_align};
 use super::delete::exec_command_delete;
 use super::format_block::{
     exec_command_format_block, format_block_command_host, format_block_command_state,
@@ -19,7 +20,7 @@ use crate::native_bridge::element::{
     TextEditInputType, contenteditable_editing_host, is_text_control, text_control_value,
 };
 use crate::{
-    context_bootstrap::EditingListKind,
+    context_bootstrap::{EditingAlignment, EditingListKind},
     custom_elements,
     document_runtime::DomHandle,
     dom::native::ParagraphSeparator,
@@ -464,6 +465,10 @@ enum EditingCommand {
     InsertParagraph,
     InsertText,
     InsertUnorderedList,
+    JustifyCenter,
+    JustifyFull,
+    JustifyLeft,
+    JustifyRight,
     SelectAll,
     StyleWithCss,
     Unlink,
@@ -471,6 +476,16 @@ enum EditingCommand {
 }
 
 impl EditingCommand {
+    fn alignment(self) -> Option<EditingAlignment> {
+        match self {
+            Self::JustifyCenter => Some(EditingAlignment::Center),
+            Self::JustifyFull => Some(EditingAlignment::Justify),
+            Self::JustifyLeft => Some(EditingAlignment::Left),
+            Self::JustifyRight => Some(EditingAlignment::Right),
+            _ => None,
+        }
+    }
+
     fn list_kind(self) -> Option<EditingListKind> {
         match self {
             Self::InsertOrderedList => Some(EditingListKind::Ordered),
@@ -574,6 +589,14 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
                 return;
             };
             let applied = exec_command_format_block(scope, runtime_ptr, document_handle, &value);
+            rv.set(v8::Boolean::new(scope, applied).into());
+        }
+        EditingCommand::JustifyCenter
+        | EditingCommand::JustifyFull
+        | EditingCommand::JustifyLeft
+        | EditingCommand::JustifyRight => {
+            let alignment = command.alignment().expect("alignment command");
+            let applied = exec_command_align(scope, runtime_ptr, document_handle, alignment);
             rv.set(v8::Boolean::new(scope, applied).into());
         }
         EditingCommand::InsertOrderedList | EditingCommand::InsertUnorderedList => {
@@ -723,6 +746,10 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
             EditingCommand::InsertHorizontalRule
             | EditingCommand::InsertOrderedList
             | EditingCommand::InsertUnorderedList
+            | EditingCommand::JustifyCenter
+            | EditingCommand::JustifyFull
+            | EditingCommand::JustifyLeft
+            | EditingCommand::JustifyRight
             | EditingCommand::Unlink,
         ) => rich_editing_host_for_selection(runtime, document_handle).is_some(),
         Ok(EditingCommand::SelectAll) => {
@@ -759,6 +786,10 @@ pub(in crate::native_bridge) fn node_document_query_command_indeterm_callback<'s
     let indeterminate = match command.parse::<EditingCommand>() {
         Ok(EditingCommand::FormatBlock) => format_block_command_state(runtime, document_handle)
             .is_some_and(|state| state.indeterminate),
+        Ok(command) if let Some(alignment) = command.alignment() => {
+            alignment_command_state(runtime, document_handle)
+                .is_some_and(|state| state.is_indeterminate(alignment))
+        }
         Ok(command) => command.list_kind().is_some_and(|kind| {
             list_command_state(runtime, document_handle)
                 .is_some_and(|state| state.is_indeterminate(kind))
@@ -793,6 +824,10 @@ pub(in crate::native_bridge) fn node_document_query_command_state_callback<'s>(
                     .node(document_handle)
                     .and_then(Node::as_document)
                     .is_some_and(|document| document.css_styling_enabled())
+        }
+        Ok(command) if let Some(alignment) = command.alignment() => {
+            alignment_command_state(runtime, document_handle)
+                .is_some_and(|state| state.is_active(alignment))
         }
         Ok(command) => command.list_kind().is_some_and(|kind| {
             list_command_state(runtime, document_handle).is_some_and(|state| state.is_active(kind))
@@ -831,6 +866,9 @@ pub(in crate::native_bridge) fn node_document_query_command_value_callback<'s>(
         }
         Ok(EditingCommand::FormatBlock) => {
             format_block_command_state(runtime, document).map_or("", |state| state.value)
+        }
+        Ok(command) if command.alignment().is_some() => {
+            alignment_command_state(runtime, document).map_or("", |state| state.value().css_value())
         }
         _ => "",
     };
