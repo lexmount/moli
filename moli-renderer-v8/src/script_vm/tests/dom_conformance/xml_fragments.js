@@ -72,6 +72,13 @@
       });
     }
   }
+  for (const [ownerName, owner] of realms) {
+    const control = makeDocument(owner, 'impl').documentElement;
+    check(ownerName + '/setHTMLUnsafe uses HTML parser in XML documents', 'control', () => {
+      control.setHTMLUnsafe('<MixedCase>');
+      return control.firstChild.localName === 'mixedcase';
+    });
+  }
   const failure = rows.find(row => !row.passed);
   if (failure) throw new Error(JSON.stringify(failure));
   return rows.length;

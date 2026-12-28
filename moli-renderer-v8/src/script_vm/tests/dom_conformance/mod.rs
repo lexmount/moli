@@ -29,7 +29,7 @@ fn option_values() {
 
 #[test]
 fn xml_fragments() {
-    check_cases(include_str!("xml_fragments.js"), 252);
+    check_cases(include_str!("xml_fragments.js"), 254);
 }
 
 #[test]
