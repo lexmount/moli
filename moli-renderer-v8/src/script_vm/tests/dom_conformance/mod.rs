@@ -224,5 +224,5 @@ fn svg_rotation_items() {
 
 #[test]
 fn canvas_attribute_receivers() {
-    check_cases(include_str!("canvas_attribute_receivers.js"), 8);
+    check_cases(include_str!("canvas_attribute_receivers.js"), 16);
 }
