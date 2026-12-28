@@ -64,10 +64,6 @@ impl Tree {
         Ok(id)
     }
 
-    pub fn fragment(&mut self, parent: Id) -> Result<Id> {
-        self.append(parent, Kind::Document)
-    }
-
     pub fn element(&mut self, parent: Id, tag: &'static str) -> Result<Id> {
         self.append(parent, Kind::Element(tag))
     }

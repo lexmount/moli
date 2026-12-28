@@ -9,6 +9,15 @@ fn cjk(c: char) -> bool {
     matches!(c, '。' | '、' | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}')
 }
 
+pub(super) fn adjacent(left: &Span, right: &Span) -> bool {
+    let height = left.size.min(right.size);
+    left.horizontal
+        && right.horizontal
+        && (left.y - right.y).abs() <= 0.3 * height
+        && right.x > left.x
+        && right.x - left.end < 1.5 * height
+}
+
 pub(super) fn space(left: &Span, right: &Span) -> bool {
     let Some(a) = left.text.chars().next_back() else {
         return false;

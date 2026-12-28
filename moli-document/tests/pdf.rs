@@ -279,13 +279,7 @@ fn gaps_in_a_partially_tagged_list_follow_the_preceding_item() {
     );
     let list = element("L", vec![element("LI", 0), element("LI", 1)]);
     let text = tagged(&content, vec![list]);
-    assert_eq!(
-        text.split_whitespace()
-            .filter(|s| *s != "-")
-            .collect::<Vec<_>>(),
-        ["Intro", "Apples", "Between", "Oranges"]
-    );
-    assert_eq!(text.matches("- ").count(), 2, "{text}");
+    assert_eq!(text, "Intro\n\n- Apples\n\n  Between\n\n- Oranges");
 }
 
 #[test]
@@ -333,4 +327,104 @@ fn ordered_list_uses_numbering_instead_of_printed_labels() {
     let list =
         dictionary! {"S"=>"L","K"=>items,"A"=>dictionary!{"O"=>"List","ListNumbering"=>"Decimal"}};
     assert_eq!(tagged(&content, vec![list.into()]), "1. Pears\n2. Grapes");
+}
+
+#[test]
+fn actual_text_uses_the_first_glyph_position_and_keeps_the_original_advance() {
+    for (content, expected) in [
+        (
+            "BT /F 10 Tf 30 700 Td /Span << /ActualText (fi) >> BDC (X) Tj EMC (eld) Tj ET",
+            "field",
+        ),
+        (
+            "/Span << /ActualText (Top) >> BDC BT /F 10 Tf 30 700 Td (ignored) Tj ET EMC
+          BT /F 10 Tf 30 600 Td (Bottom) Tj ET",
+            "Top\n\nBottom",
+        ),
+        (
+            "BT /F 10 Tf 30 700 Td (pre) Tj /Span << /ActualText (fix) >> BDC
+         (x) Tj (y) Tj EMC (ed) Tj ET",
+            "prefixed",
+        ),
+    ] {
+        assert_eq!(extract(&fixture(&[content], |_, _| None)), expected);
+    }
+}
+
+#[test]
+fn explicit_font_widths_keep_positioned_glyphs_together_in_both_paths() {
+    let text = "/Span << /MCID 0 >> BDC BT /F 10 Tf
+        1 0 0 1 30 700 Tm (W) Tj 1 0 0 1 39.44 700 Tm (W) Tj
+        1 0 0 1 48.88 700 Tm (W) Tj 1 0 0 1 62 700 Tm (W) Tj ET EMC";
+    for tagged in [true, false] {
+        let data = fixture(&[text], |doc, pages| {
+            let (_, font) = doc
+                .objects
+                .iter_mut()
+                .find(|(_, o)| o.as_dict().is_ok_and(|d| d.has_type(b"Font")))
+                .unwrap();
+            let font = font.as_dict_mut().unwrap();
+            font.set("FirstChar", 87);
+            font.set("LastChar", 87);
+            font.set("Widths", vec![944.into()]);
+            tagged.then(|| dictionary! {"K"=>dictionary!{"S"=>"P","Pg"=>pages[0],"K"=>0}})
+        });
+        assert_eq!(extract(&data), "WWW W");
+    }
+}
+
+#[test]
+fn untagged_words_inside_a_paragraph_do_not_inherit_the_next_link() {
+    let content = "BT /F 10 Tf 30 700 Td /Span << /MCID 0 >> BDC (Open ) Tj EMC
+        (the ) Tj /Span << /MCID 1 >> BDC (guide) Tj EMC ET";
+    let link = dictionary! {"S"=>"Link","K"=>vec![1.into(),dictionary!{"Type"=>"OBJR",
+    "Obj"=>dictionary!{"A"=>dictionary!{"S"=>"URI","URI"=>text_string("https://example.org/guide")}}}.into()]};
+    for (end, expected) in [
+        (1.into(), "Open the guide"),
+        (link.into(), "Open the [guide](https://example.org/guide)"),
+    ] {
+        assert_eq!(
+            tagged(content, vec![element("P", vec![0.into(), end])]),
+            expected
+        );
+    }
+}
+
+#[test]
+fn a_chapter_label_is_part_of_the_heading() {
+    let content = "BT /F 10 Tf 30 700 Td /Span << /MCID 0 >> BDC (Section 5. ) Tj EMC
+        /Span << /MCID 1 >> BDC (Scope) Tj EMC ET";
+    let heading = element("H2", vec![element("Lbl", 0), 1.into()]);
+    assert_eq!(tagged(content, vec![heading]), "## Section 5. Scope");
+}
+
+#[test]
+fn a_single_tagged_link_does_not_split_its_surrounding_sentence() {
+    let content =
+        "BT /F 10 Tf 30 700 Td (Read ) Tj /Span << /MCID 1 >> BDC (this) Tj EMC ( today.) Tj ET";
+    let link = dictionary! {"S"=>"Link","K"=>1,"A"=>dictionary!{"S"=>"URI","URI"=>text_string("https://example.org/guide")}};
+    assert_eq!(
+        tagged(content, vec![element("P", link)]),
+        "Read [this](https://example.org/guide) today."
+    );
+}
+
+#[test]
+fn actual_text_survives_nested_spans_without_duplicating_glyphs() {
+    let content = "BT /F 10 Tf 30 700 Td /Span << /ActualText (field) >> BDC
+        /Span << /ActualText (fi) >> BDC (f) Tj EMC (eld) Tj EMC (work) Tj ET";
+    assert_eq!(extract(&fixture(&[content], |_, _| None)), "fieldwork");
+}
+
+#[test]
+fn matching_baselines_on_separate_pages_do_not_join_a_paragraph() {
+    let data = fixture(
+        &[
+            "BT /F 10 Tf 30 700 Td (End) Tj ET",
+            "/P << /MCID 0 >> BDC BT /F 10 Tf 46 700 Td (Next) Tj ET EMC",
+            "BT /F 10 Tf 67 700 Td (Last) Tj ET",
+        ],
+        |_, pages| Some(dictionary! {"K"=>dictionary!{"S"=>"P","Pg"=>pages[1],"K"=>0}}),
+    );
+    assert_eq!(extract(&data), "End\n\nNext\n\nLast");
 }

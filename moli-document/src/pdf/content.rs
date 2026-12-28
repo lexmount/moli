@@ -4,25 +4,33 @@ use std::{collections::HashMap, rc::Rc};
 
 use anyhow::{Result, ensure};
 use kurbo::Affine;
-use lopdf::{
-    Dictionary, Document, Encoding, Object, ObjectId, content::Content, decode_text_string,
-};
+use lopdf::{Dictionary, Document, Object, ObjectId, content::Content, decode_text_string};
 
-use super::{Mark, Span};
+use super::{
+    Mark, Span,
+    font::{Font, Spacing},
+};
 use crate::{MAX_DEPTH, MAX_FILE, MAX_NODES, MAX_STREAM, MAX_TEXT};
 
 #[derive(Clone, Default)]
 struct State<'a> {
     transform: Affine,
-    font: Option<Rc<Encoding<'a>>>,
+    font: Option<Rc<Font<'a>>>,
     size: f64,
     leading: f64,
+    spacing: Spacing,
 }
 
 #[derive(Default, Clone, Copy)]
 struct MarkedContent {
     mark: Option<Mark>,
     suppress: bool,
+}
+
+struct Replacement {
+    start: usize,
+    text: String,
+    mark: Option<Mark>,
 }
 
 #[derive(Clone, Copy)]
@@ -42,14 +50,13 @@ impl<'a> Scope<'a> {
             .get(name)
             .ok()
     }
-    fn font(self, doc: &'a Document, name: &[u8]) -> Result<Option<Rc<Encoding<'a>>>> {
+
+    fn font(self, doc: &'a Document, name: &[u8]) -> Result<Option<Rc<Font<'a>>>> {
         let Some(obj) = self.resource(doc, b"Font", name) else {
             return Ok(None);
         };
         let font = doc.dereference(obj)?.1.as_dict()?;
-        Ok(Some(Rc::new(
-            font.get_font_encoding_with_limit(doc, MAX_STREAM)?,
-        )))
+        Ok(Some(Rc::new(Font::read(doc, font)?)))
     }
 }
 
@@ -143,6 +150,9 @@ impl<'a> Reader<'a> {
                         }
                     }
                 }
+                "Tc" => state.spacing.character = number(0).unwrap_or(0.),
+                "Tw" => state.spacing.word = number(0).unwrap_or(0.),
+                "Tz" => state.spacing.scale = number(0).unwrap_or(100.) / 100.,
                 "TL" => state.leading = number(0).unwrap_or(0.0),
                 "Tm" => {
                     line = matrix(args)?;
@@ -163,46 +173,35 @@ impl<'a> Reader<'a> {
                         line *= Affine::translate((0., -state.leading));
                         advance = 0.0;
                     }
-                    if marked.suppress {
-                        continue;
+                    if op.operator == "\"" {
+                        state.spacing.word = number(0).unwrap_or(0.);
+                        state.spacing.character = number(1).unwrap_or(0.);
                     }
                     if let (Some(font), Some(arg)) = (&state.font, args.last()) {
-                        let text = decode_text(font, arg)?;
-                        advance += self.show(text, marked.mark, &state, line, advance)?;
+                        let (text, width) = font.decode(arg, state.size, state.spacing)?;
+                        if !marked.suppress && !text.is_empty() {
+                            let transform =
+                                state.transform * line * Affine::translate((advance, 0.));
+                            self.count(text.len())?;
+                            self.show(text, marked.mark, transform, state.size, width)?;
+                        }
+                        advance += width;
                     }
                 }
                 "BDC" | "BMC" => {
                     ensure!(markers.len() < MAX_DEPTH, "PDF marked content too deep");
-                    markers.push(marked);
-                    marked.suppress |=
-                        matches!(args.first(), Some(Object::Name(n)) if n == b"Artifact");
-                    let props = match args.get(1) {
-                        Some(Object::Name(name)) => scope.resource(self.doc, b"Properties", name),
-                        arg => arg,
-                    };
-                    if let Some(dict) =
-                        props.and_then(|obj| self.doc.dereference(obj).ok()?.1.as_dict().ok())
-                    {
-                        if let Ok(id) = dict.get(b"MCID").and_then(Object::as_i64) {
-                            marked.mark = Some(Mark {
-                                page: scope.page,
-                                stream: scope.stream,
-                                id,
-                            });
-                        }
-                        if !marked.suppress
-                            && let Ok(text) = dict
-                                .get_deref(b"ActualText", self.doc)
-                                .and_then(decode_text_string)
-                        {
-                            self.show(text, marked.mark, &state, line, advance)?;
-                            marked.suppress = true;
-                        }
-                    }
+                    let previous = marked;
+                    let replacement = self.begin_marked(scope, args, &mut marked)?;
+                    markers.push((previous, replacement));
                 }
                 "EMC" => {
-                    if let Some(previous) = markers.pop() {
+                    if let Some((previous, replacement)) = markers.pop() {
                         marked = previous;
+                        if let Some(replacement) = replacement {
+                            let transform =
+                                state.transform * line * Affine::translate((advance, 0.));
+                            self.replace(replacement, transform, state.size)?;
+                        }
                     }
                 }
                 "Do" if !marked.suppress => {
@@ -216,30 +215,87 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    fn begin_marked(
+        &mut self,
+        scope: Scope<'a>,
+        args: &[Object],
+        marked: &mut MarkedContent,
+    ) -> Result<Option<Replacement>> {
+        marked.suppress |= matches!(args.first(),Some(Object::Name(n)) if n==b"Artifact");
+        if marked.suppress {
+            return Ok(None);
+        }
+        let props = match args.get(1) {
+            Some(Object::Name(name)) => scope.resource(self.doc, b"Properties", name),
+            arg => arg,
+        };
+        let Some(dict) = props.and_then(|obj| self.doc.dereference(obj).ok()?.1.as_dict().ok())
+        else {
+            return Ok(None);
+        };
+        if let Ok(id) = dict.get(b"MCID").and_then(Object::as_i64) {
+            marked.mark = Some(Mark {
+                page: scope.page,
+                stream: scope.stream,
+                id,
+            });
+        }
+        let Ok(text) = dict
+            .get_deref(b"ActualText", self.doc)
+            .and_then(decode_text_string)
+        else {
+            return Ok(None);
+        };
+        self.count(text.len())?;
+        Ok(Some(Replacement {
+            start: self.spans.len(),
+            text,
+            mark: marked.mark,
+        }))
+    }
+
+    // BDC can precede BT, Tf and all positioning. At EMC the first glyph
+    // supplies the start and the last supplies the final text cursor.
+    fn replace(
+        &mut self,
+        Replacement { start, text, mark }: Replacement,
+        transform: Affine,
+        size: f64,
+    ) -> Result<()> {
+        let runs = &mut self.spans[start..];
+        if let Some(last) = runs.last() {
+            runs[0].end = last.end;
+            runs[0].text = text;
+            runs[0].mark = mark;
+            let keep = usize::from(!runs[0].text.is_empty());
+            self.spans.truncate(start + keep);
+        } else if !text.is_empty() {
+            // ActualText can also describe geometry with no text operators.
+            self.show(text, mark, transform, size, 0.)?;
+        }
+        Ok(())
+    }
+
+    fn count(&mut self, bytes: usize) -> Result<()> {
+        self.text_bytes += bytes;
+        ensure!(
+            self.text_bytes <= MAX_TEXT,
+            "PDF text exceeds the output limit"
+        );
+        Ok(())
+    }
+
     fn show(
         &mut self,
         text: String,
         mark: Option<Mark>,
-        state: &State<'_>,
-        line: Affine,
-        advance: f64,
-    ) -> Result<f64> {
-        if text.is_empty() {
-            return Ok(0.);
-        }
-        self.text_bytes += text.len();
-        ensure!(
-            self.text_bytes <= MAX_TEXT && self.spans.len() < MAX_NODES,
-            "PDF text exceeds the output limit"
-        );
-        let transform = state.transform * line * Affine::translate((advance, 0.));
+        transform: Affine,
+        font_size: f64,
+        width: f64,
+    ) -> Result<()> {
+        ensure!(self.spans.len() < MAX_NODES, "PDF exceeds the span limit");
         let [a, b, c, d, x, y] = transform.as_coeffs();
-        let size = (state.size.abs() * c.hypot(d)).max(1.);
-        let width = text
-            .chars()
-            .map(|ch| if ch.is_ascii() { 0.5 } else { 1.0 })
-            .sum::<f64>()
-            * state.size.abs();
+        let size = (font_size.abs() * c.hypot(d)).max(1.);
         let end = x + a * width;
         let horizontal =
             a > 0. && b.abs() < 0.01 * a && [x, y, end, size].iter().all(|n| n.is_finite());
@@ -252,7 +308,7 @@ impl<'a> Reader<'a> {
             end,
             horizontal,
         });
-        Ok(width)
+        Ok(())
     }
 
     fn form(
@@ -308,26 +364,6 @@ impl<'a> Reader<'a> {
         self.forms.pop();
         Ok(())
     }
-}
-
-fn decode_text(font: &Encoding<'_>, arg: &Object) -> Result<String> {
-    let mut text = String::new();
-    match arg {
-        Object::String(bytes, _) => font.write_to_string(bytes, &mut text)?,
-        Object::Array(parts) => {
-            for part in parts {
-                if let Object::String(bytes, _) = part {
-                    font.write_to_string(bytes, &mut text)?;
-                } else if part.as_float().is_ok_and(|n| n < -100.) {
-                    // TJ subtracts the adjustment in thousandths of an em.
-                    text.push(' ');
-                }
-                ensure!(text.len() <= MAX_TEXT, "PDF text exceeds the output limit");
-            }
-        }
-        _ => {}
-    }
-    Ok(text)
 }
 
 fn matrix(args: &[Object]) -> Result<Affine> {

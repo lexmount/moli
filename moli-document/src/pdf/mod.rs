@@ -1,6 +1,8 @@
 //! Decode page content once. An optional logical structure tree references
 //! ranges of that content, sometimes in a different order from painting.
 mod content;
+mod flow;
+mod font;
 mod layout;
 mod structure;
 
@@ -25,7 +27,7 @@ struct Span {
     x: f64,
     y: f64,
     size: f64,
-    // A rough endpoint is enough to find a gutter, not glyph placement.
+    // The text cursor after the original glyphs, even with replacement text.
     end: f64,
     horizontal: bool,
 }
@@ -63,5 +65,6 @@ pub(crate) fn read(bytes: &[u8], tree: &mut Tree) -> Result<()> {
         reader.page(page)?;
         ranges.push(start..reader.spans.len());
     }
-    structure::build(&pdf, tree, &reader.spans, &ranges, &pages)
+    let plan = structure::read(&pdf, &reader.spans, &pages)?;
+    plan.render(tree, &reader.spans, &ranges)
 }
