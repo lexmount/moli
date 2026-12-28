@@ -1,0 +1,34 @@
+(() => {
+  const ns = 'http://www.w3.org/2000/svg';
+  const other = document.querySelector('iframe').contentWindow;
+  let count = 0;
+  for (const w of [window, other]) {
+    const realm = w === window ? 'main' : 'child';
+    const docs = [
+      w.document, w.document.implementation.createHTMLDocument(''),
+      new w.DOMParser().parseFromString('<svg xmlns="' + ns + '"/>', 'image/svg+xml')
+    ];
+    for (const [index, doc] of docs.entries()) {
+      const label = realm + '/' + index + '/text';
+      const create = () => {
+        const text = doc.createElementNS(ns, 'text');
+        text.setAttribute('rotate', '1 2');
+        return text;
+      };
+      {
+        const text = create(), list = text.rotate.baseVal, first = list.getItem(0);
+        first.value = { valueOf() {
+          text.removeAttribute('rotate');
+          text.setAttribute('rotate', '1 2');
+          return 7;
+        }};
+        if (first.value !== 7 || list.length !== 2 || list.getItem(0).value !== 1 ||
+            list.getItem(1).value !== 2 || list.getItem(0) === first) {
+          throw Error(label + '/setter-conversion-detaches-item');
+        }
+        count++;
+      }
+    }
+  }
+  return count;
+})()
