@@ -152,11 +152,15 @@ impl NativeDom {
             && self
                 .stylesheet_candidate_tree_scope_for_ref(parent_ref)
                 .is_none()
-            && self.light_subtree_nodes(fragment, false).all(|node| {
-                !node.is_connected()
-                    && !node.flags().in_document_tree()
-                    && node.owner_document() == owner
-            });
+            && ((self.parsed_fragment_children(fragment).is_some()
+                && self
+                    .node(fragment)
+                    .is_some_and(|node| node.owner_document() == owner))
+                || self.light_subtree_nodes(fragment, false).all(|node| {
+                    !node.is_connected()
+                        && !node.flags().in_document_tree()
+                        && node.owner_document() == owner
+                }));
         self.splice_fragment(parent, fragment, roots, reference);
         if unchanged {
             return OwnerLifecycleChanges::default();

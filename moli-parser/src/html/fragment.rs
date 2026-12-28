@@ -6,36 +6,10 @@
 //! one extra scan but needs no token tape and can never abandon a partial DOM.
 
 use super::{DomHost, HtmlFragmentContext, NativeNodeId};
-use moli_dom::native::ParserFragment;
+use moli_dom::native::{ParserFragment, ParserFragmentContent as Content};
 
 const MAX_DEPTH: usize = 256;
 const MAX_ATTRIBUTES: usize = 16;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Content {
-    Flow,
-    Phrasing,
-    List,
-    Void,
-}
-
-// Both the source and its context must use ordinary HTML insertion rules.
-// A list resets list-item scope. Phrasing containers cannot open blocks that
-// would implicitly close a paragraph or disrupt an active formatting element.
-fn content(name: &str) -> Option<Content> {
-    Some(match name {
-        "address" | "article" | "aside" | "blockquote" | "div" | "figcaption" | "figure"
-        | "footer" | "header" | "li" | "main" | "nav" | "section" => Content::Flow,
-        "ol" | "ul" => Content::List,
-        "abbr" | "b" | "bdi" | "bdo" | "cite" | "code" | "data" | "dfn" | "em" | "i" | "kbd"
-        | "label" | "mark" | "output" | "q" | "s" | "samp" | "small" | "span" | "strong"
-        | "sub" | "sup" | "time" | "u" | "var" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-            Content::Phrasing
-        }
-        "br" | "wbr" | "hr" => Content::Void,
-        _ => return None,
-    })
-}
 
 struct Frame<'a> {
     name: &'a str,
@@ -45,7 +19,7 @@ struct Frame<'a> {
 
 impl<'a> Frame<'a> {
     fn child(&self, name: &'a str) -> Option<Self> {
-        let content = content(name)?;
+        let content = Content::for_tag(name)?;
         match self.content {
             Content::List if name != "li" => return None,
             Content::Phrasing
@@ -138,7 +112,7 @@ fn valid(context: &str, mut source: &str) -> bool {
     }
     let context_content = match context {
         "body" => Content::Flow,
-        _ => match content(context) {
+        _ => match Content::for_tag(context) {
             Some(content) if content != Content::Void => content,
             _ => return false,
         },
@@ -222,11 +196,7 @@ pub(super) fn try_parse(
                         attributes[count] = attribute(&mut attrs).expect("preflighted attribute");
                         count += 1;
                     }
-                    builder.start(
-                        name.into(),
-                        &attributes[..count],
-                        content(name) == Some(Content::Void),
-                    );
+                    builder.start(name, &attributes[..count]);
                 }
                 Token::End(_) => builder.end(),
                 Token::Text(text) => builder.text(text),

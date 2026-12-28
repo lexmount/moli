@@ -23,6 +23,7 @@ use std::sync::Arc;
 use document::DocumentKind;
 pub use document::{
     Document, DocumentFragment, DocumentReadyState, DocumentTitleSetterTarget, DocumentType,
+    ParsedFragmentChildren,
 };
 pub use element::{
     Attribute, CustomElementState, Element, InlineStyleAttribute, SelectedFile, SvgBaseValueWrite,
@@ -37,9 +38,9 @@ pub use host::{
     DomScriptMutationEffects, DomSlotAssignmentChange, DomSlotMutationEffects,
     DomStyleInvalidationInputs, DomStylesheetOwnerChange, DomStylesheetOwnerChangeKind,
     DomStylesheetOwnerTransitions, DomStylesheetOwnerTreeScopes, DomToolFormChange, DomTreeMutationEffects,
-    LayoutTargetChange, LayoutUpdateScope, ParserFragment, ScriptPrepareTrigger,
-    ScriptPrepareTriggerKind, StylesheetCandidateTreeScopeSnapshots, first_strong_text_direction,
-    html_auto_directionality_root,
+    LayoutTargetChange, LayoutUpdateScope, ParserFragment, ParserFragmentContent,
+    ScriptPrepareTrigger, ScriptPrepareTriggerKind, StylesheetCandidateTreeScopeSnapshots,
+    first_strong_text_direction, html_auto_directionality_root,
 };
 pub use host::{
     HostElementSnapshot, LabelAssociation, ShadowRootBindingSnapshot, ShadowRootInclusion,

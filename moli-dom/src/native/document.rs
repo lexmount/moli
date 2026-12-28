@@ -461,14 +461,65 @@ impl DocumentType {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+/// Construction facts for the unexposed children of an ordinary HTML
+/// fragment. Only the parser can install these. Any node write invalidates
+/// the facts, including attribute changes and silent parser splices.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ParsedFragmentChildren {
+    revision: u64,
+    pub node_count: u32,
+    pub has_ids: bool,
+    pub has_nonce: bool,
+}
+
+#[derive(Debug, Default)]
 pub struct DocumentFragment {
     host: Option<NativeNodeId>,
+    parsed_children: Option<ParsedFragmentChildren>,
+}
+
+impl Clone for DocumentFragment {
+    fn clone(&self) -> Self {
+        // A clone can be inserted into an unrelated tree whose revision
+        // happens to equal ours. It has no unpublished parser children.
+        Self::new(self.host)
+    }
+}
+
+impl NativeDom {
+    pub(in crate::native) fn finish_parser_fragment(
+        &mut self,
+        root: NativeNodeId,
+        mut children: ParsedFragmentChildren,
+    ) {
+        // The mutable borrow below advances the write revision once.
+        let revision = self.nodes.write_revision.wrapping_add(1);
+        let fragment = self
+            .node_mut(root)
+            .and_then(|node| node.data_mut().as_document_fragment_mut())
+            .expect("validated parser fragment");
+        debug_assert!(fragment.host.is_none());
+        children.revision = revision;
+        fragment.parsed_children = Some(children);
+        debug_assert_eq!(self.nodes.write_revision, revision);
+    }
+
+    /// Check at each use. A fragment can be exposed to script, edited or
+    /// reused before insertion, including during a debugger callback.
+    pub fn parsed_fragment_children(&self, id: NativeNodeId) -> Option<ParsedFragmentChildren> {
+        let fragment = self.node(id)?.as_document_fragment()?;
+        let children = fragment.parsed_children?;
+        (fragment.host.is_none() && children.revision == self.nodes.write_revision)
+            .then_some(children)
+    }
 }
 
 impl DocumentFragment {
     pub fn new(host: Option<NativeNodeId>) -> Self {
-        Self { host }
+        Self {
+            host,
+            parsed_children: None,
+        }
     }
 
     pub fn host(&self) -> Option<NativeNodeId> {
@@ -476,6 +527,21 @@ impl DocumentFragment {
     }
 
     pub(crate) fn set_host(&mut self, host: NativeNodeId) {
+        self.parsed_children = None;
         self.host = Some(host);
+    }
+}
+
+#[cfg(test)]
+mod parsed_fragment_tests {
+    use super::*;
+
+    #[test]
+    fn cloning_a_fragment_payload_does_not_certify_its_new_tree() {
+        let fragment = DocumentFragment {
+            host: None,
+            parsed_children: Some(ParsedFragmentChildren::default()),
+        };
+        assert!(fragment.clone().parsed_children.is_none());
     }
 }

@@ -343,8 +343,14 @@ impl DomHost {
             inserted_fragment_children.as_slice()
         };
         let mut context = document::SubtreeRemovalContext::default();
-        let snapshot =
-            self.tree_mutation_snapshot(inserted_roots, true, old_parent.map(|_| &mut context));
+        let snapshot = if !is_single
+            && !self.has_shadow_roots()
+            && let Some(children) = self.dom.parsed_fragment_children(child)
+        {
+            state::TreeMutationSnapshot::from_parser_fragment(children)
+        } else {
+            self.tree_mutation_snapshot(inserted_roots, true, old_parent.map(|_| &mut context))
+        };
         let implicit_removal_slot_state = old_parent.map(|old_parent| {
             let prior_slot_name = if self.shadow_root_handle(old_parent).is_some() {
                 Some(self.slot_name_for_node(child))

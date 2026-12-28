@@ -15,6 +15,16 @@ pub(super) struct TreeMutationSnapshot {
     pub(super) options: Vec<(DomHandle, Option<DomHandle>, bool)>,
 }
 
+impl TreeMutationSnapshot {
+    pub(super) fn from_parser_fragment(children: crate::native::ParsedFragmentChildren) -> Self {
+        // The literal grammar excludes form owners, inputs and options.
+        Self {
+            may_have_id_bindings: children.has_ids,
+            ..Self::default()
+        }
+    }
+}
+
 impl DomHost {
     // Collect the pre-mutation facts in light-tree order. The splice does
     // not change parser associations or run script. The same internal

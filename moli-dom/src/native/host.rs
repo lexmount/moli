@@ -40,7 +40,7 @@ pub use html_serialization::{
     ShadowRootInclusion, ShadowRootMarkupProfile, ShadowRootRegistryAttributePolicy,
 };
 pub use labels::LabelAssociation;
-pub use parser::ParserFragment;
+pub use parser::{ParserFragment, ParserFragmentContent};
 pub use stylesheet_candidates::StylesheetCandidateTreeScopeSnapshots;
 pub(crate) use stylesheet_candidates::{StylesheetCandidateChanges, StylesheetCandidateRegistries};
 
