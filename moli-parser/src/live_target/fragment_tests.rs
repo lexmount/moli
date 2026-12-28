@@ -8,6 +8,7 @@ struct Parsed {
     root: NativeNodeId,
     signals: ParserFinishDiscoverySignals,
     reads: usize,
+    requested_url: bool,
     events: Vec<FragmentEvent>,
 }
 
@@ -47,15 +48,20 @@ fn parse(context: &str, input: &str, direct: bool, shadows: bool) -> Parsed {
         read_calls: &reads,
         read_events: None,
     };
-    let signals = HtmlParser::with_scripting_enabled(true).parse_fragment_into_live_dom(
-        url,
-        root,
-        document,
-        HtmlFragmentContext::new(Some(element), namespace, tag),
-        input,
-        &mut consumer,
-        shadows,
-    );
+    let mut requested_url = false;
+    let signals = HtmlParser::with_scripting_enabled(true)
+        .parse_fragment_into_live_dom_with_lazy_url(
+            |_| {
+                requested_url = true;
+                url
+            },
+            root,
+            document,
+            HtmlFragmentContext::new(Some(element), namespace, tag),
+            input,
+            &mut consumer,
+            shadows,
+        );
     assert_eq!(snapshot.first_child(root), None);
     assert!(host.first_child(document).is_none());
     assert!(!effects.did_change(), "{input}");
@@ -64,6 +70,7 @@ fn parse(context: &str, input: &str, direct: bool, shadows: bool) -> Parsed {
         root,
         signals,
         reads: reads.get(),
+        requested_url,
         events,
     }
 }
@@ -71,6 +78,11 @@ fn parse(context: &str, input: &str, direct: bool, shadows: bool) -> Parsed {
 fn compare(context: &str, input: &str, shadows: bool, expected_direct: bool) {
     let reference = parse(context, input, false, shadows);
     let candidate = parse(context, input, true, shadows);
+    assert!(reference.requested_url);
+    assert_eq!(
+        candidate.requested_url, !expected_direct,
+        "{context}: {input}"
+    );
     if expected_direct {
         assert!(candidate.events.is_empty());
         assert_eq!(
