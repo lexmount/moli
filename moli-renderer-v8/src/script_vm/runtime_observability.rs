@@ -395,8 +395,7 @@ impl ScriptVm {
 
     #[cfg(any(test, feature = "devtools"))]
     pub(super) fn moli_memory_counters(&self) -> RendererMoliMemoryDiagnostics {
-        let document = self.document_runtime.snapshot_document();
-        let dom = moli_dom_memory_counters(&document);
+        let dom = moli_dom_memory_counters(&self._context_host.borrow());
         let main_window_proxy_identity_hash = self.current_main_world().and_then(|runtime| {
             self.renderer_document_isolate
                 .with_entered_renderer_document_isolate(|isolate| {

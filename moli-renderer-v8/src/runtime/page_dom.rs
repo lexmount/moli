@@ -4,7 +4,7 @@ mod ace_page_task;
 use super::*;
 
 use crate::document_runtime::DomHandle;
-use crate::dom::native::{DomHost, Node, NodeData, NodeType};
+use crate::dom::native::{DomHost, NodeData, NodeType};
 use crate::runtime::page_surface::{
     RendererDocumentQuerySelectorNode, RendererDocumentQuerySelectorResolution,
     RendererRuntimeEvaluationResult,
@@ -50,11 +50,14 @@ pub(crate) fn inspector_whitespace_text_value(value: &str) -> bool {
     value.chars().all(inspector_whitespace_character)
 }
 
+pub(crate) fn inspector_whitespace_text_data(data: &NodeData) -> bool {
+    matches!(data, NodeData::Text(text) if inspector_whitespace_text_value(text.data()))
+}
+
 pub(crate) fn inspector_whitespace_text_node(dom_host: &DomHost, handle: DomHandle) -> bool {
-    matches!(
-        dom_host.node(handle).map(Node::kind),
-        Some(NodeData::Text(text)) if inspector_whitespace_text_value(text.data())
-    )
+    dom_host
+        .node(handle)
+        .is_some_and(|node| inspector_whitespace_text_data(node.kind()))
 }
 
 #[cfg(feature = "devtools")]
@@ -167,18 +170,32 @@ fn live_document_node_snapshot_with_budget(
     remaining_tree_depth: usize,
 ) -> Option<DocumentNodeSnapshot> {
     let node = dom_host.node(node_id)?;
-    let mut child_ids = dom_host.child_handles(node_id).collect::<Vec<_>>();
+    // A depth-zero fact needs only the count. Do not allocate IDs for
+    // children that are filtered out or not part of the snapshot. The
+    // inspector's single-text exception precedes whitespace filtering.
+    let position = dom_host.dom().node_ref(node_id)?;
     let forced_single_text_child_id = if force_single_text_child_at_depth_boundary
         && depth == 0
-        && let [only_child_id] = child_ids.as_slice()
-        && matches!(dom_host.node(*only_child_id)?.kind(), NodeData::Text(_))
+        && remaining_tree_depth != 0
+        && let Some(child) = position.first_child()
+        && child.next_sibling().is_none()
+        && child.is_text()
     {
-        Some(*only_child_id)
+        Some(child.id())
     } else {
         None
     };
-    child_ids
-        .retain(|child| include_whitespace || !inspector_whitespace_text_node(dom_host, *child));
+    let mut child_ids = Vec::new();
+    let mut child_count = 0;
+    for child in position.children() {
+        if !include_whitespace && inspector_whitespace_text_data(child.data()) {
+            continue;
+        }
+        child_count += 1;
+        if depth != 0 && remaining_tree_depth != 0 {
+            child_ids.push(child.id());
+        }
+    }
     let template_content_id = node
         .as_element()
         .and_then(|element| element.template_contents());
@@ -410,7 +427,7 @@ fn live_document_node_snapshot_with_budget(
         node_name,
         local_name,
         node_value,
-        child_count: child_ids.len(),
+        child_count,
         document_url,
         base_url,
         namespace_uri,

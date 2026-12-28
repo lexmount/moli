@@ -174,6 +174,16 @@ pub(crate) fn capture_devtools_dom_mutation_facts(
                             ),
                     })
                     .collect();
+                let mut final_child_count = 0;
+                let mut final_child_count_without_whitespace = 0;
+                if let Some(target) = dom_host.dom().node_ref(mutation.target()) {
+                    for child in target.children() {
+                        final_child_count += 1;
+                        if !crate::runtime::page_dom::inspector_whitespace_text_data(child.data()) {
+                            final_child_count_without_whitespace += 1;
+                        }
+                    }
+                }
                 let previous_sibling_without_whitespace =
                     previous_non_whitespace_sibling(dom_host, mutation.previous_sibling());
                 Some(DevToolsDomMutationFact::ChildList(
@@ -183,15 +193,8 @@ pub(crate) fn capture_devtools_dom_mutation_facts(
                         removed_subtrees,
                         previous_sibling: mutation.previous_sibling(),
                         previous_sibling_without_whitespace,
-                        final_child_count: dom_host.child_handles(mutation.target()).count(),
-                        final_child_count_without_whitespace: dom_host
-                            .child_handles(mutation.target())
-                            .filter(|&handle| {
-                                !crate::runtime::page_dom::inspector_whitespace_text_node(
-                                    dom_host, handle,
-                                )
-                            })
-                            .count(),
+                        final_child_count,
+                        final_child_count_without_whitespace,
                         prepublished_removals: Vec::new(),
                     },
                 ))
@@ -240,12 +243,22 @@ fn previous_non_whitespace_sibling(
 
 fn collect_light_tree_subtree_handles(dom_host: &DomHost, root: DomHandle) -> Vec<DomHandle> {
     let mut handles = Vec::new();
+    let Some(root) = dom_host.dom().node_ref(root) else {
+        return vec![root];
+    };
     let mut stack = vec![root];
-    while let Some(handle) = stack.pop() {
-        handles.push(handle);
-        stack.extend(dom_host.child_handles(handle));
-        if let Some(shadow_root) = dom_host.shadow_root_handle(handle) {
-            stack.push(shadow_root);
+    while let Some(node) = stack.pop() {
+        // Only an already exposed node can have a frontend binding to
+        // invalidate. Keep traversing even if an ancestor lacks one.
+        if let Some(handle) = node.existing_id() {
+            handles.push(handle);
+        }
+        stack.extend(node.children());
+        if node.is_element()
+            && let Some(shadow_root) = dom_host.shadow_root_handle(node.id())
+            && let Some(shadow) = dom_host.dom().node_ref(shadow_root)
+        {
+            stack.push(shadow);
         }
     }
     handles

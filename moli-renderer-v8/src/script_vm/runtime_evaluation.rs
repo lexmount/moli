@@ -95,7 +95,7 @@ impl ScriptVm {
                 .map(|stamp| timestamp_ms(stamp.timestamp_micros)),
             document_count: Some(1.0),
             frame_count: Some((1 + frame_count) as f64),
-            node_count: Some(dom.len() as f64),
+            node_count: Some(dom.nodes().len() as f64),
             resource_count: Some(resource_count as f64),
         }
     }

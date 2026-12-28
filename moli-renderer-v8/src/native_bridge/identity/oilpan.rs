@@ -1232,6 +1232,33 @@ impl PageScriptHost {
         arena.publication = Some(publication);
     }
 
+    /// Visit weak records once without pinning them or exporting a
+    /// full Rust snapshot. The fixed memory visitor cannot enter script
+    /// or ask for additional DOM data while the page lock is held.
+    pub(crate) fn visit_oilpan_memory(
+        &self,
+        tally: &mut crate::script_vm::DomMemoryVisitor<'_>,
+    ) -> bool {
+        let Some(graph) = self.bridge.identity.oilpan.as_ref() else {
+            return false;
+        };
+        let arena = graph.arena.borrow();
+        for &page in &arena.active_pages {
+            let block = arena.blocks[page].as_ref().expect("active index page");
+            block.inspect(|record, node| {
+                // SAFETY: inspect skipped cleared entries. Strong links are
+                // stable until the visitor returns. There is no safepoint,
+                // script or mutation during this read of parent and child.
+                let script_parent = node.is_text()
+                    && unsafe { record.edge(Link::Parent).get() }.is_some_and(|parent| {
+                        unsafe { &*parent.payload.get() }.is_html_element_named("script")
+                    });
+                tally.record(node, script_parent);
+            });
+        }
+        true
+    }
+
     pub(crate) fn install_oilpan(&mut self, isolate: &mut v8::Isolate) {
         if self.bridge.identity.oilpan.is_some() {
             return;

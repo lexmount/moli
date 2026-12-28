@@ -162,24 +162,30 @@ impl DomHost {
             let owner_document = self
                 .owner_document_handle(root)
                 .unwrap_or_else(|| self.document_handle());
-            let mut stack = vec![owner_document];
+            let mut stack = vec![self.dom.node_ref(owner_document)?];
             while let Some(candidate) = stack.pop() {
-                if self.shadow_root_handle(candidate) == Some(root) {
-                    return Some(candidate);
+                if candidate.is_element() && self.shadow_root_handle(candidate.id()) == Some(root) {
+                    return Some(candidate.id());
                 }
-                stack.extend(self.child_handles(candidate));
+                stack.extend(
+                    candidate
+                        .children()
+                        .filter(|child| child.can_have_children()),
+                );
             }
             None
         }) {
             return Some(host);
         }
-        self.dom.nodes().find_map(|candidate| {
-            candidate
-                .as_element()
-                .and_then(Element::template_contents)
-                .filter(|contents| *contents == root)
-                .map(|_| candidate.id())
-        })
+        // Resolving a detached fragment must not publish or pin unrelated
+        // nodes. Element inspection reads only existing weak records.
+        let mut found = None;
+        self.dom.inspect_elements(|handle, candidate| {
+            if found.is_none() && candidate.template_contents() == Some(root) {
+                found = Some(handle);
+            }
+        });
+        found
     }
 
     pub fn node(&self, handle: DomHandle) -> Option<&Node> {
