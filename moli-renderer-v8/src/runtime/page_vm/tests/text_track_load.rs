@@ -345,6 +345,51 @@ async fn parsed_text_track_cues_do_not_invoke_author_constructors_or_attributes(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn loaded_cues_share_native_regions_and_follow_setting_order() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        for kind in ["audio", "video"] {
+            let url = Url::parse("https://track-parsing.test/")?;
+            let (mut page, _source, _wake) =
+                page_vm_with_bound_task_sources_and_owner_wake(&loader, url);
+            page.vm_mut().eval(&format!("const media = document.createElement('{kind}')"))?;
+            page.vm_mut().eval(r#"
+                const NativeRegion = VTTRegion;
+                Object.defineProperty(globalThis, "VTTRegion", {get(){throw Error("override")}});
+                const track = document.createElement('track');
+                track.default = true;
+                track.src = 'data:text/vtt,' + encodeURIComponent(
+                    'WEBVTT\n\nREGION\nid:a lines:1\n\nREGION\nid:a width:35.5% regionanchor:10%,20% scroll:up\n\n'
+                    + ['region:a','region:a','region:b','region:a line:1','size:30% region:a','region:a vertical:rl']
+                      .map(s => '00:00.000 --> 00:01.000 ' + s + '\ntext\n').join('\n')
+                );
+                media.append(track);
+                document.body.append(media);
+            "#)?;
+            for _ in 0..12 {
+                if page.vm_mut().eval("String(track.readyState)")? == "2" {
+                    break;
+                }
+                assert!(page.run_one_oldest_ready_page_task_on_owner_lane_for_test(&loader).await?);
+            }
+            page.vm_mut().eval(r#"
+                const cues = track.track.cues;
+                const r = cues[0].region;
+                if (!(r instanceof NativeRegion) || r.id !== 'a' || r.width !== 35.5 ||
+                    r.regionAnchorX !== 10 || r.regionAnchorY !== 20 || r.lines !== 3 ||
+                    r.scroll !== 'up' || r.viewportAnchorY !== 100) throw Error('fields');
+                if (cues.length !== 6 || cues[1].region !== r || cues[2].region !== null ||
+                    cues[3].region !== null || cues[4].region !== r || cues[5].region !== null)
+                    throw Error('association');
+            "#)?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("parsed cues use native region objects");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn text_track_data_load_uses_two_natural_networking_turns_without_a_timer() {
     run_page_vm_async_test(async move {
         let loader =

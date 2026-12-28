@@ -23,6 +23,7 @@ use moli_webapi::media_cue_values::TEXT_TRACK_CUE_REGION_SLOT;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
 
 mod region;
+pub(crate) use region::new_vtt_region_for_parsed;
 pub(super) use region::vtt_region_constructor_callback;
 
 pub(crate) fn text_track_cue_times<'s>(
