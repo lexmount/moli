@@ -5479,3 +5479,57 @@ fn design_mode_deletion_beside_the_body_leaves_it_connected() {
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn exec_command_insert_paragraph_preserves_explicit_and_adjacent_empty_blocks() {
+    let mut vm = new_parsed_test_vm(
+        "https://explicit-paragraphs.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  document.execCommand("defaultParagraphSeparator", false, "p");
+  function split(html) {
+    host.innerHTML = html;
+    host.focus();
+    const first = host.firstChild;
+    const text = first.firstChild;
+    getSelection().setBaseAndExtent(text, 0, text, 3);
+    return document.execCommand("insertParagraph") && first.isConnected && host.innerHTML;
+  }
+  for (const html of ["<table><tr><td>abc</td></tr></table>", "abc<img>"]) {
+    host.innerHTML = html;
+    host.focus();
+    getSelection().selectAllChildren(host);
+    if (!document.execCommand("insertParagraph") || host.innerHTML !== "<p><br></p><p><br></p>")
+      return html + ": " + host.innerHTML;
+  }
+  for (const command of ["delete", "forwardDelete", "insertParagraph"]) {
+    for (const tail of ["<br>", "<br><br>"]) {
+      host.innerHTML = "<div>abc" + tail + "</div>";
+      const first = host.firstChild;
+      getSelection().selectAllChildren(first);
+      const line = "<div><br></div>";
+      if (!document.execCommand(command) || host.firstChild !== first ||
+          host.innerHTML !== (command === "insertParagraph" ? line + line : line))
+        return command + " " + tail + ": " + host.innerHTML;
+    }
+  }
+  return [split('<div class="keep">abc</div>'), split("<div>abc</div><p>x</p>"),
+          split("<div>abc<br></div>")].join("|");
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        concat!(
+            r#"<div class="keep"><br></div><div class="keep"><br></div>"#,
+            "|<div><br></div><div><br></div><p>x</p>",
+            "|<div><br></div><div><br></div>"
+        )
+    );
+}
