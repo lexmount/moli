@@ -169,7 +169,7 @@ uv run python scripts/dom-oilpan/run.py \
 uv run python scripts/dom-oilpan/report.py results/profiles
 ```
 
-The 120 cases cover ten groups. Select a subset with `--groups` or `--cases`.
+The 212 cases cover thirteen groups. Select a subset with `--groups` or `--cases`.
 
 * `field` runs the four-job replay and a separate instrumented version.
   The latter splits parsing, prefix check, row query, conversion to an
@@ -214,6 +214,26 @@ The 120 cases cover ten groups. Select a subset with `--groups` or `--cases`.
   unrelated Range and a Range on the first text node of each source.
   Preparation is untimed. The timed operation checks the transfer and
   any affected boundary points.
+* `paths` separates literal HTML, attributes, qualified names, sparse
+  children and alternating indexes. Snapshot setup varies how many JS
+  wrappers exist before the query. It keeps the number of matching
+  elements fixed within each comparison.
+* `bindings` compares global, explicit Window and local document reads,
+  creation overloads, first and cached list reads, and related tree moves.
+  The observer case checks record count, removed nodes and added nodes.
+  Ordinary moves must disconnect and reconnect custom elements. An atomic
+  move must deliver only the move callback. Some older builds fail these
+  checks and cannot be assigned timings for the affected operations.
+* `structure` varies nesting, sibling count, live namespace indexes and
+  presence in the document. Depth 256 and 257 straddle the literal parser's
+  limit. Static lists retain items after removal. Indexed access and
+  `item()` read alternating endpoints at five sizes, including 1,000 and
+  1,001 matches. The per-case setup runs before the timer.
+
+Compare a global property with an equivalent local access before assigning
+a cost to node creation. V8 can eliminate repeated loads of a cached value
+from an invariant loop. Use `createWithGlobal` and `createWithLocal` to
+measure the impact on a loop that also makes new objects.
 
 A launch runs one case. For repeatable cases the defaults are two warmups
 and seven timed samples in one JS call. Small, repeatable cases increase

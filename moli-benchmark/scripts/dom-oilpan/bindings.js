@@ -126,6 +126,8 @@
     moveAttachedObserved: moved('append', true, 0, false, true),
     moveViaInsert: moved('insert', true, 0, false, false),
     movePreservingState: moved('atomic', true, 0, false, false),
+    moveCustomAppend: moved('append', true, 0, true, false),
+    moveCustomInsert: moved('insert', true, 0, true, false),
     moveCustomAtomic: moved('atomic', true, 0, true, false),
   };
 })()
