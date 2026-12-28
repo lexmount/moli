@@ -104,6 +104,15 @@ fn parser_attributes_move_fresh_values_but_reset_existing_cssom_state() {
     assert_eq!(imported.value(), "color: blue;");
     assert!(!imported.cssom_style().unwrap().is_cssom_authored());
     assert!(imported.cssom_style().unwrap().read().is_none());
+    assert!(imported.style_needs_admission());
+
+    let mut reused = Attribute::new("style".into(), String::new(), None, "color:red".into());
+    assert!(reused.finish_style_admission(true));
+    reused.set_value("color:blue".into());
+    let mut fresh = reused.into_parser_attribute();
+    assert!(fresh.finish_style_admission(false));
+    assert!(fresh.style_is_blocked());
+    assert!(fresh.cssom_style().is_none());
 }
 
 #[test]
@@ -334,6 +343,10 @@ fn html_element_interface_name_covers_replay_tags() {
     assert_eq!(html_element_interface_name("sPan"), "HTMLUnknownElement");
     assert_eq!(html_element_interface_name("x-Foo"), "HTMLUnknownElement");
     assert_eq!(html_element_interface_name("x-名"), "HTMLElement");
+    assert_eq!(html_element_interface_name("li"), "HTMLLIElement");
+    assert_eq!(html_element_interface_name("LI"), "HTMLUnknownElement");
+    assert_eq!(html_element_interface_name("dIv"), "HTMLUnknownElement");
+    assert_eq!(html_element_interface_name("x-É"), "HTMLElement");
 }
 
 #[test]
