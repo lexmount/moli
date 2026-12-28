@@ -610,6 +610,72 @@ async fn child_srcdoc_imports_use_the_inherited_origin_for_csp_self() -> Result<
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn child_inline_style_attributes_use_the_child_document_csp() -> Result<()> {
+    // Each frame carries `style-src 'self' 'nonce-allowed'`, enforced or report-only,
+    // while the parent either forbids inline styles or has no policy at all.
+    for (parent_policy, mode, margin, disposition) in [
+        (Some("style-src 'none'"), "report", "7px", "report"),
+        (None, "header", "0px", "enforce"),
+    ] {
+        let server = ChildImportServer::spawn().await?;
+        let browser = Browser::new(AppConfig::default())?;
+        let mut page = browser.fetch(&server.origin).await?;
+        let expression = format!(
+            r#"
+      (async () => {{
+        const parentViolations = [];
+        document.addEventListener('securitypolicyviolation', event => parentViolations.push(event.effectiveDirective));
+        const policy = {};
+        if (policy) {{
+          const meta = document.createElement('meta');
+          meta.httpEquiv = 'Content-Security-Policy';
+          meta.content = policy;
+          document.head.append(meta);
+        }}
+        const frame = document.createElement('iframe');
+        const loaded = new Promise(resolve => frame.onload = resolve);
+        frame.src = '/child-import-inline-policy?mode={mode}&nonce=allowed&imports=false&token=style-attribute-{mode}';
+        document.body.append(frame);
+        await loaded;
+        const child = frame.contentWindow;
+        const doc = frame.contentDocument;
+        const reported = new Promise(resolve => doc.addEventListener('securitypolicyviolation', resolve, {{once:true}}));
+        const container = doc.createElement('div');
+        container.innerHTML = '<p style="margin-left: 7px">styled</p>';
+        const target = container.firstChild;
+        doc.body.append(target);
+        await reported;
+        return JSON.stringify({{margin:child.getComputedStyle(target).marginLeft,
+          violations:child.inlineViolations.map(({{directive, disposition}}) => ({{directive, disposition}})),
+          parentViolations}});
+      }})()
+    "#,
+            serde_json::to_string(&parent_policy)?
+        );
+        let result = tokio::time::timeout(
+            Duration::from_secs(30),
+            page.evaluate_runtime_expression_with_await_async(&expression, true),
+        )
+        .await??;
+        let result: serde_json::Value = serde_json::from_str(
+            result["value"]
+                .as_str()
+                .context("inline style attribute CSP result")?,
+        )?;
+        assert_eq!(
+            result,
+            serde_json::json!({
+                "margin": margin,
+                "violations": [{"directive": "style-src-attr", "disposition": disposition}],
+                "parentViolations": []
+            }),
+            "parent policy {parent_policy:?}, child mode {mode}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn child_inline_style_csp_blocks_the_owner_before_import_admission() -> Result<()> {
     let server = ChildImportServer::spawn().await?;
     let browser = Browser::new(AppConfig::default())?;

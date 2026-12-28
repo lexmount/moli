@@ -671,7 +671,7 @@ impl PageScriptHost {
         allowed
     }
 
-    fn inline_source_csp_check_for_owner(
+    pub(crate) fn inline_source_csp_check_for_owner(
         &self,
         owner: OwnerDispatchScope,
         kind: ContentSecurityPolicyNonUrlKind,
