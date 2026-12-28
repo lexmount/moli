@@ -306,10 +306,7 @@ fn window_named_access_value<'s>(
     let scope = &mut v8::ContextScope::new(scope, context);
     match handles.as_slice() {
         [] => None,
-        [handle] => unsafe { &mut *host_ptr }
-            .native_bridge_mut()
-            .wrap_handle(scope, host_ptr, *handle)
-            .map(Into::into),
+        [handle] => crate::native_bridge::wrapped_handle_value(scope, host_ptr, *handle),
         _ => build_window_named_items_collection(scope, host_ptr, document, &key_name)
             .map(Into::into),
     }

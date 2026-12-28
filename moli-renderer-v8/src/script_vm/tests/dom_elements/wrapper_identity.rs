@@ -313,6 +313,43 @@ fn child_form_indexed_and_named_access_wraps_unseen_controls_in_its_realm() {
 }
 
 #[test]
+fn window_named_access_preserves_adopted_element_identity() {
+    let mut vm = new_parsed_test_vm(
+        "https://window-named-adoption.test/",
+        "<!doctype html><body></body>",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const child = document.body.appendChild(document.createElement("iframe")).contentWindow;
+          for (const target of [window, child]) {
+            const doc = target.document;
+            const source = document.implementation.createHTMLDocument("");
+            const div = source.body.appendChild(source.createElement("div"));
+            div.id = "adoptedById";
+            doc.body.appendChild(doc.adoptNode(div));
+            if (target.adoptedById !== div) return "id";
+            source.body.appendChild(div);
+            if (target.adoptedById !== undefined) return "removed";
+
+            const parsed = new DOMParser().parseFromString('<form name="adoptedByName"></form>', "text/html");
+            const form = parsed.body.firstChild;
+            doc.body.appendChild(form);
+            if (target.adoptedByName !== form) return "name";
+            const other = doc.createElement("form");
+            other.name = form.name;
+            doc.body.appendChild(other);
+            const forms = target.adoptedByName;
+            if (forms[0] !== form || forms[1] !== other) return "collection";
+            other.remove();
+            if (target.adoptedByName !== form || forms[0] !== form) return "single again";
+          }
+          return "ok";
+        })()
+    "#).expect("Window named access should reuse the adopted node's original wrapper");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn child_window_named_access_wraps_unseen_nodes_in_the_window_realm() {
     let mut vm = new_parsed_test_vm(
         "https://wrapper-window-named.test/",
