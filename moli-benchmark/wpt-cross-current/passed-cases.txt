@@ -3959,6 +3959,7 @@ css/css-typed-om/the-stylepropertymap/properties/clip.html
 css/css-typed-om/the-stylepropertymap/properties/color-interpolation.html
 css/css-typed-om/the-stylepropertymap/properties/color.html
 css/css-typed-om/the-stylepropertymap/properties/column-count.html
+css/css-typed-om/the-stylepropertymap/properties/column-height.html
 css/css-typed-om/the-stylepropertymap/properties/column-span.html
 css/css-typed-om/the-stylepropertymap/properties/column-width.html
 css/css-typed-om/the-stylepropertymap/properties/contain.html
@@ -3971,6 +3972,7 @@ css/css-typed-om/the-stylepropertymap/properties/counter-set.html
 css/css-typed-om/the-stylepropertymap/properties/cursor.html
 css/css-typed-om/the-stylepropertymap/properties/d.html
 css/css-typed-om/the-stylepropertymap/properties/direction.html
+css/css-typed-om/the-stylepropertymap/properties/display.html
 css/css-typed-om/the-stylepropertymap/properties/dominant-baseline.html
 css/css-typed-om/the-stylepropertymap/properties/empty-cells.html
 css/css-typed-om/the-stylepropertymap/properties/fill-opacity.html
@@ -4044,6 +4046,7 @@ css/css-typed-om/the-stylepropertymap/properties/overscroll-behavior.html
 css/css-typed-om/the-stylepropertymap/properties/padding.html
 css/css-typed-om/the-stylepropertymap/properties/page.html
 css/css-typed-om/the-stylepropertymap/properties/perspective.html
+css/css-typed-om/the-stylepropertymap/properties/pointer-events.html
 css/css-typed-om/the-stylepropertymap/properties/position.html
 css/css-typed-om/the-stylepropertymap/properties/quotes.html
 css/css-typed-om/the-stylepropertymap/properties/radius.html
@@ -4055,9 +4058,11 @@ css/css-typed-om/the-stylepropertymap/properties/scroll-padding.html
 css/css-typed-om/the-stylepropertymap/properties/scroll-snap-stop.html
 css/css-typed-om/the-stylepropertymap/properties/scrollbar-gutter.html
 css/css-typed-om/the-stylepropertymap/properties/scrollbar-width.html
+css/css-typed-om/the-stylepropertymap/properties/shape-image-threshold.html
 css/css-typed-om/the-stylepropertymap/properties/shape-margin.html
 css/css-typed-om/the-stylepropertymap/properties/shape-outside.html
 css/css-typed-om/the-stylepropertymap/properties/shape-rendering.html
+css/css-typed-om/the-stylepropertymap/properties/speak.html
 css/css-typed-om/the-stylepropertymap/properties/stop-opacity.html
 css/css-typed-om/the-stylepropertymap/properties/stroke-linecap.html
 css/css-typed-om/the-stylepropertymap/properties/stroke-miterlimit.html
@@ -4095,6 +4100,7 @@ css/css-typed-om/the-stylepropertymap/properties/width.html
 css/css-typed-om/the-stylepropertymap/properties/will-change.html
 css/css-typed-om/the-stylepropertymap/properties/word-break.html
 css/css-typed-om/the-stylepropertymap/properties/word-spacing.html
+css/css-typed-om/the-stylepropertymap/properties/writing-mode.html
 css/css-typed-om/the-stylepropertymap/properties/z-index.html
 css/css-values/absolute-length-units-001.html
 css/css-values/acos-asin-atan-atan2-computed.html
