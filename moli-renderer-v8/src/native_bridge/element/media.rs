@@ -1,4 +1,5 @@
 mod attributes;
+mod fragment;
 mod methods;
 mod state;
 mod text_tracks;
