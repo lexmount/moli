@@ -2,7 +2,7 @@ mod worlds;
 
 use super::super::*;
 use super::FOREIGN_IDENTITY_LIVE_HANDLE_SLOT;
-use super::js_values::{js_child_node_objects, js_node_type};
+use super::js_values::{bound_node_type, js_child_node_objects, js_node_type};
 use crate::{
     dom::native::NodeType,
     dom_parser::{ForeignNodeKey, map_live_value_to_foreign},
@@ -61,6 +61,10 @@ fn pair_foreign_node_with_live_handle_inner(
             .retain_snapshot_nodes(scope, &[live_handle]);
     }
     let foreign_children = js_child_node_objects(scope, foreign);
+    // Read before installing the delegate, or the comparison could end up
+    // comparing the destination against itself. Unbound foreign objects
+    // keep their original script-visible fallback and evaluation order.
+    let source_type = bound_node_type(scope, foreign);
     let mut views = Vec::new();
     let mut other_worlds = Vec::new();
     if attach_live_delegate {
@@ -88,7 +92,7 @@ fn pair_foreign_node_with_live_handle_inner(
             );
         }
     }
-    if foreign_node_type_matches_live_node(scope, runtime_ptr, foreign, live_handle) {
+    if foreign_node_type_matches_live_node(scope, runtime_ptr, foreign, source_type, live_handle) {
         set_live_wrapper_foreign_wrapper(scope, live_wrapper, foreign)?;
         if !views.is_empty() {
             crate::native_bridge::collections::transfer_live_views(
@@ -136,9 +140,10 @@ fn foreign_node_type_matches_live_node(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     foreign: v8::Local<'_, v8::Object>,
+    source_type: Option<i32>,
     live_handle: DomHandle,
 ) -> bool {
-    let Some(foreign_type) = js_node_type(scope, foreign) else {
+    let Some(foreign_type) = source_type.or_else(|| js_node_type(scope, foreign)) else {
         return false;
     };
     let Some(live_type) = unsafe { &*runtime_ptr }

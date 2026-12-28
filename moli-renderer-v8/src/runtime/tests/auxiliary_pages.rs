@@ -997,6 +997,37 @@ async fn adopting_a_foreign_factory_node_preserves_descendant_facades() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adoption_across_pages_uses_the_native_node_kind_without_calling_accessors() {
+    check_related_page_collections(r#"(() => {
+        const page = open("about:blank", "_blank");
+        try {
+            const other = page.document;
+            const parsed = new DOMParser().parseFromString("<p>text</p>", "text/html");
+            for (const [source, target] of [[document, other], [other, document], [parsed, other]]) {
+                const root = source.createElement("div");
+                const leaf = root.appendChild(source.createElement("span"));
+                let calls = 0;
+                Object.defineProperty(root, "nodeType", {get() {
+                    ++calls;
+                    throw new Error("unexpected source accessor");
+                }});
+                Object.defineProperty(leaf, "nodeType", {get() {
+                    ++calls;
+                    leaf.remove();
+                    return 3;
+                }});
+                if (target.adoptNode(root) !== root || calls) return "accessor";
+                if (root.ownerDocument !== target || leaf.ownerDocument !== target) return "owner";
+                if (root.firstChild !== leaf || leaf.parentNode !== root) return "identity";
+            }
+            return "ok";
+        } finally {
+            page.close();
+        }
+    })()"#).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn adopted_child_lists_resolve_in_the_related_page_host() {
     check_related_page_collections(r#"(() => {
                 const popup = open("about:blank", "_blank");

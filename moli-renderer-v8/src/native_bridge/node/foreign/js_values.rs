@@ -1,6 +1,33 @@
 use super::super::*;
 use crate::util::call_script_visible_function;
 
+/// A JavaScript expando must not determine the node kind used for an
+/// adoption or change the type check that pairs the result. Trust only a
+/// native binding in its own live, script-accessible source context.
+pub(super) fn bound_node_type(
+    scope: &mut v8::PinScope<'_, '_>,
+    object: v8::Local<'_, v8::Object>,
+) -> Option<i32> {
+    let object = v8::Local::new(scope, object);
+    let producer = object.get_creation_context(scope)?;
+    let current = scope.get_current_context();
+    if !crate::native_bridge::window_contexts_allow_access(scope, current, producer) {
+        return None;
+    }
+    let owner = crate::util::context_host_ptr_from_context_slot(producer)?;
+    let (host, handle) = node_runtime_and_handle_from_object_or_detached(scope, object).ok()?;
+    if owner != host {
+        return None;
+    }
+    // SAFETY: the producer owns this handle. Copy only its type before
+    // querying any other properties or entering script.
+    unsafe { &*host }
+        .dom_host()
+        .dom()
+        .node_ref(handle)
+        .map(|node| node.value().node_type() as i32)
+}
+
 pub(super) fn js_node_type(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,

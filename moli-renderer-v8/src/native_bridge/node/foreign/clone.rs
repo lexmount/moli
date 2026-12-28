@@ -1,6 +1,6 @@
 use super::super::*;
 use super::js_values::{
-    js_attribute_names, js_attribute_value, js_child_node_objects, js_node_type,
+    bound_node_type, js_attribute_names, js_attribute_value, js_child_node_objects, js_node_type,
     js_object_property, js_string_property,
 };
 use crate::{
@@ -54,7 +54,7 @@ pub(super) fn clone_js_node_like_into_document(
     object: v8::Local<'_, v8::Object>,
     deep: bool,
 ) -> Option<DomHandle> {
-    let node_type = js_node_type(scope, object)?;
+    let node_type = bound_node_type(scope, object).or_else(|| js_node_type(scope, object))?;
     let cloned = match node_type {
         1 => clone_js_element_into_document(scope, runtime_ptr, document_handle, object, deep),
         3 => {
