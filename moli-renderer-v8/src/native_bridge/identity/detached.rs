@@ -164,6 +164,10 @@ impl PageScriptHost {
         trigger: DomGcTrigger,
         collect: impl FnOnce(&mut v8::Isolate) -> R,
     ) -> R {
+        host.borrow_mut()
+            .bridge
+            .traversal
+            .prune_collected_wrappers();
         if isolate.get_cpp_heap().is_some() {
             return Self::collect_oilpan_nodes(host, isolate, trigger, collect);
         }
