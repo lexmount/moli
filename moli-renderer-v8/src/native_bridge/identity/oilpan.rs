@@ -16,8 +16,8 @@ use crate::util::{RealmObjectHandle, private_key};
 use eligibility::ordinary;
 pub(super) use inline::InlineWrappers;
 use moli_dom::native::oilpan::{
-    ElementInspection, LINKS, Link, LiveNumbers, NodeHeap, Owner, PageMask as Mask, RetiredNodes,
-    page_members as members,
+    ElementInspection, LINKS, Link, LiveNumbers, NodeHeap, Owner, PageMask as Mask, PendingCursor,
+    RetiredNodes, page_members as members,
 };
 use moli_dom::native::{Node, NodeRef};
 use parking_lot::Mutex;
@@ -39,6 +39,9 @@ struct HeapNode {
     // Mutator-only. A direct primary wrapper can precede the first ID.
     // The tracer only needs the actual traced reference in NodeEdges.
     pending_wrapper: std::cell::Cell<bool>,
+    // Closed, unnumbered branch size including this node. Only read by
+    // the mutator, in the existing padding before the first traced field.
+    pending_size: std::cell::Cell<u16>,
     edges: Mutex<NodeEdges>,
     // Only the owning live store can borrow the payload. GC traces the
     // links separately, never reading the Rust data during an edit.
@@ -120,7 +123,7 @@ struct Block {
     wrapped: Mask,
     child_lists: Mask,
     unissued: Mask,
-    additional_depth: unissued::Depths,
+    additional_count: unissued::Counts,
     pending_page: bool,
 }
 
@@ -140,7 +143,7 @@ impl Block {
             wrapped: [0; 4],
             child_lists: [0; 4],
             unissued: [0; 4],
-            additional_depth: Default::default(),
+            additional_count: Default::default(),
             pending_page: false,
         }
     }
@@ -198,6 +201,7 @@ impl HeapNode {
         Self {
             id: std::cell::Cell::new(id),
             pending_wrapper: std::cell::Cell::new(false),
+            pending_size: std::cell::Cell::new(1),
             payload: UnsafeCell::new(node),
             edges: Mutex::new(NodeEdges {
                 tree: std::array::from_fn(|_| Member::empty()),
@@ -550,12 +554,12 @@ impl Arena {
             self.observed_dead = None;
         }
         // Private retirement consumes an entire unreachable component.
-        // Never export its unnumbered child into an orphaned weak slot.
+        // Never export its unnumbered descendants into orphaned weak slots.
         if block.unissued[word] & mask != 0 {
-            let depth = block.pending_depth(id);
+            let count = block.pending_count(id);
             block.unissued[word] &= !mask;
-            self.numbers.set_unissued(self.numbers.unissued() - depth);
-            self.retired += depth;
+            self.numbers.set_unissued(self.numbers.unissued() - count);
+            self.retired += count;
         }
         block.live[word] &= !mask;
         block.wrapped[word] &= !mask;
@@ -635,7 +639,7 @@ impl Arena {
             };
             block.pending_page = block.unissued != Mask::default();
             if !block.pending_page {
-                block.additional_depth = Default::default();
+                block.additional_count = Default::default();
             }
             block.pending_page
         });
@@ -780,8 +784,8 @@ static API: NodeHeap = NodeHeap {
     },
     write: |key, id, link, target| {
         with_arena(key, |arena| {
-            if matches!(link, Link::First | Link::Last) {
-                arena.export_first(id);
+            if matches!(link, Link::First | Link::Last | Link::Previous | Link::Next) {
+                arena.prepare_edge(id, link);
             }
             if matches!(link, Link::Parent | Link::Document) {
                 arena.protect(id, true);

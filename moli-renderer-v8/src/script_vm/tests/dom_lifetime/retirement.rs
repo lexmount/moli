@@ -271,6 +271,9 @@ fn oilpan_first_text_receives_no_id_until_observed_and_keeps_real_tree_order() {
         while host.dom_host().dom().len() % 256 != 252 {
             host.dom_host_mut().create_text_node("pad");
         }
+        // Keep the indexed sibling on the original page. The first
+        // text must still precede it in tree order after late export.
+        assert!(!host.dom_host().has_html_element_candidates("b"));
         let old = host.dom_host().dom().clone();
         let (start, pending, late) = host.oilpan_number_counts_for_test();
         assert_eq!(pending, 0);
@@ -811,6 +814,10 @@ fn oilpan_nested_first_children_publish_only_referenced_prefixes() {
         while host.dom_host().dom().len() % 256 != 253 {
             host.dom_host_mut().create_text_node("pad");
         }
+        // Two explicitly indexed sibling roots each own a pending Text.
+        // Only the previously unqueried span/b path should be exported.
+        assert!(!host.dom_host().has_html_element_candidates("i"));
+        assert!(!host.dom_host().has_html_element_candidates("q"));
         let old = host.dom_host().dom().clone();
         let (start, pending, late) = host.oilpan_number_counts_for_test();
         assert_eq!(pending, 0);
@@ -1199,5 +1206,402 @@ fn oilpan_unissued_wrapper_cycles_do_not_root_detached_owners() {
     assert_eq!(
         vm._context_host.borrow().oilpan_number_counts_for_test(),
         (initial.0, 0, 0)
+    );
+}
+
+#[test]
+fn oilpan_pending_siblings_iterate_once_even_with_owner_pages_registered_out_of_order() {
+    use moli_dom::native::{Node, ParserFragment};
+    let mut vm = detached_vm();
+    vm.with_default_context_scope_and_checkpoint_for_test(|_, host| {
+        // SAFETY: Synchronous construction and inspection on the host thread.
+        let host = unsafe { &mut *host };
+        let document = host.document_handle();
+        let root = host.dom_host_mut().create_document_fragment();
+        while host.dom_host().dom().len() % 256 != 255 {
+            host.dom_host_mut().create_text_node("pad");
+        }
+        let (start, pending, late) = host.oilpan_number_counts_for_test();
+        assert_eq!(pending, 0);
+        let before = host.dom_host().dom().nodes().len();
+        host.fragment_nodes(document).parse(|| {
+            assert!(ParserFragment::build(
+                host.dom_host_mut(),
+                root,
+                document,
+                |parser| {
+                    // The eager element starts the next page and registers its
+                    // text before article gains any pending children.
+                    parser.start("article", &[]);
+                    parser.start("em", &[("class", "indexed")]);
+                    parser.text("head");
+                    parser.end();
+                    for _ in 0..300 {
+                        parser.start("b", &[]);
+                        parser.text("content");
+                        parser.end();
+                    }
+                    parser.end();
+                }
+            ));
+        });
+        let dom = host.dom_host().dom();
+        let high = start + 2;
+        assert_eq!(host.oilpan_number_counts_for_test(), (high, 601, late));
+        assert_eq!(dom.nodes().len(), before + 603);
+        let article = dom.node_ref(root).unwrap().first_child().unwrap();
+        let eager = article.first_child().unwrap();
+        let first = eager.next_sibling().unwrap();
+        let middle = article.children().nth(151).unwrap();
+        assert_eq!(eager.id().index(), start + 1);
+        assert_eq!(dom.count_html_elements(&["b"]), 300);
+        assert_eq!(dom.len(), high);
+
+        let mut stream = dom.nodes();
+        assert_eq!(stream.by_ref().take(before + 2).count(), before + 2);
+        let mut ids = vec![stream.next().unwrap().id()];
+        assert_eq!(ids[0], first.existing_id().unwrap());
+        assert!(first.first_child().unwrap().existing_id().is_none());
+        assert_eq!(dom.len(), high + 1);
+        let text = middle.first_child().unwrap();
+        assert_eq!(text.id().index(), high + 2);
+        assert_eq!(middle.existing_id().unwrap().index(), high + 1);
+        assert!(middle.previous_sibling().unwrap().existing_id().is_none());
+        assert!(middle.next_sibling().unwrap().existing_id().is_none());
+        assert!(eager.first_child().unwrap().existing_id().is_none());
+        assert_eq!(stream.len(), 600);
+        let mut copy = stream.iter();
+        ids.extend(stream.map(Node::id));
+        assert_eq!(ids.len(), 601);
+        assert!(ids.iter().enumerate().all(|(n, id)| id.index() == high + n));
+        assert_eq!(copy.next_back().unwrap().id(), *ids.last().unwrap());
+        assert_eq!(copy.map(Node::id).collect::<Vec<_>>(), ids[1..600]);
+        assert_eq!(
+            host.oilpan_number_counts_for_test(),
+            (high + 601, 0, late + 601)
+        );
+        let snapshot = dom.clone();
+        assert_eq!(snapshot.nodes().len(), before + 603);
+        assert_eq!(snapshot.first_child(middle.id()), Some(text.id()));
+        assert_eq!(
+            snapshot.text_content(root).unwrap(),
+            format!("head{}", "content".repeat(300))
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn oilpan_full_pending_group_starts_independent_owners_below_unnumbered_parents() {
+    use moli_dom::native::ParserFragment;
+    let mut vm = detached_vm();
+    vm.with_default_context_scope_and_checkpoint_for_test(|_, host| {
+        // SAFETY: Exclusive synchronous callback, with no JS or nested DOM access.
+        let host = unsafe { &mut *host };
+        let document = host.document_handle();
+        let root = host.dom_host_mut().create_document_fragment();
+        let (start, pending, late) = host.oilpan_number_counts_for_test();
+        assert_eq!(pending, 0);
+        let capacity = usize::from(u16::MAX);
+        let before = host.dom_host().dom().nodes().len();
+        host.fragment_nodes(document).parse(|| {
+            assert!(ParserFragment::build(
+                host.dom_host_mut(),
+                root,
+                document,
+                |parser| {
+                    parser.start("article", &[]);
+                    parser.start("span", &[]);
+                    parser.start("i", &[]);
+                    for _ in 0..capacity - 2 {
+                        parser.start("br", &[]);
+                    }
+                    for tag in ["em", "strong"] {
+                        parser.start(tag, &[]);
+                        parser.text("tail");
+                        parser.end();
+                    }
+                    parser.end();
+                    parser.end();
+                    parser.end();
+                }
+            ));
+        });
+        let dom = host.dom_host().dom();
+        let high = start + 3;
+        assert_eq!(
+            host.oilpan_number_counts_for_test(),
+            (high, capacity + 2, late)
+        );
+        assert_eq!(dom.nodes().len(), before + capacity + 5);
+        let article = dom.node_ref(root).unwrap().first_child().unwrap();
+        let span = article.first_child().unwrap();
+        let inner = span.first_child().unwrap();
+        let first = inner.first_child().unwrap();
+        let strong = inner.last_child().unwrap();
+        let em = strong.previous_sibling().unwrap();
+        assert_eq!(em.existing_id().unwrap().index(), start + 1);
+        assert_eq!(strong.existing_id().unwrap().index(), start + 2);
+        assert_eq!(strong.first_child().unwrap().id().index(), high);
+        assert!(strong.parent().unwrap().same_node(inner));
+        assert!(span.existing_id().is_none());
+        assert!(inner.existing_id().is_none());
+        assert!(first.existing_id().is_none());
+        assert_eq!(first.id().index(), high + 3);
+        assert_eq!(span.existing_id().unwrap().index(), high + 1);
+        assert_eq!(inner.existing_id().unwrap().index(), high + 2);
+        assert!(first.next_sibling().unwrap().existing_id().is_none());
+        assert!(em.first_child().unwrap().existing_id().is_none());
+        assert_eq!(dom.nodes().len(), before + capacity + 5);
+        assert_eq!(
+            host.oilpan_number_counts_for_test(),
+            (high + 4, capacity - 2, late + 4)
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn oilpan_snapshot_and_unwind_close_pending_branches_on_both_sides_of_indexed_nodes() {
+    use moli_dom::native::ParserFragment;
+    let mut vm = detached_vm();
+    vm.with_default_context_scope_and_checkpoint_for_test(|_, host| {
+        // SAFETY: The deliberate parser unwind is caught inside this native callback.
+        let host = unsafe { &mut *host };
+        let document = host.document_handle();
+        let root = host.dom_host_mut().create_document_fragment();
+        let parse = host.fragment_nodes(document);
+        let mut original = None;
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            parse.parse(|| {
+                ParserFragment::build(host.dom_host_mut(), root, document, |parser| {
+                    parser.start("article", &[]);
+                    for (index, text) in ["first", "second"].into_iter().enumerate() {
+                        parser.start("span", &[]);
+                        parser.start("br", &[]);
+                        parser.start("i", &[("class", "indexed")]);
+                        parser.start("q", &[]);
+                        parser.text(text);
+                        if index == 1 {
+                            panic!("unwind while two independent branches are still open");
+                        }
+                        original = Some(parser.snapshot_for_test());
+                        parser.end();
+                        parser.end();
+                        parser.end();
+                    }
+                });
+            });
+        }));
+        assert!(failure.is_err());
+        let original = original.unwrap();
+        let dom = host.dom_host().dom();
+        let article = original.first_child(root).unwrap();
+        assert_eq!(original.text_content(article).as_deref(), Some("first"));
+        assert_eq!(host.oilpan_number_counts_for_test().1, 4);
+        let snapshot = dom.clone();
+        assert_eq!(host.oilpan_number_counts_for_test().1, 0);
+        assert_eq!(snapshot.len(), original.len() + 5);
+        assert_eq!(
+            snapshot.text_content(article).as_deref(),
+            Some("firstsecond")
+        );
+        assert_eq!(snapshot.first_child(article), original.first_child(article));
+        assert_eq!(original.text_content(article).as_deref(), Some("first"));
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn oilpan_named_index_exports_all_matching_paths_and_no_unrelated_siblings() {
+    use moli_dom::native::ParserFragment;
+    let mut vm = detached_vm();
+    vm.with_default_context_scope_and_checkpoint_for_test(|_, host| {
+        // SAFETY: The DOM is only observed after synchronous construction.
+        let host = unsafe { &mut *host };
+        let document = host.document_handle();
+        let root = host.dom_host_mut().create_document_fragment();
+        let (start, pending, late) = host.oilpan_number_counts_for_test();
+        assert_eq!(pending, 0);
+        host.fragment_nodes(document).parse(|| {
+            assert!(ParserFragment::build(
+                host.dom_host_mut(),
+                root,
+                document,
+                |parser| {
+                    parser.start("article", &[]);
+                    for _ in 0..140 {
+                        parser.start("span", &[]);
+                        for tag in ["i", "b", "q", "b"] {
+                            parser.start(tag, &[]);
+                            parser.text("data");
+                            parser.end();
+                        }
+                        parser.end();
+                    }
+                    parser.end();
+                }
+            ));
+        });
+        let dom = host.dom_host().dom();
+        let high = start + 1;
+        assert_eq!(host.oilpan_number_counts_for_test(), (high, 140 * 9, late));
+        assert_eq!(dom.count_html_elements(&["b", "q"]), 420);
+        assert!(!host.dom_host().has_html_element_candidates("mark"));
+        assert_eq!(dom.len(), high);
+        let matches = host
+            .dom_host()
+            .html_elements_by_local_name_in_shadow_including_subtree(root, "b");
+        assert_eq!(matches.len(), 280);
+        assert_eq!(
+            host.oilpan_number_counts_for_test(),
+            (high + 420, 140 * 6, late + 420)
+        );
+        let article = dom.node_ref(root).unwrap().first_child().unwrap();
+        for span in article.children() {
+            assert!(span.existing_id().is_some());
+            for (i, child) in span.children().enumerate() {
+                assert_eq!(child.existing_id().is_some(), i % 2 == 1);
+                assert!(child.first_child().unwrap().existing_id().is_none());
+            }
+        }
+        assert_eq!(dom.len(), high + 420);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn oilpan_unissued_middle_sibling_keeps_its_wrapper_through_gc_splices_and_adoption() {
+    let mut vm = detached_vm();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const box = document.createElement("div");
+        box.innerHTML = "<article><b>a</b><i>b</i><q>c</q><em>d</em><span>e</span></article>";
+        const article = box.firstChild;
+        const middle = article.firstChild.nextSibling.nextSibling;
+        middle.saved = 41;
+        globalThis.text = middle.firstChild;
+        text.saved = 42;
+        return text.data === "c" && text.parentNode === middle &&
+            middle.nextSibling.firstChild.data === "d" &&
+            middle.previousSibling.firstChild.data === "b";
+    })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    let first = vm._context_host.borrow().oilpan_number_counts_for_test();
+    assert_eq!((first.1, first.2), (10, 0));
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm._context_host.borrow().oilpan_number_counts_for_test(),
+        first
+    );
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const middle = text.parentNode;
+        const article = middle.parentNode;
+        const previous = middle.previousSibling;
+        const next = middle.nextSibling;
+        const anchor = article.firstChild;
+        const observer = new MutationObserver(() => {});
+        observer.observe(article, {childList: true});
+        article.insertBefore(middle, anchor);
+        const records = observer.takeRecords();
+        observer.disconnect();
+        if (records.length !== 2 || records[0].removedNodes[0] !== middle ||
+            records[0].previousSibling !== previous || records[0].nextSibling !== next ||
+            records[1].addedNodes[0] !== middle || records[1].nextSibling !== anchor ||
+            records[1].previousSibling !== null || previous.nextSibling !== next ||
+            next.previousSibling !== previous || article.textContent !== "cabde") return false;
+        const fragment = document.createDocumentFragment();
+        fragment.append("x", "y");
+        article.insertBefore(fragment, article.lastChild);
+        if (article.textContent !== "cabdxye" || fragment.firstChild !== null) return false;
+        const foreign = document.implementation.createHTMLDocument("");
+        foreign.body.appendChild(article);
+        return text === middle.firstChild && text.ownerDocument === foreign &&
+            previous.ownerDocument === foreign && next.firstChild.ownerDocument === foreign &&
+            middle.saved === 41 && text.saved === 42;
+    })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const article = text.parentNode.parentNode;
+        document.body.appendChild(article);
+        return article.textContent === "cabdxye" && article.firstChild.firstChild === text &&
+            text.parentNode.saved === 41 && text.saved === 42 &&
+            text.ownerDocument === document && text.isConnected;
+    })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn oilpan_pending_sibling_counts_disappear_with_mixed_weak_owners_without_issuing_ids() {
+    let mut vm = detached_vm();
+    collect_at_boundary(&mut vm);
+    let baseline = vm.moli_memory_counters().dom;
+    vm.eval(
+        r#"globalThis.rows = Array.from({length: 48}, () => {
+        const box = document.createElement("div");
+        box.innerHTML = "<article><i>a</i><b>b</b><q>c</q></article>";
+        const selected = box.firstChild.firstChild.nextSibling;
+        selected.setAttribute("data-issued", "yes");
+        selected.firstChild.back = box;
+        return selected;
+    }); void 0"#,
+    )
+    .unwrap();
+    let (high, pending, late) = vm._context_host.borrow().oilpan_number_counts_for_test();
+    assert_eq!((pending, late), (48 * 5, 48));
+    vm.eval("rows = null").unwrap();
+    vm.renderer_document_isolate
+        .with_renderer_document_isolate_mut(|isolate| {
+            if PRECISE_GC.get() == Some(&true) {
+                // SAFETY: The JS turn is complete and no heap pointers are on the stack.
+                unsafe {
+                    isolate
+                        .get_cpp_heap()
+                        .unwrap()
+                        .collect_garbage_for_testing(v8::cppgc::EmbedderStackState::NoHeapPointers);
+                }
+            } else {
+                isolate.low_memory_notification();
+            }
+        });
+    {
+        let host = vm._context_host.borrow();
+        let dom = host.dom_host().dom();
+        let visible = crate::script_vm::moli_dom_memory_counters(&host);
+        let texts = visible.text_node_count - baseline.text_node_count;
+        assert!(texts < 48 * 3);
+        assert_eq!(texts % 3, 0);
+        assert_eq!(visible.node_count, dom.nodes().len());
+        let surviving = (texts / 3) * 5;
+        assert_eq!(dom.indexed_nodes().count() + surviving, visible.node_count);
+        assert_eq!(dom.len(), high);
+        let snapshot = dom.clone();
+        assert_eq!(snapshot.len(), high + surviving);
+        assert_eq!(snapshot.nodes().len(), visible.node_count);
+        assert_eq!(host.oilpan_number_counts_for_test().2, late + surviving);
+    }
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm._context_host.borrow().oilpan_number_counts_for_test().1,
+        0
     );
 }

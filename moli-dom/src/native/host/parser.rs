@@ -110,6 +110,9 @@ impl ParserFragment<'_> {
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn snapshot_for_test(&self) -> crate::native::NativeDom {
+        if let InsertionPoint::Traced { cursor, .. } = &self.cursor {
+            cursor.prepare_snapshot();
+        }
         self.host.dom.clone()
     }
 

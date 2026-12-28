@@ -1,7 +1,8 @@
-//! A numbered owner can retain a chain of unissued first children. Every
-//! edge is reciprocal and traced. Publishing the first child transfers
-//! the suffix count to its new weak slot. A mutating splice must publish
-//! the endpoint it changes first. Dead chains never require a tree walk.
+//! Each unnumbered descendant is charged to its nearest numbered owner.
+//! Reciprocal traced links keep a whole branch alive. Publishing one child
+//! moves just its branch count to the new slot, leaving siblings untouched.
+//! Splices publish their actual endpoints before changing any edge. Weak
+//! cleanup uses scalar counts only and never tries to follow dead links.
 use super::*;
 use moli_dom::native::oilpan::TracedNode;
 
@@ -35,32 +36,77 @@ impl HeapNode {
         // SAFETY: Only the mutator reaches this method on a borrowed
         // path. No unissued node can have a mutable payload borrow.
         let key = unsafe { &*self.payload.get() }.unissued_owner();
-        let mut depth = 0usize;
-        let mut cursor = self;
-        while cursor.id.get().is_none() {
-            // SAFETY: The caller roots the entire light tree while we find
-            // the nearest published owner. No writes or safepoints here.
-            cursor = unsafe { cursor.edge(Link::Parent).get() }.expect("pending child");
-            depth += 1;
-        }
         with_arena(key, |arena| {
-            let mut owner = cursor.issued();
-            for _ in 0..depth {
-                owner = arena.export_first(owner).expect("live borrowed tree");
+            arena.export_path(self).expect("live borrowed tree")
+        })
+    }
+
+    /// During construction only, before the staging tree is exposed.
+    pub(super) fn nearest_owner(&self) -> DomHandle {
+        let mut current = self;
+        loop {
+            if let Some(id) = current.id.get() {
+                return id;
             }
-            assert_eq!(self.id.get(), Some(owner));
-            owner
+            // SAFETY: The rooted staging tree owns every open ancestor.
+            current = unsafe { current.edge(Link::Parent).get() }.expect("open parent");
+        }
+    }
+
+    /// Closed children know their whole size. Each direct child is visited
+    /// once on a normal parse. Repeating this for an interrupted open path
+    /// is idempotent. Numbered children account for their own branches.
+    pub(super) fn close_branch(&self) {
+        debug_assert!(self.id.get().is_none());
+        let mut size = 1u16;
+        let mut child = self.pending_after(Link::First);
+        while let Some(node) = child {
+            size = size
+                .checked_add(node.pending_size.get())
+                .expect("bounded group");
+            child = node.pending_after(Link::Next);
+        }
+        self.pending_size.set(size);
+    }
+
+    /// Read links only while the tree is stable, either on a rooted path
+    /// or in a synchronous weak-slot inspection with no safepoint.
+    fn pending_after(&self, link: Link) -> Option<&Self> {
+        // SAFETY: No edge mutation, script or allocation during this scan.
+        let mut node = unsafe { self.edge(link).get() }?;
+        while node.id.get().is_some() {
+            node = unsafe { node.edge(Link::Next).get() }?;
+        }
+        Some(node)
+    }
+
+    fn pending_descendants(&self) -> impl Iterator<Item = &HeapNode> {
+        std::iter::successors(self.pending_after(Link::First), move |&node| {
+            if let Some(child) = node.pending_after(Link::First) {
+                return Some(child);
+            }
+            let mut cursor = node;
+            loop {
+                if let Some(next) = cursor.pending_after(Link::Next) {
+                    return Some(next);
+                }
+                // SAFETY: Every pending branch has reciprocal parent edges.
+                cursor = unsafe { cursor.edge(Link::Parent).get() }?;
+                if std::ptr::eq(self, cursor) {
+                    return None;
+                }
+            }
         })
     }
 }
 
-/// The owner's first unissued child already has a bit in Block::unissued.
-/// For every additional binary digit of the deepest suffix on a page, add
+/// The owner's first unissued descendant already has a bit in Block::unissued.
+/// For every additional binary digit of the largest group on a page, add
 /// one 256-bit plane. Single-child pages need no extra allocation.
 #[derive(Default)]
-pub(super) struct Depths(Box<[Mask]>);
+pub(super) struct Counts(Box<[Mask]>);
 
-impl Depths {
+impl Counts {
     fn store(&mut self, word: usize, mask: u64, value: usize) {
         let required = (usize::BITS - value.leading_zeros()) as usize;
         if self.0.len() < required {
@@ -83,7 +129,7 @@ impl Depths {
         })
     }
 
-    // Sum depths of the selected owners without looking at dead nodes.
+    // Sum counts of the selected owners without looking at dead nodes.
     fn sum(&self, selected: Mask) -> usize {
         self.0.iter().rev().fold(0, |value, plane| {
             let hits = selected
@@ -97,12 +143,12 @@ impl Depths {
 }
 
 impl Block {
-    pub(super) fn pending_depth(&self, id: DomHandle) -> usize {
+    pub(super) fn pending_count(&self, id: DomHandle) -> usize {
         let (word, mask) = bit(id);
         if self.unissued[word] & mask == 0 {
             return 0;
         }
-        1 + self.additional_depth.get(word, mask)
+        1 + self.additional_count.get(word, mask)
     }
 
     pub(super) fn pending_deaths(&self, cleared: Mask) -> usize {
@@ -111,26 +157,14 @@ impl Block {
             .iter()
             .map(|word| word.count_ones() as usize)
             .sum::<usize>();
-        owners + self.additional_depth.sum(affected)
-    }
-
-    /// Each unnumbered record has exactly one owning first-child edge.
-    /// Called only for a live source without a safepoint or tree mutation.
-    fn pending_chain<'a>(&self, record: &'a HeapNode) -> impl Iterator<Item = &'a HeapNode> {
-        let depth = self.pending_depth(record.issued());
-        std::iter::successors(Some(record), |&parent| {
-            // SAFETY: The source is live. Only traced links are read.
-            unsafe { parent.edge(Link::First).get() }
-        })
-        .skip(1)
-        .take(depth)
+        owners + self.additional_count.sum(affected)
     }
 
     pub(super) fn inspect_records(&self, pending: bool, mut visit: impl FnMut(&HeapNode, &Node)) {
         self.inspect(|record, node| {
             visit(record, node);
-            if pending && self.pending_page {
-                for child in self.pending_chain(record) {
+            if pending && self.pending_page && self.pending_count(record.issued()) != 0 {
+                for child in record.pending_descendants() {
                     debug_assert!(child.id.get().is_none());
                     // SAFETY: The enclosing inspection has the live page
                     // lock and cannot reenter the DOM or allocate in cppgc.
@@ -143,8 +177,8 @@ impl Block {
 
 impl Arena {
     /// No additional table for the common one-text case. A page with
-    /// deeper chains stores scalar lengths, never untraced object pointers.
-    fn set_pending_depth(&mut self, id: DomHandle, depth: usize) {
+    /// larger groups stores scalar counts, never untraced object pointers.
+    fn set_pending_count(&mut self, id: DomHandle, count: usize) {
         let page = id.index() / PAGE;
         let block = self.blocks[page].as_mut().expect("live owner");
         if !block.pending_page {
@@ -152,7 +186,7 @@ impl Arena {
             block.pending_page = true;
         }
         let (word, mask) = bit(id);
-        block.additional_depth.store(word, mask, depth - 1);
+        block.additional_count.store(word, mask, count - 1);
         block.unissued[word] |= mask;
     }
 
@@ -166,7 +200,7 @@ impl Arena {
         ) {
             return;
         }
-        self.publish_matching_prefixes(|node| {
+        self.publish_matching_paths(|node| {
             let Some(element) = node.data().as_element() else {
                 return false;
             };
@@ -181,14 +215,14 @@ impl Arena {
     }
 
     /// Called before collecting retiring wrappers into V8 Locals. Resolve
-    /// only prefixes needed to reach live wrappers. The reciprocal tree
+    /// only paths needed to reach live wrappers. The reciprocal tree
     /// edges keep each unnumbered child and its numbered owner together.
     pub(super) fn export_pending_wrappers(&mut self) {
-        self.publish_matching_prefixes(HeapNode::has_pending_wrapper);
+        self.publish_matching_paths(HeapNode::has_pending_wrapper);
     }
 
-    fn publish_matching_prefixes(&mut self, needs_id: impl Fn(&HeapNode) -> bool) {
-        // A published prefix may re-register the suffix on a later page.
+    fn publish_matching_paths(&mut self, needs_id: impl Fn(&HeapNode) -> bool) {
+        // A published branch can acquire its own slot on a later page.
         // Never revisit it during the same pass.
         let end = self.numbers.issued();
         let pages = self.pending_pages.len();
@@ -202,40 +236,38 @@ impl Arena {
                 let Some(root) = self.lookup(id) else {
                     continue;
                 };
-                // SAFETY: Read the chain before any allocation. If an
-                // index page is needed, export_first roots the record.
-                let depth = self.blocks[page]
-                    .as_ref()
-                    .unwrap()
-                    .pending_chain(unsafe { root.as_ref() })
-                    .enumerate()
-                    .filter_map(|(i, node)| needs_id(node).then_some(i + 1))
-                    .max()
-                    .unwrap_or(0);
-                let mut owner = id;
-                for _ in 0..depth {
-                    let Some(next) = self.export_first(owner) else {
-                        break;
-                    };
-                    owner = next;
+                // SAFETY: No safepoint during the weak inspection. Publishing
+                // a path protects the reciprocal tree across any allocation.
+                // Preorder visits an ancestor before its children. Issuing
+                // the current node or an ancestor cannot skip an unread peer.
+                for node in unsafe { root.as_ref() }.pending_descendants() {
+                    if needs_id(node) {
+                        self.export_path(node).expect("live reciprocal path");
+                    }
                 }
             }
         }
+    }
+
+    /// A full owner group simply starts a new numbered branch. Even a
+    /// fragment wider than 65,535 nodes needs no oversized node header.
+    pub(super) fn available_group(&self, owner: DomHandle) -> Option<usize> {
+        let count = self.blocks[owner.index() / PAGE]
+            .as_ref()
+            .expect("staging owner")
+            .pending_count(owner);
+        (count < usize::from(u16::MAX)).then_some(count)
     }
 
     pub(super) fn allocate_unissued(
         &mut self,
         key: u64,
         parent: DomHandle,
+        count: usize,
         document: DomHandle,
         flags: moli_dom::native::NodeFlags,
         data: moli_dom::native::NodeData,
     ) -> UnsafePtr<HeapNode> {
-        let page = parent.index() / PAGE;
-        let depth = self.blocks[page]
-            .as_ref()
-            .expect("staging owner")
-            .pending_depth(parent);
         // SAFETY: A synchronous parse uses the registered document's
         // owner and roots the staging tree. The stack handle is linked
         // on return before any allocation, callback or DOM observation.
@@ -243,30 +275,90 @@ impl Arena {
         let payload = Node::unissued(owner, document, flags, data);
         let record =
             unsafe { cppgc::make_garbage_collected(&*self.heap, HeapNode::new(None, payload)) };
-        self.set_pending_depth(parent, depth + 1);
+        self.set_pending_count(parent, count + 1);
         self.numbers.set_unissued(self.numbers.unissued() + 1);
         self.immediate += 1;
         self.allocated += 1;
         record
     }
 
-    /// Called only outside page and edge locks. On a page boundary
-    /// protect the *live* child across allocation, but never pin a parent
-    /// during a census. Cleared weak records are skipped even before reap.
-    pub(super) fn export_first(&mut self, parent: DomHandle) -> Option<DomHandle> {
+    fn has_pending(&self, id: DomHandle) -> bool {
+        let (word, mask) = bit(id);
+        self.blocks[id.index() / PAGE]
+            .as_ref()
+            .is_some_and(|block| block.unissued[word] & mask != 0)
+    }
+
+    /// An edit can expose the numeric IDs of both sides of a gap. Publish
+    /// exactly those records before the non-allocating tree writer runs.
+    pub(super) fn prepare_removal(&mut self, parent: DomHandle, child: DomHandle) {
+        if self.has_pending(parent) {
+            self.prepare_edge(child, Link::Previous);
+            self.prepare_edge(child, Link::Next);
+        }
+    }
+
+    pub(super) fn prepare_gap(&mut self, parent: DomHandle, anchor: Option<DomHandle>) {
+        if self.has_pending(parent) {
+            match anchor {
+                Some(next) => self.prepare_edge(next, Link::Previous),
+                None => self.prepare_edge(parent, Link::Last),
+            }
+        }
+    }
+
+    pub(super) fn prepare_edge(&mut self, id: DomHandle, link: Link) {
+        let Some(source) = self.lookup(id) else {
+            return;
+        };
+        // SAFETY: The mutator holds the tree stable until publication.
+        if let Some(node) = unsafe { source.as_ref().edge(link).get() }
+            && node.id.get().is_none()
+        {
+            self.export_path(node).expect("live edit endpoint");
+        }
+    }
+
+    fn export_path(&mut self, target: &HeapNode) -> Option<DomHandle> {
+        debug_assert!(target.id.get().is_none());
+        // SAFETY: The owner path is reciprocal. There is no reentry and
+        // no GC until export_child protects the entire tree. The temporary
+        // vector borrows only ancestors in that tree.
+        let mut parent = unsafe { target.edge(Link::Parent).get() }?;
+        if let Some(owner) = parent.id.get() {
+            return self.export_child(owner, target);
+        }
+        let mut path = vec![parent];
+        let mut owner = loop {
+            parent = unsafe { parent.edge(Link::Parent).get() }?;
+            if let Some(owner) = parent.id.get() {
+                break owner;
+            }
+            path.push(parent);
+        };
+        for ancestor in path.into_iter().rev() {
+            owner = self.export_child(owner, ancestor)?;
+        }
+        self.export_child(owner, target)
+    }
+
+    /// Called only on a live path outside page and edge locks. A new page
+    /// can allocate, so protect the whole tree through the child. Never
+    /// pin a weakly cleared owner or promote anything just for a census.
+    fn export_child(&mut self, parent: DomHandle, record: &HeapNode) -> Option<DomHandle> {
         let page = parent.index() / PAGE;
         let (word, mask) = bit(parent);
-        let depth = self.blocks.get(page)?.as_ref()?.pending_depth(parent);
-        if depth == 0 {
-            return None;
-        }
-        let source = self.lookup(parent)?;
-        // SAFETY: The live parent has the only outgoing owner edge we
-        // permit to identify an unissued child. No safepoint before rooting.
-        let child = unsafe { UnsafePtr::new(source.as_ref().edge(Link::First)) }
-            .expect("first child still linked");
-        let record = unsafe { child.as_ref() };
+        let count = self.blocks.get(page)?.as_ref()?.pending_count(parent);
+        let size = usize::from(record.pending_size.get());
+        assert!(size != 0 && size <= count);
         assert!(record.id.get().is_none());
+        // SAFETY: The caller resolved a live owner and a direct child on
+        // a stable tree. Its incoming edge is still reciprocal, and there
+        // has been no safepoint between that resolution and this copy.
+        let owner = self.lookup(parent)?;
+        let child = unsafe { record.incoming() }?;
+        let physical = unsafe { record.edge(Link::Parent).get() }?;
+        assert!(std::ptr::eq(physical, unsafe { owner.as_ref() }));
 
         let id = DomHandle::new(self.numbers.issued());
         let target = id.index() / PAGE;
@@ -293,9 +385,13 @@ impl Arena {
         // atomic number, without replacing or moving the payload.
         unsafe { &*record.payload.get() }.publish_id(id);
         record.id.set(Some(id));
-        self.blocks[page].as_mut().unwrap().unissued[word] &= !mask;
-        if depth > 1 {
-            self.set_pending_depth(id, depth - 1);
+        if count == size {
+            self.blocks[page].as_mut().unwrap().unissued[word] &= !mask;
+        } else {
+            self.set_pending_count(parent, count - size);
+        }
+        if size > 1 {
+            self.set_pending_count(id, size - 1);
         }
         self.numbers.set_unissued(self.numbers.unissued() - 1);
         if cfg!(test) || self.gc_stats {
@@ -305,50 +401,69 @@ impl Arena {
         Some(id)
     }
 
-    /// An iterator over all nodes may stop after any one result. Never
-    /// issue an entire page just to yield a single item. Empty entries
-    /// stay in the cursor list until the next exclusive maintenance pass.
-    pub(super) fn export_next_pending(&mut self, cursor: &mut usize) -> bool {
-        while let Some(&page) = self.pending_pages.get(*cursor / PAGE) {
-            let offset = *cursor % PAGE;
+    /// An iterator may stop after any result, so publish one child and
+    /// resume by sibling ID. Scan active pages in ascending ID order:
+    /// publication can create new owners on the last page, regardless of
+    /// when that page first acquired an unnumbered child.
+    pub(super) fn export_next_pending(&mut self, cursor: &mut PendingCursor) -> bool {
+        while let Some(&page) = self.active_pages.get(cursor.slot / PAGE) {
+            let offset = cursor.slot % PAGE;
             let word = offset / 64;
             let bits =
                 self.blocks[page].as_ref().unwrap().unissued[word] & (u64::MAX << (offset % 64));
             if bits == 0 {
-                *cursor += 64 - offset % 64;
+                cursor.slot += 64 - offset % 64;
+                cursor.previous = None;
                 continue;
             }
             let slot = word * 64 + bits.trailing_zeros() as usize;
-            *cursor += slot - offset + 1;
-            if self
-                .export_first(DomHandle::new(page * PAGE + slot))
-                .is_some()
-            {
+            if slot != offset {
+                cursor.slot += slot - offset;
+                cursor.previous = None;
+            }
+            let owner = DomHandle::new(page * PAGE + slot);
+            let (start, link) = match cursor.previous.take() {
+                Some(previous) => (previous, Link::Next),
+                None => (owner, Link::First),
+            };
+            // A weakly cleared owner or sibling implies the entire branch
+            // has gone away. Do not touch that branch before retirement.
+            if let Some(source) = self.lookup(start) {
+                // SAFETY: The live source owns its entire tree. No edge
+                // changes or safepoints before export_child takes over.
+                let child = unsafe { source.as_ref() }
+                    .pending_after(link)
+                    .expect("pending child");
+                let id = self
+                    .export_child(owner, child)
+                    .expect("live pending branch");
+                cursor.previous = Some(id);
                 return true;
             }
+            cursor.slot += 1;
         }
         false
     }
 
     pub(super) fn export_pending(&mut self) {
-        let mut cursor = 0;
+        let mut cursor = PendingCursor::default();
         while self.numbers.unissued() != 0 && self.export_next_pending(&mut cursor) {}
     }
 }
 
 #[cfg(test)]
-mod depth_tests {
+mod count_tests {
     use super::*;
 
     #[test]
-    fn sparse_depths_grow_with_the_largest_suffix_and_sum_only_cleared_owners() {
-        let mut depths = Depths::default();
+    fn sparse_counts_grow_with_the_largest_group_and_sum_only_cleared_owners() {
+        let mut counts = Counts::default();
         let mut selected = Mask::default();
         let mut values = [0usize; PAGE];
         for (index, expected) in values.iter_mut().enumerate() {
             let (word, mask) = bit(DomHandle::new(index));
-            depths.store(word, mask, 0);
-            assert!(depths.0.is_empty());
+            counts.store(word, mask, 0);
+            assert!(counts.0.is_empty());
             if index % 3 != 1 {
                 selected[word] |= mask;
             }
@@ -356,27 +471,27 @@ mod depth_tests {
         }
         for (index, &value) in values.iter().enumerate() {
             let (word, mask) = bit(DomHandle::new(index));
-            depths.store(word, mask, value);
+            counts.store(word, mask, value);
             if index == 1 {
-                assert_eq!(std::mem::size_of_val(&*depths.0), 32);
+                assert_eq!(std::mem::size_of_val(&*counts.0), 32);
             }
         }
-        assert_eq!(depths.0.len(), 8);
+        assert_eq!(counts.0.len(), 8);
         for (index, replacement) in [(0, 1024), (63, 0), (64, 3), (127, 0), (255, 1)] {
             let (word, mask) = bit(DomHandle::new(index));
-            depths.store(word, mask, replacement);
+            counts.store(word, mask, replacement);
             values[index] = replacement;
         }
         for (index, &value) in values.iter().enumerate() {
             let (word, mask) = bit(DomHandle::new(index));
-            assert_eq!(depths.get(word, mask), value);
+            assert_eq!(counts.get(word, mask), value);
         }
         assert_eq!(
-            depths.sum(selected),
+            counts.sum(selected),
             members(0, selected)
                 .map(|id| values[id.index()])
                 .sum::<usize>()
         );
-        assert_eq!(depths.sum(Mask::default()), 0);
+        assert_eq!(counts.sum(Mask::default()), 0);
     }
 }

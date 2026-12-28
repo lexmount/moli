@@ -46,6 +46,17 @@ pub trait FragmentCursor {
         indexed: bool,
     );
     fn ascend(&mut self);
+    /// Seal any open descendant counts before the test-only snapshot.
+    fn prepare_snapshot(&self);
+}
+
+/// A forward iterator can pause between publishing two adjacent children.
+/// Keep a stable public ID, never a pointer into a movable or cleared page.
+#[derive(Default, Debug, Clone, Copy)]
+#[doc(hidden)]
+pub struct PendingCursor {
+    pub slot: usize,
+    pub previous: Option<Id>,
 }
 
 pub type FragmentBuild<'a> = dyn FnMut(&mut dyn FragmentCursor) + 'a;
@@ -69,7 +80,7 @@ pub type ElementVisitor<'a> = dyn FnMut(Option<Id>, &Element) + 'a;
 pub struct NodeHeap {
     pub numbers: fn(u64) -> Arc<LiveNumbers>,
     pub export_pending: fn(u64),
-    pub export_next_pending: fn(u64, &mut usize) -> bool,
+    pub export_next_pending: fn(u64, &mut PendingCursor) -> bool,
     pub readable_pending: fn(u64) -> usize,
     pub lookup: fn(u64, Id) -> *mut Node,
     pub insert: fn(u64, Node),
@@ -309,7 +320,7 @@ impl Live {
         }
     }
 
-    pub(super) fn export_next_pending(&self, cursor: &mut usize) -> bool {
+    pub(super) fn export_next_pending(&self, cursor: &mut PendingCursor) -> bool {
         self.numbers.unissued() != 0 && (self.owner.api.export_next_pending)(self.owner.key, cursor)
     }
 

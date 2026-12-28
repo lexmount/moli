@@ -232,7 +232,7 @@ impl NativeNodeStorage {
                 .live
                 .as_ref()
                 .filter(|l| l.numbers.unissued() != 0)
-                .map(|_| 0),
+                .map(|_| oilpan::PendingCursor::default()),
         }
     }
 
@@ -284,8 +284,8 @@ pub struct NativeDomNodes<'a> {
     back: usize,
     remaining: usize,
     // Position in the pending-parent pages. Forward prefix queries
-    // never force unrelated Text IDs. An exclusive edit cannot overlap.
-    tail: Option<usize>,
+    // never force unrelated IDs. An exclusive edit cannot overlap.
+    tail: Option<oilpan::PendingCursor>,
 }
 
 impl<'a> NativeDomNodes<'a> {
