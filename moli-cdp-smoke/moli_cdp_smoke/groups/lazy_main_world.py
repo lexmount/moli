@@ -220,9 +220,54 @@ async def _check_retained_window_timing(endpoint: str, fixture: str,
         await client.websocket.close()
 
 
+async def _check_preload_worlds(wire: _Wire, session: str, fixture: str,
+                                results: list[dict[str, Any]]) -> None:
+    await wire.call("Page.addScriptToEvaluateOnNewDocument", {
+        "source": "globalThis.__defaultPreload = location.pathname",
+    }, session)
+    await wire.call("Page.addScriptToEvaluateOnNewDocument", {
+        "worldName": "", "source": "globalThis.__emptyPreload = location.pathname",
+    }, session)
+    before = await wire.evaluate(session, "[typeof __defaultPreload, typeof __emptyPreload]")
+    assert_equal(before, ["undefined", "undefined"], "preloads leave the current document alone")
+
+    await wire.load_url(session, f"{fixture}/iframe")
+    markers = await wire.evaluate(session, """[__defaultPreload, __emptyPreload,
+        frames[0].__defaultPreload, frames[0].__emptyPreload]""")
+    assert_equal(markers, ["/iframe", "/iframe", "/child", "/child"], "default world preloads")
+
+    tree = (await wire.call("Page.getFrameTree", session=session))["frameTree"]
+    child, = tree["childFrames"]
+    counts = {}
+    for path, frame in (("/iframe", tree), ("/child", child)):
+        frame_id = frame["frame"]["id"]
+        contexts = set()
+        for options in ({}, {}, {"worldName": ""}, {"worldName": ""}):
+            world = await wire.call("Page.createIsolatedWorld", {"frameId": frame_id, **options}, session)
+            context_id = world["executionContextId"]
+            contexts.add(context_id)
+            # Check both global identity and per-world DOM wrapper identity.
+            observed = await wire.evaluate(session, """(() => {
+                const before = [location.pathname, typeof __defaultPreload, typeof __emptyPreload,
+                                typeof globalThis.expando, typeof document.body.expando];
+                globalThis.expando = document.body.expando = 1;
+                return before;
+            })()""", contextId=context_id)
+            assert_equal(observed, [path] + ["undefined"] * 4,
+                         f"{path} anonymous world {len(contexts)} with {options}")
+        counts[path] = len(contexts)
+        named = {"frameId": frame_id, "worldName": "preload-control"}
+        first = await wire.call("Page.createIsolatedWorld", named, session)
+        second = await wire.call("Page.createIsolatedWorld", named, session)
+        assert_equal(second["executionContextId"], first["executionContextId"], f"{path} named world reuse")
+    assert_equal(counts, {"/iframe": 4, "/child": 4}, "distinct anonymous contexts per frame")
+    record(results, "default_preloads_and_anonymous_worlds",
+           {"preloads": markers, "anonymousContexts": counts})
+
+
 async def run_lazy_main_world_group(endpoint: str, fixture: str,
                                     results: list[dict[str, Any]]) -> None:
-    for activation in ("evaluate", "runtime-enable", "isolated-world", "preload",
+    for activation in ("evaluate", "runtime-enable", "isolated-world", "preload", "preload-worlds",
                        "deferred-script", "inline-load", "native-io", "navigate-close",
                        "native-click", "getter-click", "getter-load", "inline-pageshow",
                        "cached-timing", "deferred-invalid-handler", "native-details",
@@ -241,6 +286,9 @@ async def run_lazy_main_world_group(endpoint: str, fixture: str,
                 "targetId": target, "flatten": True,
             }))["sessionId"]
             await wire.call("Page.enable", session=session)
+            if activation == "preload-worlds":
+                await _check_preload_worlds(wire, session, fixture, results)
+                continue
             html = "<!doctype html><title>Lazy activation</title><style>p{color:blue}</style><p id='target'>Native content</p>"
             if activation == "preload":
                 await wire.call("Page.addScriptToEvaluateOnNewDocument", {

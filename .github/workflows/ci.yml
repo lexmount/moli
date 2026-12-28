@@ -629,7 +629,8 @@ jobs:
           chromium_overrides=()
           # The native Worker body-abort contract also requires the current
           # oracle; locked Chromium 145 replaces the custom abort reason.
-          for group in dom-input fetch-headers worker-loading web-security; do
+          # Chromium 145 reuses an anonymous isolated world on repeated calls.
+          for group in dom-input fetch-headers worker-loading web-security lazy-main-world; do
             if [[ " $available_groups " == *" $group "* ]]; then
               chromium_overrides+=(--chromium-bin-for-group "$group=$CHROMIUM_CURRENT_ORACLE_BIN")
             fi
