@@ -367,6 +367,7 @@ impl ScriptVmContextBootstrap {
             }
         }
         install_resource_owner_for_context(local_context, resource_owner_id);
+        super::promise_jobs::register_window(scope, local_context);
         install_promise_reject_dispatch_for_context(local_context, promise_reject_dispatch);
         set_indexed_db_manager_for_context(local_context, indexed_db_manager);
         let storage_bucket_store = unsafe { &*host_ptr }.storage_bucket_store();

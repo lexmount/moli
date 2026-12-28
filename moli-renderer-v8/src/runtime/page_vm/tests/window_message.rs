@@ -86,6 +86,59 @@ oldSource.postMessage('go', '*');
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn window_message_uses_the_promise_job_incumbent_only_without_an_author_frame() {
+    run_page_vm_async_test(async {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let url = Url::parse("https://example.com/window-message-job")?;
+        let (mut page_vm, _source, _wake) = page_vm_with_bound_task_sources_and_owner_wake(&loader, url);
+        for id in ["registrar", "method"] {
+            page_vm.vm_mut().eval(&format!(
+                "document.body.appendChild(Object.assign(document.createElement('iframe'), {{id: '{id}'}}))"
+            ))?;
+            materialize_child_realm_through_page_turn_for_test(&mut page_vm, id)?;
+        }
+        page_vm.vm_mut().eval(r#"
+const registerWindow = frames[0], methodWindow = frames[1];
+const sources = {};
+onmessage = e => {
+  sources[e.data] = e.source === registerWindow ? 'registrar' :
+    e.source === methodWindow ? 'method' : e.source === window ? 'top' : 'other';
+};
+const pending = Promise.withResolvers();
+const send = name => methodWindow.postMessage.bind(window, name, '*', []);
+const register = new registerWindow.Function('pending', 'send', 'author', `
+  Object.freeze(pending.promise.then(send('later')));
+  const thenable = parent.Promise.withResolvers();
+  thenable.resolve({then: send('resolved')});
+  parent.Promise.reject().catch(send('rejected'));
+  Promise.resolve({then: send('thenable')});
+  parent.Promise.resolve().then(author);
+`);
+register(pending, send, new methodWindow.Function("parent.postMessage('author', '*')"));
+new methodWindow.Function('p', 'post', 'p.then(post)')(pending.promise, send('shared'));
+new methodWindow.Function('resolve', 'resolve()')(pending.resolve);
+Promise.resolve().then(send('top'));
+const returnThenable = new registerWindow.Function('post', 'return {then: post}');
+Promise.resolve().then(returnThenable.bind(null, send('chained')));
+"#)?;
+        for _ in 0..8 {
+            assert!(page_vm.run_exact_selected_page_task_for_test(
+                PageSelectedTaskTestSelector::WindowMessage, &loader,
+            ).await?);
+        }
+        let received: serde_json::Value = serde_json::from_str(
+            &page_vm.vm_mut().eval("JSON.stringify(sources)")?,
+        )?;
+        assert_eq!(received, serde_json::json!({
+            "later": "registrar", "rejected": "registrar", "thenable": "registrar",
+            "author": "method", "top": "top", "resolved": "registrar", "shared": "method",
+            "chained": "registrar"
+        }));
+        Ok::<_, anyhow::Error>(())
+    }).await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn window_message_source_does_not_rebind_to_a_reinserted_iframe() {
     run_page_vm_async_test(async {
         let result = window_message_source_lifecycle("reinsert").await?;

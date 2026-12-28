@@ -442,11 +442,13 @@ pub(crate) fn perform_window_microtask_checkpoint(scope: &mut v8::PinScope<'_, '
 pub(super) unsafe extern "C" fn window_promise_hook(
     hook_type: v8::PromiseHookType,
     promise: v8::Local<v8::Promise>,
-    _parent: v8::Local<v8::Value>,
+    parent: v8::Local<v8::Value>,
 ) {
+    let scope = pin!(unsafe { v8::CallbackScope::new(promise) });
+    let scope = &mut scope.init();
+    super::promise_jobs::on_promise_hook(scope, hook_type, promise, parent);
     if hook_type == v8::PromiseHookType::Before && crate::long_task::TaskScope::is_active() {
-        let scope = pin!(unsafe { v8::CallbackScope::new(promise) });
-        crate::long_task::note_window_execution(&mut scope.init());
+        crate::long_task::note_window_execution(scope);
     }
     if !moli_trace::dom_binding_timing_enabled() {
         return;

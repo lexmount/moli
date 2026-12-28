@@ -11613,7 +11613,7 @@ dependencies = [
 [[package]]
 name = "v8"
 version = "158.1.0"
-source = "git+https://github.com/lexmount/moli_v8?rev=d5da576794198d9b2d799629debc135b8ae6b4cb#d5da576794198d9b2d799629debc135b8ae6b4cb"
+source = "git+https://github.com/lexmount/moli_v8?rev=a687263f6526207d761cced5a4c04ff1303348f8#a687263f6526207d761cced5a4c04ff1303348f8"
 dependencies = [
  "bindgen 0.72.1",
  "bitflags",
@@ -11622,6 +11622,7 @@ dependencies = [
  "gzip-header",
  "home",
  "miniz_oxide 0.8.9",
+ "object",
  "paste",
  "ruzstd",
  "temporal_capi",

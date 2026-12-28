@@ -902,12 +902,15 @@ pub(crate) fn window_post_message_callback<'s>(
     }
     // Capture the incumbent Window at acceptance, including related Pages.
     // Ambient dispatch markers are only a fallback for legacy execution paths.
-    let related_source = incumbent_related_page_message_source(scope, host_ptr);
+    let incumbent = crate::script_vm::promise_jobs::incumbent_context(scope);
+    let related_source = incumbent
+        .and_then(|context| incumbent_related_page_message_source(scope, host_ptr, context));
     let source_identity = related_source
         .as_ref()
         .map(|(identity, _, _)| *identity)
         .or_else(|| {
-            incumbent_window_message_source_identity(scope, host)
+            incumbent
+                .and_then(|context| incumbent_window_message_source_identity(context, host))
                 .or_else(|| {
                     active_lightweight_popup_id(scope)
                         .map(PendingWindowMessageEndpoint::LightweightPopup)
@@ -2293,6 +2296,7 @@ fn current_window_message_source_identity(
 fn incumbent_related_page_message_source(
     scope: &mut v8::PinScope<'_, '_>,
     target_host: *mut PageScriptHost,
+    context: v8::Local<v8::Context>,
 ) -> Option<(
     (
         PendingWindowMessageEndpoint,
@@ -2302,7 +2306,6 @@ fn incumbent_related_page_message_source(
     crate::context_bootstrap::RuntimeMessageSourceSecurity,
     v8::Global<v8::Object>,
 )> {
-    let context = scope.get_incumbent_context()?;
     let source_host = crate::util::context_host_ptr_from_context_slot(context)?;
     if source_host == target_host {
         return None;
@@ -2327,14 +2330,13 @@ fn incumbent_related_page_message_source(
 }
 
 fn incumbent_window_message_source_identity(
-    scope: &mut v8::PinScope<'_, '_>,
+    context: v8::Local<v8::Context>,
     host: &PageScriptHost,
 ) -> Option<(
     PendingWindowMessageEndpoint,
     WindowExecutionContextOwner,
     RuntimeObservableContextToken,
 )> {
-    let context = scope.get_incumbent_context()?;
     let identity = host.window_execution_context_identity_for_access_check(context)?;
     if !host.window_execution_context_identity_is_current(identity) {
         return None;
