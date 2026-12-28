@@ -28,6 +28,19 @@
         }
         count++;
       }
+      {
+        const text = create(), values = text.rotate;
+        const first = values.baseVal.getItem(0), animated = values.animVal.getItem(0);
+        text.setAttributeNS('urn:unrelated', 'p:rotate', '');
+        text.removeAttributeNS('urn:unrelated', 'rotate');
+        text.setAttribute('ROTATE', '');
+        text.removeAttribute('ROTATE');
+        if (values.baseVal.getItem(0) !== first || values.animVal.getItem(0) !== animated ||
+            first.value !== 1 || animated.value !== 1) {
+          throw Error(label + '/unrelated-namespace-and-case');
+        }
+        count++;
+      }
     }
   }
   return count;
