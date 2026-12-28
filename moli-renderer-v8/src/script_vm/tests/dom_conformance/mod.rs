@@ -216,3 +216,8 @@ fn media_handler_accessors() {
 fn canvas_shadow_pixels() {
     check_cases(include_str!("canvas_shadow_pixels.js"), 32);
 }
+
+#[test]
+fn svg_rotation_items() {
+    check_cases(include_str!("svg_rotation_items.js"), 6);
+}
