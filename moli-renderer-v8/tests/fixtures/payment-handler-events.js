@@ -12,6 +12,13 @@ async function runPaymentHandlerEventChecks() {
         await promise.then(() => { throw Error('expected rejection'); },
                            error => check(error.name === name, 'unexpected rejection ' + error));
     };
+    const manager = self.registration.paymentManager;
+    check(manager === self.registration.paymentManager &&
+          Object.prototype.toString.call(manager) === '[object PaymentManager]', 'worker manager');
+    check(Object.getPrototypeOf(manager)[Symbol.toStringTag] === 'PaymentManager' &&
+          !Object.hasOwn(manager, Symbol.toStringTag), 'worker manager prototype');
+    check(!('PaymentManager' in self) && !('userHint' in manager) &&
+          !('enableDelegations' in manager), 'Window-only payment management');
     for (const [C, type] of [[CanMakePaymentEvent, 'canmakepayment'], [PaymentRequestEvent, 'paymentrequest']]) {
         check(C.length === 1 && Object.getPrototypeOf(C) === ExtendableEvent, 'constructor');
         check(Object.getPrototypeOf(C.prototype) === ExtendableEvent.prototype, 'prototype');

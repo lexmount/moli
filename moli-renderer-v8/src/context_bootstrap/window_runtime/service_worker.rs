@@ -1,5 +1,6 @@
 use super::*;
 mod objects;
+mod payment;
 use crate::context_bootstrap::navigator_runtime::{
     SERVICE_WORKER_OWNER_TOKEN_SLOT, service_worker_container_for_client,
     service_worker_owner_token_value,
@@ -236,6 +237,7 @@ pub(in crate::context_bootstrap) fn install_service_worker_template_bindings<'s>
         "PushSubscription" => {
             PushSubscriptionMethods::initialize_prototype_template(scope, prototype)
         }
+        "PaymentManager" => payment::Prototype::initialize_prototype_template(scope, prototype),
         "NavigationPreloadManager" => {
             ServiceWorkerNavigationPreloadManagerDeclaration::initialize_prototype_template(
                 scope, prototype,

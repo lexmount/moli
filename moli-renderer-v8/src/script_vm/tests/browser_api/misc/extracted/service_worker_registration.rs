@@ -3781,6 +3781,76 @@ async fn assert_queued_reregistration_keeps_the_controlled_page(
 }
 
 #[tokio::test]
+async fn payment_manager_preserves_registration_identity_and_converts_before_updating() {
+    let script = "self.oninstall = event => event.waitUntil(self.skipWaiting());";
+    let (base_url, server) = spawn_service_worker_response_server(vec![
+        ("/app/worker.js", "text/javascript", script),
+        ("/other/worker.js", "text/javascript", script),
+    ])
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/app/page.html"),
+        &loader,
+    );
+    vm.eval(
+        r#"
+        globalThis.paymentResult = "pending";
+        (async () => {
+            const check = (ok, message) => { if (!ok) throw Error(message); };
+            const rejects = async (promise, expected) => {
+                check(promise instanceof Promise, "expected a promise");
+                try { await promise; } catch (error) {
+                    check(expected ? error === expected : error instanceof TypeError, "wrong error");
+                    return;
+                }
+                throw Error("expected rejection");
+            };
+            const service = navigator.serviceWorker;
+            const reg = await service.register("/app/worker.js");
+            const manager = reg.paymentManager;
+            check(manager instanceof PaymentManager && manager === reg.paymentManager, "manager");
+            check(manager.userHint === "", "initial hint");
+            manager.userHint = { toString: () => "card\ud800" };
+            const ready = await service.ready;
+            check(ready.paymentManager === manager, "ready");
+            check((await service.getRegistration()).paymentManager.userHint === "card\ud800", "hint");
+            const marker = Error("conversion");
+            try {
+                manager.userHint = { toString() { throw marker; } };
+                throw Error("setter accepted invalid hint");
+            } catch (e) { check(e === marker && manager.userHint === "card\ud800", "setter"); }
+            const delegate = PaymentManager.prototype.enableDelegations;
+            let read = false;
+            const items = { *[Symbol.iterator]() { read = true; yield "payerName"; } };
+            await rejects(delegate.call({}, items));
+            check(!read, "receiver before iteration");
+            await rejects(delegate.call(manager));
+            await rejects(manager.enableDelegations(["payerName", "payername"]));
+            await rejects(manager.enableDelegations({ *[Symbol.iterator]() { throw marker; } }), marker);
+            check((await manager.enableDelegations(items)) === undefined && read, "iterable");
+            await manager.enableDelegations(["shippingAddress", "payerEmail", "payerPhone"]);
+            await manager.enableDelegations([]);
+            const other = await service.register("/other/worker.js");
+            check(other.paymentManager !== manager && other.paymentManager.userHint === "", "isolation");
+            return "ok";
+        })().then(result => paymentResult = result, error => paymentResult = String(error));
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "String(paymentResult !== 'pending')",
+        "true",
+    )
+    .await;
+    assert_eq!(vm.eval("paymentResult").unwrap(), "ok");
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn service_worker_registration_update_uses_the_original_registration_after_scope_reuse() {
     let worker = "self.oninstall = event => event.waitUntil(self.skipWaiting());";
     let updated_worker =

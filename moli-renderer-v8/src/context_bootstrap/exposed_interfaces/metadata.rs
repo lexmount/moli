@@ -172,6 +172,7 @@ const SECURE_CONTEXT_ONLY_INTERFACE_NAMES: &[&str] = &[
     "ServiceWorkerContainer",
     "ServiceWorkerRegistration",
     "ServiceWorker",
+    "PaymentManager",
     "PaymentRequest",
     "PaymentRequestUpdateEvent",
     "PaymentMethodChangeEvent",

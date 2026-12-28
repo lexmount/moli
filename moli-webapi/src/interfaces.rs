@@ -71,6 +71,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     MediaKeyStatusMapIterator = "MediaKeyStatusMap Iterator";
     MediaKeySystemAccess;
     MediaKeys;
+    PaymentManager;
     PaymentMethodChangeEvent: PaymentRequestUpdateEvent;
     PaymentRequest: EventTarget;
     PaymentRequestUpdateEvent: Event;

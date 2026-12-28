@@ -99,6 +99,10 @@ const CONSTRUCTOR_SPECS_BEFORE_TYPED_OM: &[ConstructorSpec] = &[
         kind: ConstructorKind::MediaKeyMessageEvent,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::PaymentManager::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::PaymentRequest::DESCRIPTOR,
         kind: ConstructorKind::PaymentRequest,
     },
