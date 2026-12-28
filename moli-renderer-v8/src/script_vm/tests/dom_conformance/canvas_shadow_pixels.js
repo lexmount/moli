@@ -52,6 +52,16 @@
       if (caught !== sentinel) throw Error('lost conversion exception');
       near(ctx, 4, 8, [255, 0, 0, 255]);
     });
+    check('raw pixel upload and clearing do not cast shadows', () => {
+      const [, ctx] = make();
+      ctx.shadowColor = 'blue';
+      ctx.shadowOffsetX = 8;
+      call(ctx, 'putImageData', new owner.ImageData(new owner.Uint8ClampedArray([255, 0, 0, 255]), 1, 1), 0, 0);
+      near(ctx, 8, 0, [0, 0, 0, 0]);
+      call(ctx, 'clearRect', 0, 0, 1, 1);
+      near(ctx, 0, 0, [0, 0, 0, 0]);
+      near(ctx, 8, 0, [0, 0, 0, 0]);
+    });
     return rows;
   };
   const other = document.getElementById('child').contentWindow;
