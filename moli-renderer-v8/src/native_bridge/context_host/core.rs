@@ -1541,61 +1541,6 @@ impl PageScriptHost {
         }
     }
 
-    pub(in crate::native_bridge) fn character_data_utf16_override(
-        &self,
-        handle: DomHandle,
-    ) -> Option<&[u16]> {
-        self.character_data_utf16_overrides
-            .get(&handle)
-            .map(|value| value.as_slice())
-    }
-
-    pub(crate) fn character_data_utf16_units(&self, handle: DomHandle) -> Option<Vec<u16>> {
-        self.character_data_utf16_override(handle)
-            .map(<[u16]>::to_vec)
-            .or_else(|| {
-                self.dom_host()
-                    .node(handle)
-                    .and_then(moli_dom::native::Node::data_value)
-                    .map(utf16_units)
-            })
-    }
-
-    pub(crate) fn text_content_utf16_units(&self, handle: DomHandle) -> Vec<u16> {
-        self.dom_host()
-            .dom()
-            .node_ref(handle)
-            .map(|node| self.text_content_from_node(node))
-            .unwrap_or_default()
-    }
-
-    pub(in crate::native_bridge) fn text_content_from_node(
-        &self,
-        root: moli_dom::native::NodeRef<'_>,
-    ) -> Vec<u16> {
-        if let Some(units) = self.character_data_utf16_overrides.get(&root.id()) {
-            return units.as_slice().to_vec();
-        }
-        if let Some(text) = root.value().data_value() {
-            return utf16_units(text);
-        }
-        let mut units = Vec::new();
-        for child in root.descendants() {
-            let node = child.value();
-            if matches!(
-                node.node_type(),
-                moli_dom::native::NodeType::Text | moli_dom::native::NodeType::CDataSection
-            ) {
-                if let Some(raw) = self.character_data_utf16_overrides.get(&child.id()) {
-                    units.extend_from_slice(raw.as_slice());
-                } else if let Some(text) = node.data_value() {
-                    units.extend(text.encode_utf16());
-                }
-            }
-        }
-        units
-    }
-
     pub(crate) fn remember_unpaired_character_data(&mut self, handle: DomHandle, units: Vec<u16>) {
         self.character_data_utf16_overrides
             .insert(handle, U16String::from_vec(units));

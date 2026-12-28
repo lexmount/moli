@@ -5,6 +5,7 @@ use crate::{
 };
 use moli_webapi_declare::WebApiFunctionTemplate;
 
+use super::data::read_character_data;
 use super::*;
 
 #[derive(WebApiFunctionTemplate)]
@@ -12,11 +13,11 @@ use super::*;
 struct CharacterDataPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = character_data_data_getter_callback,
+        resolved_getter = character_data_data_getter_callback,
         setter = character_data_data_setter_callback
     )]
     data: (),
-    #[webapi(accessor_property, getter = character_data_length_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = character_data_length_getter_callback)]
     length: (),
     #[webapi(method, length = 2, callback = character_data_substring_data_callback)]
     substring_data: (),
@@ -33,7 +34,7 @@ struct CharacterDataPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Text, enumerable)]
 struct TextPrototypeDeclaration {
-    #[webapi(accessor_property, getter = text_whole_text_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = text_whole_text_getter_callback)]
     whole_text: (),
     #[webapi(method, length = 1, callback = text_split_text_callback)]
     split_text: (),
@@ -127,23 +128,17 @@ fn text_split_text_callback<'a>(
 
 fn character_data_data_getter_callback<'a>(
     scope: &mut v8::PinScope<'a, '_>,
+    receiver: WebApiInstance<'a>,
     args: v8::FunctionCallbackArguments<'a>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if receiver_has_native_node(scope, &args) {
-        let Ok((runtime_ptr, handle)) =
-            node_runtime_and_handle_from_object_or_detached(scope, args.this())
-        else {
-            rv.set_undefined();
-            return;
-        };
-        let Some(units) =
-            super::helpers::character_data_utf16_units(unsafe { &*runtime_ptr }, handle)
-        else {
-            rv.set_undefined();
-            return;
-        };
-        super::helpers::set_utf16_return_value(scope, &mut rv, &units);
+    if let Some(value) = read_character_data(scope, receiver, |host, scope, node| {
+        host.character_data_string(scope, node.value())
+    }) {
+        match value {
+            Some(value) => rv.set(value.into()),
+            None => rv.set_empty_string(),
+        }
         return;
     }
     let value = document::detached_character_data_value(scope, args.this());
@@ -175,9 +170,10 @@ fn character_data_data_setter_callback<'a>(
         };
         let runtime = unsafe { &mut *runtime_ptr };
         let removed_count = runtime
-            .character_data_utf16_units(handle)
-            .map(|units| units.len() as u32)
-            .unwrap_or(0);
+            .dom_host()
+            .node(handle)
+            .and_then(|node| runtime.character_data_length(node))
+            .unwrap_or(0) as u32;
         let inserted_count = value.len() as u32;
         if runtime.set_character_data_utf16_units(scope, runtime_ptr, handle, &value) {
             document::detached_record_tree_mutation(scope, args.this());
@@ -213,28 +209,30 @@ fn character_data_data_setter_callback<'a>(
 
 fn character_data_length_getter_callback<'a>(
     scope: &mut v8::PinScope<'a, '_>,
+    receiver: WebApiInstance<'a>,
     args: v8::FunctionCallbackArguments<'a>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let length = if receiver_has_native_node(scope, &args) {
-        node_character_data_length_from_object(scope, args.this())
-    } else {
-        document::detached_character_data_length(scope, args.this())
-    };
-    rv.set(v8::Integer::new(scope, length).into());
+    let length = read_character_data(scope, receiver, |host, _, node| {
+        host.character_data_length(node.value()).unwrap_or(0) as i32
+    })
+    .unwrap_or_else(|| document::detached_character_data_length(scope, args.this()));
+    rv.set_int32(length);
 }
 
 fn text_whole_text_getter_callback<'a>(
     scope: &mut v8::PinScope<'a, '_>,
+    receiver: WebApiInstance<'a>,
     args: v8::FunctionCallbackArguments<'a>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if receiver_has_native_node(scope, &args) {
-        let Some(units) = node_whole_text_utf16_units_from_object(scope, args.this()) else {
-            rv.set_undefined();
-            return;
-        };
-        super::helpers::set_utf16_return_value(scope, &mut rv, &units);
+    if let Some(value) = read_character_data(scope, receiver, |host, scope, node| {
+        host.whole_text_string(scope, node)
+    }) {
+        match value {
+            Some(value) => rv.set(value.into()),
+            None => rv.set_empty_string(),
+        }
         return;
     }
     let Some(value) = document::detached_text_whole_text_value(scope, args.this()) else {

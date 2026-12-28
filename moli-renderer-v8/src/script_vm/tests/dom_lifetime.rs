@@ -1,6 +1,7 @@
 mod collections;
 mod eligibility;
 mod fragments;
+mod text;
 mod worlds;
 
 use super::*;
