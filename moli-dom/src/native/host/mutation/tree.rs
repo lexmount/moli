@@ -444,6 +444,7 @@ impl DomHost {
             reference_child,
             is_atomic_move,
             snapshot.relink,
+            Some(inserted_fragment_children.as_slice()),
         );
         if let Some(candidate_changes) = candidate_changes {
             if inserted_fragment_children.is_empty()
