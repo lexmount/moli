@@ -52,12 +52,22 @@ impl InlineWrappers {
             .iter()
             .flatten()
             .map(|block| {
-                block
+                let numbered = block
                     .wrapped
                     .iter()
                     .zip(block.live)
                     .map(|(wrapped, live)| (wrapped & live).count_ones() as usize)
-                    .sum::<usize>()
+                    .sum::<usize>();
+                // A pending primary binding has no slot in the wrapper
+                // mask yet. Use the same read-only inspection as memory
+                // accounting, without pinning or publishing any IDs.
+                let mut pending = 0;
+                if block.pending_page {
+                    block.inspect_records(true, |node, _| {
+                        pending += usize::from(node.has_pending_wrapper());
+                    });
+                }
+                numbered + pending
             })
             .sum()
     }

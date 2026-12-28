@@ -1550,3 +1550,109 @@ fn oilpan_fresh_child_holders_never_copy_a_previous_object_or_its_native_owner()
         );
     }
 }
+
+#[test]
+fn oilpan_query_snapshots_wrap_deferred_members_without_issuing_ids() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"globalThis.queryRoot = document.createElement("div");
+        queryRoot.innerHTML = "<article>" + "<span>x</span>".repeat(65) + "<b>y</b></article>";
+        void 0"#,
+    )
+    .unwrap();
+    let counts = |vm: &ScriptVm| vm._context_host.borrow().oilpan_number_counts_for_test();
+    let initial = counts(&vm);
+    assert!(initial.1 >= 66);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                globalThis.rows = queryRoot.querySelectorAll("span");
+                globalThis.one = queryRoot.querySelectorAll("b");
+                queryRoot = null;
+                return rows.length === 65 && one.length === 1;
+            })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(counts(&vm), initial);
+
+    // The two lists are now the only roots of the detached tree. Read a
+    // full leaf, a second leaf, the final partial leaf and a singleton.
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                const bulk = Array.from(rows);
+                const viaIterator = [...rows];
+                if (bulk.length !== 65 || viaIterator.length !== 65 ||
+                    !bulk.every((node, i) => node === viaIterator[i] && rows.item(i) === node) ||
+                    Array.prototype.indexOf.call(rows, bulk[32]) !== 32 ||
+                    Object.getOwnPropertyDescriptor(rows, "64").value !== bulk[64] ||
+                    rows.item(65) !== null || rows[65] !== undefined ||
+                    one.item(0) !== one[0] || one[0] !== Array.from(one)[0]) return false;
+                bulk[32].marker = 31;
+                one[0].marker = 32;
+                return true;
+            })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(counts(&vm), initial);
+    collect_at_boundary(&mut vm);
+    assert_eq!(counts(&vm), initial);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                const target = rows[32];
+                const result = rows.item({ valueOf() {
+                    target.remove();
+                    return 32;
+                }});
+                const other = document.implementation.createHTMLDocument("");
+                other.body.appendChild(one[0]);
+                return target === result && result.marker === 31 && result.parentNode === null &&
+                    rows.length === 65 && rows[32] === target && one.item(0) === other.body.firstChild &&
+                    one[0].marker === 32 && one[0].ownerDocument === other;
+            })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn oilpan_unread_query_snapshots_release_unissued_members() {
+    let mut vm = detached_vm();
+    collect_at_boundary(&mut vm);
+    let baseline = live_nodes(&vm);
+    vm.eval(
+        r#"(() => {
+            const root = document.createElement("div");
+            root.innerHTML = "<article>" + "<span>x</span>".repeat(33) + "</article>";
+            globalThis.rootRef = new WeakRef(root);
+            globalThis.unread = root.querySelectorAll("span");
+        })()"#,
+    )
+    .unwrap();
+    let initial = vm._context_host.borrow().oilpan_number_counts_for_test();
+    assert!(initial.1 >= 66);
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval("!!rootRef.deref() && unread.length === 33")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        vm._context_host.borrow().oilpan_number_counts_for_test(),
+        initial
+    );
+    vm.eval("unread = null").unwrap();
+    collect_at_boundary(&mut vm);
+    collect_at_boundary(&mut vm);
+    assert_eq!(vm.eval("rootRef.deref() === undefined").unwrap(), "true");
+    assert_eq!(live_nodes(&vm), baseline);
+    let final_counts = vm._context_host.borrow().oilpan_number_counts_for_test();
+    assert_eq!(final_counts, (initial.0, 0, initial.2));
+}
