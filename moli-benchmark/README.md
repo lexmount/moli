@@ -306,6 +306,37 @@ uv run moli-benchmark --help
 uv run moli-benchmark top-sites --help
 ```
 
+### Tabs sharing a persistent profile
+
+Run one `moli serve --profile-dir DIR` and create multiple page targets in the
+default browser context. The directory has one writer. A second process needs
+a different directory, even when each client uses its own CDP connection.
+Do not remove `moli-profile.lock` to get more concurrency.
+
+The default six HTTP connections per host are shared by tabs using the same
+network runtime. They can limit simultaneous HTTP/1.1 requests to one origin.
+HTTP/2 can multiplex several requests on a connection. Neither the connection
+limit nor the separate `--http-max-host-open` scheduler setting limits the
+number of tabs. Choose concurrency using measured latency and memory for your
+pages. Start with one tab, then increase the count while watching both.
+
+From `moli-benchmark/`, compare the default with `--http-max-host-connections 32`
+using a local HTTP/1.1 fixture and a fresh profile for each run.
+
+```bash
+uv run python scripts/probe-profile-tabs.py --moli ../target/release/moli --tabs 1
+uv run python scripts/probe-profile-tabs.py --moli ../target/release/moli --tabs 8
+uv run python scripts/probe-profile-tabs.py --moli ../target/release/moli --tabs 8 --delay-ms 0 --script-ms 150
+```
+
+Each wave navigates all tabs concurrently and reads back a distinct title from
+each document. The first wave warms up the connections. `load_ms_p50` measures
+from issuing navigation to observing the session's load event. `wave_ms_p50`
+includes the last tab's title check, so it captures a second wave of requests
+even when most tabs load quickly. `peak_requests` counts overlapping waits on
+the server. The default 200 ms delay isolates the effect of connection limits.
+The final command replaces that delay with synchronous inline JavaScript.
+
 ## Long-running navigation stress reports
 
 `moli-stress` repeatedly navigates one long-lived CDP target, retains the
