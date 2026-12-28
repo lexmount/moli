@@ -537,3 +537,48 @@ fn stale_bands_only_copy_rows_outside_the_aligned_repaint() {
         }
     }
 }
+
+#[test]
+fn a_retained_buffer_accumulates_only_missed_device_rows() {
+    let mut previous = frame();
+    let format = RasterPixelFormat::Bgra8;
+    let layout = crate::ViewportPlan::new(None, &previous).unwrap().layout();
+    let mut missing = Damage::full(layout);
+    let mut pinned = vec![0; layout.byte_len];
+    raster_snapshot_into(&previous, &mut pinned, format).unwrap();
+    missing.clear();
+    // All edits are within one texture band. Let this buffer fall behind
+    // far enough that its bounded union has to cover some clean gaps.
+    for y in [14., 198., 164., 86., 128., 48.] {
+        let mut next = previous.clone();
+        next.push_fragment(fill(y, RED));
+        let plan = crate::ViewportPlan::new(Some(&previous), &next).unwrap();
+        missing.accumulate(&plan);
+        assert!(missing.rows.len() <= MAX_RUNS);
+        if y == 14. {
+            assert_eq!(plan.repair_cost(&missing), 0);
+        } else if y == 198. {
+            assert_eq!(missing.rows, [12..28, 196..212]);
+        }
+        previous = next;
+    }
+    let mut next = previous.clone();
+    next.push_fragment(fill(198., BLUE));
+    let plan = crate::ViewportPlan::new(Some(&previous), &next).unwrap();
+    let mut source = vec![0; layout.byte_len];
+    let mut expected = source.clone();
+    raster_snapshot_into(&previous, &mut source, format).unwrap();
+    raster_snapshot_into(&next, &mut expected, format).unwrap();
+    let (drawn, copied) = plan
+        .render_into(
+            &mut crate::RasterCache::default(),
+            &mut pinned,
+            format,
+            Some(&source),
+            missing.rows(),
+        )
+        .unwrap();
+    assert_eq!(copied, plan.repair_cost(&missing));
+    assert!(copied > 0 && copied + drawn < layout.height);
+    assert!(pinned == expected);
+}
