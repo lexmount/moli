@@ -113,7 +113,7 @@ impl DocumentRuntime {
 
     pub(crate) fn parser_runtime_dom_is_connected(&mut self, node_id: DomHandle) -> bool {
         self.dom_host_mut_for_active_parser_step()
-            .is_connected(node_id)
+            .is_connected_to_document(node_id)
     }
 
     pub(crate) fn parser_runtime_dom_is_text_node(&mut self, node_id: DomHandle) -> bool {

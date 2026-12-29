@@ -190,6 +190,42 @@ fn main_dynamic_inline_script_errors_from_isolated_world_use_document_realm() {
 }
 
 #[test]
+fn parser_script_preparation_keeps_the_document_that_started_parsing() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://parser-adoption.test/");
+    let results = vm
+        .eval(
+            r#"
+        const results = [];
+        for (const destination of ['active', 'inert', 'detached', 'same']) {
+            const frame = document.body.appendChild(document.createElement('iframe'));
+            const source = frame.contentDocument;
+            source.open();
+            source.write('<!doctype html><body><section>');
+            const parentNode = source.querySelector('section');
+            if (destination === 'active') document.body.append(parentNode);
+            if (destination === 'inert')
+                document.implementation.createHTMLDocument().body.append(parentNode);
+            if (destination === 'detached') parentNode.remove();
+
+            window.calls = 0;
+            source.write('<script>parent.calls++</script>');
+            const before = window.calls;
+            source.body.append(parentNode);
+            source.body.append(parentNode.firstChild.cloneNode(true));
+            source.write('</section><b>after</b>');
+            source.close();
+            results.push([before, window.calls, source.body.lastChild.localName]);
+            frame.remove();
+        }
+        JSON.stringify(results)
+        "#,
+        )
+        .unwrap();
+    // A mismatch consumes the script. A disconnected script remains startable.
+    assert_eq!(results, r#"[[0,0,"b"],[0,0,"b"],[0,1,"b"],[1,1,"b"]]"#);
+}
+
+#[test]
 fn early_script_preparation_exits_allow_execution_after_adoption() {
     let mut vm = new_storage_page_task_executor_test_vm("https://inert-script-preparation.test/");
     vm.eval("document.body.innerHTML='<iframe id=child></iframe>'")

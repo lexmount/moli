@@ -450,8 +450,10 @@ impl HtmlTreeSinkStream {
         let target = self.parser.sink().borrow_target();
         let mut preparation =
             prepare_parser_script(&*target, request.node_id, Some(request.position));
-        // A fragment script retains the parser's original document as its intended document.
-        if target.fragment_script_changed_document(request.node_id) {
+        // The open parent can be adopted before this script is even created.
+        // Check the parser's intended document at preparation time. The parent
+        // could move back before a pending script gets a chance to execute.
+        if target.script_changed_document(request.node_id) {
             let mode = match &preparation {
                 ParserScriptPreparation::BlockingClassic(script)
                 | ParserScriptPreparation::AsyncPostParse(script)

@@ -3648,10 +3648,13 @@ impl<'host> ParserStreamHtmlTreeSinkTarget<'host> {
         self.fragment_insertion = Some(insertion);
     }
 
-    pub(super) fn fragment_script_changed_document(&self, node_id: NativeNodeId) -> bool {
-        self.fragment_insertion
-            .as_ref()
-            .is_some_and(|fragment| fragment.runs_scripts)
+    pub(super) fn script_changed_document(&self, node_id: NativeNodeId) -> bool {
+        let has_intended_document = self.parses_whole_document()
+            || self
+                .fragment_insertion
+                .as_ref()
+                .is_some_and(|fragment| fragment.runs_scripts);
+        has_intended_document
             && self.read_owner_document(node_id) != Some(self.parser_owner_document_node_id())
     }
 

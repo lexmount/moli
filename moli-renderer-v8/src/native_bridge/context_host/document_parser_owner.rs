@@ -321,7 +321,7 @@ impl ParserDomReadConsumer for ContextDocumentParserOwner<'_, '_, '_> {
     }
 
     fn is_connected(&mut self, node_id: DomHandle) -> bool {
-        self.host.dom_host().is_connected(node_id)
+        self.host.dom_host().is_connected_to_document(node_id)
     }
 
     fn is_text_node(&mut self, node_id: DomHandle) -> bool {
