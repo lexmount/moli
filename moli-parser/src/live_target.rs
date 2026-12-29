@@ -754,7 +754,11 @@ impl ParserDomMutation {
 pub trait ParserDomMutationConsumer {
     fn parser_template_contents_owner_document(&mut self, document: NativeNodeId) -> NativeNodeId;
 
-    fn apply_parser_dom_mutation(&mut self, mutation: ParserDomMutation);
+    /// Return a dynamic script parent whose child insertion steps need to run
+    /// after the tree sink releases its structural borrow.
+    fn apply_parser_dom_mutation(&mut self, mutation: ParserDomMutation) -> Option<NativeNodeId>;
+
+    fn prepare_script_after_child_insertion(&mut self, _script: NativeNodeId) {}
 
     fn create_element_for_document_without_attributes(
         &mut self,
@@ -861,7 +865,7 @@ pub trait ParserDomMutationConsumer {
 #[derive(Clone, Copy)]
 struct ParserDomMutationSink {
     data: NonNull<()>,
-    apply: unsafe fn(NonNull<()>, ParserDomMutation),
+    apply: unsafe fn(NonNull<()>, ParserDomMutation) -> Option<ParserScriptPreparation>,
     parser_template_contents_owner_document: unsafe fn(NonNull<()>, NativeNodeId) -> NativeNodeId,
     create_element_for_document_without_attributes:
         unsafe fn(NonNull<()>, NativeNodeId, String, String, Option<String>) -> NativeNodeId,
@@ -895,10 +899,24 @@ impl ParserDomMutationSink {
         unsafe fn apply_impl<T: ParserDomMutationConsumer>(
             data: NonNull<()>,
             mutation: ParserDomMutation,
-        ) {
+        ) -> Option<ParserScriptPreparation> {
             // SAFETY: ParserDomMutationSink::from_consumer_unchecked requires the
             // pointed-to consumer to remain live and exclusive for the pump step.
-            unsafe { data.cast::<T>().as_mut() }.apply_parser_dom_mutation(mutation);
+            let script =
+                unsafe { data.cast::<T>().as_mut() }.apply_parser_dom_mutation(mutation)?;
+            Some(ParserScriptPreparation {
+                data,
+                script,
+                prepare: prepare_script_impl::<T>,
+            })
+        }
+
+        unsafe fn prepare_script_impl<T: ParserDomMutationConsumer>(
+            data: NonNull<()>,
+            script: NativeNodeId,
+        ) {
+            // SAFETY: the same consumer owns the insertion and the script callback.
+            unsafe { data.cast::<T>().as_mut() }.prepare_script_after_child_insertion(script);
         }
         unsafe fn parser_template_contents_owner_document_impl<T: ParserDomMutationConsumer>(
             data: NonNull<()>,
@@ -1134,10 +1152,10 @@ impl ParserDomMutationSink {
         }
     }
 
-    fn apply(self, mutation: ParserDomMutation) {
+    fn apply(self, mutation: ParserDomMutation) -> Option<ParserScriptPreparation> {
         // SAFETY: construction ties the raw pointer and callback to the same
         // consumer remains live for the current runtime-DOM sink step.
-        unsafe { (self.apply)(self.data, mutation) };
+        unsafe { (self.apply)(self.data, mutation) }
     }
 
     fn parser_template_contents_owner_document(self, document: NativeNodeId) -> NativeNodeId {
@@ -1467,7 +1485,14 @@ pub(super) struct ParserInsertionPoint {
     pub(super) reference_child: Option<NativeNodeId>,
 }
 
+struct ParserScriptPreparation {
+    data: NonNull<()>,
+    script: NativeNodeId,
+    prepare: unsafe fn(NonNull<()>, NativeNodeId),
+}
+
 pub(super) struct ParserMutationEffectDelivery {
+    script: Option<ParserScriptPreparation>,
     effects: DomMutationEffects,
     sink: Option<ParserMutationEffectSink>,
     runtime_dom_sinks_active: bool,
@@ -1476,6 +1501,7 @@ pub(super) struct ParserMutationEffectDelivery {
 impl ParserMutationEffectDelivery {
     fn none() -> Self {
         Self {
+            script: None,
             effects: DomMutationEffects::default(),
             sink: None,
             runtime_dom_sinks_active: false,
@@ -1483,6 +1509,12 @@ impl ParserMutationEffectDelivery {
     }
 
     pub(super) fn consume(self) {
+        if let Some(script) = self.script {
+            // One token can insert multiple nodes. Script may change the next
+            // insertion point, so waiting for the end of the token is too late.
+            // SAFETY: delivery is consumed within the current runtime sink step.
+            unsafe { (script.prepare)(script.data, script.script) };
+        }
         if !self.effects.did_change() {
             return;
         }
@@ -1729,7 +1761,7 @@ impl ParserDomMutationConsumer for TestMutationEffectCollector<'_> {
         unsafe { &mut *self.host }.parser_template_contents_owner_document(document)
     }
 
-    fn apply_parser_dom_mutation(&mut self, mutation: ParserDomMutation) {
+    fn apply_parser_dom_mutation(&mut self, mutation: ParserDomMutation) -> Option<NativeNodeId> {
         if self.panic_on_mutation {
             self.panic_on_mutation = false;
             panic!("test parser mutation panic");
@@ -1738,6 +1770,7 @@ impl ParserDomMutationConsumer for TestMutationEffectCollector<'_> {
         // parser pump through this collector for the duration of the step.
         let effects = mutation.apply_to_dom_host(unsafe { &mut *self.host });
         self.effects.merge(effects);
+        None
     }
 
     fn create_element_for_document_without_attributes(
@@ -2156,11 +2189,12 @@ impl ParserDomMutationConsumer for TestReadTrackingCollector<'_> {
         unsafe { &mut *self.host }.parser_template_contents_owner_document(document)
     }
 
-    fn apply_parser_dom_mutation(&mut self, mutation: ParserDomMutation) {
+    fn apply_parser_dom_mutation(&mut self, mutation: ParserDomMutation) -> Option<NativeNodeId> {
         // SAFETY: tests keep the borrowed DomHost pointer alive and route the
         // parser pump through this collector for the duration of the step.
         let effects = mutation.apply_to_dom_host(unsafe { &mut *self.host });
         self.effects.merge(effects);
+        None
     }
 
     fn create_element_for_document_without_attributes(
@@ -2968,6 +3002,7 @@ impl<'host> ParserStreamHtmlTreeSinkTarget<'host> {
         effects: DomMutationEffects,
     ) -> ParserMutationEffectDelivery {
         ParserMutationEffectDelivery {
+            script: None,
             effects,
             sink: self
                 .runtime_dom_sinks
@@ -2977,20 +3012,17 @@ impl<'host> ParserStreamHtmlTreeSinkTarget<'host> {
         }
     }
 
-    fn apply_parser_dom_mutation(&mut self, mutation: ParserDomMutation) -> DomMutationEffects {
-        if let Some(owner) = &self.runtime_dom_sinks {
-            owner.dom_mutation_sink().apply(mutation);
-            DomMutationEffects::default()
-        } else {
-            mutation.apply_to_dom_host(self.dom_host_mut())
-        }
-    }
-
     fn record_parser_dom_mutation(
         &mut self,
         mutation: ParserDomMutation,
     ) -> ParserMutationEffectDelivery {
-        let effects = self.apply_parser_dom_mutation(mutation);
+        if let Some(owner) = &self.runtime_dom_sinks {
+            return ParserMutationEffectDelivery {
+                script: owner.dom_mutation_sink().apply(mutation),
+                ..ParserMutationEffectDelivery::none()
+            };
+        }
+        let effects = mutation.apply_to_dom_host(self.dom_host_mut());
         self.mutation_effect_delivery(effects)
     }
 
@@ -4515,16 +4547,17 @@ impl<'host> ParserStreamHtmlTreeSinkTarget<'host> {
         new_parent_id: NativeNodeId,
     ) -> ParserMutationEffectDelivery {
         let child_ids = self.read_child_handles(node_id);
-        let mut effects = DomMutationEffects::default();
-        for child_id in child_ids {
-            effects.merge(
-                self.apply_parser_dom_mutation(ParserDomMutation::AppendChild {
-                    parent: new_parent_id,
-                    child: child_id,
-                }),
-            );
+        let mut delivery = ParserMutationEffectDelivery::none();
+        for child in child_ids {
+            let insertion = self.record_parser_dom_mutation(ParserDomMutation::AppendChild {
+                parent: new_parent_id,
+                child,
+            });
+            delivery.effects.merge(insertion.effects);
+            // All insertions have the same parent.
+            delivery.script = insertion.script.or(delivery.script);
         }
-        self.mutation_effect_delivery(effects)
+        delivery
     }
 
     pub(super) fn mark_script_already_started(&mut self, node_id: NativeNodeId) {

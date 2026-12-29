@@ -378,14 +378,18 @@ impl MutationCoordinator {
     }
 
     pub(super) fn collect_connected_script_start_candidate(
-        &mut self,
+        &self,
         dom_host: &DomHost,
         node: NativeNodeId,
     ) -> Option<RuntimeScriptStartCandidate> {
-        dom_host
-            .node(node)
-            .is_some_and(crate::dom::native::Node::is_script_element)
-            .then_some(RuntimeScriptStartCandidate { node })
+        let element = dom_host.node(node)?.as_element()?;
+        // Reconnecting an open script or editing its children must leave
+        // preparation to the parser. Even preparing an empty script would
+        // clear its parser document before the end tag arrives.
+        (element.is_script_element()
+            && !element.script_parser_inserted_for_prepare()
+            && !element.script_already_started())
+        .then_some(RuntimeScriptStartCandidate { node })
     }
 }
 

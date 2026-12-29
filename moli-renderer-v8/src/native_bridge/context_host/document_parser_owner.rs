@@ -453,19 +453,26 @@ impl ParserDomMutationConsumer for ContextDocumentParserOwner<'_, '_, '_> {
             .parser_template_contents_owner_document(document)
     }
 
-    fn apply_parser_dom_mutation(&mut self, mutation: ParserDomMutation) {
+    fn apply_parser_dom_mutation(&mut self, mutation: ParserDomMutation) -> Option<DomHandle> {
         if !self.targets_current_document() {
-            return;
+            return None;
         }
-        // The tree sink invokes this queue after releasing its structural
-        // borrow, before returning to the tree builder. Nested document.write
-        // can then use the insertion point preceding this element's children.
         self.mutation_effects
             .ensure_parser_reaction_queue(self.host);
         let effects = self
             .host
             .apply_context_parser_dom_mutation(self.scope, mutation);
+        let script = self.host.parser_script_parent_for_preparation(&effects);
         self.consume_parser_mutation_effects(effects);
+        script
+    }
+
+    fn prepare_script_after_child_insertion(&mut self, script: DomHandle) {
+        if self.targets_current_document() {
+            let host_ptr = self.host as *mut PageScriptHost;
+            self.host
+                .prepare_script_after_parser_child_insertion(self.scope, host_ptr, script);
+        }
     }
 
     fn create_element_for_document_without_attributes(

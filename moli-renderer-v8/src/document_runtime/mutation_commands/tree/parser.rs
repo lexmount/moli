@@ -24,7 +24,7 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         mutation: ParserDomMutation,
         live_fragment: bool,
-    ) {
+    ) -> Option<DomHandle> {
         self.apply_parser_dom_mutation_to_live_dom_host_with_options(
             scope,
             host_ptr,
@@ -35,7 +35,7 @@ impl DocumentRuntime {
                 upgrade_connected_subtrees: live_fragment,
                 ..TreeMutationSourceProfile::parser_tree_sink()
             },
-        );
+        )
     }
 
     fn apply_parser_dom_mutation_to_live_dom_host_with_options(
@@ -45,7 +45,7 @@ impl DocumentRuntime {
         mutation: ParserDomMutation,
         mutation_options: RuntimeMutationOptions,
         source_profile: TreeMutationSourceProfile,
-    ) {
+    ) -> Option<DomHandle> {
         match mutation {
             ParserDomMutation::AppendChild { parent, child } => self
                 .apply_parser_append_child_to_live_dom_host(
@@ -69,15 +69,17 @@ impl DocumentRuntime {
                 mutation_options,
                 source_profile,
             ),
-            ParserDomMutation::RemoveChild { parent, child } => self
-                .apply_parser_remove_child_to_live_dom_host(
+            ParserDomMutation::RemoveChild { parent, child } => {
+                self.apply_parser_remove_child_to_live_dom_host(
                     scope,
                     host_ptr,
                     parent,
                     child,
                     mutation_options,
                     source_profile,
-                ),
+                );
+                None
+            }
         }
     }
 
@@ -89,7 +91,7 @@ impl DocumentRuntime {
         child: DomHandle,
         mutation_options: RuntimeMutationOptions,
         source_profile: TreeMutationSourceProfile,
-    ) {
+    ) -> Option<DomHandle> {
         let fragment_children = self.fragment_insertion_children(child);
         let insertion_roots: &[DomHandle] = match fragment_children.as_deref() {
             Some(handles) => handles,
@@ -117,7 +119,7 @@ impl DocumentRuntime {
             effects,
             mutation_options,
             source_profile,
-        );
+        )
     }
 
     fn apply_parser_insert_before_to_live_dom_host(
@@ -129,7 +131,7 @@ impl DocumentRuntime {
         reference_child: Option<DomHandle>,
         mutation_options: RuntimeMutationOptions,
         source_profile: TreeMutationSourceProfile,
-    ) {
+    ) -> Option<DomHandle> {
         let fragment_children = self.fragment_insertion_children(child);
         let insertion_roots: &[DomHandle] = match fragment_children.as_deref() {
             Some(handles) => handles,
@@ -161,7 +163,7 @@ impl DocumentRuntime {
             effects,
             mutation_options,
             source_profile,
-        );
+        )
     }
 
     fn apply_parser_tree_mutation_followups(
@@ -172,7 +174,7 @@ impl DocumentRuntime {
         effects: DomMutationEffects,
         mutation_options: RuntimeMutationOptions,
         source_profile: TreeMutationSourceProfile,
-    ) {
+    ) -> Option<DomHandle> {
         if effects.did_change() {
             self.apply_tree_focus_removal_plan(scope, host_ptr, &insertion_plan.focus_removal);
             self.apply_tree_insertion_context_changes(host_ptr, &insertion_plan);
@@ -186,6 +188,7 @@ impl DocumentRuntime {
         let changed_text_controls =
             unsafe { &mut *host_ptr }.reconcile_text_control_selection_dom_mutations(&effects);
         self.apply_base_url_csp_mutation_steps(scope, host_ptr, &effects);
+        let script = self.parser_script_parent_for_preparation(&effects);
         let mut result = {
             let dom_host = self.dom_host.borrow_mut();
             apply_runtime_mutation_effects_to_dom_host(
@@ -201,7 +204,7 @@ impl DocumentRuntime {
         result.changed_text_controls = changed_text_controls;
         let changed = finish_runtime_mutation_effects(self, scope, host_ptr, result);
         if !changed {
-            return;
+            return None;
         }
         self.run_parser_tree_insertion_post_connection_steps(scope, host_ptr, &insertion_plan);
         self.dispatch_tree_insertion_side_effects_after_change(
@@ -210,6 +213,7 @@ impl DocumentRuntime {
             &insertion_plan,
             source_profile,
         );
+        script
     }
 
     pub(super) fn dispatch_parser_tree_insertion_side_effects_after_change(

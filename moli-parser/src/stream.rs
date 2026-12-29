@@ -1171,10 +1171,14 @@ mod tests {
             unsafe { &mut *self.host }.parser_template_contents_owner_document(document)
         }
 
-        fn apply_parser_dom_mutation(&mut self, mutation: crate::ParserDomMutation) {
+        fn apply_parser_dom_mutation(
+            &mut self,
+            mutation: crate::ParserDomMutation,
+        ) -> Option<NativeNodeId> {
             // SAFETY: the test keeps the DomHost alive for this parser pump step.
             let effects = mutation.apply_to_dom_host(unsafe { &mut *self.host });
             self.effects.merge(effects);
+            None
         }
 
         fn create_element_for_document_without_attributes(

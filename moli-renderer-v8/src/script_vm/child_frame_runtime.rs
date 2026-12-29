@@ -796,7 +796,7 @@ impl ScriptVm {
     pub(crate) fn apply_parser_dom_mutation_to_live_dom_host_in_default_context(
         &mut self,
         mutation: crate::parser::ParserDomMutation,
-    ) -> Result<()> {
+    ) -> Result<Option<NativeNodeId>> {
         if self.current_main_world().is_none()
             && !self
                 .document_runtime
@@ -807,11 +807,21 @@ impl ScriptVm {
                     (*self._context_host).as_ptr(),
                     mutation,
                 );
-            return Ok(());
+            return Ok(None);
         }
         self.with_default_context_scope(|scope, host_ptr| {
+            Ok(unsafe { &mut *host_ptr }
+                .apply_parser_dom_mutation_to_live_dom_host(scope, host_ptr, mutation, false))
+        })
+    }
+
+    pub(crate) fn prepare_script_after_parser_child_insertion_in_default_context(
+        &mut self,
+        script: NativeNodeId,
+    ) -> Result<()> {
+        self.with_default_context_scope(|scope, host_ptr| {
             unsafe { &mut *host_ptr }
-                .apply_parser_dom_mutation_to_live_dom_host(scope, host_ptr, mutation, false);
+                .prepare_script_after_parser_child_insertion(scope, host_ptr, script);
             Ok(())
         })
     }

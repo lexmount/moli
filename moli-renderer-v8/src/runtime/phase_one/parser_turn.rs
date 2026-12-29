@@ -290,10 +290,17 @@ impl ParserDomMutationConsumer for PhaseOneParserOwner<'_> {
             .parser_template_contents_owner_document(document)
     }
 
-    fn apply_parser_dom_mutation(&mut self, mutation: ParserDomMutation) {
+    fn apply_parser_dom_mutation(&mut self, mutation: ParserDomMutation) -> Option<NativeNodeId> {
+        self.vm
+            .apply_parser_dom_mutation_to_live_dom_host_in_default_context(mutation)
+            .ok()
+            .flatten()
+    }
+
+    fn prepare_script_after_child_insertion(&mut self, script: NativeNodeId) {
         let _ = self
             .vm
-            .apply_parser_dom_mutation_to_live_dom_host_in_default_context(mutation);
+            .prepare_script_after_parser_child_insertion_in_default_context(script);
     }
 
     fn create_element_for_document_without_attributes(

@@ -256,14 +256,14 @@ impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> 
             .parser_template_contents_owner_document(document)
     }
 
-    fn apply_parser_dom_mutation(&mut self, mutation: ParserDomMutation) {
+    fn apply_parser_dom_mutation(&mut self, mutation: ParserDomMutation) -> Option<DomHandle> {
         if matches!(
             self.target,
             DocumentWriteParserMutationTarget::DetachedFragment { .. }
         ) {
             let _ = mutation
                 .apply_to_detached_dom_host(self.runtime.dom_host_mut_for_active_parser_step());
-            return;
+            return None;
         }
         let live_fragment = matches!(self.target, DocumentWriteParserMutationTarget::LiveFragment);
         self.runtime.apply_parser_dom_mutation_to_live_dom_host(
@@ -271,7 +271,12 @@ impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> 
             self.host_ptr,
             mutation,
             live_fragment,
-        );
+        )
+    }
+
+    fn prepare_script_after_child_insertion(&mut self, script: DomHandle) {
+        self.runtime
+            .prepare_script_after_parser_child_insertion(self.scope, self.host_ptr, script);
     }
 
     fn create_element_for_document_without_attributes(

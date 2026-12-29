@@ -408,6 +408,47 @@ image_document: &mut state.image_document,
         }));
 }
 #[test]
+fn parser_prepares_dynamic_script_between_foster_insertions() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("current-thread runtime should build");
+
+    runtime.block_on(tokio::task::LocalSet::new().run_until(async move {
+        // Reconstructing formatting elements and handling the second nobr
+        // both foster parent nodes while processing the same start tag.
+        let mut page_vm = parse_phase_one_html_into_page_vm_for_test(
+            r#"<!doctype html><div id="target"></div><table><nobr><b><tr><script>
+window.calls = [];
+const holder = document.createElement('script');
+holder.type = 'text/plain';
+holder.textContent = `
+  window.calls.push(document.currentScript.firstElementChild.localName);
+  document.getElementById('target').append(document.querySelector('table'));
+`;
+document.head.append(holder);
+holder.append(document.querySelector('table'));
+holder.removeAttribute('type');
+</script><nobr></table>"#,
+        )
+        .await;
+
+        let result = page_vm
+            .evaluate_expression(
+                r#"JSON.stringify([
+  window.calls,
+  document.querySelector('#target > b > nobr')?.parentNode.nextSibling === document.querySelector('table')
+])"#,
+            )
+            .expect("inspect the second foster insertion");
+        assert_eq!(
+            result.get("value").and_then(serde_json::Value::as_str),
+            Some(r#"[["nobr"],true]"#),
+        );
+    }));
+}
+
+#[test]
 fn move_before_does_not_prepare_empty_parser_scripts_from_moved_text() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

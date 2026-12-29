@@ -2641,6 +2641,43 @@ impl DocumentRuntime {
     }
 }
 
+impl DocumentRuntime {
+    pub(crate) fn parser_script_parent_for_preparation(
+        &self,
+        effects: &DomMutationEffects,
+    ) -> Option<DomHandle> {
+        // The parser prepares its own scripts at their end tags. It can also
+        // insert into a dynamic script, e.g. after a table has been moved.
+        let parent = effects
+            .scripts()
+            .prepare_triggers()
+            .iter()
+            .find(|trigger| {
+                trigger.kind() == moli_dom::native::ScriptPrepareTriggerKind::ChildInsertion
+            })?
+            .handle();
+        self.mutations
+            .collect_connected_script_start_candidate(&self.dom_host, parent)?;
+        self.dom_host
+            .is_connected_to_document(parent)
+            .then_some(parent)
+    }
+
+    pub(crate) fn prepare_script_after_parser_child_insertion(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        script: DomHandle,
+    ) {
+        if let Some(candidate) = self
+            .mutations
+            .collect_connected_script_start_candidate(&self.dom_host, script)
+        {
+            finish_runtime_script_start_candidate(self, scope, host_ptr, candidate);
+        }
+    }
+}
+
 pub(super) fn finish_runtime_script_start_candidate(
     runtime: &mut DocumentRuntime,
     scope: &mut v8::PinScope<'_, '_>,

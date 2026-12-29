@@ -1373,6 +1373,61 @@ async fn abort_at_streamed_script_checkpoint_also_prevents_clones_from_running()
 }
 
 #[tokio::test]
+async fn open_streamed_scripts_wait_for_the_parser_after_dom_mutations() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = new_storage_page_task_executor_test_vm_with_loader(
+        "https://fragment-stream.test/",
+        &loader,
+    );
+    page.eval(
+        r#"
+        (async () => {
+            const frame = document.createElement('iframe');
+            await new Promise(resolve => {
+                frame.onload = resolve;
+                document.body.append(frame);
+            });
+            const other = frame.contentWindow;
+            const results = [];
+            for (const move of ['same', 'other', 'ancestor', 'append']) {
+                window.runs = other.runs = 0;
+                const target = document.body.appendChild(document.createElement('div'));
+                const writer = target.streamHTMLUnsafe({runScripts: true}).getWriter();
+                await writer.write('<script>');
+                const script = target.firstChild;
+                if (move === 'same') document.body.append(script);
+                if (move === 'other') other.document.body.append(script);
+                if (move === 'ancestor') other.document.body.append(target);
+                if (move === 'append') script.append('window.runs += 2;');
+                await writer.write('window.runs++;');
+                if (script.async || window.runs || other.runs)
+                    throw Error('premature preparation: ' + move);
+                await writer.write('</script><b>after</b>');
+                await writer.close();
+                results.push([window.runs, other.runs, target.lastChild.localName].join());
+                script.remove();
+                target.remove();
+            }
+            window.result = results.join('|');
+        })().catch(error => window.result = String(error));
+    "#,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut page,
+        &loader,
+        "!!window.result",
+        "true",
+        "streamed script preparation after DOM mutations",
+    )
+    .await;
+    assert_eq!(
+        page.eval("window.result").unwrap(),
+        "1,0,b|0,0,b|0,0,b|3,0,b"
+    );
+}
+
+#[tokio::test]
 async fn html_stream_document_destruction_uses_the_original_context_document() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut page = new_storage_page_task_executor_test_vm_with_loader(
