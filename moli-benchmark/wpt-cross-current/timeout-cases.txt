@@ -25,7 +25,6 @@ editing/crashtests/inserthorizontalrule-in-textarea-in-editor-and-undo-on-error-
 encrypted-media/media-element-event-handler-attributes.html
 fetch/api/abort/serviceworker-intercepted.https.html
 html/browsers/browsing-the-web/navigating-across-documents/009.html
-html/browsers/browsing-the-web/navigating-across-documents/replace-before-load/form-submit-popup.html
 html/browsers/browsing-the-web/unloading-documents/prompt-and-unload-script-closeable.html
 html/browsers/browsing-the-web/unloading-documents/unload/009.html
 html/browsers/history/the-history-interface/joint_session_history/002.html
