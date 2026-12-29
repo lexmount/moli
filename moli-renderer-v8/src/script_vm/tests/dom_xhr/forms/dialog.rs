@@ -16,6 +16,53 @@ fn press_dialog_escape(vm: &mut ScriptVm) {
 }
 
 #[test]
+fn open_pseudo_tracks_details_and_dialog_without_requiring_modality() {
+    let mut vm = new_parsed_test_vm(
+        "https://open-state.test/",
+        r#"<!doctype html>
+        <style>
+          section { color: black }
+          section:has(> :open), :open + i { color: green }
+          section > i { color: black }
+        </style>
+        <section><dialog></dialog><i></i><details></details><i></i></section>
+        <div open></div><select open></select>"#,
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const section = document.querySelector('section');
+          const dialog = document.querySelector('dialog');
+          const details = document.querySelector('details');
+          const green = el => getComputedStyle(el).color === 'rgb(0, 128, 0)';
+          const check = (open, modal = false) => {
+            const matches = document.querySelectorAll(':open');
+            if (matches.length !== (open ? 1 : 0) || (open && matches[0] !== open) ||
+                dialog.matches(':modal') !== modal || green(section) !== !!open) return false;
+            return [dialog, details].every(el =>
+              el.matches(':open') === (el === open) && green(el.nextElementSibling) === (el === open));
+          };
+          if (!check(null)) return 'initial';
+          dialog.show();
+          if (!check(dialog)) return 'show';
+          dialog.close();
+          if (!check(null)) return 'close';
+          dialog.showModal();
+          if (!check(dialog, true)) return 'showModal';
+          dialog.close();
+          details.setAttribute('open', 'false');
+          if (!check(details)) return 'details attribute';
+          details.open = false;
+          if (!check(null)) return 'details closed';
+          const svg = document.createElementNS('http://www.w3.org/2000/svg', 'details');
+          svg.setAttribute('open', '');
+          details.setAttributeNS('urn:test', 'test:open', '');
+          return !svg.matches(':open') && check(null) ? 'ok' : 'namespace';
+        })()
+    "#).expect("open state should be reflected in selector queries and related styles");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn dialog_submission_uses_the_html_submitter_value_and_preserves_a_missing_result() {
     let mut vm = new_storage_html_test_vm(
         "https://dialog-submission-uses-the-html-submitter-value-and-preserves-a-missing-result.test/",

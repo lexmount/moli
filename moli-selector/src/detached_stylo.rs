@@ -442,6 +442,13 @@ where
         _context: &mut MatchingContext<Self::Impl>,
     ) -> bool {
         match pc {
+            NonTSPseudoClass::Open => {
+                self.is_html_element()
+                    && matches!(self.local_name().as_deref(), Some("details" | "dialog"))
+                    && self
+                        .tree
+                        .with_host(|host| host.has_attribute(self.node, "open"))
+            }
             NonTSPseudoClass::Link | NonTSPseudoClass::AnyLink => self.is_link(),
             NonTSPseudoClass::Visited
             | NonTSPseudoClass::Active
@@ -449,7 +456,6 @@ where
             | NonTSPseudoClass::Fullscreen
             | NonTSPseudoClass::HasSlotted
             | NonTSPseudoClass::Autofill
-            | NonTSPseudoClass::Open
             | NonTSPseudoClass::ServoNonZeroBorder
             | NonTSPseudoClass::MozMeterOptimum
             | NonTSPseudoClass::MozMeterSubOptimum
@@ -747,6 +753,23 @@ mod tests {
             );
             assert_eq!(host.quirks_reads, n + 1);
         }
+    }
+
+    #[test]
+    fn detached_open_selector_uses_the_html_open_attribute() {
+        let mut host = TestHost::default();
+        let root = host.push(None, TestNode::element("div"));
+        let dialog = host.push(Some(root), TestNode::element("dialog"));
+        let details = host.push(Some(root), TestNode::element("details"));
+        let div = host.push(Some(root), TestNode::element("div"));
+        assert!(!detached_stylo_selector_matches(&mut host, dialog, ":open").unwrap());
+        host.set_attr(dialog, "open", "");
+        host.set_attr(details, "open", "false");
+        host.set_attr(div, "open", "");
+        assert_eq!(
+            detached_stylo_selector_query_all(&mut host, root, ":open", true).unwrap(),
+            vec![dialog, details]
+        );
     }
 
     #[test]

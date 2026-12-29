@@ -593,7 +593,6 @@ impl SelectorsElement for QueryElement<'_> {
             NonTSPseudoClass::Hover => self.host.element_matches_hover(self.handle),
             NonTSPseudoClass::Active
             | NonTSPseudoClass::Fullscreen
-            | NonTSPseudoClass::Open
             | NonTSPseudoClass::SearchTextCurrent
             | NonTSPseudoClass::ServoNonZeroBorder
             | NonTSPseudoClass::MozMeterOptimum
@@ -601,6 +600,7 @@ impl SelectorsElement for QueryElement<'_> {
             | NonTSPseudoClass::MozMeterSubSubOptimum => false,
             NonTSPseudoClass::Autofill => self.element().autofilled(),
             NonTSPseudoClass::HasSlotted => self.matches_has_slotted(),
+            NonTSPseudoClass::Open => self.matches_open_pseudo(),
             NonTSPseudoClass::Modal => self.matches_modal_pseudo(),
             NonTSPseudoClass::Muted => {
                 self.element().is_html_media() && self.element().media_muted()
