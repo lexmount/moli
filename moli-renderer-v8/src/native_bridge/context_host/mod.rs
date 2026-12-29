@@ -105,8 +105,9 @@ pub(in crate::native_bridge) use image_decodes::reject_image_decode;
 mod image_loads;
 mod image_resources;
 pub(crate) use image_resources::{
-    CanvasImageSize, CssImageDecodeCompletion, CssImagePaintSnapshot, CssImageResourceAdmission,
-    CssImageResourceRequestIdentity, ImageResponseDescriptor, ScannedImagePreloadAdmission,
+    CanvasImageSize, CanvasReadback, CssImageDecodeCompletion, CssImagePaintSnapshot,
+    CssImageResourceAdmission, CssImageResourceRequestIdentity, ImageResponseDescriptor,
+    ScannedImagePreloadAdmission,
 };
 mod indexed_db_tasks;
 mod interaction_batch;

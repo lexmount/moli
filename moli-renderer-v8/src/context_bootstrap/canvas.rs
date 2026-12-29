@@ -39,9 +39,7 @@ pub(crate) use backing_store::CanvasPixels;
 pub(crate) use backing_store::taint_canvas_for_capture_test;
 pub(super) use backing_store::{canvas_like_dimensions, canvas_like_origin_clean};
 #[cfg(feature = "webgpu")]
-pub(crate) use backing_store::{
-    canvas_like_has_context, canvas_like_pixels_copy, html_canvas_identity,
-};
+pub(crate) use backing_store::{canvas_like_has_context, html_canvas_identity};
 mod color;
 mod context2d;
 mod helpers;

@@ -1937,7 +1937,6 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     } else {
         None
     };
-    let owned_pixels;
     let canvas_pixels;
     let (source_pixels, source_width, source_height, presentation_size, origin_clean) =
         if let Some((pixels, width, height)) = &frame_pixels {
@@ -1958,15 +1957,14 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
                 *presentation_size,
                 *origin_clean,
             )
-        } else if let Some((pixels, width, height)) = bitmap_pixels {
+        } else if let Some((pixels, width, height, origin_clean)) = &bitmap_pixels {
             canvas_pixels = None;
-            owned_pixels = pixels;
             (
-                owned_pixels.as_slice(),
-                width,
-                height,
-                (f64::from(width), f64::from(height)),
-                true,
+                pixels.as_slice(),
+                *width,
+                *height,
+                (f64::from(*width), f64::from(*height)),
+                *origin_clean,
             )
         } else {
             let Some(storage) = canvas_like_pixels(scope, source) else {
