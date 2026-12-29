@@ -114,16 +114,32 @@ impl DomHost {
             .replace_dialog_pointerdown_target(target)
     }
 
+    fn is_inert_root(&self, id: DomHandle) -> bool {
+        let Some(element) = self.element(id) else {
+            return false;
+        };
+        if element.namespace() == "http://www.w3.org/1999/xhtml" && element.has_attribute("inert") {
+            return true;
+        }
+        // The select's display button is inert. Its position is defined by
+        // the DOM children, even though inertness propagates in the flat tree.
+        element.is_html_button()
+            && self
+                .parent_node(id)
+                .and_then(|parent| self.node(parent))
+                .is_some_and(|parent| {
+                    parent.is_html_element_named("select")
+                        && parent.first_element_child(self.dom()) == Some(id)
+                })
+    }
+
     pub fn is_inert_in_document(&self, node: DomHandle) -> bool {
         let modal = self
             .owner_document_handle(node)
             .and_then(|document| self.active_modal_dialog_for_document(document));
         let mut current = Some(node);
         while let Some(id) = current {
-            if self.element(id).is_some_and(|element| {
-                element.namespace() == "http://www.w3.org/1999/xhtml"
-                    && element.has_attribute("inert")
-            }) {
+            if self.is_inert_root(id) {
                 return true;
             }
             if Some(id) == modal {

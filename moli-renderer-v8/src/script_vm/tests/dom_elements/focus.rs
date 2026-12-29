@@ -240,6 +240,37 @@ fn focus_visible_applies_to_the_delegated_target_and_survives_reentrant_focus() 
 
 #[cfg(feature = "devtools")]
 #[test]
+fn select_button_subtree_skips_focus_without_reflecting_inert_or_disabled() {
+    let mut vm = new_rendered_test_vm(
+        "https://select-button.test/",
+        r#"<!doctype html>
+        <button id="start">Before</button>
+        <select id="menu" style="appearance:base-select">
+          <button id="display"><span tabindex="0" id="label">Choose</span></button>
+          <option>Item</option>
+        </select>
+        <button id="end">After</button>"#,
+    );
+    vm.eval("start.focus(); display.focus(); label.focus()")
+        .unwrap();
+    assert_eq!(vm.eval("document.activeElement.id").unwrap(), "start");
+    for target in ["menu", "end"] {
+        vm.dispatch_key_event("keydown", "Tab", "Tab", "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("document.activeElement.id").unwrap(), target);
+    }
+    vm.eval("menu.disabled = true; display.focus(); label.focus()")
+        .unwrap();
+    assert_eq!(vm.eval("document.activeElement.id").unwrap(), "end");
+    assert_eq!(
+        vm.eval("display.inert || display.disabled || display.matches(':disabled')")
+            .unwrap(),
+        "false"
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn tab_navigation_uses_one_stop_per_radio_group() {
     let mut vm = new_parsed_test_vm(
         "https://radio-tab.test/",
