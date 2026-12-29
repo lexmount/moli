@@ -6,6 +6,18 @@ type MemberCallback = for<'s, 'i> fn(
     v8::ReturnValue<'s>,
 );
 
+/// Keep the V8 exception and termination boundary shared across ordinary
+/// methods and accessors. V8 still gets a distinct native entry per member.
+#[inline(never)]
+pub fn invoke_member_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s>,
+    callback: MemberCallback,
+) {
+    moli_v8_util::js::invoke_native(scope, |scope| callback(scope, args, rv));
+}
+
 /// Completes native constructor identity only after a successful callback.
 /// Callback data, subclass receivers, and replacement return objects retain
 /// their original V8 semantics.
