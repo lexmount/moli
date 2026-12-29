@@ -1,3 +1,4 @@
+pub use crate::brand::{getter_signature, has_initialized_type};
 pub use crate::callback::{
     invoke_member_callback, invoke_promise_callback, invoke_web_api_constructor,
     throw_illegal_invocation,
@@ -38,10 +39,16 @@ pub struct FunctionTemplateMember<'s> {
 fn build_function_template_member<'s>(
     scope: &v8::PinScope<'s, '_, ()>,
     member: FunctionTemplateMember<'s>,
+    signed: Option<(v8::Local<'s, v8::Signature>, v8::FunctionCallback)>,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    let builder = v8::FunctionTemplate::builder_raw(member.callback)
-        .length(member.length)
-        .constructor_behavior(v8::ConstructorBehavior::Throw);
+    let builder = match signed {
+        Some((signature, callback)) => {
+            v8::FunctionTemplate::builder_raw(callback).signature(signature)
+        }
+        None => v8::FunctionTemplate::builder_raw(member.callback),
+    }
+    .length(member.length)
+    .constructor_behavior(v8::ConstructorBehavior::Throw);
     let function = match member.data {
         Some(data) => builder.data(data).build(scope),
         None => builder.build(scope),
@@ -65,7 +72,7 @@ pub fn install_function_template_method<'s>(
     member: FunctionTemplateMember<'s>,
     attributes: v8::PropertyAttribute,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    let function = build_function_template_member(scope, member);
+    let function = build_function_template_member(scope, member, None);
     target.set_with_attr(property_key, function.into(), attributes);
     function
 }
@@ -81,7 +88,7 @@ pub fn install_function_template_static_method<'s>(
     member: FunctionTemplateMember<'s>,
     attributes: v8::PropertyAttribute,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    let function = build_function_template_member(scope, member);
+    let function = build_function_template_member(scope, member, None);
     target.set_with_attr(property_key, function.into(), attributes);
     function
 }
@@ -94,11 +101,12 @@ pub fn install_function_template_accessor<'s>(
     target: v8::Local<'s, v8::ObjectTemplate>,
     property_key: v8::Local<'s, v8::Name>,
     getter: FunctionTemplateMember<'s>,
+    signed: Option<(v8::Local<'s, v8::Signature>, v8::FunctionCallback)>,
     setter: Option<FunctionTemplateMember<'s>>,
     attributes: v8::PropertyAttribute,
 ) {
-    let getter = build_function_template_member(scope, getter);
-    let setter = setter.map(|setter| build_function_template_member(scope, setter));
+    let getter = build_function_template_member(scope, getter, signed);
+    let setter = setter.map(|setter| build_function_template_member(scope, setter, None));
     target.set_accessor_property(property_key, Some(getter), setter, attributes);
 }
 
@@ -123,6 +131,7 @@ pub fn build_object_function<'s>(
                 class_name: None,
                 receiver_access_check,
             },
+            None,
         )
         .get_function(scope);
     }
@@ -193,6 +202,7 @@ pub struct FunctionTemplateAccessor {
     /// Empty when no setter is declared.
     pub setter_name: &'static str,
     pub getter: fn() -> v8::FunctionCallback,
+    pub signed_getter: Option<fn() -> v8::FunctionCallback>,
     pub setter: Option<fn() -> v8::FunctionCallback>,
     pub enumerable: bool,
     pub readonly: bool,
@@ -207,6 +217,7 @@ pub struct FunctionTemplateAccessor {
 pub fn install_function_template_accessors<'s>(
     scope: &v8::PinScope<'s, '_, ()>,
     target: v8::Local<'s, v8::ObjectTemplate>,
+    signature: Option<v8::Local<'s, v8::Signature>>,
     accessors: &[FunctionTemplateAccessor],
 ) {
     for accessor in accessors {
@@ -235,6 +246,17 @@ pub fn install_function_template_accessors<'s>(
             class_name: v8::String::new(scope, accessor.setter_name),
             receiver_access_check: accessor.setter_receiver_access_check,
         });
-        install_function_template_accessor(scope, target, key.into(), getter, setter, attributes);
+        let signed = signature
+            .zip(accessor.signed_getter)
+            .map(|(sig, mapping)| (sig, mapping()));
+        install_function_template_accessor(
+            scope,
+            target,
+            key.into(),
+            getter,
+            signed,
+            setter,
+            attributes,
+        );
     }
 }

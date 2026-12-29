@@ -31,6 +31,29 @@ For CPU profiles, rerun the first command with `--profile 20` and a
 different output directory. Use `report.py` on that directory to inspect
 the most frequently sampled frames. Collect timing results separately.
 
+### Canvas text metrics
+
+```sh
+uv run python scripts/dom-oilpan/run.py --groups text_metrics \
+  --moli baseline "$MOLI_BASELINE" --moli candidate "$MOLI_CANDIDATE" \
+  --chromium "$CHROME" --trials 16 --warmups 4 --samples 8 --out results/text-metrics
+```
+
+Run the same probes in a fresh page and in a dedicated worker with an
+`OffscreenCanvas`. Cases named `textMetricsWorker*` time the work inside
+the worker, excluding startup and message delivery. The page-only profiler
+skips worker and one-shot cases.
+
+Each getter case creates and verifies 128 snapshots before timing 524,288
+reads. Cases cover direct width, a saved getter, ascent and descent controls,
+and, on the page, a getter borrowed across a same-origin iframe. The runner
+records setup and warmup times separately. Compare the 128 entries in
+`preparation.values` between builds of the same renderer. The timed loops
+verify sums within each engine because fonts can differ. The `Measure`
+cases include 32,768 calls to `measureText` and read each result. The `Cold`
+cases measure the first context, snapshot and read. Individual phases can
+fall below the browser clock resolution.
+
 ## Turn boundaries and detached trees
 
 ```sh

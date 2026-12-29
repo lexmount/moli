@@ -241,6 +241,17 @@
 //! receivers cannot supply a resolved instance.
 //! Resolve mutable host state after any argument conversions that can run JS.
 //!
+//! A synchronous template accessor can use `signature_getter = read` when it
+//! only needs the checked target (`v8::Local<v8::Object>` after the scope).
+//! Call the declaration's `initialize_registered_prototype(scope, owner)`
+//! after registering the interface constructor, only if **all** legitimate
+//! receivers in the isolate use that template. V8 rejects other templates
+//! before entering Rust, including generic shells and native Proxies. The
+//! adapter still checks the committed type field. The installer falls back
+//! to full resolution for non-leaf interfaces, ambiguous templates or
+//! isolate-local numbering. Prototype-only installation, exported callbacks
+//! and setters always retain their regular checks.
+//!
 //! Custom native predicates have signature
 //! `fn(&mut v8::PinScope, v8::Local<v8::Object>) -> bool`. Use them for checks
 //! that require a different native brand or additional native resource state.

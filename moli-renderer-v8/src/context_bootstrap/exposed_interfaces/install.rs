@@ -443,6 +443,18 @@ pub(in crate::context_bootstrap) fn install_interface_template_metadata<'s>(
 ) -> Result<()> {
     moli_webapi_declare::register_web_api_constructor(scope, interface, template)?;
     let name = interface.name();
+    if name == "TextMetrics" {
+        // Dedicated workers only produce local OffscreenCanvas snapshots.
+        // Window also accepts registered native proxies, which V8 would
+        // reject before the getter could resolve their backing objects.
+        if ExposedInterfaceTemplateRegistry::current(scope)
+            .is_some_and(|registry| registry.profile() == TemplateBuildProfile::DedicatedWorker)
+        {
+            moli_webapi::text_metrics::TextMetricsPrototypeDeclaration::initialize_registered_prototype(scope, template);
+        } else {
+            moli_webapi::text_metrics::install_text_metrics_template_bindings(scope, template);
+        }
+    }
     if name == "WebSocket" {
         // WebSocket exposes a legacy dynamic @@toStringTag accessor which
         // distinguishes the prototype object from ordinary instances.
