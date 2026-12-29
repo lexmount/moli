@@ -1334,13 +1334,12 @@ fn document_parse_html_unsafe_callback<'s>(
             html
         }
     };
-    let Some(document) =
-        crate::dom_parser::parse_detached_html_document_from_source_with_declarative_shadow_roots(
-            scope,
-            url::Url::parse("about:blank").expect("static about:blank URL parses"),
-            &html,
-        )
-    else {
+    let Some(document) = crate::dom_parser::parse_detached_html_document_from_source(
+        scope,
+        url::Url::parse("about:blank").expect("static about:blank URL parses"),
+        &html,
+        true,
+    ) else {
         rv.set(v8::null(scope).into());
         return;
     };

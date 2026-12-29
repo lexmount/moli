@@ -502,6 +502,10 @@ impl DomHost {
                     allow_document: false,
                 },
             )?;
+            #[cfg(any(test, feature = "test-support"))]
+            crate::native::serialization_probe::record(
+                crate::native::serialization_probe::Access::ImportNode,
+            );
             cloned_handles.insert(frame.source, clone);
             if let Some(source_owner) = node
                 .as_element()
@@ -914,10 +918,12 @@ mod tests {
         let mut target = test_host();
         let target_document = target.document_handle();
 
+        let access = crate::native::serialization_probe::DomAccessScope::begin();
         let imported = target
             .import_foreign_node(target_document, source.dom(), source_root, true)
             .expect("deep import");
 
+        assert_eq!(access.finish().imported_nodes, DEEP_TREE_DEPTH + 2);
         assert_eq!(element_chain_depth(&target, imported), DEEP_TREE_DEPTH);
         assert_eq!(
             target.node(imported).and_then(Node::owner_document),

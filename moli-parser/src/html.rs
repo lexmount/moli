@@ -407,8 +407,8 @@ impl ParserElementFlags {
     }
 }
 
-pub(super) struct DocumentSink {
-    target: RefCell<ParserStreamHtmlTreeSinkTarget>,
+pub(super) struct DocumentSink<'host> {
+    target: RefCell<ParserStreamHtmlTreeSinkTarget<'host>>,
     pending_fragment_root: Cell<Option<NativeNodeId>>,
     pending_text: RefCell<Option<PendingText>>,
     committed_dom_mutations: Cell<bool>,
@@ -474,8 +474,6 @@ impl HtmlParser {
             .into_dom()
     }
 
-    /// DOMParser can transfer the completed host without copying source
-    /// bytes or reconstructing document state from a snapshot.
     pub fn parse_dom_host_without_declarative_shadow_roots(
         &self,
         final_url: Url,
@@ -488,6 +486,31 @@ impl HtmlParser {
             stream.feed(chunk);
         }
         stream.finish_dom_host()
+    }
+
+    /// Parse synchronously into an empty HTML Document in the caller's arena.
+    /// No script handoffs or runtime callbacks run while the host is borrowed.
+    pub fn parse_inert_tree_into_document(
+        &self,
+        host: &mut DomHost,
+        document: NativeNodeId,
+        html: &str,
+        allow_declarative_shadow_roots: bool,
+    ) -> Option<()> {
+        let target = ParserStreamHtmlTreeSinkTarget::new_inert_document(
+            host,
+            document,
+            allow_declarative_shadow_roots,
+        )?;
+        let parser = HtmlParserSession::new(
+            DocumentSink::new(target),
+            html_parse_opts_with_scripting(self.scripting_enabled),
+        );
+        for chunk in html_chunks(html) {
+            parser.process(StrTendril::from(chunk));
+        }
+        parser.finish();
+        Some(())
     }
 
     pub fn start_document(&self, final_url: Url) -> DocumentStream {
@@ -639,7 +662,7 @@ impl Default for ParserInputQueue {
 }
 
 impl DocumentStream {
-    fn new_text_document(target: ParserStreamHtmlTreeSinkTarget) -> Self {
+    fn new_text_document(target: ParserStreamHtmlTreeSinkTarget<'static>) -> Self {
         Self {
             inner: HtmlTreeSinkStream::from_target_with_scripting(target, false),
             input: RefCell::default(),
@@ -1502,7 +1525,7 @@ impl PartialEq for ParseHandle {
 
 impl Eq for ParseHandle {}
 
-impl DocumentSink {
+impl<'host> DocumentSink<'host> {
     pub(super) fn mark_source_positions_unknown(&self) {
         self.source_positions_known.set(false);
         let unknown = ParserSourcePosition::UNKNOWN;
@@ -1539,14 +1562,14 @@ impl DocumentSink {
         self.committed_dom_mutations.replace(false)
     }
 
-    pub(super) fn for_live_fragment(target: ParserStreamHtmlTreeSinkTarget) -> Self {
+    pub(super) fn for_live_fragment(target: ParserStreamHtmlTreeSinkTarget<'host>) -> Self {
         Self {
             pending_fragment_root: Cell::new(Some(target.parser_root_node_id())),
             ..Self::new(target)
         }
     }
 
-    pub(super) fn new(target: ParserStreamHtmlTreeSinkTarget) -> Self {
+    pub(super) fn new(target: ParserStreamHtmlTreeSinkTarget<'host>) -> Self {
         Self {
             target: RefCell::new(target),
             pending_fragment_root: Cell::new(None),
@@ -1607,7 +1630,7 @@ impl DocumentSink {
             .clear_runtime_dom_sinks_after_parse_step()
     }
 
-    pub(super) fn borrow_target(&self) -> Ref<'_, ParserStreamHtmlTreeSinkTarget> {
+    pub(super) fn borrow_target(&self) -> Ref<'_, ParserStreamHtmlTreeSinkTarget<'host>> {
         self.target.borrow()
     }
 
@@ -1731,9 +1754,9 @@ impl DocumentSink {
     }
 }
 
-impl TreeSink for DocumentSink {
+impl<'host> TreeSink for DocumentSink<'host> {
     type Handle = ParseHandle;
-    type Output = ParserStreamHtmlTreeSinkTarget;
+    type Output = ParserStreamHtmlTreeSinkTarget<'host>;
     type ElemName<'a>
         = &'a QualName
     where
