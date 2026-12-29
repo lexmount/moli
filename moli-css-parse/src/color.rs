@@ -300,6 +300,38 @@ mod tests {
     }
 
     #[test]
+    fn css_color_layers_composite_with_blend_modes() {
+        for (value, expected) in [
+            (
+                "color-layers(rgb(255 0 0 / .5), rgb(0 0 255 / .5))",
+                [170, 0, 85, 191],
+            ),
+            (
+                "color-layers(rgb(0 0 255 / .5), color(display-p3 1 0 0))",
+                [128, 0, 128, 255],
+            ),
+            (
+                "color-layers(multiply, color(srgb 1 .5 .25), color(srgb .25 .5 1))",
+                [64, 64, 64, 255],
+            ),
+            (
+                "color-layers(screen, color(srgb 1 .5 .25), color(srgb .25 .5 1))",
+                [255, 191, 255, 255],
+            ),
+            (
+                "color-layers(transparent, color-layers(AccentColor, white), red)",
+                [0, 102, 204, 255],
+            ),
+        ] {
+            assert_eq!(
+                parse_css_color_to_srgb_bytes(value),
+                Some(expected),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
     fn color_scheme_flags_use_stylo_grammar() {
         assert_eq!(
             parse_css_color_scheme_flags("normal"),
