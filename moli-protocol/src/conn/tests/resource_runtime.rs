@@ -333,6 +333,31 @@ fn connection_ephemeral_browser_context_uses_isolated_storage_partition() {
 }
 
 #[test]
+#[cfg(unix)]
+fn ephemeral_context_creation_preserves_the_storage_error() -> anyhow::Result<()> {
+    let scratch = StoragePartitionState::open(None)?;
+    let profile = scratch.temporary_directory().join("profile");
+    let partition = Arc::new(StoragePartitionState::open(Some(&profile))?);
+    let conn = CdpConnection::new_with_deferred_navigation_runtime(
+        CdpInitialStoragePartition::from_storage_partition(&partition),
+        NavigationRuntimeConfig::default(),
+    );
+
+    // Make the parent of the next temporary partition unavailable.
+    std::fs::rename(&profile, scratch.temporary_directory().join("moved"))?;
+    let error = conn
+        .new_ephemeral_browser_context("BID-private".into())
+        .unwrap_err();
+    assert_eq!(
+        error
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind),
+        Some(std::io::ErrorKind::NotFound)
+    );
+    Ok(())
+}
+
+#[test]
 fn first_page_reuses_the_ephemeral_context_transport() {
     let mut conn = CdpConnection::new();
     let proxy = "http://127.0.0.1:9000";
@@ -350,7 +375,7 @@ fn first_page_reuses_the_ephemeral_context_transport() {
         context.cookie_store_for_test()
     ));
     context.set_active_target_id("TID-private");
-    conn.insert_browser_context(context);
+    conn.try_insert_browser_context(context).unwrap();
 
     let client = conn.ensure_resource_request_client().unwrap();
     assert!(initial.shares_state_with(&client.browser_resource_runtime()));
