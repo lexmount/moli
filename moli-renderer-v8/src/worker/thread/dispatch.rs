@@ -341,6 +341,12 @@ fn pending_worker_promise_rejection_matches<'s>(
 pub(super) fn perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(
     scope: &mut v8::PinScope<'_, '_>,
 ) {
+    // V8 forgets a termination once the callback before this checkpoint has
+    // unwound, and would run the microtasks of a worker that has to end.
+    if crate::worker::worker_termination_requested(scope) {
+        return;
+    }
+
     scope.perform_microtask_checkpoint();
     crate::worker::module_runtime::finish_worker_import_turn(scope);
     queue_pending_worker_promise_rejection_task(scope);

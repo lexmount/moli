@@ -43,6 +43,8 @@ impl V8HeapLimit {
             worker_termination,
         });
         limit.register(isolate);
+        // Every callback dispatch asks this slot whether it must stop.
+        isolate.set_slot(Rc::clone(&limit));
 
         limit
     }

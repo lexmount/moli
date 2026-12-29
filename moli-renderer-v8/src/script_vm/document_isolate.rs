@@ -1030,7 +1030,6 @@ impl RendererIsolateHolder {
         }
 
         let heap_limit = V8HeapLimit::install(&mut isolate, None);
-        isolate.set_slot(Rc::clone(&heap_limit));
 
         // kExplicit: the owner loop manually checkpoints microtasks at
         // observable page/command boundaries.

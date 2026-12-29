@@ -346,8 +346,8 @@ impl V8ExecutionWatchdog {
     }
 
     /// Whether the callbacks that remain in the dispatch must not run any more.
-    /// A page with a full heap has no time left either, because each further
-    /// callback could fill the headroom that is there for unwinding.
+    /// A page or worker with a full heap has no time left either, because each
+    /// further callback could fill the headroom that is there for unwinding.
     pub(crate) fn callback_dispatch_has_timed_out(scope: &v8::PinScope<'_, '_>) -> bool {
         let is_heap_exhausted = scope
             .get_slot::<Rc<V8HeapLimit>>()

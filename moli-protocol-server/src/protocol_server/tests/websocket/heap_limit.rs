@@ -119,6 +119,41 @@ impl TwoClients {
             );
         }
     }
+
+    /// Runs `source` in a worker, sends it one message and returns what the page
+    /// receives from it, up to and including its error. A second worker of the
+    /// page has to answer after that.
+    async fn receive_from_worker_until_its_error(&mut self, source: &str) -> serde_json::Value {
+        let source = json!(source);
+        self.start_on_faulty_page(
+            10,
+            "Runtime.evaluate",
+            json!({
+                "expression": format!(
+                    "new Promise(resolve => {{ \
+                       const start = source => new Worker(URL.createObjectURL(new Blob([source]))); \
+                       const received = []; \
+                       globalThis.healthy = start('onmessage = () => postMessage(0)'); \
+                       globalThis.faulty = start({source}); \
+                       healthy.onmessage = () => resolve(received); \
+                       faulty.onmessage = event => received.push(event.data); \
+                       faulty.onerror = event => {{ \
+                         event.preventDefault(); \
+                         received.push(event.message); \
+                         healthy.postMessage(0); \
+                       }}; \
+                       faulty.postMessage(0); \
+                     }})"
+                ),
+                "awaitPromise": true,
+                "returnByValue": true,
+            }),
+        )
+        .await;
+        let messages = recv_until_id(&mut self.faulty, 10).await;
+
+        messages.last().unwrap()["result"]["result"]["value"].clone()
+    }
 }
 
 #[tokio::test]
@@ -238,6 +273,57 @@ async fn websocket_dedicated_worker_with_a_full_heap_reports_an_error() {
         "The worker ran out of memory",
         "{messages:?}"
     );
+
+    clients.assert_peer_answers(10).await;
+    abort_test_cdp_server(clients.server).await;
+}
+
+#[tokio::test]
+async fn websocket_worker_listeners_after_the_one_that_filled_the_heap_do_not_run() {
+    let Some(mut clients) = TwoClients::start_with_small_heaps(
+        "websocket_worker_listeners_after_the_one_that_filled_the_heap_do_not_run",
+    )
+    .await
+    else {
+        return;
+    };
+
+    let received = clients
+        .receive_from_worker_until_its_error(&format!(
+            "addEventListener('message', () => {{ {FILL_THE_HEAP} }}); \
+             addEventListener('message', () => postMessage('second listener')); \
+             addEventListener('message', () => postMessage('third listener'));"
+        ))
+        .await;
+    assert_eq!(received, json!(["The worker ran out of memory"]));
+
+    clients.assert_peer_answers(10).await;
+    abort_test_cdp_server(clients.server).await;
+}
+
+/// A `FileReader` runs the microtasks between its `load` and `loadend` events.
+#[tokio::test]
+async fn websocket_worker_microtasks_after_a_full_heap_do_not_run() {
+    let Some(mut clients) = TwoClients::start_with_small_heaps(
+        "websocket_worker_microtasks_after_a_full_heap_do_not_run",
+    )
+    .await
+    else {
+        return;
+    };
+
+    let received = clients
+        .receive_from_worker_until_its_error(&format!(
+            "const reader = new FileReader(); \
+             reader.onload = () => {{ \
+               Promise.resolve().then(() => postMessage('microtask')); \
+               {FILL_THE_HEAP} \
+             }}; \
+             reader.onloadend = () => postMessage('loadend'); \
+             onmessage = () => reader.readAsText(new Blob(['text']));"
+        ))
+        .await;
+    assert_eq!(received, json!(["The worker ran out of memory"]));
 
     clients.assert_peer_answers(10).await;
     abort_test_cdp_server(clients.server).await;
