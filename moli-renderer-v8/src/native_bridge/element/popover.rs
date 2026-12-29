@@ -45,7 +45,6 @@ pub(in crate::native_bridge) struct DocumentPopovers {
     // which do not participate in either dismissal stack.
     pub(super) triggers: HashMap<DomHandle, DomHandle>,
     hint_parent: Option<DomHandle>,
-    pointerdown_target: Option<DomHandle>,
     showing: Option<DomHandle>,
     hiding: Vec<DomHandle>,
     close_watcher_owner: Option<WindowExecutionContextOwner>,
@@ -88,7 +87,6 @@ impl PageScriptHost {
         let Some(state) = self.document_popovers.get_mut(&document) else {
             return;
         };
-        state.pointerdown_target = None;
         state.triggers.clear();
         let owner = state.close_watcher_owner.take();
         let open_popovers: Vec<_> = state.auto.iter().chain(&state.hint).copied().collect();
@@ -641,7 +639,6 @@ fn discard_idle_popover_state(runtime: &mut PageScriptHost, document: DomHandle)
             state.auto.is_empty()
                 && state.hint.is_empty()
                 && state.triggers.is_empty()
-                && state.pointerdown_target.is_none()
                 && state.showing.is_none()
                 && state.hiding.is_empty()
         })
@@ -921,13 +918,16 @@ pub(crate) fn light_dismiss_popovers_for_pointer_event(
     runtime_ptr: *mut PageScriptHost,
     event_name: &str,
     target: DomHandle,
+    pointer_id: i32,
 ) {
-    let pointerdown = match event_name {
-        "pointerdown" => true,
-        "pointerup" => false,
-        _ => return,
-    };
-    let runtime = unsafe { &*runtime_ptr };
+    if !matches!(event_name, "pointerdown" | "pointerup" | "pointercancel") {
+        return;
+    }
+    let runtime = unsafe { &mut *runtime_ptr };
+    let press = runtime.take_popover_press(pointer_id);
+    if event_name == "pointercancel" {
+        return;
+    }
     let Some(document) = runtime.dom_host().owner_document_handle(target) else {
         return;
     };
@@ -939,11 +939,9 @@ pub(crate) fn light_dismiss_popovers_for_pointer_event(
     }
 
     let endpoint = topmost_clicked_popover(runtime, document, target, state);
-    let runtime = unsafe { &mut *runtime_ptr };
-    let state = runtime.document_popovers.get_mut(&document).unwrap();
-    if pointerdown {
-        state.pointerdown_target = endpoint;
-    } else if state.pointerdown_target.take() == endpoint {
+    if event_name == "pointerdown" {
+        runtime.record_popover_press(pointer_id, target, document, endpoint);
+    } else if press.is_some_and(|press| press.document == document && press.endpoint == endpoint) {
         dismiss_popovers_until(scope, runtime_ptr, document, endpoint);
     }
 }

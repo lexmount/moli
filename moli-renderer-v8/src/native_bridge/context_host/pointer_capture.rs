@@ -9,6 +9,8 @@ pub(super) struct PointerState {
     active: Option<PointerCaptureTarget>,
     #[cfg(feature = "devtools")]
     pub(super) origin: BoundaryOrigin,
+    #[cfg(feature = "devtools")]
+    pub(super) popover_press: Option<super::input_boundary::PopoverPress>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

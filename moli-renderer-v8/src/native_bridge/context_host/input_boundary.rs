@@ -18,6 +18,13 @@ pub(crate) struct BoundaryTransition {
     pub(crate) to: Option<InputHit>,
 }
 
+pub(in crate::native_bridge) struct PopoverPress {
+    target: DomHandle,
+    pub document: DomHandle,
+    // A press outside every popover has a valid target and no endpoint.
+    pub endpoint: Option<DomHandle>,
+}
+
 impl BoundaryOrigin {
     pub(crate) fn hit(self) -> Option<InputHit> {
         match self {
@@ -62,6 +69,26 @@ impl BoundaryOrigin {
 }
 
 impl PageScriptHost {
+    pub(in crate::native_bridge) fn record_popover_press(
+        &mut self,
+        id: i32,
+        target: DomHandle,
+        document: DomHandle,
+        endpoint: Option<DomHandle>,
+    ) {
+        if let Some(pointer) = self.pointers.get_mut(&id) {
+            pointer.popover_press = Some(PopoverPress {
+                target,
+                document,
+                endpoint,
+            });
+        }
+    }
+
+    pub(in crate::native_bridge) fn take_popover_press(&mut self, id: i32) -> Option<PopoverPress> {
+        self.pointers.get_mut(&id)?.popover_press.take()
+    }
+
     pub(crate) fn pointer_origin(&self, id: i32) -> BoundaryOrigin {
         self.pointers
             .get(&id)
@@ -155,6 +182,13 @@ impl PageScriptHost {
                 }
                 self.mouse_input.origin = next_mouse;
                 for pointer in self.pointers.values_mut() {
+                    if pointer
+                        .popover_press
+                        .as_ref()
+                        .is_some_and(|press| in_shadow_including_subtree(dom, root, press.target))
+                    {
+                        pointer.popover_press = None;
+                    }
                     pointer.origin = if pointer.origin == mouse {
                         next_mouse
                     } else {

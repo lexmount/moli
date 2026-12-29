@@ -261,6 +261,48 @@ fn native_chorded_clicks_pair_each_button_press_in_a_slotted_tree() {
 }
 
 #[test]
+fn popover_light_dismiss_requires_a_surviving_pointerdown_target() {
+    let mut vm = new_storage_html_test_vm("https://popover-press.test/");
+    vm.eval(
+        r#"
+        document.body.innerHTML = `
+          <div id="outside" style="position:fixed;inset:0">
+            <div id="pressed" style="width:200px;height:200px"></div>
+          </div>
+          <div id="panel" popover style="position:fixed;inset:300px auto auto 300px">menu</div>`;
+        const panel = document.getElementById('panel');
+        const pressed = document.getElementById('pressed');
+        const log = [];
+        pressed.addEventListener('pointerdown', () => {
+          log.push('removed');
+          pressed.remove();
+        }, {once: true});
+        panel.showPopover();
+        panel.addEventListener('beforetoggle', event => log.push(event.newState));
+        document.addEventListener('pointerup', () => log.push('up'));
+        'ready'
+        "#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    for expected in [
+        r#"[true,["removed","up"]]"#,
+        r#"[false,["removed","up","closed","up"]]"#,
+    ] {
+        for (event, buttons) in [("mousedown", 1), ("mouseup", 0)] {
+            vm.dispatch_mouse_event_at_point(80.0, 80.0, event, 0, Some(buttons), 0.0, 0.0)
+                .unwrap();
+            vm.publish_layout_for_test().unwrap();
+        }
+        assert_eq!(
+            vm.eval("JSON.stringify([panel.matches(':popover-open'), log])")
+                .unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn native_clicks_do_not_reuse_presses_after_a_move_reports_no_held_buttons() {
     let mut vm = new_storage_html_test_vm("https://chorded-reset.test/audit.html");
     vm.eval(

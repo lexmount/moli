@@ -1152,7 +1152,7 @@ fn dispatch_native_pointer_event<'s>(
     // The native event recipient determines the pointer's active document. Authored
     // dispatchEvent() and compatibility mouse events must not change this identity.
     unsafe { &mut *runtime_ptr }.record_pointer_input_target(pointer_id, target);
-    light_dismiss_popovers_for_pointer_event(scope, runtime_ptr, event_name, target);
+    light_dismiss_popovers_for_pointer_event(scope, runtime_ptr, event_name, target, pointer_id);
     light_dismiss_dialogs_for_pointer_event(scope, runtime_ptr, event_name, target, event);
     dispatch_public_event(scope, runtime_ptr, target, event)
 }
