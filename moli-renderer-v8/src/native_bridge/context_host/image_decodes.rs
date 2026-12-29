@@ -131,14 +131,12 @@ impl PageScriptHost {
             return;
         };
         let Some(source) = request.current_source(self) else {
-            self.settle_image_decode_request(scope, request, ImageDecodeCompletion::Reject);
+            self.finish_image_decode_request(scope, request, ImageDecodeCompletion::Reject);
             return;
         };
         let element = source.element;
         let previous_state = request.state;
         if image_source_can_decode(self, element, source.request_key.url()) {
-            // Only a cached result can settle on this microtask. Even
-            // tiny cold images can be waiting on an independent producer.
             let result = match self.image_decode_target(element) {
                 None => ImageDecodeCompletion::Reject,
                 Some(ImageDecodeTarget::Vector) => ImageDecodeCompletion::Resolve,
@@ -152,7 +150,7 @@ impl PageScriptHost {
                     _ => ImageDecodeCompletion::Reject,
                 },
             };
-            self.settle_image_decode_request(scope, request, result);
+            self.finish_image_decode_request(scope, request, result);
             return;
         }
         let waits_for_current_load =
@@ -174,10 +172,35 @@ impl PageScriptHost {
             );
             return;
         }
-        self.settle_image_decode_request(scope, request, ImageDecodeCompletion::Reject);
+        self.finish_image_decode_request(scope, request, ImageDecodeCompletion::Reject);
     }
 
-    pub(crate) fn complete_image_decode_pixels(
+    fn finish_image_decode_request(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        mut request: PendingImageDecodeRequest,
+        completion: ImageDecodeCompletion,
+    ) {
+        // HTML's decode() algorithm rejects a broken or inactive image in
+        // the initial microtask. Once waiting in parallel, even a cached
+        // image or a vector with no pixels to decode settles in a DOM task.
+        let initial_rejection = request.state == PendingImageDecodeRequestState::PendingMicrotask
+            && completion == ImageDecodeCompletion::Reject;
+        if !initial_rejection
+            && let Some(sender) = self.page_dom_manipulation_sender()
+            && sender
+                .send_image_decode_ready(request.id, completion == ImageDecodeCompletion::Resolve)
+                .is_ok()
+        {
+            request.state = PendingImageDecodeRequestState::SettlementQueued;
+            self.pending_image_decode_requests
+                .insert(request.id, request);
+            return;
+        }
+        self.settle_image_decode_request(scope, request, completion);
+    }
+
+    pub(crate) fn complete_image_decode(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         id: ImageDecodeRequestId,
@@ -187,11 +210,16 @@ impl PageScriptHost {
             return false;
         };
         let current = ready
-            && matches!(
-                request.current_source(self).and_then(|source| self.image_decode_target(source.element)),
-                Some(ImageDecodeTarget::Raster(sequence, _))
-                    if request.state == PendingImageDecodeRequestState::Decoding(sequence)
-            );
+            && request
+                .current_source(self)
+                .is_some_and(|source| match request.state {
+                    PendingImageDecodeRequestState::SettlementQueued => true,
+                    PendingImageDecodeRequestState::Decoding(sequence) => self
+                        .image_decode_target(source.element)
+                        .is_some_and(|target| matches!(target, ImageDecodeTarget::Raster(current, _) if current == sequence)),
+                    PendingImageDecodeRequestState::PendingMicrotask
+                    | PendingImageDecodeRequestState::PendingLoad => false,
+                });
         let result = if current {
             ImageDecodeCompletion::Resolve
         } else {
@@ -321,10 +349,14 @@ impl PageScriptHost {
     }
 
     #[cfg(test)]
-    pub(crate) fn has_pixel_decode_in_flight(&self) -> bool {
-        self.pending_image_decode_requests
-            .values()
-            .any(|request| matches!(request.state, PendingImageDecodeRequestState::Decoding(_)))
+    pub(crate) fn has_image_decode_completion_pending(&self) -> bool {
+        self.pending_image_decode_requests.values().any(|request| {
+            matches!(
+                request.state,
+                PendingImageDecodeRequestState::Decoding(_)
+                    | PendingImageDecodeRequestState::SettlementQueued
+            )
+        })
     }
 
     #[cfg(test)]

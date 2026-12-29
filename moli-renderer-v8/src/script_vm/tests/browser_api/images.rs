@@ -184,8 +184,12 @@ pub(in crate::script_vm::tests) async fn finish_image_decodes(
     loader: &ResourceRequestClient,
 ) {
     use PageDomManipulationTestFamily::ImageDecode;
-    while page._context_host.borrow().has_pixel_decode_in_flight() {
-        wait_for_image_task(page, ImageDecode, "pixel decode").await;
+    while page
+        ._context_host
+        .borrow()
+        .has_image_decode_completion_pending()
+    {
+        wait_for_image_task(page, ImageDecode, "image decode").await;
         assert!(
             page.run_one_dom_manipulation_task_executor_turn(ImageDecode, loader)
                 .await
@@ -1278,11 +1282,16 @@ async fn image_decode_waits_for_in_flight_pixels_and_reuses_the_ready_resource()
     )
     .expect("second image decode should evaluate");
 
-    assert_eq!(
-        vm.eval("globalThis.__secondSharedDecode")
-            .expect("second image decode result should evaluate"),
-        "resolve"
-    );
+    assert_eq!(vm.eval("__secondSharedDecode").unwrap(), "pending");
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "__secondSharedDecode",
+        "resolve",
+        "reused image decode",
+    )
+    .await;
+
     assert!(
         vm.take_pending_subresource_fetch_infos().is_empty(),
         "an active ready resource must not start another fetch or decode"
@@ -2523,6 +2532,7 @@ async fn image_decode_observes_insertions_after_its_initial_microtask() {
         )
         .unwrap();
         run_next_image_event_task(&mut vm, &loader, "cached image decode microtask").await;
+        finish_image_decodes(&mut vm, &loader).await;
         assert_eq!(vm.eval("__cachedDecode").unwrap(), "fulfilled");
         assert!(vm.take_pending_subresource_fetch_infos().is_empty());
     }
@@ -2858,6 +2868,7 @@ async fn image_attribute_updates_preserve_an_in_flight_selected_request() {
             "load",
             "{assignment}"
         );
+        finish_image_decodes(&mut vm, &loader).await;
         assert_eq!(
             vm.eval("__pendingDecodes.sort().join('|')").unwrap(),
             "after|before",
@@ -2995,5 +3006,73 @@ async fn auto_size_density_change_keeps_an_in_flight_decode() {
     assert_eq!(
         vm.eval("outcome + '|' + photo.currentSrc").unwrap(),
         "decoded|https://auto-width.test/small.gif"
+    );
+}
+
+#[tokio::test]
+async fn image_decode_queues_vector_success_and_pending_request_replacement() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://decode-timing.test/page.html",
+        &loader,
+    );
+    vm.set_fetch_subresource_interception(
+        crate::types::SubresourceInterceptionClasses::for_resource_type(
+            crate::types::SubresourceResourceType::Image,
+        ),
+    );
+    vm.eval("globalThis.vector = new Image(); vector.src = '/vector.svg'")
+        .unwrap();
+    let pending = vm.take_pending_subresource_fetch_infos();
+    assert_eq!(pending.len(), 1);
+    vm.fulfill_pending_subresource_fetch(
+        pending[0].internal_id,
+        200,
+        vec![("Content-Type".into(), b"image/svg+xml".to_vec())],
+        crate::runtime::RendererSyntheticResponseBody::from_bytes(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>"#.to_vec(),
+        ),
+    )
+    .unwrap();
+    run_next_image_event_task(&mut vm, &loader, "load SVG").await;
+    vm.eval(
+        r#"
+        globalThis.results = [];
+        const record = img => img.decode().then(
+          value => results.push(String(value)), error => results.push(error.name)
+        );
+        record(vector);
+        const changing = new Image();
+        changing.src = '/pending.gif';
+        record(changing);
+        queueMicrotask(() => { changing.src = vector.src; });
+        const inactive = document.implementation.createHTMLDocument().createElement('img');
+        record(inactive);
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("results.join('|')").unwrap(), "EncodingError");
+    // Loading the replacement can queue a load event between the two
+    // decode tasks. Let the page run them in the order they were posted.
+    for (length, expected) in [
+        ("2", "EncodingError|undefined"),
+        ("3", "EncodingError|undefined|EncodingError"),
+    ] {
+        advance_page_task_executor_until_eval_equals(
+            &mut vm,
+            &loader,
+            "results.length",
+            length,
+            "vector decode and cached replacement",
+        )
+        .await;
+        assert_eq!(vm.eval("results.join('|')").unwrap(), expected);
+    }
+    assert!(
+        vm._context_host
+            .borrow()
+            .pending_image_decode_request_owners_for_test()
+            .is_empty()
     );
 }
