@@ -77,6 +77,42 @@ fn registered_named_supports_rules_use_their_owning_stylesheet() {
 }
 
 #[test]
+fn named_supports_rule_mutations_stay_local_to_the_owning_tree() {
+    let mut vm = new_storage_html_test_vm("https://named-supports-shadow.test/");
+    let result = vm
+        .eval(
+            r#"
+        const outer = document.head.appendChild(document.createElement("style"));
+        outer.textContent = "@supports-condition --feature { color: red }";
+        const host = document.body.appendChild(document.createElement("div"));
+        const root = host.attachShadow({mode: "open"});
+        const style = root.appendChild(document.createElement("style"));
+        const target = root.appendChild(document.createElement("span"));
+        style.textContent = "@supports (--feature) { span { --hit: yes } }";
+        const sheet = style.sheet;
+        const query = sheet.cssRules[0];
+        const read = () => [
+            CSS.supports("(--feature)"), query.matches,
+            getComputedStyle(target).getPropertyValue("--hit")
+        ].join();
+        const before = read();
+        sheet.insertRule("@supports-condition --feature { display: block }", 0);
+        const definition = sheet.cssRules[0];
+        if (!(definition instanceof CSSSupportsConditionRule) || sheet.cssRules[1] !== query)
+            throw new Error("inserting a definition replaced the query");
+        const inserted = read();
+        sheet.deleteRule(0);
+        if (definition.parentStyleSheet !== null || definition.name !== "--feature" ||
+            sheet.cssRules[0] !== query)
+            throw new Error("deleting a definition lost rule identity");
+        [before, inserted, read()].join("|")
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true,false,|true,true,yes|true,false,");
+}
+
+#[test]
 fn named_supports_conditions_gate_styles_without_applying_their_contents() {
     let mut vm = new_storage_html_test_vm("https://named-supports.test/");
     let result = vm
