@@ -158,8 +158,8 @@ impl NativeDomBridge {
             .bindings
             .instantiate_wrapper(scope, host_ptr, handle, reflector_id);
         if let Some(owner) = native_owner {
-            // bridge_handle_from_object checks the owner slot on this layout.
-            debug_assert_eq!(wrapper.internal_field_count(), 1);
+            // Computed styles carry the interface ID and the producer's reflector.
+            debug_assert_eq!(wrapper.internal_field_count(), 2);
             let owner = v8::Local::new(scope, owner);
             crate::util::set_private_value(
                 scope,

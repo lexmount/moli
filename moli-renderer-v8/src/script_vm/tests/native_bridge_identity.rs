@@ -43,10 +43,9 @@ fn native_node_identity_requires_a_live_wrapper_or_explicit_owner_context() {
         let context = v8::Context::new(scope, Default::default());
         let unowned = {
             let scope = &mut v8::ContextScope::new(scope, context);
-            let template = v8::ObjectTemplate::new(scope);
-            template.set_internal_field_count(1);
+            let template = moli_webapi_declare::web_api_object_template(scope, 2);
             let object = template.new_instance(scope).unwrap();
-            assert!(object.set_internal_field(0, reflector));
+            assert!(object.set_internal_field(1, reflector));
             crate::web_api_interfaces::Node::DESCRIPTOR
                 .initialize(scope, object)
                 .unwrap();
@@ -80,9 +79,9 @@ fn native_node_identity_requires_a_live_wrapper_or_explicit_owner_context() {
             .unwrap()
             .to_object(scope)
             .unwrap();
-        assert!(unowned.set_internal_field(0, boxed.into()));
+        assert!(unowned.set_internal_field(1, boxed.into()));
         assert!(NativeNodeReference::from_object(scope, unowned).is_none());
-        assert!(unowned.set_internal_field(0, reflector));
+        assert!(unowned.set_internal_field(1, reflector));
 
         for state in [
             ContextHostLifecycle::Detached,

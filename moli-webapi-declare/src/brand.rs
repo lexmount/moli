@@ -1,10 +1,8 @@
 use std::{
-    cell::{Cell, OnceCell, RefCell},
+    cell::{OnceCell, RefCell},
     collections::HashMap,
     rc::Rc,
 };
-
-use moli_v8_util::v8str;
 
 use crate::{BindError, StaticInterfaceCatalog, WebApiInterfaceDescriptor, v8};
 
@@ -126,32 +124,24 @@ impl<'s> WebApiInstance<'s> {
         accepts: impl FnOnce(&RegisteredTypes, usize) -> bool,
     ) -> Option<Self> {
         let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?;
-        // The native template check and the field read cannot invoke script.
-        // On this path one borrow covers classification, bounds and ancestry.
-        let proxy = v8::Local::<v8::Proxy>::try_from(object).ok();
-        if proxy.is_none() {
-            let registry = registry.borrow();
-            if let Some(slot) = registry.type_field(scope, object) {
-                let id = field_type_id(scope, object, slot)?;
-                return Self::checked(object, id, &registry.types, accepts);
-            }
+        if let Ok(proxy) = v8::Local::<v8::Proxy>::try_from(object) {
+            let registry = registry.clone();
+            let target = native_proxy_target(scope, proxy, &registry)?;
+            return Self::checked(scope, target, &registry.borrow(), accepts);
         }
-
-        // Keep an owned registry across private property access. In particular
-        // no reference into the isolate slot table may span embedder callbacks.
-        let registry = registry.clone();
-        let (target, id) = resolve_private_or_proxy(scope, object, proxy, &registry)?;
-        Self::checked(target, id, &registry.borrow().types, accepts)
+        Self::checked(scope, object, &registry.borrow(), accepts)
     }
 
     #[inline]
     fn checked(
+        scope: &v8::PinScope<'s, '_>,
         target: v8::Local<'s, v8::Object>,
-        id: usize,
-        types: &RegisteredTypes,
+        registry: &TypeRegistry,
         accepts: impl FnOnce(&RegisteredTypes, usize) -> bool,
     ) -> Option<Self> {
-        if id >= types.len() || !accepts(types, id) {
+        let id = registry.field_id(scope, target)?;
+        let types = &registry.types;
+        if !accepts(types, id) {
             return None;
         }
         let ty = match types.catalog {
@@ -171,21 +161,16 @@ struct TypeEntry {
     declared: bool,
 }
 
-struct FieldLayout {
-    count: usize,
-    slot: usize,
-    root: v8::Global<v8::FunctionTemplate>,
-    // Preserve the first root as the direct path for ordinary DOM Nodes.
-    additional_roots: Vec<v8::Global<v8::FunctionTemplate>>,
-}
+// Only our native templates reserve the first field. An unrelated V8
+// embedder can store the same number in a field of its own.
+const TYPE_ID: usize = 0;
 
 struct TypeRegistry {
-    key: v8::Global<v8::Private>,
     proxy_key: v8::Global<v8::Private>,
-    // A field count selects a candidate layout. Only the registered V8
-    // template ancestry authorizes access to the indicated type slot.
-    layouts: Vec<FieldLayout>,
     types: RegisteredTypes,
+    families: Vec<(usize, v8::Global<v8::FunctionTemplate>)>,
+    shells: OnceCell<v8::Global<v8::FunctionTemplate>>,
+    constructors: Vec<Vec<v8::Global<v8::FunctionTemplate>>>,
 }
 
 // Static IDs index an immutable, process-wide prefix. Only additional types
@@ -329,13 +314,12 @@ fn registry(scope: &mut v8::PinScope<'_, '_, ()>) -> Rc<RefCell<TypeRegistry>> {
     if let Some(registry) = scope.get_slot::<Rc<RefCell<TypeRegistry>>>() {
         return registry.clone();
     }
-    let name = v8str(scope, "__moliWebApiType");
-    let key = v8::Private::new(scope, Some(name));
     let proxy_key = v8::Private::new(scope, None);
     let registry = Rc::new(RefCell::new(TypeRegistry {
         proxy_key: v8::Global::new(scope, proxy_key),
-        key: v8::Global::new(scope, key),
-        layouts: Vec::new(),
+        families: Vec::new(),
+        shells: OnceCell::new(),
+        constructors: Vec::new(),
         types: RegisteredTypes::default(),
     }));
     scope.as_mut().set_slot(registry.clone());
@@ -418,171 +402,178 @@ pub fn register_web_api_interfaces<C>(
     Ok(())
 }
 
-/// Reserve field zero for identity on two-field instances of one native
-/// template family. Other embedders use the same field count for unrelated
-/// data, so only V8's native template ancestry can opt an object in.
+/// A native family reserves field zero. Its width is used only to exclude
+/// descendants that replace the instance layout with a different payload.
 pub fn register_web_api_type_field(
     scope: &mut v8::PinScope<'_, '_, ()>,
     root: v8::Local<'_, v8::FunctionTemplate>,
 ) -> Result<(), BindError> {
-    register_web_api_type_layout(scope, root, 2, 0)
-}
-
-/// Native families can share a layout when they reserve the same field.
-/// Adding a root never changes the slot of a published template. An object
-/// of the same size outside every registered family still uses a private key.
-pub fn register_web_api_type_layout(
-    scope: &mut v8::PinScope<'_, '_, ()>,
-    root: v8::Local<'_, v8::FunctionTemplate>,
-    count: usize,
-    slot: usize,
-) -> Result<(), BindError> {
-    if slot >= count {
-        return Err(BindError::new(
-            "Web API identity field is outside the template layout",
-        ));
+    let instance = root.instance_template(scope);
+    let count = instance.internal_field_count();
+    if count == 0 {
+        return Err(BindError::new("Web API template has no type field"));
     }
     let registry = registry(scope);
     let mut registry = registry.borrow_mut();
-    if let Some(layout) = registry
-        .layouts
-        .iter_mut()
-        .find(|layout| layout.count == count)
+    if registry
+        .families
+        .iter()
+        .any(|(_, previous)| *previous == root)
     {
-        if slot != layout.slot {
-            return Err(BindError::new("conflicting Web API identity field layout"));
-        }
-        if layout.root == root || layout.additional_roots.iter().any(|prior| *prior == root) {
-            return Err(BindError::new(
-                "Web API identity field template is already registered",
-            ));
-        }
-        layout.additional_roots.push(v8::Global::new(scope, root));
-        return Ok(());
+        return Err(BindError::new(
+            "Web API identity template is already registered",
+        ));
     }
-    registry.layouts.push(FieldLayout {
-        count,
-        slot,
-        root: v8::Global::new(scope, root),
-        additional_roots: Vec::new(),
-    });
+    registry
+        .families
+        .push((count, v8::Global::new(scope, root)));
     Ok(())
 }
 
+/// Reserve field zero before publishing a Web IDL constructor. The existing
+/// interface ID indexes its template, so a read never scans all interfaces.
+pub fn register_web_api_constructor(
+    scope: &mut v8::PinScope<'_, '_, ()>,
+    interface: WebApiInterfaceDescriptor,
+    template: v8::Local<'_, v8::FunctionTemplate>,
+) -> Result<(), BindError> {
+    let instance = template.instance_template(scope);
+    if instance.internal_field_count() == 0 {
+        assert!(instance.set_internal_field_count(1));
+    }
+    interface.register(scope)?;
+    let registry = registry(scope);
+    let mut registry = registry.borrow_mut();
+    // A JS prototype chain does not imply a native V8 template chain.
+    // A derived constructor may initialize its base first (e.g. a worker's
+    // ExtendableMessageEvent starts as Event). Index it for either entry.
+    let mut current = Some(registry.types.interface_id(interface));
+    while let Some(id) = current {
+        if id >= registry.constructors.len() {
+            registry.constructors.resize_with(id + 1, Vec::new);
+        }
+        let templates = &mut registry.constructors[id];
+        if !templates.iter().any(|registered| *registered == template) {
+            templates.push(v8::Global::new(scope, template));
+        }
+        current = registry.types.entry(id).and_then(|entry| entry.parent);
+    }
+    Ok(())
+}
+
+/// Build a private Web IDL holder. V8's native inheritance is independent of
+/// the JavaScript prototype subsequently installed by the binding.
+pub fn web_api_object_template<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    fields: usize,
+) -> v8::Local<'s, v8::ObjectTemplate> {
+    let registry = registry(scope);
+    let root = {
+        let registry = registry.borrow();
+        let root = registry.shells.get_or_init(|| {
+            let root = v8::FunctionTemplate::new(scope, crate::illegal_constructor_callback);
+            v8::Global::new(scope, root)
+        });
+        v8::Local::new(scope, root)
+    };
+    let constructor = v8::FunctionTemplate::new(scope, crate::illegal_constructor_callback);
+    constructor.inherit(root);
+    let instance = constructor.instance_template(scope);
+    assert!(fields > 0 && instance.set_internal_field_count(fields));
+    instance
+}
+
+/// Allocate a platform object preserving this realm's ordinary Object prototype.
+pub fn web_api_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
+    let prototype = v8::Object::new(scope)
+        .get_prototype(scope)
+        .expect("Object prototype");
+    web_api_object_with_prototype(scope, prototype)
+}
+
+/// Use the caller's prototype directly for private state and custom wrappers.
+pub fn web_api_object_with_prototype<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    prototype: v8::Local<'s, v8::Value>,
+) -> v8::Local<'s, v8::Object> {
+    struct Shell(v8::Global<v8::ObjectTemplate>);
+    let template = if let Some(shell) = scope.get_slot::<Shell>() {
+        v8::Local::new(scope, &shell.0)
+    } else {
+        let template = web_api_object_template(scope, 1);
+        let shell = Shell(v8::Global::new(scope, template));
+        scope.set_slot(shell);
+        template
+    };
+    let object = template.new_instance(scope).expect("Web API instance");
+    assert_eq!(object.set_prototype(scope, prototype), Some(true));
+    object
+}
+
 impl TypeRegistry {
-    #[inline]
-    fn type_field(
+    fn owns_field(
         &self,
         scope: &v8::PinScope<'_, '_>,
         object: v8::Local<'_, v8::Object>,
-    ) -> Option<usize> {
-        let count = object.internal_field_count();
-        let layout = self.layouts.iter().find(|layout| layout.count == count)?;
-        if v8::Local::new(scope, &layout.root).has_instance(object.into()) {
-            return Some(layout.slot);
-        }
-        layout
-            .additional_roots
-            .iter()
-            .any(|root| v8::Local::new(scope, root).has_instance(object.into()))
-            .then_some(layout.slot)
-    }
-}
-
-#[inline]
-fn field_type_id<'s>(
-    scope: &v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-    slot: usize,
-) -> Option<usize> {
-    let value = v8::Local::<v8::Uint32>::try_from(target.get_internal_field(scope, slot)?).ok()?;
-    Some(value.value() as usize)
-}
-
-// Direct receivers reaching this function already failed the template check.
-// A registered proxy's target still needs the full check.
-#[inline(never)]
-fn resolve_private_or_proxy<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    proxy: Option<v8::Local<'s, v8::Proxy>>,
-    registry: &RefCell<TypeRegistry>,
-) -> Option<(v8::Local<'s, v8::Object>, usize)> {
-    let (target, slot) = if let Some(proxy) = proxy {
-        let target = native_proxy_target(scope, proxy, registry)?;
-        (target, TypeSlot::of(scope, target, registry))
-    } else {
-        let key = v8::Local::new(scope, &registry.borrow().key);
-        (object, TypeSlot::Private(key))
-    };
-    Some((target, slot.read(scope, target)?))
-}
-
-#[derive(Clone, Copy)]
-enum TypeSlot<'s> {
-    Field(usize),
-    Private(v8::Local<'s, v8::Private>),
-}
-
-impl<'s> TypeSlot<'s> {
-    // Callers have already unwrapped a registered proxy or rejected proxies.
-    fn of(
-        scope: &v8::PinScope<'s, '_>,
-        target: v8::Local<'s, v8::Object>,
-        registry: &RefCell<TypeRegistry>,
-    ) -> Self {
-        let registry = registry.borrow();
-        if let Some(slot) = registry.type_field(scope, target) {
-            Self::Field(slot)
-        } else {
-            Self::Private(v8::Local::new(scope, &registry.key))
-        }
-    }
-
-    fn read(
-        self,
-        scope: &v8::PinScope<'s, '_>,
-        target: v8::Local<'s, v8::Object>,
-    ) -> Option<usize> {
-        match self {
-            Self::Field(slot) => field_type_id(scope, target, slot),
-            Self::Private(key) => {
-                let value =
-                    v8::Local::<v8::Uint32>::try_from(target.get_private(scope, key)?).ok()?;
-                Some(value.value() as usize)
+        id: usize,
+    ) -> bool {
+        let matches = |root: &v8::Global<v8::FunctionTemplate>| {
+            v8::Local::new(scope, root).has_instance(object.into())
+        };
+        // A base factory can refine its instance after allocation, for
+        // example CSSRule -> CSSLayerBlockRule. Its native template stays
+        // the same, even when the derived type has no exposed constructor.
+        let mut candidate = Some(id);
+        while let Some(index) = candidate {
+            if self
+                .constructors
+                .get(index)
+                .is_some_and(|templates| templates.iter().any(matches))
+            {
+                return true;
             }
+            candidate = self.types.entry(index).and_then(|entry| entry.parent);
         }
+        if self.shells.get().is_some_and(matches) {
+            return true;
+        }
+        let count = object.internal_field_count();
+        self.families
+            .iter()
+            .any(|(width, root)| *width == count && matches(root))
     }
 
-    fn registered_id(
-        self,
-        scope: &v8::PinScope<'s, '_>,
-        target: v8::Local<'s, v8::Object>,
-        registry: &RefCell<TypeRegistry>,
-    ) -> Option<usize> {
-        let id = self.read(scope, target)?;
-        (id < registry.borrow().types.len()).then_some(id)
-    }
-
-    fn write(
-        self,
+    #[inline]
+    fn field_id<'s>(
+        &self,
         scope: &v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
-        id: u32,
-        interface: &'static str,
-    ) -> Result<(), BindError> {
-        let value = v8::Integer::new_from_unsigned(scope, id);
-        let installed = match self {
-            Self::Field(slot) => object.set_internal_field(slot, value.into()),
-            Self::Private(key) => object.set_private(scope, key, value.into()) == Some(true),
-        };
-        if !installed {
-            return Err(BindError::new(format!(
-                "failed to initialize `{interface}` identity"
-            )));
-        }
-        Ok(())
+    ) -> Option<usize> {
+        // The number alone never confers identity. Verify the native template
+        // before using it as a type, even if the JS prototype was replaced.
+        let value = object.get_internal_field(scope, TYPE_ID)?;
+        let id = v8::Local::<v8::Uint32>::try_from(value).ok()?.value() as usize;
+        (id < self.types.len() && self.owns_field(scope, object, id)).then_some(id)
     }
+}
+
+fn missing_field(interface: &str) -> BindError {
+    BindError::new(format!(
+        "`{interface}` requires a native Web API template with a reserved type field"
+    ))
+}
+
+fn write_id<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    id: u32,
+    interface: &str,
+) -> Result<(), BindError> {
+    let value = v8::Integer::new_from_unsigned(scope, id);
+    if !object.set_internal_field(TYPE_ID, value.into()) {
+        return Err(missing_field(interface));
+    }
+    Ok(())
 }
 
 /// Reads the object's own native identity, or the target identity of an
@@ -619,8 +610,7 @@ pub fn implements_interface<'s>(
 pub struct WebApiObjectTemplate {
     template: v8::Global<v8::ObjectTemplate>,
     interface: crate::WebApiInterfaceDescriptor,
-    brand: OnceCell<(Rc<RefCell<TypeRegistry>>, u32)>,
-    verified_field: Cell<Option<usize>>,
+    brand: OnceCell<u32>,
 }
 
 impl WebApiObjectTemplate {
@@ -632,7 +622,6 @@ impl WebApiObjectTemplate {
             template,
             interface,
             brand: OnceCell::new(),
-            verified_field: Cell::new(None),
         }
     }
 
@@ -648,38 +637,32 @@ impl WebApiObjectTemplate {
         // that isolate, while the object belongs to the current realm.
         let template = v8::Local::new(scope, &self.template);
         let name = self.interface.name();
-        let (registry, id) = match self.brand.get() {
-            Some(brand) => brand,
+        let object = template
+            .new_instance(scope)
+            .ok_or_else(|| BindError::new(format!("failed to allocate `{name}`")))?;
+        // Only an allocation from this exact ObjectTemplate shares the proof.
+        // Existing receivers, including proxies, always validate their target.
+        let id = match self.brand.get() {
+            Some(id) => *id,
             None => {
                 self.interface.register(scope)?;
                 let registry = registry(scope);
                 let id = registry.borrow_mut().types.interface_id(self.interface);
+                if !registry.borrow().owns_field(scope, object, id) {
+                    return Err(missing_field(name));
+                }
                 let id = u32::try_from(id).map_err(|_| BindError::new("too many Web API types"))?;
-                self.brand.get_or_init(|| (registry, id))
+                *self.brand.get_or_init(|| id)
             }
         };
-        let object = template
-            .new_instance(scope)
-            .ok_or_else(|| BindError::new(format!("failed to allocate `{name}`")))?;
-        // A published ObjectTemplate fixes the native family and field
-        // layout of its own fresh allocations across realms. Only cache a
-        // positive result: the root may be registered after the first use.
-        // Never apply this proof to a receiver provided by a caller.
-        let slot = if let Some(field) = self.verified_field.get() {
-            TypeSlot::Field(field)
-        } else {
-            TypeSlot::of(scope, object, registry)
-        };
-        slot.write(scope, object, *id, name)?;
-        if let TypeSlot::Field(field) = slot {
-            self.verified_field.set(Some(field));
-        }
+        write_id(scope, object, id, name)?;
         Ok(object)
     }
 }
 
 /// Attaches identity to an initialized native instance. Generated declarations
-/// call this automatically; native wrapper factories use the same entry point.
+/// call this automatically. Native factories must use a registered template or
+/// [`web_api_object`]. A plain JS object cannot acquire an internal field later.
 /// Base initialization preserves a derived type, and derived initialization can
 /// refine a base type. Unrelated declarations cannot rebrand an existing object.
 pub fn initialize_web_api_object<'s>(
@@ -712,10 +695,9 @@ pub(crate) fn initialize_descriptor<'s>(
     } else {
         object
     };
-    let id = registry.borrow_mut().types.interface_id(descriptor);
-    let slot = TypeSlot::of(scope, object, &registry);
-    if let Some(existing) = slot.registered_id(scope, object, &registry) {
-        let registry = registry.borrow();
+    let mut registry = registry.borrow_mut();
+    let id = registry.types.interface_id(descriptor);
+    if let Some(existing) = registry.field_id(scope, object) {
         if registry.types.implements_index(existing, id) {
             return Ok(());
         }
@@ -725,18 +707,11 @@ pub(crate) fn initialize_descriptor<'s>(
                 "cannot change `{existing_name}` identity to `{interface}`"
             )));
         }
+    } else if !registry.owns_field(scope, object, id) {
+        return Err(missing_field(interface));
     }
     let id = u32::try_from(id).map_err(|_| BindError::new("too many Web API types"))?;
-    // Private property access may run an embedder callback which registers
-    // the native family. Never write through a stale choice of storage.
-    let slot = if matches!(slot, TypeSlot::Private(_))
-        && let Some(field) = registry.borrow().type_field(scope, object)
-    {
-        TypeSlot::Field(field)
-    } else {
-        slot
-    };
-    slot.write(scope, object, id, interface)
+    write_id(scope, object, id, interface)
 }
 
 // A small number of native DOM wrappers use a JS Proxy to implement named
@@ -772,11 +747,7 @@ pub fn register_web_api_proxy<'s>(
     let registry = registry(scope);
     let target = v8::Local::<v8::Object>::try_from(proxy.get_target(scope))
         .map_err(|_| BindError::new("native proxy requires an object target"))?;
-    if target.is_proxy()
-        || TypeSlot::of(scope, target, &registry)
-            .registered_id(scope, target, &registry)
-            .is_none()
-    {
+    if target.is_proxy() || WebApiInstance::from_object(scope, target).is_none() {
         return Err(BindError::new("native proxy requires a branded target"));
     }
     let handler = v8::Local::<v8::Object>::try_from(proxy.get_handler(scope))

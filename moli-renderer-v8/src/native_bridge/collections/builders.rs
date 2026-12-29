@@ -11,10 +11,10 @@ pub(in crate::native_bridge) const STATIC_COLLECTION_LENGTH_SLOT: &str =
 // Live collections store their descriptor or child-view identity here.
 // Traced static queries may reuse this field for a primary-world marker.
 pub(in crate::native_bridge) const LIVE_COLLECTION_ID_INTERNAL_FIELD: usize = 1;
-const STATIC_COLLECTION_LENGTH_INTERNAL_FIELD: usize = 2;
+const STATIC_COLLECTION_LENGTH_INTERNAL_FIELD: usize = 3;
 // The indexed static template stores a traced-query symbol, a numeric
 // snapshot ID, or the dense array of an eagerly resolved foreign result.
-pub(in crate::native_bridge) const STATIC_NODE_LIST_PAYLOAD_FIELD: usize = 3;
+pub(in crate::native_bridge) const STATIC_NODE_LIST_PAYLOAD_FIELD: usize = 4;
 const STATIC_HANDLE_NODE_LIST_EAGER_LIMIT: usize = 1_000;
 
 #[derive(WebApiFunctionTemplate)]
@@ -393,7 +393,10 @@ fn build_local_collection_wrapper<'s>(
         .expect("failed to instantiate static collection wrapper");
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
     assert!(
-        wrapper.set_internal_field(0, runtime_external.into()),
+        wrapper.set_internal_field(
+            crate::native_bridge::WRAPPER_HOST_FIELD,
+            runtime_external.into()
+        ),
         "static collection wrapper must expose its runtime field"
     );
     set_collection_prototype(scope, wrapper, kind, prototype);
@@ -519,7 +522,10 @@ fn finish_static_node_list<'s>(
     prototype: Option<v8::Local<'s, v8::Context>>,
 ) -> v8::Local<'s, v8::Object> {
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
-    assert!(wrapper.set_internal_field(0, runtime_external.into()));
+    assert!(wrapper.set_internal_field(
+        crate::native_bridge::WRAPPER_HOST_FIELD,
+        runtime_external.into()
+    ));
     assert!(wrapper.set_internal_field(
         STATIC_COLLECTION_LENGTH_INTERNAL_FIELD,
         v8::Number::new(scope, length as f64).into(),
@@ -633,7 +639,10 @@ fn instantiate_live_collection_wrapper<'s>(
         .register_live_collection(scope, descriptor, wrapper, cached, main_realm);
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
     assert!(
-        wrapper.set_internal_field(0, runtime_external.into()),
+        wrapper.set_internal_field(
+            crate::native_bridge::WRAPPER_HOST_FIELD,
+            runtime_external.into()
+        ),
         "live collection wrapper must expose its runtime field"
     );
     assert!(
@@ -726,8 +735,6 @@ pub(crate) fn install_collection_template_bindings<'s>(
             // A private property would add an own descriptor and disable
             // V8's guarded IterableToList specialization.
             assert!(instance.set_internal_field_count(5));
-            moli_webapi_declare::register_web_api_type_layout(scope, template, 5, 4)
-                .expect("NodeList type field must be registered exactly once");
             super::templates::install_static_list_handlers(&instance, true);
         }
         "HTMLCollection" => {

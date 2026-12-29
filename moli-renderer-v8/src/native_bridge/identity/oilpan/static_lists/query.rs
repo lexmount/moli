@@ -3,13 +3,13 @@
 //! full u32 index needs at most six branch reads and one leaf read.
 use super::*;
 use crate::native_bridge::{
-    collections::STATIC_NODE_LIST_PAYLOAD_FIELD, node::RelatedNode, runtime_ptr_from_object,
+    collections::STATIC_NODE_LIST_PAYLOAD_FIELD, node::RelatedNode, wrapper_runtime_ptr,
 };
 
 const QUERY_TAG: u16 = 8;
 // Static lists leave the live descriptor field unused. The graph's own
 // marker here proves both the wrapper type and the canonical world. Field
-// three continues to describe all snapshots, including retained documents.
+// four describes all snapshots, including retained documents.
 const PRIMARY_QUERY_FIELD: usize = 1;
 const BITS: u32 = BLOCK_SIZE.trailing_zeros();
 const MASK: usize = BLOCK_SIZE - 1;
@@ -552,7 +552,7 @@ impl PageScriptHost {
         let Snapshot::Tree(snapshot) = Snapshot::open(scope, holder)? else {
             return None;
         };
-        let runtime = runtime_ptr_from_object(scope, holder).ok()?;
+        let runtime = wrapper_runtime_ptr(scope, holder).ok()?;
         // SAFETY: The holder roots its immutable query and the needle
         // roots its node. No callback, payload borrow or allocation while
         // comparing native identities. Do not use a different world's cache.
@@ -621,7 +621,7 @@ impl PageScriptHost {
         }
         // Numeric singletons and foreign or retired contexts still need
         // the holder's original host for identity and adoption pairing.
-        let runtime = runtime_ptr_from_object(scope, wrapper).ok()?;
+        let runtime = wrapper_runtime_ptr(scope, wrapper).ok()?;
         let item = member.map_or(RelatedNode::Null, |node| {
             // SAFETY: The holder traces its node. Retirement publishes
             // all surviving IDs before the graph leaves the native heap.

@@ -57,7 +57,7 @@ pub fn build<'s>(
     touches: &[v8::Local<'s, v8::Object>],
 ) -> v8::Local<'s, v8::Object> {
     let values = moli_webapi_declare::serialize_v8_array(scope, touches).expect("TouchList values");
-    let template = v8::ObjectTemplate::new(scope);
+    let template = moli_webapi_declare::web_api_object_template(scope, 1);
     install_indexed(template);
     let object = template.new_instance(scope).expect("TouchList instance");
     TouchListObjectDeclaration::new(values)

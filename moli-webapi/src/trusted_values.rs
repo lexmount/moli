@@ -168,7 +168,10 @@ pub fn install_trusted_script_code_like_constructor<'s>(
     global: v8::Local<'s, v8::Object>,
 ) -> Result<()> {
     let template = v8::FunctionTemplate::new(scope, trusted_script_code_like_constructor_callback);
-    template.instance_template(scope).set_code_like();
+    let instance = template.instance_template(scope);
+    instance.set_code_like();
+    assert!(instance.set_internal_field_count(1));
+    moli_webapi_declare::register_web_api_type_field(scope, template)?;
     let constructor = template
         .get_function(scope)
         .ok_or_else(|| anyhow!("failed to create TrustedScript code-like constructor"))?;
@@ -194,7 +197,7 @@ pub fn build_trusted_type_object<'s>(
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?
             .new_instance(scope, &[])?
     } else {
-        v8::Object::new(scope)
+        moli_webapi_declare::web_api_object(scope)
     };
     TrustedTypeObjectDeclaration::new(value)
         .initialize(scope, object)

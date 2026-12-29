@@ -486,6 +486,12 @@ pub(in crate::worker) fn prepare_worker_global_scope_templates<'s>(
     font_loading::install_worker_font_source_template(scope, worker);
     let specific_worker = worker_global_scope_template(scope, interface);
     specific_worker.inherit(worker);
+    assert!(
+        specific_worker
+            .instance_template(scope)
+            .set_internal_field_count(1)
+    );
+    moli_webapi_declare::register_web_api_type_field(scope, specific_worker)?;
     specific_worker
         .instance_template(scope)
         .set_immutable_proto();

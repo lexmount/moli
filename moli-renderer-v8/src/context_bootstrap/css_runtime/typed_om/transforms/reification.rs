@@ -140,7 +140,7 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_specified<'s>(
         components.push(object.into());
     }
     let components = v8::Array::new_with_elements(scope, &components);
-    let template = v8::ObjectTemplate::new(scope);
+    let template = moli_webapi_declare::web_api_object_template(scope, 1);
     indexed::install(template);
     let object = template.new_instance(scope)?;
     TransformValueDeclaration::new(components)

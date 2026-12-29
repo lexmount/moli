@@ -49,19 +49,13 @@ pub(super) fn install_static_list_handlers(template: &v8::ObjectTemplate, iterab
 pub(in crate::native_bridge) fn build_collection_wrapper_template<'s, 'i>(
     scope: &mut v8::PinScope<'s, 'i, ()>,
 ) -> v8::Local<'s, v8::ObjectTemplate> {
-    let template = v8::ObjectTemplate::new(scope);
-    let _ = template.set_internal_field_count(3);
-    template
+    moli_webapi_declare::web_api_object_template(scope, 4)
 }
 
 pub(in crate::native_bridge) fn build_static_handle_node_list_wrapper_template<'s, 'i>(
     scope: &mut v8::PinScope<'s, 'i, ()>,
 ) -> v8::Local<'s, v8::ObjectTemplate> {
-    let template = v8::ObjectTemplate::new(scope);
-    assert!(
-        template.set_internal_field_count(4),
-        "handle-backed static NodeList template must expose four internal fields"
-    );
+    let template = moli_webapi_declare::web_api_object_template(scope, 5);
     install_static_list_handlers(&template, false);
     template
 }
@@ -69,8 +63,7 @@ pub(in crate::native_bridge) fn build_static_handle_node_list_wrapper_template<'
 pub(in crate::native_bridge) fn build_live_collection_wrapper_template<'s, 'i>(
     scope: &mut v8::PinScope<'s, 'i, ()>,
 ) -> v8::Local<'s, v8::ObjectTemplate> {
-    let template = v8::ObjectTemplate::new(scope);
-    assert!(template.set_internal_field_count(2));
+    let template = moli_webapi_declare::web_api_object_template(scope, 3);
     template.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
             .getter(live_collection_indexed_getter)
@@ -153,8 +146,6 @@ pub(super) fn link_primary_child_template(scope: &mut v8::PinScope<'_, '_>, kind
         configure_primary_child_template(template);
         // The private holder needs only its view marker in field one.
         // Reserve field zero for Web IDL before allocating any instances.
-        // Ordinary live collections use their own unrelated template and
-        // retain the runtime External in field zero.
         moli_webapi_declare::register_web_api_type_field(scope, constructor)
             .expect("one private constructor per child-list interface");
         LinkedTemplate {
@@ -219,7 +210,7 @@ pub(in crate::native_bridge) unsafe fn new_primary_child_holder<'s>(
     let templates = if let Some(slot) = scope.get_slot::<Rc<PrimaryChildTemplates>>() {
         slot.clone()
     } else {
-        let template = v8::ObjectTemplate::new(scope);
+        let template = moli_webapi_declare::web_api_object_template(scope, 2);
         configure_primary_child_template(template);
         // Both types have the same native layout and interceptors. Their
         // Web IDL brands belong to this isolate, their prototypes to the

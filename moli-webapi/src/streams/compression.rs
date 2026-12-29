@@ -51,7 +51,7 @@ pub(in crate::streams) fn compression_stream_constructor_callback<'s, const DECO
     set_static_property(scope, transformer, "flush", flush.into());
     set_static_property(scope, transformer, "cancel", cancel.into());
     // The public wrapper is not itself a transferable TransformStream.
-    let transform_stream = v8::Object::new(scope);
+    let transform_stream = moli_webapi_declare::web_api_object(scope);
     initialize_transform_stream_object(
         scope,
         transform_stream,

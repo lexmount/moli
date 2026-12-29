@@ -58,7 +58,7 @@ pub(in crate::native_bridge::collections) fn live_collection_descriptor_from_obj
             .ok_or_else(|| "live collection has no matching native binding".to_owned())?;
         return Ok((runtime_ptr, descriptor));
     };
-    let runtime_ptr = runtime_ptr_from_object(scope, object)?;
+    let runtime_ptr = wrapper_runtime_ptr(scope, object)?;
     let collection_id = id.value();
     let descriptor = unsafe { &*runtime_ptr }
         .native_bridge()
@@ -86,7 +86,7 @@ pub(super) fn read_static_node_list<'s>(
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(*mut PageScriptHost, std::sync::Arc<[DomHandle]>)> {
     let payload = object.get_internal_field(scope, builders::STATIC_NODE_LIST_PAYLOAD_FIELD)?;
-    let runtime = runtime_ptr_from_object(scope, object).ok()?;
+    let runtime = wrapper_runtime_ptr(scope, object).ok()?;
     let handles = if let Ok(id) = v8::Local::<v8::Uint32>::try_from(payload) {
         match static_node_list_length(scope, object) {
             0 => std::sync::Arc::from([]),
@@ -118,7 +118,7 @@ pub(super) fn static_node_list_item<'s>(
         return Some(item);
     }
     let payload = object.get_internal_field(scope, builders::STATIC_NODE_LIST_PAYLOAD_FIELD)?;
-    let runtime = runtime_ptr_from_object(scope, object).ok()?;
+    let runtime = wrapper_runtime_ptr(scope, object).ok()?;
     let Ok(id) = v8::Local::<v8::Uint32>::try_from(payload) else {
         // Never look through the backing array's prototype. These dense
         // entries already belong to the holder's original wrapper world.

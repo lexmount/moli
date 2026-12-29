@@ -19,7 +19,7 @@ fn credential_members_preserve_native_receiver_inheritance_and_error_realms() {
         ] {
             let prototype =
                 crate::context_bootstrap::ensure_intrinsic_interface_prototype(scope, interface)?;
-            let object = v8::Object::new(scope);
+            let object = moli_webapi_declare::web_api_object(scope);
             assert_eq!(object.set_prototype(scope, prototype.into()), Some(true));
             // Native identity fixtures only, not produced credentials or authentication results.
             moli_webapi_declare::initialize_web_api_object(scope, object, interface).unwrap();

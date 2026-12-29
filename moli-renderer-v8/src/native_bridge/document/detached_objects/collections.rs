@@ -227,7 +227,7 @@ pub(in crate::native_bridge::document) fn build_detached_node_list<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     // Detached eager lists store actual own indexed properties, separate
     // from the traced selector template's immutable indexed interceptor.
-    let wrapper = v8::Object::new(scope);
+    let wrapper = moli_webapi_declare::web_api_object(scope);
     DetachedNodeListDeclaration::new()
         .bind_into(scope, wrapper)
         .ok()?;
@@ -240,7 +240,7 @@ pub(in crate::native_bridge::document) fn build_detached_native_node_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     handles: &[DomHandle],
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let object_template = v8::ObjectTemplate::new(scope);
+    let object_template = moli_webapi_declare::web_api_object_template(scope, 1);
     object_template.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
             .getter(detached_native_node_list_indexed_getter)

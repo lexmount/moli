@@ -52,7 +52,7 @@ fn credentials_container_accepts_registered_native_proxies_and_native_credential
         let global = scope.get_current_context().global(scope);
         let fixtures = v8::Object::new(scope);
         for name in ["CredentialsContainer", "Credential", "PublicKeyCredential"] {
-            let object = v8::Object::new(scope);
+            let object = moli_webapi_declare::web_api_object(scope);
             // Identity-only fixtures, not produced credentials or saved secrets.
             moli_webapi_declare::initialize_web_api_object(scope, object, name).unwrap();
             let handler = crate::util::new_null_prototype_object(scope);
