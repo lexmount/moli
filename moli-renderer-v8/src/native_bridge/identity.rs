@@ -1,13 +1,16 @@
 use std::{
     cell::{RefCell, RefMut},
     collections::HashMap,
-    hash::{Hash, Hasher},
+    hash::{BuildHasher, Hash, Hasher},
     num::NonZeroU64,
     rc::{Rc, Weak},
     sync::Arc,
 };
 
-use indexmap::IndexSet;
+use indexmap::{
+    IndexMap, IndexSet,
+    map::{RawEntryApiV1, raw_entry_v1::RawEntryMut},
+};
 use moli_selector::GetComputedStylePseudoElement;
 
 use super::super::document_runtime::DomHandle;
@@ -342,22 +345,31 @@ impl LiveCollectionDescriptor {
 struct LiveCollectionStore {
     // Append-only. Identical live queries share a stable, one-based ID even
     // when a named getter must return a new wrapper on every access.
-    descriptors: IndexSet<Rc<LiveCollectionDescriptor>>,
+    descriptors: IndexMap<Rc<LiveCollectionDescriptor>, ()>,
 }
 
 impl LiveCollectionStore {
-    fn register(&mut self, descriptor: LiveCollectionDescriptor) -> u32 {
-        // Borrow for lookups. Repeated children/childNodes reads need no allocation.
-        let index = self
+    fn register(&mut self, descriptor: LiveCollectionDescriptor) -> (u32, bool) {
+        // Rc hashes its contents. Use the borrowed query for both the lookup
+        // and insertion so a hit never allocates and a miss only hashes once.
+        let hash = self.descriptors.hasher().hash_one(&descriptor);
+        let entry = self
             .descriptors
-            .get_index_of(&descriptor)
-            .unwrap_or_else(|| self.descriptors.insert_full(Rc::new(descriptor)).0);
-        u32::try_from(index + 1).expect("live collection id overflow")
+            .raw_entry_mut_v1()
+            .from_key_hashed_nocheck(hash, &descriptor);
+        let id = u32::try_from(entry.index() + 1).expect("live collection id overflow");
+        if let RawEntryMut::Vacant(slot) = entry {
+            slot.insert_hashed_nocheck(hash, Rc::new(descriptor), ());
+            (id, true)
+        } else {
+            (id, false)
+        }
     }
 
     fn descriptor(&self, collection_id: u32) -> Option<&Rc<LiveCollectionDescriptor>> {
         self.descriptors
             .get_index(collection_id.checked_sub(1)? as usize)
+            .map(|(query, ())| query)
     }
 }
 
@@ -749,7 +761,10 @@ impl BridgeIdentityStore {
             .insert(reflector_id, BridgeCachedWrapper::new(scope, wrapper));
     }
 
-    pub(super) fn register_live_collection(&mut self, descriptor: LiveCollectionDescriptor) -> u32 {
+    pub(super) fn register_live_collection(
+        &mut self,
+        descriptor: LiveCollectionDescriptor,
+    ) -> (u32, bool) {
         self.live_collections.register(descriptor)
     }
 
@@ -836,11 +851,12 @@ mod tests {
             tag_name_html_document: None,
             resolution_cache: Default::default(),
         };
-        let first = store.register(group(1, "pair"));
+        let (first, inserted) = store.register(group(1, "pair"));
+        assert!(inserted);
         assert_eq!(first, 1);
-        assert_ne!(store.register(group(2, "pair")), first);
-        assert_ne!(store.register(group(1, "other")), first);
-        assert_eq!(store.register(group(1, "pair")), first);
+        assert_eq!(store.register(group(2, "pair")), (2, true));
+        assert_eq!(store.register(group(1, "other")), (3, true));
+        assert_eq!(store.register(group(1, "pair")), (first, false));
         assert_eq!(store.descriptors.len(), 3);
         assert_eq!(
             store.descriptor(first).map(Rc::as_ref),
@@ -850,7 +866,8 @@ mod tests {
         assert!(store.descriptor(4).is_none());
 
         let mut other = LiveCollectionStore::default();
-        let other_id = other.register(group(1, "pair"));
+        let (other_id, inserted) = other.register(group(1, "pair"));
+        assert!(inserted);
         assert_eq!(first, other_id);
         let key = |store: &LiveCollectionStore| {
             super::LiveCollectionKey(store.descriptor(first).unwrap().clone())

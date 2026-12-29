@@ -7,7 +7,7 @@ impl NativeDomBridge {
     pub(in crate::native_bridge) fn register_live_collection(
         &mut self,
         descriptor: LiveCollectionDescriptor,
-    ) -> u32 {
+    ) -> (u32, bool) {
         self.identity.register_live_collection(descriptor)
     }
 
