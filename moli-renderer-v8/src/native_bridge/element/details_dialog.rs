@@ -22,7 +22,9 @@ use super::focus::{
 use super::global_attributes::{html_boolean_attribute_getter, html_boolean_attribute_setter};
 use super::popover::{hide_popovers_for_dialog, popover_is_open};
 use super::reflection::set_dom_string_attribute_property_on_object;
-use super::toggle_event::{construct_toggle_event_with_source, queue_element_toggle_event};
+use super::toggle_event::{
+    construct_toggle_event_with_source, queue_element_toggle_event, toggle_event_source,
+};
 use super::{
     construct_simple_event, dispatch_public_event, has_reflected_attribute,
     property_dom_string_value, reflected_attribute, set_reflected_boolean_attribute,
@@ -200,6 +202,7 @@ fn dispatch_dialog_toggle_events(
             RendererPageElementToggleEventState::Closed,
         )
     };
+    let source = toggle_event_source(unsafe { &*runtime_ptr }, handle, source);
     if let Some(event) = construct_toggle_event_with_source(
         scope,
         "beforetoggle",

@@ -1555,7 +1555,7 @@ fn perform_button_command_default_action(
         Popover(&'static str),
     }
 
-    let (command, target, action) = {
+    let (command, target, action, event_source) = {
         let runtime = unsafe { &*runtime_ptr };
         if !runtime.dom_host().is_html_element_named(handle, "button") {
             return false;
@@ -1593,9 +1593,10 @@ fn perform_button_command_default_action(
         } else {
             return false;
         };
-        (command, target, action)
+        let event_source = runtime.dom_host().retarget(handle, Some(target));
+        (command, target, action, event_source)
     };
-    let Some(source) = node_wrapper_from_handle(scope, handle) else {
+    let Some(source) = node_wrapper_from_handle(scope, event_source) else {
         return false;
     };
     let Some(event) = construct_command_event(scope, &command, source.into()) else {
@@ -1633,7 +1634,7 @@ fn perform_button_command_default_action(
                     runtime_ptr,
                     target,
                     open,
-                    handle,
+                    event_source,
                 );
             }
         }

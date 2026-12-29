@@ -6,6 +6,16 @@ use crate::{
 
 use super::PageScriptHost;
 
+/// Keep the same source for beforetoggle and the queued toggle, even if a
+/// listener moves the invoker out of its shadow tree during the transition.
+pub(super) fn toggle_event_source(
+    runtime: &PageScriptHost,
+    target: DomHandle,
+    source: Option<DomHandle>,
+) -> Option<DomHandle> {
+    source.map(|node| runtime.dom_host().retarget(node, Some(target)))
+}
+
 pub(super) fn construct_toggle_event_with_source<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event_type: &str,

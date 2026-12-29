@@ -23,7 +23,9 @@ use super::forms::{
     form_associated_form_owner, is_valid_submit_button, normalized_button_command,
     popover_command_action,
 };
-use super::toggle_event::{construct_toggle_event_with_source, queue_element_toggle_event};
+use super::toggle_event::{
+    construct_toggle_event_with_source, queue_element_toggle_event, toggle_event_source,
+};
 use super::{
     PageScriptHost, dispatch_public_event, remove_reflected_attribute,
     resolved_reflected_element_attribute_handle, set_reflected_attribute,
@@ -351,7 +353,9 @@ fn show_popover_steps(
     source: Option<DomHandle>,
     throw_exceptions: bool,
 ) {
-    if !dispatch_popover_beforetoggle(scope, runtime_ptr, handle, true, source) {
+    // Focus navigation and stack membership still use the actual invoker.
+    let event_source = toggle_event_source(unsafe { &*runtime_ptr }, handle, source);
+    if !dispatch_popover_beforetoggle(scope, runtime_ptr, handle, true, event_source) {
         return;
     }
     let runtime = unsafe { &*runtime_ptr };
@@ -439,7 +443,7 @@ fn show_popover_steps(
     if previous_focus.is_some() && popover_is_open_in_document(runtime, document, handle) {
         runtime.set_popover_focus_restore_target(handle, previous_focus);
     }
-    queue_popover_toggle(scope, runtime_ptr, handle, true, source);
+    queue_popover_toggle(scope, runtime_ptr, handle, true, event_source);
 }
 
 fn hide_popover(
@@ -514,6 +518,7 @@ fn hide_popover_steps(
     if !can_hide_popover(unsafe { &*runtime_ptr }, handle, Some(document), options)? {
         return Ok(());
     }
+    let source = toggle_event_source(unsafe { &*runtime_ptr }, handle, source);
     if options.fire_events {
         dispatch_popover_beforetoggle(scope, runtime_ptr, handle, false, source);
         if !can_hide_popover(unsafe { &*runtime_ptr }, handle, Some(document), options)? {
