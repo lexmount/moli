@@ -4,15 +4,14 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 use url::Url;
 
 use crate::{
-    dom::native::{DomHost, NativeDom, NativeNodeId},
+    dom::native::{DomHost, NativeNodeId},
     parser::{HtmlParser, XmlParser},
     webidl,
 };
 
 use super::{
     native_bridge::document::{
-        build_detached_document_object_from_dom_host,
-        build_detached_document_object_from_dom_host_with_content_type,
+        build_detached_document_object_from_dom_host_with_content_type, build_inert_document,
     },
     util::{context_host_ptr_from_global_bridge, get_private_object, throw_type_error},
 };
@@ -172,6 +171,7 @@ pub(super) fn parse_detached_document_from_string<'s>(
             scope,
             runtime.document_url().clone(),
             source,
+            false,
         );
     }
 
@@ -197,37 +197,38 @@ pub(super) fn parse_detached_xml_document_from_source<'s>(
     mime: &str,
     error_behavior: XmlParseErrorBehavior,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let parser = XmlParser;
-    let mut parsed = parser.parse_dom_host(document_url, source);
-    if !parsed.dom().parse_errors().is_empty() || !native_document_has_element_child(parsed.dom()) {
-        match error_behavior {
-            XmlParseErrorBehavior::ParserErrorDocument => {
-                materialize_xml_parser_error_document(&mut parsed)
-            }
-            XmlParseErrorBehavior::ReturnNone => return None,
-        }
-    }
-    build_detached_document_object_from_dom_host_with_content_type(
+    build_inert_document(
         scope,
         DetachedDocumentKind::Document.bridge_kind(),
-        parsed,
-        Some(mime),
-        None,
+        document_url,
+        mime,
+        |host, document| {
+            XmlParser.parse_raw_into_document(host, document, source)?;
+            let element = host.dom().document_element_handle_for_document(document);
+            if !host.dom().parse_errors().is_empty() || element.is_none() {
+                match error_behavior {
+                    XmlParseErrorBehavior::ParserErrorDocument => {
+                        materialize_xml_parser_error_document(host, document, element);
+                    }
+                    XmlParseErrorBehavior::ReturnNone => return None,
+                }
+            }
+            Some(())
+        },
     )
 }
 
-fn materialize_xml_parser_error_document(host: &mut DomHost) {
+fn materialize_xml_parser_error_document(
+    host: &mut DomHost,
+    document: NativeNodeId,
+    document_element: Option<NativeNodeId>,
+) {
     let error_detail = host
         .dom()
         .parse_errors()
         .first()
         .cloned()
         .unwrap_or_else(|| "XML document has no document element".to_owned());
-    let document = host.document_handle();
-    let document_element = host
-        .child_handles(document)
-        .find(|handle| host.node(*handle).is_some_and(|node| node.is_element()));
-
     let parser_error = create_dom_parser_error_element(host, document, &error_detail);
     if let Some(document_element) = document_element {
         let first_child = host
@@ -321,42 +322,25 @@ fn append_dom_parser_error_text(
     let _ = host.append_child(parent, text);
 }
 
-/// Builds a detached HTML document wrapper from raw markup and an explicit document URL.
-///
-/// This helper exists so non-DOMParser callers can materialize a queryable `Document`
-/// snapshot without inventing a fake live browsing context. The returned object behaves
-/// like other detached DOMParser documents:
-/// - it is queryable (`getElementById`, `querySelector`, `body`, ...)
-/// - it is *not* a live page VM
-/// - scripts inside the markup do not execute
-///
-/// That boundary is intentional. Live child-frame surfaces such as `iframe.contentDocument`
-/// must wrap the frame's current native document instead of materializing this detached
-/// snapshot helper.
 pub(crate) fn parse_detached_html_document_from_source<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     document_url: Url,
     source: &str,
+    allow_declarative_shadow_roots: bool,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let parsed = HtmlParser::with_scripting_enabled(false)
-        .parse_dom_host_without_declarative_shadow_roots(document_url, source);
-    build_detached_document_object_from_dom_host(
+    build_inert_document(
         scope,
         DetachedDocumentKind::Html.bridge_kind(),
-        parsed,
-    )
-}
-
-pub(crate) fn parse_detached_html_document_from_source_with_declarative_shadow_roots<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    document_url: Url,
-    source: &str,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let parsed = HtmlParser::with_scripting_enabled(false).parse_dom_host(document_url, source);
-    build_detached_document_object_from_dom_host(
-        scope,
-        DetachedDocumentKind::Html.bridge_kind(),
-        parsed,
+        document_url,
+        "text/html",
+        |host, document| {
+            HtmlParser::with_scripting_enabled(false).parse_inert_tree_into_document(
+                host,
+                document,
+                source,
+                allow_declarative_shadow_roots,
+            )
+        },
     )
 }
 
@@ -437,18 +421,10 @@ pub(crate) fn map_live_value_to_foreign<'s>(
         .unwrap_or(value)
 }
 
-fn native_document_has_element_child(dom: &NativeDom) -> bool {
-    dom.child_ids(dom.document_node_id()).any(|handle| {
-        dom.node(handle)
-            .and_then(|node| node.as_element())
-            .is_some()
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dom::native::NativeNodeId;
+    use crate::dom::native::{NativeDom, NativeNodeId};
 
     fn first_document_element(dom: &NativeDom) -> NativeNodeId {
         dom.find_child(dom.document_node_id(), |handle| {

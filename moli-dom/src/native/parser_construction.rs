@@ -18,9 +18,20 @@ enum ConstructionState {
 pub struct ParserConstruction {
     pending: RefCell<HashSet<NativeNodeId>>,
     state: Cell<ConstructionState>,
+    inert: bool,
 }
 
 impl ParserConstruction {
+    /// Inert documents still need parser token defaults and child completion.
+    /// A later adoption into a page has no live parser to own scripts or styles.
+    pub fn inert() -> Self {
+        Self {
+            pending: RefCell::default(),
+            state: Cell::default(),
+            inert: true,
+        }
+    }
+
     pub fn create_element(
         &self,
         host: &mut DomHost,
@@ -47,7 +58,7 @@ impl ParserConstruction {
         assert_eq!(self.state.get(), ConstructionState::Parsing);
         let mut element = super::Element::parser_token(name);
         let pending = element.begin_parsing_children();
-        let node = host.allocate_element_for_document(document, element, true);
+        let node = host.allocate_element_for_document(document, element, !self.inert);
         if pending {
             assert!(self.pending.borrow_mut().insert(node));
         }

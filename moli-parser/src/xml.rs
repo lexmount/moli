@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
-    ops::{ControlFlow, Deref, DerefMut},
+    ops::ControlFlow,
     rc::Rc,
 };
 
@@ -15,7 +15,9 @@ use xml5ever::{
     tree_builder::{NodeOrText as XmlNodeOrText, TreeSink as XmlTreeSinkBase, XmlTreeSink},
 };
 
-use super::{html_chunks, xml_tree_viewer::transform_document_to_xml_tree_view};
+use super::{
+    dom_host::ParserDomHost, html_chunks, xml_tree_viewer::transform_document_to_xml_tree_view,
+};
 use moli_dom::native::{
     Attribute as NativeAttribute, DomHost, NativeDom, NativeNodeId, Node, ParserConstruction,
 };
@@ -50,34 +52,9 @@ struct XmlDocumentSink<'a> {
     quirks_mode: Cell<XmlQuirksMode>,
 }
 
-enum XmlDomHost<'a> {
-    Owned(Box<DomHost>),
-    Borrowed(&'a mut DomHost),
-}
-
-impl Deref for XmlDomHost<'_> {
-    type Target = DomHost;
-
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Owned(dom_host) => dom_host.as_ref(),
-            Self::Borrowed(dom_host) => dom_host,
-        }
-    }
-}
-
-impl DerefMut for XmlDomHost<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        match self {
-            Self::Owned(dom_host) => dom_host.as_mut(),
-            Self::Borrowed(dom_host) => dom_host,
-        }
-    }
-}
-
 struct XmlLiveTreeSinkTarget<'a> {
     construction: ParserConstruction,
-    dom_host: XmlDomHost<'a>,
+    dom_host: ParserDomHost<'a>,
     document_handle: NativeNodeId,
 }
 
@@ -106,15 +83,34 @@ impl XmlParser {
     }
 
     fn parse_document(&self, final_url: Url, xml: &str) -> (DomHost, bool) {
-        let sink = XmlDocumentSink::new(XmlLiveTreeSinkTarget::new_owned(final_url));
+        let (target, lexical_error) =
+            Self::parse_raw(XmlLiveTreeSinkTarget::new_owned(final_url), xml);
+        (target.dom_host.into_owned(), lexical_error)
+    }
+
+    /// Use the same recovery and doctype handling as parse_dom_host. The SVG
+    /// resource entry point additionally expands internal DTD entities.
+    pub fn parse_raw_into_document(
+        &self,
+        host: &mut DomHost,
+        document: NativeNodeId,
+        xml: &str,
+    ) -> Option<()> {
+        let mut target = XmlLiveTreeSinkTarget::new_borrowed(host, document)?;
+        target.construction = ParserConstruction::inert();
+        Self::parse_raw(target, xml);
+        Some(())
+    }
+
+    fn parse_raw<'host>(
+        target: XmlLiveTreeSinkTarget<'host>,
+        xml: &str,
+    ) -> (XmlLiveTreeSinkTarget<'host>, bool) {
+        let sink = XmlDocumentSink::new(target);
         if sink.note_lexical_errors(xml).is_break() {
-            return (sink.finish().finish_dom_host(), true);
+            return (sink.finish(), true);
         }
-        let mut parser = parse_xml_document(sink, xml_parse_opts());
-        for chunk in html_chunks(without_xml_signature(xml)) {
-            parser.process(XmlStrTendril::from(chunk));
-        }
-        (parser.finish().finish_dom_host(), false)
+        (sink.parse_tokens(xml), false)
     }
 
     /// Parses an inert XML tree directly into an empty XML Document that
@@ -132,7 +128,7 @@ impl XmlParser {
         let target = XmlLiveTreeSinkTarget::new_borrowed(dom_host, document_handle)?;
         let sink = XmlDocumentSink::new(target);
         if sink.note_lexical_errors(xml).is_break() {
-            sink.finish().finish_live_tree();
+            sink.finish();
             return Some(());
         }
         // The streaming XML tokenizer does not expand internal DTD entities.
@@ -148,14 +144,10 @@ impl XmlParser {
             })
         {
             sink.parse_internal_subset(xml, name.as_str(), external_id);
-            sink.finish().finish_live_tree();
+            sink.finish();
             return Some(());
         }
-        let mut parser = parse_xml_document(sink, xml_parse_opts());
-        for chunk in html_chunks(without_xml_signature(xml)) {
-            parser.process(XmlStrTendril::from(chunk));
-        }
-        parser.finish().finish_live_tree();
+        sink.parse_tokens(xml);
         Some(())
     }
 }
@@ -178,6 +170,14 @@ impl PartialEq for XmlParseHandle {
 impl Eq for XmlParseHandle {}
 
 impl<'a> XmlDocumentSink<'a> {
+    fn parse_tokens(self, xml: &str) -> XmlLiveTreeSinkTarget<'a> {
+        let mut parser = parse_xml_document(self, xml_parse_opts());
+        for chunk in html_chunks(without_xml_signature(xml)) {
+            parser.process(XmlStrTendril::from(chunk));
+        }
+        parser.finish()
+    }
+
     fn parse_internal_subset(
         &self,
         source: &str,
@@ -305,16 +305,9 @@ impl XmlLiveTreeSinkTarget<'static> {
         let document_handle = dom_host.document_handle();
         Self {
             construction: ParserConstruction::default(),
-            dom_host: XmlDomHost::Owned(Box::new(dom_host)),
+            dom_host: ParserDomHost::Owned(Box::new(dom_host)),
             document_handle,
         }
-    }
-
-    fn finish_dom_host(self) -> DomHost {
-        let XmlDomHost::Owned(dom_host) = self.dom_host else {
-            unreachable!("owned XML parsing must finish with an owned DOM host")
-        };
-        *dom_host
     }
 }
 
@@ -330,12 +323,10 @@ impl<'a> XmlLiveTreeSinkTarget<'a> {
         }
         Some(Self {
             construction: ParserConstruction::default(),
-            dom_host: XmlDomHost::Borrowed(dom_host),
+            dom_host: ParserDomHost::Borrowed(dom_host),
             document_handle,
         })
     }
-
-    fn finish_live_tree(self) {}
 
     fn document_handle(&self) -> XmlParseHandle {
         XmlParseHandle::new(self.document_handle, None)

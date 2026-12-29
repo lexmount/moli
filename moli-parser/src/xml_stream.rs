@@ -73,7 +73,7 @@ struct XmlStreamDocumentSink {
 }
 
 struct XmlParserStreamTarget {
-    common: ParserStreamHtmlTreeSinkTarget,
+    common: ParserStreamHtmlTreeSinkTarget<'static>,
     presentation: XmlDocumentPresentation,
 }
 
@@ -148,7 +148,7 @@ impl XmlDocumentStream {
     }
 
     fn from_target(
-        common: ParserStreamHtmlTreeSinkTarget,
+        common: ParserStreamHtmlTreeSinkTarget<'static>,
         presentation: XmlDocumentPresentation,
     ) -> Self {
         let target = XmlParserStreamTarget {
@@ -495,7 +495,7 @@ impl XmlParserSession {
         }
     }
 
-    fn finish_owned(self) -> ParserStreamHtmlTreeSinkTarget {
+    fn finish_owned(self) -> ParserStreamHtmlTreeSinkTarget<'static> {
         let Self {
             tokenizer,
             input_buffer,

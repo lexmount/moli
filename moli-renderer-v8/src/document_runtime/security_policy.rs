@@ -278,6 +278,18 @@ impl DocumentPolicyContainer {
 }
 
 impl DocumentRuntime {
+    /// A completed inert tree has no per-insertion runtime callbacks. Install
+    /// its meta policies before deciding on any style in the document.
+    pub(super) fn initialize_inert_document_style_policy(
+        &mut self,
+        host_ptr: *mut PageScriptHost,
+        document: DomHandle,
+        roots: &[DomHandle],
+    ) {
+        self.document_meta_csp(document);
+        self.apply_style_csp_mutation_followups(host_ptr, std::iter::empty(), &[], roots, &[]);
+    }
+
     /// Apply native style effects before resource admission or script.
     /// A Window realm is needed only to deliver the queued violations.
     pub(super) fn apply_style_csp_mutation_followups(

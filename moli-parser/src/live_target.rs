@@ -6,6 +6,7 @@ use html5ever::{
 };
 use url::Url;
 
+use crate::dom_host::ParserDomHost;
 use crate::script_planning::{ParserPlanningReadView, ParserScriptRead};
 use moli_dom::{
     NodeId,
@@ -2115,10 +2116,9 @@ impl ParserElementCreationConsumer for TestElementCreationCollector {
     }
 }
 
-pub(super) struct ParserStreamHtmlTreeSinkTarget {
-    /// DomHost owned by the parser before the runtime takes over the initial document.
-    /// Set to `None` after `take_parser_stream_document()`.
-    owned_dom_host: Option<DomHost>,
+pub(super) struct ParserStreamHtmlTreeSinkTarget<'host> {
+    /// Live runtime steps use callbacks instead of a direct host.
+    host: Option<ParserDomHost<'host>>,
     /// Root that html5ever mutates for this parser stream. This is normally a
     /// Document, but fragment parsing targets a detached DocumentFragment.
     parser_root_handle: Option<NativeNodeId>,
@@ -2151,18 +2151,18 @@ struct OpenParserElement {
 }
 
 #[cfg(test)]
-struct ParserRuntimeDomTargetStep<'a> {
-    target: &'a mut ParserStreamHtmlTreeSinkTarget,
+struct ParserRuntimeDomTargetStep<'a, 'host> {
+    target: &'a mut ParserStreamHtmlTreeSinkTarget<'host>,
 }
 
 #[cfg(test)]
-impl Drop for ParserRuntimeDomTargetStep<'_> {
+impl Drop for ParserRuntimeDomTargetStep<'_, '_> {
     fn drop(&mut self) {
         self.target.clear_runtime_dom_sinks_after_parse_step();
     }
 }
 
-impl ParserStreamHtmlTreeSinkTarget {
+impl<'host> ParserStreamHtmlTreeSinkTarget<'host> {
     pub(super) fn mutation_finisher(
         &self,
     ) -> Option<impl FnOnce() -> std::ops::ControlFlow<()> + use<>> {
@@ -2178,69 +2178,65 @@ impl ParserStreamHtmlTreeSinkTarget {
         final_url: Url,
         allow_declarative_shadow_roots: bool,
     ) -> Self {
-        let dom_host = DomHost::from_dom(NativeDom::new(final_url.clone()));
-        let document_handle = dom_host.document_handle();
-        Self {
-            owned_dom_host: Some(dom_host),
-            parser_root_handle: Some(document_handle),
-            parser_owner_document_handle: Some(document_handle),
-            parser_document_url: Some(final_url),
-            runtime_dom_sinks: None,
-            suspended_runtime_dom_sinks: Vec::new(),
-            next_template_contents_insertion: None,
-            open_template_element_depth: 0,
-            pending_open_parser_element: None,
-            open_parser_elements: Vec::new(),
-            construction: ParserConstruction::default(),
+        let host = DomHost::from_dom(NativeDom::new(final_url.clone()));
+        Self::document_root(
+            final_url,
+            host.document_handle(),
             allow_declarative_shadow_roots,
-            pending_null_custom_element_registry_elements: Vec::new(),
-            state: HtmlTreeSinkState::default(),
-        }
+            Some(ParserDomHost::Owned(Box::new(host))),
+        )
     }
 
     pub(super) fn new_xml(final_url: Url) -> Self {
-        let dom_host = DomHost::from_dom(NativeDom::new_xml(final_url.clone()));
-        let document_handle = dom_host.document_handle();
-        Self {
-            owned_dom_host: Some(dom_host),
-            parser_root_handle: Some(document_handle),
-            parser_owner_document_handle: Some(document_handle),
-            parser_document_url: Some(final_url),
-            runtime_dom_sinks: None,
-            suspended_runtime_dom_sinks: Vec::new(),
-            next_template_contents_insertion: None,
-            open_template_element_depth: 0,
-            pending_open_parser_element: None,
-            open_parser_elements: Vec::new(),
-            construction: ParserConstruction::default(),
-            allow_declarative_shadow_roots: false,
-            pending_null_custom_element_registry_elements: Vec::new(),
-            state: HtmlTreeSinkState::default(),
-        }
+        let host = DomHost::from_dom(NativeDom::new_xml(final_url.clone()));
+        Self::document_root(
+            final_url,
+            host.document_handle(),
+            false,
+            Some(ParserDomHost::Owned(Box::new(host))),
+        )
     }
 
     pub(super) fn new_live_document_root(final_url: Url, document_handle: NativeNodeId) -> Self {
-        Self::new_live_document_root_with_declarative_shadow_roots(final_url, document_handle, true)
+        Self::document_root(final_url, document_handle, true, None)
     }
 
     pub(super) fn new_live_xml_document_root(
         final_url: Url,
         document_handle: NativeNodeId,
     ) -> Self {
-        Self::new_live_document_root_with_declarative_shadow_roots(
-            final_url,
-            document_handle,
-            false,
-        )
+        Self::document_root(final_url, document_handle, false, None)
     }
 
-    fn new_live_document_root_with_declarative_shadow_roots(
+    pub(super) fn new_inert_document(
+        host: &'host mut DomHost,
+        document: NativeNodeId,
+        allow_declarative_shadow_roots: bool,
+    ) -> Option<Self> {
+        let metadata = host.node(document)?.as_document()?;
+        if !metadata.is_html_document() || host.first_child(document).is_some() {
+            return None;
+        }
+        Some(Self::document_root(
+            metadata.url().clone(),
+            document,
+            allow_declarative_shadow_roots,
+            Some(ParserDomHost::Borrowed(host)),
+        ))
+    }
+
+    fn document_root(
         final_url: Url,
         document_handle: NativeNodeId,
         allow_declarative_shadow_roots: bool,
+        host: Option<ParserDomHost<'host>>,
     ) -> Self {
+        let construction = match host {
+            Some(ParserDomHost::Borrowed(_)) => ParserConstruction::inert(),
+            _ => ParserConstruction::default(),
+        };
         Self {
-            owned_dom_host: None,
+            host,
             parser_root_handle: Some(document_handle),
             parser_owner_document_handle: Some(document_handle),
             parser_document_url: Some(final_url),
@@ -2250,7 +2246,7 @@ impl ParserStreamHtmlTreeSinkTarget {
             open_template_element_depth: 0,
             pending_open_parser_element: None,
             open_parser_elements: Vec::new(),
-            construction: ParserConstruction::default(),
+            construction,
             allow_declarative_shadow_roots,
             pending_null_custom_element_registry_elements: Vec::new(),
             state: HtmlTreeSinkState::default(),
@@ -2265,7 +2261,7 @@ impl ParserStreamHtmlTreeSinkTarget {
         allow_declarative_shadow_roots: bool,
     ) -> Self {
         Self {
-            owned_dom_host: None,
+            host: None,
             parser_root_handle: Some(fragment_handle),
             parser_owner_document_handle: Some(owner_document_handle),
             parser_document_url: Some(final_url),
@@ -2287,9 +2283,9 @@ impl ParserStreamHtmlTreeSinkTarget {
             self.runtime_dom_sinks.is_none(),
             "parser stream must use read/mutation sinks while a runtime-DOM sink step is active"
         );
-        self.owned_dom_host
+        self.host
             .as_ref()
-            .expect("parser stream has no owned DOM backend")
+            .expect("parser stream has no direct DOM backend")
     }
 
     fn dom_host_mut(&mut self) -> &mut DomHost {
@@ -2297,9 +2293,9 @@ impl ParserStreamHtmlTreeSinkTarget {
             self.runtime_dom_sinks.is_none(),
             "parser stream must use read/mutation sinks while a runtime-DOM sink step is active"
         );
-        self.owned_dom_host
+        self.host
             .as_mut()
-            .expect("parser stream has no owned DOM backend")
+            .expect("parser stream has no direct DOM backend")
     }
 
     fn read_node_exists(&self, node_id: NativeNodeId) -> bool {
@@ -2544,7 +2540,7 @@ impl ParserStreamHtmlTreeSinkTarget {
             self.runtime_dom_sinks.is_none(),
             "cannot snapshot parser stream while a runtime-DOM sink step is active"
         );
-        self.owned_dom_host
+        self.host
             .as_ref()
             .expect("owned parser stream DOM should exist for snapshot/readback")
     }
@@ -2574,9 +2570,10 @@ impl ParserStreamHtmlTreeSinkTarget {
                 && self.parser_document_url.is_some(),
             "parser stream should cache document handle/url before runtime takes the DOM"
         );
-        self.owned_dom_host
+        self.host
             .take()
             .expect("parser stream bootstrap DOM should exist before runtime takeover")
+            .into_owned()
     }
 
     fn mutation_effect_delivery(
@@ -2829,7 +2826,7 @@ impl ParserStreamHtmlTreeSinkTarget {
             )
         } else {
             self.construction.create_element_with_name(
-                self.owned_dom_host.as_mut().expect("owned parser DOM"),
+                self.host.as_mut().expect("parser DOM"),
                 document_handle,
                 name,
             )
@@ -2994,8 +2991,9 @@ impl ParserStreamHtmlTreeSinkTarget {
                 .dom_mutation_sink()
                 .set_html_quirks_mode_for_parser(quirks_mode);
         } else {
+            let document = self.parser_owner_document_node_id();
             self.dom_host_mut()
-                .set_html_quirks_mode_for_parser(quirks_mode);
+                .set_html_quirks_mode_for_parser_document(document, quirks_mode);
         }
     }
 
@@ -3017,10 +3015,9 @@ impl ParserStreamHtmlTreeSinkTarget {
                 .dom_mutation_sink()
                 .finish_parsing_children(&self.construction, node_id);
         } else {
-            let _ = self.construction.finish_children(
-                self.owned_dom_host.as_mut().expect("owned parser DOM"),
-                node_id,
-            );
+            let _ = self
+                .construction
+                .finish_children(self.host.as_mut().expect("parser DOM"), node_id);
         }
     }
 
@@ -3682,15 +3679,15 @@ impl ParserStreamHtmlTreeSinkTarget {
 
     pub(super) fn restore_parser_stream_dom_host(&mut self, dom_host: DomHost) {
         assert!(
-            self.owned_dom_host.is_none() && self.runtime_dom_sinks.is_none(),
+            self.host.is_none() && self.runtime_dom_sinks.is_none(),
             "owned parser stream DOM should only be restored after take_parser_stream_document()"
         );
-        self.owned_dom_host = Some(dom_host);
+        self.host = Some(ParserDomHost::Owned(Box::new(dom_host)));
     }
 
     pub(super) fn enter_runtime_dom_sinks_parse_step(&mut self, sinks: ParserRuntimeDomSinks) {
         assert!(
-            self.owned_dom_host.is_none(),
+            self.host.is_none(),
             "parser target should not hold an owned DOM backend when entering a runtime-DOM sink step"
         );
         if let Some(previous) = self.runtime_dom_sinks.replace(sinks) {
@@ -3729,7 +3726,7 @@ impl ParserStreamHtmlTreeSinkTarget {
         self.parser_root_handle = Some(document.document_node_id());
         self.parser_owner_document_handle = Some(document.document_node_id());
         self.parser_document_url = document.final_url().cloned();
-        self.owned_dom_host = Some(DomHost::from_dom(document));
+        self.host = Some(ParserDomHost::Owned(Box::new(DomHost::from_dom(document))));
     }
 
     pub(super) fn finish_dom_host(self) -> DomHost {
@@ -3737,14 +3734,15 @@ impl ParserStreamHtmlTreeSinkTarget {
             self.runtime_dom_sinks.is_none(),
             "cannot finish parser stream while a runtime-DOM sink step is active"
         );
-        self.owned_dom_host
+        self.host
             .expect("owned parser stream DOM should exist when finishing the parser stream")
+            .into_owned()
     }
 }
 
 pub(super) fn new_parser_stream_html_tree_sink_target(
     final_url: Url,
-) -> ParserStreamHtmlTreeSinkTarget {
+) -> ParserStreamHtmlTreeSinkTarget<'static> {
     ParserStreamHtmlTreeSinkTarget::new(final_url)
 }
 
@@ -3793,7 +3791,7 @@ pub(super) fn new_live_fragment_root_html_tree_sink_stream(
     stream
 }
 
-impl ParserPlanningReadView for ParserStreamHtmlTreeSinkTarget {
+impl ParserPlanningReadView for ParserStreamHtmlTreeSinkTarget<'_> {
     fn parser_script_read(&self, node_id: NativeNodeId) -> Option<ParserScriptRead> {
         let mut script = self.read_parser_script(node_id)?;
         if self.state.non_nonceable_parser_scripts.contains(&node_id) {
@@ -3828,7 +3826,7 @@ impl ParserPlanningReadView for ParserStreamHtmlTreeSinkTarget {
     }
 }
 
-impl StylesheetBlockingReadView for ParserStreamHtmlTreeSinkTarget {
+impl StylesheetBlockingReadView for ParserStreamHtmlTreeSinkTarget<'_> {
     fn media_query_matches(&self, media: &str) -> bool {
         if let Some(owner) = &self.runtime_dom_sinks {
             owner.dom_read_sink().stylesheet_media_matches(media)

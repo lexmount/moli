@@ -3,6 +3,7 @@
 //! This crate owns document construction, parser streaming, and parse-time
 //! discovery outputs without depending on the renderer implementation.
 
+mod dom_host;
 mod html;
 mod html_input;
 mod input_prefix;
