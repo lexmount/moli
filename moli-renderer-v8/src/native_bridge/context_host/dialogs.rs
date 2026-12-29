@@ -53,7 +53,7 @@ impl PageScriptHost {
             return None;
         }
         self.publish_related_document_prefix_before_native_wait();
-        let (dialog, modal) = self.javascript_dialog_runtime.begin_modal(dialog);
+        let (dialog, modal) = self.javascript_dialog_runtime.begin_modal(dialog)?;
         if self.append_live_turn_owner_action(
             crate::runtime::RendererOwnerAction::JavaScriptDialog(dialog),
         ) && self.publish_live_turn_output_prefix()

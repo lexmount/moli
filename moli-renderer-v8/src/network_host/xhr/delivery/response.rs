@@ -273,7 +273,7 @@ pub(crate) fn apply_xhr_streaming_response_head(
     }
     set_xhr_response_head(scope, xhr, head, None);
     super::super::events::xhr_fire_readystatechange(scope, xhr, XhrReadyState::HeadersReceived);
-    !scope.is_execution_terminating()
+    !moli_v8_util::js::is_stopping(scope)
         && super::progress::xhr_stream_is_current(scope, xhr, internal_id)
 }
 
@@ -348,7 +348,7 @@ fn prepare_xhr_response(
                 xhr,
                 XhrReadyState::HeadersReceived,
             );
-            if scope.is_execution_terminating()
+            if moli_v8_util::js::is_stopping(scope)
                 || xhr_is_aborted(scope, xhr)
                 || xhr_state_number_property(scope, xhr, XHR_OPEN_GENERATION_SLOT) != generation
             {
@@ -416,7 +416,7 @@ fn finish_xhr_response(
     set_xhr_state_value(scope, xhr, XHR_RESPONSE_SLOT, response_val);
     if dispatch_intermediate_events {
         super::super::events::xhr_fire_readystatechange(scope, xhr, XhrReadyState::Loading);
-        if scope.is_execution_terminating() {
+        if moli_v8_util::js::is_stopping(scope) {
             return;
         }
         if xhr_is_aborted(scope, xhr) {
@@ -432,7 +432,7 @@ fn finish_xhr_response(
             progress.loaded,
             progress.total,
         );
-        if scope.is_execution_terminating() {
+        if moli_v8_util::js::is_stopping(scope) {
             return;
         }
         if xhr_is_aborted(scope, xhr) {
@@ -440,7 +440,7 @@ fn finish_xhr_response(
         }
     }
     super::super::events::xhr_fire_readystatechange(scope, xhr, XhrReadyState::Done);
-    if scope.is_execution_terminating() {
+    if moli_v8_util::js::is_stopping(scope) {
         return;
     }
     if xhr_is_aborted(scope, xhr) {
@@ -455,7 +455,7 @@ fn finish_xhr_response(
         progress.loaded,
         progress.total,
     );
-    if scope.is_execution_terminating() {
+    if moli_v8_util::js::is_stopping(scope) {
         return;
     }
     xhr_dispatch_progress_event_with_length_computable(

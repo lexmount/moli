@@ -208,7 +208,7 @@ mod tests {
         with_html_timer_task(scope, parent, |scope| {
             assert_eq!(schedule_html_timer(scope, 0, false).1, 4);
             scope.enqueue_microtask(microtask);
-            scope.perform_microtask_checkpoint();
+            moli_v8_util::js::pending::checkpoint(scope).unwrap();
             assert_eq!(
                 scope.get_slot::<MicrotaskDelay>().map(|delay| delay.0),
                 Some(0)

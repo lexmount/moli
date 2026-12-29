@@ -139,7 +139,7 @@ fn retirement_callback<'s>(
             "AbortError",
             "The registration document is no longer active.",
         );
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
     }
     for delivery in deliveries {
         remove_abort_registration(scope, delivery.caller_abort);
@@ -149,7 +149,7 @@ fn retirement_callback<'s>(
             "UnknownError",
             "The caller document is no longer active.",
         );
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
     }
     for mut pending in invocations {
         execution::cleanup_invocation(scope, host_ptr, &mut pending);

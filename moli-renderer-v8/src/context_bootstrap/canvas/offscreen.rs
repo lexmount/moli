@@ -279,7 +279,7 @@ pub(crate) fn offscreen_canvas_convert_to_blob_callback<'s>(
         return;
     }
     if let Some(resolver) = v8::PromiseResolver::new(scope) {
-        let _ = resolver.resolve(scope, blob);
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, blob);
         rv.set(resolver.get_promise(scope).into());
     }
 }

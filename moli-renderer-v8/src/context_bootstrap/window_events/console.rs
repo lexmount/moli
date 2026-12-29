@@ -66,7 +66,8 @@ fn call_original_console_method<'s>(
     if suppress_page_stack_hook {
         scope.set_prepare_stack_trace_callback(inspector_console_stack_without_page_hook);
     }
-    let _ = method.call(scope, original_console.into(), &forwarded_args);
+    let _ =
+        moli_v8_util::js::pending::call(scope, method, original_console.into(), &forwarded_args);
     if suppress_page_stack_hook {
         scope.clear_prepare_stack_trace_callback();
     }

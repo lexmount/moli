@@ -394,7 +394,7 @@ fn invalid_custom_element_name_promise<'s>(
     let promise = resolver.get_promise(scope);
     let message = format!("Invalid custom element name `{name}`");
     let error = dom_exception_value(scope, &message, "SyntaxError");
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
     Some(promise)
 }
 

@@ -423,14 +423,14 @@ fn worker_create_image_bitmap_callback<'s>(
         && moli_webapi::interfaces::ImageBitmap::is_instance(scope, source)
         && let Some(bitmap) = moli_webapi::image_bitmap::snapshot_image_bitmap(scope, source)
     {
-        let _ = resolver.resolve(scope, bitmap.into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, bitmap.into());
     } else {
         let reason = worker_dom_exception_value(
             scope,
             "The source image could not be decoded.",
             "InvalidStateError",
         );
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
     }
     rv.set(promise.into());
 }

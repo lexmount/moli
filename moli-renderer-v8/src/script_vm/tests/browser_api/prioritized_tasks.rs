@@ -206,3 +206,27 @@ fn registered_task_wrappers_share_priority_and_abort_state_without_invoking_trap
     .unwrap();
     assert_eq!(vm.eval("globalThis.tasksChecked").unwrap(), "true");
 }
+
+#[test]
+fn scheduler_post_task_timeout_rejects_and_leaves_later_tasks_runnable() {
+    use crate::v8_execution_watchdog::{V8ExecutionWatchdog, V8ExecutionWatchdogKind};
+    let _timeout = V8ExecutionWatchdog::override_timeout_for_test(
+        V8ExecutionWatchdogKind::TimerCallback,
+        std::time::Duration::from_millis(150),
+    );
+    let mut vm = new_storage_page_task_executor_test_vm("https://tasks.test/");
+    vm.eval(
+        r#"
+        globalThis.effects = [];
+        scheduler.postTask(() => { effects.push('entered'); for (;;) {} })
+          .catch(error => effects.push(error.message))
+          .then(() => scheduler.postTask(() => effects.push('next')));
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("effects.join(',')")
+            .unwrap(),
+        "entered,Scheduled task timed out,next"
+    );
+}

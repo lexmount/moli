@@ -109,7 +109,7 @@ function webMainBenchSummary(overrides = {}) {
     schema_version: 1,
     expected_cases: 545,
     completed: 545,
-    counts: { success: 544, expected_failure: 1 },
+    counts: { success: 543, expected_failure: 1, expected_empty_output: 1 },
     passed: true,
     issues: [],
     ...overrides,
@@ -249,7 +249,7 @@ test('renders all six trusted artifact sections into one bounded report', (t) =>
   assert.match(report, /Runtime and CDP session contracts/);
   assert.match(report, /`bad\\\|group&lt;`/);
   assert.match(report, /\| WebMainBench \| ✅ \| 545\/545 completed; 0 unexpected failures \|/);
-  assert.match(report, /\| 545\/545 \| 544 \| 1 \| 0 \| 0 \| 0 \| 0 \| 0 \|/);
+  assert.match(report, /\| 545\/545 \| 543 \| 1 \| 1 \| 0 \| 0 \| 0 \| 0 \| 0 \|/);
   assert.match(report, /\[Source run and artifacts\]\(https:\/\/github\.com\/lexmount\/moli\/actions\/runs\/123\)/);
   assert.match(report, /Diagnostics: `webmainbench-results`/);
   assert.ok(Buffer.byteLength(report, 'utf8') < 32 * 1024);
@@ -343,7 +343,7 @@ test('shows WebMainBench failures and escapes issue text', (t) => {
   const report = renderReport({ webmainbenchRoot: root, conclusion: 'failure' });
 
   assert.match(report, /\| WebMainBench \| ❌ \| 545\/545 completed; 4 unexpected failures \|/);
-  assert.match(report, /\| 545\/545 \| 540 \| 1 \| 4 \| 1 \| 1 \| 1 \| 1 \|/);
+  assert.match(report, /\| 545\/545 \| 540 \| 1 \| 0 \| 4 \| 1 \| 1 \| 1 \| 1 \|/);
   assert.match(report, /`first-case: panic`/);
   assert.match(report, /bad\\\|case&lt;' &lt;img src=x&gt;/);
   assert.doesNotMatch(report, /<img src=x>/);
@@ -376,6 +376,7 @@ test('rejects malformed WebMainBench counts and oversized issue lists', (t) => {
     { counts: { success: -1 } },
     { counts: { success: 544, unknown_status: 1 } },
     { counts: { success: 543, expected_failure: 2 } },
+    { counts: { success: 543, expected_empty_output: 2 } },
     { counts: {} },
     { issues: [{}] },
     { issues: Array.from({ length: 548 }, () => 'failure') },

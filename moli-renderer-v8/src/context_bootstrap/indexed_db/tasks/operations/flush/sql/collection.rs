@@ -109,7 +109,7 @@ impl CollectionRead {
             None => v8::Array::new(scope, 0),
         };
         let appended = self.append(scope, array, &page.records);
-        if scope.is_execution_terminating() || !scope.can_continue() {
+        if moli_v8_util::js::is_stopping(scope) || !scope.can_continue() {
             if scope.has_caught() {
                 scope.rethrow();
             }

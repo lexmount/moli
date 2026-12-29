@@ -2,6 +2,7 @@ use crate::context_bootstrap::{
     WebTransportErrorClonePayload, WebTransportErrorSource,
     build_web_transport_error_from_clone_payload, web_transport_error_clone_payload_from_object,
 };
+use moli_v8_util::js::{self, JsFailure, PendingResult};
 use moli_webapi::audio_data::{self, AudioDataClonePayload, AudioDataInfo, AudioSampleFormat};
 use moli_webapi::encoded_chunk::{self, ChunkClonePayload, ChunkType};
 use moli_webapi::video_frame::{self, VideoFrameClonePayload};
@@ -35,7 +36,6 @@ use crate::{
         new_disconnected_message_port_object, new_dom_exception_value,
         prepare_readable_stream_transfer, prepare_transform_stream_transfer,
         prepare_writable_stream_transfer, quota_exceeded_error_clone_fields,
-        require_internal_stream_value,
     },
     types::MessagePortId,
 };
@@ -227,7 +227,7 @@ pub(crate) fn deserialize_history_state<'s>(
         file_system_handles: attachments.file_system_handles.clone(),
         ..Default::default()
     };
-    deserialize_from_wire(scope, &payload)
+    deserialize_from_wire(scope, &payload).ok()
 }
 
 #[derive(Clone)]
@@ -286,7 +286,7 @@ enum DeferredStreamMaterialization {
 }
 
 impl DeferredStreamMaterialization {
-    fn initialize<'s>(&self, scope: &mut v8::PinScope<'s, '_>) -> Option<()> {
+    fn initialize<'s>(&self, scope: &mut v8::PinScope<'s, '_>) -> PendingResult<()> {
         match self {
             Self::Readable { shell, payload } => {
                 let shell = v8::Local::new(scope, shell);
@@ -1786,15 +1786,16 @@ impl<'s> PreparedStructuredClone<'s> {
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         transfers: &WireTransfers<'_, 's>,
-    ) -> Option<()> {
+    ) -> PendingResult<()> {
         let mut array_buffer_index = 0;
         for transfer in transfers.entries {
+            js::check(scope)?;
             match *transfer {
                 WireTransfer::ArrayBuffer(buffer) => {
                     array_buffer_index += 1;
                     if buffer.was_detached() {
                         throw_data_clone_exception(scope, "A transferred ArrayBuffer is detached.");
-                        return None;
+                        return Err(JsFailure::Exception(()));
                     }
                     // Payload getters may have changed the backing bytes.
                     if !buffer.get_backing_store().is_resizable_by_user_javascript() {
@@ -1808,7 +1809,7 @@ impl<'s> PreparedStructuredClone<'s> {
                     }
                     if buffer.detach(None) != Some(true) {
                         throw_data_clone_exception(scope, "Failed to transfer ArrayBuffer.");
-                        return None;
+                        return Err(JsFailure::Exception(()));
                     }
                 }
                 WireTransfer::MessagePort(_)
@@ -1817,33 +1818,34 @@ impl<'s> PreparedStructuredClone<'s> {
                 #[cfg(feature = "webgpu")]
                 WireTransfer::OffscreenCanvas(canvas) => {
                     self.payload.canvases.push(
-                        crate::context_bootstrap::webgpu::canvas::Transfer::take(scope, canvas)?,
+                        crate::context_bootstrap::webgpu::canvas::Transfer::take(scope, canvas)
+                            .ok_or(JsFailure::Exception(()))?,
                     );
                 }
                 WireTransfer::ReadableStream(stream) => {
                     let prepared = prepare_readable_stream_transfer(scope, stream)?;
                     self.payload.readable_streams.push(ClonedReadableStream {
                         clone_id: self.payload.readable_streams.len() as u32,
-                        payload: prepared.commit(scope),
+                        payload: prepared.commit(scope)?,
                     });
                 }
                 WireTransfer::WritableStream(stream) => {
                     let prepared = prepare_writable_stream_transfer(scope, stream)?;
                     self.payload.writable_streams.push(ClonedWritableStream {
                         clone_id: self.payload.writable_streams.len() as u32,
-                        payload: prepared.commit(scope),
+                        payload: prepared.commit(scope)?,
                     });
                 }
                 WireTransfer::TransformStream(stream) => {
                     let prepared = prepare_transform_stream_transfer(scope, stream)?;
                     self.payload.transform_streams.push(ClonedTransformStream {
                         clone_id: self.payload.transform_streams.len() as u32,
-                        payload: prepared.commit(scope),
+                        payload: prepared.commit(scope)?,
                     });
                 }
             }
         }
-        Some(())
+        Ok(())
     }
 }
 
@@ -2059,7 +2061,7 @@ fn prepare_for_wire_with_policy<'s>(
         },
         message_ports: message_port_transfers,
     };
-    if prepared.apply_transfer_steps(scope, transfers).is_none() {
+    if prepared.apply_transfer_steps(scope, transfers).is_err() {
         prepared.discard(scope);
         return None;
     }
@@ -2076,10 +2078,10 @@ fn prepare_for_wire_with_policy<'s>(
 pub(crate) fn deserialize_from_wire<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     payload: &V8StructuredClonePayload,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> PendingResult<v8::Local<'s, v8::Value>> {
     let closed = ClosedMessagePortObjects::for_payload(payload);
     let value = deserialize_from_wire_impl(scope, payload, closed.clone());
-    if value.is_none()
+    if value.is_err()
         && let Some(closed) = closed
     {
         closed.discard(scope);
@@ -2090,18 +2092,17 @@ pub(crate) fn deserialize_from_wire<'s>(
 pub(crate) fn deserialize_message_event_from_wire<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     payload: &V8StructuredClonePayload,
-) -> Option<(v8::Local<'s, v8::Value>, v8::Local<'s, v8::Array>)> {
+) -> PendingResult<(v8::Local<'s, v8::Value>, v8::Local<'s, v8::Array>)> {
     if validate_message_event_metadata(scope, payload).is_none() {
         discard_all_transferred_stream_channels(scope, payload);
-        return None;
+        return js::failed(scope);
     }
     let closed = ClosedMessagePortObjects::for_payload(payload);
-    let Some(value) = deserialize_from_wire_impl(scope, payload, closed.clone()) else {
-        if let Some(closed) = closed {
+    let value = deserialize_from_wire_impl(scope, payload, closed.clone()).inspect_err(|_| {
+        if let Some(closed) = &closed {
             closed.discard(scope);
         }
-        return None;
-    };
+    })?;
     let ports = v8::Array::new(scope, payload.base.transferred_message_ports.len() as i32);
     for (index, transfer) in payload.base.transferred_message_ports.iter().enumerate() {
         let Some(port) =
@@ -2111,14 +2112,14 @@ pub(crate) fn deserialize_message_event_from_wire<'s>(
                 closed.discard(scope);
             }
             discard_all_transferred_stream_channels(scope, payload);
-            return None;
+            return js::failed(scope);
         };
         if ports.set_index(scope, index as u32, v8::Local::<v8::Value>::from(port)) != Some(true) {
             if let Some(closed) = closed {
                 closed.discard(scope);
             }
             discard_all_transferred_stream_channels(scope, payload);
-            return None;
+            return js::failed(scope);
         }
     }
     if ports.set_integrity_level(scope, v8::IntegrityLevel::Frozen) != Some(true) {
@@ -2126,9 +2127,9 @@ pub(crate) fn deserialize_message_event_from_wire<'s>(
             closed.discard(scope);
         }
         discard_all_transferred_stream_channels(scope, payload);
-        return None;
+        return js::failed(scope);
     }
-    Some((value, ports))
+    Ok((value, ports))
 }
 
 fn validate_message_event_metadata(
@@ -2151,7 +2152,8 @@ fn deserialize_from_wire_impl<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     payload: &V8StructuredClonePayload,
     closed_message_ports: Option<ClosedMessagePortObjects>,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> PendingResult<v8::Local<'s, v8::Value>> {
+    js::check(scope).inspect_err(|_| discard_all_transferred_stream_channels(scope, payload))?;
     let shared_array_buffers = if let Some(shared) = &payload.shared_array_buffers {
         if !payload.shared_memory_allowed_for_target(&RuntimeMessageSourceSecurity::current(scope))
         {
@@ -2165,7 +2167,7 @@ fn deserialize_from_wire_impl<'s>(
                 scope,
                 "SharedArrayBuffer cannot be cloned into another agent cluster.",
             );
-            return None;
+            return js::failed(scope);
         }
         shared.backing_stores.clone()
     } else {
@@ -2223,7 +2225,7 @@ fn deserialize_from_wire_impl<'s>(
     );
     let Some(true) = deserializer.read_header(context) else {
         discard_all_transferred_stream_channels(scope, payload);
-        return None;
+        return js::failed(scope);
     };
     for transfer in &payload.base.transferred_array_buffers {
         let backing_store = v8::ArrayBuffer::new_backing_store_from_vec(transfer.bytes.clone());
@@ -2234,26 +2236,20 @@ fn deserialize_from_wire_impl<'s>(
     let Some(value) = deserializer.read_value(context) else {
         drop(deserializer);
         discard_all_transferred_stream_channels(scope, payload);
-        return None;
+        return js::failed(scope);
     };
     drop(deserializer);
 
     let deferred = std::mem::take(&mut *deferred_streams.borrow_mut());
     discard_unclaimed_transferred_stream_channels(scope, payload, &deferred);
-    for materialization in &deferred {
-        if materialization.initialize(scope).is_none() {
-            discard_all_transferred_stream_channels(scope, payload);
-            if crate::worker::worker_termination_requested(scope) {
-                return None;
-            }
-            require_internal_stream_value::<()>(
-                None,
-                "clone-shell materialization",
-                "deferred transferred Streams batch",
-            );
-        }
-    }
-    Some(value)
+    // The payload owns the entire batch until all endpoints are ready.
+    // Preserve a stop through rollback, even if cleanup re-enters V8.
+    deferred
+        .iter()
+        .try_for_each(|item| item.initialize(scope))
+        .and_then(|()| js::check(scope))
+        .inspect_err(|_| discard_all_transferred_stream_channels(scope, payload))?;
+    Ok(value)
 }
 
 pub(crate) fn write_geometry_clone_object<'s>(

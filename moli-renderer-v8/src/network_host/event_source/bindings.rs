@@ -556,7 +556,9 @@ fn dispatch_event_source_named_event<'s>(
     let Some(event_type_value) = v8_string(scope, event_type) else {
         return;
     };
-    let Some(event) = constructor.new_instance(scope, &[event_type_value.into()]) else {
+    let Ok(event) =
+        moli_v8_util::js::pending::construct(scope, constructor, &[event_type_value.into()])
+    else {
         return;
     };
     mark_event_trusted(scope, event);

@@ -119,7 +119,7 @@ pub(in crate::context_bootstrap) fn navigation_navigate_callback<'s>(
         );
         return;
     };
-    let options = args.get(1).to_object(scope);
+    let options = webidl::optional_object_arg(&args, 1);
     let Some(navigate_history_kind) = parse_navigation_navigate_history_kind(scope, options) else {
         return;
     };
@@ -928,13 +928,13 @@ pub(in crate::context_bootstrap) fn queue_pending_precommit_same_document_naviga
         }
         return false;
     };
-    let queued = then
-        .call(
-            scope,
-            precommit_result,
-            &[on_fulfilled.into(), on_rejected.into()],
-        )
-        .is_some();
+    let queued = moli_v8_util::js::pending::call(
+        scope,
+        then,
+        precommit_result,
+        &[on_fulfilled.into(), on_rejected.into()],
+    )
+    .is_ok();
     if !queued {
         cancel_precommit_commit_attempt(scope, data);
         set_pending_precommit_commit_active(scope, navigation, data, false);
@@ -967,9 +967,9 @@ pub(in crate::context_bootstrap) fn cancel_pending_precommit_same_document_navig
     }
     finish_navigation_error_events(scope, data.navigation, error, &data.current_href);
     let receiver = v8::undefined(scope).into();
-    let _ = data.committed_reject.call(scope, receiver, &[error]);
+    let _ = moli_v8_util::js::pending::call(scope, data.committed_reject, receiver, &[error]);
     reject_navigation_transition_committed(scope, data.navigation, error);
-    let _ = data.finished_reject.call(scope, receiver, &[error]);
+    let _ = moli_v8_util::js::pending::call(scope, data.finished_reject, receiver, &[error]);
     settle_navigation_transition_finished_local(
         scope,
         data.navigation,
@@ -1190,9 +1190,8 @@ fn precommit_commit_fulfilled_callback<'s>(
         );
     }
     let receiver = v8::undefined(scope).into();
-    let _ = data
-        .committed_resolve
-        .call(scope, receiver, &[resolved_value]);
+    let _ =
+        moli_v8_util::js::pending::call(scope, data.committed_resolve, receiver, &[resolved_value]);
     resolve_navigation_transition_committed(scope, data.navigation);
     let outcome = NavigationDispatchOutcome {
         proceed: true,
@@ -1248,9 +1247,9 @@ fn precommit_commit_rejected_callback<'s>(
     }
     finish_navigation_error_events(scope, data.navigation, error, &data.current_href);
     let receiver = v8::undefined(scope).into();
-    let _ = data.committed_reject.call(scope, receiver, &[error]);
+    let _ = moli_v8_util::js::pending::call(scope, data.committed_reject, receiver, &[error]);
     reject_navigation_transition_committed(scope, data.navigation, error);
-    let _ = data.finished_reject.call(scope, receiver, &[error]);
+    let _ = moli_v8_util::js::pending::call(scope, data.finished_reject, receiver, &[error]);
     settle_navigation_transition_finished_local(
         scope,
         data.navigation,
@@ -1504,9 +1503,13 @@ pub(in crate::context_bootstrap) fn settle_intercepted_same_document_navigation<
         );
         return;
     };
-    if then
-        .call(scope, result, &[on_fulfilled.into(), on_rejected.into()])
-        .is_none()
+    if moli_v8_util::js::pending::call(
+        scope,
+        then,
+        result,
+        &[on_fulfilled.into(), on_rejected.into()],
+    )
+    .is_err()
     {
         cancel_intercept_settlement_attempt(scope, data);
         set_intercept_settlement_active(scope, navigation, data, false);
@@ -1549,13 +1552,13 @@ pub(in crate::context_bootstrap) fn cancel_active_intercepted_same_document_navi
         settle_navigation_committed(scope, navigation, committed_resolve, resolved_value);
     }
     if let Some(reject) = reject {
-        let _ = reject.call(scope, receiver, &[error]);
+        let _ = moli_v8_util::js::pending::call(scope, reject, receiver, &[error]);
     }
     if let Some(transition_resolver) = transition_resolver {
         if navigation_transition_matches_resolver(scope, navigation, transition_resolver) {
             clear_navigation_transition(scope, navigation);
         }
-        let _ = transition_resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, transition_resolver, error);
     }
     true
 }

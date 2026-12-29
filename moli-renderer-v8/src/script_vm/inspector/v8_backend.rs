@@ -41,7 +41,6 @@ use crate::runtime::{
     RendererDevToolsIoCommandKind, RendererDevToolsIoCommandPayload,
     RendererDevToolsMainNestedDispatch,
 };
-pub(crate) use interrupt::dispatch_inspector_io_owner_wake;
 #[cfg(feature = "devtools")]
 pub(crate) use interrupt::dispatch_inspector_main_owner_wake;
 pub(in crate::script_vm) use interrupt::finish_page_close_termination;
@@ -49,6 +48,7 @@ use interrupt::{
     allocate_session_executor_route_id, dispatch_inspector_interrupt, register_session_executor,
     unregister_session_executor,
 };
+pub(crate) use interrupt::{dispatch_inspector_io_owner_wake, page_close_termination_active};
 #[cfg(feature = "devtools")]
 use moli_page_types::V8InspectorSessionState;
 #[cfg(feature = "devtools")]
@@ -88,7 +88,13 @@ pub(super) struct RendererInspectorSessionExecutorRegistration {
     session: Weak<v8::inspector::V8InspectorSession>,
 }
 
+/// Shared only by the contexts of one Page. Retaining a retired context
+/// keeps its stop bit, without retaining an executor, target or Document.
+#[derive(Default)]
+struct PageExecutionStop(Cell<bool>);
+
 struct RendererInspectorSessionExecutorLocal {
+    execution_stop: Rc<PageExecutionStop>,
     isolate: UnsafeCell<v8::UnsafeRawIsolatePtr>,
     #[cfg(feature = "devtools")]
     native_inspector: Weak<OnceCell<v8::inspector::V8Inspector>>,
@@ -115,6 +121,7 @@ enum RendererInspectorNestedCommand {
 
 impl Drop for RendererInspectorSessionExecutorLocal {
     fn drop(&mut self) {
+        self.target.finish_page_close();
         if let Some(environment) = &self.isolate_environment_ingress {
             environment.unregister_page_pause_wake(self.route_id);
         }
@@ -165,6 +172,7 @@ impl RendererInspectorSessionExecutorLocal {
     ) -> Rc<Self> {
         debug_assert_eq!(target.io_ref().route_id(), Some(route_id));
         let session_executor = Rc::new(Self {
+            execution_stop: Rc::default(),
             isolate: UnsafeCell::new(isolate),
             #[cfg(feature = "devtools")]
             native_inspector,
@@ -826,6 +834,9 @@ fn create_inspector_context<'s>(
 ) -> ReportedExecutionContext {
     if let Some(route_id) = route_id {
         let previous = context.set_slot(Rc::new(route_id));
+        if let Some(executor) = interrupt::session_executor(route_id) {
+            context.set_slot(Rc::clone(&executor.execution_stop));
+        }
         assert!(
             previous.is_none_or(|previous| *previous == route_id),
             "an Inspector context must retain its Page executor"
@@ -1217,6 +1228,10 @@ impl RendererInspectorIsolateBackend {
 }
 
 impl RendererInspectorIsolateBackendHandle {
+    pub(crate) fn page_close_requested(&self) -> bool {
+        self.endpoint.target.page_close_requested()
+    }
+
     pub(super) fn create_context_on_entered_isolate<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,

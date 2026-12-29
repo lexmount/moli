@@ -37,7 +37,11 @@ macro_rules! promise_callback {
                 exception
             };
             if let Some(exception) = exception {
-                let _ = resolver.reject(scope, v8::Local::new(scope, &exception));
+                let _ = moli_v8_util::js::pending::reject(
+                    scope,
+                    resolver,
+                    v8::Local::new(scope, &exception),
+                );
             }
         }
     };
@@ -99,7 +103,7 @@ fn register_tool<'s>(
     };
     if let Some(message) = error {
         let error = dom_error(scope, "InvalidStateError", message);
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         return Ok(());
     }
     let input_schema = definition
@@ -114,7 +118,7 @@ fn register_tool<'s>(
             .is_some_and(|signal| signal.is_aborted(scope))
     {
         let reason = signal_reason(scope, signal);
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         return Ok(());
     }
     let exposed_to = conversion::validate_origins(scope, options.exposed_to)?;
@@ -125,7 +129,7 @@ fn register_tool<'s>(
         .contains_key(&definition.name)
     {
         let error = dom_error(scope, "InvalidStateError", "Duplicate tool name");
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         return Ok(());
     }
     let registration = {
@@ -212,7 +216,7 @@ fn registration_ack_callback<'s>(
         });
     if let Some(resolver) = resolver {
         let resolver = v8::Local::new(scope, &resolver);
-        let _ = resolver.resolve(scope, v8::undefined(scope).into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
     }
 }
 
@@ -260,7 +264,7 @@ fn unregister_callback<'s>(
                 .map(|signal| signal_reason(scope, signal))
                 .unwrap_or_else(|| crate::native_bridge::abort::abort_error_value(scope));
             let resolver = v8::Local::new(scope, &resolver);
-            let _ = resolver.reject(scope, reason);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         }
         remove_abort_registration(scope, callback.abort);
         queue_tool_change(scope, host_ptr, document, &origin, &tool.exposed_to);
@@ -341,7 +345,7 @@ fn get_tools_ack_callback<'s>(
     // SAFETY: This callback's private data is created above with a native
     // PromiseResolver at index zero and is never exposed to author code.
     let resolver = unsafe { v8::Local::<v8::PromiseResolver>::cast_unchecked(resolver) };
-    let _ = resolver.resolve(scope, result);
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, result);
 }
 
 fn execute_tool<'s>(
@@ -383,7 +387,7 @@ fn execute_tool<'s>(
                 "NotSupportedError",
                 "The provided origin is invalid or opaque.",
             );
-            let _ = resolver.reject(scope, error);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
             return Ok(());
         }
     };
@@ -396,7 +400,7 @@ fn execute_tool<'s>(
             "NotSupportedError",
             "Tool invocation is not supported from an opaque origin",
         );
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         return Ok(());
     }
     let input = conversion::stringify_object(scope, input)?;
@@ -408,7 +412,7 @@ fn execute_tool<'s>(
     .is_some_and(|handle| !unsafe { &*host_ptr }.child_browsing_context_host_is_active(handle))
     {
         let error = dom_error(scope, "InvalidStateError", "Target frame is detached.");
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         return Ok(());
     }
     if let Some(signal) = options.signal
@@ -416,7 +420,7 @@ fn execute_tool<'s>(
             .is_some_and(|signal| signal.is_aborted(scope))
     {
         let reason = signal_reason(scope, signal);
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         return Ok(());
     }
     let target_document = {

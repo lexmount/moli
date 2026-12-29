@@ -53,7 +53,7 @@ pub(in crate::context_bootstrap::indexed_db) fn flush_open_task<'s>(
         Some(new_version),
     );
 
-    if scope.is_execution_terminating() {
+    if moli_v8_util::js::is_stopping(scope) {
         cancel();
         return;
     }

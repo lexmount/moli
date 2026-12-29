@@ -579,6 +579,15 @@ impl HostScriptScheduler {
         self.module_owner.native_module_entry_state(entry_id)
     }
 
+    pub(crate) fn fail_interrupted_module_evaluation(
+        &mut self,
+        entry_id: ModuleEntryId,
+        error: ModuleLoadError,
+    ) {
+        self.module_owner
+            .fail_interrupted_module_evaluation(entry_id, error);
+    }
+
     pub(crate) fn native_module_entry_key(&self, entry_id: ModuleEntryId) -> ModuleMapKey {
         self.module_owner.native_module_entry_key(entry_id)
     }

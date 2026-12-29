@@ -51,7 +51,9 @@ fn callback_scope_defers_checkpoints_through_lookup_call_and_return_conversion()
                 function
                     .call(scope, receiver, arguments)
                     .and_then(|result| result.integer_value(scope))
-                    .ok_or("callback or conversion failed")
+                    .ok_or(moli_v8_util::js::JsFailure::Exception(
+                        "callback or conversion failed",
+                    ))
             },
             |_, _| "callback resolution failed",
         )
@@ -103,7 +105,9 @@ fn callback_scope_preserves_auto_policy_checkpoint_timing() {
             function
                 .call(scope, receiver, args)
                 .and_then(|result| result.integer_value(scope))
-                .ok_or("callback or conversion failed")
+                .ok_or(moli_v8_util::js::JsFailure::Exception(
+                    "callback or conversion failed",
+                ))
         },
     )
     .expect("callback should return");
@@ -213,7 +217,9 @@ fn invoke_for_test<'s>(
             callback
                 .call(scope, receiver, arguments)
                 .map(|value| v8::Global::new(scope, value))
-                .ok_or_else(|| "callback call failed".to_owned())
+                .ok_or_else(|| {
+                    moli_v8_util::js::JsFailure::Exception("callback call failed".to_owned())
+                })
         },
         |scope, failure| {
             failure
@@ -223,6 +229,10 @@ fn invoke_for_test<'s>(
                 .unwrap_or_else(|| "callback resolution failed".to_owned())
         },
     )
+    .map_err(|failure| match failure {
+        moli_v8_util::js::JsFailure::Exception(error) => error,
+        moli_v8_util::js::JsFailure::Terminated => panic!("unexpected termination"),
+    })
 }
 
 fn invoke_function_for_test<'s>(
@@ -580,4 +590,43 @@ fn revoked_callable_proxy_reaches_host_exception_policy() {
         error.contains("revoked") || error.contains("proxy"),
         "unexpected callback exception: {error}"
     );
+}
+
+#[test]
+fn owner_stop_during_interface_lookup_skips_the_call_and_type_error() {
+    moli_v8_test_util::ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    fn stop_owner<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        _: v8::FunctionCallbackArguments<'s>,
+        _: v8::ReturnValue<'s>,
+    ) {
+        moli_v8_util::js::install_termination_check(scope.get_current_context(), |_| true);
+    }
+    let stop = v8::Function::new(scope, stop_owner).unwrap();
+    let key = v8::String::new(scope, "stopOwner").unwrap();
+    context
+        .global(scope)
+        .set(scope, key.into(), stop.into())
+        .unwrap();
+    let callback = v8::Local::<v8::Object>::try_from(eval(
+        scope,
+        "({ get handleEvent() { stopOwner(); return undefined } })",
+    ))
+    .unwrap();
+    let receiver = v8::undefined(scope).into();
+    let result: Result<(), moli_v8_util::js::JsFailure<()>> = invoke_webidl_callback(
+        scope,
+        WebIdlCallbackInvocation::new(callback, receiver, false, "handleEvent", &[]),
+        |_, _, _, _| panic!("stopped callback cannot run"),
+        |_, _| panic!("termination cannot be reported as a missing method"),
+    );
+    assert!(matches!(
+        result,
+        Err(moli_v8_util::js::JsFailure::Terminated)
+    ));
 }

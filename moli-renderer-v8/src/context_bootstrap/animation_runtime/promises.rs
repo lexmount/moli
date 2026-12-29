@@ -35,7 +35,7 @@ pub(super) fn settle_finished_promise<'s>(
             ANIMATION_PROMISE_OWNER_SLOT,
             v8::undefined(scope).into(),
         );
-        let _ = resolver.resolve(scope, animation.into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, animation.into());
     }
 }
 
@@ -407,7 +407,7 @@ fn resolve_ready_promise<'s>(
         ANIMATION_PROMISE_OWNER_SLOT,
         v8::undefined(scope).into(),
     );
-    let _ = resolver.resolve(scope, object.into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, object.into());
 }
 
 fn apply_promise_update<'s>(
@@ -486,7 +486,7 @@ fn sync_ready_promise<'s>(
             "AbortError",
         );
         promise.mark_as_handled();
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
     }
     let resolver = v8::PromiseResolver::new(scope).expect("Animation ready resolver");
     let promise = resolver.get_promise(scope);
@@ -542,7 +542,7 @@ fn cancel_finished_promise<'s>(
                 "AbortError",
             );
             resolver.get_promise(scope).mark_as_handled();
-            let _ = resolver.reject(scope, error);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         }
     }
     renew_finished_promise(scope, object);

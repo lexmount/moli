@@ -41,44 +41,30 @@ pub fn build_required_stream_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     builder: v8::FunctionBuilder<'s, v8::Function>,
     role: &'static str,
-) -> StreamOwnerPublication<v8::Local<'s, v8::Function>> {
-    let callback = builder.build(scope);
-    publish_required_stream_value(scope, callback, "callback creation", role)
+) -> js::PendingResult<v8::Local<'s, v8::Function>> {
+    require_internal_stream_value(scope, "callback creation", role, |scope| {
+        builder.build(scope)
+    })
 }
 
-/// Result of publishing required V8 machinery for an internal Streams
-/// operation into its realm owner.
-///
-/// V8 returns an empty `MaybeLocal` when `Worker.terminate()` interrupts the
-/// publication. That is not an allocation failure: the worker lifecycle owner
-/// abandons all realm-local continuations, and in particular must not turn a
-/// terminated transferred-stream worker into a peer-visible stream error.
-/// Generic V8 execution termination is deliberately insufficient here because
-/// the page watchdog can recover and continue using the same realm.
-#[must_use = "Streams publication must distinguish live machinery from realm teardown"]
-pub enum StreamOwnerPublication<T> {
-    Published(T),
-    OwnerTerminating,
-}
-
-impl<T> StreamOwnerPublication<T> {
-    /// Consume a publication at a call boundary that has no later local
-    /// effects. Both outcomes end the operation: the published machinery owns
-    /// continuation in a live realm, while Worker teardown owns abandonment.
-    pub(in crate::streams) fn finish_at_owner_boundary(self) {
-        match self {
-            Self::Published(_) | Self::OwnerTerminating => {}
-        }
-    }
+/// A required write/cancel can itself call JS (for example a size
+/// algorithm). Check its completion before treating a missing promise as a
+/// violated invariant or continuing with the next operation.
+pub(in crate::streams) fn require_stream_operation_promise<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    role: &'static str,
+    operation: impl FnOnce(&mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>>,
+) -> js::PendingResult<v8::Local<'s, v8::Value>> {
+    require_internal_stream_value(scope, "promise creation", role, operation)
 }
 
 /// Build and publish both terminal reactions required by an in-flight Streams
 /// operation as one transaction. Native `Promise::then2` does not invoke either
 /// reaction synchronously. An empty result in a live realm is therefore an
-/// internal machinery failure and must fail fast. Worker termination is an
-/// explicit abandonment outcome owned by realm teardown rather than by the
-/// stream state machine, regardless of whether it interrupts callback creation
-/// or the final `then2()` attachment.
+/// internal machinery failure and must fail fast. Terminating execution is an
+/// explicit abandonment outcome owned by the interrupted turn rather than by
+/// the stream state machine, regardless of whether it interrupts callback
+/// creation or the final `then2()` attachment.
 pub fn publish_required_stream_promise_reactions<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     promise: v8::Local<'s, v8::Promise>,
@@ -87,21 +73,21 @@ pub fn publish_required_stream_promise_reactions<'s>(
     on_rejected: v8::FunctionBuilder<'s, v8::Function>,
     rejection_role: &'static str,
     role: &'static str,
-) -> StreamOwnerPublication<v8::Local<'s, v8::Promise>> {
-    let StreamOwnerPublication::Published(on_fulfilled) =
-        build_required_stream_callback(scope, on_fulfilled, fulfillment_role)
-    else {
-        return StreamOwnerPublication::OwnerTerminating;
-    };
-    let StreamOwnerPublication::Published(on_rejected) =
-        build_required_stream_callback(scope, on_rejected, rejection_role)
-    else {
-        return StreamOwnerPublication::OwnerTerminating;
-    };
-    if let Some(attached) = promise.then2(scope, on_fulfilled, on_rejected) {
-        return StreamOwnerPublication::Published(attached);
-    }
-    publish_required_stream_value(scope, None, "promise reaction attachment", role)
+) -> js::PendingResult<v8::Local<'s, v8::Promise>> {
+    let on_fulfilled = build_required_stream_callback(scope, on_fulfilled, fulfillment_role)?;
+    let on_rejected = build_required_stream_callback(scope, on_rejected, rejection_role)?;
+    let attached = js::then2(scope, promise, on_fulfilled, on_rejected);
+    publish_required_stream_result(scope, attached, "promise reaction attachment", role)
+}
+
+pub(super) fn publish_required_stream_result<'s, T>(
+    scope: &mut v8::PinScope<'s, '_>,
+    result: JsResult<'s, Option<T>>,
+    operation: &'static str,
+    role: &'static str,
+) -> js::PendingResult<T> {
+    let value = js::forward(scope, result)?;
+    publish_required_stream_value(scope, value, operation, role)
 }
 
 pub(in crate::streams::adapter) fn publish_required_stream_value<T>(
@@ -109,21 +95,22 @@ pub(in crate::streams::adapter) fn publish_required_stream_value<T>(
     value: Option<T>,
     operation: &'static str,
     role: &'static str,
-) -> StreamOwnerPublication<T> {
-    match value {
-        Some(value) => StreamOwnerPublication::Published(value),
-        None if streams_owner_terminating(scope) => StreamOwnerPublication::OwnerTerminating,
-        None => fail_internal_stream_operation(operation, role),
-    }
+) -> js::PendingResult<T> {
+    js::check(scope)?;
+    Ok(value.unwrap_or_else(|| fail_internal_stream_operation(operation, role)))
 }
 
+/// Make an invariant assertion only after classifying the whole operation.
+/// Never accept an already flattened Option from a fallible JS call here.
 #[track_caller]
-pub fn require_internal_stream_value<T>(
-    value: Option<T>,
+pub fn require_internal_stream_value<'s, T>(
+    scope: &mut v8::PinScope<'s, '_>,
     operation: &'static str,
     role: &'static str,
-) -> T {
-    value.unwrap_or_else(|| fail_internal_stream_operation(operation, role))
+    build: impl FnOnce(&mut v8::PinScope<'s, '_>) -> Option<T>,
+) -> js::PendingResult<T> {
+    let result = js::capture(scope, build);
+    publish_required_stream_result(scope, result, operation, role)
 }
 
 #[track_caller]
@@ -145,6 +132,34 @@ pub(in crate::streams) fn done_result<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Object> {
     iter_result(scope, v8::undefined(scope).into(), true)
+}
+
+pub(super) fn validate_stream_chunk_size<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    size: v8::Local<'s, v8::Value>,
+) -> JsResult<'s, f64> {
+    let size = match js::capture(scope, |scope| size.to_number(scope))? {
+        Some(size) => size.value(),
+        None => {
+            return Err(JsFailure::Exception(v8::Exception::type_error(
+                scope,
+                v8str(
+                    scope,
+                    "The return value of a queuing strategy's size function could not be converted to a number",
+                ),
+            )));
+        }
+    };
+    if moli_streams::numeric::validate_queue_size(size).is_err() {
+        return Err(JsFailure::Exception(v8::Exception::range_error(
+            scope,
+            v8str(
+                scope,
+                "The return value of a queuing strategy's size function must be a finite, non-NaN, non-negative number",
+            ),
+        )));
+    }
+    Ok(size)
 }
 
 pub fn new_pending_read_promise<'s>(
@@ -190,7 +205,7 @@ pub fn resolve_pending_promise<'s>(
     let Some(resolver) = take_pending_read_promise_resolver(scope, entry) else {
         return;
     };
-    let _ = resolver.resolve(scope, value);
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
 }
 
 pub fn reject_pending_read<'s>(
@@ -201,37 +216,45 @@ pub fn reject_pending_read<'s>(
     let Some(resolver) = take_pending_read_promise_resolver(scope, entry) else {
         return;
     };
-    let _ = resolver.reject(scope, reason);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
 }
 
 pub(in crate::streams::adapter) fn reject_pending_read_after_timeout<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     entry: v8::Local<'s, v8::Object>,
     reason: v8::Local<'s, v8::Value>,
-) -> bool {
+) -> js::PendingResult<bool> {
     if get_private_value(scope, entry, READABLE_STREAM_PENDING_READ_RESOLVER_SLOT).is_none() {
-        return false;
+        return Ok(false);
     }
-    let data = DelayedPendingReadRejectDeclaration::new(entry, reason)
-        .bind(scope)
-        .expect("delayed pending read rejection declaration should bind");
-    let Some(callback) = v8::Function::builder(delayed_pending_read_reject_callback)
-        .data(data.into())
-        .build(scope)
-    else {
-        return false;
-    };
+    let data = require_internal_stream_value(
+        scope,
+        "callback data creation",
+        "delayed read rejection",
+        |scope| {
+            DelayedPendingReadRejectDeclaration::new(entry, reason)
+                .bind(scope)
+                .ok()
+        },
+    )?;
+    let callback = build_required_stream_callback(
+        scope,
+        v8::Function::builder(delayed_pending_read_reject_callback).data(data.into()),
+        "delayed read rejection",
+    )?;
     let global = scope.get_current_context().global(scope);
-    let Some(set_timeout) = global
-        .get(scope, v8str(scope, "setTimeout").into())
-        .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-    else {
-        return false;
+    let set_timeout = js::pending::get(scope, global, v8str(scope, "setTimeout").into())?;
+    let Ok(set_timeout) = v8::Local::<v8::Function>::try_from(set_timeout) else {
+        return Ok(false);
     };
     let delay = v8::Number::new(scope, 0.0);
-    set_timeout
-        .call(scope, global.into(), &[callback.into(), delay.into()])
-        .is_some()
+    js::pending::call(
+        scope,
+        set_timeout,
+        global.into(),
+        &[callback.into(), delay.into()],
+    )?;
+    Ok(true)
 }
 
 fn delayed_pending_read_reject_callback<'s>(
@@ -280,96 +303,48 @@ pub fn suppress_promise_unhandled_rejection<'s>(
     promise.mark_as_handled();
 }
 
-pub(in crate::streams) fn call_named_method<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    name: &str,
-    argv: &[v8::Local<'s, v8::Value>],
-) -> Option<v8::Local<'s, v8::Value>> {
-    let value = object.get(scope, v8_string(scope, name)?.into())?;
-    let function = v8::Local::<v8::Function>::try_from(value).ok()?;
-    function.call(scope, object.into(), argv)
-}
-
 pub(in crate::streams) fn call_named_method_result<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     name: &str,
     argv: &[v8::Local<'s, v8::Value>],
-) -> Result<Option<v8::Local<'s, v8::Value>>, v8::Local<'s, v8::Value>> {
-    let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-    let scope = try_catch.init();
-    let Some(name_key) = v8_string(&scope, name) else {
+) -> JsResult<'s, Option<v8::Local<'s, v8::Value>>> {
+    let Some(key) = v8_string(scope, name) else {
         return Ok(None);
     };
-    let value = match object.get(&scope, name_key.into()) {
-        Some(value) => value,
-        None if scope.has_caught() => {
-            return Err(scope
-                .exception()
-                .unwrap_or_else(|| v8::undefined(&scope).into()));
-        }
-        None => return Ok(None),
+    let Some(value) = js::get(scope, object, key.into())? else {
+        return Ok(None);
     };
     let Ok(function) = v8::Local::<v8::Function>::try_from(value) else {
         return Ok(None);
     };
-    match function.call(&scope, object.into(), argv) {
-        Some(value) => Ok(Some(value)),
-        None if scope.has_caught() => Err(scope
-            .exception()
-            .unwrap_or_else(|| v8::undefined(&scope).into())),
-        None => Ok(None),
-    }
-}
-
-pub(in crate::streams) fn call_function_result<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    function: v8::Local<'s, v8::Function>,
-    receiver: v8::Local<'s, v8::Value>,
-    argv: &[v8::Local<'s, v8::Value>],
-) -> Result<Option<v8::Local<'s, v8::Value>>, v8::Local<'s, v8::Value>> {
-    let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-    let scope = try_catch.init();
-    match function.call(&scope, receiver, argv) {
-        Some(value) => Ok(Some(value)),
-        None if scope.has_caught() => Err(scope
-            .exception()
-            .unwrap_or_else(|| v8::undefined(&scope).into())),
-        None => Ok(None),
-    }
+    js::call(scope, function, object.into(), argv)
 }
 
 pub(in crate::streams) fn resolve_callable_property_result<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     name: &str,
-) -> Result<Option<v8::Local<'s, v8::Function>>, v8::Local<'s, v8::Value>> {
-    let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-    let scope = try_catch.init();
-    let method_name = name;
-    let Some(name) = v8_string(&scope, method_name) else {
+) -> JsResult<'s, Option<v8::Local<'s, v8::Function>>> {
+    let Some(key) = v8_string(scope, name) else {
         return Ok(None);
     };
-    let value = match object.get(&scope, name.into()) {
-        Some(value) => value,
-        None if scope.has_caught() => {
-            return Err(scope
-                .exception()
-                .unwrap_or_else(|| v8::undefined(&scope).into()));
-        }
-        None => return Ok(None),
+    let Some(value) = js::get(scope, object, key.into())? else {
+        return Ok(None);
     };
     if value.is_undefined() {
         return Ok(None);
     }
     let Ok(function) = v8::Local::<v8::Function>::try_from(value) else {
-        let message = match method_name {
+        let message = match name {
             "cancel" => "underlyingSource.cancel must be a function or undefined",
             "pull" => "underlyingSource.pull must be a function or undefined",
             _ => "underlyingSource method must be a function or undefined",
         };
-        return Err(v8::Exception::type_error(&scope, v8str(&scope, message)));
+        return Err(JsFailure::Exception(v8::Exception::type_error(
+            scope,
+            v8str(scope, message),
+        )));
     };
     Ok(Some(function))
 }
@@ -380,20 +355,18 @@ pub(in crate::streams) fn resolved_promise_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    let resolver = v8::PromiseResolver::new(scope)?;
-    let promise = resolver.get_promise(scope);
-    let _ = resolver.resolve(scope, value);
-    Some(promise.into())
+    js::pending::new_promise(scope, Ok(value))
+        .ok()
+        .map(Into::into)
 }
 
 pub fn rejected_promise_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     reason: v8::Local<'s, v8::Value>,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    let resolver = v8::PromiseResolver::new(scope)?;
-    let promise = resolver.get_promise(scope);
-    let _ = resolver.reject(scope, reason);
-    Some(promise.into())
+    js::pending::new_promise(scope, Err(reason))
+        .ok()
+        .map(Into::into)
 }
 
 pub(in crate::streams) fn promise_return_undefined_callback<'s>(
@@ -467,18 +440,55 @@ mod tests {
         assert_eq!(promise.state(), v8::PromiseState::Pending);
 
         let value = v8::Object::new(scope);
-        assert_eq!(adopted.resolve(scope, value.into()), Some(true));
-        scope.perform_microtask_checkpoint();
+        assert_eq!(
+            moli_v8_util::js::pending::resolve(scope, adopted, value.into()),
+            Ok(true)
+        );
+        moli_v8_util::js::pending::checkpoint(scope).unwrap();
         assert_eq!(promise.state(), v8::PromiseState::Fulfilled);
         assert!(promise.result(scope).strict_equals(value.into()));
     }
 
+    fn with_scope(test: impl FnOnce(&mut v8::PinScope<'_, '_>)) {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        test(&mut v8::ContextScope::new(scope, context));
+    }
+
+    #[test]
+    fn required_stream_operation_preserves_termination_and_the_original_exception() {
+        with_scope(|scope| {
+            v8::tc_scope!(let scope, scope);
+            let error = v8::Object::new(scope);
+            let result = require_internal_stream_value::<()>(scope, "creation", "test", |scope| {
+                scope.throw_exception(error.into());
+                None
+            });
+            assert_eq!(result, Err(JsFailure::Exception(())));
+            assert!(scope.exception().unwrap().strict_equals(error.into()));
+            scope.reset();
+            let result = require_internal_stream_value::<()>(scope, "creation", "test", |scope| {
+                js::install_termination_check(scope.get_current_context(), |_| true);
+                None
+            });
+            assert_eq!(result, Err(JsFailure::Terminated));
+            assert!(!scope.has_caught());
+        });
+    }
+
     #[test]
     fn required_internal_stream_value_returns_available_value() {
-        assert_eq!(
-            require_internal_stream_value(Some(7_u8), "callback creation", "test reaction"),
-            7
-        );
+        with_scope(|scope| {
+            assert_eq!(
+                require_internal_stream_value(scope, "callback creation", "test reaction", |_| {
+                    Some(7_u8)
+                }),
+                Ok(7)
+            );
+        });
     }
 
     #[test]
@@ -486,6 +496,108 @@ mod tests {
         expected = "required internal Streams callback creation for `test reaction` must not fail silently"
     )]
     fn required_internal_stream_value_fails_fast_when_missing() {
-        require_internal_stream_value::<()>(None, "callback creation", "test reaction");
+        with_scope(|scope| {
+            let _ = require_internal_stream_value::<()>(
+                scope,
+                "callback creation",
+                "test reaction",
+                |_| None,
+            );
+        });
+    }
+
+    fn javascript_function<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        source: &str,
+    ) -> v8::Local<'s, v8::Function> {
+        let source = v8::String::new(scope, source).unwrap();
+        let script = v8::Script::compile(scope, source, None).unwrap();
+        v8::Local::<v8::Function>::try_from(moli_v8_util::js::pending::run(scope, script).unwrap())
+            .unwrap()
+    }
+
+    #[test]
+    fn interrupted_internal_read_steps_stop_without_a_machinery_failure() {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let step = javascript_function(scope, "(() => { globalThis.ran = true })");
+        let request = new_internal_read_request(scope, step, step, step);
+        let undefined = v8::undefined(scope).into();
+        moli_v8_util::js::install_termination_check(context, |_| true);
+        fulfill_read_request(scope, request, undefined, false);
+        fulfill_read_request(scope, request, undefined, true);
+        error_read_request(scope, request, undefined);
+        moli_v8_util::js::install_termination_check(context, |_| false);
+        let global = context.global(scope);
+        let key = v8str(scope, "ran").into();
+        assert!(global.get(scope, key).unwrap().is_undefined());
+        fulfill_read_request(scope, request, undefined, false);
+        assert!(global.get(scope, key).unwrap().is_true());
+    }
+
+    #[test]
+    fn terminated_reaction_attachment_is_abandoned() {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let promise = v8::PromiseResolver::new(scope)
+            .expect("promise resolver")
+            .get_promise(scope);
+        scope.terminate_execution();
+
+        let publication = publish_required_stream_promise_reactions(
+            scope,
+            promise,
+            v8::Function::builder(promise_return_undefined_callback),
+            "test fulfillment",
+            v8::Function::builder(promise_return_undefined_callback),
+            "test rejection",
+            "test reaction",
+        );
+        assert!(matches!(publication, Err(JsFailure::Terminated)));
+
+        scope.cancel_terminate_execution();
+    }
+
+    #[test]
+    fn terminated_algorithm_call_is_distinct_from_a_missing_method() {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let object = v8::Object::new(scope);
+        let pull = javascript_function(scope, "(function pull() { return 1; })");
+        object
+            .set(scope, v8str(scope, "pull").into(), pull.into())
+            .unwrap();
+        scope.terminate_execution();
+
+        assert!(
+            matches!(
+                call_named_method_result(scope, object, "pull", &[]),
+                Err(JsFailure::Terminated)
+            ),
+            "a terminated call reports its algorithm as failed"
+        );
+
+        scope.cancel_terminate_execution();
+        assert!(matches!(
+            call_named_method_result(scope, object, "absent", &[]),
+            Ok(None)
+        ));
+        assert!(
+            call_named_method_result(scope, object, "pull", &[])
+                .unwrap()
+                .is_some()
+        );
     }
 }

@@ -131,7 +131,7 @@ pub fn headers_for_each_callback<'s>(
             this_arg,
             &[value.into(), name.into(), args.this().into()],
         )
-        .is_none()
+        .is_err()
         {
             return;
         }

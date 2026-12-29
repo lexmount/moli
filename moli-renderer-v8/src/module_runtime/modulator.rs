@@ -590,6 +590,16 @@ impl NativeDocumentModulator {
         self.entry(entry_id).state()
     }
 
+    pub(crate) fn fail_interrupted_evaluation(
+        &mut self,
+        entry_id: ModuleEntryId,
+        error: ModuleLoadError,
+    ) {
+        // The map is indexed by the original request, even after redirects.
+        let key = self.entry(entry_id).key().clone();
+        self.mark_failed(key, error);
+    }
+
     pub(crate) fn mark_failed(
         &mut self,
         key: ModuleMapKey,

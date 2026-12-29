@@ -99,7 +99,7 @@ fn flush_indexed_db_task<'s>(
             }
         }
     }
-    if scope.is_execution_terminating() {
+    if moli_v8_util::js::is_stopping(scope) {
         // The task may have lost V8 execution while invoking script. Cancel its
         // native state without another private-slot read or V8 allocation.
         retire();

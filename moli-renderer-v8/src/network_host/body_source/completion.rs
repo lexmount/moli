@@ -165,11 +165,11 @@ fn complete<'s>(
         set_private_value(scope, data, slot, null);
     }
     if !succeeded {
-        let _ = resolver.reject(scope, result);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, result);
         return;
     }
     if kind == "value" {
-        let _ = resolver.resolve(scope, result);
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, result);
         return;
     }
     let kind = match kind.as_str() {

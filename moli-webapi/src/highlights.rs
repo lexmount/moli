@@ -20,11 +20,12 @@ pub fn build_highlight_runtime_state<'s>(
     let Some(script) = v8::Script::compile(scope, source, None) else {
         return Err(anyhow!("failed to compile Highlight runtime source"));
     };
-    let Some(initializer) = moli_v8_util::with_microtasks_scope(scope, |scope| script.run(scope))
-        .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-    else {
-        return Err(anyhow!("failed to run Highlight runtime source"));
-    };
+    let initializer = moli_v8_util::with_microtasks_scope(scope, |scope| {
+        moli_v8_util::js::pending::run(scope, script)
+    })
+    .map_err(|_| anyhow!("failed to run Highlight runtime source"))?;
+    let initializer = v8::Local::<v8::Function>::try_from(initializer)
+        .map_err(|_| anyhow!("Highlight runtime must return an initializer"))?;
     let Some(iterator_factory) = v8::Function::builder(highlight_iterator_factory_callback)
         .length(3)
         .build(scope)
@@ -51,8 +52,9 @@ pub fn build_highlight_runtime_state<'s>(
     let check_highlight = v8::Function::new(scope, check_registry_highlight)
         .ok_or_else(|| anyhow!("failed to create HighlightRegistry value validator"))?;
     let registry = moli_webapi_declare::web_api_object(scope);
-    let Some(_) = initializer.call(
+    let Ok(_) = moli_v8_util::js::pending::call(
         scope,
+        initializer,
         v8::undefined(scope).into(),
         &[
             iterator_factory.into(),
