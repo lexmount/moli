@@ -13,7 +13,7 @@ pub(crate) use simple_event_target::SimpleObjectEventListenerInspectorSnapshot;
 #[cfg(feature = "devtools")]
 pub(crate) use simple_event_target::simple_event_target_inspector_listener_snapshots;
 pub(crate) use simple_event_target::{
-    ResolvedSimpleEventTarget, dispatch_simple_event_target_event,
+    ResolvedSimpleEventTarget, SimpleEventListenerRegistry, dispatch_simple_event_target_event,
     dispatch_simple_event_target_event_collecting_errors,
     dispatch_simple_event_target_event_with_ancestors,
     dispatch_simple_event_target_event_with_checkpoint, initialize_simple_event_target,

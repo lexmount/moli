@@ -52,12 +52,13 @@ fn event_core_attribute_getter<'s>(
     key: &'static str,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if event_initialized(scope, receiver).is_none() {
+    let state = moli_webapi::events::state::EventState::new(scope, receiver);
+    if state.initialized(scope).is_none() {
         throw_type_error(scope, "Illegal invocation");
         return;
     }
 
-    if let Some(value) = super::wrappers::event_attribute_in_wrapper(scope, receiver, key) {
+    if let Some(value) = super::wrappers::event_attribute_in_wrapper(scope, state, key) {
         rv.set(value);
     }
 }

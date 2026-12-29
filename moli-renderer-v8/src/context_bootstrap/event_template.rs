@@ -421,14 +421,14 @@ struct EventTargetTemplateMethodsDeclaration {
     #[webapi(
         method = "addEventListener",
         length = 2,
-        callback = window_host::event_target_add_event_listener_callback
+        resolved_callback = window_host::event_target_add_event_listener_callback
     )]
     add_event_listener: (),
 
     #[webapi(
         method = "removeEventListener",
         length = 2,
-        callback = window_host::event_target_remove_event_listener_callback
+        resolved_callback = window_host::event_target_remove_event_listener_callback
     )]
     remove_event_listener: (),
 
