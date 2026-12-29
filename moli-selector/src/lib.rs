@@ -930,6 +930,7 @@ mod tests {
             "::cue",
             "::cue(.item, b)",
             "::target-text",
+            "#target::-WeBkIt-something-invalid",
             "::before::marker",
             "::after::marker",
         ] {
@@ -1012,6 +1013,7 @@ mod tests {
             "#target, div::after",
             "::part(label):hover, #target, ::slotted(div)",
             "::before, :is(#target, .other), div::after",
+            "#target::-webkit-something-invalid, #target",
             "div::first-line, #target, #target",
         ] {
             assert_eq!(
