@@ -1115,6 +1115,112 @@ fn select_picker_commits_once_and_handles_escape_before_dialog() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn base_select_listbox_has_one_tab_stop_and_activates_only_on_request() {
+    let mut vm = new_rendered_test_vm(
+        "https://listbox.test/",
+        r#"<!doctype html><style>select { appearance: base-select }</style>
+        <button id=before></button><select multiple>
+        <option id=a>A</option><optgroup disabled><option selected>B</option></optgroup>
+        <option id=c selected>C</option><option hidden>D</option><option id=e>E</option>
+        </select><select multiple disabled><option>Disabled</option></select><button id=after></button>"#,
+    );
+    vm.eval(
+        r#"
+        const list = document.querySelector('select');
+        const events = [];
+        for (const name of ['input', 'change'])
+            list.addEventListener(name, () => events.push(name + list.selectedOptions.length));
+        before.focus();
+        list.focus();
+        list.options[1].focus();
+    "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("document.activeElement.id").unwrap(), "before");
+    for (key, modifiers, target, selected) in [
+        ("Tab", 0, "c", "BC"),
+        ("ArrowDown", 0, "e", "BC"),
+        ("ArrowDown", 0, "e", "BC"),
+        ("Tab", 0, "after", "BC"),
+        ("Tab", 8, "c", "BC"),
+        ("ArrowUp", 0, "a", "BC"),
+        (" ", 0, "a", "ABC"),
+        ("Enter", 0, "a", "BC"),
+        ("Tab", 8, "before", "BC"),
+    ] {
+        vm.dispatch_key_event("keydown", key, key, "", modifiers, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("document.activeElement.id").unwrap(),
+            target,
+            "{key}"
+        );
+        assert_eq!(
+            vm.eval("Array.from(list.selectedOptions, o => o.value).join('')")
+                .unwrap(),
+            selected,
+            "{key}"
+        );
+    }
+    assert_eq!(
+        vm.eval("events.join(',')").unwrap(),
+        "input3,change3,input2,change2"
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn base_select_listbox_type_ahead_moves_focus_and_single_selection_can_be_cleared() {
+    let mut vm = new_rendered_test_vm(
+        "https://listbox.test/",
+        r#"<!doctype html><select size=4 style="appearance:base-select">
+        <option id=one selected>one<option disabled>ten<option id=two>two<option id=three>three<option id=hat>hat</select>"#,
+    );
+    vm.eval(
+        r#"
+        const list = document.querySelector('select');
+        one.focus();
+        one.click();
+        list.addEventListener('keypress', e => e.preventDefault(), {once:true});
+    "#,
+    )
+    .unwrap();
+    for (key, target) in [("t", "one"), ("t", "two"), ("h", "three")] {
+        vm.dispatch_key_event("keydown", key, "", key, 0, false, true)
+            .unwrap();
+        assert_eq!(vm.eval("document.activeElement.id").unwrap(), target);
+        assert_eq!(vm.eval("list.value").unwrap(), "one");
+    }
+    vm.eval("list.addEventListener('keydown', e => e.preventDefault(), {once:true})")
+        .unwrap();
+    for (key, target, value) in [
+        ("Home", "three", "one"),
+        (" ", "three", "three"),
+        ("Enter", "three", ""),
+        ("End", "hat", ""),
+        ("Home", "one", ""),
+    ] {
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("document.activeElement.id").unwrap(), target);
+        assert_eq!(vm.eval("list.value").unwrap(), value);
+    }
+    vm.eval("two.addEventListener('focus', () => one.focus())")
+        .unwrap();
+    for (key, target) in [("t", "one"), ("h", "hat")] {
+        vm.dispatch_key_event("keydown", key, "", key, 0, false, true)
+            .unwrap();
+        assert_eq!(vm.eval("document.activeElement.id").unwrap(), target);
+    }
+    assert_eq!(
+        vm.eval("list.size = 1; list.focus(); document.activeElement === list")
+            .unwrap(),
+        "true"
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn select_closed_navigation_follows_writing_mode_and_respects_keydown() {
     let mut vm = new_rendered_test_vm(
         "https://select-navigation.test/",

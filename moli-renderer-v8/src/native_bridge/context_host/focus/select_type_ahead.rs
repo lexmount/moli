@@ -1,4 +1,5 @@
 use super::{DomHandle, PageScriptHost};
+use crate::native_bridge::element::{is_focusable, update_focus};
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
@@ -44,7 +45,12 @@ impl PageScriptHost {
         }
         let (document, focused) = self.focused_document_and_element();
         let key: String = folded(text).collect();
-        if focused != Some(select) || key.is_empty() {
+        let focused = focused?;
+        let in_listbox = focused != select;
+        if key.is_empty()
+            || (in_listbox
+                && self.dom_host().option_nearest_ancestor_select(focused) != Some(select))
+        {
             return None;
         }
         let state = self.document_focus_changes.get_mut(&document)?;
@@ -54,10 +60,15 @@ impl PageScriptHost {
 
         let host = self.dom_host();
         let options = host.select_option_elements(select);
-        let start = host
-            .select_selected_option_elements(select)
-            .first()
-            .and_then(|current| options.iter().position(|id| id == current))
+        let current = if in_listbox {
+            Some(focused)
+        } else {
+            host.select_selected_option_elements(select)
+                .first()
+                .copied()
+        };
+        let start = current
+            .and_then(|current| options.iter().position(|&id| id == current))
             .map_or(0, |index| index + usize::from(cycle));
         let (before, after) = options.split_at(start);
         after.iter().chain(before).copied().find(|&id| {
@@ -76,7 +87,31 @@ impl PageScriptHost {
                 );
             let mut label = folded(label.trim_start());
             prefix.chars().all(|ch| label.next() == Some(ch))
+                && (!in_listbox || is_focusable(self, id))
         })
+    }
+
+    pub(crate) fn focus_select_type_ahead_match(
+        scope: &mut v8::PinScope<'_, '_>,
+        runtime_ptr: *mut PageScriptHost,
+        option: DomHandle,
+    ) {
+        // Focus changes normally end a search. Carry the prefix through this
+        // move only if a focus listener did not redirect focus or start a search.
+        let runtime = unsafe { &mut *runtime_ptr };
+        let (document, _) = runtime.focused_document_and_element();
+        let search = runtime
+            .document_focus_changes
+            .get_mut(&document)
+            .and_then(|state| state.select_type_ahead.take());
+        update_focus(scope, runtime_ptr, Some(option));
+        let runtime = unsafe { &mut *runtime_ptr };
+        if runtime.focused_document_and_element() == (document, Some(option))
+            && let Some(state) = runtime.document_focus_changes.get_mut(&document)
+            && state.select_type_ahead.is_none()
+        {
+            state.select_type_ahead = search;
+        }
     }
 }
 

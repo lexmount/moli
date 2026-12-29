@@ -1490,9 +1490,11 @@ fn perform_option_click_default_action(
         return false;
     };
     let is_multiple = select.has_attribute("multiple");
-    // A plain mouse click in a list box replaces the whole selection,
-    // even if the clicked option was already one of the selected options.
+    // A plain mouse click replaces the selection in a native multiple
+    // listbox, but toggles only the clicked option with base appearance.
+    let customizable = runtime.is_base_select_listbox(select_handle);
     let replace_selection = is_multiple
+        && !customizable
         && button == 0
         && modifiers == 0
         && matches!(
@@ -1508,13 +1510,17 @@ fn perform_option_click_default_action(
         if source.is_trusted() && runtime.dom_host().open_select_picker() == Some(select_handle) {
             runtime.hide_select_picker();
         }
+        let was_selected = runtime
+            .dom_host()
+            .dom()
+            .element(handle)
+            .is_some_and(Element::selected);
         let changed = if is_multiple && !replace_selection {
-            let was_selected = runtime
-                .dom_host()
-                .dom()
-                .element(handle)
-                .is_some_and(Element::selected);
             runtime.set_selected_state(scope, runtime_ptr, handle, !was_selected)
+        } else if customizable && was_selected && matches!(source, ClickEventSource::UserAgent) {
+            // Space and Enter can clear a single listbox. Picking the same
+            // option with a pointer leaves it selected.
+            runtime.apply_select_option_states(scope, runtime_ptr, select_handle, [(handle, false)])
         } else {
             runtime.pick_select_option(scope, runtime_ptr, select_handle, handle)
         };

@@ -65,7 +65,7 @@ pub(crate) fn contenteditable_editing_host(
         .contenteditable_editing_host(handle)
 }
 
-pub(super) fn is_focusable(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+pub(crate) fn is_focusable(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     let dom = runtime.dom_host().dom();
     if !dom.node(handle).is_some_and(Node::is_connected)
         || is_disabled_form_control(runtime, handle)
@@ -76,7 +76,40 @@ pub(super) fn is_focusable(runtime: &PageScriptHost, handle: DomHandle) -> bool 
     if support == FocusSupport::Blocked || !focus_target_is_available(runtime, handle) {
         return false;
     }
+    if dom.is_html_element_named(handle, "select") && runtime.is_base_select_listbox(handle) {
+        return false;
+    }
+    if let Some(select) = runtime.base_select_listbox_for_option(handle) {
+        return !is_disabled_form_control(runtime, select);
+    }
     support == FocusSupport::Supported || element_is_scrollable(runtime, handle)
+}
+
+// A customizable listbox contributes one Tab stop at the select's position.
+// Use the active option when leaving, even if navigation moved off the selection.
+fn listbox_tab_stop(
+    runtime: &PageScriptHost,
+    select: DomHandle,
+    active: Option<DomHandle>,
+) -> Option<DomHandle> {
+    let host = runtime.dom_host();
+    if is_disabled_form_control(runtime, select) {
+        return None;
+    }
+    if let Some(option) = active
+        && host.option_nearest_ancestor_select(option) == Some(select)
+    {
+        return Some(option);
+    }
+    let available = |&option: &DomHandle| is_focusable(runtime, option);
+    host.select_selected_option_elements(select)
+        .into_iter()
+        .find(available)
+        .or_else(|| {
+            host.select_option_elements(select)
+                .into_iter()
+                .find(available)
+        })
 }
 
 fn svg_element_is_non_renderable(element: &Element) -> bool {
@@ -1466,6 +1499,20 @@ fn collect_focus_subtree(
     };
     if element.has_attribute("focusgroup") {
         traversal.groups.push(handle);
+    }
+
+    if element.is_html_select() && runtime.is_base_select_listbox(handle) {
+        if let Some(index) = focus_scope_tab_index(runtime, handle)
+            && let Some(option) = listbox_tab_stop(runtime, handle, traversal.active)
+        {
+            push_focus_entry_with_tab_index(
+                index,
+                vec![FocusTarget::Element(option)],
+                entries,
+                order,
+            );
+        }
+        return;
     }
 
     if element.is_html_element("details") {

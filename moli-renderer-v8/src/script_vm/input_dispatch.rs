@@ -65,12 +65,13 @@ use crate::native_bridge::element::{
     construct_touch_event_with_points, construct_wheel_event_for_target,
     contenteditable_editing_host, dispatch_click_event, dispatch_public_event,
     dispatch_selectstart, drag_start_frame_input_surface_hit_test, draggable_source_at_point,
-    input_surface_hit_test, is_disabled_form_control, light_dismiss_dialogs_for_pointer_event,
-    light_dismiss_popovers_for_pointer_event, observable_caret_position, observable_input_hit_test,
-    perform_auxiliary_link_default_action, perform_clipboard_key_default_action,
-    perform_drop_default_action, perform_implicit_submission_from_control,
-    perform_latched_wheel_scroll_default_action, perform_mouse_focus_default_action,
-    perform_number_input_step, perform_scrollbar_scroll_default_action, perform_text_input,
+    input_surface_hit_test, is_disabled_form_control, is_focusable,
+    light_dismiss_dialogs_for_pointer_event, light_dismiss_popovers_for_pointer_event,
+    observable_caret_position, observable_input_hit_test, perform_auxiliary_link_default_action,
+    perform_clipboard_key_default_action, perform_drop_default_action,
+    perform_implicit_submission_from_control, perform_latched_wheel_scroll_default_action,
+    perform_mouse_focus_default_action, perform_number_input_step,
+    perform_scrollbar_scroll_default_action, perform_text_input,
     perform_wheel_scroll_default_action, replace_contenteditable_selection,
     replace_text_control_selection, update_focus,
 };
@@ -640,10 +641,10 @@ fn select_navigation_target(
     select: DomHandle,
     highlighted: Option<DomHandle>,
     navigation: SelectNavigation,
+    enabled: impl Fn(&DomHandle) -> bool,
 ) -> Option<DomHandle> {
     let host = runtime.dom_host();
     let options = host.select_option_elements(select);
-    let enabled = |option: &DomHandle| !option_is_disabled(runtime, *option);
     match navigation {
         SelectNavigation::First => return options.into_iter().find(enabled),
         SelectNavigation::Last => return options.into_iter().rev().find(enabled),
@@ -698,6 +699,18 @@ fn select_keydown(
             return true;
         }
         select
+    } else if let Some(select) = runtime.base_select_listbox_for_option(handle) {
+        if modifiers != InputModifiers::NONE
+            || runtime.active_element_handle() != Some(handle)
+            || !is_focusable(runtime, handle)
+        {
+            return false;
+        }
+        if is_space_key(key) || key == "enter" {
+            activate_handle_via_keyboard(scope, runtime_ptr, handle, modifiers.bits());
+            return true;
+        }
+        select
     } else {
         let Some(element) = runtime.dom_host().element(handle) else {
             return false;
@@ -742,9 +755,25 @@ fn select_keydown(
         }
         _ => return false,
     };
-    let highlighted = runtime.dom_host().select_picker_highlight();
-    if let Some(option) = select_navigation_target(runtime, select, highlighted, navigation) {
-        if picker.is_some() {
+    let option_focused = picker.is_none() && select != handle;
+    let highlighted = if option_focused {
+        Some(handle)
+    } else {
+        runtime.dom_host().select_picker_highlight()
+    };
+    let enabled = |&option: &DomHandle| {
+        if option_focused {
+            is_focusable(runtime, option)
+        } else {
+            !option_is_disabled(runtime, option)
+        }
+    };
+    if let Some(option) =
+        select_navigation_target(runtime, select, highlighted, navigation, enabled)
+    {
+        if option_focused {
+            update_focus(scope, runtime_ptr, Some(option));
+        } else if picker.is_some() {
             runtime.dom_host().highlight_select_picker_option(option);
         } else {
             pick_select_option_from_keyboard(scope, runtime_ptr, select, option);
@@ -4367,15 +4396,21 @@ impl ScriptVm {
                 {
                     return Ok(input_dispatch_outcome(true));
                 }
-                if target.is_select
-                    && !alt
-                    && !ctrl
-                    && !meta
-                    && !is_disabled_form_control(runtime, handle)
-                    && let Some(option) = runtime.select_type_ahead_target(handle, text)
-                {
-                    pick_select_option_from_keyboard(scope, runtime_ptr, handle, option);
-                    return Ok(input_dispatch_outcome(true));
+                if !alt && !ctrl && !meta {
+                    if target.is_select
+                        && !is_disabled_form_control(runtime, handle)
+                        && let Some(option) = runtime.select_type_ahead_target(handle, text)
+                    {
+                        pick_select_option_from_keyboard(scope, runtime_ptr, handle, option);
+                        return Ok(input_dispatch_outcome(true));
+                    }
+                    if let Some(select) = runtime.base_select_listbox_for_option(handle)
+                        && is_focusable(runtime, handle)
+                        && let Some(option) = runtime.select_type_ahead_target(select, text)
+                    {
+                        PageScriptHost::focus_select_type_ahead_match(scope, runtime_ptr, option);
+                        return Ok(input_dispatch_outcome(true));
+                    }
                 }
                 if target.is_text_control || editing_host_for_input(runtime, handle).is_some() {
                     return Ok(input_dispatch_outcome(perform_text_input(
