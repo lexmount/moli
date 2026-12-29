@@ -113,7 +113,7 @@ pub struct LayoutUsedSize {
     pub block_size: f32,
 }
 
-/// Physical insets of a positioned margin box in unzoomed CSS pixels.
+/// Physical distances between corresponding box edges in unzoomed CSS pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayoutUsedInsets {
     pub left: f32,
