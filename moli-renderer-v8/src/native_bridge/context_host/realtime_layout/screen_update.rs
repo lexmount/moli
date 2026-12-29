@@ -200,6 +200,7 @@ impl PageScriptHost {
         reason: LayoutFlushReason,
     ) -> Result<(), LayoutError> {
         let _active = ActiveLayoutPass::enter(&self.layout_pass_active)?;
+        let request_started = moli_trace::cpu_profile_enabled().then(Instant::now);
         let state = self
             .realtime_layout_state
             .as_ref()
@@ -224,7 +225,7 @@ impl PageScriptHost {
         // A later paint can use the accepted numeric result after projection.
         let request =
             screen_pass_request(context.viewport, reason, true).with_retained_layout_world();
-        let measured = self.with_font_services(document, |services| {
+        let mut measured = self.with_font_services(document, |services| {
             measure_screen_document_layout(self, root, services, request, &mut feedback, retained)
         })?;
         if !self.screen_source_matches(state, context, &[input]) {
@@ -239,6 +240,11 @@ impl PageScriptHost {
         let mut feedback = feedback.commit();
         if let Some(coverage) = feedback.documents.get_mut(&document).and_then(Option::take) {
             self.style_engine.publish_screen_styles(document, coverage);
+        }
+        if let Some(started) = request_started {
+            measured.defer_publication(started);
+            tracing::info!(target: "moli_cpu_profile", stage = "screen_measured", ?document,
+                measurement = measured.measurement_id(), work_us = started.elapsed().as_micros());
         }
         let mut layout = self.document_layout_state.borrow_mut();
         layout
@@ -415,6 +421,7 @@ impl PageScriptHost {
         reason: LayoutFlushReason,
         mut path: Option<SmallVec<[DomHandle; 4]>>,
     ) -> Result<(), LayoutError> {
+        let start = Instant::now();
         let _active = ActiveLayoutPass::enter(&self.layout_pass_active)?;
         let _animation_time = self
             .common
@@ -448,7 +455,10 @@ impl PageScriptHost {
             }
             return Ok(());
         }
-        let start = Instant::now();
+        let profile = moli_trace::cpu_profile_enabled();
+        let mut deferred = None;
+        let mut measurement = 0;
+        let mut child_work = std::time::Duration::ZERO;
         let retain_paint = state.has_screen_paint_consumers();
         let mut update = ScreenUpdate {
             visible: path.is_none().then(HashSet::new),
@@ -520,6 +530,12 @@ impl PageScriptHost {
                 } else {
                     request
                 };
+                if frame.is_none() {
+                    deferred = measured
+                        .as_ref()
+                        .and_then(MeasuredLayoutPass::deferred_interval);
+                }
+                let document_start = profile.then(Instant::now);
                 #[cfg(test)]
                 let resumed_layout = measured.is_some();
                 let mut pass = self.with_font_services(document, |services| {
@@ -538,6 +554,19 @@ impl PageScriptHost {
                     state
                         .main_numeric_solves
                         .set(state.main_numeric_solves.get() + 1);
+                }
+                if let Some(t) = document_start {
+                    let elapsed = t.elapsed();
+                    if frame.is_none() {
+                        measurement = pass.measurement_id();
+                    } else {
+                        child_work += elapsed;
+                    }
+                    tracing::info!(target: "moli_cpu_profile", stage = "screen_document",
+                        ?document, depth, measurement = pass.measurement_id(),
+                        revision = self.layout_snapshot_cache_publishes.get().saturating_add(1),
+                        resumed = frame.is_none() && deferred.is_some(),
+                        work_us = elapsed.as_micros());
                 }
                 update.metrics.get_or_insert(pass.metrics());
                 if frame.is_some() {
@@ -648,7 +677,23 @@ impl PageScriptHost {
                 update.inputs.iter().map(|input| input.document).collect();
         }
         let metrics = update.metrics;
+        let publication = profile.then(Instant::now);
         self.publish_screen_update(state, context, update, feedback, retain_paint)?;
+        if let Some(publish) = publication
+            && metrics.is_some()
+        {
+            let now = Instant::now();
+            let wall = now.duration_since(deferred.map_or(start, |(request, _)| request));
+            let wait = deferred.map_or(std::time::Duration::ZERO, |(_, end)| {
+                start.saturating_duration_since(end)
+            });
+            tracing::info!(target: "moli_cpu_profile", stage = "screen_publication",
+                document = ?context.document, measurement,
+                revision = self.layout_snapshot_cache_publishes.get(),
+                wall_us = wall.as_micros(), work_us = wall.saturating_sub(wait).as_micros(),
+                wait_us = wait.as_micros(), screen_update_us = now.duration_since(start).as_micros(),
+                child_work_us = child_work.as_micros(), commit_us = now.duration_since(publish).as_micros());
+        }
         if let Some(metrics) = metrics {
             self.record_layout_pass(metrics);
         }
@@ -735,6 +780,7 @@ impl PageScriptHost {
         feedback: LayoutPassFeedback<'_>,
         retain_paint: bool,
     ) -> Result<(), LayoutError> {
+        let validating = moli_trace::cpu_profile_enabled().then(Instant::now);
         let complete = update.visible.is_some();
         let is_retired = |document| {
             update.visible.as_ref().map_or_else(
@@ -816,6 +862,13 @@ impl PageScriptHost {
                 );
             }
             retention.validate()?;
+            if validating.is_some() {
+                tracing::info!(target: "moli_cpu_profile", stage = "screen_retention",
+                    document = ?context.document,
+                    revision = self.layout_snapshot_cache_publishes.get().saturating_add(1),
+                    boxes = retention.box_count, fragments = retention.fragment_count,
+                    estimated_geometry_bytes = retention.estimated_geometry_bytes);
+            }
             #[cfg(all(test, feature = "devtools"))]
             if update.fragments.is_some() && state.reject_fragment_update.replace(false) {
                 return Err(screen_source_changed());
@@ -835,6 +888,7 @@ impl PageScriptHost {
                 update.images = pending;
             }
         }
+        let validated = validating.map(|_| Instant::now());
         let mut scroll_changed = false;
         let mut published = SmallVec::<[DomHandle; 4]>::new();
         {
@@ -894,9 +948,11 @@ impl PageScriptHost {
             }
         }
         if changes_geometry {
+            let committed = validated.map(|_| Instant::now());
             for document in published {
                 self.clamp_screen_scroll_positions(document);
             }
+            let clamped = committed.map(|_| Instant::now());
             // Removing a rootless or hidden Document can also remove existing
             // cross-frame geometry, even when the parent did not need solving.
             self.finish_layout_geometry_publication(
@@ -905,6 +961,16 @@ impl PageScriptHost {
                 update.metrics,
                 update.frame_placements_changed || retired_geometry || scroll_changed,
             );
+            if let (Some(t), Some(v), Some(c), Some(s)) =
+                (validating, validated, committed, clamped)
+            {
+                tracing::info!(target: "moli_cpu_profile", stage = "screen_commit",
+                    document = ?context.document, revision = self.layout_snapshot_cache_publishes.get(),
+                    validate_us = v.duration_since(t).as_micros(),
+                    apply_us = c.duration_since(v).as_micros(),
+                    clamp_us = s.duration_since(c).as_micros(),
+                    frame_publication_us = s.elapsed().as_micros());
+            }
             state
                 .css_images_need_preparation
                 .set(!update.images.is_empty());

@@ -97,6 +97,7 @@ fn document_resize_patches_geometry_without_a_numeric_boundary() {
                 Err(patch) => {
                     assert_ne!(index, 2);
                     assert!(patch.projected_boxes() <= 5);
+                    patch.check_coverage(&tree, &full.tree);
                     patch.commit(&mut tree).unwrap()
                 }
             };

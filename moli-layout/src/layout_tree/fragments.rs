@@ -108,6 +108,10 @@ impl FragmentEdit {
         self.replacements.push((slot, items.into_boxed_slice()));
     }
 
+    pub(crate) fn replacement_len(&self) -> usize {
+        self.replacements.iter().map(|(_, run)| run.len()).sum()
+    }
+
     pub(crate) fn growth(&self, old: &LayoutFragments, tail: &LayoutFragments) -> isize {
         let owners = old.owners.as_ref().unwrap();
         let suffix = tail.owners.as_ref().unwrap();

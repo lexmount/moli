@@ -2,7 +2,7 @@
 //! The live tree remains readable until the renderer accepts the entire update.
 use std::sync::Arc;
 
-use super::*;
+use super::{changes::Changes, *};
 use crate::{LayoutCssImageReference, LayoutTreeRetentionMetrics, layout_tree::FragmentEdit};
 
 pub(crate) struct ScopedOutput {
@@ -51,9 +51,18 @@ pub(super) struct FragmentPatch {
     pub(super) geometry: local::PlacementEdit,
     rects: Vec<(LayoutFragmentId, LayoutRect)>,
     clip_rects: Vec<(LayoutClipChainId, LayoutRect)>,
+    // Parallel to the sorted, generation-validated candidate records.
+    changes: Vec<Changes>,
 }
 
 impl FragmentPatch {
+    pub(super) fn writes(&self) -> (usize, usize) {
+        (
+            self.fragments.replacement_len() + self.rects.len(),
+            self.clip_rects.len(),
+        )
+    }
+
     pub(super) fn retained_fragments(&self) -> usize {
         self.fragments.retained
     }
@@ -93,7 +102,9 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         previous: &FrozenLayoutTree<N>,
         output: &mut ScopedOutput,
         svg_demand: crate::InlineSvgDemand<'_, N>,
+        stats: &mut PublicationProfile,
     ) -> Option<(Self, FragmentPatch)> {
+        stats.reason = "identity";
         let old = &mut output.prior.paint_metadata;
         let prefix = output.prefix;
         let index = old.index.as_deref_mut()?;
@@ -105,6 +116,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         {
             return None;
         }
+        stats.reason = "paint_order";
         let prefix =
             output
                 .order
@@ -114,7 +126,9 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         {
             return None;
         }
+        stats.reason = "viewports";
         let svg = world.stage_svg_viewports(previous, svg_demand)?;
+        stats.reason = "ownership";
         if index.last_clip.is_some_and(|i| i >= prefix) {
             return None;
         }
@@ -158,6 +172,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                 return None;
             }
         }
+        stats.reason = "placements";
         let mut projection = Self::allocate(world, viewport, true);
         let geometry = projection.stage_records(
             previous,
@@ -167,6 +182,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             prefix,
             &output.affected,
             output.record_limit,
+            stats,
         )?;
         let mut patch = FragmentPatch {
             prior: prior.clone(),
@@ -180,12 +196,17 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             geometry,
             rects: Vec::new(),
             clip_rects: Vec::new(),
+            changes: Vec::new(),
         };
         let meta = &mut output.prior.paint_metadata.boxes;
         meta.truncate(prefix);
         meta.reserve_exact(world.len() - prefix);
         meta.resize_with(world.len(), Default::default);
-        projection.stage_clips(previous, meta, Some(&mut patch.clip_rects))?;
+        stats.reason = "clips";
+        let clips = projection.stage_clips(previous, meta, Some(&mut patch.clip_rects));
+        stats.staged_clips = patch.clip_rects.len();
+        clips?;
+        stats.reason = "fragments";
         projection.paint_metadata = std::mem::take(&mut output.prior.paint_metadata);
         for (control, old) in projection
             .scrollbar_controls
@@ -194,11 +215,42 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         {
             control.paint_order = old.paint_order;
         }
+        let scroll = previous.scroll_projection.as_deref()?;
+        if stats.enabled || cfg!(test) {
+            patch.changes = projection
+                .boxes
+                .iter()
+                .enumerate()
+                .map(|(slot, b)| {
+                    let i = b.id.index();
+                    if i >= prefix {
+                        let mut delta = Changes::default();
+                        delta.add(Changes::STRUCTURE | Changes::FRAGMENTS);
+                        return delta;
+                    }
+                    let moved = scroll.placements[i] != patch.geometry.placements[slot]
+                        || scroll
+                            .layout_origins
+                            .get(i)
+                            .is_some_and(|&origin| origin != patch.geometry.origins[slot]);
+                    Changes::between(&previous.boxes[i], b, moved)
+                })
+                .collect();
+        }
         for i in changed_owners {
             let mut metadata = std::mem::take(&mut projection.paint_metadata.boxes[i]);
             projection.paint_metadata.boxes[i].content_clip = metadata.content_clip;
-            if !projection.matches_owner(previous, &mut metadata, i, &mut patch) {
+            let rects = patch.rects.len();
+            let matches = projection.matches_owner(previous, &mut metadata, i, &mut patch);
+            stats.staged_fragments = projection.fragments.len();
+            stats.staged_rects = patch.rects.len();
+            if !matches {
                 return None;
+            }
+            if !patch.changes.is_empty()
+                && (patch.rects.len() != rects || patch.registrations.contains_key(&i))
+            {
+                patch.changes[projection.record_slot(i)].add(Changes::FRAGMENTS);
             }
             projection.paint_metadata.boxes[i] = metadata;
         }
@@ -207,6 +259,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         for i in prefix..world.len() {
             projection.build_box_fragments(i);
         }
+        stats.staged_fragments += projection.fragments.len();
         if projection.fragments.iter().any(|f| !tail_target(f, prefix)) {
             return None;
         }
@@ -221,6 +274,15 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             return None;
         }
         projection.offset_tail(&patch);
+        if stats.enabled {
+            let count = |flag| patch.changes.iter().filter(|c| c.has(flag)).count();
+            tracing::info!(target: "moli_cpu_profile", stage = "layout_changes",
+                candidates = patch.changes.len(), model = count(Changes::MODEL),
+                placement = count(Changes::PLACEMENT), scroll = count(Changes::SCROLL),
+                hit = count(Changes::HIT), structure = count(Changes::STRUCTURE),
+                fragments = count(Changes::FRAGMENTS), unchanged = patch.changes.len() - count(u8::MAX));
+        }
+        stats.reason = "accepted";
         Some((projection, patch))
     }
 
@@ -452,6 +514,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
 /// A screen solve can leave the unchanged fragment prefix in the current
 /// publication. Keep the candidate private until all of its IDs are usable.
 pub struct ScreenLayoutPass<N: Copy + Debug + Eq + Hash> {
+    measurement: u64,
     pass: LayoutPassResult<N>,
     pending: Option<FragmentPatch>,
 }
@@ -462,8 +525,19 @@ pub struct ScreenLayoutUpdate<N: Copy + Debug + Eq + Hash> {
 }
 
 impl<N: Copy + Debug + Eq + Hash> ScreenLayoutPass<N> {
-    pub(super) fn new(pass: LayoutPassResult<N>, pending: Option<FragmentPatch>) -> Self {
-        Self { pass, pending }
+    pub(super) fn new(
+        pass: LayoutPassResult<N>,
+        pending: Option<FragmentPatch>,
+        measurement: u64,
+    ) -> Self {
+        Self {
+            pass,
+            pending,
+            measurement,
+        }
+    }
+    pub fn measurement_id(&self) -> u64 {
+        self.measurement
     }
     pub fn metrics(&self) -> LayoutPassMetrics {
         self.pass.metrics
@@ -503,6 +577,79 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
     #[cfg(test)]
     pub(crate) fn projected_boxes(&self) -> usize {
         self.pass.tree.boxes.len()
+    }
+
+    /// Test oracle for an unchanged topology. Full traversal is deliberately
+    /// confined to tests. Local IDs in replaced paragraph runs can differ.
+    #[cfg(test)]
+    pub(crate) fn check_coverage(&self, old: &FrozenLayoutTree<N>, full: &FrozenLayoutTree<N>) {
+        assert_eq!(old.boxes.len(), full.boxes.len());
+        // Compare runs once per owner, including model values rather than
+        // publication-local slots. A full scan per owner would be quadratic.
+        let runs = |tree: &FrozenLayoutTree<N>| {
+            let mut grouped = vec![Vec::new(); tree.boxes.len() + 1];
+            for f in tree.fragments.iter() {
+                let model = f
+                    .inline_box_model
+                    .map(|slot| tree.inline_box_models[slot.get() as usize - 1]);
+                grouped[f.coordinate_space.index()].push((
+                    f.kind.clone(),
+                    f.rect,
+                    f.paint_order,
+                    f.clip_chain,
+                    model,
+                ));
+            }
+            grouped
+        };
+        let before_runs = runs(old);
+        let after_runs = runs(full);
+        for (i, (before, after)) in old.boxes.iter().zip(&full.boxes).enumerate() {
+            let found = self
+                .pass
+                .boxes
+                .binary_search_by_key(&i, |b| b.id.index())
+                .ok()
+                .map_or_else(Changes::default, |slot| self.patch.changes[slot]);
+            let mut expected = after.clone();
+            expected.geometry.fragments.clear();
+            expected.svg_layout = None;
+            // Compare the semantics of grid allocations and the resolved
+            // scroll mapping. A fresh tree can store an equivalent mapping
+            // without the previous publication's lazy scroll adjustment.
+            if before.resolved_grid_tracks == expected.resolved_grid_tracks {
+                expected.resolved_grid_tracks = before.resolved_grid_tracks.clone();
+            }
+            if old.coordinate_space(before.geometry.coordinate_space)
+                == full.coordinate_space(after.geometry.coordinate_space)
+            {
+                expected.coordinate_space = before.coordinate_space;
+            }
+            let delta = Changes::between(before, &expected, false);
+            assert!(
+                found.has(Changes::MODEL) == delta.has(Changes::MODEL)
+                    || (found.has(Changes::MODEL) && before.resolved_grid_tracks.is_some()),
+                "model {i}"
+            );
+            assert_eq!(
+                found.has(Changes::SCROLL),
+                delta.has(Changes::SCROLL),
+                "scroll {i}"
+            );
+            assert_eq!(found.has(Changes::HIT), delta.has(Changes::HIT), "hit {i}");
+            assert_eq!(
+                found.has(Changes::STRUCTURE),
+                delta.has(Changes::STRUCTURE),
+                "structure {i}"
+            );
+            assert!(
+                !delta.has(Changes::PLACEMENT) || found.has(Changes::PLACEMENT),
+                "placement {i}"
+            );
+            if before_runs[i + 1] != after_runs[i + 1] {
+                assert!(found.has(Changes::FRAGMENTS), "missing fragment owner {i}");
+            }
+        }
     }
 
     /// Child layout precedes the atomic commit of all affected Documents.
