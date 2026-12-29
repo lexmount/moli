@@ -96,6 +96,10 @@ impl PageScriptHost {
         else {
             return;
         };
+        if self.layout_policy().is_realtime() {
+            self.request_realtime_rendering_opportunity();
+            return;
+        }
         let kind = RendererPageUserInteractionTaskKind::FocusCheck;
         if self
             .user_interaction_tasks

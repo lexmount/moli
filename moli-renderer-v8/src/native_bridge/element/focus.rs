@@ -257,13 +257,18 @@ fn focus_target_is_available(runtime: &PageScriptHost, handle: DomHandle) -> boo
             .is_some_and(|style| style.visibility_visible)
 }
 
-fn element_is_scrollable(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+fn scrollable_overflow_axes(runtime: &PageScriptHost, handle: DomHandle) -> (bool, bool) {
     let Some(style) = ComputedStyleRead::new(runtime, handle).computed_values() else {
-        return false;
+        return (false, false);
     };
     // Programmatic scrolling of overflow:hidden does not make a box tabbable.
     let scrolls_x = matches!(style.clone_overflow_x(), Overflow::Auto | Overflow::Scroll);
     let scrolls_y = matches!(style.clone_overflow_y(), Overflow::Auto | Overflow::Scroll);
+    (scrolls_x, scrolls_y)
+}
+
+fn element_is_scrollable(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+    let (scrolls_x, scrolls_y) = scrollable_overflow_axes(runtime, handle);
     if !scrolls_x && !scrolls_y {
         return false;
     }
@@ -446,10 +451,22 @@ pub(crate) fn clear_focused_element_if_unavailable(
     let Some(active) = runtime.active_element_handle() else {
         return false;
     };
-    if runtime.dom_host().owner_document_handle(active) != Some(document)
-        || focused_target_remains_focusable(runtime, active)
-    {
+    if runtime.dom_host().owner_document_handle(active) != Some(document) {
         return false;
+    }
+    if focused_target_remains_focusable(runtime, active) {
+        if !runtime.layout_policy().is_realtime()
+            || runtime.dom_host().dom().focus_support(active) == FocusSupport::Supported
+        {
+            return false;
+        }
+        // A target that lost its tabindex or editability may still be a
+        // scroll container. Keep focus without forcing layout for scroll
+        // metrics on every frame. Acquiring focus still checks the range.
+        let (horizontal, vertical) = scrollable_overflow_axes(runtime, active);
+        if horizontal || vertical {
+            return false;
+        }
     }
     update_focus(scope, runtime_ptr, None);
     true
