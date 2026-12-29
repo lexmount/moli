@@ -4016,13 +4016,11 @@ impl InlineNormalizer {
         vertical_align: InlineVerticalAlign,
     ) {
         self.flush_pending_carriage_return();
-        // Absolutely positioned descendants do not interrupt CSS whitespace
-        // collapsing or make an otherwise empty line non-empty.
-        // In particular, a hidden loading hint before an inline button must
-        // not preserve a leading space and create an extra line beside a float.
+        // Floats separate pending whitespace runs, but only an in-flow
+        // atomic box makes subsequent whitespace non-leading.
         if matches!(role, InlineObjectRole::Atomic | InlineObjectRole::Float) {
             self.flush_pending();
-            self.line_has_content = true;
+            self.line_has_content |= role == InlineObjectRole::Atomic;
         }
         self.items
             .push(InlineLogicalItem::Object(self.objects.len()));
@@ -4125,6 +4123,34 @@ fn bidi_controls(bidi: InlineUnicodeBidi, direction: InlineDirection) -> Vec<(ch
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leading_float_does_not_preserve_space_before_the_first_inline_box() {
+        let root = LayoutBoxId::from_index(0);
+        let mut input = InlineNormalizer::new(root);
+        input.push_object(
+            LayoutBoxId::from_index(1),
+            InlineObjectRole::Float,
+            InlineBoxKind::CustomOutOfFlow,
+            &[root],
+            InlineVerticalAlign::default(),
+        );
+        input.push_text(
+            root,
+            "\n  ",
+            InlineWhiteSpaceCollapse::Collapse,
+            InlineTextTransform::None,
+            &[root],
+        );
+        input.push_object(
+            LayoutBoxId::from_index(2),
+            InlineObjectRole::Atomic,
+            InlineBoxKind::InFlow,
+            &[root],
+            InlineVerticalAlign::default(),
+        );
+        assert!(input.finish().text.is_empty());
+    }
 
     #[test]
     fn carriage_returns_separate_space_styles_at_atomic_and_float_objects() {
