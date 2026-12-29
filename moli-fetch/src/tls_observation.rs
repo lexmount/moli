@@ -7,10 +7,8 @@ use openssl::{
     x509::X509NameRef,
 };
 use std::{
-    ffi::{c_int, c_void},
     net::{Ipv4Addr, Ipv6Addr},
     num::NonZeroUsize,
-    ptr,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -39,16 +37,6 @@ impl TlsConnectionInfo {
     }
 }
 
-// curl-sys does not expose curl_tlssessioninfo or CURLINFO_TLS_SSL_PTR.
-// libcurl's OpenSSL backend ID also covers the AWS-LC build used by Moli.
-#[repr(C)]
-struct TlsSession {
-    backend: c_int,
-    internals: *mut c_void,
-}
-const CURLINFO_TLS_SSL_PTR: curl_sys::CURLINFO = curl_sys::CURLINFO_SLIST + 45;
-const CURLSSLBACKEND_OPENSSL: c_int = 1;
-
 /// # Safety
 /// The caller must be in the pre-request callback of the live easy handle.
 /// The SSL pointer is borrowed from libcurl only for this callback.
@@ -56,26 +44,10 @@ pub(crate) unsafe fn capture(
     handle: NonZeroUsize,
     include_chain: bool,
 ) -> Option<TlsConnectionInfo> {
-    let mut session: *const TlsSession = ptr::null();
-    // SAFETY: this option accepts a pointer to the session-info pointer.
-    let code = unsafe {
-        curl_sys::curl_easy_getinfo(
-            handle.get() as *mut curl_sys::CURL,
-            CURLINFO_TLS_SSL_PTR,
-            &mut session,
-        )
-    };
-    if code != curl_sys::CURLE_OK {
-        return None;
-    }
-    // SAFETY: the session belongs to the active easy handle.
-    let session = unsafe { session.as_ref() }?;
-    if session.backend != CURLSSLBACKEND_OPENSSL || session.internals.is_null() {
-        return None;
-    }
-    // SAFETY: CURLINFO_TLS_SSL_PTR on this backend returns SSL*, owned by
-    // libcurl. Only owned metadata leaves this function.
-    let ssl = unsafe { SslRef::from_ptr(session.internals.cast()) };
+    // SAFETY: the pre-request callback holds the live easy handle and the
+    // borrowed SSL session throughout this read. Only owned metadata escapes.
+    let session = unsafe { moli_curl::active_tls_session(handle.get() as *mut curl_sys::CURL) }?;
+    let ssl = unsafe { SslRef::from_ptr(session.as_ptr()) };
     let leaf = ssl.peer_certificate()?;
     // Only the document certificate API needs DER. Other responses share
     // the leaf details with DevTools without copying the entire chain.

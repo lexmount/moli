@@ -3397,9 +3397,8 @@ fn origin_key_for_url(url: &Url) -> Option<CurlOriginKey> {
 fn curl_runtime_config(config: &FetchConfig) -> CurlMultiRuntimeConfig {
     let max_active = NonZeroUsize::new(max_runtime_transfers(config))
         .expect("fetch runtime transfer count is non-zero");
-    // Connection-pool limits are transport limits. They intentionally flow only
-    // into curl's multi options, while `max_host_active` below remains an
-    // optional scheduler cap for active transfers to one origin.
+    // The owner keeps HTTP/1 socket waiters outside curl's connect timer.
+    // Only the explicit active-transfer cap applies regardless of protocol.
     let max_host_connections = config
         .effective_http_max_host_connections()
         .and_then(|value| NonZeroUsize::new(usize::from(value)));

@@ -20,7 +20,7 @@ use curl::{
     multi::{Message, Multi},
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     num::NonZeroUsize,
     sync::OnceLock,
     time::{Duration, Instant},
@@ -200,12 +200,21 @@ impl<H: Handler, C> HttpRegistry<H, C> {
         if self.closed || self.active.len() >= self.config.max_active.get() {
             return None;
         }
+        // A burst of images can have hundreds of waiters on the same
+        // sockets. Inspect those connections only once per queue scan.
+        let mut blocked = HashSet::new();
         self.pending.iter().position(|pending| {
-            job_is_eligible(
-                pending.job.origin.as_ref(),
-                &self.active,
-                self.config.max_host_active,
-            )
+            let Some(origin) = pending.job.origin.as_ref() else {
+                return true;
+            };
+            if blocked.contains(origin) {
+                return false;
+            }
+            if job_is_eligible(origin, &self.active, &self.config) {
+                return true;
+            }
+            blocked.insert(origin);
+            false
         })
     }
 

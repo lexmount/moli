@@ -1,4 +1,9 @@
-use std::{fmt, path::PathBuf};
+use std::{
+    ffi::{c_int, c_void},
+    fmt,
+    path::PathBuf,
+    ptr::{self, NonNull},
+};
 
 use anyhow::{Context, Result};
 use curl::easy::{Easy2, Handler};
@@ -15,6 +20,50 @@ pub use exceptions::CurlTlsCertificateExceptions;
 
 #[cfg(target_env = "ohos")]
 const OHOS_SYSTEM_CA_PATH: &str = "/etc/security/certificates";
+
+// curl-sys does not expose curl_tlssessioninfo or CURLINFO_TLS_SSL_PTR.
+// libcurl's OpenSSL backend ID also covers the AWS-LC build used by Moli.
+#[repr(C)]
+struct TlsSession {
+    backend: c_int,
+    internals: *mut c_void,
+}
+const CURLINFO_TLS_SSL_PTR: curl_sys::CURLINFO = curl_sys::CURLINFO_SLIST + 45;
+const CURLSSLBACKEND_OPENSSL: c_int = 1;
+
+/// Borrow the TLS session associated with a live libcurl transfer.
+///
+/// # Safety
+/// `easy` must be a live handle on its owning thread. The returned SSL
+/// pointer is borrowed only until libcurl next advances or detaches it.
+pub unsafe fn active_tls_session(easy: *mut curl_sys::CURL) -> Option<NonNull<openssl_sys::SSL>> {
+    let mut session: *const TlsSession = ptr::null();
+    // SAFETY: this option accepts a pointer to the session-info pointer.
+    let code = unsafe { curl_sys::curl_easy_getinfo(easy, CURLINFO_TLS_SSL_PTR, &mut session) };
+    if code != curl_sys::CURLE_OK {
+        return None;
+    }
+    // SAFETY: the session belongs to the active easy handle.
+    let session = unsafe { session.as_ref() }?;
+    if session.backend != CURLSSLBACKEND_OPENSSL {
+        return None;
+    }
+    NonNull::new(session.internals.cast())
+}
+
+pub(crate) fn negotiated_h2<H: Handler>(handle: &curl::multi::Easy2Handle<H>) -> bool {
+    // SAFETY: the owner is between multi.perform calls and holds the handle
+    // throughout the read. No TLS pointer or ALPN bytes escape this function.
+    unsafe {
+        let Some(ssl) = active_tls_session(handle.raw()) else {
+            return false;
+        };
+        let mut protocol = ptr::null();
+        let mut len = 0;
+        openssl_sys::SSL_get0_alpn_selected(ssl.as_ptr(), &mut protocol, &mut len);
+        len == 2 && !protocol.is_null() && std::slice::from_raw_parts(protocol, 2) == b"h2"
+    }
+}
 
 /// Owned TLS settings shared by HTTP and WebSocket connections.
 #[derive(Clone, PartialEq, Eq)]
