@@ -1079,76 +1079,89 @@ fn navigation_handlers_use_webidl_callback_realms_proxies_and_promise_errors() {
 }
 
 #[test]
-fn navigation_handlers_skip_a_retired_callback_window_without_aborting_navigation() {
-    let mut vm = new_storage_test_vm("https://example.com/base");
-    vm.eval(
-        r#"
-        (() => {
-          const root =
-            document.documentElement ||
-            document.appendChild(document.createElement("html"));
-          const body =
-            document.body ||
-            root.appendChild(document.createElement("body"));
-          const frame = document.createElement("iframe");
-          frame.id = "retired-navigation-callback-frame";
-          body.appendChild(frame);
-          return "created";
-        })()
-        "#,
-    )
-    .expect("retired Navigation callback child Realm should be created");
-    materialize_single_child_default_realm_for_test(
-        &mut vm,
-        "retired Navigation callback child Realm should materialize",
-    );
-
-    let during_navigation = vm
-        .eval(
-            r##"
-            (() => {
-              const frame = document.getElementById("retired-navigation-callback-frame");
-              const child = frame.contentWindow;
-              globalThis.__lmRetiredNavigationCallbackRuns = [];
-              globalThis.__lmRetiredNavigationSettlements = [];
-              const precommit = child.Function(
-                `parent.__lmRetiredNavigationCallbackRuns.push("precommit");`
-              );
-              const handler = child.Function(
-                `parent.__lmRetiredNavigationCallbackRuns.push("handler");`
-              );
-              navigation.addEventListener("navigate", event => {
-                event.intercept({ precommitHandler: precommit, handler });
-              }, { once: true });
-              navigation.addEventListener("navigate", () => {
-                frame.remove();
-              }, { once: true });
-              const result = navigation.navigate("#retired-callback-realm");
-              result.committed.then(
-                () => __lmRetiredNavigationSettlements.push("committed"),
-                error => __lmRetiredNavigationSettlements.push(`committed:${error.name}`)
-              );
-              result.finished.then(
-                () => __lmRetiredNavigationSettlements.push("finished"),
-                error => __lmRetiredNavigationSettlements.push(`finished:${error.name}`)
-              );
-              return JSON.stringify({
-                runs: __lmRetiredNavigationCallbackRuns,
-                settlements: __lmRetiredNavigationSettlements
-              });
-            })()
-            "##,
-        )
-        .expect("retired Navigation callbacks should queue");
-
-    assert_eq!(during_navigation, r#"{"runs":[],"settlements":[]}"#);
-    assert_eq!(
+fn navigation_handlers_reject_in_the_navigation_realm_when_the_callback_window_retires() {
+    for phase in ["precommit", "handler", "added"] {
+        let mut vm = new_storage_test_vm("https://example.com/base");
         vm.eval(
-            "JSON.stringify({ runs: __lmRetiredNavigationCallbackRuns, settlements: __lmRetiredNavigationSettlements })"
+            r#"
+            const root = document.documentElement || document.appendChild(document.createElement("html"));
+            const body = document.body || root.appendChild(document.createElement("body"));
+            const frame = body.appendChild(document.createElement("iframe"));
+            "#,
         )
-        .expect("retired Navigation callbacks should settle without running"),
-        r#"{"runs":[],"settlements":["committed","finished"]}"#
-    );
+        .unwrap();
+        materialize_single_child_default_realm_for_test(&mut vm, "Navigation handler child Realm");
+        vm.eval(&format!("const phase = '{phase}';")).unwrap();
+        let during_navigation = vm.eval(
+            r##"
+            const child = frame.contentWindow;
+            const DetachedError = child.Error;
+            const calls = [];
+            child.recordCall = () => calls.push("retired");
+            const handler = child.Function("recordCall()");
+            let signal, reported, settlement;
+            navigation.addEventListener("navigateerror", e => { reported = e.error; });
+            navigation.addEventListener("navigate", e => {
+              signal = e.signal;
+              if (phase === "precommit") {
+                e.intercept({precommitHandler: handler, handler: () => calls.push("late")});
+              } else if (phase === "added") {
+                e.intercept({precommitHandler: controller => controller.addHandler(handler)});
+              } else {
+                e.intercept({handler});
+                e.intercept({handler: () => calls.push("live")});
+              }
+            }, {once: true});
+            if (phase === "precommit") {
+              navigation.addEventListener("navigate", () => frame.remove(), {once: true});
+            } else {
+              frame.remove();
+            }
+            const result = navigation.navigate("#destination");
+            Promise.allSettled([result.committed, result.finished]).then(([committed, finished]) => {
+              const error = finished.reason;
+              const precommit = phase === "precommit";
+              settlement = {
+                committed: committed.status,
+                finished: finished.status,
+                hash: location.hash,
+                calls,
+                correctEntryOrReason: precommit
+                  ? committed.reason === error
+                  : committed.value === navigation.currentEntry,
+                error: error?.name,
+                local: error instanceof DOMException && !(error instanceof DetachedError),
+                reported: reported === error,
+                aborted: signal.aborted && signal.reason === error
+              };
+            });
+            settlement === undefined && reported === undefined
+            "##,
+        ).unwrap();
+        assert_eq!(during_navigation, "true", "{phase}");
+        let actual = vm.eval("JSON.stringify(settlement)").unwrap();
+        let precommit = phase == "precommit";
+        let calls = if phase == "handler" {
+            vec!["live"]
+        } else {
+            vec![]
+        };
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&actual).unwrap(),
+            serde_json::json!({
+                "committed": if precommit { "rejected" } else { "fulfilled" },
+                "finished": "rejected",
+                "hash": if precommit { "" } else { "#destination" },
+                "calls": calls,
+                "correctEntryOrReason": true,
+                "error": "AbortError",
+                "local": true,
+                "reported": true,
+                "aborted": true
+            }),
+            "{phase}"
+        );
+    }
 }
 
 #[test]

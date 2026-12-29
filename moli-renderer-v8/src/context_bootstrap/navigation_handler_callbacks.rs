@@ -12,7 +12,7 @@
 //! - turn a synchronous throw into a rejected Promise in the callback Realm;
 //! - preserve a sole callback-Realm Promise, or aggregate multiple callbacks
 //!   with a target-Realm `Promise.all`;
-//! - skip a handler whose exact callback Window has retired.
+//! - reject in the navigation Realm if the callback Window has retired.
 //!
 //! The navigation transaction remains responsible for waiting on the returned
 //! Promise and for commit, abort, supersession, and final settlement.
@@ -252,21 +252,27 @@ fn invoke_navigation_handler<'s>(
 fn retired_navigation_handler_result<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> js::JsResult<'s, v8::Local<'s, v8::Value>> {
-    resolved_navigation_handler_promise(scope).ok_or_else(|| {
+    // There is no runnable callback Realm. Keep the rejection in the same
+    // promise list as a handler throw so later handlers still run and the
+    // navigation transaction decides which result promises to settle.
+    let resolver = v8::PromiseResolver::new(scope).ok_or_else(|| {
         JsFailure::Exception(navigation_handler_host_error(
             scope,
-            "Navigation handler retirement Promise allocation failed",
+            "Navigation handler Promise allocation failed",
         ))
-    })
-}
-
-fn resolved_navigation_handler_promise<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let resolver = v8::PromiseResolver::new(scope)?;
-    let promise = resolver.get_promise(scope);
-    (js::pending::resolve(scope, resolver, v8::undefined(scope).into()) == Ok(true))
-        .then_some(promise.into())
+    })?;
+    let error = super::navigation_result::navigation_dom_exception(
+        scope,
+        "The navigation handler's Window is no longer active",
+        "AbortError",
+    );
+    match js::pending::reject(scope, resolver, error) {
+        Ok(true) => Ok(resolver.get_promise(scope).into()),
+        Err(JsFailure::Terminated) => Err(JsFailure::Terminated),
+        Ok(false) | Err(JsFailure::Exception(())) => Err(JsFailure::Exception(
+            navigation_handler_host_error(scope, "Navigation handler Promise settlement failed"),
+        )),
+    }
 }
 
 fn combined_navigation_handler_result<'s>(
