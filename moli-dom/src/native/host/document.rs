@@ -1921,7 +1921,12 @@ impl DomHost {
             let Some(element) = cursor.data().as_element() else {
                 continue;
             };
-            let handle = cursor.id();
+            // As in the pre-insertion walk, unpublished parser elements
+            // have no attributes, registrations or shadow root. Continue
+            // walking their children, which may already be indexed.
+            let Some(handle) = cursor.existing_id() else {
+                continue;
+            };
             if record_candidates {
                 if element.is_html_element("meta") {
                     effects.record_inserted_meta(handle);

@@ -813,6 +813,51 @@ fn oilpan_fragment_children_do_not_number_filtered_text() {
 }
 
 #[test]
+fn parsed_fragment_transfer_updates_ranges_without_numbering_unrelated_descendants() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+            globalThis.context = document.createElement("div");
+            globalThis.creator = document.createRange();
+            creator.selectNodeContents(context);
+            const rows = "<li><b>one</b><i>two</i></li>".repeat(8);
+            globalThis.transfers = [rows, "<ul>" + rows + "</ul>"].map(html => ({
+                fragment: creator.createContextualFragment(html),
+                target: document.createElement("div")
+            }));
+        })()"#,
+    )
+    .unwrap();
+    let pending = |vm: &ScriptVm| vm._context_host.borrow().oilpan_number_counts_for_test().1;
+    let before = pending(&vm);
+    assert!(before > 0);
+    vm.eval("for (const {target, fragment} of transfers) target.appendChild(fragment); void 0;")
+        .unwrap();
+    assert_eq!(pending(&vm), before);
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                if (!creator.collapsed || creator.startContainer !== context ||
+                    !transfers.every(({fragment, target}) =>
+                        !fragment.firstChild && target.textContent === "onetwo".repeat(8)))
+                    return false;
+                // A range inside the parsed subtree must still follow the removal.
+                const fragment = creator.createContextualFragment("<ul><li><b>one</b></li></ul>");
+                const text = fragment.firstChild.firstChild.firstChild.firstChild;
+                const inside = document.createRange();
+                inside.selectNodeContents(text);
+                transfers[0].target.appendChild(fragment);
+                return inside.collapsed && inside.startContainer === fragment &&
+                    inside.startOffset === 0 && transfers[0].target.contains(text);
+            })()"#,
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn oilpan_fragment_retains_reciprocal_links_from_one_new_text_wrapper() {
     let mut vm = detached_vm();
     // Keep only the wrapper for a Text whose parent was appended after a
