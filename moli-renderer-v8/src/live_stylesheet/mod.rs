@@ -586,6 +586,13 @@ impl StylesheetRuleWrapperBinding {
         Some(rule)
     }
 
+    pub(crate) fn supports_condition_name(&self) -> Option<String> {
+        let NativeStylesheetRule::Css(CssRule::SupportsCondition(rule)) = &self.rule else {
+            return None;
+        };
+        Some(rule.name.0.to_string())
+    }
+
     pub(crate) fn custom_media_rule(&self) -> Option<&style::stylesheets::CustomMediaRule> {
         let NativeStylesheetRule::Css(CssRule::CustomMedia(rule)) = &self.rule else {
             return None;

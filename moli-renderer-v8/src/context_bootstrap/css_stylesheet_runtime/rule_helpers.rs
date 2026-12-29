@@ -40,6 +40,12 @@ pub(crate) fn rule_nesting_for_parent<'s>(
     while let Some(rule) = current {
         let rule_type = stylo_rule_type_for_css_rule_object(scope, rule)?;
         containing.insert(rule_type);
+        let rule_type = if rule_type == CssRuleType::SupportsCondition {
+            containing.insert(CssRuleType::Style);
+            CssRuleType::Style
+        } else {
+            rule_type
+        };
         // The innermost style rule or @scope determines relative selector parsing.
         if relative.is_none() && matches!(rule_type, CssRuleType::Style | CssRuleType::Scope) {
             relative = Some(rule_type);
@@ -139,6 +145,19 @@ pub(crate) fn private_u64<'s>(
             let (id, lossless) = value.u64_value();
             (lossless && id != 0).then_some(id)
         })
+}
+
+pub(crate) fn css_supports_condition_rule_name_getter_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    if let Some(Some(name)) = with_css_rule_native_binding(scope, instance.target(), |binding| {
+        binding.supports_condition_name()
+    }) {
+        rv.set(v8_dynamic_string_value(scope, &name));
+    }
 }
 
 pub(crate) fn css_supports_rule_matches_getter_callback<'s>(
