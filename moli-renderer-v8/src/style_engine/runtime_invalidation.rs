@@ -371,6 +371,35 @@ impl MoliStyleEngine {
         if let PendingStyleInvalidationCause::StateChange {
             element,
             state,
+            old_state,
+        } = cause
+            && state.contains(StyloElementState::CHECKED)
+            && super::native_invalidation::radio_group_key(host, element).is_some()
+            && super::native_invalidation::has_state_dependency(
+                world,
+                StyloElementState::INDETERMINATE,
+            )
+        {
+            // Changing checkedness alone preserves membership. All peers had
+            // the same :indeterminate bit as the radio before the change.
+            for peer in host.radio_group_members(element) {
+                if peer == element {
+                    continue;
+                }
+                if let Some(old) = old_state {
+                    pending.record_state_bits(host, peer, StyloElementState::INDETERMINATE, old);
+                } else {
+                    pending.record_state_without_snapshot(
+                        host,
+                        peer,
+                        StyloElementState::INDETERMINATE,
+                    );
+                }
+            }
+        }
+        if let PendingStyleInvalidationCause::StateChange {
+            element,
+            state,
             old_state: None,
         } = cause
         {

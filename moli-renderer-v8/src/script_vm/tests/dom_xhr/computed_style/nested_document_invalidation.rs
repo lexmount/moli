@@ -1866,6 +1866,64 @@ fn checked_state_change_invalidates_held_computed_style() {
 }
 
 #[test]
+fn radio_group_changes_restyle_peers_and_their_ancestors() {
+    let mut vm = new_parsed_test_vm(
+        "https://radio-group-invalidation.test/",
+        r#"<!doctype html>
+        <style>
+          input, section { --mixed: no }
+          input:indeterminate, section:has(input:indeterminate) { --mixed: yes }
+        </style>
+        <form id="owner"></form>
+        <div><input id="a" type="radio" name="group" checked></div>
+        <section><input id="b" type="radio" name="group"></section>
+        <section><input id="c" type="radio" name="other"></section>
+        <section><input id="d" type="radio" name="group" form="owner"></section>"#,
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const [a,b,c,d] = document.querySelectorAll('input');
+          const owner = document.querySelector('form');
+          const wrap = a.parentElement;
+          const styles = [b,c,d].map(el => [getComputedStyle(el),getComputedStyle(el.parentElement)]);
+          function check(step, expected) {
+            const actual = styles.map(pair => pair.map(style => style.getPropertyValue('--mixed')).join('/'));
+            if (actual.some((pair,i) => pair !== expected[i] + '/' + expected[i]))
+              throw new Error(step + ' ' + actual.join(','));
+          }
+          const original = ['no','yes','yes'];
+          const empty = ['yes','yes','yes'];
+          check('initial', original);
+          a.name = 'other';
+          check('rename', ['yes','no','yes']);
+          b.name = 'other';
+          check('unchecked join', ['no','no','yes']);
+          b.name = a.name = 'group';
+          a.setAttribute('form', 'owner');
+          check('owner', ['yes','yes','no']);
+          owner.id = 'changed';
+          check('owner renamed', ['no','yes','no']);
+          a.removeAttribute('form');
+          owner.id = 'owner';
+          a.type = 'checkbox';
+          check('checkbox', empty);
+          a.type = 'radio';
+          check('radio', original);
+          a.checked = false;
+          check('uncheck', empty);
+          a.click();
+          check('click', original);
+          wrap.remove();
+          check('remove', empty);
+          document.body.append(wrap);
+          check('insert', original);
+          return 'ok';
+        })()
+    "#).expect("held styles should track changes to both radio groups");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn radio_peer_uncheck_invalidates_held_computed_style() {
     let mut vm = new_storage_test_vm("https://computed-style-radio-peer-invalidation.test/");
 
