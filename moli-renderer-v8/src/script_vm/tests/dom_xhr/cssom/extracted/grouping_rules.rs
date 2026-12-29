@@ -707,6 +707,62 @@ fn supports_matches_keeps_the_stylesheet_namespace_after_detachment() {
 }
 
 #[test]
+fn named_supports_matches_use_the_stylesheet_tree_scope() {
+    let mut vm = new_storage_html_test_vm("https://supports-shadow.test/");
+    let result = vm
+        .eval(
+            r#"
+        const outer = document.head.appendChild(document.createElement("style"));
+        const host = document.body.appendChild(document.createElement("div"));
+        const root = host.attachShadow({mode: "open"});
+        const inner = root.appendChild(document.createElement("style"));
+        const target = root.appendChild(document.createElement("span"));
+        const def = "@supports-condition --feature { color: red }";
+        const query = "@supports (--feature) { span { --hit: yes } }";
+        const read = rule => [
+            CSS.supports("(--feature)"), rule.matches,
+            getComputedStyle(target).getPropertyValue("--hit")
+        ].join();
+        inner.textContent = def + query;
+        const local = read(inner.sheet.cssRules[1]);
+        inner.textContent = query;
+        outer.textContent = def;
+        const isolated = read(inner.sheet.cssRules[0]);
+        [local, isolated].join("|")
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "false,true,yes|true,false,");
+}
+
+#[test]
+fn named_supports_matches_follow_a_constructed_sheet_between_trees() {
+    let mut vm = new_storage_html_test_vm("https://supports-adoption.test/");
+    let result = vm
+        .eval(
+            r#"
+        const host = document.body.appendChild(document.createElement("div"));
+        const root = host.attachShadow({mode: "open"});
+        const style = root.appendChild(document.createElement("style"));
+        style.textContent = "@supports-condition --feature { color: red }";
+        const target = root.appendChild(document.createElement("span"));
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync("@supports (--feature) { span { --hit: yes } }");
+        const rule = sheet.cssRules[0];
+        const read = () => [rule.matches, getComputedStyle(target).getPropertyValue("--hit")].join();
+        const before = read();
+        root.adoptedStyleSheets = [sheet];
+        const adopted = read();
+        root.adoptedStyleSheets = [];
+        document.adoptedStyleSheets = [sheet];
+        [before, adopted, read()].join("|")
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "false,|true,yes|false,");
+}
+
+#[test]
 fn supports_at_rule_queries_agree_with_the_rule_and_its_cascade() {
     let mut vm = new_storage_html_test_vm("https://supports-at-rule.test/");
     let result = vm

@@ -57,10 +57,15 @@ pub(in crate::context_bootstrap) fn with_supports_lookup(
     owner: impl FnOnce() -> Option<(*mut PageScriptHost, DomHandle)>,
     evaluate: impl FnOnce(&dyn Fn(&style::values::DashedIdent) -> bool) -> bool,
 ) -> bool {
-    if references_name && let Some((host, document)) = owner() {
+    if references_name
+        && let Some((host, tree_scope)) = owner()
+        && let Some(document) = unsafe { &*host }
+            .dom_host()
+            .owner_document_handle(tree_scope)
+    {
         let mut styles = StyleObservation::new(unsafe { &*host });
         return styles.with_resolution_pass(document, |pass| {
-            evaluate(&|name| pass.named_supports_condition(name))
+            evaluate(&|name| pass.named_supports_condition(tree_scope, name))
         });
     }
     evaluate(&|_| false)

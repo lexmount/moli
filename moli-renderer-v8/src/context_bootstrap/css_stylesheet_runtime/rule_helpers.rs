@@ -159,7 +159,7 @@ pub(crate) fn css_supports_rule_matches_getter_callback<'s>(
                             instance.target(),
                             CSS_RULE_PARENT_STYLE_SHEET_SLOT,
                         )?;
-                        media_list::stylesheet_document(scope, sheet)
+                        media_list::stylesheet_tree_scope(scope, sheet)
                     },
                     |lookup| rule.matches(&lookup),
                 )
