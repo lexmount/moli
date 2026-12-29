@@ -1865,7 +1865,7 @@ dependencies = [
 [[package]]
 name = "curl"
 version = "0.4.51"
-source = "git+https://github.com/lexmount/curl-rust?rev=9b1ce6195cda2221a37965da5ab2bba7bff6fa19#9b1ce6195cda2221a37965da5ab2bba7bff6fa19"
+source = "git+https://github.com/lexmount/curl-rust?rev=9d81f73a6086973218ce12611c07e33fe3829dcd#9d81f73a6086973218ce12611c07e33fe3829dcd"
 dependencies = [
  "curl-sys",
  "libc",
@@ -1879,7 +1879,7 @@ dependencies = [
 [[package]]
 name = "curl-sys"
 version = "0.4.91+curl-8.23.0"
-source = "git+https://github.com/lexmount/curl-rust?rev=9b1ce6195cda2221a37965da5ab2bba7bff6fa19#9b1ce6195cda2221a37965da5ab2bba7bff6fa19"
+source = "git+https://github.com/lexmount/curl-rust?rev=9d81f73a6086973218ce12611c07e33fe3829dcd#9d81f73a6086973218ce12611c07e33fe3829dcd"
 dependencies = [
  "brotlic-sys",
  "cc",
