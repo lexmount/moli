@@ -1558,7 +1558,7 @@ pub(in crate::context_bootstrap) fn cancel_active_intercepted_same_document_navi
         if navigation_transition_matches_resolver(scope, navigation, transition_resolver) {
             clear_navigation_transition(scope, navigation);
         }
-        let _ = transition_resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, transition_resolver, error);
     }
     true
 }

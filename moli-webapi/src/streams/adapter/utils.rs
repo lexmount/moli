@@ -440,8 +440,11 @@ mod tests {
         assert_eq!(promise.state(), v8::PromiseState::Pending);
 
         let value = v8::Object::new(scope);
-        assert_eq!(adopted.resolve(scope, value.into()), Some(true));
-        scope.perform_microtask_checkpoint();
+        assert_eq!(
+            moli_v8_util::js::pending::resolve(scope, adopted, value.into()),
+            Ok(true)
+        );
+        moli_v8_util::js::pending::checkpoint(scope).unwrap();
         assert_eq!(promise.state(), v8::PromiseState::Fulfilled);
         assert!(promise.result(scope).strict_equals(value.into()));
     }

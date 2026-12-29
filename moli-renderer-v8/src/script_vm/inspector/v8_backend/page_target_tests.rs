@@ -251,6 +251,15 @@ fn page_close_survives_a_peer_interrupt_and_a_swallowed_termination() {
         assert_eq!(evaluate(scope, &context, busy), None);
     }
     finish_page_close_termination(&mut isolate);
+    {
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let entered = v8::Local::new(scope, &context);
+        let scope = &mut v8::ContextScope::new(scope, entered);
+        assert!(page_close_termination_active(scope));
+        assert!(!scope.is_execution_terminating());
+    }
+    target.finish_page_close();
     assert!(!target.force_close("test forces a Page close"));
     assert_eq!(
         evaluate(&mut isolate, &peer_context, "6 * 7").as_deref(),

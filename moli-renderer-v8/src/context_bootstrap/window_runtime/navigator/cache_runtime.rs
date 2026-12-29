@@ -280,7 +280,7 @@ pub(in crate::context_bootstrap) fn settle_cache_storage_result<'s>(
             v8::undefined(scope).into()
         }
     };
-    let _ = resolver.resolve(scope, value);
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
 }
 
 pub(super) fn write_cache_response<'s>(
@@ -308,7 +308,7 @@ pub(super) fn write_cache_response<'s>(
             Ok(read) => read.unwrap_or(admission),
             Err(error) => {
                 discard_put(scope, owner);
-                let _ = resolver.reject(scope, error);
+                let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
                 return;
             }
         };
@@ -354,7 +354,7 @@ fn fail_cache_put<'s>(
     let owner = v8::Local::try_from(args.data()).expect("cache put owner");
     discard_put(scope, owner);
     let resolver = put_resolver(scope, owner);
-    let _ = resolver.reject(scope, args.get(0));
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, args.get(0));
 }
 
 fn commit_cache_put<'s>(
@@ -426,7 +426,7 @@ fn write_chunk_fragment<'s>(
     match batch {
         Some(Some(batch)) => dispatch_cache_operation(scope, done, batch),
         Some(None) => {
-            let _ = done.resolve(scope, v8::undefined(scope).into());
+            let _ = moli_v8_util::js::pending::resolve(scope, done, v8::undefined(scope).into());
         }
         None => reject_type_error(scope, done, "Cache write is unavailable."),
     }

@@ -341,7 +341,9 @@ fn pending_worker_promise_rejection_matches<'s>(
 pub(super) fn perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(
     scope: &mut v8::PinScope<'_, '_>,
 ) {
-    scope.perform_microtask_checkpoint();
+    if moli_v8_util::js::pending::checkpoint(scope).is_err() {
+        return;
+    }
     crate::worker::module_runtime::finish_worker_import_turn(scope);
     queue_pending_worker_promise_rejection_task(scope);
     crate::context_bootstrap::run_end_of_microtask_checkpoint_tasks(scope);
@@ -363,7 +365,7 @@ pub(super) fn run_worker_task_with_admission<'s>(
     allow_closing: bool,
     task: impl FnOnce(&mut v8::PinScope<'s, '_>) -> bool,
 ) -> bool {
-    if scope.is_execution_terminating()
+    if moli_v8_util::js::is_stopping(scope)
         || !get_worker_state(scope).is_some_and(|state| {
             let state = state.borrow();
             (allow_closing || !state.closed) && state.callback_invocation_allowed()
@@ -371,11 +373,13 @@ pub(super) fn run_worker_task_with_admission<'s>(
     {
         return false;
     }
+    let _execution = moli_v8_util::js::ExecutionScope::enter(scope);
     if !task(scope) {
         return false;
     }
     // close() stops future tasks. The current task still completes its microtasks.
-    if !scope.is_execution_terminating() && !crate::worker::worker_termination_requested(scope) {
+    if !moli_v8_util::js::is_stopping(scope) && !crate::worker::worker_termination_requested(scope)
+    {
         perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
     }
     true
@@ -1265,7 +1269,7 @@ fn new_service_worker_preload_response_promise<'s>(
     let resolver = v8::PromiseResolver::new(scope)?;
     let promise = resolver.get_promise(scope);
     if !navigation_preload_sent {
-        let _ = resolver.resolve(scope, v8::undefined(scope).into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
     }
     Some((promise, resolver))
 }
@@ -1942,7 +1946,7 @@ fn promise_resolve_value<'s>(
     } else {
         let resolver = v8::PromiseResolver::new(scope)?;
         let promise = resolver.get_promise(scope);
-        if resolver.resolve(scope, value) != Some(true) {
+        if moli_v8_util::js::pending::resolve(scope, resolver, value) != Ok(true) {
             return None;
         }
         promise
@@ -2833,7 +2837,7 @@ fn start_service_worker_navigation_preload_response_in_context(
         &started.response_head.metadata,
     );
     let resolver = v8::Local::new(scope, resolver);
-    let _ = resolver.resolve(scope, response_object.into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, response_object.into());
     true
 }
 
@@ -2953,7 +2957,7 @@ fn reject_service_worker_navigation_preload_response(
     let resolver = v8::Local::new(scope, resolver);
     let reason =
         crate::context_bootstrap::new_dom_exception_value(scope, &failure.message, "NetworkError");
-    let _ = resolver.reject(scope, reason);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
     true
 }
 
@@ -3057,7 +3061,7 @@ pub(super) fn service_worker_response_body_progress(
                 match result {
                     Ok(_) => {
                         let value = v8::undefined(scope);
-                        let _ = resolver.resolve(scope, value.into());
+                        let _ = moli_v8_util::js::pending::resolve(scope, resolver, value.into());
                     }
                     Err(error) => {
                         let error = crate::context_bootstrap::new_dom_exception_value(
@@ -3065,7 +3069,7 @@ pub(super) fn service_worker_response_body_progress(
                             &error,
                             "NetworkError",
                         );
-                        let _ = resolver.reject(scope, error);
+                        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
                     }
                 }
             }
@@ -3244,12 +3248,12 @@ fn settle_service_worker_fetch_handled_for_pending(
         | ServiceWorkerFetchResult::Streamed { .. }
         | ServiceWorkerFetchResult::Fallback => {
             let value = v8::undefined(scope);
-            let _ = resolver.resolve(scope, value.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, value.into());
         }
         ServiceWorkerFetchResult::Failure(message) => {
             let reason =
                 crate::context_bootstrap::new_dom_exception_value(scope, message, "NetworkError");
-            let _ = resolver.reject(scope, reason);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         }
     }
     true
@@ -3272,7 +3276,7 @@ fn resolve_service_worker_fetch_handled_for_event(
         };
         let resolver = v8::Local::new(scope, resolver);
         let value = v8::undefined(scope);
-        let _ = resolver.resolve(scope, value.into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, value.into());
         true
     };
     if handled_settled {
@@ -3795,7 +3799,7 @@ pub(super) fn dispatch_message_port_event(
             MessagePortDeliveryRunResult::Consumed { .. }
         )
     });
-    if scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope) {
+    if moli_v8_util::js::is_stopping(scope) || crate::worker::worker_termination_requested(scope) {
         return true;
     }
     if !consumed {
@@ -3817,7 +3821,7 @@ pub(super) fn dispatch_message_port_event(
                 parent_tx,
                 script_url,
             );
-            if scope.is_execution_terminating()
+            if moli_v8_util::js::is_stopping(scope)
                 || crate::worker::worker_termination_requested(scope)
             {
                 return true;
@@ -3825,7 +3829,7 @@ pub(super) fn dispatch_message_port_event(
         }
         perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
     }
-    if scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope) {
+    if moli_v8_util::js::is_stopping(scope) || crate::worker::worker_termination_requested(scope) {
         return true;
     }
     if let Some(registry) = current_message_port_registry(scope) {

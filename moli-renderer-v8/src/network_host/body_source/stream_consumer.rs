@@ -430,7 +430,7 @@ fn materialize_callback<'s>(
     }
     if !consumer.flag(scope, SUCCEEDED) {
         let error = consumer.value(scope, REASON);
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         if sink_id.is_some() {
             let stream = consumer.stream(scope);
             // A source error has already ended the stream. Cancel a failed
@@ -447,7 +447,7 @@ fn materialize_callback<'s>(
         }
     } else if sink_id.is_some() {
         let value = v8::undefined(scope);
-        let _ = resolver.resolve(scope, value.into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, value.into());
     } else {
         let chunks = consumer.array(scope, CHUNKS);
         let mut bytes = Vec::new();

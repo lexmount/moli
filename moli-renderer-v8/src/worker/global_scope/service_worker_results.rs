@@ -151,7 +151,8 @@ pub(in crate::worker) fn drain_service_worker_client_query_result(
     let resolver = v8::Local::new(scope, &pending.resolver);
     match pending.query_type {
         PendingServiceWorkerClientQueryType::Claim => {
-            let _ = resolver.resolve(scope, v8::undefined(scope).into());
+            let _ =
+                moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
         }
         PendingServiceWorkerClientQueryType::Get => {
             let value = result
@@ -161,7 +162,7 @@ pub(in crate::worker) fn drain_service_worker_client_query_result(
                 .and_then(|client| build_service_worker_client_object_from_snapshot(scope, &client))
                 .map(v8::Local::into)
                 .unwrap_or_else(|| v8::undefined(scope).into());
-            let _ = resolver.resolve(scope, value);
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
         }
         PendingServiceWorkerClientQueryType::MatchAll => {
             let array = v8::Array::new(scope, result.clients.len() as i32);
@@ -172,7 +173,7 @@ pub(in crate::worker) fn drain_service_worker_client_query_result(
                     let _ = array.set_index(scope, index as u32, object.into());
                 }
             }
-            let _ = resolver.resolve(scope, array.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, array.into());
         }
     }
 }
@@ -196,19 +197,23 @@ pub(in crate::worker) fn drain_service_worker_client_navigate_result(
             let value = build_service_worker_client_object_from_snapshot(scope, &client)
                 .map(v8::Local::into)
                 .unwrap_or_else(|| v8::null(scope).into());
-            let _ = resolver.resolve(scope, value);
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
         }
         Ok(None) => {
-            let _ = resolver.resolve(scope, v8::null(scope).into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::null(scope).into());
         }
         Err(error) => match error {
             ServiceWorkerClientNavigateError::TypeError(message) => {
                 let Some(message) = v8_string(scope, &message) else {
-                    let _ = resolver.reject(scope, v8::undefined(scope).into());
+                    let _ = moli_v8_util::js::pending::reject(
+                        scope,
+                        resolver,
+                        v8::undefined(scope).into(),
+                    );
                     return;
                 };
                 let error = v8::Exception::type_error(scope, message);
-                let _ = resolver.reject(scope, error);
+                let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
             }
         },
     }
@@ -231,7 +236,7 @@ pub(in crate::worker) fn drain_service_worker_client_focus_result(
             let value = build_service_worker_client_object_from_snapshot(scope, &client)
                 .map(v8::Local::into)
                 .unwrap_or_else(|| v8::null(scope).into());
-            let _ = resolver.resolve(scope, value);
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
         }
         Err(error) => {
             reject_service_worker_client_focus_error(scope, resolver, error);
@@ -247,15 +252,16 @@ fn reject_service_worker_client_focus_error<'s>(
     match error {
         ServiceWorkerClientFocusError::DomException { name, message } => {
             let reason = worker_dom_exception_value(scope, &message, name);
-            let _ = resolver.reject(scope, reason);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         }
         ServiceWorkerClientFocusError::TypeError(message) => {
             let Some(message) = v8_string(scope, &message) else {
-                let _ = resolver.reject(scope, v8::undefined(scope).into());
+                let _ =
+                    moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
                 return;
             };
             let reason = v8::Exception::type_error(scope, message);
-            let _ = resolver.reject(scope, reason);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         }
     }
 }
@@ -277,19 +283,23 @@ pub(in crate::worker) fn drain_service_worker_clients_open_window_result(
             let value = build_service_worker_client_object_from_snapshot(scope, &client)
                 .map(v8::Local::into)
                 .unwrap_or_else(|| v8::null(scope).into());
-            let _ = resolver.resolve(scope, value);
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
         }
         Ok(None) => {
-            let _ = resolver.resolve(scope, v8::null(scope).into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::null(scope).into());
         }
         Err(error) => match error {
             ServiceWorkerClientsOpenWindowError::TypeError(message) => {
                 let Some(message) = v8_string(scope, &message) else {
-                    let _ = resolver.reject(scope, v8::undefined(scope).into());
+                    let _ = moli_v8_util::js::pending::reject(
+                        scope,
+                        resolver,
+                        v8::undefined(scope).into(),
+                    );
                     return;
                 };
                 let error = v8::Exception::type_error(scope, message);
-                let _ = resolver.reject(scope, error);
+                let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
             }
         },
     }
@@ -311,15 +321,17 @@ pub(in crate::worker) fn drain_service_worker_show_notification_result(
     let resolver = v8::Local::new(scope, &resolver);
     match result.result {
         Ok(()) => {
-            let _ = resolver.resolve(scope, v8::undefined(scope).into());
+            let _ =
+                moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
         }
         Err(message) => {
             let Some(message) = v8_string(scope, &message) else {
-                let _ = resolver.reject(scope, v8::undefined(scope).into());
+                let _ =
+                    moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
                 return;
             };
             let error = v8::Exception::type_error(scope, message);
-            let _ = resolver.reject(scope, error);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         }
     }
 }
@@ -342,11 +354,12 @@ pub(in crate::worker) fn drain_service_worker_get_notifications_result(
         Ok(notifications) => notifications,
         Err(message) => {
             let Some(message) = v8_string(scope, &message) else {
-                let _ = resolver.reject(scope, v8::undefined(scope).into());
+                let _ =
+                    moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
                 return;
             };
             let error = v8::Exception::type_error(scope, message);
-            let _ = resolver.reject(scope, error);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
             return;
         }
     };
@@ -358,7 +371,7 @@ pub(in crate::worker) fn drain_service_worker_get_notifications_result(
             let _ = array.set_index(scope, index as u32, object.into());
         }
     }
-    let _ = resolver.resolve(scope, array.into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, array.into());
 }
 
 pub(in crate::worker) fn drain_service_worker_registration_update_result(
@@ -378,7 +391,7 @@ pub(in crate::worker) fn drain_service_worker_registration_update_result(
     match result.result {
         Ok(()) => {
             let registration = v8::Local::new(scope, &pending.registration);
-            let _ = resolver.resolve(scope, registration.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, registration.into());
         }
         Err(error) => {
             let reason = if error.kind.rejects_as_type_error_for_update() {
@@ -389,7 +402,7 @@ pub(in crate::worker) fn drain_service_worker_registration_update_result(
             } else {
                 worker_dom_exception_value(scope, &error.message, error.kind.dom_exception_name())
             };
-            let _ = resolver.reject(scope, reason);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         }
     }
 }
@@ -410,15 +423,17 @@ pub(in crate::worker) fn drain_service_worker_sync_registration_result(
     let resolver = v8::Local::new(scope, &resolver);
     match result.result {
         Ok(()) => {
-            let _ = resolver.resolve(scope, v8::undefined(scope).into());
+            let _ =
+                moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
         }
         Err(message) => {
             let Some(message) = v8_string(scope, &message) else {
-                let _ = resolver.reject(scope, v8::undefined(scope).into());
+                let _ =
+                    moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
                 return;
             };
             let error = v8::Exception::type_error(scope, message);
-            let _ = resolver.reject(scope, error);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         }
     }
 }
@@ -443,15 +458,16 @@ pub(in crate::worker) fn drain_service_worker_sync_get_tags_result(
                     let _ = array.set_index(scope, index as u32, value.into());
                 }
             }
-            let _ = resolver.resolve(scope, array.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, array.into());
         }
         Err(message) => {
             let Some(message) = v8_string(scope, &message) else {
-                let _ = resolver.reject(scope, v8::undefined(scope).into());
+                let _ =
+                    moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
                 return;
             };
             let error = v8::Exception::type_error(scope, message);
-            let _ = resolver.reject(scope, error);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         }
     }
 }
@@ -472,15 +488,17 @@ pub(in crate::worker) fn drain_service_worker_periodic_sync_registration_result(
     let resolver = v8::Local::new(scope, &resolver);
     match result.result {
         Ok(()) => {
-            let _ = resolver.resolve(scope, v8::undefined(scope).into());
+            let _ =
+                moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
         }
         Err(message) => {
             let Some(message) = v8_string(scope, &message) else {
-                let _ = resolver.reject(scope, v8::undefined(scope).into());
+                let _ =
+                    moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
                 return;
             };
             let error = v8::Exception::type_error(scope, message);
-            let _ = resolver.reject(scope, error);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         }
     }
 }
@@ -507,15 +525,16 @@ pub(in crate::worker) fn drain_service_worker_periodic_sync_get_tags_result(
                     let _ = array.set_index(scope, index as u32, value.into());
                 }
             }
-            let _ = resolver.resolve(scope, array.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, array.into());
         }
         Err(message) => {
             let Some(message) = v8_string(scope, &message) else {
-                let _ = resolver.reject(scope, v8::undefined(scope).into());
+                let _ =
+                    moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
                 return;
             };
             let error = v8::Exception::type_error(scope, message);
-            let _ = resolver.reject(scope, error);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         }
     }
 }
@@ -536,15 +555,17 @@ pub(in crate::worker) fn drain_service_worker_periodic_sync_unregistration_resul
     let resolver = v8::Local::new(scope, &resolver);
     match result.result {
         Ok(()) => {
-            let _ = resolver.resolve(scope, v8::undefined(scope).into());
+            let _ =
+                moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
         }
         Err(message) => {
             let Some(message) = v8_string(scope, &message) else {
-                let _ = resolver.reject(scope, v8::undefined(scope).into());
+                let _ =
+                    moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
                 return;
             };
             let error = v8::Exception::type_error(scope, message);
-            let _ = resolver.reject(scope, error);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         }
     }
 }
@@ -568,15 +589,16 @@ pub(in crate::worker) fn drain_service_worker_push_subscribe_result(
             let value = build_service_worker_push_subscription_object(scope, &subscription)
                 .map(v8::Local::into)
                 .unwrap_or_else(|| v8::null(scope).into());
-            let _ = resolver.resolve(scope, value);
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
         }
         Err(message) => {
             let Some(message) = v8_string(scope, &message) else {
-                let _ = resolver.reject(scope, v8::undefined(scope).into());
+                let _ =
+                    moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
                 return;
             };
             let error = v8::Exception::type_error(scope, message);
-            let _ = resolver.reject(scope, error);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         }
     }
 }
@@ -600,18 +622,19 @@ pub(in crate::worker) fn drain_service_worker_push_get_subscription_result(
             let value = build_service_worker_push_subscription_object(scope, &subscription)
                 .map(v8::Local::into)
                 .unwrap_or_else(|| v8::null(scope).into());
-            let _ = resolver.resolve(scope, value);
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
         }
         Ok(None) => {
-            let _ = resolver.resolve(scope, v8::null(scope).into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::null(scope).into());
         }
         Err(message) => {
             let Some(message) = v8_string(scope, &message) else {
-                let _ = resolver.reject(scope, v8::undefined(scope).into());
+                let _ =
+                    moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
                 return;
             };
             let error = v8::Exception::type_error(scope, message);
-            let _ = resolver.reject(scope, error);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         }
     }
 }
@@ -632,15 +655,20 @@ pub(in crate::worker) fn drain_service_worker_push_unsubscribe_result(
     let resolver = v8::Local::new(scope, &resolver);
     match result.result {
         Ok(unsubscribed) => {
-            let _ = resolver.resolve(scope, v8::Boolean::new(scope, unsubscribed).into());
+            let _ = moli_v8_util::js::pending::resolve(
+                scope,
+                resolver,
+                v8::Boolean::new(scope, unsubscribed).into(),
+            );
         }
         Err(message) => {
             let Some(message) = v8_string(scope, &message) else {
-                let _ = resolver.reject(scope, v8::undefined(scope).into());
+                let _ =
+                    moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
                 return;
             };
             let error = v8::Exception::type_error(scope, message);
-            let _ = resolver.reject(scope, error);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         }
     }
 }

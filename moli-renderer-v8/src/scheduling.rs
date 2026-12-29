@@ -124,7 +124,7 @@ impl ScheduledTask {
             }
             TaskBody::Continuation => {
                 let value = v8::undefined(scope).into();
-                let _ = resolver.resolve(scope, value);
+                let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
                 None
             }
         };
@@ -165,13 +165,26 @@ impl ScheduledTask {
             );
             match outcome {
                 WebIdlCallbackExecutionOutcome::Returned(value) => {
-                    let _ = resolver.resolve(scope, value);
+                    let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
                 }
                 WebIdlCallbackExecutionOutcome::Failed(Some(exception)) => {
-                    let _ = resolver.reject(scope, exception);
+                    let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
+                }
+                WebIdlCallbackExecutionOutcome::Terminated => {
+                    // A timed-out task has no continuation. Reject only after
+                    // its owner has unwound and the Realm is usable again.
+                    let resolver = self.resolver.clone();
+                    crate::v8_execution_watchdog::V8ExecutionWatchdog::after_timeout(
+                        scope,
+                        move |scope| {
+                            let resolver = v8::Local::new(scope, &resolver);
+                            let message = moli_v8_util::v8str(scope, "Scheduled task timed out");
+                            let error = v8::Exception::error(scope, message);
+                            let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
+                        },
+                    );
                 }
                 WebIdlCallbackExecutionOutcome::Failed(None)
-                | WebIdlCallbackExecutionOutcome::Terminated
                 | WebIdlCallbackExecutionOutcome::Unavailable => {}
             }
         }

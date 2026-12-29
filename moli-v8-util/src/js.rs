@@ -2,7 +2,7 @@
 //! and whether to report, reject with, or propagate an ordinary exception.
 //! Capture at the call site, before a TryCatch can clear a termination.
 
-use std::{pin::pin, rc::Rc};
+use std::{cell::Cell, pin::pin, rc::Rc};
 use v8::{Context, Function, Local, Object, PinScope, Promise, Value};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -109,16 +109,61 @@ pub fn install_isolate_termination_check(
     scope.set_slot(TerminationCheck(check));
 }
 
+/// V8 can also terminate without a page close or an expired deadline.
+/// Retain that fact across nested handlers and native cleanup until the
+/// outer entry returns. The next independent entry starts clean.
+#[derive(Default)]
+struct EntryState {
+    depth: Cell<usize>,
+    interrupted: Cell<bool>,
+}
+
+#[must_use]
+pub struct ExecutionScope(Rc<EntryState>);
+
+impl ExecutionScope {
+    pub fn enter(isolate: &mut v8::Isolate) -> Self {
+        let state = isolate
+            .get_slot::<Rc<EntryState>>()
+            .cloned()
+            .unwrap_or_else(|| {
+                let state = Rc::new(EntryState::default());
+                isolate.set_slot(state.clone());
+                state
+            });
+        state.depth.set(state.depth.get() + 1);
+        Self(state)
+    }
+}
+
+impl Drop for ExecutionScope {
+    fn drop(&mut self) {
+        let depth = self.0.depth.get() - 1;
+        self.0.depth.set(depth);
+        if depth == 0 {
+            self.0.interrupted.set(false);
+        }
+    }
+}
+
 #[inline]
-pub fn is_stopping(scope: &PinScope<'_, '_>) -> bool {
-    scope.is_execution_terminating()
-        || scope
-            .get_slot::<TerminationCheck>()
-            .is_some_and(|check| (check.0)(scope))
+fn owner_stopping(scope: &PinScope<'_, '_>) -> bool {
+    scope
+        .get_slot::<TerminationCheck>()
+        .is_some_and(|check| (check.0)(scope))
         || scope
             .get_current_context()
             .get_slot::<TerminationCheck>()
             .is_some_and(|check| (check.0)(scope))
+}
+
+#[inline]
+pub fn is_stopping(scope: &PinScope<'_, '_>) -> bool {
+    scope.is_execution_terminating()
+        || scope
+            .get_slot::<Rc<EntryState>>()
+            .is_some_and(|state| state.interrupted.get())
+        || owner_stopping(scope)
 }
 
 /// Forward an actual V8 termination through this native handler. Merely
@@ -129,11 +174,22 @@ pub fn is_stopping(scope: &PinScope<'_, '_>) -> bool {
 pub fn propagate_termination(
     scope: &mut v8::PinnedRef<'_, v8::TryCatch<'_, '_, v8::HandleScope<'_>>>,
 ) -> bool {
-    if scope.has_terminated() {
-        let _ = scope.rethrow();
+    let terminated = scope.has_terminated();
+    if terminated || !scope.can_continue() || scope.is_execution_terminating() {
+        // A budget or Page already owns the stop until its own boundary.
+        // Do not extend a recoverable timeout into the owner's next task.
+        if let Some(state) = scope.get_slot::<Rc<EntryState>>()
+            && state.depth.get() > 0
+            && !owner_stopping(scope)
+        {
+            state.interrupted.set(true);
+        }
+        if terminated {
+            let _ = scope.rethrow();
+        }
         return true;
     }
-    !scope.can_continue() || is_stopping(scope)
+    is_stopping(scope)
 }
 
 /// JS -> native -> JS. Hold a handler until native cleanup is complete.
@@ -176,6 +232,22 @@ pub fn capture<'s, T>(
         Some(error) => Err(JsFailure::Exception(error)),
         None => Ok(result),
     }
+}
+
+/// Own the exception boundary for a native operation that leaves ordinary
+/// throws in V8. Preserve the original value (even undefined). A missing
+/// handle with no pending throw still needs a reason for rejection.
+pub fn capture_pending<'s, T>(
+    scope: &mut PinScope<'s, '_>,
+    operation: impl FnOnce(&mut PinScope<'s, '_>) -> PendingResult<T>,
+    fallback: &'static str,
+) -> JsResult<'s, T> {
+    capture(scope, operation)?.map_err(|failure| {
+        failure.map_exception(|()| {
+            let message = v8::String::new(scope, fallback).expect("static error message");
+            v8::Exception::type_error(scope, message)
+        })
+    })
 }
 
 pub fn call<'s>(
@@ -280,6 +352,15 @@ pub mod pending {
         arguments: &[Local<'_, Value>],
     ) -> PendingResult<Local<'s, Value>> {
         enter(scope, || function.call(scope, receiver, arguments))
+    }
+
+    /// A checkpoint can reenter author code and consume a termination
+    /// inside a nested promise reaction. Check the owner on both sides.
+    pub fn checkpoint(scope: &mut PinScope<'_, '_>) -> PendingResult<()> {
+        invoke(scope, |scope| {
+            scope.perform_microtask_checkpoint();
+            Ok(())
+        })
     }
 
     pub fn run<'s>(
@@ -472,11 +553,20 @@ mod tests {
         ))
         .unwrap();
         let receiver = v8::undefined(scope).into();
-        assert!(matches!(
-            call(scope, function, receiver, &[stop.into()]),
-            Err(JsFailure::Terminated)
-        ));
-        scope.cancel_terminate_execution();
+        {
+            let _entry = ExecutionScope::enter(scope);
+            {
+                let _nested = ExecutionScope::enter(scope);
+                assert!(matches!(
+                    call(scope, function, receiver, &[stop.into()]),
+                    Err(JsFailure::Terminated)
+                ));
+            }
+            scope.cancel_terminate_execution();
+            assert!(is_stopping(scope));
+            assert_eq!(pending::checkpoint(scope), Err(JsFailure::Terminated));
+        }
+        assert!(!is_stopping(scope));
         assert_eq!(eval(scope, "6 * 7").integer_value(scope), Some(42));
     }
 
@@ -492,7 +582,12 @@ mod tests {
             let scope = &mut v8::ContextScope::new(scope, context);
             let function =
                 Local::<Function>::try_from(eval(scope, "(function f() { return 1 })")).unwrap();
-            let promise = v8::PromiseResolver::new(scope).unwrap().get_promise(scope);
+            let resolver = v8::PromiseResolver::new(scope).unwrap();
+            let promise = resolver.get_promise(scope);
+            let thenable = eval(
+                scope,
+                "({get then() { throw new Error('unexpected reentry') }})",
+            );
             let receiver = v8::undefined(scope).into();
             let result = capture(scope, |scope| {
                 install_termination_check(context, |_| true);
@@ -518,6 +613,16 @@ mod tests {
                 Err(JsFailure::Terminated)
             ));
             assert!(!promise.has_handler());
+            assert_eq!(
+                pending::resolve(scope, resolver, thenable),
+                Err(JsFailure::Terminated)
+            );
+            assert_eq!(
+                pending::reject(scope, resolver, receiver),
+                Err(JsFailure::Terminated)
+            );
+            assert_eq!(promise.state(), v8::PromiseState::Pending);
+            assert_eq!(pending::checkpoint(scope), Err(JsFailure::Terminated));
         }
         let scope = &mut v8::ContextScope::new(scope, peer);
         let function = Local::<Function>::try_from(eval(scope, "(() => 42)")).unwrap();

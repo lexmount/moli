@@ -66,7 +66,7 @@ pub(super) fn unregister_session_executor(route_id: RendererInspectorSessionExec
     });
 }
 
-fn session_executor(
+pub(super) fn session_executor(
     route_id: RendererInspectorSessionExecutorRouteId,
 ) -> Option<Rc<RendererInspectorSessionExecutorLocal>> {
     INSPECTOR_SESSION_EXECUTORS
@@ -88,7 +88,7 @@ pub(super) unsafe extern "C" fn dispatch_inspector_interrupt(
     let mut isolate_ptr = isolate;
     let isolate = unsafe { v8::Isolate::ref_from_raw_isolate_ptr_mut(&mut isolate_ptr) };
     if session_executor.target.claim_page_close_interrupt()
-        && terminate_entered_page_for_close(isolate, route)
+        && terminate_entered_page_for_close(isolate, &session_executor)
     {
         return;
     }
@@ -104,23 +104,20 @@ pub(super) unsafe extern "C" fn dispatch_inspector_interrupt(
         .acknowledge_environment_wake(true);
 }
 
-struct InspectorPageCloseTermination(RendererInspectorSessionExecutorRouteId);
+// Isolate-local only while V8 is unwinding. Page admission belongs to the
+// Page and outlives this marker, including between scripts in the same turn.
+struct InspectorPageCloseTermination;
 
-/// Retain the forced stop across native exception handlers until the outer
-/// entry unwinds. The earlier graceful close request still permits callbacks.
 pub(crate) fn page_close_termination_active(scope: &v8::PinScope<'_, '_>) -> bool {
-    let Some(&InspectorPageCloseTermination(route)) = scope.get_slot() else {
-        return false;
-    };
     scope
         .get_current_context()
-        .get_slot::<RendererInspectorSessionExecutorRouteId>()
-        .is_some_and(|current| *current == route)
+        .get_slot::<super::PageExecutionStop>()
+        .is_some_and(|stop| stop.0.get())
 }
 
 fn terminate_entered_page_for_close(
     isolate: &mut v8::Isolate,
-    route: RendererInspectorSessionExecutorRouteId,
+    executor: &RendererInspectorSessionExecutorLocal,
 ) -> bool {
     let owns_entry = {
         let scope = pin!(v8::HandleScope::new(isolate));
@@ -130,10 +127,11 @@ fn terminate_entered_page_for_close(
         };
         context
             .get_slot::<RendererInspectorSessionExecutorRouteId>()
-            .is_some_and(|entered| *entered == route)
+            .is_some_and(|entered| *entered == executor.route_id)
     };
     if owns_entry {
-        isolate.set_slot(InspectorPageCloseTermination(route));
+        executor.execution_stop.0.set(true);
+        isolate.set_slot(InspectorPageCloseTermination);
         isolate.terminate_execution();
     }
     owns_entry
@@ -155,13 +153,10 @@ pub(crate) fn finish_page_close_termination(isolate: &mut v8::Isolate) {
             .try_get_entered_or_microtask_context()
             .is_some()
     };
-    if !still_entered
-        && let Some(InspectorPageCloseTermination(route)) =
-            isolate.remove_slot::<InspectorPageCloseTermination>()
-    {
-        if let Some(executor) = session_executor(route) {
-            executor.target.finish_page_close();
-        }
+    if !still_entered {
+        // Only the Page owner acknowledges retirement. Here we only make
+        // the shared isolate usable again for other Pages.
+        isolate.remove_slot::<InspectorPageCloseTermination>();
         isolate.cancel_terminate_execution();
     }
 }

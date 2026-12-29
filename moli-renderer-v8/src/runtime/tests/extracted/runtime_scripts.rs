@@ -4551,3 +4551,61 @@ async fn wait_for_script_truthy_polls_already_ready_promise_after_deadline_expir
         .await
         .expect("close wait-for-script-truthy-expiry page");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn page_close_releases_the_active_dialog_and_refuses_the_next_modal_wait() {
+    let runtime = JsRuntime::initialize();
+    let (output_tx, mut output_rx) = renderer_external_activity_test_channel();
+    runtime.set_renderer_output_transport_sender(output_tx);
+    runtime
+        .browser_context_runtime()
+        .set_javascript_dialog_handler_enabled(true);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = create_test_html_page(
+        &runtime,
+        &loader,
+        url::Url::parse("https://example.test/dialogs").unwrap(),
+        "<!doctype html>",
+    )
+    .await;
+    let _command = page
+        .enqueue_async_command(RendererPageCommand::EvaluateExpression {
+            expression: "alert('first'); alert('second')".to_owned(),
+            await_promise: false,
+        })
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(publication) = output_rx.recv().await {
+            for record in publication.records() {
+                if let RendererOutputItem::OwnerAction(RendererOwnerAction::JavaScriptDialog(
+                    dialog,
+                )) = record.item()
+                {
+                    assert_eq!(dialog.message(), "first");
+                    return;
+                }
+            }
+        }
+        panic!("renderer stopped before the first dialog");
+    })
+    .await
+    .unwrap();
+
+    // A protocol client can have taken the notification without replying.
+    let dialogs = page.take_pending_modal_javascript_dialogs();
+    assert_eq!(dialogs.len(), 1);
+    let result = tokio::time::timeout(Duration::from_secs(3), page.close_async()).await;
+    if result.is_err() {
+        // Never leave a blocked owner thread behind on a regression.
+        dialogs[0].finish(false, String::new());
+        runtime
+            .browser_context_runtime()
+            .set_javascript_dialog_handler_enabled(false);
+        for dialog in page.take_pending_modal_javascript_dialogs() {
+            dialog.finish(false, String::new());
+        }
+    }
+    result.unwrap().unwrap();
+    assert!(!dialogs[0].finish(true, String::new()));
+    assert!(page.take_pending_modal_javascript_dialogs().is_empty());
+}

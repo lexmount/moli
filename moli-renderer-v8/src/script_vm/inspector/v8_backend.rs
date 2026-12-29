@@ -88,7 +88,13 @@ pub(super) struct RendererInspectorSessionExecutorRegistration {
     session: Weak<v8::inspector::V8InspectorSession>,
 }
 
+/// Shared only by the contexts of one Page. Retaining a retired context
+/// keeps its stop bit, without retaining an executor, target or Document.
+#[derive(Default)]
+struct PageExecutionStop(Cell<bool>);
+
 struct RendererInspectorSessionExecutorLocal {
+    execution_stop: Rc<PageExecutionStop>,
     isolate: UnsafeCell<v8::UnsafeRawIsolatePtr>,
     #[cfg(feature = "devtools")]
     native_inspector: Weak<OnceCell<v8::inspector::V8Inspector>>,
@@ -166,6 +172,7 @@ impl RendererInspectorSessionExecutorLocal {
     ) -> Rc<Self> {
         debug_assert_eq!(target.io_ref().route_id(), Some(route_id));
         let session_executor = Rc::new(Self {
+            execution_stop: Rc::default(),
             isolate: UnsafeCell::new(isolate),
             #[cfg(feature = "devtools")]
             native_inspector,
@@ -827,6 +834,9 @@ fn create_inspector_context<'s>(
 ) -> ReportedExecutionContext {
     if let Some(route_id) = route_id {
         let previous = context.set_slot(Rc::new(route_id));
+        if let Some(executor) = interrupt::session_executor(route_id) {
+            context.set_slot(Rc::clone(&executor.execution_stop));
+        }
         assert!(
             previous.is_none_or(|previous| *previous == route_id),
             "an Inspector context must retain its Page executor"

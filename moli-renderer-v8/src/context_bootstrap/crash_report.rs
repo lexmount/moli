@@ -211,7 +211,7 @@ pub(crate) fn finish_initialization(
         .with_current_scope(scope, host_ptr, |scope, _| {
             let resolver = v8::Local::new(scope, &pending.resolver);
             let undefined = v8::undefined(scope);
-            resolver.resolve(scope, undefined.into()) == Some(true)
+            moli_v8_util::js::pending::resolve(scope, resolver, undefined.into()) == Ok(true)
         })
         .unwrap_or(false)
 }

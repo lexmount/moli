@@ -59,7 +59,7 @@ fn v8_execution_watchdog_timeout(kind: V8ExecutionWatchdogKind, fallback: Durati
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum V8ExecutionWatchdogOutcome {
+enum V8ExecutionWatchdogOutcome {
     Completed,
     TimedOut,
 }
@@ -262,7 +262,16 @@ pub(crate) struct V8ExecutionWatchdog {
     timeout: Duration,
 }
 
-type CallbackDispatchWatchdogs = Rc<RefCell<Vec<Arc<V8ExecutionWatchdogRegistration>>>>;
+// Keep recovery on the owner thread. The watchdog service can only stop
+// the isolate, never access a Realm or a JS handle.
+type TimeoutCleanup = Box<dyn FnOnce(&mut v8::PinScope<'_, '_>)>;
+
+struct CallbackBudget {
+    registration: Arc<V8ExecutionWatchdogRegistration>,
+    cleanup: Vec<TimeoutCleanup>,
+}
+
+type CallbackDispatchWatchdogs = Rc<RefCell<Vec<CallbackBudget>>>;
 
 struct PopCallbackDispatchWatchdog(CallbackDispatchWatchdogs);
 
@@ -273,11 +282,7 @@ impl Drop for PopCallbackDispatchWatchdog {
 }
 
 impl V8ExecutionWatchdog {
-    pub(crate) fn arm(
-        kind: V8ExecutionWatchdogKind,
-        isolate: v8::IsolateHandle,
-        timeout: Duration,
-    ) -> Self {
+    fn arm(kind: V8ExecutionWatchdogKind, isolate: v8::IsolateHandle, timeout: Duration) -> Self {
         #[cfg(test)]
         let timeout = v8_execution_watchdog_timeout(kind, timeout);
         let registration = Arc::new(V8ExecutionWatchdogRegistration {
@@ -292,7 +297,48 @@ impl V8ExecutionWatchdog {
         }
     }
 
-    pub(crate) fn arm_lifecycle(scope: &v8::PinScope<'_, '_>) -> Self {
+    /// Bound the complete synchronous dispatch, including reentry from V8.
+    /// Only this layer can arm a deadline. The owner's registration stays
+    /// visible until all callbacks return, even if V8's flag was cleared.
+    pub(crate) fn with_budget<'s, 'i, T>(
+        scope: &mut v8::PinScope<'s, 'i>,
+        kind: V8ExecutionWatchdogKind,
+        timeout: Duration,
+        dispatch: impl FnOnce(&mut v8::PinScope<'s, 'i>) -> T,
+    ) -> Result<T, Duration> {
+        let watchdog = Self::arm(kind, scope.thread_safe_handle(), timeout);
+        let timeout = watchdog.timeout;
+        let (result, cleanup) = watchdog.with_callback_dispatch_budget(scope, dispatch);
+        match watchdog.disarm() {
+            V8ExecutionWatchdogOutcome::Completed => Ok(result),
+            V8ExecutionWatchdogOutcome::TimedOut => {
+                for finish in cleanup {
+                    if moli_v8_util::js::is_stopping(scope) {
+                        // A surrounding budget may have expired during unwind.
+                        Self::after_timeout(scope, finish);
+                    } else {
+                        finish(scope);
+                    }
+                }
+                Err(timeout)
+            }
+        }
+    }
+
+    pub(crate) fn with_script_budget<'s, 'i, T>(
+        scope: &mut v8::PinScope<'s, 'i>,
+        dispatch: impl FnOnce(&mut v8::PinScope<'s, 'i>) -> T,
+    ) -> Result<T, Duration> {
+        Self::with_budget(
+            scope,
+            V8ExecutionWatchdogKind::ScriptTurn,
+            SCRIPT_TURN_WATCHDOG_TIMEOUT,
+            dispatch,
+        )
+    }
+
+    #[cfg(test)]
+    fn arm_lifecycle(scope: &v8::PinScope<'_, '_>) -> Self {
         Self::arm(
             V8ExecutionWatchdogKind::LifecycleEvent,
             scope.thread_safe_handle(),
@@ -307,19 +353,13 @@ impl V8ExecutionWatchdog {
         phase: &str,
         run: impl FnOnce(&mut v8::PinScope<'s, 'i>) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
-        let watchdog = Self::arm_lifecycle(scope);
-        let result = watchdog.with_callback_dispatch_budget(scope, run);
-        watchdog.finish_lifecycle(phase)?;
-        result
-    }
-
-    pub(crate) fn finish_lifecycle(self, phase: &str) -> anyhow::Result<()> {
-        let timeout = self.timeout();
-        anyhow::ensure!(
-            self.disarm() != V8ExecutionWatchdogOutcome::TimedOut,
-            "{phase} exceeded {timeout:?} and was terminated"
-        );
-        Ok(())
+        Self::with_budget(
+            scope,
+            V8ExecutionWatchdogKind::LifecycleEvent,
+            SCRIPT_TURN_WATCHDOG_TIMEOUT,
+            run,
+        )
+        .map_err(|timeout| anyhow::anyhow!("{phase} exceeded {timeout:?} and was terminated"))?
     }
 
     #[cfg(test)]
@@ -337,24 +377,12 @@ impl V8ExecutionWatchdog {
         V8ExecutionWatchdogTimeoutOverride { kind, previous }
     }
 
-    pub(crate) fn timeout(&self) -> Duration {
-        self.timeout
-    }
-
-    /// A callback's TryCatch may clear V8's termination flag while unwinding.
-    /// Multi-callback work must still stop after this registration expires.
-    pub(crate) fn has_timed_out(&self) -> bool {
-        self.registration
-            .as_ref()
-            .is_some_and(|registration| registration.has_timed_out())
-    }
-
     /// Expose this budget to a synchronous dispatch, including its nested callbacks.
-    pub(crate) fn with_callback_dispatch_budget<'s, 'i, T>(
+    fn with_callback_dispatch_budget<'s, 'i, T>(
         &self,
         scope: &mut v8::PinScope<'s, 'i>,
         dispatch: impl FnOnce(&mut v8::PinScope<'s, 'i>) -> T,
-    ) -> T {
+    ) -> (T, Vec<TimeoutCleanup>) {
         let slot = scope
             .get_slot::<CallbackDispatchWatchdogs>()
             .cloned()
@@ -368,22 +396,45 @@ impl V8ExecutionWatchdog {
                 slot
             });
         let registration = self.registration.as_ref().expect("armed callback watchdog");
-        slot.borrow_mut().push(Arc::clone(registration));
-        let _pop = PopCallbackDispatchWatchdog(slot);
-        dispatch(scope)
+        slot.borrow_mut().push(CallbackBudget {
+            registration: Arc::clone(registration),
+            cleanup: Vec::new(),
+        });
+        let pop = PopCallbackDispatchWatchdog(slot);
+        let result = dispatch(scope);
+        let mut stack = pop.0.borrow_mut();
+        let budget = stack.last_mut().expect("dispatch owns its budget");
+        (result, std::mem::take(&mut budget.cleanup))
     }
 
-    pub(crate) fn callback_dispatch_has_timed_out(scope: &v8::PinScope<'_, '_>) -> bool {
+    /// Queue native completion work on the outermost expired budget.
+    /// Only publish results or enqueue a later task here, never run author
+    /// code. A permanent Page stop has no recovery phase.
+    pub(crate) fn after_timeout(
+        scope: &v8::PinScope<'_, '_>,
+        finish: impl FnOnce(&mut v8::PinScope<'_, '_>) + 'static,
+    ) {
+        if let Some(stack) = scope.get_slot::<CallbackDispatchWatchdogs>()
+            && let Some(budget) = stack
+                .borrow_mut()
+                .iter_mut()
+                .find(|budget| budget.registration.has_timed_out())
+        {
+            budget.cleanup.push(Box::new(finish));
+        }
+    }
+
+    fn callback_dispatch_has_timed_out(scope: &v8::PinScope<'_, '_>) -> bool {
         scope
             .get_slot::<CallbackDispatchWatchdogs>()
             .is_some_and(|slot| {
                 slot.borrow()
                     .iter()
-                    .any(|registration| registration.has_timed_out())
+                    .any(|budget| budget.registration.has_timed_out())
             })
     }
 
-    pub(crate) fn disarm(mut self) -> V8ExecutionWatchdogOutcome {
+    fn disarm(mut self) -> V8ExecutionWatchdogOutcome {
         self.disarm_inner()
     }
 

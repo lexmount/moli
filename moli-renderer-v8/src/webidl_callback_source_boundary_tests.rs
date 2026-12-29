@@ -59,6 +59,22 @@ fn renderer_and_bindings_use_checked_js_entry_points() {
 }
 
 #[test]
+fn renderer_checks_the_execution_owner_even_when_v8_clears_its_flag() {
+    let mut raw = renderer_source_inventory(|source| {
+        compact_source(source)
+            .matches(".is_execution_terminating(")
+            .count()
+    });
+    // Tests inspect the isolate directly to distinguish a reusable isolate
+    // from an interrupted Page that must still refuse further execution.
+    raw.retain(|path, _| !path.contains("tests/") && !path.ends_with("tests.rs"));
+    assert!(
+        raw.is_empty(),
+        "consult the owner through moli_v8_util::js instead of V8 alone: {raw:#?}"
+    );
+}
+
+#[test]
 fn streams_leave_termination_policy_to_the_bindings() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     for source in [
@@ -204,18 +220,33 @@ fn count_raw_global_functions(source: &str) -> usize {
 
 fn count_direct_v8_calls(source: &str) -> usize {
     let source = compact_source(source);
-    ["scope", "&scope", "&mutscope"]
-        .into_iter()
-        .map(|scope| {
-            // A single argument to new_instance is ObjectTemplate allocation.
-            let constructors = source.matches(&format!(".new_instance({scope},")).count();
-            constructors
-                + ["call", "then", "then2", "run", "evaluate"]
+    let checkpoints = source
+        .matches("scope.perform_microtask_checkpoint(")
+        .count();
+    checkpoints
+        + ["scope", "&scope", "&mutscope"]
+            .into_iter()
+            .map(|scope| {
+                // A single argument to new_instance is ObjectTemplate allocation.
+                let constructors = source.matches(&format!(".new_instance({scope},")).count();
+                // Rust also has unrelated resolve/reject methods. Match V8
+                // capability receivers, including e.g. finished_resolver.
+                let settlements = ["resolve", "reject"]
                     .into_iter()
-                    .map(|method| source.matches(&format!(".{method}({scope}")).count())
-                    .sum::<usize>()
-        })
-        .sum()
+                    .map(|method| {
+                        source
+                            .matches(&format!("resolver.{method}({scope},"))
+                            .count()
+                    })
+                    .sum::<usize>();
+                constructors
+                    + settlements
+                    + ["call", "then", "then2", "run", "evaluate"]
+                        .into_iter()
+                        .map(|method| source.matches(&format!(".{method}({scope}")).count())
+                        .sum::<usize>()
+            })
+            .sum::<usize>()
 }
 
 #[test]

@@ -74,7 +74,7 @@ impl PageScriptHost {
         let mut current = self
             .window_document_owner_is_current_for_dispatch_scope(target.owner(), dispatch_scope);
         for &root in roots {
-            if !current || scope.is_execution_terminating() {
+            if !current || moli_v8_util::js::is_stopping(scope) {
                 break;
             }
             let dom = self.dom_host();

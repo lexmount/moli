@@ -832,7 +832,7 @@ fn notification_request_permission_callback<'s>(
         return;
     };
     let value = notification_permission_value(scope);
-    let _ = resolver.resolve(scope, value);
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
     rv.set(resolver.get_promise(scope).into());
 }
 

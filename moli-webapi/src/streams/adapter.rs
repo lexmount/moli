@@ -39,6 +39,13 @@ const WRITABLE_STREAM_ALGORITHM_SINK_ABORT_INDEX: u32 = 2;
 const WRITABLE_STREAM_ALGORITHM_TRANSFORM_INDEX: u32 = 3;
 const WRITABLE_STREAM_ALGORITHM_TRANSFORM_FLUSH_INDEX: u32 = 4;
 const WRITABLE_STREAM_ALGORITHM_TRANSFORM_CANCEL_INDEX: u32 = 5;
+// Pending writes are appended to an initially empty private array.
+fn new_pending_write_queue<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Array> {
+    let queue = v8::Array::new(scope, 0);
+    moli_v8_util::set_null_prototype(scope, queue.into());
+    queue
+}
+
 mod callbacks;
 mod construction;
 mod pipe;

@@ -67,7 +67,7 @@ fn resolve_promise<'s>(
     let resolver = unsafe { v8::Local::<v8::PromiseResolver>::cast_unchecked(object) };
     let context = scope.get_current_context();
     let value = entry_wrappers::value_in_realm(scope, args.get(0), context);
-    let _ = resolver.resolve(scope, value);
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
 }
 
 fn reject_promise<'s>(
@@ -79,5 +79,5 @@ fn reject_promise<'s>(
         return;
     };
     let resolver = unsafe { v8::Local::<v8::PromiseResolver>::cast_unchecked(object) };
-    let _ = resolver.reject(scope, args.get(0));
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, args.get(0));
 }

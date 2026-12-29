@@ -432,7 +432,7 @@ fn clipboard_validation_fulfilled_callback<'s>(
         .unwrap_or(1);
     if remaining <= 1 {
         let _ = state.set_index(scope, 2, v8::Boolean::new(scope, true).into());
-        let _ = resolver.resolve(scope, values.into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, values.into());
     } else {
         let _ = state.set_index(
             scope,
@@ -457,7 +457,7 @@ fn clipboard_validation_rejected_callback<'s>(
         return;
     }
     let _ = state.set_index(scope, 2, v8::Boolean::new(scope, true).into());
-    let _ = resolver.reject(scope, args.get(0));
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, args.get(0));
 }
 
 fn clipboard_validation_state<'s>(
@@ -497,7 +497,7 @@ fn clipboard_store_validated_item_callback<'s>(
             "Clipboard write permission denied.",
             "NotAllowedError",
         );
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         return;
     }
     let Some(snapshot) = v8::Local::<v8::Array>::try_from(args.get(0))
@@ -505,11 +505,11 @@ fn clipboard_store_validated_item_callback<'s>(
         .and_then(|values| clipboard_item_snapshot(scope, item, values))
     else {
         let reason = type_error_value(scope, "Failed to read validated ClipboardItem data.");
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         return;
     };
     runtime.set_clipboard_snapshot(snapshot);
-    let _ = resolver.resolve(scope, v8::undefined(scope).into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
 }
 
 fn clipboard_write_rejected_callback<'s>(
@@ -522,7 +522,7 @@ fn clipboard_write_rejected_callback<'s>(
         return;
     };
     if clipboard_browser_context(scope, clipboard).is_some() {
-        let _ = resolver.reject(scope, args.get(0));
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, args.get(0));
     }
 }
 
@@ -662,7 +662,7 @@ fn resolved_promise<'s>(
 ) -> Option<v8::Local<'s, v8::Promise>> {
     let resolver = v8::PromiseResolver::new(scope)?;
     let promise = resolver.get_promise(scope);
-    (resolver.resolve(scope, value) == Some(true)).then_some(promise)
+    (moli_v8_util::js::pending::resolve(scope, resolver, value) == Ok(true)).then_some(promise)
 }
 
 fn rejected_promise<'s>(
@@ -671,7 +671,7 @@ fn rejected_promise<'s>(
 ) -> Option<v8::Local<'s, v8::Promise>> {
     let resolver = v8::PromiseResolver::new(scope)?;
     let promise = resolver.get_promise(scope);
-    (resolver.reject(scope, reason) == Some(true)).then_some(promise)
+    (moli_v8_util::js::pending::reject(scope, resolver, reason) == Ok(true)).then_some(promise)
 }
 
 fn set_resolved_promise<'s>(

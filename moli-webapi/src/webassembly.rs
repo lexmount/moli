@@ -563,7 +563,7 @@ fn reject_instantiation_exceeding_v8_limit<'s>(
     let Some(resolver) = v8::PromiseResolver::new(scope) else {
         return;
     };
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
     rv.set(resolver.get_promise(scope).into());
 }
 
