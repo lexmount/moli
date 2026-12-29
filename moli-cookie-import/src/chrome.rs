@@ -221,24 +221,38 @@ fn system_crypto_key() -> Result<Vec<u8>> {
     )
 }
 
+const AES_256_GCM_NONCE_LEN: usize = 12;
+const AES_256_GCM_TAG_LEN: usize = 16;
+
 fn decrypt_cookie_value(
     encrypted: &[u8],
     key: &[u8],
     host: &str,
     schema_version: i64,
 ) -> Result<String> {
-    let payload = encrypted
+    let (payload, gcm_only) = if let Some(payload) = encrypted.strip_prefix(b"v20") {
+        (payload, true)
+    } else if let Some(payload) = encrypted
         .strip_prefix(b"v10")
         .or_else(|| encrypted.strip_prefix(b"v11"))
-        .ok_or_else(|| anyhow!("unsupported encrypted cookie prefix"))?;
-    let plaintext = if key.len() == 32 && payload.len() > 12 + 16 {
-        aes_256_gcm_decrypt(key, &payload[..12], &payload[12..])
-            .map_err(|_| anyhow!("AES-GCM authentication failed"))?
-    } else if key.len() == 16 {
-        aes_128_cbc_pkcs7_decrypt(key, &[b' '; 16], payload)
-            .map_err(|_| anyhow!("AES-CBC decryption failed"))?
+    {
+        (payload, false)
     } else {
-        bail!("Chrome crypto key must decode to 16 or 32 bytes");
+        bail!("unsupported encrypted cookie prefix");
+    };
+    let plaintext = match key.len() {
+        32 => {
+            if payload.len() < AES_256_GCM_NONCE_LEN + AES_256_GCM_TAG_LEN {
+                bail!("encrypted Chrome cookie payload is truncated");
+            }
+            let (nonce, ciphertext_and_tag) = payload.split_at(AES_256_GCM_NONCE_LEN);
+            aes_256_gcm_decrypt(key, nonce, ciphertext_and_tag)
+                .map_err(|_| anyhow!("AES-GCM authentication failed"))?
+        }
+        16 if !gcm_only => aes_128_cbc_pkcs7_decrypt(key, &[b' '; 16], payload)
+            .map_err(|_| anyhow!("AES-CBC decryption failed"))?,
+        _ if gcm_only => bail!("v20 Chrome cookies require a 32-byte key"),
+        _ => bail!("Chrome crypto key must decode to 16 or 32 bytes"),
     };
     let plaintext = if schema_version >= 24 {
         let digest = sha256_digest(host.as_bytes());
@@ -317,12 +331,22 @@ fn copy_dir(source: &Path, destination: &Path) -> Result<()> {
         fs::read_dir(source).with_context(|| format!("failed to read `{}`", source.display()))?
     {
         let entry = entry?;
-        let target = destination.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
+        let file_type = entry.file_type()?;
+        let name = entry.file_name();
+        if file_type.is_file() && name == "LOCK" {
+            continue;
+        }
+        let target = destination.join(name);
+        if file_type.is_dir() {
             fs::create_dir_all(&target)?;
             copy_dir(&entry.path(), &target)?;
-        } else {
+        } else if file_type.is_file() {
             fs::copy(entry.path(), target)?;
+        } else {
+            bail!(
+                "unsupported entry `{}` in Chrome localStorage",
+                entry.path().display()
+            );
         }
     }
     Ok(())
@@ -497,5 +521,243 @@ mod tests {
                 .unix_timestamp(),
             1
         );
+    }
+
+    fn hex(input: &str) -> Vec<u8> {
+        input
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn decrypts_empty_aes_256_gcm_cookie_value() -> Result<()> {
+        let key = [0_u8; 32];
+        let mut encrypted = Vec::from(*b"v10");
+        encrypted.extend_from_slice(&[0_u8; 12]);
+        // NIST SP 800-38D Test Case 13: AES-256-GCM tag for empty plaintext.
+        encrypted.extend_from_slice(&hex("530f8afbc74536b9a963b4f1c4cb738b"));
+        assert_eq!(encrypted.len(), 3 + 12 + 16);
+        assert_eq!(
+            decrypt_cookie_value(&encrypted, &key, ".example.com", 23)?,
+            ""
+        );
+        let digest_error = decrypt_cookie_value(&encrypted, &key, ".example.com", 24)
+            .unwrap_err()
+            .to_string();
+        assert!(digest_error.contains("host digest"), "{digest_error}");
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_truncated_aes_256_gcm_payload_with_payload_error() {
+        let key = [0_u8; 32];
+        for prefix in [b"v10", b"v20"] {
+            let mut encrypted = Vec::from(*prefix);
+            encrypted.extend_from_slice(&[0_u8; 27]);
+            let error = decrypt_cookie_value(&encrypted, &key, ".example.com", 23)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("truncated"), "{error}");
+            assert!(!error.contains("16 or 32 bytes"), "{error}");
+        }
+
+        let mut encrypted = Vec::from(*b"v10");
+        encrypted.extend_from_slice(&[0_u8; 28]);
+        let key_error = decrypt_cookie_value(&encrypted, &[0_u8; 24], ".example.com", 23)
+            .unwrap_err()
+            .to_string();
+        assert!(key_error.contains("16 or 32 bytes"), "{key_error}");
+    }
+
+    #[test]
+    fn decrypts_v20_cookies_and_rejects_16_byte_keys() -> Result<()> {
+        let key = [0x11_u8; 32];
+        let v20_schema_24 = hex(concat!(
+            "763230222222222222222222222222",
+            "03612e12eb2757d297a5ea2a76ce6c65",
+            "589bfe21240af718913fa31dd256150a",
+            "361ad8713ac797f33a378648881484da",
+            "2fae777901204062efa66fbe8b"
+        ));
+        assert_eq!(
+            decrypt_cookie_value(&v20_schema_24, &key, ".example.com", 24)?,
+            "session-token"
+        );
+        let digest_error = decrypt_cookie_value(&v20_schema_24, &key, ".other.example", 24)
+            .unwrap_err()
+            .to_string();
+        assert!(digest_error.contains("host digest"), "{digest_error}");
+
+        let v20_schema_24_empty = hex(concat!(
+            "763230444444444444444444444444",
+            "d8d3613561d0ecba9b0aab8b1682f25c",
+            "dfc2fff8f686648414234896e77c5ad5",
+            "3557814970259ac54433a13631ee87a7"
+        ));
+        assert_eq!(
+            decrypt_cookie_value(&v20_schema_24_empty, &key, ".example.com", 24)?,
+            ""
+        );
+
+        let v20_schema_23 = hex(concat!(
+            "763230333333333333333333333333",
+            "e8e63527a9eb585a8088d00677aabce3",
+            "5108a7a25f768466d595"
+        ));
+        assert_eq!(
+            decrypt_cookie_value(&v20_schema_23, &key, ".example.com", 23)?,
+            "legacy-v20"
+        );
+
+        // Positive control for 16-byte AES-128-CBC on v10/v11 and negative
+        // control proving v20 never falls back to AES-128-CBC.
+        let cbc_key = hex("000102030405060708090a0b0c0d0e0f");
+        let cbc_ciphertext = hex("29aee51004eb86ec78f2b81e2dd7e543");
+        for prefix in [b"v10", b"v11"] {
+            let mut encrypted = Vec::from(*prefix);
+            encrypted.extend_from_slice(&cbc_ciphertext);
+            assert_eq!(
+                decrypt_cookie_value(&encrypted, &cbc_key, ".example.com", 23)?,
+                "hello"
+            );
+        }
+        let mut v20_with_cbc = Vec::from(*b"v20");
+        v20_with_cbc.extend_from_slice(&cbc_ciphertext);
+        for wrong_key in [cbc_key.as_slice(), &[0_u8; 24]] {
+            let error = decrypt_cookie_value(&v20_with_cbc, wrong_key, ".example.com", 23)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("32-byte"), "{error}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn imports_encrypted_v20_cookies_end_to_end() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let network = profile.path().join("Network");
+        fs::create_dir(&network)?;
+        let connection = Connection::open(network.join("Cookies"))?;
+        let v20_schema_24 = hex(concat!(
+            "763230222222222222222222222222",
+            "03612e12eb2757d297a5ea2a76ce6c65",
+            "589bfe21240af718913fa31dd256150a",
+            "361ad8713ac797f33a378648881484da",
+            "2fae777901204062efa66fbe8b"
+        ));
+        let v20_schema_24_empty = hex(concat!(
+            "763230444444444444444444444444",
+            "d8d3613561d0ecba9b0aab8b1682f25c",
+            "dfc2fff8f686648414234896e77c5ad5",
+            "3557814970259ac54433a13631ee87a7"
+        ));
+        connection.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO meta VALUES ('version', '24');
+             CREATE TABLE cookies (
+                host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB,
+                path TEXT, expires_utc INTEGER, is_secure INTEGER,
+                is_httponly INTEGER, samesite INTEGER, priority INTEGER,
+                source_scheme INTEGER, source_port INTEGER
+             );",
+        )?;
+        connection.execute(
+            "INSERT INTO cookies VALUES ('.example.com', 'session', '', ?1, '/', 0, 1, 1, 1, 2, 2, 443)",
+            [&v20_schema_24],
+        )?;
+        connection.execute(
+            "INSERT INTO cookies VALUES ('.example.com', 'empty', '', ?1, '/', 0, 1, 1, 1, 2, 2, 443)",
+            [&v20_schema_24_empty],
+        )?;
+
+        let key = ChromeCryptoKey::Base64(STANDARD.encode([0x11_u8; 32]));
+        let cookies = import_cookies(profile.path(), profile.path(), &key)?;
+        assert_eq!(cookies.len(), 2);
+        assert_eq!(cookies[0].name, "session");
+        assert_eq!(cookies[0].value, "session-token");
+        assert_eq!(cookies[1].name, "empty");
+        assert_eq!(cookies[1].value, "");
+
+        let mut truncated = Vec::from(*b"v20");
+        truncated.extend_from_slice(&[0_u8; 27]);
+        connection.execute(
+            "INSERT INTO cookies VALUES ('.example.com', 'broken', '', ?1, '/', 0, 1, 1, 1, 2, 2, 443)",
+            [&truncated],
+        )?;
+        let error = format!(
+            "{:#}",
+            import_cookies(profile.path(), profile.path(), &key).unwrap_err()
+        );
+        assert!(error.contains("broken"), "{error}");
+        assert!(error.contains("truncated"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn read_local_storage_skips_leveldb_lock_file_and_copy_dir_rejects_symlinks() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let source = temp.path().join("source");
+        let copied = temp.path().join("copied");
+        fs::create_dir_all(&source)?;
+        fs::create_dir_all(&copied)?;
+        fs::write(source.join("CURRENT"), b"MANIFEST-000001\n")?;
+        fs::write(source.join("LOCK"), b"")?;
+
+        copy_dir(&source, &copied)?;
+        assert!(copied.join("CURRENT").is_file());
+        assert!(!copied.join("LOCK").exists());
+
+        // End-to-end read_local_storage succeeds with a LevelDB LOCK present.
+        let profile = temp.path().join("chrome");
+        let leveldb = profile.join("Local Storage/leveldb");
+        fs::create_dir_all(&leveldb)?;
+        let mut database = rusty_leveldb::DB::open(&leveldb, rusty_leveldb::Options::default())?;
+        database.put(b"VERSION", b"1")?;
+        database.put(b"_https://example.com\0\x01token", b"\x01value")?;
+        database.flush()?;
+        drop(database);
+        if !leveldb.join("LOCK").is_file() {
+            fs::write(leveldb.join("LOCK"), b"")?;
+        }
+        #[cfg(windows)]
+        let _exclusive_lock = {
+            use std::os::windows::fs::OpenOptionsExt;
+
+            fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .share_mode(0)
+                .open(leveldb.join("LOCK"))?
+        };
+        let destination = temp.path().join("moli-profile");
+        fs::create_dir_all(&destination)?;
+        let origins = read_local_storage(&profile, &destination)?;
+        assert_eq!(origins["https://example.com"].len(), 1);
+
+        #[cfg(unix)]
+        {
+            for (name, target) in [
+                ("CURRENT-link", source.join("CURRENT")),
+                ("LOCK", source.join("CURRENT")),
+                ("dir-link", source.clone()),
+            ] {
+                let symlink_source = temp.path().join(format!("symlink-source-{name}"));
+                let symlink_dest = temp.path().join(format!("symlink-dest-{name}"));
+                fs::create_dir_all(&symlink_source)?;
+                fs::create_dir_all(&symlink_dest)?;
+                std::os::unix::fs::symlink(target, symlink_source.join(name))?;
+                let error = copy_dir(&symlink_source, &symlink_dest)
+                    .unwrap_err()
+                    .to_string();
+                assert!(error.contains("unsupported"), "{name}: {error}");
+            }
+        }
+
+        Ok(())
     }
 }
