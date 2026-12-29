@@ -197,48 +197,28 @@ fn dispatch_one_message_port_event_in_current_context<'s>(
         MessagePortPoll::Message(payload) => payload,
     };
 
-    let callback_dispatched = {
-        let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-        let mut scope = try_catch.init();
-        if !crate::context_bootstrap::runtime_message_allowed_for_current_target(
-            &mut scope, &payload,
-        ) {
+    let callback_dispatched =
+        if !crate::context_bootstrap::runtime_message_allowed_for_current_target(scope, &payload) {
             registry.discard_message(payload);
-            dispatch_message_port_messageerror_event(&mut scope, target, callback_errors)
-        } else if let Some((data, ports)) =
-            crate::context_bootstrap::structured_deserialize_value_for_message_event(
-                &mut scope, &payload,
-            )
-        {
-            if crate::worker::worker_termination_requested(&mut scope) {
-                false
-            } else {
-                dispatch_message_port_message_event(
-                    &mut scope,
+            dispatch_message_port_messageerror_event(scope, target, callback_errors)
+        } else {
+            match crate::context_bootstrap::structured_deserialize_value_for_message_event(
+                scope, &payload,
+            ) {
+                Ok(Some((data, ports))) => dispatch_message_port_message_event(
+                    scope,
                     target,
                     "message",
                     data,
                     ports,
                     callback_errors,
-                )
+                ),
+                Ok(None) => {
+                    dispatch_message_port_messageerror_event(scope, target, callback_errors)
+                }
+                Err(_) => false,
             }
-        } else if scope.has_terminated()
-            || scope.is_execution_terminating()
-            || crate::worker::worker_termination_requested(&mut scope)
-        {
-            // `Worker.terminate()` interrupts V8 immediately. If that races a
-            // queued MessagePort delivery, a valid payload can return an empty
-            // MaybeLocal solely because the worker realm is terminating. This
-            // is teardown, not a structured-clone failure, so it must not
-            // become a receiver-visible `messageerror`.
-            false
-        } else {
-            if scope.has_caught() {
-                scope.reset();
-            }
-            dispatch_message_port_messageerror_event(&mut scope, target, callback_errors)
-        }
-    };
+        };
     MessagePortDeliveryRunResult::Consumed {
         callback_dispatched,
     }
@@ -344,5 +324,5 @@ fn new_simple_event<'s>(
         .get(scope, v8str(scope, "Event").into())
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
     let event_type = v8_string(scope, event_type)?;
-    moli_v8_util::js::pending::construct(scope, event_ctor, &[event_type.into()])
+    moli_v8_util::js::pending::construct(scope, event_ctor, &[event_type.into()]).ok()
 }

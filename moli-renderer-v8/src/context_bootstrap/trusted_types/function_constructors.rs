@@ -49,7 +49,7 @@ pub(super) fn install_function_constructor_argument_conversion<'s>(
         // prototypes and constructors, including Function.prototype's callability.
         let source = v8str(scope, expression);
         let prototype = v8::Script::compile(scope, source, None)
-            .and_then(|script| crate::script_execution::execute_compiled_script(scope, script))
+            .and_then(|script| crate::script_execution::execute_compiled_script(scope, script).ok())
             .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
             .ok_or_else(|| anyhow!("native Function prototype is unavailable during bootstrap"))?;
         let constructor = prototype
@@ -128,7 +128,7 @@ fn converted_trusted_function_argument<'s>(
     let global = scope.get_current_context().global(scope);
     let constructor = get_private_value(scope, global, TRUSTED_SCRIPT_CODE_LIKE_CONSTRUCTOR_SLOT)
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-    let argument = moli_v8_util::js::pending::construct(scope, constructor, &[])?;
+    let argument = moli_v8_util::js::pending::construct(scope, constructor, &[]).ok()?;
     TrustedTypeObjectDeclaration::new(source)
         .initialize(scope, argument)
         .ok()?;
@@ -176,7 +176,7 @@ fn function_constructor_apply<'s>(
     let Some(arguments) = converted_function_arguments(scope, args.get(2)) else {
         return;
     };
-    if let Some(function) = crate::util::call_script_visible_function(
+    if let Ok(function) = crate::util::call_script_visible_function(
         scope,
         target,
         args.get(1),
@@ -199,7 +199,7 @@ fn function_constructor_construct<'s>(
         return;
     };
     let arguments = v8::Array::new_with_elements(scope, &arguments);
-    if let Some(function) = crate::util::call_script_visible_function(
+    if let Ok(function) = crate::util::call_script_visible_function(
         scope,
         construct,
         v8::undefined(scope).into(),

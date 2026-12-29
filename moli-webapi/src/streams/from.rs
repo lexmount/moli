@@ -53,16 +53,25 @@ pub(super) fn readable_stream_from_callback<'s>(
     let Some(ReadableStreamFromArgs { iterable }) = webidl::parse_args(scope, &args) else {
         return;
     };
-    let Some(sequence) = open_async_sequence(scope, iterable) else {
+    let Ok(sequence) = open_async_sequence(scope, iterable) else {
         return;
     };
-    let source = ReadableStreamFromSourceDeclaration::new(
-        sequence.iterator,
-        sequence.next_method,
-        sequence.sync_iterator,
-    )
-    .bind(scope)
-    .expect("ReadableStream.from source declaration should bind");
+    let Ok(source) = adapter::require_internal_stream_value(
+        scope,
+        "source creation",
+        "ReadableStream.from",
+        |scope| {
+            ReadableStreamFromSourceDeclaration::new(
+                sequence.iterator,
+                sequence.next_method,
+                sequence.sync_iterator,
+            )
+            .bind(scope)
+            .ok()
+        },
+    ) else {
+        return;
+    };
     // This is an internal source, so author Object.prototype members cannot
     // provide an inherited start algorithm during native stream setup.
     let null = v8::null(scope);
@@ -76,15 +85,15 @@ pub(super) fn readable_stream_from_callback<'s>(
 fn open_async_sequence<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
-) -> Option<OpenedAsyncSequence<'s>> {
+) -> js::PendingResult<OpenedAsyncSequence<'s>> {
     let async_iterator_symbol = v8::Symbol::get_async_iterator(scope);
-    let async_iterator_method = object.get(scope, async_iterator_symbol.into())?;
+    let async_iterator_method = js::pending::get(scope, object, async_iterator_symbol.into())?;
     let (iterator_method, sync_iterator) = if async_iterator_method.is_null_or_undefined() {
         let iterator_symbol = v8::Symbol::get_iterator(scope);
-        let iterator_method = object.get(scope, iterator_symbol.into())?;
+        let iterator_method = js::pending::get(scope, object, iterator_symbol.into())?;
         if iterator_method.is_null_or_undefined() {
             throw_type_error(scope, "ReadableStream.from requires an iterable");
-            return None;
+            return Err(JsFailure::Exception(()));
         }
         (iterator_method, true)
     } else {
@@ -95,7 +104,7 @@ fn open_async_sequence<'s>(
             scope,
             "ReadableStream.from iterator method must be callable",
         );
-        return None;
+        return Err(JsFailure::Exception(()));
     };
     let iterator = call_sequence_method(scope, iterator_method.into(), object.into(), &[])?;
     let Ok(iterator) = v8::Local::<v8::Object>::try_from(iterator) else {
@@ -103,10 +112,10 @@ fn open_async_sequence<'s>(
             scope,
             "ReadableStream.from iterator method must return an object",
         );
-        return None;
+        return Err(JsFailure::Exception(()));
     };
-    let next_method = iterator.get(scope, v8str(scope, "next").into())?;
-    Some(OpenedAsyncSequence {
+    let next_method = js::pending::get(scope, iterator, v8str(scope, "next").into())?;
+    Ok(OpenedAsyncSequence {
         iterator,
         next_method,
         sync_iterator,
@@ -138,7 +147,7 @@ fn readable_stream_from_pull_callback<'s>(
         throw_type_error(scope, "ReadableStream.from pull has an invalid controller");
         return;
     };
-    let Some(next_result) = call_sequence_method(scope, next_method, iterator.into(), &[]) else {
+    let Ok(next_result) = call_sequence_method(scope, next_method, iterator.into(), &[]) else {
         return;
     };
     let sync_iterator = get_private_value(scope, source, READABLE_STREAM_FROM_SYNC_ITERATOR_SLOT)
@@ -148,19 +157,29 @@ fn readable_stream_from_pull_callback<'s>(
     } else {
         promise_resolved_with(scope, next_result)
     };
-    let Some(next_promise) = next_promise else {
+    let Ok(next_promise) = next_promise else {
         return;
     };
-    let reaction = ReadableStreamFromReactionDeclaration::new(stream)
-        .bind(scope)
-        .expect("ReadableStream.from reaction declaration should bind");
-    let Some(on_fulfilled) = v8::Function::builder(readable_stream_from_next_fulfilled_callback)
-        .data(reaction.into())
-        .build(scope)
-    else {
+    let Ok(reaction) = adapter::require_internal_stream_value(
+        scope,
+        "reaction creation",
+        "ReadableStream.from",
+        |scope| {
+            ReadableStreamFromReactionDeclaration::new(stream)
+                .bind(scope)
+                .ok()
+        },
+    ) else {
         return;
     };
-    if let Some(promise) = moli_v8_util::js::pending::then(scope, next_promise, on_fulfilled) {
+    let Ok(on_fulfilled) = adapter::build_required_stream_callback(
+        scope,
+        v8::Function::builder(readable_stream_from_next_fulfilled_callback).data(reaction.into()),
+        "ReadableStream.from next",
+    ) else {
+        return;
+    };
+    if let Ok(promise) = js::pending::then(scope, next_promise, on_fulfilled) {
         rv.set(promise.into());
     }
 }
@@ -181,7 +200,7 @@ fn readable_stream_from_next_fulfilled_callback<'s>(
         );
         return;
     };
-    let Some(done) = result.get(scope, v8str(scope, "done").into()) else {
+    let Ok(done) = js::pending::get(scope, result, v8str(scope, "done").into()) else {
         return;
     };
     if done.boolean_value(scope) {
@@ -189,7 +208,7 @@ fn readable_stream_from_next_fulfilled_callback<'s>(
         rv.set_undefined();
         return;
     }
-    let Some(value) = result.get(scope, v8str(scope, "value").into()) else {
+    let Ok(value) = js::pending::get(scope, result, v8str(scope, "value").into()) else {
         return;
     };
     enqueue_readable_stream_from_value(scope, stream, value);
@@ -201,11 +220,10 @@ fn enqueue_readable_stream_from_value<'s>(
     stream: v8::Local<'s, v8::Object>,
     value: v8::Local<'s, v8::Value>,
 ) {
-    match enqueue_chunk(scope, stream, value) {
-        Ok(()) | Err(EnqueueChunkError::ClosedOrErrored | EnqueueChunkError::Terminated) => {}
-        Err(EnqueueChunkError::Strategy(error)) => {
-            scope.throw_exception(error);
-        }
+    if let Err(JsFailure::Exception(EnqueueChunkError::Strategy(error))) =
+        enqueue_chunk(scope, stream, value)
+    {
+        scope.throw_exception(error);
     }
 }
 
@@ -226,13 +244,13 @@ fn readable_stream_from_cancel_callback<'s>(
     } else {
         v8::undefined(scope).into()
     };
-    let Some(return_method) = sequence_return_method(scope, iterator) else {
+    let Ok(return_method) = sequence_return_method(scope, iterator) else {
         return;
     };
     let sync_iterator = get_private_value(scope, source, READABLE_STREAM_FROM_SYNC_ITERATOR_SLOT)
         .is_some_and(|value| value.boolean_value(scope));
     let return_promise = if let Some(return_method) = return_method {
-        let Some(result) =
+        let Ok(result) =
             call_sequence_method(scope, return_method.into(), iterator.into(), &[reason])
         else {
             return;
@@ -249,15 +267,17 @@ fn readable_stream_from_cancel_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(return_promise) = return_promise else {
+    let Ok(return_promise) = return_promise else {
         return;
     };
-    let Some(on_fulfilled) =
-        v8::Function::builder(readable_stream_from_return_fulfilled_callback).build(scope)
-    else {
+    let Ok(on_fulfilled) = adapter::build_required_stream_callback(
+        scope,
+        v8::Function::builder(readable_stream_from_return_fulfilled_callback),
+        "ReadableStream.from return",
+    ) else {
         return;
     };
-    if let Some(promise) = moli_v8_util::js::pending::then(scope, return_promise, on_fulfilled) {
+    if let Ok(promise) = js::pending::then(scope, return_promise, on_fulfilled) {
         rv.set(promise.into());
     }
 }
@@ -291,32 +311,32 @@ fn readable_stream_from_reaction<'s>(
 fn sequence_return_method<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     iterator: v8::Local<'s, v8::Object>,
-) -> Option<Option<v8::Local<'s, v8::Function>>> {
-    let method = iterator.get(scope, v8str(scope, "return").into())?;
+) -> js::PendingResult<Option<v8::Local<'s, v8::Function>>> {
+    let method = js::pending::get(scope, iterator, v8str(scope, "return").into())?;
     if method.is_null_or_undefined() {
-        return Some(None);
+        return Ok(None);
     }
     if let Ok(method) = v8::Local::<v8::Function>::try_from(method) {
-        Some(Some(method))
+        Ok(Some(method))
     } else {
         throw_type_error(
             scope,
             "ReadableStream.from iterator return method must be callable",
         );
-        None
+        Err(JsFailure::Exception(()))
     }
 }
 
 fn promise_resolved_with<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
-) -> Option<v8::Local<'s, v8::Promise>> {
+) -> js::PendingResult<v8::Local<'s, v8::Promise>> {
     if let Ok(promise) = v8::Local::<v8::Promise>::try_from(value) {
-        return Some(promise);
+        return Ok(promise);
     }
-    let resolver = v8::PromiseResolver::new(scope)?;
-    let promise = resolver.get_promise(scope);
-    (moli_v8_util::js::pending::resolve(scope, resolver, value) == Some(true)).then_some(promise)
+    let resolver = v8::PromiseResolver::new(scope).ok_or(JsFailure::Exception(()))?;
+    js::pending::resolve(scope, resolver, value)?;
+    Ok(resolver.get_promise(scope))
 }
 
 fn call_sequence_method<'s>(
@@ -324,19 +344,13 @@ fn call_sequence_method<'s>(
     method: v8::Local<'s, v8::Value>,
     receiver: v8::Local<'s, v8::Value>,
     arguments: &[v8::Local<'s, v8::Value>],
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> js::PendingResult<v8::Local<'s, v8::Value>> {
     let Ok(method) = v8::Local::<v8::Function>::try_from(method) else {
         throw_type_error(
             scope,
             "ReadableStream.from iterator next method must be callable",
         );
-        return None;
+        return Err(JsFailure::Exception(()));
     };
-    match js::call(scope, method, receiver, arguments) {
-        Ok(result) => result,
-        Err(error) => {
-            error.propagate(scope);
-            None
-        }
-    }
+    js::pending::call(scope, method, receiver, arguments)
 }

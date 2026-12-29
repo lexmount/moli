@@ -256,13 +256,15 @@ fn execute_source_text_on_current_stack_with_completion(
     }
     // A forced close can outlive an inner TryCatch. There is no exception to
     // report to the closing Window and no further checkpoint for this entry.
-    if super::page_close_termination_active(&scope) {
+    if matches!(run_result, Err(moli_v8_util::js::JsFailure::Terminated))
+        || super::page_close_termination_active(&scope)
+    {
         return Ok(match completion_mode {
             SourceTextScriptCompletionMode::Ignore => SourceTextScriptCompletion::Ignored,
             SourceTextScriptCompletionMode::ValueTypeAware => SourceTextScriptCompletion::NonString,
         });
     }
-    let value = run_result.ok_or_else(|| {
+    let value = run_result.map_err(|_| {
         let exception = scope.exception();
         let message = scope.message();
         let stack_trace = scope.stack_trace();
@@ -718,7 +720,9 @@ impl ScriptVm {
             let source = v8_string(scope, &format!("(bridge) => ({expression})"))
                 .ok_or_else(|| anyhow!("failed to allocate native bridge test expression"))?;
             let function = v8::Script::compile(scope, source, None)
-                .and_then(|script| crate::script_execution::execute_compiled_script(scope, script))
+                .and_then(|script| {
+                    crate::script_execution::execute_compiled_script(scope, script).ok()
+                })
                 .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
                 .ok_or_else(|| anyhow!("failed to compile native bridge test expression"))?;
             let value = crate::script_execution::call_function(
@@ -727,7 +731,7 @@ impl ScriptVm {
                 v8::undefined(scope).into(),
                 &[bridge.into()],
             )
-            .ok_or_else(|| anyhow!("native bridge test expression threw"))?;
+            .map_err(|_| anyhow!("native bridge test expression threw"))?;
             value
                 .to_string(scope)
                 .map(|value| value.to_rust_string_lossy(scope))
@@ -908,7 +912,7 @@ impl ScriptVm {
                         );
                         uncaught_script_error(report, "compile")
                     })?;
-                    let value = crate::script_execution::execute_compiled_script(&mut scope, script).ok_or_else(|| {
+                    let value = crate::script_execution::execute_compiled_script(&mut scope, script).map_err(|_| {
                         let exception = scope.exception();
                         let message = scope.message();
                         let stack_trace = scope.stack_trace();

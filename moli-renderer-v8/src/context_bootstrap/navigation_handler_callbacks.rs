@@ -23,6 +23,7 @@ use crate::{
     v8_traced_webidl_callback::V8TracedWebIdlCallbackFunction,
     webidl_callback_execution::{PreparedWebIdlCallbackExecution, WebIdlCallbackExecutionOutcome},
 };
+use moli_v8_util::js::{self, JsFailure};
 use moli_webidl_callback::WebIdlCallbackFunction;
 
 pub(in crate::context_bootstrap) const NAVIGATE_EVENT_PRECOMMIT_HANDLERS_SLOT: &str =
@@ -146,7 +147,8 @@ pub(in crate::context_bootstrap) fn run_navigation_handler_arrays<'s>(
                 .expect("a NavigateEvent handler array must contain callback carriers");
             match invoke_navigation_handler(scope, event, carrier, arguments) {
                 Ok(promise) => promises.push(promise),
-                Err(error) => return (Some(error), None),
+                Err(JsFailure::Exception(error)) => return (Some(error), None),
+                Err(JsFailure::Terminated) => return (None, None),
             }
         }
     }
@@ -179,7 +181,7 @@ fn invoke_navigation_handler<'s>(
     event: v8::Local<'s, v8::Object>,
     carrier: v8::Local<'s, v8::Object>,
     arguments: &[v8::Local<'s, v8::Value>],
-) -> Result<v8::Local<'s, v8::Value>, v8::Local<'s, v8::Value>> {
+) -> js::JsResult<'s, v8::Local<'s, v8::Value>> {
     let view =
         crate::util::get_private_object(scope, carrier, HANDLER_EVENT_VIEW_SLOT).unwrap_or(event);
     let arguments: Vec<_> = arguments
@@ -196,49 +198,34 @@ fn invoke_navigation_handler<'s>(
         view.into(),
         &arguments,
         |scope, callback, receiver, arguments| {
-            let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-            let mut scope = try_catch.init();
-            match moli_v8_util::js::pending::call(&scope, callback, receiver, arguments) {
-                Some(result) => {
-                    let current_context = scope.get_current_context();
-                    if let Ok(promise) = v8::Local::<v8::Promise>::try_from(result)
-                        && promise.get_creation_context(&scope) == Some(current_context)
-                    {
-                        return Ok(v8::Global::new(&scope, promise));
-                    }
-                    let resolver = v8::PromiseResolver::new(&scope)
-                        .ok_or(NavigationHandlerInvocationFailure::PromiseAllocation)?;
-                    let local_promise = resolver.get_promise(&scope);
-                    let promise = v8::Global::new(&scope, local_promise);
-                    if resolver.resolve(&scope, result) != Some(true) {
-                        return Err(NavigationHandlerInvocationFailure::PromiseSettlement);
-                    }
-                    Ok(promise)
-                }
-                None => {
-                    let error = scope
-                        .exception()
-                        .map(|error| v8::Global::new(&scope, error));
-                    scope.reset();
-                    let resolver = v8::PromiseResolver::new(&scope)
-                        .ok_or(NavigationHandlerInvocationFailure::PromiseAllocation)?;
-                    let local_promise = resolver.get_promise(&scope);
-                    let promise = v8::Global::new(&scope, local_promise);
-                    let error = error
-                        .as_ref()
-                        .map(|error| v8::Local::new(&scope, error))
-                        .unwrap_or_else(|| {
-                            navigation_handler_host_error(
-                                &mut scope,
-                                "Navigation handler invocation failed",
-                            )
-                        });
-                    if resolver.reject(&scope, error) != Some(true) {
-                        return Err(NavigationHandlerInvocationFailure::PromiseSettlement);
-                    }
-                    Ok(promise)
-                }
+            let result =
+                js::catch(js::call(scope, callback, receiver, arguments))?.and_then(|value| {
+                    value.ok_or_else(|| {
+                        navigation_handler_host_error(scope, "Navigation handler invocation failed")
+                    })
+                });
+            if let Ok(value) = result
+                && let Ok(promise) = v8::Local::<v8::Promise>::try_from(value)
+                && promise.get_creation_context(scope) == Some(scope.get_current_context())
+            {
+                return Ok(v8::Global::new(scope, promise));
             }
+            let resolver = v8::PromiseResolver::new(scope).ok_or(JsFailure::Exception(
+                NavigationHandlerInvocationFailure::PromiseAllocation,
+            ))?;
+            let settled = match result {
+                Ok(value) => js::pending::resolve(scope, resolver, value),
+                Err(error) => js::pending::reject(scope, resolver, error),
+            }
+            .map_err(|failure| {
+                failure.map_exception(|()| NavigationHandlerInvocationFailure::PromiseSettlement)
+            })?;
+            if !settled {
+                return Err(JsFailure::Exception(
+                    NavigationHandlerInvocationFailure::PromiseSettlement,
+                ));
+            }
+            Ok(v8::Global::new(scope, resolver.get_promise(scope)))
         },
     ) {
         WebIdlCallbackExecutionOutcome::Returned(promise) => {
@@ -253,20 +240,23 @@ fn invoke_navigation_handler<'s>(
                     "Navigation handler Promise settlement failed"
                 }
             };
-            Err(navigation_handler_host_error(scope, message))
+            Err(JsFailure::Exception(navigation_handler_host_error(
+                scope, message,
+            )))
         }
         WebIdlCallbackExecutionOutcome::Unavailable => retired_navigation_handler_result(scope),
+        WebIdlCallbackExecutionOutcome::Terminated => Err(JsFailure::Terminated),
     }
 }
 
 fn retired_navigation_handler_result<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-) -> Result<v8::Local<'s, v8::Value>, v8::Local<'s, v8::Value>> {
+) -> js::JsResult<'s, v8::Local<'s, v8::Value>> {
     resolved_navigation_handler_promise(scope).ok_or_else(|| {
-        navigation_handler_host_error(
+        JsFailure::Exception(navigation_handler_host_error(
             scope,
             "Navigation handler retirement Promise allocation failed",
-        )
+        ))
     })
 }
 
@@ -298,7 +288,7 @@ fn combined_navigation_handler_result<'s>(
     let all = promise
         .get(scope, v8str(scope, "all").into())
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-    moli_v8_util::js::pending::call(scope, all, promise.into(), &[array.into()])
+    moli_v8_util::js::pending::call(scope, all, promise.into(), &[array.into()]).ok()
 }
 
 fn navigation_handler_host_error<'s>(

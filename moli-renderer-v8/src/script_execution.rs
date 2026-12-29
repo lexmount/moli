@@ -1,19 +1,19 @@
 //! Host entry points into JavaScript. Keep the microtask nesting boundary at
 //! the actual V8 invocation; entering a context alone does not execute script.
 
-use moli_v8_util::js::pending;
+use moli_v8_util::js::{PendingResult, pending};
 
 pub(crate) fn execute_compiled_script<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     script: v8::Local<'_, v8::Script>,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> PendingResult<v8::Local<'s, v8::Value>> {
     run(scope, |scope| pending::run(scope, script))
 }
 
 pub(crate) fn evaluate_module<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     module: v8::Local<'_, v8::Module>,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> PendingResult<v8::Local<'s, v8::Value>> {
     run(scope, |scope| pending::evaluate(scope, module))
 }
 
@@ -22,7 +22,7 @@ pub(crate) fn call_function<'s>(
     function: v8::Local<'_, v8::Function>,
     receiver: v8::Local<'_, v8::Value>,
     arguments: &[v8::Local<'_, v8::Value>],
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> PendingResult<v8::Local<'s, v8::Value>> {
     run(scope, |scope| {
         pending::call(scope, function, receiver, arguments)
     })
@@ -32,7 +32,7 @@ pub(crate) fn construct<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     constructor: v8::Local<'_, v8::Function>,
     arguments: &[v8::Local<'_, v8::Value>],
-) -> Option<v8::Local<'s, v8::Object>> {
+) -> PendingResult<v8::Local<'s, v8::Object>> {
     run(scope, |scope| {
         pending::construct(scope, constructor, arguments)
     })

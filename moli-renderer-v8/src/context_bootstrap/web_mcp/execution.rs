@@ -12,6 +12,7 @@ use crate::native_bridge::PageScriptHost;
 #[cfg(feature = "devtools")]
 use moli_page_types::RendererWebMcpObservation;
 use moli_page_types::{RendererWebMcpEvent, RendererWebMcpResult, RendererWebMcpToolId};
+use moli_v8_util::js::{self, JsFailure};
 
 use crate::{
     abort_signal_route::ResolvedAbortSignal,
@@ -311,43 +312,28 @@ fn start_callback<'s>(
                     v8::undefined(scope).into(),
                     &[],
                     |scope, callback, receiver, _arguments| {
-                        let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-                        let mut scope = try_catch.init();
-                        // Invoke enters the callback's relevant realm before allocating
-                        // input (including nested objects/arrays) and its options object.
-                        let input = v8::json::parse(&scope, js_string(&scope, &input))
-                            .filter(|input| input.is_object())
-                            .ok_or(CallbackInvocationError::InvalidInput)?;
-                        let options = v8::Object::new(&scope);
+                        // Allocate the input and options in the callback's relevant Realm.
+                        let input = js::capture(scope, |scope| {
+                            v8::json::parse(scope, js_string(scope, &input))
+                        })
+                        .map_err(|failure| {
+                            failure.map_exception(|_| CallbackInvocationError::InvalidInput)
+                        })?
+                        .filter(|input| input.is_object())
+                        .ok_or(JsFailure::Exception(CallbackInvocationError::InvalidInput))?;
+                        let options = v8::Object::new(scope);
                         let _ = options.create_data_property(
-                            &scope,
-                            js_string(&scope, "signal").into(),
+                            scope,
+                            js_string(scope, "signal").into(),
                             signal.into(),
                         );
-                        let resolver = v8::PromiseResolver::new(&scope)
-                            .ok_or(CallbackInvocationError::CallbackUnavailable)?;
-                        match moli_v8_util::js::pending::call(
-                            &scope,
-                            callback,
-                            receiver,
-                            &[input, options.into()],
-                        ) {
-                            Some(value) => {
-                                resolver
-                                    .resolve(&scope, value)
-                                    .ok_or(CallbackInvocationError::CallbackUnavailable)?;
-                            }
-                            None => {
-                                let exception = scope
-                                    .exception()
-                                    .unwrap_or_else(|| v8::undefined(&scope).into());
-                                scope.reset();
-                                resolver
-                                    .reject(&scope, exception)
-                                    .ok_or(CallbackInvocationError::CallbackUnavailable)?;
-                            }
-                        }
-                        Ok(v8::Global::new(&scope, resolver.get_promise(&scope)))
+                        let result = js::call(scope, callback, receiver, &[input, options.into()]);
+                        let promise =
+                            js::promise_from_result(scope, result).map_err(|failure| {
+                                failure
+                                    .map_exception(|_| CallbackInvocationError::CallbackUnavailable)
+                            })?;
+                        Ok(v8::Global::new(scope, promise))
                     },
                 )
             });
@@ -355,6 +341,7 @@ fn start_callback<'s>(
     // that failure distinct from a retired or otherwise unavailable callback,
     // and retain the owner before finish_error removes the pending invocation.
     let activation_owner = match result {
+        WebIdlCallbackExecutionOutcome::Terminated => return,
         WebIdlCallbackExecutionOutcome::Returned(promise) => {
             let promise = v8::Local::new(scope, &promise);
             await_response(scope, host_ptr, id, promise);

@@ -48,7 +48,7 @@ impl ScriptVm {
                 let promise = v8::Local::new(scope, &promise);
                 moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected)
                     .map(|_| ())
-                    .ok_or_else(|| {
+                    .map_err(|_| {
                         anyhow::anyhow!("failed to attach native dynamic import reactions")
                     })?;
                 // `then` does not invoke the dynamic-import reaction inline. It
@@ -118,9 +118,7 @@ impl ScriptVm {
             let promise = v8::Local::new(scope, &promise);
             moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected)
                 .map(|_| ())
-                .ok_or_else(|| {
-                    anyhow::anyhow!("failed to attach native module script reactions")
-                })?;
+                .map_err(|_| anyhow::anyhow!("failed to attach native module script reactions"))?;
             // `then` schedules the module-script evaluation reaction as a
             // V8 microtask, even if the evaluation promise is already
             // settled. Chromium runs module evaluation's error handling
@@ -180,7 +178,7 @@ impl ScriptVm {
                 let promise = v8::Local::new(scope, &promise);
                 moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected)
                     .map(|_| ())
-                    .ok_or_else(|| {
+                    .map_err(|_| {
                         anyhow::anyhow!("failed to attach child parser module script reactions")
                     })?;
                 // Evaluation has just returned a genuinely pending promise

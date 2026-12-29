@@ -32,7 +32,8 @@ pub(crate) fn invoke_traced_callback<'s>(
     let callback = PreparedWebIdlCallbackExecution::from_traced(scope, carrier)?;
     match callback.invoke_with(scope, receiver, arguments, invoke) {
         WebIdlCallbackExecutionOutcome::Returned(value) => Some(Ok(value)),
-        WebIdlCallbackExecutionOutcome::Failed(error) => Some(Err(error)),
+        WebIdlCallbackExecutionOutcome::Failed(error) => Some(Err(js::JsFailure::Exception(error))),
+        WebIdlCallbackExecutionOutcome::Terminated => Some(Err(js::JsFailure::Terminated)),
         WebIdlCallbackExecutionOutcome::Unavailable => None,
     }
 }
@@ -49,6 +50,7 @@ pub(crate) struct PreparedWebIdlCallbackExecution {
 pub(crate) enum WebIdlCallbackExecutionOutcome<R, E> {
     Returned(R),
     Failed(E),
+    Terminated,
     Unavailable,
 }
 
@@ -172,9 +174,12 @@ impl PreparedWebIdlCallbackExecution {
             v8::Local<'s, v8::Function>,
             v8::Local<'s, v8::Value>,
             &'a [v8::Local<'s, v8::Value>],
-        ) -> Result<R, E>,
+        ) -> Result<R, js::JsFailure<E>>,
     ) -> WebIdlCallbackExecutionOutcome<R, E> {
-        if !self.is_current(scope) {
+        if js::is_stopping(scope) {
+            return WebIdlCallbackExecutionOutcome::Terminated;
+        }
+        if !self.environment.can_invoke(scope, &self.binding) {
             return WebIdlCallbackExecutionOutcome::Unavailable;
         }
         let initiator =
@@ -191,7 +196,8 @@ impl PreparedWebIdlCallbackExecution {
             },
         ) {
             Ok(result) => WebIdlCallbackExecutionOutcome::Returned(result),
-            Err(error) => WebIdlCallbackExecutionOutcome::Failed(error),
+            Err(js::JsFailure::Exception(error)) => WebIdlCallbackExecutionOutcome::Failed(error),
+            Err(js::JsFailure::Terminated) => WebIdlCallbackExecutionOutcome::Terminated,
         }
     }
 
@@ -252,7 +258,8 @@ impl PreparedWebIdlCallbackExecution {
                     self.report_exception(scope, event_type, report);
                     true
                 }
-                WebIdlCallbackExecutionOutcome::Unavailable => false,
+                WebIdlCallbackExecutionOutcome::Unavailable
+                | WebIdlCallbackExecutionOutcome::Terminated => false,
             }
         })
     }

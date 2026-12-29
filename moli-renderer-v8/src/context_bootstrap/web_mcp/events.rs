@@ -37,7 +37,7 @@ pub(super) fn dispatch_event<'s>(
             js_string(scope, "toolName").into(),
             js_string(scope, name).into(),
         );
-        let Some(event) = moli_v8_util::js::pending::construct(
+        let Ok(event) = moli_v8_util::js::pending::construct(
             scope,
             constructor,
             &[js_string(scope, event_type).into(), init.into()],

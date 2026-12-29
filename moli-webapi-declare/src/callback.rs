@@ -76,10 +76,7 @@ pub fn invoke_promise_callback<'s>(
     scope.reset();
     // The callback's current realm supplies both TypeError and Promise, even
     // when its receiver or caller belongs to a different realm.
-    let Some(resolver) = v8::PromiseResolver::new(scope) else {
-        return;
-    };
-    if moli_v8_util::js::pending::reject(scope, resolver, exception).is_some() {
-        rv.set(resolver.get_promise(scope).into());
+    if let Ok(promise) = moli_v8_util::js::pending::new_promise(scope, Err(exception)) {
+        rv.set(promise.into());
     }
 }

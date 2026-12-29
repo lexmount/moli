@@ -50,7 +50,7 @@ pub(super) fn load_matching_faces<'s>(
             .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
             .expect("matched FontFace");
         if let Some(loaded) = load_font(scope, face)
-            && moli_v8_util::js::pending::then2(scope, loaded, fulfilled, rejected).is_none()
+            && moli_v8_util::js::pending::then2(scope, loaded, fulfilled, rejected).is_err()
         {
             return promise;
         }

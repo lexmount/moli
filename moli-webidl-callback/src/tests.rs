@@ -51,7 +51,9 @@ fn callback_scope_defers_checkpoints_through_lookup_call_and_return_conversion()
                 function
                     .call(scope, receiver, arguments)
                     .and_then(|result| result.integer_value(scope))
-                    .ok_or("callback or conversion failed")
+                    .ok_or(moli_v8_util::js::JsFailure::Exception(
+                        "callback or conversion failed",
+                    ))
             },
             |_, _| "callback resolution failed",
         )
@@ -103,7 +105,9 @@ fn callback_scope_preserves_auto_policy_checkpoint_timing() {
             function
                 .call(scope, receiver, args)
                 .and_then(|result| result.integer_value(scope))
-                .ok_or("callback or conversion failed")
+                .ok_or(moli_v8_util::js::JsFailure::Exception(
+                    "callback or conversion failed",
+                ))
         },
     )
     .expect("callback should return");
@@ -213,7 +217,9 @@ fn invoke_for_test<'s>(
             callback
                 .call(scope, receiver, arguments)
                 .map(|value| v8::Global::new(scope, value))
-                .ok_or_else(|| "callback call failed".to_owned())
+                .ok_or_else(|| {
+                    moli_v8_util::js::JsFailure::Exception("callback call failed".to_owned())
+                })
         },
         |scope, failure| {
             failure

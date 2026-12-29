@@ -240,7 +240,7 @@ fn detached_bridge_value_for_this<'s>(
     method: &str,
 ) -> Option<v8::Local<'s, v8::Value>> {
     let receiver = detached_node_backing_object(scope, receiver)?;
-    call_global_bridge_method(scope, method, &[receiver.into()])
+    call_global_bridge_method(scope, method, &[receiver.into()]).ok()
 }
 
 fn detached_node_backing_object<'s>(

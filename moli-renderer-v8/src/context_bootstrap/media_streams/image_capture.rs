@@ -123,7 +123,7 @@ fn grab_frame<'s>(
     else {
         return;
     };
-    let Some(delivery) =
+    let Ok(delivery) =
         moli_v8_util::js::pending::then(scope, resolver.get_promise(scope), callback)
     else {
         return;

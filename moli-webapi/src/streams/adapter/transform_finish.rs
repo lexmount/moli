@@ -13,14 +13,14 @@ use moli_streams::transform::{
     TransformCancelAlgorithm, TransformFlushAlgorithm,
 };
 use moli_streams::writable::WritableState;
-use moli_v8_util::js::{JsFailure, JsResult};
+use moli_v8_util::js::{self, JsFailure, JsResult};
 
 use super::readable_state::{
     close_stream, error_stream, readable_stream_error, readable_stream_snapshot,
 };
 use super::utils::{
-    StreamOwnerPublication, new_pending_read_promise, publish_required_stream_promise_reactions,
-    reject_pending_read, rejected_promise_value, resolve_pending_promise,
+    new_pending_read_promise, publish_required_stream_promise_reactions, reject_pending_read,
+    resolve_pending_promise,
 };
 use super::writable::{
     attach_transform_writable_close_settlement, error_writable_stream_with_value,
@@ -142,13 +142,12 @@ fn clear_transform_stream_terminal_algorithms<'s>(
 fn transform_algorithm_result_promise<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     result: JsResult<'s, Option<v8::Local<'s, v8::Value>>>,
-) -> JsResult<'s, Option<v8::Local<'s, v8::Promise>>> {
-    Ok(match result {
-        Ok(result) => normalize_stream_algorithm_result(scope, result),
-        Err(JsFailure::Terminated) => return Err(JsFailure::Terminated),
-        Err(JsFailure::Exception(error)) => rejected_promise_value(scope, error)
-            .and_then(|promise| v8::Local::<v8::Promise>::try_from(promise).ok()),
-    })
+) -> js::PendingResult<Option<v8::Local<'s, v8::Promise>>> {
+    let promise = match js::catch(result)? {
+        Ok(value) => normalize_stream_algorithm_result(scope, value),
+        Err(error) => js::pending::new_promise(scope, Err(error)),
+    };
+    Ok(js::catch(promise)?.ok())
 }
 
 fn apply_transform_finish_setup_failure<'s>(
@@ -249,7 +248,7 @@ fn attach_transform_source_cancel_reactions<'s>(
     residence: v8::Local<'s, v8::Object>,
     reason: v8::Local<'s, v8::Value>,
 ) {
-    let StreamOwnerPublication::Published(data) = (TransformFinishWithReason {
+    let Ok(data) = (TransformFinishWithReason {
         finish: TransformFinishContext {
             writable,
             readable,
@@ -260,7 +259,7 @@ fn attach_transform_source_cancel_reactions<'s>(
     .into_callback_data(scope) else {
         return;
     };
-    publish_required_stream_promise_reactions(
+    let _ = publish_required_stream_promise_reactions(
         scope,
         cancel_promise,
         v8::Function::builder(transform_source_cancel_fulfilled_callback).data(data.into()),
@@ -268,8 +267,7 @@ fn attach_transform_source_cancel_reactions<'s>(
         v8::Function::builder(transform_source_cancel_rejected_callback).data(data.into()),
         "transform source cancel rejection",
         "transform source cancel",
-    )
-    .finish_at_owner_boundary();
+    );
 }
 
 fn transform_source_cancel_fulfilled_callback<'s>(
@@ -277,7 +275,7 @@ fn transform_source_cancel_fulfilled_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let StreamOwnerPublication::Published(TransformFinishWithReason { finish, reason }) =
+    let Ok(TransformFinishWithReason { finish, reason }) =
         TransformFinishWithReason::from_callback_data(scope, args.data())
     else {
         rv.set_undefined();
@@ -300,9 +298,7 @@ fn transform_source_cancel_rejected_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let StreamOwnerPublication::Published(context) =
-        TransformFinishWithReason::from_callback_data(scope, args.data())
-    else {
+    let Ok(context) = TransformFinishWithReason::from_callback_data(scope, args.data()) else {
         rv.set_undefined();
         return;
     };
@@ -317,7 +313,7 @@ pub(super) fn transform_stream_sink_abort_algorithm<'s>(
     writable: v8::Local<'s, v8::Object>,
     readable: v8::Local<'s, v8::Object>,
     reason: v8::Local<'s, v8::Value>,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> js::PendingResult<Option<v8::Local<'s, v8::Value>>> {
     let readable = v8::Global::new(scope, readable);
     let reason = v8::Global::new(scope, reason);
     with_transform_stream_relevant_realm(scope, writable, |scope, writable| {
@@ -332,15 +328,12 @@ fn transform_stream_sink_abort_algorithm_in_relevant_realm<'s>(
     writable: v8::Local<'s, v8::Object>,
     readable: v8::Local<'s, v8::Object>,
     reason: v8::Local<'s, v8::Value>,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let claim = claim_transform_finish_residence(
-        scope,
-        writable,
-        readable,
-        FinishOperation::WritableAbort,
-    )?;
+) -> js::PendingResult<Option<v8::Local<'s, v8::Value>>> {
+    let claim =
+        claim_transform_finish_residence(scope, writable, readable, FinishOperation::WritableAbort)
+            .ok_or(JsFailure::Exception(()))?;
     let (finish_promise, residence, algorithm) = match claim {
-        TransformFinishResidenceClaim::Existing(promise) => return Some(promise.into()),
+        TransformFinishResidenceClaim::Existing(promise) => return Ok(Some(promise.into())),
         TransformFinishResidenceClaim::Started {
             promise,
             residence,
@@ -353,9 +346,7 @@ fn transform_stream_sink_abort_algorithm_in_relevant_realm<'s>(
     let cancel_result =
         invoke_transform_stream_cancel_algorithm(scope, writable, reason, algorithm);
     clear_transform_stream_terminal_algorithms(scope, writable);
-    let Ok(promise) = transform_algorithm_result_promise(scope, cancel_result) else {
-        return Some(finish_promise.into());
-    };
+    let promise = transform_algorithm_result_promise(scope, cancel_result)?;
     let Some(cancel_promise) = promise else {
         apply_transform_finish_setup_failure(
             scope,
@@ -365,9 +356,9 @@ fn transform_stream_sink_abort_algorithm_in_relevant_realm<'s>(
             FinishOperation::WritableAbort,
             reason,
         );
-        return Some(finish_promise.into());
+        return Ok(Some(finish_promise.into()));
     };
-    let StreamOwnerPublication::Published(data) = (TransformFinishWithReason {
+    let data = (TransformFinishWithReason {
         finish: TransformFinishContext {
             writable,
             readable,
@@ -375,24 +366,17 @@ fn transform_stream_sink_abort_algorithm_in_relevant_realm<'s>(
         },
         reason,
     })
-    .into_callback_data(scope) else {
-        return Some(finish_promise.into());
-    };
-    if matches!(
-        publish_required_stream_promise_reactions(
-            scope,
-            cancel_promise,
-            v8::Function::builder(transform_sink_abort_fulfilled_callback).data(data.into()),
-            "transform sink abort fulfillment",
-            v8::Function::builder(transform_sink_abort_rejected_callback).data(data.into()),
-            "transform sink abort rejection",
-            "transform sink abort",
-        ),
-        StreamOwnerPublication::OwnerTerminating | StreamOwnerPublication::ExceptionPending
-    ) {
-        return Some(finish_promise.into());
-    }
-    Some(finish_promise.into())
+    .into_callback_data(scope)?;
+    publish_required_stream_promise_reactions(
+        scope,
+        cancel_promise,
+        v8::Function::builder(transform_sink_abort_fulfilled_callback).data(data.into()),
+        "transform sink abort fulfillment",
+        v8::Function::builder(transform_sink_abort_rejected_callback).data(data.into()),
+        "transform sink abort rejection",
+        "transform sink abort",
+    )?;
+    Ok(Some(finish_promise.into()))
 }
 
 fn transform_sink_abort_fulfilled_callback<'s>(
@@ -400,7 +384,7 @@ fn transform_sink_abort_fulfilled_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let StreamOwnerPublication::Published(TransformFinishWithReason { finish, reason }) =
+    let Ok(TransformFinishWithReason { finish, reason }) =
         TransformFinishWithReason::from_callback_data(scope, args.data())
     else {
         rv.set_undefined();
@@ -421,9 +405,7 @@ fn transform_sink_abort_rejected_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let StreamOwnerPublication::Published(context) =
-        TransformFinishWithReason::from_callback_data(scope, args.data())
-    else {
+    let Ok(context) = TransformFinishWithReason::from_callback_data(scope, args.data()) else {
         rv.set_undefined();
         return;
     };
@@ -437,7 +419,7 @@ pub(super) fn perform_transform_stream_close<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
     readable: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> js::PendingResult<Option<v8::Local<'s, v8::Value>>> {
     let readable = v8::Global::new(scope, readable);
     with_transform_stream_relevant_realm(scope, stream, |scope, stream| {
         let readable = v8::Local::new(scope, &readable);
@@ -449,9 +431,10 @@ fn perform_transform_stream_close_in_relevant_realm<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
     readable: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> js::PendingResult<Option<v8::Local<'s, v8::Value>>> {
     let claim =
-        claim_transform_finish_residence(scope, stream, readable, FinishOperation::WritableClose)?;
+        claim_transform_finish_residence(scope, stream, readable, FinishOperation::WritableClose)
+            .ok_or(JsFailure::Exception(()))?;
     let (finish_promise, residence, algorithm) = match claim {
         TransformFinishResidenceClaim::Existing(promise) => {
             return attach_transform_writable_close_settlement(scope, stream, promise);
@@ -467,13 +450,14 @@ fn perform_transform_stream_close_in_relevant_realm<'s>(
     };
     let flush_result = match algorithm {
         TransformFlushAlgorithm::TextEncoder => {
-            Ok(flush_text_encoder_stream(scope, stream, readable))
+            Ok(flush_text_encoder_stream(scope, stream, readable)?)
         }
         TransformFlushAlgorithm::TextDecoder => {
             Ok(flush_text_decoder_stream(scope, stream, readable))
         }
         TransformFlushAlgorithm::Callback => {
-            let transformer = stream_slot_object(scope, stream, WRITABLE_STREAM_TRANSFORMER_SLOT)?;
+            let transformer = stream_slot_object(scope, stream, WRITABLE_STREAM_TRANSFORMER_SLOT)
+                .ok_or(JsFailure::Exception(()))?;
             let controller = stream_slot_object(scope, stream, WRITABLE_STREAM_CONTROLLER_SLOT)
                 .unwrap_or_else(|| {
                     super::objects::new_transform_stream_controller_object(scope, readable, stream)
@@ -490,9 +474,7 @@ fn perform_transform_stream_close_in_relevant_realm<'s>(
         TransformFlushAlgorithm::None => Ok(None),
     };
     clear_transform_stream_terminal_algorithms(scope, stream);
-    let Ok(promise) = transform_algorithm_result_promise(scope, flush_result) else {
-        return None;
-    };
+    let promise = transform_algorithm_result_promise(scope, flush_result)?;
     let Some(flush_promise) = promise else {
         let reason = v8::undefined(scope).into();
         apply_transform_finish_setup_failure(
@@ -505,7 +487,7 @@ fn perform_transform_stream_close_in_relevant_realm<'s>(
         );
         return attach_transform_writable_close_settlement(scope, stream, finish_promise);
     };
-    attach_transform_sink_close_reactions(scope, flush_promise, stream, readable, residence);
+    attach_transform_sink_close_reactions(scope, flush_promise, stream, readable, residence)?;
     attach_transform_writable_close_settlement(scope, stream, finish_promise)
 }
 
@@ -515,15 +497,13 @@ fn attach_transform_sink_close_reactions<'s>(
     writable: v8::Local<'s, v8::Object>,
     readable: v8::Local<'s, v8::Object>,
     residence: v8::Local<'s, v8::Object>,
-) {
-    let StreamOwnerPublication::Published(data) = (TransformFinishContext {
+) -> js::PendingResult<()> {
+    let data = (TransformFinishContext {
         writable,
         readable,
         residence,
     })
-    .into_callback_data(scope) else {
-        return;
-    };
+    .into_callback_data(scope)?;
     publish_required_stream_promise_reactions(
         scope,
         flush_promise,
@@ -532,8 +512,8 @@ fn attach_transform_sink_close_reactions<'s>(
         v8::Function::builder(transform_sink_close_rejected_callback).data(data.into()),
         "transform sink close rejection",
         "transform sink close",
-    )
-    .finish_at_owner_boundary();
+    )?;
+    Ok(())
 }
 
 fn transform_sink_close_fulfilled_callback<'s>(
@@ -541,9 +521,7 @@ fn transform_sink_close_fulfilled_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let StreamOwnerPublication::Published(context) =
-        TransformFinishContext::from_callback_data(scope, args.data())
-    else {
+    let Ok(context) = TransformFinishContext::from_callback_data(scope, args.data()) else {
         rv.set_undefined();
         return;
     };
@@ -569,9 +547,7 @@ fn transform_sink_close_rejected_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let StreamOwnerPublication::Published(context) =
-        TransformFinishContext::from_callback_data(scope, args.data())
-    else {
+    let Ok(context) = TransformFinishContext::from_callback_data(scope, args.data()) else {
         rv.set_undefined();
         return;
     };

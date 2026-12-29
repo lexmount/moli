@@ -193,7 +193,7 @@ pub(in crate::streams) fn readable_stream_cancel_callback<'s>(
         CancelEntryPlan::Continue => {}
     }
     let reason = parsed.reason.unwrap_or_else(|| v8::undefined(scope).into());
-    if let Some(promise) = cancel_readable_stream(scope, instance.target(), reason) {
+    if let Ok(promise) = cancel_readable_stream(scope, instance.target(), reason) {
         rv.set(promise);
     } else {
         rv.set_undefined();
@@ -429,10 +429,13 @@ pub(in crate::streams) fn readable_stream_pipe_to_callback<'s>(
         return;
     }
     let options_value = (args.length() > 1 && !args.get(1).is_undefined()).then(|| args.get(1));
-    let options = match parse_stream_pipe_options(scope, options_value) {
+    let Ok(result) = moli_v8_util::js::catch(parse_stream_pipe_options(scope, options_value))
+    else {
+        return;
+    };
+    let options = match result {
         Ok(options) => options,
-        Err(JsFailure::Terminated) => return,
-        Err(JsFailure::Exception(error)) => {
+        Err(error) => {
             set_rejected_pipe_to_error(scope, &mut rv, error);
             return;
         }

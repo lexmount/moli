@@ -527,6 +527,7 @@ fn captured_promise<'s>(
         .get(scope, v8str(scope, "Promise").into())
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
     let promise = moli_v8_util::js::pending::construct(scope, promise_ctor, &[executor.into()])
+        .ok()
         .and_then(|value| v8::Local::<v8::Promise>::try_from(value).ok())?;
     let resolve = captured
         .get(scope, v8str(scope, "resolve").into())

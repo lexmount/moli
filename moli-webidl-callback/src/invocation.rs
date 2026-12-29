@@ -144,7 +144,7 @@ pub fn invoke_webidl_callback<'s, 'a, R, E>(
         v8::Local<'s, v8::Function>,
         v8::Local<'s, v8::Value>,
         &'a [v8::Local<'s, v8::Value>],
-    ) -> Result<R, E>,
+    ) -> Result<R, JsFailure<E>>,
     mut capture_resolution_failure: impl FnMut(
         &mut v8::PinScope<'s, '_>,
         WebIdlCallbackResolutionFailure<'s, 'a>,
@@ -183,7 +183,7 @@ pub fn invoke_webidl_callback<'s, 'a, R, E>(
     if js::is_stopping(scope) {
         return Err(JsFailure::Terminated);
     }
-    result.map_err(JsFailure::Exception)
+    result
 }
 
 fn resolve_callback_operation<'s, 'a, E>(
@@ -201,10 +201,11 @@ fn resolve_callback_operation<'s, 'a, E>(
     let operation_key = v8::String::new(&scope, operation_name)
         .expect("short callback operation name should allocate");
     let operation = js::pending::get(&scope, callback_object, operation_key.into());
-    if js::propagate_termination(&mut scope) {
+    if js::propagate_termination(&mut scope) || matches!(operation, Err(JsFailure::Terminated)) {
         return Err(JsFailure::Terminated);
     }
     let callable = operation
+        .ok()
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
         .filter(|operation| operation.is_callable())
         .map(|operation| unsafe { v8::Local::<v8::Function>::cast_unchecked(operation) })

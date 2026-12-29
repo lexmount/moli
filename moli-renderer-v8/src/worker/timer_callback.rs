@@ -129,7 +129,7 @@ impl WorkerTimerCallback {
                 let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
                 let mut scope = try_catch.init();
                 if moli_v8_util::js::pending::call(&scope, callback, global.into(), &arguments)
-                    .is_some()
+                    .is_ok()
                 {
                     WorkerTimerCallbackOutcome::Returned
                 } else {
@@ -188,6 +188,7 @@ impl WorkerTimerCallback {
                     &arguments,
                 ) {
                     WebIdlCallbackExecutionOutcome::Returned(_)
+                    | WebIdlCallbackExecutionOutcome::Terminated
                     | WebIdlCallbackExecutionOutcome::Unavailable => {
                         WorkerTimerCallbackOutcome::Returned
                     }

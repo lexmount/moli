@@ -43,5 +43,5 @@ pub fn new_world_wrapper<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let constructor =
         v8::Local::<v8::Function>::try_from(global_constructor_object(scope, "FormData")?).ok()?;
-    moli_v8_util::js::pending::construct(scope, constructor, &[])
+    moli_v8_util::js::pending::construct(scope, constructor, &[]).ok()
 }

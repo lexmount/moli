@@ -27,7 +27,7 @@ pub(crate) fn form_data_object_from_entries<'s>(
     let constructor = global
         .get(scope, v8str(scope, "FormData").into())
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-    let form_data = moli_v8_util::js::pending::construct(scope, constructor, &[])?;
+    let form_data = moli_v8_util::js::pending::construct(scope, constructor, &[]).ok()?;
     storage::set_form_data_entries(scope, form_data, entries);
     Some(form_data.into())
 }
@@ -70,7 +70,7 @@ pub(crate) fn form_data_object_from_urlencoded_bytes<'s>(
     let constructor = global
         .get(scope, v8str(scope, "FormData").into())
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-    let form_data = moli_v8_util::js::pending::construct(scope, constructor, &[])?;
+    let form_data = moli_v8_util::js::pending::construct(scope, constructor, &[]).ok()?;
     let mut entries: Vec<(String, v8::Global<v8::Value>)> = Vec::new();
     for (name, value) in url::form_urlencoded::parse(bytes) {
         let value = v8_string(scope, value.as_ref())?;

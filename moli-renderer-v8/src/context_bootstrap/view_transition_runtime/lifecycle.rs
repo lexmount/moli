@@ -6,6 +6,7 @@ use crate::{
     webidl_callback_execution::WebIdlCallbackExecutionOutcome,
     window_webidl_callback::WindowWebIdlCallbackFunction,
 };
+use moli_v8_util::js::{self, JsFailure};
 use moli_webapi_declare::{WebApiInstance, WebApiObject};
 
 const DOCUMENT_ACTIVE_VIEW_TRANSITION_SLOT: &str = "__lmDocumentActiveViewTransition";
@@ -145,7 +146,7 @@ pub(super) fn view_transition_wait_until_callback<'s>(
         decrement_wait_count(scope, transition);
         return;
     };
-    if moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected).is_none() {
+    if moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected).is_err() {
         decrement_wait_count(scope, transition);
     }
     rv.set_undefined();
@@ -261,22 +262,26 @@ pub(crate) fn run_view_transition_update_callback<'s>(
             receiver,
             &arguments,
             |scope, callback, receiver, arguments| {
-                let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-                let mut scope = try_catch.init();
-                let result = moli_v8_util::js::pending::call(&scope, callback, receiver, arguments)
-                    .ok_or_else(|| {
-                        ViewTransitionUpdateInvocationFailure::CallbackThrew(
-                            scope
-                                .exception()
-                                .map(|error| v8::Global::new(&scope, error)),
-                        )
-                    })?;
-                install_view_transition_update_reactions(&mut scope, transition, result)
-                    .then_some(())
-                    .ok_or(ViewTransitionUpdateInvocationFailure::PromiseNormalizationFailed)
+                let result = js::call(scope, callback, receiver, arguments)
+                    .map_err(|failure| {
+                        failure.map_exception(|error| {
+                            ViewTransitionUpdateInvocationFailure::CallbackThrew(Some(
+                                v8::Global::new(scope, error),
+                            ))
+                        })
+                    })?
+                    .ok_or(JsFailure::Exception(
+                        ViewTransitionUpdateInvocationFailure::CallbackThrew(None),
+                    ))?;
+                let installed = install_view_transition_update_reactions(scope, transition, result);
+                js::check(scope)?;
+                installed.then_some(()).ok_or(JsFailure::Exception(
+                    ViewTransitionUpdateInvocationFailure::PromiseNormalizationFailed,
+                ))
             },
         ) {
             WebIdlCallbackExecutionOutcome::Returned(()) => true,
+            WebIdlCallbackExecutionOutcome::Terminated => return,
             WebIdlCallbackExecutionOutcome::Failed(
                 ViewTransitionUpdateInvocationFailure::CallbackThrew(error),
             ) => {
@@ -335,7 +340,7 @@ fn install_view_transition_update_reactions<'s>(
     else {
         return false;
     };
-    moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected).is_some()
+    moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected).is_ok()
 }
 
 fn view_transition_callback_failure<'s>(

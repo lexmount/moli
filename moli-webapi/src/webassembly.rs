@@ -448,6 +448,7 @@ fn promise_resolve<'s>(
         .get(scope, v8str(scope, "resolve").into())
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
     moli_v8_util::js::pending::call(scope, resolve, promise.into(), &[value])
+        .ok()
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
 }
 
@@ -459,7 +460,7 @@ fn promise_reject<'s>(
     let reject = promise
         .get(scope, v8str(scope, "reject").into())
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-    moli_v8_util::js::pending::call(scope, reject, promise.into(), &[reason])
+    moli_v8_util::js::pending::call(scope, reject, promise.into(), &[reason]).ok()
 }
 
 fn promise_then<'s>(
@@ -470,7 +471,7 @@ fn promise_then<'s>(
     let then = promise
         .get(scope, v8str(scope, "then").into())
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-    moli_v8_util::js::pending::call(scope, then, promise.into(), &[on_fulfilled.into()])
+    moli_v8_util::js::pending::call(scope, then, promise.into(), &[on_fulfilled.into()]).ok()
 }
 
 fn promise_resolve_then<'s>(
@@ -517,7 +518,7 @@ fn call_original_namespace_function<'s>(
 ) -> Option<v8::Local<'s, v8::Value>> {
     let function = original_namespace_function(scope, slot)?;
     let receiver = webassembly_namespace(scope)?;
-    moli_v8_util::js::pending::call(scope, function, receiver.into(), forwarded)
+    moli_v8_util::js::pending::call(scope, function, receiver.into(), forwarded).ok()
 }
 
 pub fn module_instantiation_exceeds_v8_limit<'s>(
@@ -717,7 +718,7 @@ fn compile_with_v8_limit_compatibility_callback<'s>(
     else {
         return;
     };
-    if let Some(marked) = moli_v8_util::js::pending::then(scope, promise, on_fulfilled) {
+    if let Ok(marked) = moli_v8_util::js::pending::then(scope, promise, on_fulfilled) {
         rv.set(marked.into());
     }
 }
@@ -968,7 +969,7 @@ fn compile_streaming_bytes_callback<'s>(
         return;
     };
     let options = streaming_options(scope, data);
-    let Some(module) =
+    let Ok(module) =
         moli_v8_util::js::pending::construct(scope, module_ctor, &[args.get(0), options])
     else {
         return;
@@ -995,13 +996,13 @@ fn instantiate_streaming_bytes_callback<'s>(
         return;
     };
     let options = streaming_options(scope, data);
-    let Some(module) =
+    let Ok(module) =
         moli_v8_util::js::pending::construct(scope, module_ctor, &[args.get(0), options])
     else {
         return;
     };
     let import_object = streaming_import_object(scope, data);
-    let Some(instance) =
+    let Ok(instance) =
         moli_v8_util::js::pending::construct(scope, instance_ctor, &[module.into(), import_object])
     else {
         return;
@@ -1178,7 +1179,7 @@ fn construct_native<'s>(
     new_target: v8::Local<'s, v8::Value>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let constructor = original_constructor(scope, constructor_slot, fallback_name)?;
-    let object = moli_v8_util::js::pending::construct(scope, constructor, args)?;
+    let object = moli_v8_util::js::pending::construct(scope, constructor, args).ok()?;
     apply_new_target_prototype(scope, object, new_target);
     Some(object)
 }
@@ -1432,7 +1433,7 @@ fn memory_type_callback<'s>(
         MEMORY_BUFFER_GETTER_SLOT,
     )
     .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-        && let Some(buffer) = moli_v8_util::js::pending::call(scope, getter, this.into(), &[])
+        && let Ok(buffer) = moli_v8_util::js::pending::call(scope, getter, this.into(), &[])
         && let Ok(buffer) = v8::Local::<v8::Object>::try_from(buffer)
         && let Some(byte_length) = buffer
             .get(scope, v8str(scope, "byteLength").into())
@@ -1480,7 +1481,7 @@ fn table_type_callback<'s>(
         TABLE_LENGTH_GETTER_SLOT,
     )
     .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-        && let Some(length) = moli_v8_util::js::pending::call(scope, getter, this.into(), &[])
+        && let Ok(length) = moli_v8_util::js::pending::call(scope, getter, this.into(), &[])
         && let Some(length) = length.number_value(scope)
     {
         let element = string_value(scope, "anyfunc");
@@ -1721,7 +1722,7 @@ fn exception_get_arg_callback<'s>(
         let forwarded = (0..args.length())
             .map(|index| args.get(index))
             .collect::<Vec<_>>();
-        if let Some(value) =
+        if let Ok(value) =
             moli_v8_util::js::pending::call(scope, native_get_arg, args.this().into(), &forwarded)
         {
             rv.set(value);
@@ -1734,7 +1735,7 @@ fn exception_get_arg_callback<'s>(
         .and_then(|tag| get_private_value(scope, tag, TAG_TYPE_SLOT))
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
-        if let Some(value) = moli_v8_util::js::pending::call(
+        if let Ok(value) = moli_v8_util::js::pending::call(
             scope,
             native_get_arg,
             args.this().into(),
@@ -1748,7 +1749,7 @@ fn exception_get_arg_callback<'s>(
         .get(scope, v8str(scope, "parameters").into())
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
     else {
-        if let Some(value) = moli_v8_util::js::pending::call(
+        if let Ok(value) = moli_v8_util::js::pending::call(
             scope,
             native_get_arg,
             args.this().into(),
@@ -1770,7 +1771,7 @@ fn exception_get_arg_callback<'s>(
         return;
     }
     let index_value = v8::Number::new(scope, index);
-    if let Some(value) = moli_v8_util::js::pending::call(
+    if let Ok(value) = moli_v8_util::js::pending::call(
         scope,
         native_get_arg,
         args.this().into(),

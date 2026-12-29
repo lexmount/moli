@@ -4,19 +4,18 @@ use crate::{registered_ecmascript_constructor, v8str};
 pub fn ecmascript_promise_resolve<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
-) -> Option<v8::Local<'s, v8::Promise>> {
+) -> crate::js::PendingResult<v8::Local<'s, v8::Promise>> {
     if let Ok(promise) = v8::Local::<v8::Promise>::try_from(value) {
         let constructor =
             crate::js::pending::get(scope, promise.into(), v8str(scope, "constructor").into())?;
         let global = scope.get_current_context().global(scope);
-        let intrinsic = registered_ecmascript_constructor(scope, global, "Promise")?;
+        let intrinsic = registered_ecmascript_constructor(scope, global, "Promise")
+            .ok_or(crate::js::JsFailure::Exception(()))?;
         if constructor.strict_equals(intrinsic.into()) {
-            return Some(promise);
+            return Ok(promise);
         }
     }
-    let resolver = v8::PromiseResolver::new(scope)?;
-    crate::js::pending::resolve(scope, resolver, value)?;
-    Some(resolver.get_promise(scope))
+    crate::js::pending::new_promise(scope, Ok(value))
 }
 
 /// Return a fresh native Promise resolved with the supplied value.
@@ -25,13 +24,9 @@ pub fn set_resolved_promise(
     rv: &mut v8::ReturnValue<'_, v8::Value>,
     value: v8::Local<'_, v8::Value>,
 ) {
-    let Some(resolver) = v8::PromiseResolver::new(scope) else {
-        rv.set_undefined();
-        return;
-    };
-    let promise = resolver.get_promise(scope);
-    let _ = crate::js::pending::resolve(scope, resolver, value);
-    rv.set(promise.into());
+    if let Ok(promise) = crate::js::pending::new_promise(scope, Ok(value)) {
+        rv.set(promise.into());
+    }
 }
 
 /// Reject an existing native resolver using the current realm TypeError.

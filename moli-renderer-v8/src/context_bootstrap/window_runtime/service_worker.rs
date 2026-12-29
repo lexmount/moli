@@ -715,12 +715,13 @@ fn dispatch_service_worker_client_message_in_owner_scope<'s>(
             ServiceWorkerClientMessageDispatchEffect::CurrentTargetProducedNoDispatchableEvent
         };
     }
-    let Some((data, ports)) =
-        crate::context_bootstrap::structured_deserialize_value_for_message_event(
-            scope,
-            &completion.payload,
-        )
-    else {
+    let Ok(result) = crate::context_bootstrap::structured_deserialize_value_for_message_event(
+        scope,
+        &completion.payload,
+    ) else {
+        return ServiceWorkerClientMessageDispatchEffect::CurrentTargetProducedNoDispatchableEvent;
+    };
+    let Some((data, ports)) = result else {
         return if let Some(callback_effect) =
             dispatch_service_worker_client_messageerror(scope, container, source.into())
         {

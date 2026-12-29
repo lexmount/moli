@@ -517,7 +517,7 @@ fn dispatch_idle_detector_change_event<'s>(
     let Ok(event_constructor) = v8::Local::<v8::Function>::try_from(event_constructor) else {
         return;
     };
-    let Some(event) = moli_v8_util::js::pending::construct(
+    let Ok(event) = moli_v8_util::js::pending::construct(
         scope,
         event_constructor,
         &[v8str(scope, "change").into()],

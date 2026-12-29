@@ -97,13 +97,13 @@ fn evaluate(
     let source = v8::String::new(scope, source).unwrap();
     let script = v8::Script::compile(scope, source, None).unwrap();
     let result = crate::script_execution::execute_compiled_script(scope, script);
-    if result.is_none() {
+    if result.is_err() {
         assert!(
             scope.has_terminated(),
             "test evaluation failed without target-close termination"
         );
     }
-    result.map(|value| value.to_rust_string_lossy(scope))
+    result.ok().map(|value| value.to_rust_string_lossy(scope))
 }
 
 #[derive(Clone, Copy, PartialEq)]

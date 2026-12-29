@@ -339,14 +339,14 @@ fn install_transform_stream_readable_pull_algorithm<'s>(
     else {
         return;
     };
-    let StreamOwnerPublication::Published(pull_algorithm) = build_required_stream_callback(
+    let Ok(pull_algorithm) = build_required_stream_callback(
         scope,
         v8::Function::builder(transform_stream_readable_pull_callback),
         "transform readable pull algorithm",
     ) else {
         return;
     };
-    let StreamOwnerPublication::Published(cancel_algorithm) = build_required_stream_callback(
+    let Ok(cancel_algorithm) = build_required_stream_callback(
         scope,
         v8::Function::builder(transform_stream_readable_cancel_callback),
         "transform readable cancel algorithm",
@@ -467,10 +467,10 @@ pub fn new_writable_stream_object<'s>(
     sink: Option<v8::Local<'s, v8::Object>>,
     high_water_mark: f64,
     size_algorithm: Option<v8::Local<'s, v8::Function>>,
-) -> v8::Local<'s, v8::Object> {
+) -> js::PendingResult<v8::Local<'s, v8::Object>> {
     let stream = new_writable_stream_shell_object(scope);
-    initialize_writable_stream_object(scope, stream, sink, high_water_mark, size_algorithm);
-    stream
+    initialize_writable_stream_object(scope, stream, sink, high_water_mark, size_algorithm)?;
+    Ok(stream)
 }
 
 /// Create only the Web-visible WritableStream identity. Structured-clone host
@@ -730,7 +730,7 @@ fn attach_readable_stream_start_reaction_handlers<'s>(
     start_result: v8::Local<'s, v8::Value>,
     pull_after_start: bool,
 ) {
-    let Some(start_promise) = readable_stream_start_result_promise(scope, start_result) else {
+    let Ok(start_promise) = readable_stream_start_result_promise(scope, start_result) else {
         return;
     };
     let fulfilled_data = ReadableStreamStartFulfilledDataDeclaration::new(stream, pull_after_start)
@@ -739,7 +739,7 @@ fn attach_readable_stream_start_reaction_handlers<'s>(
     let rejected_data = ReadableStreamStartRejectedDataDeclaration::new(stream)
         .bind(scope)
         .expect("ReadableStream start rejection data should bind");
-    publish_required_stream_promise_reactions(
+    let _ = publish_required_stream_promise_reactions(
         scope,
         start_promise,
         v8::Function::builder(readable_stream_start_fulfilled_callback).data(fulfilled_data.into()),
@@ -747,23 +747,18 @@ fn attach_readable_stream_start_reaction_handlers<'s>(
         v8::Function::builder(readable_stream_start_rejected_callback).data(rejected_data.into()),
         "readable start rejection",
         "readable start",
-    )
-    .finish_at_owner_boundary();
+    );
 }
 
 fn readable_stream_start_result_promise<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
-) -> Option<v8::Local<'s, v8::Promise>> {
+) -> moli_v8_util::js::PendingResult<v8::Local<'s, v8::Promise>> {
+    use moli_v8_util::js;
     if let Ok(promise) = v8::Local::<v8::Promise>::try_from(value) {
-        return Some(promise);
+        return Ok(promise);
     }
-    let resolver = v8::PromiseResolver::new(scope)?;
-    let promise = resolver.get_promise(scope);
-    if moli_v8_util::js::pending::resolve(scope, resolver, value) != Some(true) {
-        return None;
-    }
-    Some(promise)
+    js::pending::new_promise(scope, Ok(value))
 }
 
 fn readable_stream_start_fulfilled_callback<'s>(
@@ -816,8 +811,8 @@ pub fn initialize_writable_stream_object<'s>(
     sink: Option<v8::Local<'s, v8::Object>>,
     high_water_mark: f64,
     size_algorithm: Option<v8::Local<'s, v8::Function>>,
-) {
-    let controller = super::objects::new_writable_stream_controller_object(scope, stream);
+) -> js::PendingResult<()> {
+    let controller = super::objects::new_writable_stream_controller_object(scope, stream)?;
     let sink = sink.unwrap_or_else(|| v8::Object::new(scope));
     let size_algorithm = size_algorithm
         .map(Into::into)
@@ -834,7 +829,9 @@ pub fn initialize_writable_stream_object<'s>(
         high_water_mark,
         size_algorithm,
     );
-    let _ = call_named_method(scope, sink, "start", &[controller.into()]);
+    let result = call_named_method_result(scope, sink, "start", &[controller.into()]);
+    js::forward(scope, result)?;
+    Ok(())
 }
 
 pub(in crate::streams) fn initialize_webidl_writable_stream_object<'s>(
@@ -843,8 +840,8 @@ pub(in crate::streams) fn initialize_webidl_writable_stream_object<'s>(
     sink: Option<WebIdlWritableStreamSink<'s>>,
     high_water_mark: f64,
     size_algorithm: Option<webidl::WebIdlCallbackFunction>,
-) {
-    let controller = super::objects::new_writable_stream_controller_object(scope, stream);
+) -> js::PendingResult<()> {
+    let controller = super::objects::new_writable_stream_controller_object(scope, stream)?;
     let size_algorithm = callback_carrier_value(scope, size_algorithm);
     let Some(sink) = sink else {
         let sink = v8::Object::new(scope);
@@ -862,8 +859,7 @@ pub(in crate::streams) fn initialize_webidl_writable_stream_object<'s>(
             size_algorithm,
         );
         begin_writable_stream_start(scope, stream);
-        set_writable_stream_start_result(scope, stream, None);
-        return;
+        return set_writable_stream_start_result(scope, stream, None);
     };
     let WebIdlWritableStreamSink {
         object,
@@ -908,17 +904,13 @@ pub(in crate::streams) fn initialize_webidl_writable_stream_object<'s>(
     begin_writable_stream_start(scope, stream);
     let start_result = match start {
         Some(start) => {
-            match invoke_stream_webidl_callback(scope, start, object.into(), &[controller.into()]) {
-                Ok(result) => result,
-                Err(error) => {
-                    error.propagate(scope);
-                    return;
-                }
-            }
+            let result =
+                invoke_stream_webidl_callback(scope, start, object.into(), &[controller.into()]);
+            js::forward(scope, result)?
         }
         None => None,
     };
-    set_writable_stream_start_result(scope, stream, start_result);
+    set_writable_stream_start_result(scope, stream, start_result)
 }
 
 fn initialize_writable_stream_object_fields<'s>(

@@ -68,7 +68,9 @@ pub(super) fn dispatch_websocket_stream_event<'s>(
             let source = new_websocket_stream_readable_source(scope, *socket_id);
             let readable = new_lazy_readable_stream_object(scope, source, 1.0, None);
             let sink = new_websocket_stream_writable_sink(scope, stream, *socket_id);
-            let writable = new_writable_stream_object(scope, Some(sink), 1.0, None);
+            let Ok(writable) = new_writable_stream_object(scope, Some(sink), 1.0, None) else {
+                return WebSocketDispatchResult::Noop;
+            };
             set_websocket_value_slot(
                 scope,
                 stream,
@@ -508,7 +510,9 @@ fn websocket_stream_sink_close_promise<'s>(
     let on_fulfilled = v8::Function::builder(websocket_stream_return_undefined_callback)
         .length(0)
         .build(scope)?;
-    moli_v8_util::js::pending::then(scope, promise, on_fulfilled).map(Into::into)
+    moli_v8_util::js::pending::then(scope, promise, on_fulfilled)
+        .ok()
+        .map(Into::into)
 }
 
 fn websocket_stream_return_undefined_callback<'s>(

@@ -556,7 +556,7 @@ fn dispatch_event_source_named_event<'s>(
     let Some(event_type_value) = v8_string(scope, event_type) else {
         return;
     };
-    let Some(event) =
+    let Ok(event) =
         moli_v8_util::js::pending::construct(scope, constructor, &[event_type_value.into()])
     else {
         return;

@@ -209,7 +209,7 @@ pub fn build_trusted_type_object<'s>(
         let constructor =
             get_private_value(scope, global, TRUSTED_SCRIPT_CODE_LIKE_CONSTRUCTOR_SLOT)
                 .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-        moli_v8_util::js::pending::construct(scope, constructor, &[])?
+        moli_v8_util::js::pending::construct(scope, constructor, &[]).ok()?
     } else {
         moli_webapi_declare::web_api_object(scope)
     };

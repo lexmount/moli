@@ -63,7 +63,7 @@ fn call_node_contains(
         return false;
     };
     moli_v8_util::js::pending::call(scope, contains, target.into(), &[candidate.into()])
-        .is_some_and(|value| value.boolean_value(scope))
+        .is_ok_and(|value| value.boolean_value(scope))
 }
 
 fn window_selection<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Object>> {

@@ -626,7 +626,10 @@ fn eval_debug_probe(scope: &mut v8::PinScope<'_, '_>, source: &str) -> String {
     let Some(script) = v8::Script::compile(&scope, source, None) else {
         return "<compile failed>".to_owned();
     };
-    let Some(result) = crate::script_execution::execute_compiled_script(&mut scope, script) else {
+    let Ok(result) = crate::script_execution::execute_compiled_script(&mut scope, script) else {
+        if moli_v8_util::js::propagate_termination(&mut scope) {
+            return "<terminated>".to_owned();
+        }
         return scope
             .exception()
             .and_then(|value| value.to_string(&scope))
@@ -780,84 +783,39 @@ pub(super) fn build_callback_context<'s>(
 
 pub(super) fn invoke_callback_with_report<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    callback_kind: &str,
+    _callback_kind: &str,
     log_label: &str,
     log_level: CallbackExceptionLogLevel,
     callback_name: &str,
     handler: v8::Local<'s, v8::Function>,
     receiver: v8::Local<'s, v8::Value>,
     args: &[v8::Local<'s, v8::Value>],
-) -> std::result::Result<v8::Global<v8::Value>, Box<V8ExceptionReport>> {
-    invoke_callback_with_report_inner(
-        scope,
-        callback_kind,
-        Some((log_label, log_level)),
-        callback_name,
-        handler,
-        receiver,
-        args,
-    )
-}
-
-fn invoke_callback_with_report_inner<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    callback_kind: &str,
-    log: Option<(&str, CallbackExceptionLogLevel)>,
-    callback_name: &str,
-    handler: v8::Local<'s, v8::Function>,
-    receiver: v8::Local<'s, v8::Value>,
-    args: &[v8::Local<'s, v8::Value>],
-) -> std::result::Result<v8::Global<v8::Value>, Box<V8ExceptionReport>> {
-    let mut returned_value: Option<v8::Global<v8::Value>> = None;
-    let mut captured_report: Option<V8ExceptionReport> = None;
-
-    {
-        let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-        let mut scope = try_catch.init();
-        if let Some(returned) =
-            crate::script_execution::call_function(&mut scope, handler, receiver, args)
-        {
-            returned_value = Some(v8::Global::new(&scope, returned));
-        } else {
-            if moli_v8_util::js::propagate_termination(&mut scope) {
-                return Err(Box::new(V8ExceptionReport {
-                    summary: format!("{callback_kind} `{callback_name}` was terminated"),
-                    source: None,
-                    line: None,
-                    column: None,
-                    source_line: None,
-                    stack: None,
-                    callback_context: None,
-                    exception: None,
-                }));
-            }
-            let exception = scope.exception();
-            let message = scope.message();
-            let stack_trace = scope.stack_trace();
-            let mut exception_report =
-                build_event_handler_exception_report(&mut scope, exception, message, stack_trace);
-            exception_report.callback_context =
-                Some(build_callback_context(&mut scope, receiver, args));
-            if let Some((log_label, log_level)) = log {
-                log_callback_exception(log_level, log_label, callback_name, &exception_report);
-            }
-            captured_report = Some(exception_report);
-        }
+) -> std::result::Result<v8::Global<v8::Value>, moli_v8_util::js::JsFailure<Box<V8ExceptionReport>>>
+{
+    let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
+    let mut scope = try_catch.init();
+    let result = crate::script_execution::call_function(&mut scope, handler, receiver, args);
+    if moli_v8_util::js::propagate_termination(&mut scope) {
+        return Err(moli_v8_util::js::JsFailure::Terminated);
     }
-
-    let _ = callback_kind;
-    returned_value.ok_or_else(|| {
-        Box::new(captured_report.unwrap_or_else(|| V8ExceptionReport {
-            summary: format!("{callback_kind} `{callback_name}` threw"),
-            source: None,
-            line: None,
-            column: None,
-            source_line: None,
-            stack: None,
-            callback_context: None,
-            exception: None,
-        }))
-    })
+    result
+        .map(|returned| v8::Global::new(&scope, returned))
+        .map_err(|failure| {
+            failure.map_exception(|()| {
+                let exception = scope.exception();
+                let message = scope.message();
+                let stack_trace = scope.stack_trace();
+                let mut report = build_event_handler_exception_report(
+                    &mut scope,
+                    exception,
+                    message,
+                    stack_trace,
+                );
+                report.callback_context = Some(build_callback_context(&mut scope, receiver, args));
+                log_callback_exception(log_level, log_label, callback_name, &report);
+                Box::new(report)
+            })
+        })
 }
 
 fn invoke_callback_with_reporting<'s>(
@@ -880,7 +838,14 @@ fn invoke_callback_with_reporting<'s>(
         receiver,
         args,
     )
-    .map_err(|report| report.formatted_error(callback_kind, callback_name))
+    .map_err(|failure| match failure {
+        moli_v8_util::js::JsFailure::Exception(report) => {
+            report.formatted_error(callback_kind, callback_name)
+        }
+        moli_v8_util::js::JsFailure::Terminated => {
+            format!("{callback_kind} `{callback_name}` was terminated")
+        }
+    })
 }
 
 pub(super) fn invoke_callback<'s>(

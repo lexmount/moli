@@ -2514,7 +2514,7 @@ impl ScriptVmDefaultWorldBootstrap {
                 .ok_or_else(|| anyhow!("v8 failed to compile baseline snapshot script"))?;
             let baseline_value =
                 crate::script_execution::execute_compiled_script(scope, baseline_script)
-                    .ok_or_else(|| anyhow!("v8 failed to execute baseline snapshot script"))?;
+                    .map_err(|_| anyhow!("v8 failed to execute baseline snapshot script"))?;
             let baseline_json = baseline_value
                 .to_string(scope)
                 .ok_or_else(|| anyhow!("v8 baseline snapshot did not return a string"))?

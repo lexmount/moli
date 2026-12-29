@@ -367,7 +367,8 @@ pub(crate) fn build_notification_object_from_snapshot<'s>(
         scope,
         constructor,
         &[title.into(), init.into_value()],
-    )?;
+    )
+    .ok()?;
     set_notification_actions_slot(scope, notification, &snapshot.actions);
     set_notification_record_slots(scope, notification, snapshot.registration_id, snapshot.id);
     Some(notification)

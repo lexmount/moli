@@ -198,8 +198,7 @@ fn clipboard_write_callback<'s>(
         set_rejected_promise(scope, &mut rv, reason);
         return;
     };
-    if moli_v8_util::js::pending::then2(scope, validation, store_callback, reject_callback)
-        .is_none()
+    if moli_v8_util::js::pending::then2(scope, validation, store_callback, reject_callback).is_err()
     {
         let reason = type_error_value(scope, "Failed to write ClipboardItem data.");
         set_rejected_promise(scope, &mut rv, reason);
@@ -283,9 +282,9 @@ fn clipboard_item_write_validation_promise<'s>(
         let validator = v8::Function::builder(clipboard_validate_write_entry_callback)
             .data(validation_data.into())
             .build(scope)?;
-        let validated = moli_v8_util::js::pending::then(scope, raw, validator)?;
+        let validated = moli_v8_util::js::pending::then(scope, raw, validator).ok()?;
         let reader = v8::Function::new(scope, clipboard_read_write_entry_callback)?;
-        let bytes = moli_v8_util::js::pending::then(scope, validated, reader)?;
+        let bytes = moli_v8_util::js::pending::then(scope, validated, reader).ok()?;
         let fulfilled_data = v8::Array::new(scope, 2);
         let _ = fulfilled_data.set_index(scope, 0, state.into());
         let _ = fulfilled_data.set_index(
@@ -299,7 +298,7 @@ fn clipboard_item_write_validation_promise<'s>(
         let on_rejected = v8::Function::builder(clipboard_validation_rejected_callback)
             .data(state.into())
             .build(scope)?;
-        moli_v8_util::js::pending::then2(scope, bytes, on_fulfilled, on_rejected)?;
+        moli_v8_util::js::pending::then2(scope, bytes, on_fulfilled, on_rejected).ok()?;
     }
     Some(promise)
 }

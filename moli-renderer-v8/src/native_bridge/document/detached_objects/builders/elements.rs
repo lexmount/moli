@@ -172,7 +172,7 @@ fn generic_html_element_proxy_get_callback<'s>(
     };
     if let Ok(receiver) = v8::Local::<v8::Object>::try_from(args.get(2))
         && let Some(helper) = generic_html_element_proxy_bridge_getter(&key)
-        && let Some(value) = call_global_bridge_method(scope, helper, &[receiver.into()])
+        && let Ok(value) = call_global_bridge_method(scope, helper, &[receiver.into()])
     {
         rv.set(value);
         return;

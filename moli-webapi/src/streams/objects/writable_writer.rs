@@ -69,8 +69,9 @@ pub(in crate::streams) fn writable_stream_default_writer_constructor_callback<'s
     WritableStreamWriterObjectDeclaration::new(stream)
         .initialize(scope, args.this())
         .expect("WritableStreamDefaultWriter declaration should initialize constructed object");
-    acquire_writable_stream_writer(scope, args.this(), stream);
-    rv.set(args.this().into());
+    if acquire_writable_stream_writer(scope, args.this(), stream).is_ok() {
+        rv.set(args.this().into());
+    }
 }
 
 pub(in crate::streams) fn writable_stream_writer_write_callback<'s>(
@@ -91,9 +92,12 @@ pub(in crate::streams) fn writable_stream_writer_write_callback<'s>(
             return;
         };
         let chunk = parsed.chunk.unwrap_or_else(|| v8::undefined(scope).into());
-        if let Some(write_result) =
+        let Ok(write_result) =
             writable_stream_writer_write_internal(scope, instance.target(), stream, chunk)
-        {
+        else {
+            return;
+        };
+        if let Some(write_result) = write_result {
             if write_result.is_promise() {
                 rv.set(write_result);
             } else {
@@ -116,7 +120,10 @@ pub(in crate::streams) fn writable_stream_writer_close_callback<'s>(
     if let Some(stream) =
         stream_slot_object(scope, instance.target(), WRITABLE_STREAM_WRITER_STREAM_SLOT)
     {
-        if let Some(close_result) = writable_stream_close_internal(scope, stream) {
+        let Ok(close_result) = writable_stream_close_internal(scope, stream) else {
+            return;
+        };
+        if let Some(close_result) = close_result {
             rv.set(close_result);
         } else {
             set_resolved_promise(scope, &mut rv, v8::undefined(scope).into());
@@ -240,10 +247,13 @@ fn writable_stream_writer_write_error_promise<'s>(
 pub(in crate::streams) fn new_writable_stream_writer_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let writer = WritableStreamWriterObjectDeclaration::new(stream)
-        .bind(scope)
-        .ok()?;
-    acquire_writable_stream_writer(scope, writer, stream);
-    Some(writer)
+) -> moli_v8_util::js::PendingResult<v8::Local<'s, v8::Object>> {
+    let writer =
+        require_internal_stream_value(scope, "writer creation", "WritableStream", |scope| {
+            WritableStreamWriterObjectDeclaration::new(stream)
+                .bind(scope)
+                .ok()
+        })?;
+    acquire_writable_stream_writer(scope, writer, stream)?;
+    Ok(writer)
 }

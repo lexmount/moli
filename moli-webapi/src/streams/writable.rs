@@ -25,7 +25,7 @@ pub(in crate::streams) fn writable_stream_get_writer_callback<'s>(
         throw_type_error(scope, "WritableStream is locked");
         return;
     }
-    let Some(writer) = new_writable_stream_writer_object(scope, stream) else {
+    let Ok(writer) = new_writable_stream_writer_object(scope, stream) else {
         rv.set_undefined();
         return;
     };
@@ -86,7 +86,10 @@ pub(in crate::streams) fn writable_stream_close_callback<'s>(
         }
         UnlockedCloseEntryPlan::Continue => {}
     }
-    if let Some(close_result) = writable_stream_close_internal(scope, stream) {
+    let Ok(close_result) = writable_stream_close_internal(scope, stream) else {
+        return;
+    };
+    if let Some(close_result) = close_result {
         rv.set(close_result);
         return;
     }

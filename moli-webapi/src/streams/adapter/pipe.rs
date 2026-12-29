@@ -53,7 +53,7 @@ pub(in crate::streams::adapter) fn schedule_pipe_owner_drain<'s>(
 }
 
 fn enqueue_pipe_drain_callback<'s>(scope: &mut v8::PinScope<'s, '_>, owner: PipeOwner<'s>) {
-    let StreamOwnerPublication::Published(callback) = build_required_stream_callback(
+    let Ok(callback) = build_required_stream_callback(
         scope,
         v8::Function::builder(pipe_to_drain_microtask_callback).data(owner.object().into()),
         "pipe drain microtask",
@@ -215,15 +215,19 @@ fn drain_pipe_owner<'s>(scope: &mut v8::PinScope<'s, '_>, owner: PipeOwner<'s>) 
         owner.apply(scope, abandoned);
         return;
     }
-    let StreamOwnerPublication::Published(write_result) =
-        require_stream_operation_promise(scope, "pipe write", |scope| {
-            super::writable::writable_stream_write_from_pipe(scope, destination, chunk)
-        })
+    let Ok(write_result) =
+        super::writable::writable_stream_write_from_pipe(scope, destination, chunk)
     else {
         return;
     };
-    let promise = v8::Local::<v8::Promise>::try_from(write_result)
-        .expect("a pipe write result must be a promise");
+    let Ok(promise) = super::utils::publish_required_stream_value(
+        scope,
+        write_result.and_then(|value| v8::Local::<v8::Promise>::try_from(value).ok()),
+        "promise creation",
+        "pipe write",
+    ) else {
+        return;
+    };
     suppress_promise_unhandled_rejection(scope, promise.into());
 
     let publication = owner.state(scope).publish_last_write();
@@ -238,8 +242,7 @@ fn drain_pipe_owner<'s>(scope: &mut v8::PinScope<'s, '_>, owner: PipeOwner<'s>) 
         }
         None => {}
     }
-    let StreamOwnerPublication::Published(_) = attach_pipe_write_reactions(scope, owner, promise)
-    else {
+    let Ok(_) = attach_pipe_write_reactions(scope, owner, promise) else {
         return;
     };
 
@@ -382,7 +385,7 @@ fn perform_pipe_shutdown_command<'s>(
             run_pipe_shutdown_actions(scope, owner, action);
         }
         Some(PipeShutdownCommand::EnqueueFinalize) => {
-            let StreamOwnerPublication::Published(callback) = build_required_stream_callback(
+            let Ok(callback) = build_required_stream_callback(
                 scope,
                 v8::Function::builder(pipe_finalize_callback).data(owner.object().into()),
                 "pipe finalization job",
@@ -398,15 +401,22 @@ fn perform_pipe_shutdown_command<'s>(
 }
 
 fn wait_for_pipe_last_write<'s>(scope: &mut v8::PinScope<'s, '_>, owner: PipeOwner<'s>) {
-    let promise = owner.last_write(scope).unwrap_or_else(|| {
-        let value = resolved_promise_value(scope, v8::undefined(scope).into())
-            .expect("pipe shutdown must create its empty write barrier");
+    let promise = if let Some(promise) = owner.last_write(scope) {
+        promise
+    } else {
+        let Ok(value) =
+            require_stream_operation_promise(scope, "pipe empty write barrier", |scope| {
+                resolved_promise_value(scope, v8::undefined(scope).into())
+            })
+        else {
+            return;
+        };
         v8::Local::<v8::Promise>::try_from(value)
             .expect("pipe empty write barrier must be a promise")
-    });
+    };
     // WriteQueuedChunks waits for the latest write *and ignores its outcome*,
     // producing a new fulfilled promise before invoking the shutdown action.
-    let StreamOwnerPublication::Published(settled) = publish_required_stream_promise_reactions(
+    let Ok(settled) = publish_required_stream_promise_reactions(
         scope,
         promise,
         v8::Function::builder(pipe_ignore_last_write_settlement_callback),
@@ -418,7 +428,7 @@ fn wait_for_pipe_last_write<'s>(scope: &mut v8::PinScope<'s, '_>, owner: PipeOwn
         return;
     };
     suppress_promise_unhandled_rejection(scope, settled.into());
-    publish_required_stream_promise_reactions(
+    let _ = publish_required_stream_promise_reactions(
         scope,
         settled,
         v8::Function::builder(pipe_last_write_settled_callback).data(owner.object().into()),
@@ -426,8 +436,7 @@ fn wait_for_pipe_last_write<'s>(scope: &mut v8::PinScope<'s, '_>, owner: PipeOwn
         v8::Function::builder(pipe_last_write_settled_callback).data(owner.object().into()),
         "pipe last write rejection",
         "pipe last write shutdown barrier",
-    )
-    .finish_at_owner_boundary();
+    );
 }
 
 fn pipe_finalize_callback<'s>(
@@ -508,11 +517,9 @@ fn run_pipe_abort_destination<'s>(
     let reason = owner
         .shutdown_reason(scope)
         .expect("pipe destination abort must retain the original reason");
-    let StreamOwnerPublication::Published(result) =
-        require_stream_operation_promise(scope, "pipe destination abort", |scope| {
-            writable_stream_abort_internal(scope, destination, reason)
-        })
-    else {
+    let Ok(result) = require_stream_operation_promise(scope, "pipe destination abort", |scope| {
+        writable_stream_abort_internal(scope, destination, reason)
+    }) else {
         return;
     };
     attach_pipe_shutdown_action_reactions(scope, owner, operation, result);
@@ -536,11 +543,7 @@ fn run_pipe_cancel_source<'s>(
     let reason = owner
         .shutdown_reason(scope)
         .expect("pipe source cancel must retain the original reason");
-    let StreamOwnerPublication::Published(result) =
-        require_stream_operation_promise(scope, "pipe source cancel", |scope| {
-            cancel_readable_stream(scope, source, reason)
-        })
-    else {
+    let Ok(result) = cancel_readable_stream(scope, source, reason) else {
         return;
     };
     attach_pipe_shutdown_action_reactions(scope, owner, operation, result);
@@ -552,7 +555,11 @@ fn run_pipe_close_destination<'s>(
     operation: PipeShutdownOperation,
 ) {
     let destination = owner.destination(scope);
-    let result = super::writable::writable_stream_close_with_error_propagation(scope, destination);
+    let Ok(result) =
+        super::writable::writable_stream_close_with_error_propagation(scope, destination)
+    else {
+        return;
+    };
     attach_pipe_shutdown_action_reactions(scope, owner, operation, result);
 }
 
@@ -569,7 +576,7 @@ fn attach_pipe_shutdown_action_reactions<'s>(
     suppress_promise_unhandled_rejection(scope, promise.into());
     let fulfilled_data = pipe_shutdown_action_reaction_data(scope, owner, operation);
     let rejected_data = pipe_shutdown_action_reaction_data(scope, owner, operation);
-    publish_required_stream_promise_reactions(
+    let _ = publish_required_stream_promise_reactions(
         scope,
         promise,
         v8::Function::builder(pipe_shutdown_action_fulfilled_callback).data(fulfilled_data.into()),
@@ -577,8 +584,7 @@ fn attach_pipe_shutdown_action_reactions<'s>(
         v8::Function::builder(pipe_shutdown_action_rejected_callback).data(rejected_data.into()),
         "pipe shutdown action rejection",
         "pipe shutdown action",
-    )
-    .finish_at_owner_boundary();
+    );
 }
 
 fn pipe_shutdown_action_reaction_data<'s>(
@@ -586,20 +592,12 @@ fn pipe_shutdown_action_reaction_data<'s>(
     owner: PipeOwner<'s>,
     operation: PipeShutdownOperation,
 ) -> v8::Local<'s, v8::Array> {
-    let data = v8::Array::new(scope, 2);
-    data.set_index(scope, 0, owner.object().into())
-        .expect("pipe shutdown reaction owner must publish");
     let operation = match operation {
         PipeShutdownOperation::Destination => 0,
         PipeShutdownOperation::Source => 1,
     };
-    data.set_index(
-        scope,
-        1,
-        v8::Integer::new_from_unsigned(scope, operation).into(),
-    )
-    .expect("pipe shutdown reaction operation must publish");
-    data
+    let code = v8::Integer::new_from_unsigned(scope, operation);
+    v8::Array::new_with_elements(scope, &[owner.object().into(), code.into()])
 }
 
 fn decode_pipe_shutdown_action_reaction_data<'s>(
@@ -663,7 +661,7 @@ fn attach_pipe_write_reactions<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: PipeOwner<'s>,
     promise: v8::Local<'s, v8::Promise>,
-) -> StreamOwnerPublication<v8::Local<'s, v8::Promise>> {
+) -> moli_v8_util::js::PendingResult<v8::Local<'s, v8::Promise>> {
     publish_required_stream_promise_reactions(
         scope,
         promise,
@@ -738,7 +736,7 @@ pub(in crate::streams) fn install_readable_stream_pipe_to_abort_signal<'s>(
         return;
     }
 
-    let StreamOwnerPublication::Published(listener) = build_required_stream_callback(
+    let Ok(listener) = build_required_stream_callback(
         scope,
         v8::Function::builder(readable_stream_pipe_to_abort_signal_callback)
             .data(owner.object().into())

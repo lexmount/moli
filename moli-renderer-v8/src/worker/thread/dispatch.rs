@@ -1003,13 +1003,9 @@ fn dispatch_service_worker_message_event_in_context<'s>(
     state: &Rc<RefCell<super::WorkerGlobalState>>,
     event: ServiceWorkerMessageEvent,
 ) {
-    let (event_type, event_object) = new_service_worker_message_event(scope, &event)
-        .unwrap_or_else(|| {
-            (
-                "messageerror",
-                new_service_worker_messageerror_event(scope, &event),
-            )
-        });
+    let Ok((event_type, event_object)) = new_service_worker_message_event(scope, &event) else {
+        return;
+    };
     set_service_worker_message_event_id(scope, event_object, event.event_id);
     {
         let mut state = state.borrow_mut();
@@ -1277,12 +1273,19 @@ fn new_service_worker_preload_response_promise<'s>(
 fn new_service_worker_message_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event: &ServiceWorkerMessageEvent,
-) -> Option<(&'static str, v8::Local<'s, v8::Object>)> {
-    if !runtime_message_allowed_for_current_target(scope, &event.payload) {
-        return None;
-    }
-    let (data, ports) = structured_deserialize_value_for_message_event(scope, &event.payload)?;
-    Some((
+) -> moli_v8_util::js::PendingResult<(&'static str, v8::Local<'s, v8::Object>)> {
+    let parts = if runtime_message_allowed_for_current_target(scope, &event.payload) {
+        structured_deserialize_value_for_message_event(scope, &event.payload)?
+    } else {
+        None
+    };
+    let Some((data, ports)) = parts else {
+        return Ok((
+            "messageerror",
+            new_service_worker_messageerror_event(scope, event),
+        ));
+    };
+    Ok((
         "message",
         new_service_worker_message_event_with_parts(scope, event, "message", data, ports),
     ))
@@ -1388,7 +1391,7 @@ fn new_service_worker_extendable_message_event_with_parts<'s>(
     )
     .bind(scope)
     .ok()?;
-    moli_v8_util::js::pending::construct(scope, constructor, &[event_type.into(), init.into()])
+    moli_v8_util::js::pending::construct(scope, constructor, &[event_type.into(), init.into()]).ok()
 }
 
 fn install_service_worker_message_dispatch_methods<'s>(
@@ -1903,7 +1906,7 @@ fn promise_resolve_then2<'s>(
     on_rejected: v8::Local<'s, v8::Function>,
 ) -> Option<v8::Local<'s, v8::Promise>> {
     let promise = promise_resolve_value(scope, value)?;
-    moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected)
+    moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected).ok()
 }
 
 fn promise_then2_after_wait_until_microtask<'s>(
@@ -1922,12 +1925,12 @@ fn promise_then2_after_wait_until_microtask<'s>(
     else {
         return false;
     };
-    let Some(wait_until_promise) =
+    let Ok(wait_until_promise) =
         moli_v8_util::js::pending::then2(scope, promise, extra_fulfilled, extra_rejected)
     else {
         return false;
     };
-    moli_v8_util::js::pending::then2(scope, wait_until_promise, on_fulfilled, on_rejected).is_some()
+    moli_v8_util::js::pending::then2(scope, wait_until_promise, on_fulfilled, on_rejected).is_ok()
 }
 
 fn promise_resolve_value<'s>(
@@ -2277,7 +2280,7 @@ pub(in crate::worker) fn service_worker_respond_with_callback<'s>(
         on_lifetime_fulfilled,
         on_lifetime_rejected,
     )
-    .is_none()
+    .is_err()
     {
         service_worker_respond_with_lifetime_settled_for_event(scope, event_id);
     }
@@ -2688,7 +2691,7 @@ fn service_worker_respond_with_pending_body<'s>(
         };
         pending.pending_respond_with_response = Some(head);
     }
-    if moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected).is_some() {
+    if moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected).is_ok() {
         return true;
     }
     if let Some(state) = get_worker_state(scope)
@@ -2732,7 +2735,9 @@ fn cancel_service_worker_fetch_stream_in_context(
     };
     if let Some(cancel_handle) = cancel_handle {
         let stream = v8::Local::new(scope, &cancel_handle);
-        crate::context_bootstrap::cancel_readable_stream(scope, stream, reason_value);
+        if crate::context_bootstrap::cancel_readable_stream(scope, stream, reason_value).is_err() {
+            return;
+        }
     }
     service_worker_respond_with_body_settled_for_event(
         scope,
@@ -2757,12 +2762,14 @@ fn abort_service_worker_fetch_request_signal_in_context(
     else {
         return;
     };
-    let reason = reason_payload
+    let reason = match reason_payload
         .as_ref()
-        .and_then(|payload| {
-            structured_deserialize_value_for_message_event(scope, payload).map(|(value, _)| value)
-        })
-        .unwrap_or_else(|| worker_abort_error_value(scope));
+        .map(|payload| structured_deserialize_value_for_message_event(scope, payload))
+    {
+        Some(Ok(Some((value, _)))) => value,
+        Some(Err(_)) => return,
+        _ => worker_abort_error_value(scope),
+    };
     abort_worker_signal_by_id(scope, signal_id, reason);
 }
 
@@ -3718,26 +3725,22 @@ pub(super) fn dispatch_message_event(
     payload: &V8StructuredClonePayload,
 ) {
     run_worker_task_in_context(isolate, context, |scope, ctx| {
-        let try_catch = pin!(v8::TryCatch::new(scope));
-        let mut scope = try_catch.init();
-        let global = ctx.global(&scope);
+        let global = ctx.global(scope);
 
-        if let Some((data, ports)) =
-            structured_deserialize_value_for_message_event(&mut scope, payload)
-        {
-            dispatch_worker_global_message_event(&mut scope, global, "message", data, ports);
+        let Ok(result) = structured_deserialize_value_for_message_event(scope, payload) else {
+            return false;
+        };
+        if let Some((data, ports)) = result {
+            dispatch_worker_global_message_event(scope, global, "message", data, ports);
         } else {
             // `postMessage` delivery failures are reported to the receiver as a
             // `messageerror` event. This matters for secure-context-only host
             // objects such as CryptoKey: an insecure worker cannot deserialize
             // the object, but the failure must not be hidden as a normal
             // message with `undefined` data.
-            if scope.has_caught() {
-                scope.reset();
-            }
-            let data = v8::null(&scope).into();
-            let ports = v8::Array::new(&scope, 0);
-            dispatch_worker_global_message_event(&mut scope, global, "messageerror", data, ports);
+            let data = v8::null(scope).into();
+            let ports = v8::Array::new(scope, 0);
+            dispatch_worker_global_message_event(scope, global, "messageerror", data, ports);
         }
         true
     });
