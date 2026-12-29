@@ -11725,6 +11725,49 @@ fn exec_command_unlink_separates_inline_formatting_from_link_attributes() {
 }
 
 #[test]
+fn exec_command_remove_format_keeps_the_empty_style_attribute_on_retained_elements() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-remove-format.test/",
+        r#"<!doctype html><div contenteditable>hello<span contenteditable style="color:red">world</span></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const editor = document.querySelector("div");
+  const span = editor.firstElementChild;
+  const selection = getSelection();
+  selection.selectAllChildren(span);
+  const observer = new MutationObserver(() => {});
+  observer.observe(span, {attributeFilter: ["style"], attributeOldValue: true});
+  if (!document.execCommand("removeFormat")) return "command failed";
+  const records = observer.takeRecords();
+  observer.disconnect();
+  if (records.length !== 1 || records[0].oldValue !== "color:red")
+    return "style mutations: " + JSON.stringify(records.map(record => record.oldValue));
+  if (span.getAttribute("style") !== "" || editor.firstElementChild !== span ||
+      selection.toString() !== "world")
+    return "selection: " + editor.innerHTML;
+  if (!document.execCommand("undo") || span.style.color !== "red")
+    return "undo: " + editor.innerHTML;
+  if (!document.execCommand("redo") || span.getAttribute("style") !== "")
+    return "redo: " + editor.innerHTML;
+
+  editor.innerHTML = '<p style="font-weight:bold">abc</p>';
+  const paragraph = editor.firstChild;
+  selection.setBaseAndExtent(paragraph.firstChild, 1, paragraph.firstChild, 2);
+  if (!document.execCommand("removeFormat") || paragraph.hasAttribute("style") ||
+      paragraph.innerHTML !== "<b>a</b>b<b>c</b>")
+    return "inherited style: " + editor.innerHTML;
+  return "ok";
+})()
+"#,
+        )
+        .expect("removeFormat should preserve a selected element's style attribute");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_remove_format_keeps_unselected_formatting_and_selection_direction() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-format.test/",

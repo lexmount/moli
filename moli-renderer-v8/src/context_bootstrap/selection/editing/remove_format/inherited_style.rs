@@ -1,4 +1,5 @@
 use super::super::create_editing_element;
+use super::super::inline_style::write_editing_style;
 use super::{
     Boundary, RemoveFormatting, is_prohibited_paragraph_child, move_editing_nodes,
     selection_overlap, set_style_property_from_object, style_for_element_handle,
@@ -197,12 +198,18 @@ impl InheritedFormattingEdit {
         if self.unwrap {
             unwrap_editing_element(edit.scope, edit.runtime_ptr, self.ancestor, edit.bookmarks)
         } else {
-            let properties = self
-                .properties
-                .iter()
-                .map(|entry| entry.name.as_str())
-                .collect::<Vec<_>>();
-            edit.clear_style(self.ancestor, &properties)?;
+            // Moving inherited formatting to the unselected runs also cleans
+            // up the emptied declaration on their common ancestor.
+            for entry in self.properties {
+                write_editing_style(
+                    edit.scope,
+                    edit.runtime_ptr,
+                    self.ancestor,
+                    &entry.name,
+                    "",
+                    false,
+                )?;
+            }
             Some(())
         }
     }

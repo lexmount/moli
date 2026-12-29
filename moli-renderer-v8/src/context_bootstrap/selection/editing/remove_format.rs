@@ -179,11 +179,11 @@ impl RemoveFormatting<'_, '_, '_> {
                 changed = true;
             } else {
                 let properties = specified_formatting(self.runtime(), handle);
-                changed |= self.clear_style(handle, &properties)?;
+                changed |= self.clear_selected_style(handle, &properties)?;
             }
         }
         for handle in partially_selected_aligned_blocks {
-            changed |= self.clear_style(handle, &["text-align"])?;
+            changed |= self.clear_selected_style(handle, &["text-align"])?;
         }
         Some(changed)
     }
@@ -245,29 +245,15 @@ impl RemoveFormatting<'_, '_, '_> {
         }
     }
 
-    fn clear_style(&mut self, handle: DomHandle, properties: &[&str]) -> Option<bool> {
+    fn clear_selected_style(&mut self, handle: DomHandle, properties: &[&str]) -> Option<bool> {
         if properties.is_empty() {
             return Some(false);
         }
+        // CSSOM leaves style="" on a retained element after its last declaration
+        // is cleared. Removing the attribute would emit a second mutation.
         let style = style_for_element_handle(self.scope, self.runtime_ptr, handle)?;
         for &property in properties {
             set_style_property_from_object(self.scope, style, property, "", false);
-        }
-        if !properties.contains(&"text-align")
-            && self
-                .dom()
-                .get_attribute_ns(handle, None, "style")
-                .as_deref()
-                == Some("")
-        {
-            unsafe { &mut *self.runtime_ptr }
-                .remove_attribute_ns_appending_to_current_reaction_queue(
-                    self.scope,
-                    self.runtime_ptr,
-                    handle,
-                    None,
-                    "style",
-                );
         }
         Some(true)
     }
