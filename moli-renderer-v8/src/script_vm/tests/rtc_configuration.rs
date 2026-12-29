@@ -15,11 +15,11 @@ fn rtc_configuration_converts_dictionaries_and_keeps_atomic_independent_snapshot
                 .unwrap()
         );
     }
-    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "184");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "190");
     assert_eq!(
         vm.eval("new Set(__uiEventResults.checks.map(row=>row.name)).size")
             .unwrap(),
-        "184"
+        "190"
     );
 }
 

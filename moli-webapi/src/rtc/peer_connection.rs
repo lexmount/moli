@@ -70,6 +70,8 @@ const RTC_DATA_CHANNEL_VALUE_SLOTS: &[&str] = &[
 struct RtcPeerConnectionObjectDeclaration<'scope> {
     #[webapi(slot = RTC_PEER_CONNECTION_CONFIGURATION_SLOT)]
     configuration: configuration::ConfigurationSnapshot<'scope>,
+    #[webapi(slot = configuration::TARGET_PEER_IDENTITY)]
+    target_peer_identity: v8::Local<'scope, v8::Value>,
     #[webapi(slot = RTC_PEER_CONNECTION_SIGNALING_STATE_SLOT)]
     signaling_state: v8::Local<'scope, v8::String>,
     #[webapi(slot = RTC_PEER_CONNECTION_ICE_GATHERING_STATE_SLOT)]
@@ -199,11 +201,14 @@ pub fn rtc_peer_connection_constructor_callback<'s>(
         );
         return;
     }
-    let Some(configuration) = configuration::constructor_configuration(scope, &args) else {
+    let Some((configuration, target_peer_identity)) =
+        configuration::constructor_configuration(scope, &args)
+    else {
         return;
     };
     let declaration = RtcPeerConnectionObjectDeclaration {
         configuration,
+        target_peer_identity,
         signaling_state: v8str(scope, "stable"),
         ice_gathering_state: v8str(scope, "new"),
         ice_connection_state: v8str(scope, "new"),
