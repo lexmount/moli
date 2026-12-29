@@ -1630,6 +1630,45 @@ return JSON.stringify(submits);
 }
 
 #[test]
+fn unassociated_label_leaves_the_click_for_its_enclosing_button() {
+    let mut vm = new_parsed_test_vm(
+        "https://label-in-button.test/",
+        r#"<!doctype html>
+        <button popovertarget="panel"><label><span>Open</span></label></button>
+        <div popover id="panel"></div>
+        <input type="checkbox" id="box">"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+        const label = document.querySelector('label');
+        const child = label.firstElementChild;
+        const panel = document.getElementById('panel');
+        const box = document.getElementById('box');
+        const open = () => panel.matches(':popover-open');
+        label.click();
+        const direct = open();
+        panel.hidePopover();
+
+        label.htmlFor = 'box';
+        label.addEventListener('click', () => label.removeAttribute('for'), {once: true});
+        child.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+        const removed = open();
+        panel.hidePopover();
+
+        label.addEventListener('click', e => e.preventDefault(), {once: true});
+        child.click();
+        return JSON.stringify({direct, removed, canceled: open(), checked: box.checked});
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"{"direct":true,"removed":true,"canceled":false,"checked":false}"#
+    );
+}
+
+#[test]
 fn click_activation_label_retains_identity_and_resolves_control_after_listeners() {
     for dispatch in [false, true] {
         for initial_for in ["first", "missing"] {
