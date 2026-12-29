@@ -1800,3 +1800,26 @@ fn an_empty_list_item_has_one_line_for_its_marker() {
         );
     }
 }
+
+#[test]
+fn an_empty_list_item_has_one_line_in_vertical_text() {
+    for mode in ["vertical-rl", "vertical-lr"] {
+        let mut vm = list_item_vm(&format!(
+            "<ul style='margin:0;width:200px;height:200px;writing-mode:{mode}'>
+                <li id=item></li><li id=next>next</li></ul>"
+        ));
+
+        for contents in ["", "<span></span>"] {
+            vm.eval(&format!("item.innerHTML = '{contents}'")).unwrap();
+            assert_eq!(
+                vm.eval(
+                    "[item.offsetWidth, next.offsetWidth,
+                        Math.abs(item.offsetLeft - next.offsetLeft)].join()"
+                )
+                .unwrap(),
+                "20,20,20",
+                "{mode} {contents}"
+            );
+        }
+    }
+}
