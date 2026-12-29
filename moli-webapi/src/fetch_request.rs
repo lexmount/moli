@@ -27,13 +27,32 @@ pub struct RequestRedirectModeWebIdl(pub RequestRedirectMode);
 #[webidl(name = "RequestPriority", parse_with = parse_request_priority_webidl)]
 pub struct RequestPriorityWebIdl(pub FetchPriorityHint);
 
-#[derive(Clone, Copy, webidl::WebIdlEnum)]
-#[webidl(name = "RequestCache", parse_with = parse_request_cache_webidl)]
-pub struct RequestCacheWebIdl(pub &'static str);
+#[derive(Clone, Copy, Default, PartialEq, Eq, webidl::WebIdlEnum)]
+#[webidl(name = "RequestCache", rename_all = "kebab-case")]
+pub enum RequestCacheWebIdl {
+    #[default]
+    Default,
+    NoStore,
+    Reload,
+    NoCache,
+    ForceCache,
+    OnlyIfCached,
+}
 
 #[derive(Clone, Copy, webidl::WebIdlEnum)]
-#[webidl(name = "ReferrerPolicy", parse_with = parse_referrer_policy_webidl)]
-pub struct ReferrerPolicyWebIdl(pub &'static str);
+#[webidl(name = "ReferrerPolicy", rename_all = "kebab-case")]
+pub enum ReferrerPolicyWebIdl {
+    #[webidl(token = "")]
+    Empty,
+    NoReferrer,
+    NoReferrerWhenDowngrade,
+    SameOrigin,
+    Origin,
+    StrictOrigin,
+    OriginWhenCrossOrigin,
+    StrictOriginWhenCrossOrigin,
+    UnsafeUrl,
+}
 
 #[derive(Clone, Copy, webidl::WebIdlEnum)]
 #[webidl(name = "RequestDuplex")]
@@ -72,8 +91,9 @@ pub struct RequestInitMembers<'s> {
     #[webidl(converter = "enum")]
     pub priority: Option<RequestPriorityWebIdl>,
     pub keepalive: Option<bool>,
-    #[webidl(name = "window", with = request_init_window_member)]
-    pub window_non_null: bool,
+    // "any" preserves explicit null, which still makes the dictionary non-empty.
+    #[webidl(converter = "raw")]
+    pub window: Option<v8::Local<'s, v8::Value>>,
 }
 
 impl RequestInitMembers<'_> {
@@ -92,26 +112,13 @@ impl RequestInitMembers<'_> {
             || self.credentials_mode.is_some()
             || self.priority.is_some()
             || self.keepalive.is_some()
+            || self.window.is_some()
     }
 
     pub fn body_is_present(&self) -> bool {
         // Explicit null is an init member but does not replace an input body.
         self.body.is_some_and(|body| !body.is_null_or_undefined())
     }
-}
-
-fn request_init_window_member<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    _key: &str,
-) -> Result<bool, webidl::WebIdlError> {
-    webidl::property_result(
-        scope,
-        object,
-        "window",
-        webidl::Context::member("RequestInit", "window"),
-    )
-    .map(|value| value.is_some_and(|value| !value.is_null_or_undefined()))
 }
 
 fn request_init_signal_member<'s>(
@@ -171,33 +178,6 @@ fn parse_request_priority_webidl(value: &str) -> Option<RequestPriorityWebIdl> {
     FetchPriorityHint::from_str(value)
         .ok()
         .map(RequestPriorityWebIdl)
-}
-
-fn parse_request_cache_webidl(value: &str) -> Option<RequestCacheWebIdl> {
-    Some(RequestCacheWebIdl(match value {
-        "default" => "default",
-        "no-store" => "no-store",
-        "reload" => "reload",
-        "no-cache" => "no-cache",
-        "force-cache" => "force-cache",
-        "only-if-cached" => "only-if-cached",
-        _ => return None,
-    }))
-}
-
-fn parse_referrer_policy_webidl(value: &str) -> Option<ReferrerPolicyWebIdl> {
-    Some(ReferrerPolicyWebIdl(match value {
-        "" => "",
-        "no-referrer" => "no-referrer",
-        "no-referrer-when-downgrade" => "no-referrer-when-downgrade",
-        "same-origin" => "same-origin",
-        "origin" => "origin",
-        "strict-origin" => "strict-origin",
-        "origin-when-cross-origin" => "origin-when-cross-origin",
-        "strict-origin-when-cross-origin" => "strict-origin-when-cross-origin",
-        "unsafe-url" => "unsafe-url",
-        _ => return None,
-    }))
 }
 
 #[cfg(test)]

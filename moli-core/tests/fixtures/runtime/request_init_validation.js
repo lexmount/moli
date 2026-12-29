@@ -90,6 +90,17 @@ async function runRequestInitValidationProbe(scenario, url) {
         if (!source.bodyUsed) check(await source.text() === 'original body', 'fetch input body remains readable');
       }
     }
+    const original = new Request(url, {referrer: '', referrerPolicy: 'origin'});
+    for (const init of [{}, {window: undefined}, {signal: undefined}]) {
+      const copy = new Request(original, init);
+      check(copy.referrer === '' && copy.referrerPolicy === 'origin',
+        'absent or undefined members preserve referrer state');
+    }
+    for (const init of [{window: null}, {body: null}, {signal: null}, {duplex: 'half'}]) {
+      const copy = new Request(original, init);
+      check(copy.referrer === 'about:client' && copy.referrerPolicy === '',
+        'nonempty dictionary resets referrer state: ' + JSON.stringify(init));
+    }
     const cached = new Request(url, {mode: 'same-origin', cache: 'only-if-cached'});
     for (const init of [{}, {mode: undefined, cache: undefined}, {cache: 'reload', mode: 'cors'}]) {
       const copy = new Request(cached, init);
@@ -133,14 +144,70 @@ async function runRequestInitValidationProbe(scenario, url) {
         const options = {method: 'POST', ...init, get [member]() { throw marker; }};
         try { new Request(url, options); errors.push(member + ' getter accepted'); }
         catch (error) { check(error === marker, member + ' getter exception replaced'); }
+        const rejection = await fetch(url, options).catch(error => error);
+        check(rejection === marker, member + ' getter exception replaced in fetch');
       }
     }
+    const order = [];
+    const dictionary = {
+      get window() { order.push('window'); return null; },
+      get signal() { order.push('signal'); return controller.signal; },
+      get cache() { order.push('cache'); return 'reload'; },
+      get duplex() { order.push('duplex'); return 'half'; },
+    };
+    new Request(url, dictionary);
+    check(order.join() === 'cache,duplex,signal,window', 'Request dictionary order: ' + order);
+    order.length = 0;
+    await fetchError(url, dictionary, reason, 'ordered fetch conversion');
+    check(order.join() === 'cache,duplex,signal,window', 'fetch dictionary order: ' + order);
+
+    let reads = 0;
+    const legacy = {url, get credentials() {
+      if (++reads > 1) throw new Error('credentials read twice');
+      return 'same-origin';
+    }};
+    await fetchError(legacy, {signal: controller.signal}, reason, 'request-like input');
+    check(reads === 1, 'credentials read once');
     const source = new Request(url, {signal: controller.signal});
     const copy = new Request(source, {signal: undefined});
     check(copy.signal.aborted && copy.signal.reason === reason, 'undefined signal preserves inheritance');
+  } else if (scenario === 'stream') {
+    for (const options of [
+      {}, {duplex: 'full'}, {duplex: 'half', keepalive: true}, {duplex: 'half', mode: 'no-cors'}
+    ]) {
+      const body = new ReadableStream();
+      const init = {method: 'POST', body, ...options};
+      throwsTypeError(url, init, 'stream ' + JSON.stringify(options));
+      await fetchError(url, {...init, signal: controller.signal}, TypeError,
+        'invalid stream before abort ' + JSON.stringify(options));
+      check(!body.locked, 'stream validation locked the body');
+    }
+    for (const state of ['locked', 'disturbed']) {
+      const source = new Request(url, {method: 'POST', body: 'original'});
+      const reader = source.body.getReader();
+      if (state === 'disturbed') {
+        await reader.read();
+        reader.releaseLock();
+      }
+      let reads = 0;
+      Object.defineProperty(source.body, 'locked', {get() { ++reads; return false; }});
+      throwsTypeError(source, {}, state + ' inherited body');
+      await fetchError(source, {signal: controller.signal}, TypeError, state + ' before abort');
+      const copy = new Request(source, {body: 'replacement'});
+      check(await copy.text() === 'replacement', state + ' body can be replaced');
+      await fetchError(source, {body: 'replacement', signal: controller.signal}, reason,
+        state + ' replaced before fetch');
+      check(reads === 0, 'public locked getter was consulted');
+      if (state === 'locked') reader.releaseLock();
+    }
+    const request = new Request(url, {method: 'POST', keepalive: true});
+    const init = {body: new ReadableStream(), duplex: 'half'};
+    throwsTypeError(request, init, 'inherited keepalive');
+    await fetchError(request, {...init, signal: controller.signal}, TypeError,
+      'fetch with inherited keepalive');
+    await fetchError(url, {method: 'POST', body: new ReadableStream(), duplex: 'half',
+      signal: controller.signal}, reason, 'valid stream preserves abort reason');
   } else if (scenario === 'window') {
-    // Fetch's RequestInit.window is still specified and covered by WPT, even
-    // though Chromium 145 ignores the member.
     const invalid = [
       ['window string', {window: 'null'}],
       ['window false', {window: false}],
