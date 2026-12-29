@@ -23,7 +23,7 @@ pub(crate) fn viewport_context_menu(
         allows_downloads,
         image: image_selected_request_key(runtime, target).and_then(|key| {
             let url = url::Url::parse(key.url()).ok()?;
-            let initiator = hyperlink_download_initiator(scope, runtime_ptr, target);
+            let initiator = hyperlink_download_initiator(runtime, target);
             let image_response = if allows_downloads && initiator.is_some() {
                 runtime.ready_image_download(target, &key)
             } else {
@@ -49,7 +49,7 @@ pub(crate) fn viewport_context_menu(
                 url,
                 suggested_filename: super::element_attribute(runtime, node, "download")
                     .filter(|value| !value.is_empty()),
-                initiator: hyperlink_download_initiator(scope, runtime_ptr, node),
+                initiator: hyperlink_download_initiator(runtime, node),
             });
         }
         if Some(node) == active {

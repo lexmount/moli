@@ -182,6 +182,11 @@
     }`,
     )(callbacks);
     w.customElements.define(name, C);
+    const styled = w.document.createElement(name);
+    const beforeStyle = '--value: \ud800;', afterStyle = 'color: blue;';
+    styled.setAttribute('style', beforeStyle);
+    styled.style.cssText = afterStyle;
+    check(`${realm}/CSSOM replaces raw attribute units`, () => styled.getAttribute('style') === afterStyle);
     for (const [operation, namespace, qualifiedName, write] of writers.concat([
       [
         'dataset',

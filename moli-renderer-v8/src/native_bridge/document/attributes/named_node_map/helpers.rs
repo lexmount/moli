@@ -16,7 +16,7 @@ pub(super) fn named_node_map_element<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let map = moli_webapi_declare::web_api_object_target(scope, map)?;
     get_private_object(scope, map, NAMED_NODE_MAP_ELEMENT_SLOT).or_else(|| {
-        map.get_internal_field(scope, 0)
+        map.get_internal_field(scope, 1)
             .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     })
 }

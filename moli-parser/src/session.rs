@@ -21,12 +21,12 @@ use super::{
 };
 
 pub(super) struct HtmlTreeSinkSession {
-    pub(super) parser: HtmlParserSession,
+    pub(super) parser: HtmlParserSession<'static>,
     pub(super) script_input: ParserInputQueue,
 }
 
-pub(super) struct HtmlParserSession {
-    tokenizer: Tokenizer<EmbedderPausingTreeBuilder>,
+pub(super) struct HtmlParserSession<'host> {
+    tokenizer: Tokenizer<EmbedderPausingTreeBuilder<'host>>,
     input: RefCell<InputStack>,
 }
 
@@ -43,16 +43,16 @@ enum TokenizerPause {
     OwnerInterrupted,
 }
 
-struct EmbedderPausingTreeBuilder {
-    inner: TreeBuilder<ParseHandle, DocumentSink>,
+struct EmbedderPausingTreeBuilder<'host> {
+    inner: TreeBuilder<ParseHandle, DocumentSink<'host>>,
     // Retain a callback's Break until html5ever accepts a pause result. This is
     // an undelivered notification, not a copy of the owner's current run state;
     // it must survive both later Continue callbacks and input chunk boundaries.
     deferred_owner_interruption: Cell<bool>,
 }
 
-impl EmbedderPausingTreeBuilder {
-    fn new(sink: DocumentSink, opts: TreeBuilderOpts) -> Self {
+impl<'host> EmbedderPausingTreeBuilder<'host> {
+    fn new(sink: DocumentSink<'host>, opts: TreeBuilderOpts) -> Self {
         Self {
             inner: TreeBuilder::new(sink, opts),
             deferred_owner_interruption: Cell::new(false),
@@ -60,7 +60,7 @@ impl EmbedderPausingTreeBuilder {
     }
 
     fn new_for_fragment(
-        sink: DocumentSink,
+        sink: DocumentSink<'host>,
         context_handle: ParseHandle,
         opts: TreeBuilderOpts,
     ) -> Self {
@@ -70,12 +70,12 @@ impl EmbedderPausingTreeBuilder {
         }
     }
 
-    fn sink(&self) -> &DocumentSink {
+    fn sink(&self) -> &DocumentSink<'host> {
         &self.inner.sink
     }
 }
 
-impl EmbedderPausingTreeBuilder {
+impl<'host> EmbedderPausingTreeBuilder<'host> {
     fn process_token_before_callbacks(
         &self,
         token: Token,
@@ -183,7 +183,7 @@ impl EmbedderPausingTreeBuilder {
     }
 }
 
-impl TokenSink for EmbedderPausingTreeBuilder {
+impl TokenSink for EmbedderPausingTreeBuilder<'_> {
     type Handle = TokenizerPause;
 
     fn process_token(&self, token: Token, line_number: u64) -> TokenSinkResult<Self::Handle> {
@@ -267,7 +267,7 @@ impl TokenSink for EmbedderPausingTreeBuilder {
     }
 }
 
-impl HtmlParserSession {
+impl<'host> HtmlParserSession<'host> {
     pub(super) fn initialize_text_document(&self) {
         // Parse only the browser-owned shell. Response bytes enter the tokenizer
         // after it has switched to plaintext, so tags and entities stay literal.
@@ -281,7 +281,7 @@ impl HtmlParserSession {
         self.tokenizer.set_plaintext_state();
     }
 
-    fn new(sink: DocumentSink, opts: ParseOpts) -> Self {
+    pub(super) fn new(sink: DocumentSink<'host>, opts: ParseOpts) -> Self {
         let tree_builder = EmbedderPausingTreeBuilder::new(sink, opts.tree_builder);
         Self {
             tokenizer: Tokenizer::new(tree_builder, opts.tokenizer),
@@ -290,7 +290,7 @@ impl HtmlParserSession {
     }
 
     pub(super) fn new_fragment(
-        sink: DocumentSink,
+        sink: DocumentSink<'host>,
         opts: ParseOpts,
         context_handle: ParseHandle,
         context_element_allows_scripting: bool,
@@ -377,11 +377,11 @@ impl HtmlParserSession {
         result
     }
 
-    pub(super) fn sink(&self) -> &DocumentSink {
+    pub(super) fn sink(&self) -> &DocumentSink<'host> {
         self.tokenizer.sink.sink()
     }
 
-    pub(super) fn finish(self) -> ParserStreamHtmlTreeSinkTarget {
+    pub(super) fn finish(self) -> ParserStreamHtmlTreeSinkTarget<'host> {
         let Self { tokenizer, input } = self;
         let input_buffer = input.into_inner().into_buffer();
         while let HtmlParserSessionResult::Script(_) =
@@ -446,7 +446,7 @@ impl HtmlParserSession {
 }
 
 fn feed_with_definitive_encoding(
-    tokenizer: &Tokenizer<EmbedderPausingTreeBuilder>,
+    tokenizer: &Tokenizer<EmbedderPausingTreeBuilder<'_>>,
     input_buffer: &BufferQueue,
 ) -> HtmlParserSessionResult {
     loop {
@@ -468,7 +468,7 @@ fn feed_with_definitive_encoding(
 }
 
 pub(super) fn new_html_tree_sink_session(
-    target: ParserStreamHtmlTreeSinkTarget,
+    target: ParserStreamHtmlTreeSinkTarget<'static>,
     options: ParseOpts,
 ) -> HtmlTreeSinkSession {
     let sink = DocumentSink::new(target);
@@ -482,7 +482,7 @@ pub(super) fn new_html_tree_sink_session(
 }
 
 pub(super) fn new_fragment_html_tree_sink_session(
-    target: ParserStreamHtmlTreeSinkTarget,
+    target: ParserStreamHtmlTreeSinkTarget<'static>,
     context: HtmlFragmentContext,
     scripting_enabled: bool,
 ) -> HtmlTreeSinkSession {
@@ -508,6 +508,12 @@ pub(super) fn html_parse_opts_with_scripting(scripting_enabled: bool) -> ParseOp
             scripting_enabled,
             ..TreeBuilderOpts::default()
         },
-        ..ParseOpts::default()
+        // The network decoder already consumed any byte-order signature.
+        // DOM strings have no transport bytes at all. html5ever checks the
+        // flag at every feed, including resumes immediately after a script.
+        tokenizer: TokenizerOpts {
+            discard_bom: false,
+            ..TokenizerOpts::default()
+        },
     }
 }

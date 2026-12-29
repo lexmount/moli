@@ -22,7 +22,7 @@ impl ScriptVm {
             .pending_service_worker_ready_owners_for_test()
             .into_iter()
             .find(|(_, owner)| owner.dispatch_scope() == dispatch_scope)
-            .map(|(request_id, owner)| (request_id, owner.window_document_owner()))
+            .map(|(request_id, owner)| (request_id, owner.owner()))
     }
 
     pub(crate) fn service_worker_container_observer_for_test(
@@ -34,7 +34,7 @@ impl ScriptVm {
             .service_worker_container_observers_for_test()
             .into_iter()
             .find(|(owner, _)| owner.dispatch_scope() == dispatch_scope)
-            .map(|(owner, storage_key)| (owner.window_document_owner(), storage_key))
+            .map(|(owner, storage_key)| (owner.owner(), storage_key))
     }
 
     pub(crate) fn service_worker_subscription_for_test(

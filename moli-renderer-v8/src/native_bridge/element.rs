@@ -259,8 +259,9 @@ use details_dialog::{
     close_dialog_element, closed_details_ancestors_to_reveal, details_open_getter_function,
     details_open_setter_function, dialog_close_callback, dialog_closed_by_getter_function,
     dialog_closed_by_setter_function, dialog_open_getter_function, dialog_open_setter_function,
-    dialog_return_value_getter_function, dialog_return_value_setter_function, dialog_show_callback,
-    dialog_show_modal_callback, perform_summary_click_default_action,
+    dialog_request_close_callback, dialog_return_value_getter_function,
+    dialog_return_value_setter_function, dialog_show_callback, dialog_show_modal_callback,
+    perform_summary_click_default_action,
 };
 pub(crate) use details_dialog::{
     perform_dialog_escape_default_action_for_dispatched_event,
@@ -672,7 +673,7 @@ pub(super) use state_callbacks::{
     bridge_set_input_value_callback, bridge_set_selected_state_callback,
 };
 pub(crate) use styles::{
-    MapValueSelection, StyleMapEntries, StyleMapValue, computed_style_map_entries_from_object,
+    StyleMapEntries, StyleMapValue, StyleMapValues, computed_style_map_entries_from_object,
     computed_style_map_has_from_object, computed_style_map_size_from_object,
     computed_style_map_values_from_object, computed_style_property_names_from_object,
     edit_inline_style_declaration, is_live_style_declaration_object,

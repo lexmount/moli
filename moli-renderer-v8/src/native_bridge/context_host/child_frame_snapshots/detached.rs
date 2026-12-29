@@ -391,9 +391,12 @@ impl PageScriptHost {
                 ChildBrowsingContextSnapshot::srcdoc(base_url.clone(), markup.clone()),
             ),
             ChildBrowsingContextBootstrap::Url(url) => {
+                // This markup never became a Document, so it has no opaque
+                // origin that could own an object URL.
                 let key = crate::blob::ObjectUrlAccessKey::new(
                     self.browser_context_runtime().storage_partition_identity(),
                     parent_scope.storage_key().clone(),
+                    None,
                 );
                 self.materialize_local_child_snapshot_for_url(
                     url,

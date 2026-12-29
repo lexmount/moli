@@ -8,6 +8,10 @@ pub(super) struct DetailsInsertionPlan {
 }
 
 impl DetailsInsertionPlan {
+    pub(super) fn is_empty(&self) -> bool {
+        self.handles_in_tree_order.is_empty()
+    }
+
     pub(super) fn observe_element(&mut self, handle: DomHandle, element: &Element) {
         if element.is_html_element("details") {
             self.handles_in_tree_order.push(handle);

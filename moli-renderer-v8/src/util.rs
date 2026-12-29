@@ -731,7 +731,7 @@ pub(super) fn context_host_ptr_from_window_object(
     {
         return None;
     }
-    if let Some(value) = object.get_internal_field(scope, 0)
+    if let Some(value) = object.get_internal_field(scope, crate::native_bridge::WRAPPER_HOST_FIELD)
         && let Ok(external) = v8::Local::<v8::External>::try_from(value)
     {
         let ptr = external.value() as *mut PageScriptHost;

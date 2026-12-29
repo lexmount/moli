@@ -682,6 +682,29 @@ fn css_grouping_rule_insert_rule_rejects_invalid_or_disallowed_rules() {
 }
 
 #[test]
+fn unsupported_named_conditions_do_not_shadow_custom_property_queries() {
+    let mut vm = new_storage_html_test_vm("https://supports-unknown.test/");
+    let result = vm
+        .eval(
+            r#"
+        const style = document.head.appendChild(document.createElement("style"));
+        style.textContent = `
+            @supports-condition --flag { display: grid }
+            @supports (--flag) { body { --hit: named } }
+            @supports (--flag: yes) { body { --control: property } }
+        `;
+        const [unknown, property] = style.sheet.cssRules;
+        const computed = getComputedStyle(document.body);
+        ["CSSSupportsConditionRule" in window, CSS.supports("at-rule(@supports-condition)"),
+         CSS.supports("(--flag)"), unknown.matches, computed.getPropertyValue("--hit"),
+         CSS.supports("(--flag: yes)"), property.matches, computed.getPropertyValue("--control")].join()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "false,false,false,false,,true,true,property");
+}
+
+#[test]
 fn supports_matches_keeps_the_stylesheet_namespace_after_detachment() {
     let mut vm = new_storage_html_test_vm("https://supports-namespace.test/");
     let result = vm

@@ -5,6 +5,7 @@ use tokio::{
     net::TcpListener,
 };
 
+mod canvas;
 mod fallback;
 mod resource_cache;
 
@@ -19,80 +20,42 @@ const FOREIGN_OBJECT_IMAGE: &str = r#"
 
 const ONE_BY_ONE_GIF: &[u8] = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff!\xf9\x04\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
 
-#[tokio::test]
-async fn canvas_draw_image_reads_same_origin_http_pixels() {
-    const RED_PIXEL_GIF: &[u8] =
-        b"GIF89a\x01\0\x01\0\x80\0\0\xff\0\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
-    for same_origin in [true, false] {
-        let (url, _, server) =
-            spawn_image_response_server("200 OK", "image/gif", RED_PIXEL_GIF).await;
-        let document_url = if same_origin {
-            url::Url::parse(&url).unwrap().join("/page.html").unwrap()
-        } else {
-            url::Url::parse("http://canvas.test/page.html").unwrap()
-        };
-        let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
-        loader.set_image_fetch_enabled(true);
-        let mut vm =
-            new_storage_page_task_executor_test_vm_with_loader(document_url.as_str(), &loader);
-        vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
-        vm.eval(&format!(
-            r#"
-            globalThis.__canvasImageResult = null;
-            const image = new Image();
-            image.onload = () => {{
-                const strip = new OffscreenCanvas(1, 1);
-                strip.getContext('2d').drawImage(image, 0, 0);
-                const canvas = document.createElement('canvas').getContext('2d');
-                canvas.drawImage(strip, 0, 0);
-                globalThis.__canvasImageResult = JSON.stringify([
-                    image.naturalWidth,
-                    ...canvas.getImageData(0, 0, 1, 1).data,
-                ]);
-            }};
-            image.onerror = () => {{ globalThis.__canvasImageResult = "image load failed"; }};
-            image.src = {url:?};
-            "#,
-        ))
-        .unwrap();
-        advance_page_task_executor_until_eval_equals(
-            &mut vm,
-            &loader,
-            "String(__canvasImageResult !== null)",
-            "true",
-            "network image should finish loading",
-        )
-        .await;
-        assert_eq!(
-            vm.eval("__canvasImageResult").unwrap(),
-            if same_origin {
-                "[1,255,0,0,255]"
-            } else {
-                "[1,0,0,0,0]"
-            },
-        );
-        server.await.unwrap();
-    }
-}
-
 fn one_by_one_gif_response_body() -> crate::runtime::RendererSyntheticResponseBody {
     crate::runtime::RendererSyntheticResponseBody::from_bytes(ONE_BY_ONE_GIF.to_vec())
 }
 
-async fn spawn_image_response_server(
-    status_line: &'static str,
-    content_type: &'static str,
-    body: &'static [u8],
-) -> (
+type ImageResponseServer = (
     String,
     tokio::sync::oneshot::Receiver<String>,
     tokio::task::JoinHandle<()>,
-) {
+);
+
+async fn spawn_image_response_server(
+    status_line: &str,
+    content_type: &str,
+    body: &'static [u8],
+) -> ImageResponseServer {
+    spawn_image_response_with_headers(status_line, &[("Content-Type", content_type)], body).await
+}
+
+async fn spawn_image_response_with_headers(
+    status_line: &str,
+    headers: &[(&str, &str)],
+    body: &'static [u8],
+) -> ImageResponseServer {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind image response server");
     let addr = listener.local_addr().expect("image response server addr");
     let (request_tx, request_rx) = tokio::sync::oneshot::channel();
+    let mut head = format!("HTTP/1.1 {status_line}\r\n");
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str(&format!(
+        "Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    ));
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.expect("accept image request");
         let mut request = Vec::new();
@@ -107,10 +70,6 @@ async fn spawn_image_response_server(
         }
         let request = String::from_utf8_lossy(&request).into_owned();
         let _ = request_tx.send(request);
-        let head = format!(
-            "HTTP/1.1 {status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
         stream
             .write_all(head.as_bytes())
             .await

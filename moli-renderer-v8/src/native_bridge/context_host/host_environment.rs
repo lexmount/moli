@@ -1,5 +1,4 @@
 use crate::SharedWebStorageStore;
-use crate::content_security_policy::ContentSecurityPolicy;
 use crate::native_bridge::{OwnerDispatchScope, WindowDocumentOwner};
 use crate::style_engine::media_list::{DocumentMedia, media_list_matches};
 use std::rc::Rc;
@@ -499,8 +498,7 @@ impl PageScriptHost {
         &mut self,
         loader: &DocumentResourceLoader,
     ) {
-        let mut loader = loader.clone();
-        self.bind_document_object_url_access(&mut loader, OwnerDispatchScope::Top);
+        let loader = loader.clone();
         // Initial Window reuse installs a new Document authority in an
         // existing host. Its target policy must replace the retired binding;
         // a transport-only replacement instead retains the same policy.
@@ -516,13 +514,16 @@ impl PageScriptHost {
             None,
         );
         self.document_resource_loaders.register(owner, loader);
+        // The origin of the Window is that of its registered loader.
+        self.refresh_main_document_object_url_access();
         let runtime = unsafe { &mut *self.document_runtime };
         runtime.bind_document_resource_loader(self.document_resource_loaders.clone(), owner);
         runtime.invalidate_document_cookie_cache();
     }
 
     /// Navigation can finalize the sandbox after creating the initial loader.
-    /// Only future requests should use the final Document's storage key.
+    /// Only future requests should use the final Document's storage key and
+    /// opaque origin.
     pub(crate) fn refresh_main_document_object_url_access(&mut self) {
         let Some(mut loader) = self.current_main_document_resource_loader() else {
             return;
@@ -845,11 +846,10 @@ impl PageScriptHost {
             .expect("document.open() requires its exact source resource authority");
         let document_url = self.document_url().clone();
         let base_url = self.document_base_url_for_handle(self.document_handle());
-        let context = crate::network::context::DocumentFetchContext::new(
+        let context = current.fetch_context().for_document_open(
             crate::native_bridge::WindowDocumentOwner::Frame(transition.current_owner()),
-            document_url.clone(),
+            document_url,
             base_url,
-            moli_url::origin_ascii_serialization(&document_url),
         );
         self.replace_document_resource_loader_for_document_open(
             retired_owner,
@@ -901,10 +901,6 @@ impl PageScriptHost {
 
     pub(crate) fn extra_http_headers(&self) -> &moli_fetch::RequestHeaders {
         &self.extra_http_headers
-    }
-
-    pub(crate) fn document_content_security_policies(&self) -> &[ContentSecurityPolicy] {
-        unsafe { &*self.document_runtime }.document_content_security_policies()
     }
 
     pub(crate) fn set_permission_overrides(
@@ -2861,40 +2857,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn clear_element_inline_style_base_url(&mut self, handle: DomHandle) {
-        let dom_host = self.dom_host() as *const _;
-        self.style_engine
-            .clear_inline_style_base_url_with_host(unsafe { &*dom_host }, handle);
-    }
-
-    pub(crate) fn set_element_inline_style_csp_state(
-        &mut self,
-        handle: DomHandle,
-        state: crate::style_engine::InlineStyleCspState,
-    ) -> bool {
-        let dom_host = self.dom_host() as *const _;
-        let changed = self.style_engine.set_inline_style_csp_state_with_host(
-            unsafe { &*dom_host },
-            handle,
-            state,
-        );
-        if changed {
-            self.note_element_inline_style_subtree_activity(handle);
-        }
-        changed
-    }
-
-    pub(crate) fn element_inline_style_csp_state(
-        &self,
-        handle: DomHandle,
-    ) -> crate::style_engine::InlineStyleCspState {
-        if self
-            .element_cssom_style(handle)
-            .is_some_and(crate::css_style::CssomStyleAttribute::is_cssom_authored)
-        {
-            return crate::style_engine::InlineStyleCspState::Cssom;
-        }
-        self.style_engine
-            .inline_style_csp_state_with_host(self.dom_host(), handle)
+        self.style_engine.clear_inline_style_base_url(handle);
     }
 
     pub(crate) fn element_cssom_style(
@@ -2925,11 +2888,6 @@ impl PageScriptHost {
         parking_lot::MappedRwLockReadGuard<'_, crate::css_style::CssInlineStyleDeclarationState>,
     > {
         let source = self.element_cssom_style(handle)?;
-        if self.element_inline_style_csp_state(handle)
-            == crate::style_engine::InlineStyleCspState::BlockedAttribute
-        {
-            return None;
-        }
         let document = self.dom_host().owner_document_handle(handle)?;
         Some(
             source.read_in_document(document, self.inline_style_quirks_mode(document), || {

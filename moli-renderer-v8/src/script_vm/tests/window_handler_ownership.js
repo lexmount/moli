@@ -107,6 +107,26 @@
             target.onresize = null;
           }
         });
+        check(`${s}->${t}:compilation-error-owner`, [[t, true]], () => {
+          const trace = [];
+          const TargetSyntaxError = Object.getOwnPropertyDescriptor(target, 'onresize')
+            .get.constructor('return SyntaxError')();
+          const listeners = owners.map((owner, i) => event => {
+            trace.push([i, event.error instanceof TargetSyntaxError]);
+            event.preventDefault();
+          });
+          owners.forEach((owner, i) => owner.addEventListener('error', listeners[i]));
+          try {
+            target.document.body.setAttribute('onresize', '}');
+            const getter = Object.getOwnPropertyDescriptor(owners[s], 'onresize').get;
+            if (getter.call(target) !== null) trace.push('not null');
+            if (getter.call(target) !== null) trace.push('not null on second read');
+            return trace;
+          } finally {
+            target.document.body.removeAttribute('onresize');
+            owners.forEach((owner, i) => owner.removeEventListener('error', listeners[i]));
+          }
+        });
       }
       for (let s = 0; s < 2; ++s) {
         check(`${s}->${t}:borrowed-body-getter`, true, () => {

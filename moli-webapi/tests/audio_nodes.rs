@@ -345,7 +345,7 @@ fn audio_media_source_delegates_native_ownership_before_graph_binding() {
     );
     let media = v8::FunctionTemplate::new(scope, illegal_constructor);
     finish_template(scope, interfaces::HTMLMediaElement::DESCRIPTOR, media);
-    let element = v8::Object::new(scope);
+    let element = moli_webapi_declare::web_api_object(scope);
     interfaces::initialize(scope, element, "HTMLMediaElement").unwrap();
     publish(scope, "element", element);
     eval(

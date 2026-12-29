@@ -1,5 +1,4 @@
 use crate::{
-    context_bootstrap::message_port_id_from_object,
     resource_owner::ResourceOwnerId,
     runtime::RendererBrowsingContextGroup,
     structured_clone::{
@@ -10,7 +9,6 @@ use crate::{
         serialize_for_wire_for_runtime_message, serialize_for_wire_for_runtime_with_transfers,
         serialize_for_wire_for_storage,
     },
-    types::MessagePortId,
     util::{context_host_ptr_from_global_bridge, v8_string, v8str},
     webidl,
 };
@@ -218,24 +216,7 @@ pub(crate) fn structured_serialize_value_for_post_message<'s>(
     transfer_arg: Option<v8::Local<'s, v8::Value>>,
     interface_name: &str,
 ) -> Option<V8StructuredClonePayload> {
-    structured_serialize_value_for_post_message_with_source_port(
-        scope,
-        value,
-        transfer_arg,
-        interface_name,
-        None,
-    )
-}
-
-pub(crate) fn structured_serialize_value_for_post_message_with_source_port<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: v8::Local<'s, v8::Value>,
-    transfer_arg: Option<v8::Local<'s, v8::Value>>,
-    interface_name: &str,
-    source_port_id: Option<MessagePortId>,
-) -> Option<V8StructuredClonePayload> {
-    let transfers =
-        parse_post_message_transfer_list(scope, transfer_arg, interface_name, source_port_id)?;
+    let transfers = parse_post_message_transfer_list(scope, transfer_arg, interface_name, None)?;
     transfers.serialize(scope, value)
 }
 
@@ -379,7 +360,7 @@ pub(in crate::context_bootstrap) fn parse_post_message_transfer_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     transfer_arg: Option<v8::Local<'s, v8::Value>>,
     interface_name: &str,
-    source_port_id: Option<MessagePortId>,
+    source_port: Option<v8::Local<'s, v8::Object>>,
 ) -> Option<PostMessageTransferList<'s>> {
     let Some(transfer_value) =
         resolve_post_message_transfer_value(scope, transfer_arg, interface_name)?
@@ -389,7 +370,7 @@ pub(in crate::context_bootstrap) fn parse_post_message_transfer_list<'s>(
     let operation = TransferListOperation::PostMessage(interface_name);
     let sequence = transfer_sequence(scope, transfer_value, operation)?;
 
-    parse_transfer_values(scope, sequence, operation, source_port_id)
+    parse_transfer_values(scope, sequence, operation, source_port)
 }
 
 fn parse_structured_clone_options_transfer_list<'s>(
@@ -417,7 +398,7 @@ fn parse_transfer_values<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     sequence: Vec<v8::Local<'s, v8::Value>>,
     operation: TransferListOperation<'_>,
-    source_port_id: Option<MessagePortId>,
+    source_port: Option<v8::Local<'s, v8::Object>>,
 ) -> Option<PostMessageTransferList<'s>> {
     let mut entries = Vec::with_capacity(sequence.len());
     let mut seen: Vec<v8::Local<'s, v8::Value>> = Vec::new();
@@ -508,9 +489,9 @@ fn parse_transfer_values<'s>(
                         );
                         return None;
                     }
-                    if source_port_id.is_some()
-                        && message_port_id_from_object(scope, target) == source_port_id
-                    {
+                    // The sender still has identity after close, and a transfer
+                    // during options conversion can move its endpoint elsewhere.
+                    if source_port.is_some_and(|source| source.strict_equals(target.into())) {
                         operation.throw_data_clone_error(
                             scope,
                             "transfer list contains the source MessagePort.",

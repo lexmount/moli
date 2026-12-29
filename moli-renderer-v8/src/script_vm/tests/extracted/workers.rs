@@ -370,7 +370,7 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
             .borrow()
             .pending_service_worker_ready_owners_for_test()
             .into_iter()
-            .any(|(_, owner)| owner.document_owner() == Some(main_owner)),
+            .any(|(_, owner)| owner.owner().frame_document_owner() == Some(main_owner)),
         "the top-level ready promise must bind the initial main document owner"
     );
 
@@ -413,19 +413,19 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
     assert!(
         ready_owners
             .iter()
-            .any(|(_, owner)| owner.document_owner() == Some(main_owner)),
+            .any(|(_, owner)| owner.owner().frame_document_owner() == Some(main_owner)),
         "materializing child ready must not overwrite the main ready resolver"
     );
     assert!(
         ready_owners
             .iter()
-            .any(|(_, owner)| owner.document_owner() == Some(child_owner)),
+            .any(|(_, owner)| owner.owner().frame_document_owner() == Some(child_owner)),
         "child ready must bind the child document owner"
     );
     let (child_ready_request_id, child_ready_owner) = ready_owners
         .iter()
         .copied()
-        .find(|(_, owner)| owner.document_owner() == Some(child_owner))
+        .find(|(_, owner)| owner.owner().frame_document_owner() == Some(child_owner))
         .expect("child ready request");
     vm.eval(
         r#"
@@ -443,7 +443,7 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
     vm.current_service_worker_task_sender_for_test()
         .send_service_worker_ready(crate::types::ServiceWorkerReadyCompletion {
             request_id: child_ready_request_id,
-            document_owner: child_ready_owner.window_document_owner(),
+            document_owner: child_ready_owner.owner(),
             registration:
                 crate::service_worker_runtime::ServiceWorkerRegistrationObjectInfo::for_binding_test(
                     crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot::active_for_binding_test(
@@ -472,7 +472,7 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
             .borrow()
             .pending_service_worker_ready_owners_for_test()
             .into_iter()
-            .any(|(_, owner)| owner.document_owner() == Some(main_owner)),
+            .any(|(_, owner)| owner.owner().frame_document_owner() == Some(main_owner)),
         "settling child ready must leave the main ready request pending"
     );
 
@@ -502,13 +502,16 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
         .into_iter()
         .next()
         .expect("pending child service worker register");
-    assert_eq!(register_owner.document_owner(), Some(child_owner));
+    assert_eq!(
+        register_owner.owner().frame_document_owner(),
+        Some(child_owner)
+    );
     assert!(register_owner.dispatch_scope().child_window().is_some());
 
     vm.current_service_worker_task_sender_for_test()
         .send_service_worker_registration(crate::types::ServiceWorkerRegistrationCompletion {
             request_id,
-            document_owner: register_owner.window_document_owner(),
+            document_owner: register_owner.owner(),
             result: crate::types::ServiceWorkerRegistrationResult::Register(Err(
                 crate::service_worker_runtime::ServiceWorkerRegistrationError::type_error(
                     "forced owner completion",
@@ -563,7 +566,10 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
         .into_iter()
         .next()
         .expect("pending child registration binding");
-    assert_eq!(binding_owner.document_owner(), Some(child_owner));
+    assert_eq!(
+        binding_owner.owner().frame_document_owner(),
+        Some(child_owner)
+    );
     let registration_scope = url::Url::parse("https://service-worker-owner.test/").unwrap();
     let registration_snapshot =
         crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot::active_for_binding_test(
@@ -573,7 +579,7 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
     vm.current_service_worker_task_sender_for_test()
         .send_service_worker_registration(crate::types::ServiceWorkerRegistrationCompletion {
             request_id: binding_request_id,
-            document_owner: binding_owner.window_document_owner(),
+            document_owner: binding_owner.owner(),
             result: crate::types::ServiceWorkerRegistrationResult::Register(Ok(
                 crate::service_worker_runtime::ServiceWorkerRegistrationObjectInfo::for_binding_test(registration_snapshot.clone()),
             )),
@@ -598,7 +604,7 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
         .borrow()
         .service_worker_container_observers_for_test()
         .into_iter()
-        .find(|(owner, _)| owner.document_owner() == Some(child_owner))
+        .find(|(owner, _)| owner.owner().frame_document_owner() == Some(child_owner))
         .expect("registration lifecycle watcher must retain the child document owner");
     vm.eval(
         r#"
@@ -616,7 +622,7 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
     vm.current_service_worker_task_sender_for_test()
         .send_service_worker_lifecycle(crate::types::ServiceWorkerLifecycleNotification {
             window: vm
-                .service_worker_subscription_for_test(binding_owner.window_document_owner())
+                .service_worker_subscription_for_test(binding_owner.owner())
                 .unwrap(),
             storage_key: "wrong-partition".to_owned(),
             change: crate::types::ServiceWorkerRegistrationChange {
@@ -645,7 +651,7 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
     vm.current_service_worker_task_sender_for_test()
         .send_service_worker_lifecycle(crate::types::ServiceWorkerLifecycleNotification {
             window: vm
-                .service_worker_subscription_for_test(binding_owner.window_document_owner())
+                .service_worker_subscription_for_test(binding_owner.owner())
                 .unwrap(),
             storage_key: lifecycle_storage_key,
             change: crate::types::ServiceWorkerRegistrationChange {
@@ -723,7 +729,7 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
             .borrow()
             .service_worker_container_observers_for_test()
             .into_iter()
-            .all(|(owner, _)| owner.document_owner() != Some(child_owner)),
+            .all(|(owner, _)| owner.owner().frame_document_owner() != Some(child_owner)),
         "child navigation must retire old registration lifecycle watchers"
     );
 
@@ -740,7 +746,7 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
             .borrow()
             .pending_service_worker_registration_owners_for_test()
             .into_iter()
-            .map(|(_, owner)| owner.document_owner())
+            .map(|(_, owner)| owner.owner().frame_document_owner())
             .collect::<Vec<_>>(),
         vec![Some(replacement_child_owner)]
     );
@@ -760,8 +766,8 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
             .pending_service_worker_ready_owners_for_test()
             .into_iter()
             .all(|(_, owner)| {
-                owner.document_owner() != Some(child_owner)
-                    && owner.document_owner() != Some(replacement_child_owner)
+                owner.owner().frame_document_owner() != Some(child_owner)
+                    && owner.owner().frame_document_owner() != Some(replacement_child_owner)
             }),
         "replacement must retire ready resolvers for the detached child"
     );

@@ -125,11 +125,17 @@ fn deferred(value: &ColorChannel) -> bool {
     matches!(value, ColorChannel::Math(_) | ColorChannel::Projected(..))
 }
 
-// Only the fixed-arity interfaces use these fields. An empty field still
-// belongs to the native source. A populated field always wins over it.
+// Field zero holds the Web IDL interface ID. Each fixed-arity color has
+// four more fields. Empty components still belong to the native source.
+const FIRST_COMPONENT_FIELD: usize = 1;
+
+fn set_field(color: v8::Local<'_, v8::Object>, index: usize, value: v8::Local<'_, v8::Object>) {
+    assert!(color.set_internal_field(FIRST_COMPONENT_FIELD + index, value.into()));
+}
+
 fn store_components(color: v8::Local<'_, v8::Object>, values: [v8::Local<'_, v8::Object>; 4]) {
     for (index, value) in values.into_iter().enumerate() {
-        assert!(color.set_internal_field(index, value.into()));
+        set_field(color, index, value);
     }
 }
 
@@ -138,7 +144,10 @@ fn field<'s>(
     color: v8::Local<'s, v8::Object>,
     index: usize,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    color.get_internal_field(scope, index)?.try_into().ok()
+    color
+        .get_internal_field(scope, FIRST_COMPONENT_FIELD + index)?
+        .try_into()
+        .ok()
 }
 
 fn component<'s>(
@@ -182,11 +191,11 @@ fn install_component<'s>(
             for (i, channel) in channels.iter().enumerate() {
                 if i != index && field(scope, color, i).is_none() {
                     let literal = channels::bind_one(scope, &mut factory, channel)?;
-                    assert!(color.set_internal_field(i, literal.into()));
+                    set_field(color, i, literal);
                 }
             }
         }
-        assert!(color.set_internal_field(index, value.into()));
+        set_field(color, index, value);
         Some((value, complete))
     })
 }
@@ -213,7 +222,7 @@ pub(super) fn install<'s>(
         assert!(
             template
                 .instance_template(scope)
-                .set_internal_field_count(4)
+                .set_internal_field_count(FIRST_COMPONENT_FIELD + 4)
         );
         install_class(scope, prototype, name);
     }
@@ -303,7 +312,7 @@ fn component_setter<'s>(
         let index = index as usize;
         let color = instance.target();
         if field(scope, color, index).is_some() {
-            assert!(color.set_internal_field(index, value.into()));
+            set_field(color, index, value);
         } else {
             install_component(scope, instance, index, Some(value));
         }

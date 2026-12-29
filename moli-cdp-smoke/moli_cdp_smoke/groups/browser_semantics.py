@@ -9,6 +9,7 @@ from ..diagnostics import new_cdp_session
 from ..assertions import SmokeError, assert_equal, record_contract, wait_until
 from ..config import is_moli_browser
 from ..helpers import attach_cdp_event_collector
+from ..navigation import navigate_cdp
 from ..progress import await_with_progress
 from ..state import SmokeState
 from .animation_rule_events import run_animation_rule_event_contracts
@@ -106,6 +107,13 @@ def _semantic_scenarios() -> tuple[
             "Chromium FrameTree::ScopedChild behavior and HTML Window named access",
             ["Runtime.evaluate"],
             _shadow_frame_window_named_access,
+        ),
+        (
+            "cdp_contract_iframe_resolve_node_realm",
+            "Without executionContextId, both DOM node identifiers resolve in the owning frame so a guarded HTMLElement click reaches the child.",
+            "Chromium CDP DOM and Runtime domains",
+            ["DOM.getDocument", "DOM.resolveNode", "Runtime.callFunctionOn", "Runtime.evaluate"],
+            _iframe_resolve_node_realm,
         ),
         (
             "cdp_contract_dom_search_mutation_and_focus",
@@ -650,6 +658,34 @@ async def _shadow_frame_window_named_access(state: SmokeState) -> dict[str, Any]
         assert_equal(observed["namedPropertyPresent"], False, "shadow iframe Window named property")
         assert_equal(observed["namedPropertyType"], "undefined", "shadow iframe named property type")
         return observed
+
+
+async def _iframe_resolve_node_realm(state: SmokeState) -> dict[str, Any]:
+    async with _isolated_page(state) as (_, page, cdp):
+        await navigate_cdp(cdp, f"{state.fixture}/iframe")
+        await page.evaluate("""() => {
+            const input = frames[0].document.querySelector('input');
+            input.onclick = () => input.value += '!';
+        }""")
+        document = await cdp.send("DOM.getDocument", {"depth": -1, "pierce": True})
+        node = _find_dom_node_by_attribute(document["root"], "value", "inner")
+        if node is None:
+            raise SmokeError("DOM.getDocument did not expose the child input")
+        clicks = {}
+        for key in ("nodeId", "backendNodeId"):
+            resolved = await cdp.send("DOM.resolveNode", {key: node[key]})
+            called = await cdp.send("Runtime.callFunctionOn", {
+                "objectId": resolved["object"]["objectId"],
+                "functionDeclaration": """function() {
+                    if (this instanceof HTMLElement) this.click();
+                    return this.ownerDocument === document && window !== top;
+                }""",
+                "returnByValue": True,
+            })
+            assert_equal(called["result"].get("value"), True, f"{key} runs in the child realm")
+            clicks[key] = await page.evaluate("frames[0].document.querySelector('input').value")
+        assert_equal(clicks, {"nodeId": "inner!", "backendNodeId": "inner!!"}, "guarded iframe clicks")
+        return clicks
 
 
 async def _dom_search_mutation_and_focus(state: SmokeState) -> dict[str, Any]:

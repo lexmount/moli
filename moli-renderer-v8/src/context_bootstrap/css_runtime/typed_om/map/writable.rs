@@ -227,7 +227,7 @@ fn native_input<'s>(
         let value = values::css_unit_value_number(scope, object)?;
         let unit = values::css_unit_value_unit(scope, object)?;
         if !value.is_finite() {
-            return Some(TypedInput::Math(vec![NumericNode::Unit(NumericUnit {
+            return Some(TypedInput::math(vec![NumericNode::Unit(NumericUnit {
                 value,
                 unit,
             })]));
@@ -243,7 +243,7 @@ fn native_input<'s>(
         if instance.implements(scope, web_api_interfaces::CSSUnparsedValue::DESCRIPTOR) {
             unparsed::snapshot(scope, object)?
         } else if instance.implements(scope, web_api_interfaces::CSSMathValue::DESCRIPTOR) {
-            TypedInput::Math(math::snapshot(scope, object)?)
+            TypedInput::math(math::snapshot(scope, object)?)
         } else if instance.implements(scope, web_api_interfaces::CSSColorValue::DESCRIPTOR) {
             TypedInput::Color(colors::snapshot(scope, instance)?)
         } else if instance.implements(scope, web_api_interfaces::CSSTransformValue::DESCRIPTOR) {

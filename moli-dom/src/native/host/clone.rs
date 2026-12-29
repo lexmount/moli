@@ -502,6 +502,10 @@ impl DomHost {
                     allow_document: false,
                 },
             )?;
+            #[cfg(any(test, feature = "test-support"))]
+            crate::native::serialization_probe::record(
+                crate::native::serialization_probe::Access::ImportNode,
+            );
             cloned_handles.insert(frame.source, clone);
             if let Some(source_owner) = node
                 .as_element()
@@ -642,20 +646,14 @@ impl DomHost {
                 // Copy an existing identity without HTML name normalization or
                 // reparsing it as a new qualified name. Template contents must
                 // also be created for the receiving Document from the outset.
-                let local_name = element.local_name().to_owned();
-                let namespace = element.namespace().to_owned();
-                let prefix = element.prefix().map(str::to_owned);
+                let shell_element = element.clone_name_only();
                 let clone = match shell {
-                    CloneShellKind::Author { .. } => self
-                        .create_element_without_attributes_for_document(
-                            document_handle,
-                            local_name,
-                            namespace,
-                            prefix,
-                        ),
+                    CloneShellKind::Author { .. } => {
+                        self.allocate_element_for_document(document_handle, shell_element, false)
+                    }
                     CloneShellKind::SvgUse => self.dom.allocate_element_for_document(
                         document_handle,
-                        Element::new(local_name, namespace, prefix, Vec::new()),
+                        shell_element,
                         false,
                     ),
                 };
@@ -680,14 +678,7 @@ impl DomHost {
         else {
             return;
         };
-        for attribute in element.attributes() {
-            let _ = clone_element.set_attribute_ns(
-                attribute.local_name().to_owned(),
-                attribute.namespace().to_owned(),
-                attribute.prefix().map(str::to_owned),
-                attribute.value().to_owned(),
-            );
-        }
+        clone_element.copy_attributes_from(element);
         let _ =
             clone_element.set_cryptographic_nonce(element.cryptographic_nonce().map(str::to_owned));
         let _ = clone_element
@@ -782,6 +773,7 @@ mod tests {
         for (namespace, local_name, prefix) in [
             (HTML, "MiXeD", None),
             (HTML, "MiXeD", Some("p")),
+            ("urn:long-namespace", "MiXeD-élément", Some("long-prefix")),
             ("", "a:b", None),
             (HTML, "template", None),
         ] {
@@ -926,10 +918,12 @@ mod tests {
         let mut target = test_host();
         let target_document = target.document_handle();
 
+        let access = crate::native::serialization_probe::DomAccessScope::begin();
         let imported = target
             .import_foreign_node(target_document, source.dom(), source_root, true)
             .expect("deep import");
 
+        assert_eq!(access.finish().imported_nodes, DEEP_TREE_DEPTH + 2);
         assert_eq!(element_chain_depth(&target, imported), DEEP_TREE_DEPTH);
         assert_eq!(
             target.node(imported).and_then(Node::owner_document),

@@ -141,7 +141,7 @@ impl DocumentRuntime {
         }
         let iterator_started = cpu_profile_enabled.then(std::time::Instant::now);
         if effects.did_change() {
-            self.apply_node_iterator_pre_remove_plans(host_ptr, &insertion_plan.node_iterator_plan);
+            self.apply_tree_insertion_context_changes(host_ptr, &insertion_plan);
         }
         let iterator_us = iterator_started
             .map(|started| started.elapsed().as_micros())
@@ -395,7 +395,7 @@ impl DocumentRuntime {
             );
         }
         if effects.did_change() {
-            self.apply_node_iterator_pre_remove_plans(host_ptr, &insertion_plan.node_iterator_plan);
+            self.apply_tree_insertion_context_changes(host_ptr, &insertion_plan);
         }
         let changed = self.apply_runtime_mutation_effects_with_prepublished_removals(
             scope,

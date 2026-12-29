@@ -1022,6 +1022,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "brotli"
+version = "8.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5cc91aac060a7a1e25823bdccbfb6af1875b88f17c6daac97894eed8207166b3"
+dependencies = [
+ "alloc-no-stdlib",
+ "alloc-stdlib",
+ "brotli-decompressor",
+]
+
+[[package]]
 name = "brotli-decompressor"
 version = "5.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1502,6 +1513,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "content-security-policy"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1845,7 +1865,7 @@ dependencies = [
 [[package]]
 name = "curl"
 version = "0.4.51"
-source = "git+https://github.com/lexmount/curl-rust?rev=9b1ce6195cda2221a37965da5ab2bba7bff6fa19#9b1ce6195cda2221a37965da5ab2bba7bff6fa19"
+source = "git+https://github.com/lexmount/curl-rust?rev=9d81f73a6086973218ce12611c07e33fe3829dcd#9d81f73a6086973218ce12611c07e33fe3829dcd"
 dependencies = [
  "curl-sys",
  "libc",
@@ -1859,7 +1879,7 @@ dependencies = [
 [[package]]
 name = "curl-sys"
 version = "0.4.91+curl-8.23.0"
-source = "git+https://github.com/lexmount/curl-rust?rev=9b1ce6195cda2221a37965da5ab2bba7bff6fa19#9b1ce6195cda2221a37965da5ab2bba7bff6fa19"
+source = "git+https://github.com/lexmount/curl-rust?rev=9d81f73a6086973218ce12611c07e33fe3829dcd#9d81f73a6086973218ce12611c07e33fe3829dcd"
 dependencies = [
  "brotlic-sys",
  "cc",
@@ -2758,7 +2778,7 @@ dependencies = [
 [[package]]
 name = "fontique"
 version = "0.11.0"
-source = "git+https://github.com/lexmount/parley?rev=4d65ba4b8de4c7bb815b683d3dd66e78ddd46731#4d65ba4b8de4c7bb815b683d3dd66e78ddd46731"
+source = "git+https://github.com/lexmount/parley?rev=5366d3918273f239fa31bc3e776dcf7c612fa486#5366d3918273f239fa31bc3e776dcf7c612fa486"
 dependencies = [
  "hashbrown 0.17.1",
  "linebender_resource_handle",
@@ -3062,9 +3082,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi 6.0.0",
  "rand_core 0.10.1",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -3142,6 +3164,12 @@ checksum = "2c4ee00b289aba7a9e5306d57c2d05499b2e5dc427f84ac708bd2c090212cf3e"
 dependencies = [
  "gl_generator",
 ]
+
+[[package]]
+name = "glyph-names"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3531d702d6c1a3ba92a5fb55a404c7b8c476c8e7ca249951077afcbe4bc807f"
 
 [[package]]
 name = "gpu-allocator"
@@ -3751,6 +3779,22 @@ checksum = "a596f1b20ed2cc5ecac41a164aaebc7258057060f06c0cf7a2ba3991ee7990fb"
 dependencies = [
  "hashbrown 0.17.1",
 ]
+
+[[package]]
+name = "hayro-cmap"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06be914cba56425c59b792fcfbb8af6ffa1e9c75c8bdb0fbca56037459c182e3"
+dependencies = [
+ "brotli",
+ "hayro-postscript",
+]
+
+[[package]]
+name = "hayro-postscript"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc2d80da85f31c3fdc0366431f44cfd645a9da1e242ed1f4a61f213d9765660f"
 
 [[package]]
 name = "heapless"
@@ -4667,6 +4711,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "11d3d7f243d5c5a8b9bb5d6dd2b1602c0cb0b9db1621bafc7ed66e35ff9fe092"
 
 [[package]]
+name = "livre-font-data"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "866ec4e794ae0481511b9d1297bfe24b3a5e8578f444c89ccb9d4365d0b440fa"
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4705,13 +4755,13 @@ dependencies = [
 
 [[package]]
 name = "lopdf"
-version = "0.45.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bfffda0fe1ab0157e1a13c14bebd3f28671f2fccb7922f0722ec53926e6922d3"
+version = "0.48.0"
+source = "git+https://github.com/lexmount/lopdf?rev=6a46b09b41c25cff40cc7ef1c82f188b7738e8e4#6a46b09b41c25cff40cc7ef1c82f188b7738e8e4"
 dependencies = [
  "aes",
  "bitflags",
  "brotli-decompressor",
+ "brotlic",
  "cbc",
  "ecb",
  "encoding_rs",
@@ -4722,10 +4772,8 @@ dependencies = [
  "log",
  "md-5",
  "nom 8.0.0",
- "rand 0.10.3",
  "rangemap",
  "sha2 0.11.0",
- "stringprep",
  "thiserror 2.0.21",
  "weezl 0.2.1",
 ]
@@ -4980,9 +5028,9 @@ dependencies = [
 
 [[package]]
 name = "mio"
-version = "1.2.0"
+version = "1.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50b7e5b27aa02a74bac8c3f23f448f8d87ff11f92d3aac1a6ed369ee08cc56c1"
+checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b"
 dependencies = [
  "libc",
  "wasi",
@@ -5008,6 +5056,7 @@ dependencies = [
  "moli-cookie-import",
  "moli-cookie-jar",
  "moli-core",
+ "moli-document",
  "moli-fetch",
  "moli-process-signal",
  "moli-protocol",
@@ -5015,6 +5064,7 @@ dependencies = [
  "moli-robots",
  "moli-system-locale",
  "moli-test-support",
+ "moli-v8-init",
  "moli-webgl",
  "parking_lot 0.13.0",
  "regex",
@@ -5028,6 +5078,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "wait-timeout",
+ "zip",
 ]
 
 [[package]]
@@ -5344,9 +5395,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "moli-document"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "brotlic",
+ "glyph-names",
+ "hayro-cmap",
+ "hayro-postscript",
+ "kurbo",
+ "livre-font-data",
+ "lopdf",
+ "moli-html2md",
+ "roxmltree 0.21.2",
+ "url",
+ "zip",
+]
+
+[[package]]
 name = "moli-dom"
 version = "0.1.0"
 dependencies = [
+ "compact_str",
  "hashbrown 0.17.1",
  "html5ever",
  "icu_properties",
@@ -6301,6 +6371,8 @@ dependencies = [
 name = "moli-v8-init"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "tokio",
  "v8",
 ]
 
@@ -6623,6 +6695,7 @@ dependencies = [
  "moli-protocol-server",
  "moli-svg-dom",
  "moli-trace",
+ "moli-v8-init",
  "moli-web-mime",
  "moli-webgl",
  "objc2 0.6.5",
@@ -6869,6 +6942,18 @@ name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
+
+[[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
 
 [[package]]
 name = "no_std_io2"
@@ -7844,7 +7929,7 @@ dependencies = [
 [[package]]
 name = "parlance"
 version = "0.1.0"
-source = "git+https://github.com/lexmount/parley?rev=4d65ba4b8de4c7bb815b683d3dd66e78ddd46731#4d65ba4b8de4c7bb815b683d3dd66e78ddd46731"
+source = "git+https://github.com/lexmount/parley?rev=5366d3918273f239fa31bc3e776dcf7c612fa486#5366d3918273f239fa31bc3e776dcf7c612fa486"
 
 [[package]]
 name = "parlance"
@@ -7855,7 +7940,7 @@ checksum = "73072a9470554c8e794778acece2312661218aaabb635600957d952cf01c716e"
 [[package]]
 name = "parley"
 version = "0.11.0"
-source = "git+https://github.com/lexmount/parley?rev=4d65ba4b8de4c7bb815b683d3dd66e78ddd46731#4d65ba4b8de4c7bb815b683d3dd66e78ddd46731"
+source = "git+https://github.com/lexmount/parley?rev=5366d3918273f239fa31bc3e776dcf7c612fa486#5366d3918273f239fa31bc3e776dcf7c612fa486"
 dependencies = [
  "fontique 0.11.0",
  "hashbrown 0.17.1",
@@ -7882,7 +7967,7 @@ dependencies = [
 [[package]]
 name = "parley_data"
 version = "0.11.0"
-source = "git+https://github.com/lexmount/parley?rev=4d65ba4b8de4c7bb815b683d3dd66e78ddd46731#4d65ba4b8de4c7bb815b683d3dd66e78ddd46731"
+source = "git+https://github.com/lexmount/parley?rev=5366d3918273f239fa31bc3e776dcf7c612fa486#5366d3918273f239fa31bc3e776dcf7c612fa486"
 dependencies = [
  "icu_collections",
  "icu_properties",
@@ -7901,7 +7986,7 @@ dependencies = [
 [[package]]
 name = "parley_emoji"
 version = "0.11.0"
-source = "git+https://github.com/lexmount/parley?rev=4d65ba4b8de4c7bb815b683d3dd66e78ddd46731#4d65ba4b8de4c7bb815b683d3dd66e78ddd46731"
+source = "git+https://github.com/lexmount/parley?rev=5366d3918273f239fa31bc3e776dcf7c612fa486#5366d3918273f239fa31bc3e776dcf7c612fa486"
 
 [[package]]
 name = "parley_emoji"
@@ -7912,7 +7997,7 @@ checksum = "9c4482d912d7671a7cd2089794f90ef3bb5f5f8c738230fb0fcd50fa020f0ed3"
 [[package]]
 name = "parley_engine"
 version = "0.11.0"
-source = "git+https://github.com/lexmount/parley?rev=4d65ba4b8de4c7bb815b683d3dd66e78ddd46731#4d65ba4b8de4c7bb815b683d3dd66e78ddd46731"
+source = "git+https://github.com/lexmount/parley?rev=5366d3918273f239fa31bc3e776dcf7c612fa486#5366d3918273f239fa31bc3e776dcf7c612fa486"
 dependencies = [
  "fontique 0.11.0",
  "harfrust",
@@ -9209,7 +9294,7 @@ dependencies = [
 [[package]]
 name = "selectors"
 version = "0.41.0"
-source = "git+https://github.com/lexmount/stylo?rev=7e0c640c1bf66ac49aed36ddfed71e14517da82e#7e0c640c1bf66ac49aed36ddfed71e14517da82e"
+source = "git+https://github.com/lexmount/stylo?rev=a7563d8ff4137ca29a7135a207d34a435c0bd6d1#a7563d8ff4137ca29a7135a207d34a435c0bd6d1"
 dependencies = [
  "bitflags",
  "cssparser",
@@ -9384,7 +9469,7 @@ dependencies = [
 [[package]]
 name = "servo_arc"
 version = "0.5.0"
-source = "git+https://github.com/lexmount/stylo?rev=7e0c640c1bf66ac49aed36ddfed71e14517da82e#7e0c640c1bf66ac49aed36ddfed71e14517da82e"
+source = "git+https://github.com/lexmount/stylo?rev=a7563d8ff4137ca29a7135a207d34a435c0bd6d1#a7563d8ff4137ca29a7135a207d34a435c0bd6d1"
 dependencies = [
  "serde",
  "stable_deref_trait",
@@ -9761,17 +9846,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "stringprep"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b4df3d392d81bd458a8a621b8bffbd2302a12ffe288a9d931670948749463b1"
-dependencies = [
- "unicode-bidi",
- "unicode-normalization",
- "unicode-properties",
-]
-
-[[package]]
 name = "strip-ansi-escapes"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9853,7 +9927,7 @@ dependencies = [
 [[package]]
 name = "stylo"
 version = "0.22.0"
-source = "git+https://github.com/lexmount/stylo?rev=7e0c640c1bf66ac49aed36ddfed71e14517da82e#7e0c640c1bf66ac49aed36ddfed71e14517da82e"
+source = "git+https://github.com/lexmount/stylo?rev=a7563d8ff4137ca29a7135a207d34a435c0bd6d1#a7563d8ff4137ca29a7135a207d34a435c0bd6d1"
 dependencies = [
  "app_units",
  "arrayvec",
@@ -9909,7 +9983,7 @@ dependencies = [
 [[package]]
 name = "stylo_atoms"
 version = "0.22.0"
-source = "git+https://github.com/lexmount/stylo?rev=7e0c640c1bf66ac49aed36ddfed71e14517da82e#7e0c640c1bf66ac49aed36ddfed71e14517da82e"
+source = "git+https://github.com/lexmount/stylo?rev=a7563d8ff4137ca29a7135a207d34a435c0bd6d1#a7563d8ff4137ca29a7135a207d34a435c0bd6d1"
 dependencies = [
  "string_cache",
  "string_cache_codegen",
@@ -9918,7 +9992,7 @@ dependencies = [
 [[package]]
 name = "stylo_derive"
 version = "0.22.0"
-source = "git+https://github.com/lexmount/stylo?rev=7e0c640c1bf66ac49aed36ddfed71e14517da82e#7e0c640c1bf66ac49aed36ddfed71e14517da82e"
+source = "git+https://github.com/lexmount/stylo?rev=a7563d8ff4137ca29a7135a207d34a435c0bd6d1#a7563d8ff4137ca29a7135a207d34a435c0bd6d1"
 dependencies = [
  "darling 0.20.11",
  "proc-macro2",
@@ -9930,7 +10004,7 @@ dependencies = [
 [[package]]
 name = "stylo_dom"
 version = "0.22.0"
-source = "git+https://github.com/lexmount/stylo?rev=7e0c640c1bf66ac49aed36ddfed71e14517da82e#7e0c640c1bf66ac49aed36ddfed71e14517da82e"
+source = "git+https://github.com/lexmount/stylo?rev=a7563d8ff4137ca29a7135a207d34a435c0bd6d1#a7563d8ff4137ca29a7135a207d34a435c0bd6d1"
 dependencies = [
  "bitflags",
  "stylo_malloc_size_of",
@@ -9939,7 +10013,7 @@ dependencies = [
 [[package]]
 name = "stylo_malloc_size_of"
 version = "0.22.0"
-source = "git+https://github.com/lexmount/stylo?rev=7e0c640c1bf66ac49aed36ddfed71e14517da82e#7e0c640c1bf66ac49aed36ddfed71e14517da82e"
+source = "git+https://github.com/lexmount/stylo?rev=a7563d8ff4137ca29a7135a207d34a435c0bd6d1#a7563d8ff4137ca29a7135a207d34a435c0bd6d1"
 dependencies = [
  "app_units",
  "cssparser",
@@ -9957,7 +10031,7 @@ dependencies = [
 [[package]]
 name = "stylo_static_prefs"
 version = "0.22.0"
-source = "git+https://github.com/lexmount/stylo?rev=7e0c640c1bf66ac49aed36ddfed71e14517da82e#7e0c640c1bf66ac49aed36ddfed71e14517da82e"
+source = "git+https://github.com/lexmount/stylo?rev=a7563d8ff4137ca29a7135a207d34a435c0bd6d1#a7563d8ff4137ca29a7135a207d34a435c0bd6d1"
 dependencies = [
  "toml",
 ]
@@ -9976,7 +10050,7 @@ dependencies = [
 [[package]]
 name = "stylo_traits"
 version = "0.22.0"
-source = "git+https://github.com/lexmount/stylo?rev=7e0c640c1bf66ac49aed36ddfed71e14517da82e#7e0c640c1bf66ac49aed36ddfed71e14517da82e"
+source = "git+https://github.com/lexmount/stylo?rev=a7563d8ff4137ca29a7135a207d34a435c0bd6d1#a7563d8ff4137ca29a7135a207d34a435c0bd6d1"
 dependencies = [
  "app_units",
  "bitflags",
@@ -10270,7 +10344,7 @@ dependencies = [
 [[package]]
 name = "taffy"
 version = "0.15.0"
-source = "git+https://github.com/lexmount/taffy?rev=c6f6be84f57c55cf7f7559b7b1d6786b8c27ccad#c6f6be84f57c55cf7f7559b7b1d6786b8c27ccad"
+source = "git+https://github.com/lexmount/taffy?rev=c7c68c9ba7a7ac2e4cf69fb6108f525754c139c6#c7c68c9ba7a7ac2e4cf69fb6108f525754c139c6"
 dependencies = [
  "serde",
  "slotmap",
@@ -10568,7 +10642,7 @@ checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
 [[package]]
 name = "to_shmem"
 version = "0.6.0"
-source = "git+https://github.com/lexmount/stylo?rev=7e0c640c1bf66ac49aed36ddfed71e14517da82e#7e0c640c1bf66ac49aed36ddfed71e14517da82e"
+source = "git+https://github.com/lexmount/stylo?rev=a7563d8ff4137ca29a7135a207d34a435c0bd6d1#a7563d8ff4137ca29a7135a207d34a435c0bd6d1"
 dependencies = [
  "cssparser",
  "servo_arc",
@@ -10581,7 +10655,7 @@ dependencies = [
 [[package]]
 name = "to_shmem_derive"
 version = "0.2.0"
-source = "git+https://github.com/lexmount/stylo?rev=7e0c640c1bf66ac49aed36ddfed71e14517da82e#7e0c640c1bf66ac49aed36ddfed71e14517da82e"
+source = "git+https://github.com/lexmount/stylo?rev=a7563d8ff4137ca29a7135a207d34a435c0bd6d1#a7563d8ff4137ca29a7135a207d34a435c0bd6d1"
 dependencies = [
  "darling 0.20.11",
  "proc-macro2",
@@ -10592,9 +10666,9 @@ dependencies = [
 
 [[package]]
 name = "tokio"
-version = "1.54.2"
+version = "1.55.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
+checksum = "a24fcb985fb3225094813ef0a31bf46ac93c9cae3c875f0930cf111b55c347ec"
 dependencies = [
  "bytes",
  "libc",
@@ -10604,7 +10678,7 @@ dependencies = [
  "socket2",
  "tokio-macros",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -10854,6 +10928,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "typed-path"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
+
+[[package]]
 name = "typeid"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10926,21 +11006,6 @@ name = "unicode-linebreak"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b09c83c3c29d37506a3e260c08c03743a6bb66a9cd432c6934ab501a190571f"
-
-[[package]]
-name = "unicode-normalization"
-version = "0.1.25"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5fd4f6878c9cb28d874b009da9e8d183b5abc80117c40bbd187a1fde336be6e8"
-dependencies = [
- "tinyvec",
-]
-
-[[package]]
-name = "unicode-properties"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7df058c713841ad818f1dc5d3fd88063241cc61f49f5fbea4b951e8cf5a8d71d"
 
 [[package]]
 name = "unicode-script"
@@ -11074,7 +11139,7 @@ dependencies = [
 [[package]]
 name = "v8"
 version = "158.1.0"
-source = "git+https://github.com/lexmount/moli_v8?rev=e06772763275165ccc11ecd297a6d133eddef009#e06772763275165ccc11ecd297a6d133eddef009"
+source = "git+https://github.com/lexmount/moli_v8?rev=e9fca051d3d90c1e6d1c03cf2cd14f692bfabf55#e9fca051d3d90c1e6d1c03cf2cd14f692bfabf55"
 dependencies = [
  "bindgen 0.72.1",
  "bitflags",
@@ -12146,6 +12211,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 
 [[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
 name = "windows-numerics"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12962,6 +13033,25 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "zbus_utils",
+]
+
+[[package]]
+name = "zip"
+version = "9.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2818a6b0a5ec71ca380f55ac6af397b26bfdb8e3764115e2e628245e096a6611"
+dependencies = [
+ "constant_time_eq",
+ "crc32fast",
+ "flate2",
+ "getrandom 0.4.3",
+ "indexmap",
+ "libc",
+ "memchr",
+ "nix",
+ "typed-path",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

@@ -806,6 +806,9 @@ impl ScriptVm {
         grant_universal_access: bool,
         frame_id: Option<String>,
         child_handle: Option<DomHandle>,
+        anonymous_policy: Option<
+            Rc<crate::content_security_policy::IsolatedWorldTrustedTypesPolicy>,
+        >,
     ) -> Result<i64> {
         self.ensure_main_world()?;
         let document_owner = match child_handle {
@@ -832,11 +835,13 @@ impl ScriptVm {
             .renderer_document_isolate
             .with_entered_renderer_document_isolate_and_bootstrap(
                 |isolate, isolate_bootstrap| {
-                    let world_definition = crate::native_bridge::IsolatedWindowWorld::ensure_named(
-                        isolate,
-                        name,
-                        devtools_session.clone(),
-                    )?;
+                    let world_definition =
+                        crate::native_bridge::IsolatedWindowWorld::for_inspector(
+                            isolate,
+                            name,
+                            devtools_session.clone(),
+                            anonymous_policy,
+                        )?;
                     ScriptVmContextBootstrap::new_isolated(
                         isolate,
                         isolate_bootstrap,
@@ -1164,15 +1169,33 @@ impl ScriptVm {
         use crate::content_security_policy::IsolatedWorldTrustedTypesPolicy;
 
         // Validate the document before changing the policy shared by its sibling frames.
-        {
+        let child = {
             let host = self._context_host.borrow();
-            match frame_id {
-                Some(frame) => host
-                    .child_browsing_context_handle_by_frame_id(frame)
-                    .and_then(|handle| host.current_child_document_task_owner(handle)),
+            let child = frame_id
+                .map(|frame| {
+                    host.child_browsing_context_handle_by_frame_id(frame)
+                        .context("no current document for isolated world")
+                })
+                .transpose()?;
+            match child {
+                Some(handle) => host.current_child_document_task_owner(handle),
                 None => host.current_main_document_task_owner(),
             }
             .context("no current document for isolated world")?;
+            child
+        };
+
+        // An empty name asks for a fresh world, including its wrapper identity
+        // and policy. Only named worlds can be found or promoted by name.
+        if name.is_empty() {
+            return self.create_new_isolated_world(
+                Some(session.clone()),
+                name,
+                grant_universal_access,
+                frame_id.map(str::to_owned),
+                child,
+                policy.map(IsolatedWorldTrustedTypesPolicy::parse),
+            );
         }
 
         // Bootstrap can read the policy as soon as it creates the V8 context.
@@ -1246,6 +1269,7 @@ impl ScriptVm {
             grant_universal_access,
             None,
             None,
+            None,
         )
     }
 
@@ -1292,6 +1316,7 @@ impl ScriptVm {
             grant_universal_access,
             Some(frame_id.to_owned()),
             Some(child_handle),
+            None,
         )
     }
 

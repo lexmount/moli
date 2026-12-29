@@ -398,12 +398,16 @@ pub(crate) fn css_style_sheet_title_getter_callback<'s>(
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let title = css_style_sheet_owner_node(scope, instance.target()).and_then(|owner| {
-        let (host, handle) =
+        let (runtime, handle) =
             crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner)
                 .ok()?;
-        let dom = unsafe { &*host }.dom_host();
-        let owner = dom.node(handle)?.as_element()?;
-        owner
+        let dom = unsafe { &*runtime }.dom_host();
+        let root = dom.root_node_handle(handle)?;
+        if !dom.node(root)?.is_document() {
+            return None;
+        }
+        dom.node(handle)?
+            .as_element()?
             .attribute("title")
             .filter(|title| !title.is_empty())
             .map(str::to_owned)

@@ -614,21 +614,12 @@ fn window_open_entered_policy_container<'s>(
     host: &crate::native_bridge::PageScriptHost,
     entered_window: v8::Local<'s, v8::Object>,
 ) -> DocumentPolicyContainer {
-    // Use the same creator Window that supplies the opener and its origin;
-    // ambient child markers can be absent in a child Document's native realm.
-    if let Some(handle) = window_receiver_child_handle(scope, entered_window)
-        && let Some(policy_container) =
-            host.child_browsing_context_policy_container_snapshot(handle)
-    {
-        return policy_container;
-    }
-    if let Some(popup_id) =
-        crate::native_bridge::lightweight_popup_id_from_window(scope, entered_window)
-        && let Some(policy_container) = host.lightweight_popup_policy_container(popup_id)
-    {
-        return policy_container.clone();
-    }
-    host.document_policy_container().clone()
+    // Use the creator Window even when a borrowed open() runs in a different realm.
+    let owner =
+        super::super::navigation_window::runtime_window_dispatch_scope(scope, entered_window)
+            .unwrap_or_else(|| host.entered_owner_dispatch_scope(scope));
+    host.document_policy_container_for_inheritance(owner)
+        .unwrap_or_else(|| host.document_policy_container().clone())
 }
 
 fn window_open_entered_window<'s>(
@@ -722,15 +713,10 @@ fn open_dialog(
     // Page/Document source. A standalone or stale realm uses the headless
     // default result instead of claiming a dialog that cannot be emitted.
     let (target, source_document, source) = host.current_renderer_window_document_source(scope)?;
-    let allows_modals = match target.dispatch_scope() {
-        OwnerDispatchScope::Top => host.document_policy_container().sandbox.allows_modals,
-        OwnerDispatchScope::Child(handle) => host
-            .child_browsing_context_policy_container_snapshot(handle)
-            .is_some_and(|policy| policy.sandbox.allows_modals),
-        OwnerDispatchScope::LightweightPopup(popup_id) => host
-            .lightweight_popup_policy_container(popup_id)
-            .is_some_and(|policy| policy.sandbox.allows_modals),
-    };
+    let allows_modals = host
+        .policy_container_for_owner(target.dispatch_scope())?
+        .sandbox
+        .allows_modals;
     if !allows_modals {
         return None;
     }

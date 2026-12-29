@@ -1475,7 +1475,8 @@ pub(crate) fn spawn_worker_with_options(options: WorkerSpawnOptions) -> WorkerHa
             let mut runtime_builder = tokio::runtime::Builder::new_current_thread();
             runtime_builder
                 .max_blocking_threads(crate::tokio_blocking_budget::tokio_blocking_thread_budget())
-                .enable_all();
+                // As on the page thread, network I/O is owned by libcurl.
+                .enable_time();
             let runtime = runtime_builder
                 .build_local(tokio::runtime::LocalOptions::default())
                 .expect("failed to build worker runtime");
@@ -1688,16 +1689,38 @@ async fn worker_main(
         &global_kind,
         resource_task_runner,
     );
+    let resource_owner_id = crate::resource_owner::ResourceOwnerId::new();
+    let message_agent_cluster = match &global_kind {
+        WorkerGlobalKind::Dedicated { .. } => {
+            crate::structured_clone::RuntimeMessageAgentCluster::WindowOrDedicatedWorker
+        }
+        WorkerGlobalKind::Shared { .. } => {
+            crate::structured_clone::RuntimeMessageAgentCluster::SharedWorker
+        }
+        WorkerGlobalKind::Service { .. } => {
+            crate::structured_clone::RuntimeMessageAgentCluster::ServiceWorker
+        }
+    };
+    let module_static_import_origin = creator_message_security
+        .as_ref()
+        .and_then(|security| security.serialized_origin())
+        .map(moli_url::WebOrigin::from_serialized);
+    let message_source_security = crate::context_bootstrap::RuntimeMessageSourceSecurity::worker(
+        current_script_url.as_ref(),
+        creator_message_security,
+        resource_owner_id,
+        message_agent_cluster,
+    );
     loader.bind_object_url_access_key(crate::blob::ObjectUrlAccessKey::new(
         worker_context_runtime.storage_partition_identity(),
         storage_key.clone(),
+        message_source_security.opaque_origin(),
     ));
     loader.set_interception_context(interception_context.clone());
 
     // ── Create worker-level V8 isolate ─────────────────────────────────────
     let worker_indexed_db_manager = indexed_db_manager.clone();
     let (worker_runtime_wake_tx, mut worker_runtime_wake_rx) = mpsc::unbounded_channel::<()>();
-    let resource_owner_id = crate::resource_owner::ResourceOwnerId::new();
     let mut worker_isolate = WorkerIsolateState::new(
         crate::v8_platform::V8ForegroundTaskWake::worker(worker_runtime_wake_tx.clone()),
         inspector_task_runner.clone(),
@@ -1761,27 +1784,6 @@ async fn worker_main(
     let service_worker_client_id = service_worker_worker_client
         .as_ref()
         .map(|client| client.client_id);
-    let message_agent_cluster = match &global_kind {
-        WorkerGlobalKind::Dedicated { .. } => {
-            crate::structured_clone::RuntimeMessageAgentCluster::WindowOrDedicatedWorker
-        }
-        WorkerGlobalKind::Shared { .. } => {
-            crate::structured_clone::RuntimeMessageAgentCluster::SharedWorker
-        }
-        WorkerGlobalKind::Service { .. } => {
-            crate::structured_clone::RuntimeMessageAgentCluster::ServiceWorker
-        }
-    };
-    let module_static_import_origin = creator_message_security
-        .as_ref()
-        .and_then(|security| security.serialized_origin())
-        .map(moli_url::WebOrigin::from_serialized);
-    let message_source_security = crate::context_bootstrap::RuntimeMessageSourceSecurity::worker(
-        current_script_url.as_ref(),
-        creator_message_security,
-        resource_owner_id,
-        message_agent_cluster,
-    );
     let state = Rc::new(RefCell::new(WorkerGlobalState {
         interception_context,
         network_cancel,

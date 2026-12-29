@@ -447,6 +447,7 @@ where
             | NonTSPseudoClass::Active
             | NonTSPseudoClass::Hover
             | NonTSPseudoClass::Fullscreen
+            | NonTSPseudoClass::HasSlotted
             | NonTSPseudoClass::Autofill
             | NonTSPseudoClass::Open
             | NonTSPseudoClass::ServoNonZeroBorder
@@ -455,6 +456,7 @@ where
             | NonTSPseudoClass::MozMeterSubSubOptimum
             | NonTSPseudoClass::Modal
             | NonTSPseudoClass::Muted
+            | NonTSPseudoClass::VolumeLocked
             | NonTSPseudoClass::Paused
             | NonTSPseudoClass::Playing
             | NonTSPseudoClass::Seeking
@@ -469,6 +471,7 @@ where
             | NonTSPseudoClass::Optional
             | NonTSPseudoClass::ReadOnly
             | NonTSPseudoClass::ReadWrite
+            | NonTSPseudoClass::SearchTextCurrent
             | NonTSPseudoClass::PlaceholderShown
             | NonTSPseudoClass::ToolFormActive
             | NonTSPseudoClass::ToolSubmitActive

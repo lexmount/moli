@@ -474,7 +474,7 @@ where
                 )
             });
         let caret = nearest_fragment
-            .and_then(|fragment| text_fragment_caret(fragment, local_point.x))
+            .and_then(|fragment| text_fragment_caret(fragment, local_point))
             .map_or(
                 TextFragmentCaret {
                     offset: line_start as usize,
@@ -560,17 +560,12 @@ where
         };
         let local_to_viewport = self.local_to_viewport(entry.coordinate_space)?;
         let local_point = local_to_viewport.inverse()?.map_point(viewport_point);
-        let (caret, caret_x) = text_fragment_caret(fragment, local_point.x)?;
+        let (caret, rect) = text_fragment_caret(fragment, local_point)?;
         Some(LayoutCaretPosition {
             source: entry.source,
             utf16_offset: Some(caret.offset),
             at_source_start: caret.at_source_start,
-            rect: local_to_viewport.map_rect(LayoutRect::new(
-                caret_x,
-                fragment.rect.y,
-                0.0,
-                fragment.rect.height,
-            )),
+            rect: local_to_viewport.map_rect(rect),
             ancestor_boxes: self.ancestor_box_models(box_id),
         })
     }
@@ -733,34 +728,36 @@ fn distance_to_interval(value: f32, start: f32, end: f32) -> f32 {
     (value - value.clamp(start, end)).abs()
 }
 
-fn text_fragment_caret(fragment: &LayoutFragment, x: f32) -> Option<(TextFragmentCaret, f32)> {
+fn text_fragment_caret(
+    fragment: &LayoutFragment,
+    point: LayoutPoint,
+) -> Option<(TextFragmentCaret, LayoutRect)> {
     let LayoutFragmentKind::Text {
         source_utf16_range,
         rtl,
+        vertical,
         ..
     } = &fragment.kind
     else {
         return None;
     };
-    let on_left_half = x <= fragment.rect.x + fragment.rect.width * 0.5;
-    let at_source_start = on_left_half != *rtl;
+    let rect = fragment.rect.inline_axes(*vertical);
+    let inline = if *vertical { point.y } else { point.x };
+    let first_half = inline <= rect.x + rect.width * 0.5;
+    let at_source_start = first_half != *rtl;
     let offset = if at_source_start {
         source_utf16_range.start
     } else {
         source_utf16_range.end
     };
-    let caret_x = if on_left_half {
-        fragment.rect.x
-    } else {
-        fragment.rect.right()
-    };
+    let edge = if first_half { rect.x } else { rect.right() };
     Some((
         TextFragmentCaret {
             offset,
             source_start: source_utf16_range.start,
             at_source_start,
         },
-        caret_x,
+        LayoutRect::new(edge, rect.y, 0.0, rect.height).inline_axes(*vertical),
     ))
 }
 

@@ -568,6 +568,7 @@ impl PageScriptHost {
             ),
             next_image_decode_id: 1,
             pending_image_decode_requests: HashMap::new(),
+            crash_reports: HashMap::new(),
             retired_image_decode_requests: HashMap::new(),
             resource_timing_buffers: SharedResourceTimingBufferRegistry::new(),
             pending_font_face_loads: HashMap::new(),
@@ -632,6 +633,7 @@ impl PageScriptHost {
             form_past_named_items: HashMap::new(),
             constructing_form_data_forms: Vec::new(),
             active_form_submission_forms: Vec::new(),
+            active_dialog_request_closes: HashSet::new(),
             pending_form_submission_child_targets: HashMap::new(),
             active_image_submitter_coordinate: None,
             current_inline_script_stack: Vec::new(),
@@ -2032,6 +2034,14 @@ impl PageScriptHost {
         {
             self.active_form_submission_forms.remove(index);
         }
+    }
+
+    pub(crate) fn begin_dialog_request_close(&mut self, dialog: DomHandle) -> bool {
+        self.active_dialog_request_closes.insert(dialog)
+    }
+
+    pub(crate) fn end_dialog_request_close(&mut self, dialog: DomHandle) {
+        self.active_dialog_request_closes.remove(&dialog);
     }
 
     pub(crate) fn observers(&self, _access: &ObserverStoreAccessToken) -> &ObserverStore {

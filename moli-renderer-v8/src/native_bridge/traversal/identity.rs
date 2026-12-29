@@ -1,5 +1,5 @@
 use super::{NodeIteratorSnapshot, TreeWalkerSnapshot};
-use crate::native_bridge::{PageScriptHost, runtime_ptr_from_object};
+use crate::native_bridge::{PageScriptHost, wrapper_runtime_ptr};
 
 pub(super) struct TraversalSnapshot<S> {
     pub(super) runtime_ptr: *mut PageScriptHost,
@@ -42,7 +42,7 @@ pub(super) fn traversal_identity<'s>(
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(*mut PageScriptHost, u32)> {
     let object = moli_webapi_declare::web_api_object_target(scope, object)?;
-    let runtime_ptr = runtime_ptr_from_object(scope, object).ok()?;
+    let runtime_ptr = wrapper_runtime_ptr(scope, object).ok()?;
     let value = object.get_internal_field(scope, 1)?;
     let value = v8::Local::<v8::Value>::try_from(value).ok()?;
     let number = value.number_value(scope)?;

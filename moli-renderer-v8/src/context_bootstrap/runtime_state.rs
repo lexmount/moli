@@ -764,8 +764,16 @@ fn window_surface_slot_getter<'s>(
     };
     let receiver = callback_this_object(scope, &args);
     if let Some(mut value) = detached_fallback {
-        if slot == WINDOW_VIEWPORT_SLOT && value.is_undefined() {
-            match super::navigator_runtime::build_window_viewport(scope) {
+        if value.is_undefined() {
+            let surface = match slot {
+                WINDOW_SCREEN_SLOT => super::navigator_runtime::build_window_screen(scope),
+                WINDOW_VIEWPORT_SLOT => super::navigator_runtime::build_window_viewport(scope),
+                _ => {
+                    rv.set_undefined();
+                    return;
+                }
+            };
+            match surface {
                 Ok(object) => {
                     value = object.into();
                     let data = v8::Local::<v8::Array>::try_from(args.data())
@@ -1334,13 +1342,12 @@ fn document_parse_html_unsafe_callback<'s>(
             html
         }
     };
-    let Some(document) =
-        crate::dom_parser::parse_detached_html_document_from_source_with_declarative_shadow_roots(
-            scope,
-            url::Url::parse("about:blank").expect("static about:blank URL parses"),
-            &html,
-        )
-    else {
+    let Some(document) = crate::dom_parser::parse_detached_html_document_from_source(
+        scope,
+        url::Url::parse("about:blank").expect("static about:blank URL parses"),
+        &html,
+        true,
+    ) else {
         rv.set(v8::null(scope).into());
         return;
     };

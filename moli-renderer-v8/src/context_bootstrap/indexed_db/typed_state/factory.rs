@@ -4,7 +4,7 @@
 use super::*;
 use crate::context_bootstrap::storage_buckets::current_storage_bucket_service;
 use moli_indexeddb::sqlite::service::{
-    Command, CommandResult, DatabaseClient, DatabaseConnection, ServiceClient,
+    CommandResult, DatabaseClient, DatabaseConnection, ServiceClient,
 };
 use moli_indexeddb::{ConnectionRequestLease, VersionChangeBatch};
 use std::sync::Arc;
@@ -541,8 +541,10 @@ fn finish_wait<'s>(
         sql::submit_indexed_db_sql_completion_task(
             scope,
             request,
-            move |completion| {
-                client.submit(Command::DeleteDatabase, completion)?;
+            |completion| {
+                let state = payload.borrow();
+                let lease = state.lease.as_ref().expect("active factory request");
+                client.delete_database(lease, completion)?;
                 Ok(client)
             },
             move |scope, request, reply| {

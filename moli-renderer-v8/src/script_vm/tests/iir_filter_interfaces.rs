@@ -59,3 +59,26 @@ fn iir_keeps_each_channel_history_across_distinct_render_quanta() {
     .unwrap();
     assert_eq!(vm.eval("renderResult").unwrap(), "ok");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn iir_filter_offline_processing_and_automatic_pull() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://iir-processing.test/", &loader);
+    vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
+        .unwrap();
+    vm.eval(include_str!("iir_filter_rendering.js")).unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "typeof __nodeReplacementResults === 'object'",
+        "true",
+        "IIR renders should finish",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("JSON.stringify(__nodeReplacementResults.failures)")
+            .unwrap(),
+        "[]"
+    );
+}

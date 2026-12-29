@@ -58,7 +58,7 @@ pub fn new<'s>(
         }
         WebApiIntrinsicLookup::Unmanaged => {
             // Standalone hosts have no instance template to resolve.
-            let template = v8::ObjectTemplate::new(scope);
+            let template = moli_webapi_declare::web_api_object_template(scope, 1);
             install_indexed(template);
             let object = template
                 .new_instance(scope)

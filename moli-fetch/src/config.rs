@@ -64,6 +64,7 @@ pub struct FetchConfig {
     http_max_response_size: Option<usize>,
     block_private_networks: bool,
     block_cidrs: Vec<AnyIpCidr>,
+    allowed_private_hosts: Arc<[url::Host]>,
     local_file_policy: LocalFilePolicy,
     tls: CurlTlsConfig,
     web_bot_auth: Option<WebBotAuthSigner>,
@@ -431,6 +432,14 @@ impl FetchConfig {
         self.block_cidrs = block_cidrs;
     }
 
+    pub fn set_allowed_private_hosts(&mut self, hosts: Vec<url::Host>) {
+        self.allowed_private_hosts = hosts.into();
+    }
+
+    pub fn allowed_private_hosts(&self) -> &[url::Host] {
+        &self.allowed_private_hosts
+    }
+
     pub fn http_proxy(&self) -> Option<&str> {
         self.http_proxy.as_deref()
     }
@@ -525,6 +534,7 @@ impl FetchConfig {
 
     pub(crate) fn network_address_policy(&self) -> NetworkAddressPolicy {
         NetworkAddressPolicy::new(self.block_private_networks, self.block_cidrs.clone())
+            .with_allowed_private_hosts(self.allowed_private_hosts.clone())
     }
 }
 
@@ -554,6 +564,7 @@ impl Default for FetchConfig {
             http_max_response_size: None,
             block_private_networks: false,
             block_cidrs: Vec::new(),
+            allowed_private_hosts: Arc::default(),
             local_file_policy: LocalFilePolicy::default(),
             tls: CurlTlsConfig::default(),
             web_bot_auth: None,

@@ -2385,6 +2385,8 @@ pub(super) struct HtmlDialogElementPrototypeDeclaration {
     show_modal: (),
     #[webapi(method, length = 0, callback = dialog_close_callback)]
     close: (),
+    #[webapi(method, length = 0, callback = dialog_request_close_callback)]
+    request_close: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -2474,6 +2476,13 @@ pub(super) struct HtmlAreaElementReferrerPolicyPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLAreaElement, enumerable)]
 pub(super) struct HtmlAreaElementPrototypeDeclaration {
+    #[webapi(
+        accessor_property = "windowFeatures",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::AreaWindowFeatures
+    )]
+    window_features: (),
     #[webapi(
         accessor_property,
         getter = html_alt_getter_function,

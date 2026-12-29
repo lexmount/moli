@@ -65,7 +65,7 @@ fn css_variable_specified_values_preserve_cssom_shorthand_boundaries() {
     style.getPropertyValue('margin-top')
   ].join(',');
 
-  style.cssText = 'width: var(--x ()); expando: var(--prop); color: /* drop */ var(--prop)  /* keep */ var(--prop);';
+  style.cssText = 'width: var({--x} ()); expando: var(--prop); color: /* drop */ var(--prop)  /* keep */ var(--prop);';
   const validation = [
     style.getPropertyValue('width'),
     style.getPropertyValue('expando'),
@@ -98,7 +98,7 @@ fn css_variable_specified_values_preserve_cssom_shorthand_boundaries() {
 
     assert_eq!(
         result,
-        "margin: var(--prop);,var(--prop),|margin-right: ; margin-bottom: ; margin-left: ; margin-top: 10px;,,,10px|var(--prop),|,,var(--prop)  /* keep */ var(--prop),color: var(--prop)  /* keep */ var(--prop);|var(--open)|3px,1px,1px,1px"
+        "margin: var(--prop);,var(--prop),|margin-right: ; margin-bottom: ; margin-left: ; margin-top: 10px;,,,10px|var(--prop),|,,var(--prop)  /* keep */ var(--prop),color: var(--prop)  /* keep */ var(--prop);|var(--open|3px,1px,1px,1px"
     );
 }
 #[test]
@@ -171,7 +171,7 @@ fn custom_property_empty_values_and_escaped_names_in_cssom() {
 
     assert_eq!(
         result,
-        r#"""|""|""|" "|" "|" "|" "|" "|" "|"green"|"green"|"green"|""|"green"|"green"|""|"1,--blank,,important,--blank:  !important;"|"0,,""#
+        r#"" "|" "|" "|" "|" "|" "|" "|" "|" "|"green"|"green"|"green"|""|"green"|"green"|""|"1,--blank, ,important,--blank:  !important;"|"0,,""#
     );
 }
 #[test]
@@ -426,7 +426,7 @@ fn font_shorthand_uses_pdb_backing_across_cssom_surfaces() {
     'font-variant-numeric',
     'font-variant-east-asian',
     'font-weight',
-    'font-stretch',
+    'font-width',
     'font-size',
     'line-height',
     'font-family',

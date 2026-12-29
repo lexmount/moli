@@ -639,9 +639,17 @@ impl ScriptVm {
     ) -> Result<Option<RendererRuntimeRemoteObject>> {
         self.ensure_main_world()?;
         let detached_document = self.document_id_for_live_node_handle(handle).is_none();
-        let target = execution_context_id
-            .map(InspectorWindowDispatchTarget::ExecutionContext)
-            .unwrap_or(InspectorWindowDispatchTarget::DefaultTop);
+        // V8 binds the remote object to this context for subsequent
+        // Runtime.callFunctionOn calls. A child without a live realm must
+        // not accidentally produce a handle in the top frame.
+        let target = match execution_context_id
+            .map(Some)
+            .or_else(|| self.child_execution_context_id_for_live_dom_handle(handle))
+        {
+            Some(Some(id)) => InspectorWindowDispatchTarget::ExecutionContext(id),
+            Some(None) => return Ok(None),
+            None => InspectorWindowDispatchTarget::DefaultTop,
+        };
         let Some(owner) = self.inspector_window_dispatch_scope_for_target(target) else {
             return Ok(None);
         };

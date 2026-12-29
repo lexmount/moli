@@ -24,7 +24,7 @@ pub(crate) fn resolve_browser_context_ids(
                 .collect::<Vec<_>>();
             if default_context_ids.is_empty() {
                 let id = conn.default_browser_context_id().to_owned();
-                conn.insert_browser_context(conn.new_browser_context(id.clone()));
+                conn.create_default_browser_context(id.clone())?;
                 default_context_ids.push(id);
             }
             resolved.extend(default_context_ids);

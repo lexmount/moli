@@ -31,7 +31,7 @@ fn gamepad_events_preserve_native_payload_identity_and_registered_proxy_brands()
         ] {
             let prototype =
                 crate::context_bootstrap::ensure_intrinsic_interface_prototype(scope, interface)?;
-            let object = v8::Object::new(scope);
+            let object = moli_webapi_declare::web_api_object(scope);
             assert_eq!(object.set_prototype(scope, prototype.into()), Some(true));
             moli_webapi_declare::initialize_web_api_object(scope, object, interface).unwrap();
             assert_eq!(

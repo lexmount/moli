@@ -35,7 +35,7 @@ pub(in crate::native_bridge::collections) fn live_collection_descriptor_from_obj
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
 ) -> std::result::Result<(*mut PageScriptHost, Rc<LiveCollectionDescriptor>), String> {
-    let runtime_ptr = runtime_ptr_from_object(scope, object)?;
+    let runtime_ptr = wrapper_runtime_ptr(scope, object)?;
     let collection_id = object_collection_id(scope, object)?;
     let descriptor = unsafe { &mut *runtime_ptr }
         .native_bridge_mut()
@@ -65,7 +65,7 @@ pub(super) fn read_static_node_list<'s, R>(
 ) -> Option<(*mut PageScriptHost, R)> {
     let payload = object.get_internal_field(scope, builders::STATIC_NODE_LIST_PAYLOAD_FIELD)?;
     let id = v8::Local::<v8::Uint32>::try_from(payload).ok()?.value();
-    let runtime = runtime_ptr_from_object(scope, object).ok()?;
+    let runtime = wrapper_runtime_ptr(scope, object).ok()?;
     let result = match static_node_list_length(scope, object) {
         0 => inline(&[]),
         1 => inline(&[DomHandle::new(id as usize)]),
