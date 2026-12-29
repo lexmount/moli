@@ -336,7 +336,7 @@ impl CallbackExecutionEnvironment {
                     // `close()` stops future task delivery, but synchronous
                     // APIs and already queued V8 microtasks may still run.
                     // API/task owners enforce their own closing policy.
-                    && !scope.is_execution_terminating()
+                    && !moli_v8_util::js::is_stopping(scope)
             }
             _ => false,
         }

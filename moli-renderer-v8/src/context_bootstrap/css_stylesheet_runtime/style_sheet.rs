@@ -757,7 +757,7 @@ pub(crate) fn rejected_css_style_sheet_not_allowed_promise<'s>(
         "NotAllowedError",
         "Cannot replace rules on a non-constructed CSSStyleSheet.",
     );
-    let _ = resolver.reject(scope, reason);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
     Some(promise.into())
 }
 

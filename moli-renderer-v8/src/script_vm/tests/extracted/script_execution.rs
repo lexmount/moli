@@ -129,6 +129,28 @@ fn script_turn_watchdog_terminates_runaway_script_and_recovers_isolate() {
         "2"
     );
 }
+// Inspect the plain test array without evaluating a new script in a
+// permanently stopped Window. Peer execution is covered by page_target_tests.
+fn closed_page_effects(vm: &mut ScriptVm) -> Vec<String> {
+    vm.with_current_main_world_scope(|scope, _| {
+        assert!(moli_v8_util::js::is_stopping(scope));
+        let global = scope.get_current_context().global(scope);
+        let key = v8::String::new(scope, "effects").unwrap();
+        let effects =
+            v8::Local::<v8::Array>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+        Ok((0..effects.length())
+            .map(|index| {
+                effects
+                    .get_index(scope, index)
+                    .unwrap()
+                    .to_rust_string_lossy(scope)
+            })
+            .collect())
+    })
+    .unwrap()
+    .unwrap()
+}
+
 #[test]
 fn page_close_during_callback_lookup_skips_event_reporting_and_recovers_isolate() {
     let mut vm = new_parsed_test_vm("https://example.test/", "<!doctype html><body></body>");
@@ -153,7 +175,7 @@ fn page_close_during_callback_lookup_skips_event_reporting_and_recovers_isolate(
     .expect("page close must not become a callback error");
     closer.join().unwrap();
     assert!(started.elapsed() < std::time::Duration::from_secs(4));
-    assert_eq!(vm.eval("JSON.stringify(effects)").unwrap(), "[]");
+    assert!(closed_page_effects(&mut vm).is_empty());
 }
 
 #[test]
@@ -183,7 +205,7 @@ fn page_close_during_writable_controller_setup_skips_start_and_recovers_isolate(
     .unwrap();
     closer.join().unwrap();
     assert!(started.elapsed() < std::time::Duration::from_secs(4));
-    assert_eq!(vm.eval("JSON.stringify(effects)").unwrap(), r#"["lookup"]"#);
+    assert_eq!(closed_page_effects(&mut vm), ["lookup"]);
 }
 
 #[test]
@@ -297,11 +319,13 @@ fn page_close_terminates_runaway_stream_loops_and_leaves_isolate_usable() {
             started.elapsed() < std::time::Duration::from_secs(4),
             "page close should terminate the stream loop promptly"
         );
-        assert_eq!(
-            vm.eval("String(6 * 7)")
-                .expect("the isolate must remain usable after the closed turn"),
-            "42"
-        );
+        vm.with_current_main_world_scope(|scope, _| {
+            assert!(!scope.is_execution_terminating());
+            assert!(moli_v8_util::js::is_stopping(scope));
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
     }
 }
 #[cfg(feature = "devtools")]
@@ -509,4 +533,74 @@ async fn dynamic_import_validation_rejects_before_the_next_task_in_each_window()
             .take_next_native_dynamic_module_import()
             .is_none()
     );
+}
+
+#[test]
+fn lifecycle_timeout_stops_the_batch_before_consuming_the_next_once_listener() {
+    let _timeout = crate::v8_execution_watchdog::V8ExecutionWatchdog::override_timeout_for_test(
+        crate::v8_execution_watchdog::V8ExecutionWatchdogKind::LifecycleEvent,
+        std::time::Duration::from_millis(150),
+    );
+    let mut vm = new_parsed_test_vm("https://example.test/", "<!doctype html><body>");
+    vm.exec(
+        r#"
+        globalThis.calls = [];
+        document.addEventListener("DOMContentLoaded", () => {
+            calls.push("first");
+            const end = Date.now() + 3000;
+            while (Date.now() < end) {}
+        }, {once:true});
+        document.addEventListener("DOMContentLoaded", () => calls.push("second"), {once:true});
+    "#,
+        None,
+    )
+    .unwrap();
+    let error = vm
+        .dispatch_document_lifecycle_event_body("DOMContentLoaded")
+        .unwrap_err();
+    assert!(error.to_string().contains("exceeded"), "{error}");
+    assert_eq!(vm.eval("calls.join()").unwrap(), "first");
+    assert_eq!(
+        vm.eval("document.dispatchEvent(new Event('DOMContentLoaded')); calls.join()")
+            .unwrap(),
+        "first,second"
+    );
+}
+
+#[test]
+fn window_load_and_pageshow_observe_the_lifecycle_timeout() {
+    use crate::v8_execution_watchdog::{V8ExecutionWatchdog, V8ExecutionWatchdogKind};
+    let _timeout = V8ExecutionWatchdog::override_timeout_for_test(
+        V8ExecutionWatchdogKind::LifecycleEvent,
+        std::time::Duration::from_millis(150),
+    );
+    let mut vm = new_parsed_test_vm("https://example.test/", "<!doctype html><body>");
+    vm.exec(
+        r#"
+        globalThis.calls = [];
+        for (const name of ['load', 'pageshow']) {
+            window.addEventListener(name, () => {
+                calls.push(name);
+                const end = Date.now() + 3000;
+                while (Date.now() < end) {}
+            }, {once:true});
+            window.addEventListener(name, () => calls.push('late'), {once:true});
+        }
+    "#,
+        None,
+    )
+    .unwrap();
+    assert!(
+        vm.dispatch_window_load_event_body()
+            .unwrap_err()
+            .to_string()
+            .contains("exceeded")
+    );
+    assert!(
+        vm.dispatch_window_pageshow_event_body()
+            .unwrap_err()
+            .to_string()
+            .contains("exceeded")
+    );
+    assert_eq!(vm.eval("calls.join()").unwrap(), "load,pageshow");
 }

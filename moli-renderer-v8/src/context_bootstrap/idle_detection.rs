@@ -232,7 +232,7 @@ fn idle_detector_start_callback<'s>(
         let reason = signal
             .reason(scope)
             .unwrap_or_else(|| crate::native_bridge::abort::abort_error_value(scope));
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         return;
     }
 
@@ -302,7 +302,7 @@ fn idle_detector_start_callback<'s>(
         IDLE_DETECTOR_STARTED_SLOT,
         v8::Boolean::new(scope, true).into(),
     );
-    let _ = resolver.resolve(scope, v8::undefined(scope).into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
     update_idle_detector(scope, detector, state, true);
 }
 
@@ -399,7 +399,7 @@ fn idle_detector_request_permission_callback<'s>(
     let value = v8_string(scope, state)
         .map(|value| value.into())
         .unwrap_or_else(|| v8str(scope, "denied").into());
-    let _ = resolver.resolve(scope, value);
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
     rv.set(resolver.get_promise(scope).into());
 }
 
@@ -535,5 +535,5 @@ fn reject_dom_exception<'s>(
     message: &str,
 ) {
     let error = crate::context_bootstrap::new_dom_exception_value(scope, message, name);
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }

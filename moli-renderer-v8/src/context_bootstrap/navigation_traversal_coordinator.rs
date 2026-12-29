@@ -242,7 +242,7 @@ pub(super) fn execute<'s>(
             }
             return;
         };
-        let _ = resolver.resolve(scope, value);
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
         let fulfilled = v8::Function::builder(precommit_fulfilled)
             .data(data.into())
             .build(scope)

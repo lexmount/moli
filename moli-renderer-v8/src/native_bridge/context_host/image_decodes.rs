@@ -40,7 +40,7 @@ pub(in crate::native_bridge) fn reject_image_decode(
         "The source image cannot be decoded.",
         "EncodingError",
     );
-    resolver.reject(scope, exception) == Some(true)
+    moli_v8_util::js::pending::reject(scope, resolver, exception) == Ok(true)
 }
 
 impl PendingImageDecodeRequest {
@@ -402,7 +402,8 @@ impl PageScriptHost {
         let resolver = v8::Local::new(scope, &request.resolver);
         let settled = match completion {
             ImageDecodeCompletion::Resolve => {
-                resolver.resolve(scope, v8::undefined(scope).into()) == Some(true)
+                moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into())
+                    == Ok(true)
             }
             ImageDecodeCompletion::Reject => reject_image_decode(scope, resolver),
         };

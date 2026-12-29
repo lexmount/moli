@@ -114,8 +114,8 @@ pub(super) fn navigation_rejected_value_result<'s>(
     };
     let committed = committed_resolver.get_promise(scope);
     let finished = finished_resolver.get_promise(scope);
-    let _ = committed_resolver.reject(scope, rejected_value);
-    let _ = finished_resolver.reject(scope, rejected_value);
+    let _ = moli_v8_util::js::pending::reject(scope, committed_resolver, rejected_value);
+    let _ = moli_v8_util::js::pending::reject(scope, finished_resolver, rejected_value);
     suppress_unhandled_rejection(scope, finished);
     navigation_result_object(scope, committed, finished)
 }
@@ -487,8 +487,8 @@ pub(super) fn navigation_immediate_result_with_value<'s>(
     };
     let committed = committed_resolver.get_promise(scope);
     let finished = finished_resolver.get_promise(scope);
-    let _ = committed_resolver.resolve(scope, resolved_value);
-    let _ = finished_resolver.resolve(scope, resolved_value);
+    let _ = moli_v8_util::js::pending::resolve(scope, committed_resolver, resolved_value);
+    let _ = moli_v8_util::js::pending::resolve(scope, finished_resolver, resolved_value);
     navigation_result_object(scope, committed, finished)
 }
 

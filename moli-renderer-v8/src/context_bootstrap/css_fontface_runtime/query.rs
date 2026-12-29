@@ -89,6 +89,6 @@ pub(super) fn make_rejected_dom_exception_promise<'s>(
 ) -> v8::Local<'s, v8::Promise> {
     let resolver = v8::PromiseResolver::new(scope).expect("resolver");
     let exception = crate::context_bootstrap::new_dom_exception_value(scope, message, name);
-    let _ = resolver.reject(scope, exception);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
     resolver.get_promise(scope)
 }

@@ -213,7 +213,7 @@ fn finish_cached_document_import<'s>(
     let (request, target) = reaction.into_parts();
     let resolver = v8::Local::new(scope, request.resolver());
     let module = v8::Local::new(scope, target.module());
-    let _ = resolver.resolve(scope, module.get_module_namespace());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, module.get_module_namespace());
 }
 
 fn queue_source_phase_dynamic_import<'s>(
@@ -338,7 +338,7 @@ fn reject_dynamic_import<'s>(
     let exception = v8_string(scope, message)
         .map(|message| v8::Exception::type_error(scope, message))
         .unwrap_or_else(|| v8::undefined(scope).into());
-    let _ = resolver.reject(scope, exception);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
 }
 
 fn reject_unsupported_dynamic_import_phase<'s>(
@@ -350,7 +350,7 @@ fn reject_unsupported_dynamic_import_phase<'s>(
     let exception = v8_string(scope, message)
         .map(|message| v8::Exception::syntax_error(scope, message))
         .unwrap_or_else(|| v8::undefined(scope).into());
-    let _ = resolver.reject(scope, exception);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
     Some(promise)
 }
 

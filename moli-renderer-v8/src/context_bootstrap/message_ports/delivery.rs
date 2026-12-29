@@ -36,7 +36,7 @@ pub(crate) fn dispatch_one_message_port_event_for_port(
     task: Option<MessagePortTask>,
     callback_errors: Option<&mut Vec<V8ExceptionReport>>,
 ) -> MessagePortDeliveryRunResult {
-    if scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope) {
+    if moli_v8_util::js::is_stopping(scope) || crate::worker::worker_termination_requested(scope) {
         return MessagePortDeliveryRunResult::Idle;
     }
     let Some(target) = message_port_dispatch_target(scope, port_id) else {

@@ -134,15 +134,15 @@ pub(crate) fn window_create_image_bitmap_callback<'s>(
     };
     rv.set(resolver.get_promise(scope).into());
     if image_bitmap {
-        match moli_webapi::image_bitmap::snapshot_image_bitmap(scope, source) {
-            Some(bitmap) => resolver.resolve(scope, bitmap.into()),
+        let _ = match moli_webapi::image_bitmap::snapshot_image_bitmap(scope, source) {
+            Some(bitmap) => moli_v8_util::js::pending::resolve(scope, resolver, bitmap.into()),
             None => {
                 let error = new_dom_exception_value(
                     scope,
                     "The source ImageBitmap is closed.",
                     "InvalidStateError",
                 );
-                resolver.reject(scope, error)
+                moli_v8_util::js::pending::reject(scope, resolver, error)
             }
         };
         return;
@@ -157,7 +157,7 @@ pub(crate) fn window_create_image_bitmap_callback<'s>(
             "Failed to execute 'createImageBitmap' on 'Window': The ImageBitmap could not be allocated.",
             "InvalidStateError",
         );
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         return;
     }
 
@@ -194,9 +194,9 @@ pub(crate) fn window_create_image_bitmap_callback<'s>(
             })
         })
     };
-    match result {
-        Ok(bitmap) => resolver.resolve(scope, bitmap.into()),
-        Err(error) => resolver.reject(scope, error),
+    let _ = match result {
+        Ok(bitmap) => moli_v8_util::js::pending::resolve(scope, resolver, bitmap.into()),
+        Err(error) => moli_v8_util::js::pending::reject(scope, resolver, error),
     };
 }
 
@@ -256,13 +256,13 @@ pub(in crate::context_bootstrap) fn settle_blob_bitmap<'s>(
     if let Some(image) = image
         && let Some(bitmap) = bitmap_from_rgba(scope, image.rgba, image.width, image.height)
     {
-        let _ = resolver.resolve(scope, bitmap.into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, bitmap.into());
     } else {
         let error = new_dom_exception_value(
             scope,
             "The source image could not be decoded.",
             "InvalidStateError",
         );
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
     }
 }

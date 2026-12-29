@@ -621,6 +621,30 @@ pub(crate) struct NativeDynamicModuleEvaluation {
     promise: Option<v8::Global<v8::Promise>>,
 }
 
+/// A synchronous interruption cannot be represented by an absent promise:
+/// that is the successful terminal state for a module without top-level await.
+enum CompiledModuleEvaluation {
+    Fulfilled,
+    Pending(v8::Global<v8::Promise>),
+    Interrupted(ModuleLoadError),
+}
+
+impl CompiledModuleEvaluation {
+    fn into_promise(
+        self,
+        interrupted: impl FnOnce(ModuleLoadError),
+    ) -> std::result::Result<Option<v8::Global<v8::Promise>>, ModuleLoadError> {
+        match self {
+            Self::Fulfilled => Ok(None),
+            Self::Pending(promise) => Ok(Some(promise)),
+            Self::Interrupted(error) => {
+                interrupted(error.clone());
+                Err(error)
+            }
+        }
+    }
+}
+
 struct NativeModuleEvaluationResult {
     module: v8::Global<v8::Module>,
     promise: Option<v8::Global<v8::Promise>>,

@@ -660,12 +660,7 @@ fn schedule_writable_sink_write_queue_continuation<'s>(
         ContinuationPlan::Schedule(next) => next,
     };
     set_writable_queue_pump_state(scope, stream, next.stored());
-    let data = v8::Array::new(scope, 1);
-    let _ = data.set_index(
-        scope,
-        WRITABLE_QUEUE_CONTINUATION_STREAM_INDEX,
-        stream.into(),
-    );
+    let data = v8::Array::new_with_elements(scope, &[stream.into()]);
     let Ok(callback) = build_required_stream_callback(
         scope,
         v8::Function::builder(writable_sink_write_queue_continuation_callback).data(data.into()),
@@ -773,19 +768,28 @@ fn process_transform_writable_queue_inner<'s>(
         .get_index(scope, TRANSFORM_PENDING_WRITE_PROMISE_INDEX)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
     set_pending_transform_write_kind(scope, entry, pending_write_kind_name(running).unwrap());
-    let result = if is_close {
-        set_transform_close_in_flight(scope, writable, true);
-        perform_transform_stream_close(scope, writable, readable)
-    } else {
-        perform_transform_stream_write(scope, writable, readable, chunk, None)
-    };
-    let Ok(result) = result else {
-        return;
-    };
-    let Ok(promise) = normalize_stream_algorithm_result(scope, result) else {
-        return;
-    };
-    attach_pending_transform_write_continuation(scope, writable, pending, promise);
+    // After claiming the queue head, every catchable failure must settle it,
+    // including failures during promise adoption and reaction installation.
+    let installation = js::capture_pending(
+        scope,
+        |scope| {
+            let result = if is_close {
+                set_transform_close_in_flight(scope, writable, true);
+                perform_transform_stream_close(scope, writable, readable)
+            } else {
+                perform_transform_stream_write(scope, writable, readable, chunk, None)
+            }?;
+            let promise = normalize_stream_algorithm_result(scope, result)?;
+            attach_pending_transform_write_continuation(scope, writable, pending, promise)
+        },
+        "TransformStream could not start its queued operation",
+    );
+    if let Ok(Err(error)) = js::catch(installation) {
+        if is_close {
+            set_transform_close_in_flight(scope, writable, false);
+        }
+        reject_running_transform_write(scope, writable, pending, error);
+    }
 }
 
 fn schedule_transform_writable_queue_continuation<'s>(
@@ -799,12 +803,7 @@ fn schedule_transform_writable_queue_continuation<'s>(
         ContinuationPlan::Schedule(next) => next,
     };
     set_writable_queue_pump_state(scope, writable, next.stored());
-    let data = v8::Array::new(scope, 1);
-    let _ = data.set_index(
-        scope,
-        WRITABLE_QUEUE_CONTINUATION_STREAM_INDEX,
-        writable.into(),
-    );
+    let data = v8::Array::new_with_elements(scope, &[writable.into()]);
     let Ok(callback) = build_required_stream_callback(
         scope,
         v8::Function::builder(transform_writable_queue_continuation_callback).data(data.into()),
@@ -1178,10 +1177,10 @@ fn perform_transform_stream_write_in_relevant_realm<'s>(
         }
         TransformWriteAlgorithm::Identity => {}
     }
-    let cloned = js::capture(scope, |scope| structured_clone_value(scope, chunk));
-    let value = js::forward(scope, cloned)?.unwrap_or(chunk);
+    // The default transform enqueues the very same JS value. Serialization
+    // belongs to the transfer channel and would run unrelated author getters.
     match js::catch(enqueue_transform_readable_chunk(
-        scope, stream, readable, value,
+        scope, stream, readable, chunk,
     ))? {
         Ok(()) => Ok(None),
         Err(error) => Ok(rejected_promise_value(scope, error)),
@@ -1332,13 +1331,14 @@ fn enqueue_pending_transform_write<'s>(
     let Some(queue) = pending_transform_write_queue(scope, stream) else {
         return;
     };
-    let entry = v8::Array::new(scope, 4);
-    let _ = entry.set_index(scope, TRANSFORM_PENDING_WRITE_CHUNK_INDEX, chunk);
-    let _ = entry.set_index(scope, TRANSFORM_PENDING_WRITE_PROMISE_INDEX, pending.into());
-    let _ = entry.set_index(
+    let entry = v8::Array::new_with_elements(
         scope,
-        TRANSFORM_PENDING_WRITE_SIZE_INDEX,
-        v8::Number::new(scope, size).into(),
+        &[
+            chunk,
+            pending.into(),
+            v8::undefined(scope).into(),
+            v8::Number::new(scope, size).into(),
+        ],
     );
     let _ = queue.set_index(scope, queue.length(), entry.into());
 }
@@ -1351,16 +1351,15 @@ fn enqueue_pending_transform_close<'s>(
     let Some(queue) = pending_transform_write_queue(scope, stream) else {
         return;
     };
-    let entry = v8::Array::new(scope, 4);
-    let _ = entry.set_index(
+    let entry = v8::Array::new_with_elements(
         scope,
-        TRANSFORM_PENDING_WRITE_CHUNK_INDEX,
-        v8::undefined(scope).into(),
+        &[
+            v8::undefined(scope).into(),
+            pending.into(),
+            moli_v8_util::v8str(scope, TRANSFORM_PENDING_WRITE_CLOSE_KIND).into(),
+            v8::undefined(scope).into(),
+        ],
     );
-    let _ = entry.set_index(scope, TRANSFORM_PENDING_WRITE_PROMISE_INDEX, pending.into());
-    if let Some(kind) = v8_string(scope, TRANSFORM_PENDING_WRITE_CLOSE_KIND) {
-        let _ = entry.set_index(scope, TRANSFORM_PENDING_WRITE_KIND_INDEX, kind.into());
-    }
     let _ = queue.set_index(scope, queue.length(), entry.into());
     let strategy = stream_slot_array(scope, stream, WRITABLE_STREAM_STRATEGY_SLOT)
         .expect("an initialized writable stream must retain strategy storage");
@@ -1381,16 +1380,14 @@ fn enqueue_pending_writable_sink_write<'s>(
     let Some(queue) = pending_transform_write_queue(scope, stream) else {
         return;
     };
-    let entry = v8::Array::new(scope, 4);
-    let _ = entry.set_index(scope, TRANSFORM_PENDING_WRITE_CHUNK_INDEX, chunk);
-    let _ = entry.set_index(scope, TRANSFORM_PENDING_WRITE_PROMISE_INDEX, pending.into());
-    if let Some(kind) = v8_string(scope, TRANSFORM_PENDING_WRITE_SINK_KIND) {
-        let _ = entry.set_index(scope, TRANSFORM_PENDING_WRITE_KIND_INDEX, kind.into());
-    }
-    let _ = entry.set_index(
+    let entry = v8::Array::new_with_elements(
         scope,
-        TRANSFORM_PENDING_WRITE_SIZE_INDEX,
-        v8::Number::new(scope, size).into(),
+        &[
+            chunk,
+            pending.into(),
+            moli_v8_util::v8str(scope, TRANSFORM_PENDING_WRITE_SINK_KIND).into(),
+            v8::Number::new(scope, size).into(),
+        ],
     );
     let _ = queue.set_index(scope, queue.length(), entry.into());
 }
@@ -1433,7 +1430,7 @@ fn dequeue_pending_transform_write<'s>(
         QueueRemainderPlan::Reset => {
             if let Some(strategy) = stream_slot_array(scope, stream, WRITABLE_STREAM_STRATEGY_SLOT)
             {
-                let empty = v8::Array::new(scope, 0);
+                let empty = new_pending_write_queue(scope);
                 let _ = strategy.set_index(
                     scope,
                     WRITABLE_STREAM_STRATEGY_PENDING_WRITES_INDEX,
@@ -1483,9 +1480,9 @@ fn attach_pending_transform_write_continuation<'s>(
     writable: v8::Local<'s, v8::Object>,
     pending: Option<v8::Local<'s, v8::Object>>,
     promise: v8::Local<'s, v8::Promise>,
-) {
+) -> js::PendingResult<()> {
     let data = pending_transform_write_continuation_data(scope, writable, pending);
-    let _ = publish_required_stream_promise_reactions(
+    publish_required_stream_promise_reactions(
         scope,
         promise,
         v8::Function::builder(pending_transform_write_fulfilled_callback).data(data.into()),
@@ -1493,7 +1490,8 @@ fn attach_pending_transform_write_continuation<'s>(
         v8::Function::builder(pending_transform_write_rejected_callback).data(data.into()),
         "pending transform write rejection",
         "pending transform write",
-    );
+    )
+    .map(|_| ())
 }
 
 fn pending_transform_write_continuation_data<'s>(
@@ -1501,13 +1499,10 @@ fn pending_transform_write_continuation_data<'s>(
     writable: v8::Local<'s, v8::Object>,
     pending: Option<v8::Local<'s, v8::Object>>,
 ) -> v8::Local<'s, v8::Array> {
-    let data = v8::Array::new(scope, 2);
-    let _ = data.set_index(scope, 0, writable.into());
     let pending_value = pending
         .map(|pending| pending.into())
         .unwrap_or_else(|| v8::undefined(scope).into());
-    let _ = data.set_index(scope, 1, pending_value);
-    data
+    v8::Array::new_with_elements(scope, &[writable.into(), pending_value])
 }
 
 fn pending_transform_write_continuation_parts<'s>(
@@ -1555,6 +1550,16 @@ fn pending_transform_write_rejected_callback<'s>(
         rv.set_undefined();
         return;
     };
+    reject_running_transform_write(scope, writable, pending, args.get(0));
+    rv.set_undefined();
+}
+
+fn reject_running_transform_write<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    writable: v8::Local<'s, v8::Object>,
+    pending: Option<v8::Local<'s, v8::Object>>,
+    reason: v8::Local<'s, v8::Value>,
+) {
     if let Some(entry) = dequeue_pending_transform_write(scope, writable) {
         finish_pending_transform_write(scope, writable, entry, WriteCompletion::Rejected);
     }
@@ -1568,10 +1573,10 @@ fn pending_transform_write_rejected_callback<'s>(
         else {
             unreachable!("a rejected transform write must produce a rejection plan")
         };
-        apply_transform_error_plan(scope, writable, readable, args.get(0), error)
+        apply_transform_error_plan(scope, writable, readable, reason, error)
     } else {
-        deal_with_writable_stream_rejection(scope, writable, args.get(0));
-        args.get(0)
+        deal_with_writable_stream_rejection(scope, writable, reason);
+        reason
     };
     // If another terminal path started erroring while the transform callback
     // was in flight, removing the running entry above releases its final
@@ -1581,7 +1586,6 @@ fn pending_transform_write_rejected_callback<'s>(
         reject_pending_read(scope, pending, error);
     }
     schedule_writable_pipe_owner_drain(scope, writable);
-    rv.set_undefined();
 }
 
 fn reject_pending_transform_writes<'s>(
@@ -1616,7 +1620,7 @@ fn reject_pending_transform_writes<'s>(
         reject_pending_read(scope, pending, reason);
     }
     if let Some(strategy) = stream_slot_array(scope, stream, WRITABLE_STREAM_STRATEGY_SLOT) {
-        let empty = v8::Array::new(scope, 0);
+        let empty = new_pending_write_queue(scope);
         let _ = strategy.set_index(
             scope,
             WRITABLE_STREAM_STRATEGY_PENDING_WRITES_INDEX,
@@ -2228,10 +2232,7 @@ fn transform_promise_reaction_data<'s>(
     writable: v8::Local<'s, v8::Object>,
     readable: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Array> {
-    let data = v8::Array::new(scope, 2);
-    let _ = data.set_index(scope, 0, writable.into());
-    let _ = data.set_index(scope, 1, readable.into());
-    data
+    v8::Array::new_with_elements(scope, &[writable.into(), readable.into()])
 }
 
 fn transform_promise_reaction_streams<'s>(
@@ -2788,9 +2789,7 @@ fn run_writable_stream_abort_algorithm<'s>(
 
     let promise = v8::Local::<v8::Promise>::try_from(result)
         .expect("a normalized writable abort result must be a promise");
-    let data = v8::Array::new(scope, 2);
-    let _ = data.set_index(scope, 0, stream.into());
-    let _ = data.set_index(scope, 1, residence.into());
+    let data = v8::Array::new_with_elements(scope, &[stream.into(), residence.into()]);
     let _ = publish_required_stream_promise_reactions(
         scope,
         promise,
@@ -2928,18 +2927,14 @@ fn store_writable_stream_pending_abort<'s>(
     reason: v8::Local<'s, v8::Value>,
     was_already_erroring: bool,
 ) {
-    let record = v8::Array::new(scope, 4);
-    let _ = record.set_index(scope, WRITABLE_PENDING_ABORT_PROMISE_INDEX, promise.into());
-    let _ = record.set_index(
+    let record = v8::Array::new_with_elements(
         scope,
-        WRITABLE_PENDING_ABORT_RESIDENCE_INDEX,
-        residence.into(),
-    );
-    let _ = record.set_index(scope, WRITABLE_PENDING_ABORT_REASON_INDEX, reason);
-    let _ = record.set_index(
-        scope,
-        WRITABLE_PENDING_ABORT_ALREADY_ERRORING_INDEX,
-        v8::Boolean::new(scope, was_already_erroring).into(),
+        &[
+            promise.into(),
+            residence.into(),
+            reason,
+            v8::Boolean::new(scope, was_already_erroring).into(),
+        ],
     );
     let strategy = stream_slot_array(scope, stream, WRITABLE_STREAM_STRATEGY_SLOT)
         .expect("an initialized writable stream must retain strategy storage");

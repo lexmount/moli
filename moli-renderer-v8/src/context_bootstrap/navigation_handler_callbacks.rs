@@ -265,7 +265,8 @@ fn resolved_navigation_handler_promise<'s>(
 ) -> Option<v8::Local<'s, v8::Value>> {
     let resolver = v8::PromiseResolver::new(scope)?;
     let promise = resolver.get_promise(scope);
-    (resolver.resolve(scope, v8::undefined(scope).into()) == Some(true)).then_some(promise.into())
+    (js::pending::resolve(scope, resolver, v8::undefined(scope).into()) == Ok(true))
+        .then_some(promise.into())
 }
 
 fn combined_navigation_handler_result<'s>(

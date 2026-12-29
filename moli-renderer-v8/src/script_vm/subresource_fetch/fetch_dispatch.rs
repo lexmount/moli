@@ -806,7 +806,7 @@ impl ScriptVm {
                                     status_text,
                                 );
                             }
-                            resolver.resolve(scope, response_obj.into());
+                            let _ = moli_v8_util::js::pending::resolve(scope, resolver, response_obj.into());
                         }
                         PendingSubresourceContinuation::Xhr { xhr, initiator_url, .. } => {
                             crate::context_bootstrap::record_resource_performance_entry(
@@ -1035,7 +1035,7 @@ impl ScriptVm {
                             let exception = v8_string(scope, &error_text)
                                 .map(|message| v8::Exception::type_error(scope, message))
                                 .unwrap_or_else(|| v8::undefined(scope).into());
-                            resolver.reject(scope, exception);
+                            let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
                         }
                         PendingSubresourceContinuation::Xhr { xhr, .. } => {
                             let xhr = v8::Local::new(scope, &xhr);

@@ -615,17 +615,12 @@ impl<'s> WebIdlConverter<'s> for v8::Local<'s, v8::Promise> {
     ) -> Result<Self, WebIdlError> {
         // Web IDL creates a fresh intrinsic capability even for native Promises.
         // Resolving it with the input must observe its `then` normally.
-        let resolver = v8::PromiseResolver::new(scope)
-            .ok_or_else(|| WebIdlError::new(context, WebIdlErrorKind::CannotConvert("Promise")))?;
-        let promise = resolver.get_promise(scope);
-        if resolver.resolve(scope, value) == Some(true) {
-            Ok(promise)
-        } else {
-            Err(WebIdlError::new(
-                context,
-                WebIdlErrorKind::CannotConvert("Promise"),
-            ))
-        }
+        let result = js::capture_pending(
+            scope,
+            |scope| js::pending::new_promise(scope, Ok(value)),
+            "Could not convert value to a Promise",
+        );
+        convert_js_result(scope, context, result)
     }
 }
 

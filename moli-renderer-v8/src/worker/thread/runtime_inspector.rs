@@ -43,7 +43,7 @@ use super::dispatch::perform_worker_microtask_checkpoint_and_report_pending_prom
 /// checkpoint.
 #[cfg(feature = "devtools")]
 pub(super) fn finish_worker_inspector_dispatch(scope: &mut v8::PinScope<'_, '_>) {
-    if scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope) {
+    if moli_v8_util::js::is_stopping(scope) || crate::worker::worker_termination_requested(scope) {
         return;
     }
     perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);

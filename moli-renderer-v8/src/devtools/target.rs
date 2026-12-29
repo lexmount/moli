@@ -260,6 +260,12 @@ impl RendererDevToolsTargetHandle {
         requested
     }
 
+    pub(crate) fn bind_document_waits(&self, cancel: impl FnOnce() + Send + 'static) {
+        if let Some(page) = &self.shared.page_close {
+            page.bind_document_waits(cancel);
+        }
+    }
+
     pub(crate) fn page_close_requested(&self) -> bool {
         self.shared
             .page_close

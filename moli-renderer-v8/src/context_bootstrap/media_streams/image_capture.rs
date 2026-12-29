@@ -92,7 +92,7 @@ fn resolve<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     if let Some(resolver) = v8::PromiseResolver::new(scope) {
-        let _ = resolver.resolve(scope, value.into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, value.into());
         rv.set(resolver.get_promise(scope).into());
     }
 }
@@ -198,7 +198,7 @@ pub(super) fn frame_ready<'s>(
     release_pending(scope, resolver);
     // Resolve with a primitive so drawing cannot synchronously invoke an
     // author's then getter. The promise reaction creates the bitmap.
-    let _ = resolver.resolve(scope, v8::undefined(scope).into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
 }
 
 pub(super) fn reject_frame<'s>(
@@ -213,7 +213,7 @@ pub(super) fn reject_frame<'s>(
     let scope = &mut v8::ContextScope::new(scope, context);
     let error = moli_webapi::dom_exception::new_dom_exception_value(scope, message, name);
     release_pending(scope, resolver);
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }
 
 fn get_photo_capabilities<'s>(

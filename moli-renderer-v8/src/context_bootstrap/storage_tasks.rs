@@ -117,7 +117,7 @@ pub(super) fn dispatch_storage_promise<'s>(
     };
     if let Some(message) = error {
         let exception = new_dom_exception_value(scope, message, "UnknownError");
-        let _ = resolver.reject(scope, exception);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
     }
 }
 

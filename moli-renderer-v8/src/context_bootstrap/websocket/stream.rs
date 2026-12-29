@@ -12,6 +12,7 @@ use crate::context_bootstrap::stream_adapter::{
 };
 use crate::util::{get_private_value, set_private_value};
 use crate::web_api_interfaces;
+use moli_v8_util::js;
 use moli_webapi::websocket_values::{
     new_websocket_stream_close_info, new_websocket_stream_open_info,
 };
@@ -65,11 +66,35 @@ pub(super) fn dispatch_websocket_stream_event<'s>(
             extensions,
             ..
         } => {
-            let source = new_websocket_stream_readable_source(scope, *socket_id);
-            let readable = new_lazy_readable_stream_object(scope, source, 1.0, None);
-            let sink = new_websocket_stream_writable_sink(scope, stream, *socket_id);
-            let Ok(writable) = new_writable_stream_object(scope, Some(sink), 1.0, None) else {
-                return WebSocketDispatchResult::Noop;
+            let setup = js::capture_pending(
+                scope,
+                |scope| {
+                    // Native endpoints must not inherit author algorithms.
+                    let source = new_websocket_stream_readable_source(scope, *socket_id)?;
+                    let sink = new_websocket_stream_writable_sink(scope, stream, *socket_id)?;
+                    moli_v8_util::set_null_prototype(scope, source);
+                    moli_v8_util::set_null_prototype(scope, sink);
+                    let readable = new_lazy_readable_stream_object(scope, source, 1.0, None);
+                    let writable = new_writable_stream_object(scope, Some(sink), 1.0, None)?;
+                    Ok((readable, writable))
+                },
+                "WebSocketStream could not initialize its streams",
+            );
+            let (readable, writable) = match js::catch(setup) {
+                Ok(Ok(pair)) => pair,
+                failure => {
+                    // The handshake already committed the connection. Release
+                    // it even when JS settlement is forbidden on this turn.
+                    if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
+                        let _ =
+                            unsafe { &*host_ptr }.close_websocket(*socket_id, None, String::new());
+                    }
+                    let Ok(Err(error)) = failure else {
+                        return WebSocketDispatchResult::Noop;
+                    };
+                    reject_websocket_stream_pair(scope, stream, error);
+                    return WebSocketDispatchResult::Dispatched;
+                }
             };
             set_websocket_value_slot(
                 scope,
@@ -132,20 +157,7 @@ pub(super) fn dispatch_websocket_stream_event<'s>(
         }
         WebSocketEvent::Error { message, .. } => {
             let error = new_websocket_error_object(scope, message, Some(1006), "");
-            set_websocket_value_slot(scope, stream, WEBSOCKET_STREAM_ERROR_SLOT, error);
-            error_websocket_stream_pair(scope, stream, error);
-            reject_websocket_stream_promise(
-                scope,
-                stream,
-                WEBSOCKET_STREAM_OPENED_RESOLVER_SLOT,
-                error,
-            );
-            reject_websocket_stream_promise(
-                scope,
-                stream,
-                WEBSOCKET_STREAM_CLOSED_RESOLVER_SLOT,
-                error,
-            );
+            reject_websocket_stream_pair(scope, stream, error);
             WebSocketDispatchResult::Dispatched
         }
         WebSocketEvent::Closing { .. } => WebSocketDispatchResult::Noop,
@@ -216,6 +228,17 @@ pub(super) fn dispatch_websocket_stream_event<'s>(
     }
 }
 
+fn reject_websocket_stream_pair<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    stream: v8::Local<'s, v8::Object>,
+    error: v8::Local<'s, v8::Value>,
+) {
+    set_websocket_value_slot(scope, stream, WEBSOCKET_STREAM_ERROR_SLOT, error);
+    error_websocket_stream_pair(scope, stream, error);
+    reject_websocket_stream_promise(scope, stream, WEBSOCKET_STREAM_OPENED_RESOLVER_SLOT, error);
+    reject_websocket_stream_promise(scope, stream, WEBSOCKET_STREAM_CLOSED_RESOLVER_SLOT, error);
+}
+
 fn error_websocket_stream_pair<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
@@ -274,22 +297,22 @@ fn new_websocket_stream_writable_sink<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
     socket_id: u64,
-) -> v8::Local<'s, v8::Object> {
+) -> js::PendingResult<v8::Local<'s, v8::Object>> {
     WebSocketStreamWritableSinkDeclaration::new(
         socket_id as f64,
         websocket_value_slot(scope, stream, WEBSOCKET_STREAM_CLOSED_SLOT),
     )
     .bind(scope)
-    .expect("WebSocketStream writable sink declaration should bind")
+    .map_err(|_| js::JsFailure::Exception(()))
 }
 
 fn new_websocket_stream_readable_source<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     socket_id: u64,
-) -> v8::Local<'s, v8::Object> {
+) -> js::PendingResult<v8::Local<'s, v8::Object>> {
     WebSocketStreamReadableSourceDeclaration::new(socket_id as f64)
         .bind(scope)
-        .expect("WebSocketStream readable source declaration should bind")
+        .map_err(|_| js::JsFailure::Exception(()))
 }
 
 fn websocket_stream_source_pull_callback<'s>(
@@ -319,7 +342,7 @@ fn websocket_stream_sink_write_callback<'s>(
     let payload = match websocket_stream_send_payload_from_value(scope, args.get(0)) {
         Ok(payload) => payload,
         Err(error) => {
-            let _ = resolver.reject(scope, error);
+            let _ = js::pending::reject(scope, resolver, error);
             rv.set(promise.into());
             return;
         }
@@ -349,7 +372,7 @@ fn websocket_stream_sink_write_callback<'s>(
             11,
             "The WebSocketStream writable is closed.",
         );
-        let _ = resolver.reject(scope, error);
+        let _ = js::pending::reject(scope, resolver, error);
     }
     rv.set(promise.into());
 }
@@ -388,7 +411,7 @@ fn resolve_next_websocket_stream_pending_write<'s>(
     if let Some(resolver) =
         websocket_stream_resolver(scope, entry, WEBSOCKET_STREAM_PROMISE_RESOLVER_SLOT)
     {
-        let _ = resolver.resolve(scope, v8::undefined(scope).into());
+        let _ = js::pending::resolve(scope, resolver, v8::undefined(scope).into());
         return true;
     }
     false
@@ -415,7 +438,7 @@ fn reject_all_websocket_stream_pending_writes<'s>(
         if let Some(resolver) =
             websocket_stream_resolver(scope, entry, WEBSOCKET_STREAM_PROMISE_RESOLVER_SLOT)
         {
-            let _ = resolver.reject(scope, reason);
+            let _ = js::pending::reject(scope, resolver, reason);
         }
     }
     set_private_value(
@@ -561,7 +584,7 @@ fn resolve_websocket_stream_promise<'s>(
     value: v8::Local<'s, v8::Value>,
 ) {
     if let Some(resolver) = websocket_stream_resolver(scope, stream, slot_name) {
-        let _ = resolver.resolve(scope, value);
+        let _ = js::pending::resolve(scope, resolver, value);
     }
 }
 
@@ -572,7 +595,7 @@ fn reject_websocket_stream_promise<'s>(
     value: v8::Local<'s, v8::Value>,
 ) {
     if let Some(resolver) = websocket_stream_resolver(scope, stream, slot_name) {
-        let _ = resolver.reject(scope, value);
+        let _ = js::pending::reject(scope, resolver, value);
     }
 }
 

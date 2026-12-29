@@ -26,6 +26,9 @@ enum CloseProgress {
 pub(super) struct PageClose {
     // Once published, a close cannot be revoked. Normal turns don't lock.
     progress: OnceLock<Mutex<CloseProgress>>,
+    // The active Document can block the owner outside V8. Keep a single
+    // cancellation endpoint across replacements, never a V8 or host handle.
+    cancel_document_waits: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl PageClose {
@@ -33,11 +36,29 @@ impl PageClose {
         self.progress.get().is_some()
     }
 
+    pub(super) fn bind_document_waits(&self, cancel: impl FnOnce() + Send + 'static) {
+        let mut waits = self.cancel_document_waits.lock();
+        if self.requested() {
+            drop(waits);
+            cancel();
+        } else {
+            *waits = Some(Box::new(cancel));
+        }
+    }
+
+    fn cancel_waits(&self) {
+        let cancel = self.cancel_document_waits.lock().take();
+        if let Some(cancel) = cancel {
+            cancel();
+        }
+    }
+
     pub(super) fn request(&self, target: &Arc<RendererDevToolsTarget>, immediate: bool) -> bool {
-        let mut state = self
+        let progress = self
             .progress
-            .get_or_init(|| Mutex::new(CloseProgress::Requested))
-            .lock();
+            .get_or_init(|| Mutex::new(CloseProgress::Requested));
+        self.cancel_waits();
+        let mut state = progress.lock();
         match *state {
             CloseProgress::Finished => false,
             CloseProgress::InterruptPending => true,
@@ -87,6 +108,7 @@ impl PageClose {
             .progress
             .get_or_init(|| Mutex::new(CloseProgress::Finished))
             .lock() = CloseProgress::Finished;
+        self.cancel_waits();
     }
 }
 

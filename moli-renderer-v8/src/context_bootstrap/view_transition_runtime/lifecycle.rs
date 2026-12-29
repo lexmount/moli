@@ -128,7 +128,7 @@ pub(super) fn view_transition_wait_until_callback<'s>(
         return;
     };
     let promise = resolver.get_promise(scope);
-    if resolver.resolve(scope, args.get(0)) != Some(true) {
+    if js::pending::resolve(scope, resolver, args.get(0)) != Ok(true) {
         decrement_wait_count(scope, transition);
         return;
     }
@@ -325,7 +325,7 @@ fn install_view_transition_update_reactions<'s>(
         return false;
     };
     let promise = resolver.get_promise(scope);
-    if resolver.resolve(scope, result) != Some(true) {
+    if js::pending::resolve(scope, resolver, result) != Ok(true) {
         return false;
     }
     let Some(on_fulfilled) = v8::Function::builder(view_transition_update_fulfilled_callback)
@@ -457,7 +457,7 @@ fn resolve_resolver<'s>(
     slot: &str,
 ) {
     if let Some(resolver) = transition_resolver(scope, transition, slot) {
-        let _ = resolver.resolve(scope, v8::undefined(scope).into());
+        let _ = js::pending::resolve(scope, resolver, v8::undefined(scope).into());
     }
 }
 
@@ -468,7 +468,7 @@ fn reject_resolver<'s>(
     error: v8::Local<'s, v8::Value>,
 ) {
     if let Some(resolver) = transition_resolver(scope, transition, slot) {
-        let _ = resolver.reject(scope, error);
+        let _ = js::pending::reject(scope, resolver, error);
     }
 }
 

@@ -70,9 +70,11 @@ pub(crate) fn freeze_animation_time(
     )
 }
 
-pub(crate) fn perform_animation_microtask_checkpoint(scope: &mut v8::PinScope<'_, '_>) {
+pub(crate) fn perform_animation_microtask_checkpoint(
+    scope: &mut v8::PinScope<'_, '_>,
+) -> moli_v8_util::js::PendingResult<()> {
     let _sample = freeze_animation_time(scope);
-    scope.perform_microtask_checkpoint();
+    moli_v8_util::js::pending::checkpoint(scope)
 }
 
 // Page and worker isolates use Explicit policy: this records native nesting,

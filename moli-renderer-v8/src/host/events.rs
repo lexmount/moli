@@ -7,7 +7,6 @@ use crate::{
     dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
     native_bridge::{IsolatedWindowWorldId, element},
     util::{context_host_ptr_from_context_slot, get_private_object, get_private_value},
-    v8_execution_watchdog::V8ExecutionWatchdog,
 };
 use moli_webapi::events::subclasses::error::construct_original_error_event;
 use moli_webapi::events::{
@@ -72,7 +71,7 @@ fn invoke_prepared_event_callback<'s>(
     event: v8::Local<'s, v8::Object>,
     arguments: &[v8::Local<'s, v8::Value>],
 ) -> Option<v8::Global<v8::Value>> {
-    if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
+    if moli_v8_util::js::is_stopping(scope) {
         return None;
     }
     let receiver = event_target_receiver(scope, host_ptr, target, event);
@@ -409,7 +408,7 @@ fn invoke_listener_phase<'s>(
             );
         }
         for (listener_index, listener_id) in ids.into_iter().enumerate() {
-            if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
+            if moli_v8_util::js::is_stopping(scope) {
                 return DispatchStatus::StopImmediate;
             }
             let (mut host_ptr, mut target) = dispatch.location(path_target);
@@ -609,7 +608,7 @@ pub(crate) fn report_event_callback_exception<'s>(
     child_handle: Option<DomHandle>,
     report: &V8ExceptionReport,
 ) {
-    if event_type == "error" || V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
+    if event_type == "error" || moli_v8_util::js::is_stopping(scope) {
         return;
     }
 

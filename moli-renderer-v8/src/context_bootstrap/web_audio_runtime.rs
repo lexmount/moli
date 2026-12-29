@@ -408,7 +408,7 @@ fn audio_worklet_add_module_callback<'s>(
             "AudioWorklet.addModule module URL is invalid.",
             "SyntaxError",
         );
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         return;
     };
     let Some(modules) = web_audio_object_slot(scope, context, AUDIO_CONTEXT_MODULES_SLOT) else {
@@ -416,18 +416,22 @@ fn audio_worklet_add_module_callback<'s>(
             scope,
             v8str(scope, "AudioWorklet context state is unavailable."),
         );
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         return;
     };
     if let Some(module_state) = map_get_object(scope, modules, module_url.as_str()) {
         if audio_worklet_module_bool_slot(scope, module_state, AUDIO_WORKLET_MODULE_SETTLED_SLOT) {
             if audio_worklet_module_bool_slot(scope, module_state, AUDIO_WORKLET_MODULE_LOADED_SLOT)
             {
-                let _ = resolver.resolve(scope, v8::undefined(scope).into());
+                let _ = moli_v8_util::js::pending::resolve(
+                    scope,
+                    resolver,
+                    v8::undefined(scope).into(),
+                );
             } else if let Some(error) =
                 get_private_value(scope, module_state, AUDIO_WORKLET_MODULE_ERROR_SLOT)
             {
-                let _ = resolver.reject(scope, error);
+                let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
             }
         } else if let Some(resolvers) =
             web_audio_array_slot(scope, module_state, AUDIO_WORKLET_MODULE_RESOLVERS_SLOT)
@@ -444,7 +448,7 @@ fn audio_worklet_add_module_callback<'s>(
     ) else {
         let error = type_error_value(scope, "AudioWorklet module failed.")
             .unwrap_or_else(|| v8::undefined(scope).into());
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         return;
     };
     let resolvers = v8::Array::new_with_elements(scope, &[resolver.into()]);
@@ -631,7 +635,7 @@ fn resolved_undefined_promise<'s>(
 ) -> Option<v8::Local<'s, v8::Promise>> {
     let resolver = v8::PromiseResolver::new(scope)?;
     let promise = resolver.get_promise(scope);
-    let _ = resolver.resolve(scope, v8::undefined(scope).into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
     Some(promise)
 }
 
@@ -905,10 +909,14 @@ fn settle_audio_worklet_module<'s>(
         let resolver = unsafe { v8::Local::<v8::PromiseResolver>::cast_unchecked(object) };
         match result {
             Ok(()) => {
-                let _ = resolver.resolve(scope, v8::undefined(scope).into());
+                let _ = moli_v8_util::js::pending::resolve(
+                    scope,
+                    resolver,
+                    v8::undefined(scope).into(),
+                );
             }
             Err(error) => {
-                let _ = resolver.reject(scope, error);
+                let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
             }
         }
     }
@@ -971,7 +979,7 @@ fn offline_audio_context_start_rendering_callback<'s>(
 
     if let Some(resolver) = v8::PromiseResolver::new(scope) {
         let promise = resolver.get_promise(scope);
-        let _ = resolver.resolve(scope, rendered_buffer.into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, rendered_buffer.into());
         rv.set(promise.into());
         return;
     }

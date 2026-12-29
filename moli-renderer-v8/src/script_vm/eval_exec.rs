@@ -19,10 +19,7 @@ use crate::util::{
     context_host_ptr_from_global_bridge, create_script_origin_with_base_url_and_nonce,
     script_base_url_continuation_data, v8_string,
 };
-use crate::v8_execution_watchdog::{
-    SCRIPT_TURN_WATCHDOG_TIMEOUT, V8ExecutionWatchdog, V8ExecutionWatchdogKind,
-    V8ExecutionWatchdogOutcome,
-};
+use crate::v8_execution_watchdog::V8ExecutionWatchdog;
 
 /// Source-neutral result of one bounded runtime-script owner flush.
 ///
@@ -197,6 +194,13 @@ fn execute_source_text_on_current_stack_with_completion(
     report_target: UncaughtScriptReportTarget,
     completion_mode: SourceTextScriptCompletionMode,
 ) -> RawScriptExecutionResult<SourceTextScriptCompletion> {
+    let stopped = || match completion_mode {
+        SourceTextScriptCompletionMode::Ignore => SourceTextScriptCompletion::Ignored,
+        SourceTextScriptCompletionMode::ValueTypeAware => SourceTextScriptCompletion::NonString,
+    };
+    if moli_v8_util::js::is_stopping(scope) {
+        return Ok(stopped());
+    }
     let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
     let mut scope = try_catch.init();
     if let Some(provenance) = provenance
@@ -215,7 +219,12 @@ fn execute_source_text_on_current_stack_with_completion(
             script_nonce,
         )
     });
-    let script = v8::Script::compile(&scope, source, origin.as_ref()).ok_or_else(|| {
+    let script = v8::Script::compile(&scope, source, origin.as_ref());
+    // Formatting a syntax error can itself invoke Error.prepareStackTrace.
+    if moli_v8_util::js::propagate_termination(&mut scope) {
+        return Ok(stopped());
+    }
+    let script = script.ok_or_else(|| {
         let exception = scope.exception();
         let message = scope.message();
         let stack_trace = scope.stack_trace();
@@ -237,32 +246,21 @@ fn execute_source_text_on_current_stack_with_completion(
         );
         scope.set_continuation_preserved_embedder_data(data);
     }
-    let watchdog = V8ExecutionWatchdog::arm(
-        V8ExecutionWatchdogKind::ScriptTurn,
-        scope.thread_safe_handle(),
-        SCRIPT_TURN_WATCHDOG_TIMEOUT,
-    );
-    let watchdog_timeout = watchdog.timeout();
-    let run_result = watchdog.with_callback_dispatch_budget(&mut scope, |scope| {
+    let run_result = V8ExecutionWatchdog::with_script_budget(&mut scope, |scope| {
         crate::script_execution::execute_compiled_script(scope, script)
     });
-    let watchdog_timed_out = watchdog.disarm() == V8ExecutionWatchdogOutcome::TimedOut;
     scope.set_continuation_preserved_embedder_data(previous_continuation_data);
-    if watchdog_timed_out {
-        return Err(RawScriptExecutionError::Internal(anyhow!(
-            "script execution exceeded {:?} and was terminated",
-            watchdog_timeout
-        )));
-    }
+    let run_result = run_result.map_err(|timeout| {
+        RawScriptExecutionError::Internal(anyhow!(
+            "script execution exceeded {timeout:?} and was terminated",
+        ))
+    })?;
     // A forced close can outlive an inner TryCatch. There is no exception to
     // report to the closing Window and no further checkpoint for this entry.
     if matches!(run_result, Err(moli_v8_util::js::JsFailure::Terminated))
         || super::page_close_termination_active(&scope)
     {
-        return Ok(match completion_mode {
-            SourceTextScriptCompletionMode::Ignore => SourceTextScriptCompletion::Ignored,
-            SourceTextScriptCompletionMode::ValueTypeAware => SourceTextScriptCompletion::NonString,
-        });
+        return Ok(stopped());
     }
     let value = run_result.map_err(|_| {
         let exception = scope.exception();
@@ -629,20 +627,13 @@ impl ScriptVm {
         if let Some(script_url) = script_url {
             debug!(url = %script_url, "starting microtask checkpoint");
         }
-        let watchdog = V8ExecutionWatchdog::arm(
-            V8ExecutionWatchdogKind::ScriptTurn,
-            scope.thread_safe_handle(),
-            SCRIPT_TURN_WATCHDOG_TIMEOUT,
-        );
-        let watchdog_timeout = watchdog.timeout();
-        watchdog.with_callback_dispatch_budget(scope, perform_window_microtask_checkpoint);
-        let watchdog_timed_out = watchdog.disarm() == V8ExecutionWatchdogOutcome::TimedOut;
-        if watchdog_timed_out {
-            return Err(anyhow!(
-                "microtask checkpoint exceeded {:?} and was terminated",
-                watchdog_timeout
-            ));
+        if moli_v8_util::js::is_stopping(scope) {
+            return Ok(());
         }
+        V8ExecutionWatchdog::with_script_budget(scope, perform_window_microtask_checkpoint)
+            .map_err(|timeout| {
+                anyhow!("microtask checkpoint exceeded {timeout:?} and was terminated")
+            })?;
         if let Some(script_url) = script_url {
             debug!(url = %script_url, "finished microtask checkpoint");
         }

@@ -220,7 +220,9 @@ impl RendererOwnerHandle {
         };
         entry.set_top_level_navigation_dispatch(top_level_navigation_dispatch);
         let vm_creation_id = entry.page_vm().creation_id;
-        self.restore_live_page_entry(token, entry);
+        let PageRestore::Restored(page) = self.restore_live_page_entry(token, entry) else {
+            return Err(anyhow!("renderer page closed during creation")).into();
+        };
 
         if matches!(reply_boundary, crate::RendererReplyBoundary::DocumentCommit) {
             self.publish_pending_page_creation_and_continue(
@@ -242,8 +244,9 @@ impl RendererOwnerHandle {
             )
             .await
         } else {
-            let admission =
-                pending_phase_one_admission_after_restore_on_bound_owner_local_store(token);
+            let Some(admission) = page.phase_one_admission(token) else {
+                return Err(anyhow!("renderer page closed during creation")).into();
+            };
             self.signal_pending_phase_one_admission(token, admission);
             RenderRuntimeDispatchOutcome::ContinueAfterPageWake {
                 turn: Box::new(

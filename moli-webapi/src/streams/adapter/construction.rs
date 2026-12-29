@@ -928,73 +928,30 @@ fn initialize_writable_stream_object_fields<'s>(
     let sink_value = sink
         .map(|value| value.into())
         .unwrap_or_else(|| v8::null(scope).into());
-    let strategy = v8::Array::new(scope, 13);
-    let _ = strategy.set_index(
-        scope,
-        WRITABLE_STREAM_STRATEGY_HIGH_WATER_MARK_INDEX,
-        v8::Number::new(scope, high_water_mark).into(),
-    );
-    let _ = strategy.set_index(
-        scope,
-        WRITABLE_STREAM_STRATEGY_SIZE_ALGORITHM_INDEX,
-        size_algorithm,
-    );
-    let _ = strategy.set_index(
-        scope,
-        WRITABLE_STREAM_STRATEGY_TOTAL_SIZE_INDEX,
-        v8::Number::new(scope, 0.0).into(),
-    );
-    let _ = strategy.set_index(
-        scope,
-        WRITABLE_STREAM_STRATEGY_STORED_ERROR_INDEX,
-        v8::undefined(scope).into(),
-    );
-    let pending_writes = v8::Array::new(scope, 0);
-    let _ = strategy.set_index(
-        scope,
-        WRITABLE_STREAM_STRATEGY_PENDING_WRITES_INDEX,
-        pending_writes.into(),
-    );
-    let _ = strategy.set_index(
-        scope,
+    // Populate every private slot before exposing the stream. A hole would
+    // allow a page's indexed Array.prototype setter to consume a write.
+    let mut slots = [v8::undefined(scope).into(); 13];
+    slots[WRITABLE_STREAM_STRATEGY_HIGH_WATER_MARK_INDEX as usize] =
+        v8::Number::new(scope, high_water_mark).into();
+    slots[WRITABLE_STREAM_STRATEGY_SIZE_ALGORITHM_INDEX as usize] = size_algorithm;
+    slots[WRITABLE_STREAM_STRATEGY_TOTAL_SIZE_INDEX as usize] = v8::Number::new(scope, 0.0).into();
+    slots[WRITABLE_STREAM_STRATEGY_PENDING_WRITES_INDEX as usize] =
+        new_pending_write_queue(scope).into();
+    for index in [
         WRITABLE_STREAM_STRATEGY_START_PENDING_INDEX,
-        v8::Boolean::new(scope, false).into(),
-    );
-    let _ = strategy.set_index(
-        scope,
         WRITABLE_STREAM_STRATEGY_ERRORED_INDEX,
-        v8::Boolean::new(scope, false).into(),
-    );
-    let _ = strategy.set_index(
-        scope,
-        WRITABLE_STREAM_STRATEGY_QUEUE_PUMP_STATE_INDEX,
-        v8::Integer::new_from_unsigned(scope, 0).into(),
-    );
-    let _ = strategy.set_index(
-        scope,
-        WRITABLE_STREAM_STRATEGY_PENDING_WRITES_HEAD_INDEX,
-        v8::Integer::new_from_unsigned(scope, 0).into(),
-    );
-    let _ = strategy.set_index(
-        scope,
         WRITABLE_STREAM_STRATEGY_CLOSE_REQUESTED_INDEX,
-        v8::Boolean::new(scope, false).into(),
-    );
-    let _ = strategy.set_index(
-        scope,
         WRITABLE_STREAM_STRATEGY_ERRORING_INDEX,
-        v8::Boolean::new(scope, false).into(),
-    );
-    let _ = strategy.set_index(
-        scope,
-        WRITABLE_STREAM_STRATEGY_PENDING_ABORT_INDEX,
-        v8::undefined(scope).into(),
-    );
-    let _ = strategy.set_index(
-        scope,
-        WRITABLE_STREAM_STRATEGY_PENDING_CLOSE_INDEX,
-        v8::undefined(scope).into(),
-    );
+    ] {
+        slots[index as usize] = v8::Boolean::new(scope, false).into();
+    }
+    for index in [
+        WRITABLE_STREAM_STRATEGY_QUEUE_PUMP_STATE_INDEX,
+        WRITABLE_STREAM_STRATEGY_PENDING_WRITES_HEAD_INDEX,
+    ] {
+        slots[index as usize] = v8::Integer::new_from_unsigned(scope, 0).into();
+    }
+    let strategy = v8::Array::new_with_elements(scope, &slots);
     WritableStreamObjectDeclaration::new(
         false,
         sink_value,
@@ -1012,11 +969,7 @@ fn initialize_writable_stream_object_fields<'s>(
 fn new_writable_stream_algorithms<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Array> {
-    let algorithms = v8::Array::new(scope, 6);
-    for index in 0..6 {
-        let _ = algorithms.set_index(scope, index, v8::undefined(scope).into());
-    }
-    algorithms
+    v8::Array::new_with_elements(scope, &[v8::undefined(scope).into(); 6])
 }
 
 fn set_callback_algorithm<'s>(
