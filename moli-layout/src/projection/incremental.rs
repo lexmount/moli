@@ -653,6 +653,7 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
         }
         tree.image_sources = std::mem::take(&mut previous.image_sources);
         tree.split_inline_boxes = std::mem::take(&mut previous.split_inline_boxes);
+        tree.split_inline_flow_origins = std::mem::take(&mut previous.split_inline_flow_origins);
         for mut b in tree.boxes.drain(..count) {
             let old = &mut previous.boxes[b.id.index()];
             b.geometry.fragments = patch

@@ -64,3 +64,18 @@ pub(super) fn union_client_rect(left: ClientRect, right: ClientRect) -> ClientRe
         height: (max_y - min_y).max(0.0),
     }
 }
+
+/// Computes the CSSOM View bounding client rect over an element's client rects.
+///
+/// Rects with zero width or zero height are empty and omitted whenever at least
+/// one non-empty rect exists; if all rects are empty, the first rect is returned.
+pub(crate) fn bounding_client_rect(
+    rects: impl IntoIterator<Item = ClientRect>,
+) -> Option<ClientRect> {
+    let mut iter = rects.into_iter();
+    let first = iter.next()?;
+    let non_empty = std::iter::once(first)
+        .chain(iter)
+        .filter(|rect| rect.width > 0.0 && rect.height > 0.0);
+    Some(non_empty.reduce(union_client_rect).unwrap_or(first))
+}

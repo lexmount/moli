@@ -6,10 +6,10 @@ use crate::LayoutPosition;
 
 use super::{
     model::{
-        LayoutBoxGeometry, LayoutBoxModel, LayoutCoordinateSpaceId, LayoutFragmentBoxModel,
-        LayoutFragmentId, LayoutFragmentKind, LayoutOutputBoxId, LayoutPoint, LayoutQuad,
-        LayoutRect, LayoutResolvedGridTracks, LayoutSize, LayoutTransform2D, LayoutUsedInsets,
-        LayoutUsedSize,
+        LayoutBoxGeometry, LayoutBoxModel, LayoutCoordinateSpaceId, LayoutFragment,
+        LayoutFragmentBoxModel, LayoutFragmentId, LayoutFragmentKind, LayoutOutputBoxId,
+        LayoutPoint, LayoutQuad, LayoutRect, LayoutResolvedGridTracks, LayoutSize,
+        LayoutTransform2D, LayoutUsedInsets, LayoutUsedSize,
     },
     query::{
         EventRelativePosition, LayoutElementMetrics, LayoutNodeOutput, LayoutResizeObserverMetrics,
@@ -29,6 +29,22 @@ struct InlineOffsetGeometry {
     layout_origin_in_document: LayoutPoint,
     border_origin_in_viewport_ignoring_css_transforms: LayoutPoint,
     size: LayoutSize,
+}
+
+/// Containing-block-wide anonymous wrapper derived for a contiguous run of
+/// in-flow block children promoted out of a split inline element.
+#[derive(Clone, Copy, Debug)]
+struct SplitInlineBlockWrapper {
+    coordinate_space: LayoutCoordinateSpaceId,
+    scrolled_local: LayoutRect,
+    document_border: LayoutRect,
+    viewport_origin_ignoring_transforms: LayoutPoint,
+}
+
+enum SplitInlineCssomItem<'a> {
+    Inline(&'a LayoutFragment),
+    Wrapper(SplitInlineBlockWrapper),
+    FallbackBox(&'a LayoutFragment),
 }
 
 impl<N> FrozenLayoutTree<N>
@@ -136,8 +152,13 @@ where
 
     pub(super) fn offset_size_for_source(&self, source: N) -> Option<LayoutSize> {
         let (tree, layout_box) = self.principal_box_for_source(source)?;
-        // Inline box fragments are registered on the box they belong to.
-        let inline = tree.inline_offset_geometry(layout_box.id, &layout_box.fragments);
+        let inline = if tree.split_inline_boxes.contains_key(&source) {
+            let output = tree.source_output(source)?;
+            tree.inline_offset_geometry(layout_box.id, &output.fragments)
+        } else {
+            // Inline box fragments are registered on the box they belong to.
+            tree.inline_offset_geometry(layout_box.id, &layout_box.fragments)
+        };
         let size = offset_border_box_size(layout_box, inline);
         Some(CssomAbsoluteZoom::new(layout_box.effective_zoom).size(size))
     }
@@ -572,15 +593,50 @@ where
     }
 
     pub(super) fn box_model_for_output(&self, output: &LayoutNodeOutput) -> Option<LayoutBoxModel> {
-        let fragment_models = output
-            .fragments
-            .iter()
-            .filter_map(|id| self.fragment(*id))
-            .filter_map(|fragment| {
-                self.fragment_box_model(fragment)
-                    .map(|model| (fragment.coordinate_space, model))
-            })
-            .collect::<Vec<_>>();
+        let fragment_models =
+            if let Some(principal) = self.split_inline_principal_with_promoted_blocks(output) {
+                let mut models = Vec::new();
+                self.visit_split_inline_cssom_fragments(principal, &output.fragments, |item| {
+                    match item {
+                        SplitInlineCssomItem::Inline(fragment)
+                        | SplitInlineCssomItem::FallbackBox(fragment) => {
+                            if let Some(model) = self.fragment_box_model(fragment) {
+                                models.push((fragment.coordinate_space, model));
+                            }
+                        }
+                        SplitInlineCssomItem::Wrapper(wrapper) => {
+                            let rect = wrapper.scrolled_local;
+                            models.push((
+                                wrapper.coordinate_space,
+                                LayoutFragmentBoxModel {
+                                    content: rect,
+                                    padding: rect,
+                                    border: rect,
+                                    margin: rect,
+                                },
+                            ));
+                        }
+                    }
+                });
+                if models
+                    .iter()
+                    .any(|(_, model)| model.border.width > 0.0 || model.border.height > 0.0)
+                {
+                    models
+                        .retain(|(_, model)| model.border.width > 0.0 || model.border.height > 0.0);
+                }
+                models
+            } else {
+                output
+                    .fragments
+                    .iter()
+                    .filter_map(|id| self.fragment(*id))
+                    .filter_map(|fragment| {
+                        self.fragment_box_model(fragment)
+                            .map(|model| (fragment.coordinate_space, model))
+                    })
+                    .collect::<Vec<_>>()
+            };
         if !fragment_models.is_empty() {
             return self.project_fragment_box_models(&fragment_models);
         }
@@ -616,6 +672,28 @@ where
     }
 
     pub(super) fn client_rects_for_output(&self, output: &LayoutNodeOutput) -> Vec<LayoutQuad> {
+        if let Some(principal) = self.split_inline_principal_with_promoted_blocks(output) {
+            let mut quads = Vec::new();
+            self.visit_split_inline_cssom_fragments(
+                principal,
+                &output.fragments,
+                |item| match item {
+                    SplitInlineCssomItem::Inline(fragment)
+                    | SplitInlineCssomItem::FallbackBox(fragment) => {
+                        if let Some(space) = self.coordinate_space(fragment.coordinate_space) {
+                            quads.push(space.local_to_viewport.map_rect(fragment.rect));
+                        }
+                    }
+                    SplitInlineCssomItem::Wrapper(wrapper) => {
+                        if let Some(space) = self.coordinate_space(wrapper.coordinate_space) {
+                            quads.push(space.local_to_viewport.map_rect(wrapper.scrolled_local));
+                        }
+                    }
+                },
+            );
+            quads.extend(self.object_quads_for_output(output));
+            return quads;
+        }
         output
             .fragments
             .iter()
@@ -656,6 +734,9 @@ where
     }
 
     pub(super) fn content_quads_for_output(&self, output: &LayoutNodeOutput) -> Vec<LayoutQuad> {
+        let has_promoted_block = self
+            .split_inline_principal_with_promoted_blocks(output)
+            .is_some();
         output
             .fragments
             .iter()
@@ -667,6 +748,21 @@ where
                         | LayoutFragmentKind::InlineBox { .. }
                         | LayoutFragmentKind::Text { .. }
                 )
+            })
+            .filter(|fragment| {
+                // Split inlines carry empty leading/trailing edge inline
+                // continuations around promoted block children. Omit those
+                // zero-content edge fragments from CDP content quads so
+                // hit/quad consumers see only the real inline and block quads.
+                if !has_promoted_block
+                    || !matches!(fragment.kind, LayoutFragmentKind::InlineBox { .. })
+                {
+                    return true;
+                }
+                let content = self
+                    .fragment_box_model(fragment)
+                    .map_or(fragment.rect, |model| model.content);
+                content.width > 0.0 && content.height > 0.0
             })
             .filter_map(|fragment| {
                 // Chromium's content quads are border-box quads.
@@ -946,6 +1042,210 @@ impl<N> FrozenLayoutTree<N>
 where
     N: Copy + Debug + Eq + Hash,
 {
+    fn is_promoted_split_inline_block(
+        &self,
+        principal: LayoutOutputBoxId,
+        box_id: LayoutOutputBoxId,
+    ) -> bool {
+        if box_id == principal {
+            return false;
+        }
+        let Some(principal_box) = self.boxes.get(principal.index()) else {
+            return false;
+        };
+        let Some(child_box) = self.boxes.get(box_id.index()) else {
+            return false;
+        };
+        principal_box.display.is_inline_flow()
+            && principal_box.principal_source.is_some()
+            && child_box.geometry_source != principal_box.principal_source
+    }
+
+    fn is_owned_inline_fragment_box(
+        &self,
+        principal: LayoutOutputBoxId,
+        fragment_box: LayoutOutputBoxId,
+    ) -> bool {
+        if fragment_box == principal {
+            return true;
+        }
+        let Some(principal_box) = self.boxes.get(principal.index()) else {
+            return false;
+        };
+        let Some(source) = principal_box.principal_source else {
+            return false;
+        };
+        principal_box.display.is_inline_flow()
+            && self
+                .boxes
+                .get(fragment_box.index())
+                .is_some_and(|layout_box| layout_box.geometry_source == Some(source))
+    }
+
+    fn split_inline_principal_with_promoted_blocks(
+        &self,
+        output: &LayoutNodeOutput,
+    ) -> Option<LayoutOutputBoxId> {
+        let principal = output.principal_box?;
+        let principal_box = self.boxes.get(principal.index())?;
+        if !principal_box.display.is_inline_flow() || principal_box.principal_source.is_none() {
+            return None;
+        }
+        output
+            .fragments
+            .iter()
+            .any(|id| {
+                self.fragment(*id).is_some_and(|fragment| {
+                    matches!(
+                        fragment.kind,
+                        LayoutFragmentKind::Box { box_id }
+                            if self.is_promoted_split_inline_block(principal, box_id)
+                    )
+                })
+            })
+            .then_some(principal)
+    }
+
+    fn promoted_block_rect_in_containing_block(
+        &self,
+        block_id: LayoutOutputBoxId,
+    ) -> Option<(LayoutOutputBoxId, LayoutRect)> {
+        let block = self.boxes.get(block_id.index())?;
+        let cb = block.geometry.parent?;
+        let cb_box = self.boxes.get(cb.index())?;
+        let origin_in_cb = self
+            .split_inline_flow_origins
+            .get(&block_id)
+            .copied()
+            .unwrap_or_else(|| {
+                let cb_origin = cb_box.geometry.layout_origin_in_document;
+                LayoutPoint::new(
+                    block.geometry.layout_origin_in_document.x - cb_origin.x,
+                    block.geometry.layout_origin_in_document.y - cb_origin.y,
+                )
+            });
+        let local = LayoutRect::new(
+            origin_in_cb.x + block.geometry.border_box.x,
+            origin_in_cb.y + block.geometry.border_box.y,
+            block.geometry.border_box.width,
+            block.geometry.border_box.height,
+        );
+        Some((cb, local))
+    }
+
+    fn finish_split_inline_block_wrapper(
+        &self,
+        cb: LayoutOutputBoxId,
+        run_bounds: LayoutRect,
+    ) -> Option<SplitInlineBlockWrapper> {
+        let cb_box = self.boxes.get(cb.index())?;
+        let cb_space = self.coordinate_space(cb_box.geometry.coordinate_space)?;
+        let horizontal = std::iter::successors(Some(cb), |id| self.boxes.get(id.index())?.parent)
+            .find_map(|id| {
+                self.boxes
+                    .get(id.index())?
+                    .css_sizing
+                    .map(|sizing| sizing.horizontal)
+            })
+            .unwrap_or(true);
+        let wrapper_local = if horizontal {
+            LayoutRect::new(
+                cb_box.geometry.content_box.x,
+                run_bounds.y,
+                cb_box.geometry.content_box.width,
+                run_bounds.height,
+            )
+        } else {
+            LayoutRect::new(
+                run_bounds.x,
+                cb_box.geometry.content_box.y,
+                run_bounds.width,
+                cb_box.geometry.content_box.height,
+            )
+        };
+        let cb_scroll = if cb != self.root_box && cb_box.scroll_extent.is_scroll_container {
+            cb_box.scroll_extent.applied_offset
+        } else {
+            LayoutPoint::ZERO
+        };
+        let scrolled_local = LayoutRect::new(
+            wrapper_local.x - cb_scroll.x,
+            wrapper_local.y - cb_scroll.y,
+            wrapper_local.width,
+            wrapper_local.height,
+        );
+        let cb_origin = cb_box.geometry.layout_origin_in_document;
+        let document_border = LayoutRect::new(
+            cb_origin.x + wrapper_local.x,
+            cb_origin.y + wrapper_local.y,
+            wrapper_local.width,
+            wrapper_local.height,
+        );
+        let viewport_origin_ignoring_transforms = cb_space
+            .local_to_viewport_ignoring_css_transforms
+            .map_point(LayoutPoint::new(scrolled_local.x, scrolled_local.y));
+        Some(SplitInlineBlockWrapper {
+            coordinate_space: cb_box.geometry.coordinate_space,
+            scrolled_local,
+            document_border,
+            viewport_origin_ignoring_transforms,
+        })
+    }
+
+    fn visit_split_inline_cssom_fragments<'a>(
+        &'a self,
+        principal: LayoutOutputBoxId,
+        fragments: &[LayoutFragmentId],
+        mut visit: impl FnMut(SplitInlineCssomItem<'a>),
+    ) {
+        let mut pending: Option<(LayoutOutputBoxId, LayoutRect)> = None;
+        let flush = |pending: &mut Option<(LayoutOutputBoxId, LayoutRect)>,
+                     visit: &mut dyn FnMut(SplitInlineCssomItem<'a>)| {
+            if let Some((cb, bounds)) = pending.take()
+                && let Some(wrapper) = self.finish_split_inline_block_wrapper(cb, bounds)
+            {
+                visit(SplitInlineCssomItem::Wrapper(wrapper));
+            }
+        };
+
+        for id in fragments {
+            let Some(fragment) = self.fragment(*id) else {
+                continue;
+            };
+            match fragment.kind {
+                LayoutFragmentKind::Box { box_id }
+                    if self.is_promoted_split_inline_block(principal, box_id) =>
+                {
+                    if let Some((cb, local_rect)) =
+                        self.promoted_block_rect_in_containing_block(box_id)
+                    {
+                        if let Some((pending_cb, bounds)) = &mut pending {
+                            if *pending_cb == cb {
+                                *bounds = bounds.union(local_rect);
+                                continue;
+                            }
+                            flush(&mut pending, &mut visit);
+                        }
+                        pending = Some((cb, local_rect));
+                    } else {
+                        flush(&mut pending, &mut visit);
+                        visit(SplitInlineCssomItem::FallbackBox(fragment));
+                    }
+                }
+                LayoutFragmentKind::InlineBox { .. } => {
+                    flush(&mut pending, &mut visit);
+                    visit(SplitInlineCssomItem::Inline(fragment));
+                }
+                LayoutFragmentKind::Box { .. } => {
+                    flush(&mut pending, &mut visit);
+                    visit(SplitInlineCssomItem::FallbackBox(fragment));
+                }
+                LayoutFragmentKind::Text { .. } | LayoutFragmentKind::Line { .. } => {}
+            }
+        }
+        flush(&mut pending, &mut visit);
+    }
+
     /// Returns the untransformed CSSOM offset geometry for a flattened inline.
     ///
     /// CSSOM View defines `offsetLeft`/`offsetTop` from the first fragment and
@@ -960,59 +1260,94 @@ where
     ) -> Option<InlineOffsetGeometry> {
         let mut first_fragment = None;
         let mut bounds = None::<LayoutRect>;
-
-        for id in fragments {
-            let Some(fragment) = self.fragment(*id) else {
-                continue;
-            };
-            let LayoutFragmentKind::InlineBox {
-                box_id: fragment_box,
-                ..
-            } = fragment.kind
-            else {
-                continue;
-            };
-            if fragment_box != box_id {
-                continue;
-            }
-            let Some(box_model) = self.fragment_box_model(fragment) else {
-                continue;
-            };
-            let Some(fragment_space) = self.coordinate_space(fragment.coordinate_space) else {
-                continue;
-            };
-            let Some(owner) = fragment_space.owner else {
-                continue;
-            };
-            let Some(owner_geometry) = self.box_geometry(owner) else {
-                continue;
-            };
-            let border = box_model.border;
-            let owner_origin = owner_geometry.layout_origin_in_document;
-            let local_origin = LayoutPoint::new(border.x, border.y);
-            let document_border = LayoutRect::new(
-                owner_origin.x + border.x,
-                owner_origin.y + border.y,
-                border.width,
-                border.height,
-            );
-            first_fragment.get_or_insert_with(|| {
-                (
-                    LayoutPoint::new(document_border.x, document_border.y),
-                    fragment_space
-                        .local_to_viewport_ignoring_css_transforms
-                        .map_point(local_origin),
-                )
-            });
+        let mut record_border = |document_border: LayoutRect, viewport_origin: LayoutPoint| {
+            first_fragment.get_or_insert((
+                LayoutPoint::new(document_border.x, document_border.y),
+                viewport_origin,
+            ));
 
             // Blink's BoundingBoxRelativeToFirstFragment uses UniteIfNonZero,
             // which discards only a 0-by-0 fragment. A one-dimensional
             // fragment still contributes its non-zero axis to offset geometry.
             if document_border.width == 0.0 && document_border.height == 0.0 {
-                continue;
+                return;
             }
             bounds = Some(bounds.map_or(document_border, |current| current.union(document_border)));
-        }
+        };
+
+        self.visit_split_inline_cssom_fragments(box_id, fragments, |item| match item {
+            SplitInlineCssomItem::Inline(fragment) => {
+                let LayoutFragmentKind::InlineBox {
+                    box_id: fragment_box,
+                    ..
+                } = fragment.kind
+                else {
+                    return;
+                };
+                if !self.is_owned_inline_fragment_box(box_id, fragment_box) {
+                    return;
+                }
+                let Some(box_model) = self.fragment_box_model(fragment) else {
+                    return;
+                };
+                let Some(fragment_space) = self.coordinate_space(fragment.coordinate_space) else {
+                    return;
+                };
+                let Some(owner) = fragment_space.owner else {
+                    return;
+                };
+                let Some(owner_geometry) = self.box_geometry(owner) else {
+                    return;
+                };
+                let border = box_model.border;
+                let owner_origin = owner_geometry.layout_origin_in_document;
+                let local_origin = LayoutPoint::new(border.x, border.y);
+                let document_border = LayoutRect::new(
+                    owner_origin.x + border.x,
+                    owner_origin.y + border.y,
+                    border.width,
+                    border.height,
+                );
+                let viewport_origin = fragment_space
+                    .local_to_viewport_ignoring_css_transforms
+                    .map_point(local_origin);
+                record_border(document_border, viewport_origin);
+            }
+            SplitInlineCssomItem::Wrapper(wrapper) => {
+                record_border(
+                    wrapper.document_border,
+                    wrapper.viewport_origin_ignoring_transforms,
+                );
+            }
+            SplitInlineCssomItem::FallbackBox(fragment) => {
+                let LayoutFragmentKind::Box { box_id: block_id } = fragment.kind else {
+                    return;
+                };
+                if !self.is_promoted_split_inline_block(box_id, block_id) {
+                    return;
+                }
+                let Some(geometry) = self.box_geometry(block_id) else {
+                    return;
+                };
+                let Some(space) = self.coordinate_space(geometry.coordinate_space) else {
+                    return;
+                };
+                let document_border = LayoutRect::new(
+                    geometry.layout_origin_in_document.x + geometry.border_box.x,
+                    geometry.layout_origin_in_document.y + geometry.border_box.y,
+                    geometry.border_box.width,
+                    geometry.border_box.height,
+                );
+                let viewport_origin =
+                    space
+                        .local_to_viewport_ignoring_css_transforms
+                        .map_point(LayoutPoint::new(
+                            geometry.border_box.x,
+                            geometry.border_box.y,
+                        ));
+                record_border(document_border, viewport_origin);
+            }
+        });
 
         let (layout_origin_in_document, border_origin_in_viewport_ignoring_css_transforms) =
             first_fragment?;

@@ -547,16 +547,24 @@ fn rect_from_quads(
     quads: &[moli_layout::LayoutQuad],
     to_viewport: LayoutTransform2D,
 ) -> Option<IntersectionRectData> {
-    quads
+    let mut mapped = quads
         .iter()
-        .map(|&quad| rect_from_quad(to_viewport.map_quad(quad)))
-        .reduce(|left, right| {
-            let x = left.x.min(right.x);
-            let y = left.y.min(right.y);
-            let right_edge = (left.x + left.width).max(right.x + right.width);
-            let bottom = (left.y + left.height).max(right.y + right.height);
-            IntersectionRectData::new(x, y, right_edge - x, bottom - y)
-        })
+        .map(|&quad| rect_from_quad(to_viewport.map_quad(quad)));
+    let first = mapped.next()?;
+    let union = |left: IntersectionRectData, right: IntersectionRectData| {
+        let x = left.x.min(right.x);
+        let y = left.y.min(right.y);
+        let right_edge = (left.x + left.width).max(right.x + right.width);
+        let bottom = (left.y + left.height).max(right.y + right.height);
+        IntersectionRectData::new(x, y, right_edge - x, bottom - y)
+    };
+    Some(
+        std::iter::once(first)
+            .chain(mapped)
+            .filter(|rect| rect.width > 0.0 && rect.height > 0.0)
+            .reduce(union)
+            .unwrap_or(first),
+    )
 }
 
 fn rect_from_quad(quad: moli_layout::LayoutQuad) -> IntersectionRectData {

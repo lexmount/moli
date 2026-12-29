@@ -2943,7 +2943,16 @@ fn split_inline_continuations_remain_mapped_to_the_originating_element() {
     let rects = output.client_rects_for_source(1);
     assert_eq!(rects.len(), 3, "{rects:?}");
     let first = rects[0].bounding_rect();
-    assert_eq!(rects[1], output.client_rects_for_source(3)[0]);
+    let block_rect = output.client_rects_for_source(3)[0].bounding_rect();
+    let wrapper = rects[1].bounding_rect();
+    assert_eq!(
+        (wrapper.x, wrapper.y, wrapper.width, wrapper.height),
+        (0.0, block_rect.y, 200.0, block_rect.height)
+    );
+    assert_eq!(
+        output.content_quads_for_source(1)[1],
+        output.content_quads_for_source(3)[0]
+    );
     let second = rects[2].bounding_rect();
     assert!(first.width > 0.0 && second.width > 0.0);
     assert!(second.y > first.y, "{rects:?}");
@@ -4740,17 +4749,547 @@ fn split_inline_link_exposes_promoted_children_without_absorbing_descendants() {
     let tree = build(&source, &mut styles);
     assert_fragment_batches_match_direct_queries(&tree, 0..7);
     for id in [1, 2] {
-        for quads in [
-            tree.client_rects_for_source(id),
-            tree.content_quads_for_source(id),
-        ] {
-            let sizes = quads
-                .iter()
-                .map(|q| q.bounding_rect())
-                .filter(|r| r.width > 0.0)
-                .map(|r| (r.width, r.height))
-                .collect::<Vec<_>>();
-            assert_eq!(sizes, [(120.0, 20.0), (90.0, 30.0)]);
-        }
+        let client_sizes = tree
+            .client_rects_for_source(id)
+            .into_iter()
+            .map(|q| q.bounding_rect())
+            .filter(|r| r.width > 0.0 && r.height > 0.0)
+            .map(|r| (r.width, r.height))
+            .collect::<Vec<_>>();
+        assert_eq!(client_sizes, [(300.0, 50.0)]);
+
+        let content_sizes = tree
+            .content_quads_for_source(id)
+            .into_iter()
+            .map(|q| q.bounding_rect())
+            .map(|r| (r.width, r.height))
+            .collect::<Vec<_>>();
+        assert_eq!(content_sizes, [(120.0, 20.0), (90.0, 30.0)]);
+
+        let metrics = tree
+            .element_metrics_for_source(id)
+            .expect("split inline metrics");
+        assert_eq!(
+            (metrics.offset_size.width, metrics.offset_size.height),
+            (300.0, 50.0)
+        );
     }
+}
+
+#[test]
+fn split_inline_geometry_matches_containing_block_wrapper_and_omits_empty_edge_content_quads() {
+    let source = Source(vec![
+        Node::element("root", vec![1, 4, 7, 11, 13, 18]),
+        // #a1: inline containing a single narrow block (120x20) in an 800px container.
+        Node::html_element("a1", "a", vec![2]),
+        Node::element("d1", vec![3]),
+        Node::text("d1-text", "Block child"),
+        // #a2: inline containing a single narrow flex block (120x20).
+        Node::html_element("a2", "a", vec![5]),
+        Node::element("d2", vec![6]),
+        Node::text("d2-text", "x"),
+        // #a3: mixed text + block + text.
+        Node::html_element("a3", "a", vec![8, 9, 10]),
+        Node::text("a3-before", "before"),
+        Node::element("d3", Vec::new()),
+        Node::text("a3-after", "after"),
+        // #empty: non-split empty inline negative control.
+        Node::html_element("empty", "a", Vec::new()),
+        // #padded: narrow 300px container with 20px left padding containing:
+        //   - #c1 (120x20 block with 30px left margin)
+        //   - #c2 (400x20 overflowing block)
+        //   - #c3 (two consecutive blocks 120x20 + 90x30)
+        //   - #c4 (block 120x20 + text "mid" + block 90x30)
+        Node::element("unused", Vec::new()),
+        Node::element("padded", vec![14, 16, 19, 22]),
+        Node::html_element("c1", "a", vec![15]),
+        Node::element("c1-block", Vec::new()),
+        Node::html_element("c2", "a", vec![17]),
+        Node::element("c2-block", Vec::new()),
+        Node::element("tail", Vec::new()),
+        Node::html_element("c3", "a", vec![20, 21]),
+        Node::element("c3-b1", Vec::new()),
+        Node::element("c3-b2", Vec::new()),
+        Node::html_element("c4", "a", vec![23, 24, 25]),
+        Node::element("c4-b1", Vec::new()),
+        Node::text("c4-mid", "mid"),
+        Node::element("c4-b2", Vec::new()),
+    ]);
+    let mut styles = Styles::default();
+    styles
+        .0
+        .insert(0, fixed_size(LayoutDisplay::Block, 800.0, 600.0));
+    for id in [1, 3, 4, 6, 7, 8, 10, 11, 14, 16, 19, 22, 24] {
+        styles
+            .0
+            .insert(id, resolved(LayoutDisplay::Inline, Style::default()));
+    }
+    styles
+        .0
+        .insert(2, fixed_size(LayoutDisplay::Block, 120.0, 20.0));
+    styles
+        .0
+        .insert(5, fixed_size(LayoutDisplay::Flex, 120.0, 20.0));
+    styles
+        .0
+        .insert(9, fixed_size(LayoutDisplay::Block, 100.0, 20.0));
+    styles
+        .0
+        .insert(12, fixed_size(LayoutDisplay::Block, 0.0, 0.0));
+    styles.0.insert(
+        13,
+        resolved(
+            LayoutDisplay::Block,
+            Style {
+                size: Size {
+                    width: length(300.0),
+                    height: Dimension::auto(),
+                },
+                padding: Rect {
+                    left: length(20.0),
+                    right: length(0.0),
+                    top: length(0.0),
+                    bottom: length(0.0),
+                },
+                box_sizing: BoxSizing::ContentBox,
+                ..Style::default()
+            },
+        ),
+    );
+    styles.0.insert(
+        15,
+        resolved(
+            LayoutDisplay::Block,
+            Style {
+                size: Size {
+                    width: length(120.0),
+                    height: length(20.0),
+                },
+                margin: Rect {
+                    left: LengthPercentageAuto::length(30.0),
+                    right: LengthPercentageAuto::length(0.0),
+                    top: LengthPercentageAuto::length(0.0),
+                    bottom: LengthPercentageAuto::length(0.0),
+                },
+                ..Style::default()
+            },
+        ),
+    );
+    styles
+        .0
+        .insert(17, fixed_size(LayoutDisplay::Block, 400.0, 20.0));
+    styles
+        .0
+        .insert(18, fixed_size(LayoutDisplay::Block, 10.0, 10.0));
+    styles
+        .0
+        .insert(20, fixed_size(LayoutDisplay::Block, 120.0, 20.0));
+    styles
+        .0
+        .insert(21, fixed_size(LayoutDisplay::Block, 90.0, 30.0));
+    styles
+        .0
+        .insert(23, fixed_size(LayoutDisplay::Block, 120.0, 20.0));
+    styles
+        .0
+        .insert(25, fixed_size(LayoutDisplay::Block, 90.0, 30.0));
+
+    let tree = build(&source, &mut styles);
+    assert_fragment_batches_match_direct_queries(&tree, 0..26);
+
+    // #a1 and #a2: containing-block-wide CSSOM wrapper (800px), non-zero offsetWidth,
+    // and content_quads without empty edge quads.
+    for (id, expected_y) in [(1, 0.0), (4, 20.0)] {
+        let client_non_empty = tree
+            .client_rects_for_source(id)
+            .into_iter()
+            .map(|q| q.bounding_rect())
+            .filter(|r| r.width > 0.0 && r.height > 0.0)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            client_non_empty,
+            vec![LayoutRect::new(0.0, expected_y, 800.0, 20.0)],
+            "split inline {id} client_rects should report the 800px anonymous block wrapper"
+        );
+
+        let metrics = tree
+            .element_metrics_for_source(id)
+            .expect("split inline metrics");
+        assert_eq!(metrics.offset_size.width, 800.0, "offsetWidth for {id}");
+        assert!(
+            metrics.offset_size.height >= 20.0,
+            "offsetHeight for {id}: {:?}",
+            metrics.offset_size
+        );
+        assert_eq!(
+            tree.answer_query(&LayoutQuery::OffsetSize { source: id }),
+            LayoutQueryAnswer::OffsetSize(Some(metrics.offset_size)),
+            "LayoutQuery::OffsetSize must match ElementMetrics for {id}"
+        );
+
+        let content_quads = tree
+            .content_quads_for_source(id)
+            .into_iter()
+            .map(|q| q.bounding_rect())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            content_quads,
+            vec![LayoutRect::new(0.0, expected_y, 120.0, 20.0)],
+            "CDP content quads for {id} must omit empty edge quads and keep child width"
+        );
+
+        let border = tree
+            .box_model_for_source(id)
+            .expect("split inline box model")
+            .border
+            .bounding_rect();
+        assert_eq!(border.width, 800.0, "box model width for {id}");
+    }
+
+    // #a3 (mixed text + block + text): keeps all 3 non-empty quads, and CSSOM wrapper is 800px wide.
+    let a3_client = tree
+        .client_rects_for_source(7)
+        .into_iter()
+        .map(|q| q.bounding_rect())
+        .collect::<Vec<_>>();
+    assert_eq!(a3_client.len(), 3, "{a3_client:?}");
+    assert!(a3_client[0].width > 0.0 && a3_client[2].width > 0.0);
+    assert_eq!(a3_client[1].width, 800.0);
+    assert_eq!(a3_client[1].height, 20.0);
+    let a3_quads = tree
+        .content_quads_for_source(7)
+        .into_iter()
+        .map(|q| q.bounding_rect())
+        .collect::<Vec<_>>();
+    assert_eq!(a3_quads.len(), 3, "{a3_quads:?}");
+    assert_eq!(a3_quads[1].width, 100.0);
+    assert_eq!(a3_quads[1].height, 20.0);
+    let a3_metrics = tree.element_metrics_for_source(7).expect("a3 metrics");
+    assert_eq!(a3_metrics.offset_size.width, 800.0);
+    assert!(a3_metrics.offset_size.height >= a3_client[2].bottom() - a3_client[0].y);
+
+    // Negative control: empty non-split inline keeps its inline fragment in both queries.
+    assert_eq!(tree.client_rects_for_source(11).len(), 1);
+    assert_eq!(tree.content_quads_for_source(11).len(), 1);
+
+    // #c1 (300px padded container + child with margin-left: 30px):
+    // CSSOM wrapper starts at container content edge x=20 with width=300;
+    // content quad starts at child border edge x=50 with width=120.
+    let c1_client = tree
+        .client_rects_for_source(14)
+        .into_iter()
+        .map(|q| q.bounding_rect())
+        .filter(|r| r.width > 0.0 && r.height > 0.0)
+        .collect::<Vec<_>>();
+    assert_eq!(c1_client.len(), 1, "{c1_client:?}");
+    assert_eq!(
+        (c1_client[0].x, c1_client[0].width, c1_client[0].height),
+        (20.0, 300.0, 20.0)
+    );
+    let c1_quads = tree
+        .content_quads_for_source(14)
+        .into_iter()
+        .map(|q| q.bounding_rect())
+        .collect::<Vec<_>>();
+    assert_eq!(c1_quads.len(), 1, "{c1_quads:?}");
+    assert_eq!(
+        (c1_quads[0].x, c1_quads[0].width, c1_quads[0].height),
+        (50.0, 120.0, 20.0)
+    );
+
+    // #c2 (overflowing 400px block inside 300px container):
+    // CSSOM wrapper stays 300px; content quad keeps child's own 400px width.
+    let c2_client = tree
+        .client_rects_for_source(16)
+        .into_iter()
+        .map(|q| q.bounding_rect())
+        .filter(|r| r.width > 0.0 && r.height > 0.0)
+        .collect::<Vec<_>>();
+    assert_eq!(c2_client.len(), 1, "{c2_client:?}");
+    assert_eq!(
+        (c2_client[0].x, c2_client[0].width, c2_client[0].height),
+        (20.0, 300.0, 20.0)
+    );
+    let c2_quads = tree
+        .content_quads_for_source(16)
+        .into_iter()
+        .map(|q| q.bounding_rect())
+        .collect::<Vec<_>>();
+    assert_eq!(c2_quads.len(), 1, "{c2_quads:?}");
+    assert_eq!(
+        (c2_quads[0].x, c2_quads[0].width, c2_quads[0].height),
+        (20.0, 400.0, 20.0)
+    );
+
+    // #c3 (two consecutive blocks 120x20 + 90x30): merged into one 300x50 wrapper in CSSOM,
+    // kept as two child quads (120x20, 90x30) in content_quads.
+    let c3_client = tree
+        .client_rects_for_source(19)
+        .into_iter()
+        .map(|q| q.bounding_rect())
+        .filter(|r| r.width > 0.0 && r.height > 0.0)
+        .collect::<Vec<_>>();
+    assert_eq!(c3_client.len(), 1, "{c3_client:?}");
+    assert_eq!(
+        (c3_client[0].x, c3_client[0].width, c3_client[0].height),
+        (20.0, 300.0, 50.0)
+    );
+    let c3_quads = tree
+        .content_quads_for_source(19)
+        .into_iter()
+        .map(|q| q.bounding_rect())
+        .map(|r| (r.width, r.height))
+        .collect::<Vec<_>>();
+    assert_eq!(c3_quads, vec![(120.0, 20.0), (90.0, 30.0)]);
+
+    // #c4 (block 120x20 + text "mid" + block 90x30): two separate 300px wrappers around "mid",
+    // and three non-empty content quads.
+    let c4_client = tree
+        .client_rects_for_source(22)
+        .into_iter()
+        .map(|q| q.bounding_rect())
+        .filter(|r| r.width > 0.0 && r.height > 0.0)
+        .collect::<Vec<_>>();
+    assert_eq!(c4_client.len(), 3, "{c4_client:?}");
+    assert_eq!((c4_client[0].width, c4_client[0].height), (300.0, 20.0));
+    assert!(c4_client[1].width > 0.0 && c4_client[1].width < 300.0);
+    assert_eq!((c4_client[2].width, c4_client[2].height), (300.0, 30.0));
+    let c4_quads = tree
+        .content_quads_for_source(22)
+        .into_iter()
+        .map(|q| q.bounding_rect())
+        .collect::<Vec<_>>();
+    assert_eq!(c4_quads.len(), 3, "{c4_quads:?}");
+    assert_eq!((c4_quads[0].width, c4_quads[0].height), (120.0, 20.0));
+    assert!(c4_quads[1].width > 0.0 && c4_quads[1].width < 300.0);
+    assert_eq!((c4_quads[2].width, c4_quads[2].height), (90.0, 30.0));
+}
+
+#[test]
+fn split_inline_wrapper_ignores_relative_and_sticky_child_offsets() {
+    let mut source = Source(vec![
+        Node::html_element("root", "html", vec![1]),
+        Node::html_element("body", "body", vec![2, 11]),
+        // 2: 300px block containing two relative-child split inlines
+        Node::element("wrap", vec![3, 7]),
+        // 3: <a>before<div style="position:relative;top:50px;left:25px">relb</div>after</a>
+        Node::element("rel-pos-a", vec![4, 5, 6]),
+        Node::text("before-pos", "before"),
+        Node::element("rel-pos-div", vec![]),
+        Node::text("after-pos", "after"),
+        // 7: <a>before<div style="position:relative;top:-30px">reln</div>after</a>
+        Node::element("rel-neg-a", vec![8, 9, 10]),
+        Node::text("before-neg", "before"),
+        Node::element("rel-neg-div", vec![]),
+        Node::text("after-neg", "after"),
+        // 11: 300x60 overflow:auto scroller with 30px spacer, sticky split-inline, 200px tail
+        Node::element("scroller", vec![12, 13, 15]),
+        Node::element("spacer", vec![]),
+        Node::element("sticky-a", vec![14]),
+        Node::element("sticky-div", vec![]),
+        Node::element("tail", vec![]),
+    ]);
+    source.0[11].scroll.y = 50.0;
+
+    let mut styles = Styles(HashMap::from([
+        (
+            0,
+            resolved(
+                LayoutDisplay::Block,
+                Style {
+                    size: Size {
+                        width: length(800.0),
+                        height: Dimension::auto(),
+                    },
+                    ..Style::default()
+                },
+            ),
+        ),
+        (
+            1,
+            resolved(
+                LayoutDisplay::Block,
+                Style {
+                    size: Size {
+                        width: length(800.0),
+                        height: Dimension::auto(),
+                    },
+                    ..Style::default()
+                },
+            ),
+        ),
+        (
+            2,
+            resolved(
+                LayoutDisplay::Block,
+                Style {
+                    size: Size {
+                        width: length(300.0),
+                        height: Dimension::auto(),
+                    },
+                    ..Style::default()
+                },
+            ),
+        ),
+        (3, resolved(LayoutDisplay::Inline, Style::default())),
+        (
+            5,
+            resolved(
+                LayoutDisplay::Block,
+                Style {
+                    size: Size {
+                        width: length(120.0),
+                        height: length(20.0),
+                    },
+                    inset: Rect {
+                        top: length(50.0),
+                        left: length(25.0),
+                        ..Rect::auto()
+                    },
+                    ..Style::default()
+                },
+            )
+            .with_position(LayoutPosition::Relative),
+        ),
+        (7, resolved(LayoutDisplay::Inline, Style::default())),
+        (
+            9,
+            resolved(
+                LayoutDisplay::Block,
+                Style {
+                    size: Size {
+                        width: length(120.0),
+                        height: length(20.0),
+                    },
+                    inset: Rect {
+                        top: length(-30.0),
+                        ..Rect::auto()
+                    },
+                    ..Style::default()
+                },
+            )
+            .with_position(LayoutPosition::Relative),
+        ),
+        (
+            11,
+            resolved(
+                LayoutDisplay::Block,
+                Style {
+                    size: Size {
+                        width: length(300.0),
+                        height: length(60.0),
+                    },
+                    overflow: taffy::Point {
+                        x: taffy::Overflow::Scroll,
+                        y: taffy::Overflow::Scroll,
+                    },
+                    ..Style::default()
+                },
+            ),
+        ),
+        (12, fixed_size(LayoutDisplay::Block, 300.0, 30.0)),
+        (13, resolved(LayoutDisplay::Inline, Style::default())),
+        (
+            14,
+            resolved(
+                LayoutDisplay::Block,
+                Style {
+                    size: Size {
+                        width: length(120.0),
+                        height: length(20.0),
+                    },
+                    inset: Rect {
+                        top: length(5.0),
+                        ..Rect::auto()
+                    },
+                    ..Style::default()
+                },
+            )
+            .with_position(LayoutPosition::Sticky),
+        ),
+        (15, fixed_size(LayoutDisplay::Block, 300.0, 200.0)),
+    ]));
+
+    let tree = build(&source, &mut styles);
+
+    // Relative positive offset (top: 50px, left: 25px): wrapper stays between "before" and "after"
+    // in flow order, while content_quads preserves the visually shifted child quad.
+    let rel_pos_rects: Vec<_> = tree
+        .client_rects_for_source(3)
+        .into_iter()
+        .map(|q| q.bounding_rect())
+        .filter(|r| r.width > 0.0 && r.height > 0.0)
+        .collect();
+    assert_eq!(rel_pos_rects.len(), 3, "{rel_pos_rects:?}");
+    assert_close(rel_pos_rects[1].width, 300.0);
+    assert_close(rel_pos_rects[1].height, 20.0);
+    assert!(
+        rel_pos_rects[0].y < rel_pos_rects[1].y && rel_pos_rects[1].y < rel_pos_rects[2].y,
+        "wrapper must stay in normal flow order between before/after: {rel_pos_rects:?}"
+    );
+    let rel_pos_quads: Vec<_> = tree
+        .content_quads_for_source(3)
+        .into_iter()
+        .map(|q| q.bounding_rect())
+        .collect();
+    assert_eq!(rel_pos_quads.len(), 3, "{rel_pos_quads:?}");
+    assert_close(rel_pos_quads[1].x, 25.0);
+    assert_close(rel_pos_quads[1].y, rel_pos_rects[1].y + 50.0);
+    let rel_pos_metrics = tree.element_metrics_for_source(3).expect("rel-pos metrics");
+    let expected_span = rel_pos_rects[2].bottom() - rel_pos_rects[0].y;
+    assert_close(rel_pos_metrics.offset_size.height, expected_span);
+
+    // Relative negative offset (top: -30px): wrapper stays between "before" and "after".
+    let rel_neg_rects: Vec<_> = tree
+        .client_rects_for_source(7)
+        .into_iter()
+        .map(|q| q.bounding_rect())
+        .filter(|r| r.width > 0.0 && r.height > 0.0)
+        .collect();
+    assert_eq!(rel_neg_rects.len(), 3, "{rel_neg_rects:?}");
+    assert!(
+        rel_neg_rects[0].y < rel_neg_rects[1].y && rel_neg_rects[1].y < rel_neg_rects[2].y,
+        "negative relative offset must not pull wrapper above leading text: {rel_neg_rects:?}"
+    );
+    let rel_neg_quads: Vec<_> = tree
+        .content_quads_for_source(7)
+        .into_iter()
+        .map(|q| q.bounding_rect())
+        .collect();
+    assert_close(rel_neg_quads[1].y, rel_neg_rects[1].y - 30.0);
+
+    // Sticky child inside scrolled container (scrollTop = 50, spacer = 30, sticky top = 5):
+    // wrapper stays at scrolled normal-flow position (scroller.y + 30 - 50 = scroller.y - 20),
+    // while content_quads reflects the stuck child at scroller.y + 5.
+    let scroller_y = tree.client_rects_for_source(11)[0].bounding_rect().y;
+    let sticky_rects: Vec<_> = tree
+        .client_rects_for_source(13)
+        .into_iter()
+        .map(|q| q.bounding_rect())
+        .filter(|r| r.width > 0.0 && r.height > 0.0)
+        .collect();
+    assert_eq!(sticky_rects.len(), 1, "{sticky_rects:?}");
+    assert_close(sticky_rects[0].x, 0.0);
+    assert_close(sticky_rects[0].y, scroller_y - 20.0);
+    assert_close(sticky_rects[0].width, 300.0);
+    assert_close(sticky_rects[0].height, 20.0);
+
+    let sticky_box = tree
+        .box_model_for_source(13)
+        .expect("sticky split inline box model")
+        .border
+        .bounding_rect();
+    assert_close(sticky_box.y, scroller_y - 20.0);
+    assert_close(sticky_box.width, 300.0);
+    assert_close(sticky_box.height, 20.0);
+
+    let sticky_quads: Vec<_> = tree
+        .content_quads_for_source(13)
+        .into_iter()
+        .map(|q| q.bounding_rect())
+        .collect();
+    assert_eq!(sticky_quads.len(), 1, "{sticky_quads:?}");
+    assert_close(sticky_quads[0].y, scroller_y + 5.0);
+    assert_close(sticky_quads[0].width, 120.0);
+    assert_close(sticky_quads[0].height, 20.0);
 }

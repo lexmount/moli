@@ -355,22 +355,51 @@ fn convert_quads_to_parent_frame(
     )
 }
 
+fn quad_has_area(quad: moli_layout::LayoutQuad) -> bool {
+    let [p0, p1, p2, p3] = quad.points;
+    let cross = |a: moli_layout::LayoutPoint, b: moli_layout::LayoutPoint| {
+        let ax = f64::from(a.x - p0.x);
+        let ay = f64::from(a.y - p0.y);
+        let bx = f64::from(b.x - p0.x);
+        let by = f64::from(b.y - p0.y);
+        (ax * by - ay * bx).abs()
+    };
+    cross(p1, p2) + cross(p2, p3) > 0.0
+}
+
 fn quads_bounding_rect(quads: &[moli_layout::LayoutQuad]) -> Option<moli_layout::LayoutRect> {
-    quads
+    let first = *quads.first()?;
+    let non_empty = quads
         .iter()
+        .copied()
+        .filter(|quad| quad_has_area(*quad))
         .map(|quad| quad.bounding_rect())
-        .reduce(moli_layout::LayoutRect::union)
+        .reduce(moli_layout::LayoutRect::union);
+    Some(non_empty.unwrap_or_else(|| first.bounding_rect()))
 }
 
 fn target_bounds_in_scroll_content(
     target_quads: &[moli_layout::LayoutQuad],
     metrics: &moli_layout::LayoutElementMetrics<DomHandle>,
 ) -> Option<moli_layout::LayoutRect> {
+    if target_quads.is_empty() {
+        return None;
+    }
+    let has_non_empty = target_quads.iter().any(|quad| quad_has_area(*quad));
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
     let mut max_y = f64::NEG_INFINITY;
-    for point in target_quads.iter().flat_map(|quad| quad.points) {
+    let active_quads = if has_non_empty {
+        target_quads
+    } else {
+        &target_quads[..1]
+    };
+    for point in active_quads
+        .iter()
+        .filter(|quad| !has_non_empty || quad_has_area(**quad))
+        .flat_map(|quad| quad.points)
+    {
         let local =
             map_viewport_point_to_scrollport(point, metrics.scrollport, metrics.scrollport_size)?;
         let x = local.0 + f64::from(metrics.scroll_offset.x);

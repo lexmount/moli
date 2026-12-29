@@ -39,7 +39,7 @@ use std::{
     num::NonZeroU32,
     time::Instant,
 };
-use taffy::CoreStyle;
+use taffy::{CoreStyle, MaybeResolve};
 
 use crate::layout_tree::{CssSizing, CssSizingBox, LayoutScrollbarControls, PublishedSvgLayouts};
 use crate::overflow::{LayoutResults, offset_rect};
@@ -704,6 +704,118 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
 /// Full and local projection must use the same visual parent. The numeric
 /// table grid places sections, rows and cells relative to the table. Restore
 /// their visual ancestry and return the origin for table-relative sticky bounds.
+fn unadjusted_document_origin<N: Copy + Debug + Eq + Hash>(
+    world: &LayoutWorld<N>,
+    mut id: LayoutBoxId,
+) -> LayoutPoint {
+    let mut x = 0.0f32;
+    let mut y = 0.0f32;
+    let mut visited = 0usize;
+    let limit = world.boxes.len();
+    while visited < limit {
+        visited += 1;
+        let layout_box = &world.boxes[id];
+        x += layout_box.final_layout.location.x;
+        y += layout_box.final_layout.location.y;
+        let Some(parent) = layout_box.layout_parent else {
+            break;
+        };
+        id = parent;
+    }
+    LayoutPoint::new(x, y)
+}
+
+fn unadjusted_origin_in_containing_block<N: Copy + Debug + Eq + Hash>(
+    world: &LayoutWorld<N>,
+    block_id: LayoutBoxId,
+    cb_id: LayoutBoxId,
+) -> LayoutPoint {
+    let mut x = 0.0f32;
+    let mut y = 0.0f32;
+    let mut current = block_id;
+    let mut visited = 0usize;
+    let limit = world.boxes.len();
+    while visited < limit {
+        visited += 1;
+        let layout_box = &world.boxes[current];
+        x += layout_box.final_layout.location.x;
+        y += layout_box.final_layout.location.y;
+        let Some(parent) = layout_box.layout_parent else {
+            break;
+        };
+        if parent == cb_id {
+            return LayoutPoint::new(x, y);
+        }
+        current = parent;
+    }
+    let block_origin = unadjusted_document_origin(world, block_id);
+    let cb_origin = unadjusted_document_origin(world, cb_id);
+    LayoutPoint::new(block_origin.x - cb_origin.x, block_origin.y - cb_origin.y)
+}
+
+fn has_definite_block_height<N: Copy + Debug + Eq + Hash>(
+    world: &LayoutWorld<N>,
+    mut id: LayoutBoxId,
+) -> bool {
+    let mut visited = 0usize;
+    let limit = world.boxes.len();
+    while visited < limit {
+        visited += 1;
+        let layout_box = &world.boxes[id];
+        let style = layout_box.style.numeric();
+        let height = style.size().height;
+        if height
+            .maybe_resolve(None, crate::style::resolve_stylo_calc_value)
+            .is_some()
+        {
+            return true;
+        }
+        let is_percentage = height
+            .maybe_resolve(Some(100.0), crate::style::resolve_stylo_calc_value)
+            .is_some();
+        let stretched_out_of_flow = layout_box.style.is_out_of_flow()
+            && height.is_auto()
+            && !style.inset().top.is_auto()
+            && !style.inset().bottom.is_auto();
+        if !is_percentage && !stretched_out_of_flow {
+            return false;
+        }
+        if id == world.root {
+            return true;
+        }
+        let Some(parent) = layout_box.layout_parent else {
+            return true;
+        };
+        id = parent;
+    }
+    false
+}
+
+fn promoted_block_flow_origin_in_containing_block<N: Copy + Debug + Eq + Hash>(
+    world: &LayoutWorld<N>,
+    block_id: LayoutBoxId,
+    cb_id: LayoutBoxId,
+    cb_content_box: LayoutRect,
+) -> LayoutPoint {
+    let local = unadjusted_origin_in_containing_block(world, block_id, cb_id);
+    let block = &world.boxes[block_id];
+    if block.style.position() != crate::LayoutPosition::Relative {
+        return local;
+    }
+    let cb = &world.boxes[cb_id];
+    let relative_height_is_definite =
+        !cb.style.writing_mode().is_horizontal() || has_definite_block_height(world, cb_id);
+    let relative = crate::inline::relative_atomic_inset_offset(
+        block.style.numeric().inset(),
+        taffy::Size {
+            width: Some(cb_content_box.width),
+            height: relative_height_is_definite.then_some(cb_content_box.height),
+        },
+        cb.style.direction(),
+    );
+    LayoutPoint::new(local.x - relative.x, local.y - relative.y)
+}
+
 fn box_placement<N: Copy + Debug + Eq + Hash>(
     world: &LayoutWorld<N>,
     index: usize,
@@ -1902,6 +2014,7 @@ where
         let world = self.world;
         let boxes = self.boxes;
         let mut split_inline_boxes = self.split_inline_boxes;
+        let mut split_inline_flow_origins = HashMap::new();
         if !split_inline_boxes.is_empty() {
             for (id, item, _) in world.boxes_in_tree_order() {
                 let output_id = world.output_id(id);
@@ -1917,6 +2030,7 @@ where
                 if item.source.is_none() || !item.is_block_in_flow() {
                     continue;
                 }
+                let mut promoted = false;
                 let mut parent = item.structural_parent;
                 while let Some(ancestor) = parent {
                     let inline = &world.boxes[ancestor];
@@ -1927,7 +2041,21 @@ where
                         break;
                     };
                     group.push(output_id);
+                    promoted = true;
                     parent = inline.structural_parent;
+                }
+                if promoted && let Some(cb_id) = item.parent {
+                    let cb_output = world.output_id(cb_id);
+                    let cb_content_box = boxes[cb_output.index()].geometry.content_box;
+                    split_inline_flow_origins.insert(
+                        output_id,
+                        promoted_block_flow_origin_in_containing_block(
+                            world,
+                            id,
+                            cb_id,
+                            cb_content_box,
+                        ),
+                    );
                 }
             }
         }
@@ -1946,6 +2074,7 @@ where
             embedded_frames,
         );
         tree.split_inline_boxes = split_inline_boxes;
+        tree.split_inline_flow_origins = split_inline_flow_origins;
         tree.image_sources = self.image_sources;
         tree.scrollbar_controls = self.scrollbar_controls;
         if self.staged
