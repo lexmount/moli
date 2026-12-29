@@ -1210,6 +1210,47 @@ fn base_select_picker_navigates_without_committing_and_restores_focus() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn base_select_picker_tabs_through_controls_and_navigates_from_nested_buttons() {
+    let mut vm = new_rendered_test_vm(
+        "https://select-picker.test/",
+        r#"<!doctype html><style>select, select::picker(select) { appearance:base-select }</style>
+        <select id="menu"><button id="invoker">Choose</button>
+          <a id="link" href='#help'>help</a><option id="a" selected>A</option>
+          <button id="skip" disabled>skip</button>
+          <option id="b" value="B"><button id="inner">more</button></option>
+          <optgroup><option id="c">C</option></optgroup>
+        </select><button id="after">After</button>"#,
+    );
+    vm.eval(r#"
+        const state = () => [menu.matches(':open'), document.activeElement.id, menu.value].join(',');
+        menu.focus();
+    "#).unwrap();
+    for (key, modifiers, expected) in [
+        (" ", 0, "true,link,A"),
+        ("Tab", 0, "true,a,A"),
+        ("Tab", 0, "true,b,A"),
+        ("Tab", 0, "true,inner,A"),
+        ("Tab", 8, "true,b,A"),
+        ("Tab", 0, "true,inner,A"),
+        ("ArrowDown", 0, "true,c,A"),
+        (" ", 0, "false,menu,C"),
+        ("Tab", 0, "false,after,C"),
+        ("Tab", 8, "false,menu,C"),
+    ] {
+        vm.dispatch_key_event("keydown", key, key, "", modifiers, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("state()").unwrap(), expected, "{key}");
+    }
+    vm.eval("link.remove(); inner.remove()").unwrap();
+    for (key, expected) in [(" ", "true,c,C"), ("Tab", "false,menu,C")] {
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("state()").unwrap(), expected, "{key}");
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn base_select_picker_press_focuses_an_option_only_when_the_picker_opts_in() {
     let mut vm = new_rendered_test_vm(
         "https://select-picker.test/",

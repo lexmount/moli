@@ -73,7 +73,7 @@ use crate::native_bridge::element::{
     perform_mouse_focus_default_action, perform_number_input_step,
     perform_scrollbar_scroll_default_action, perform_text_input,
     perform_wheel_scroll_default_action, replace_contenteditable_selection,
-    replace_text_control_selection, update_focus,
+    replace_text_control_selection, select_picker_tab_target, update_focus,
 };
 use crate::native_bridge::{
     BoundaryOrigin, BoundaryTransition, CurrentInputEvent, CurrentInputEventScope,
@@ -717,9 +717,36 @@ fn select_keydown(
         && native_picker.is_none()
         && matches!(key, "escape" | "tab")
     {
-        PageScriptHost::close_base_select_picker(scope, runtime_ptr, select);
+        if key == "tab"
+            && let Some(target) = select_picker_tab_target(
+                runtime,
+                select,
+                runtime.active_element_handle(),
+                modifiers.contains(InputModifiers::SHIFT),
+            )
+        {
+            update_focus(scope, runtime_ptr, Some(target));
+        } else {
+            PageScriptHost::close_base_select_picker(scope, runtime_ptr, select);
+        }
         return true;
     }
+    // A button or link inside an option keeps its own activation keys. Arrow
+    // navigation starts at the containing option, even when it isn't selected.
+    let host = runtime.dom_host();
+    let option_target = if open.is_some()
+        && native_picker.is_none()
+        && matches!(key, "arrowup" | "arrowdown")
+        && host.element(handle).is_some_and(|element| {
+            element.is_html_element("button") || element.is_html_element("a")
+        }) {
+        host.focus_within_ancestors(Some(handle))
+            .take_while(|&node| Some(node) != open)
+            .find(|&node| host.is_html_element_named(node, "option"))
+            .unwrap_or(handle)
+    } else {
+        handle
+    };
     let select = if let Some(select) = native_picker {
         // Close before firing events so listeners observe the committed state.
         // Escape accepts the highlight without clicking or closing the dialog.
@@ -738,7 +765,7 @@ fn select_keydown(
             return true;
         }
         select
-    } else if let Some(select) = runtime.focusable_option_select(handle) {
+    } else if let Some(select) = runtime.focusable_option_select(option_target) {
         if modifiers != InputModifiers::NONE
             || runtime.active_element_handle() != Some(handle)
             || !is_focusable(runtime, handle)
@@ -810,7 +837,7 @@ fn select_keydown(
     };
     let option_focused = native_picker.is_none() && select != handle;
     let highlighted = if option_focused {
-        Some(handle)
+        Some(option_target)
     } else {
         runtime.dom_host().select_picker_highlight()
     };

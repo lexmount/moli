@@ -104,6 +104,33 @@ fn listbox_tab_stop(
     initial_select_option(runtime, select)
 }
 
+// A picker containing other interactive controls behaves like a dialog.
+// Rebuild the local Tab order so mutations made by key listeners take effect.
+// An option-only picker uses its selected option and dismisses on Tab.
+pub(crate) fn select_picker_tab_target(
+    runtime: &PageScriptHost,
+    select: DomHandle,
+    active: Option<DomHandle>,
+    reverse: bool,
+) -> Option<DomHandle> {
+    let host = runtime.dom_host();
+    let order =
+        sequential_focus_order_for_children(runtime, host.child_handles(select).collect(), active);
+    if order
+        .iter()
+        .all(|target| host.is_html_element_named(target.anchor(), "option"))
+    {
+        return None;
+    }
+    let remaining = active.and_then(|handle| {
+        navigation::remaining_targets(runtime, &order, FocusTarget::Element(handle), reverse)
+    });
+    remaining
+        .and_then(|items| resolve_sequential_focus_order(runtime, items, reverse))
+        .or_else(|| resolve_sequential_focus_order(runtime, &order, reverse))
+        .map(|target| target.anchor())
+}
+
 pub(crate) fn initial_select_option(
     runtime: &PageScriptHost,
     select: DomHandle,
@@ -1626,6 +1653,11 @@ fn collect_focus_subtree(
     {
         push_focus_entry_with_tab_index(index, vec![FocusTarget::Element(handle)], entries, order);
     }
+    // Only the select belongs to the page's Tab order. The open picker
+    // traverses its children in a separate scope.
+    if element.is_html_select() && runtime.uses_base_select_picker(handle) {
+        return;
+    }
     if let Some(mode) = reading_flow_mode(runtime, handle) {
         push_focus_entry_with_tab_index(
             0,
@@ -1922,7 +1954,11 @@ fn default_sequential_tab_index(runtime: &PageScriptHost, handle: DomHandle) -> 
     } else {
         dom.has_default_focus_behavior(handle)
     };
-    if default_tab_stop || element_is_scrollable(runtime, handle) {
+    // Only focusable options in an open picker participate in this order.
+    let picker_option = element.is_html_option()
+        && runtime.dom_host().open_select_picker().is_some()
+        && runtime.focusable_option_select(handle).is_some();
+    if default_tab_stop || picker_option || element_is_scrollable(runtime, handle) {
         0
     } else {
         -1

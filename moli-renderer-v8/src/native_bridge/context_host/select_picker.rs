@@ -1,7 +1,9 @@
 use super::PageScriptHost;
 use crate::document_runtime::DomHandle;
 use crate::dom::native::{DomHost, DomMutationEffects, Element, select_display_size};
-use crate::native_bridge::element::{ComputedStyleRead, initial_select_option, update_focus};
+use crate::native_bridge::element::{
+    ComputedStyleRead, initial_select_option, select_picker_tab_target, update_focus,
+};
 use dom::ElementState;
 use style::selector_parser::PseudoElement;
 use style::values::computed::Appearance;
@@ -82,9 +84,10 @@ impl PageScriptHost {
         }
         runtime.set_select_picker_open(select, true);
         if runtime.uses_base_select_picker(select)
-            && let Some(option) = initial_select_option(runtime, select)
+            && let Some(target) = select_picker_tab_target(runtime, select, None, false)
+                .or_else(|| initial_select_option(runtime, select))
         {
-            update_focus(scope, runtime_ptr, Some(option));
+            update_focus(scope, runtime_ptr, Some(target));
         }
         true
     }
