@@ -334,7 +334,27 @@ impl DocumentRuntime {
                     )
             })
             .collect::<Vec<_>>();
+        let range_roots = if !unsafe { &mut *host_ptr }.live_ranges_is_empty() {
+            self.dom_host.child_handles(handle).collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let effects = self.dom_host.set_text_content_effects(handle, value);
+        if effects.did_change() {
+            // The native replace-all removes the first child each time. Resolve
+            // endpoints under the old roots before running disconnected callbacks.
+            for root in range_roots {
+                crate::context_bootstrap::live_ranges_child_removal(
+                    scope,
+                    host_ptr,
+                    &self.dom_host,
+                    handle,
+                    root,
+                    0,
+                    None,
+                );
+            }
+        }
         if effects.did_change()
             && let Some(units) = unpaired_units
             && let Some(text) = self.dom_host.child_handles(handle).next()
