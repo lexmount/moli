@@ -25,6 +25,78 @@ async fn load_waits_for_a_background_image_inside_an_iframe() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn load_waits_for_the_background_image_that_fits_the_size_of_an_iframe() {
+    let html = format!(
+        "<!doctype html>{LOAD_PROBE}<iframe width=300 height=200 srcdoc=\"<style>
+             p {{ background: url(/lost.png) }}
+             @media (min-width: 200px) and (max-width: 400px) {{
+                 p {{ background: url(/held.png) }}
+             }}
+         </style><p>text</p>\"></iframe>"
+    );
+
+    assert_load_waits_for_held_image(&html).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn load_waits_for_a_background_image_after_the_pending_stylesheets_are_gone() {
+    // Accepts connections in its backlog and never answers them.
+    let silent_server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", silent_server.local_addr().unwrap());
+
+    for action in [
+        "one.remove(); two.remove()",
+        "one.disabled = true; two.disabled = true",
+    ] {
+        let html = format!(
+            "<!doctype html>{LOAD_PROBE}
+             <script>
+                 addEventListener('DOMContentLoaded', () => setTimeout(() => {{ {action} }}, 20));
+             </script>
+             <link id=one rel=stylesheet href='{origin}/one.css'>
+             <link id=two rel=stylesheet href='{origin}/two.css'>{IMAGE_BOX}"
+        );
+
+        assert_load_waits_for_held_image(&html).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_capture_after_load_shows_the_background_of_details_content() {
+    let runtime = realtime_runtime();
+    let loader = image_loader();
+    let red = moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap();
+    let (origin, _request_seen, release_image, server) =
+        spawn_owner_wake_gated_binary_server_with_content_type(
+            "/red.png",
+            moli_image::encode_png(&red).unwrap().bytes,
+            "image/png",
+        )
+        .await;
+    release_image.send(()).unwrap();
+    let mut page = create_test_html_page_at_document_commit(
+        &runtime,
+        &loader,
+        url::Url::parse(&format!("{origin}/page.html")).unwrap(),
+        &format!(
+            "<!doctype html>{LOAD_PROBE}<style>
+                 body {{ margin: 0 }}
+                 summary {{ display: none }}
+                 details::details-content {{ height: 20px; background: url(/red.png) }}
+             </style><details open><summary>s</summary></details>"
+        ),
+    )
+    .await;
+
+    wait_until_truthy(&page, &loader, "isLoaded").await;
+    let image = capture_screenshot_for_renderer_page(&page).await;
+
+    assert_eq!(decoded_png_pixel(&image.bytes, 5, 5), [255, 0, 0, 255]);
+    server.await.unwrap();
+    page.close_async().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn load_waits_for_a_background_image_of_a_style_added_by_script() {
     let html = format!(
         r#"<!doctype html>{LOAD_PROBE}<p>text</p><script>

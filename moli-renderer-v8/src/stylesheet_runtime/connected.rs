@@ -113,6 +113,7 @@ pub(crate) struct ConnectedStyleLoadPrimeResult {
     modulepreload_starts: Vec<ConnectedModulepreloadStart>,
     runtime_warnings: Vec<String>,
     completed_stylesheet_clients: Vec<StylesheetLinkClientTerminal>,
+    documents_without_late_stylesheet: Vec<DomHandle>,
 }
 
 /// One DOM-derived connected-style operation awaiting lifecycle commit.
@@ -220,6 +221,20 @@ impl ConnectedStyleLoadPrimeResult {
         self.runtime_warnings.extend(other.runtime_warnings);
         self.completed_stylesheet_clients
             .extend(other.completed_stylesheet_clients);
+        self.documents_without_late_stylesheet
+            .extend(other.documents_without_late_stylesheet);
+    }
+
+    pub(in crate::document_runtime) fn note_documents_without_late_stylesheet(
+        &mut self,
+        documents: Vec<DomHandle>,
+    ) {
+        self.documents_without_late_stylesheet.extend(documents);
+    }
+
+    /// The CSS images of these documents now decide when `load` can fire.
+    pub(crate) fn take_documents_without_late_stylesheet(&mut self) -> Vec<DomHandle> {
+        std::mem::take(&mut self.documents_without_late_stylesheet)
     }
 
     pub(crate) fn take_completed_stylesheet_clients(
@@ -1668,11 +1683,13 @@ impl DocumentRuntime {
         }
 
         let bindings = self.invalidate_style_related_state(owner);
-        let changed_documents = unsafe { &mut *host_ptr }.settle_revoked_stylesheet_loads(bindings);
+        let revoked = unsafe { &mut *host_ptr }.settle_revoked_stylesheet_loads(bindings);
+        self.pending_connected_style_load_prime_result
+            .note_documents_without_late_stylesheet(revoked.documents_without_late_stylesheet);
         if let Some(stylesheet) = stylesheet {
             self.prime_live_stylesheet_import_loads(owner, stylesheet, false, host_ptr);
         }
-        for document in changed_documents {
+        for document in revoked.changed_documents {
             unsafe { &mut *host_ptr }.stylesheet_blockers_changed(document, true);
         }
     }

@@ -2,31 +2,55 @@
 
 use indexmap::IndexMap;
 use moli_layout::{
-    LayoutCssImageReference, LayoutNamespace, computed_css_image_urls,
+    LayoutCssImageReference, LayoutError, LayoutNamespace, computed_css_image_urls,
     html_display_contents_is_none,
 };
 use style::{
-    properties::ComputedValues, selector_parser::PseudoElement, values::computed::Content,
+    computed_value_flags::ComputedValueFlags, properties::ComputedValues,
+    selector_parser::PseudoElement, values::computed::Content,
 };
 
 use super::layout_style_read_scope;
 use crate::{
     document_runtime::DomHandle,
-    dom::native::Node,
+    dom::native::{DomHost, Node},
     dom_presentation::{flat_children, is_details_content_child, suppresses_noscript_box},
     native_bridge::PageScriptHost,
     style_engine::hides_contents,
 };
+
+struct ComputedCssImages {
+    references: Vec<LayoutCssImageReference<DomHandle>>,
+    may_depend_on_container_sizes: bool,
+}
 
 /// The images of all rendered elements, each URL once. The styles stay in the
 /// style world, so the next layout does not compute them again.
 pub(crate) fn rendered_css_images(
     runtime: &PageScriptHost,
     document: DomHandle,
-) -> Vec<LayoutCssImageReference<DomHandle>> {
+) -> Result<Vec<LayoutCssImageReference<DomHandle>>, LayoutError> {
+    // The media queries of a frame need the size that its parent page gives it.
+    let is_in_frame = runtime.layout_frame_for_document(document).is_some();
+    if !is_in_frame {
+        let images = computed_css_images(runtime, document);
+        if !images.may_depend_on_container_sizes || runtime.realtime_main_layout_is_current() {
+            return Ok(images.references);
+        }
+    }
+
+    runtime.ensure_observable_document_layout(document)?;
+    Ok(computed_css_images(runtime, document).references)
+}
+
+fn computed_css_images(runtime: &PageScriptHost, document: DomHandle) -> ComputedCssImages {
     let host = runtime.dom_host();
+    let mut may_depend_on_container_sizes = false;
     let Some(root) = host.dom().document_element_handle_for_document(document) else {
-        return Vec::new();
+        return ComputedCssImages {
+            references: Vec::new(),
+            may_depend_on_container_sizes,
+        };
     };
     let is_scripting_enabled = runtime.document_scripting_enabled(document);
     let viewport = runtime.layout_viewport_for_document(document);
@@ -43,6 +67,9 @@ pub(crate) fn rendered_css_images(
                 continue;
             };
             let (primary, before, after) = styles.into_element_computed_values();
+            may_depend_on_container_sizes |= primary
+                .flags
+                .contains(ComputedValueFlags::SELF_OR_ANCESTOR_HAS_SIZE_CONTAINER_TYPE);
             if suppresses_box(host.node(element), &primary) {
                 continue;
             }
@@ -55,7 +82,7 @@ pub(crate) fn rendered_css_images(
                 }
             };
             note_images(&primary);
-            if hides_contents(&primary) {
+            if hides_contents(&primary) || replaces_contents(host, element) {
                 continue;
             }
             for pseudo in [before, after].into_iter().flatten() {
@@ -64,12 +91,17 @@ pub(crate) fn rendered_css_images(
                 }
             }
 
-            let hides_details_content = host.is_html_element_named(element, "details")
-                && pass
-                    .pseudo_style(element, &PseudoElement::DetailsContent)
-                    .is_some_and(|content| {
-                        content.clone_display().is_none() || hides_contents(&content)
-                    });
+            let details_content = host
+                .is_html_element_named(element, "details")
+                .then(|| pass.pseudo_style(element, &PseudoElement::DetailsContent))
+                .flatten();
+            let hides_details_content = details_content.is_some_and(|content| {
+                if content.clone_display().is_none() {
+                    return true;
+                }
+                note_images(&content);
+                hides_contents(&content)
+            });
             remaining.extend(
                 flat_children(host, root, element)
                     .into_iter()
@@ -82,7 +114,7 @@ pub(crate) fn rendered_css_images(
         }
     });
 
-    images
+    let references = images
         .into_iter()
         .map(
             |(resolved_url, (source, purpose))| LayoutCssImageReference {
@@ -91,7 +123,19 @@ pub(crate) fn rendered_css_images(
                 resolved_url,
             },
         )
-        .collect()
+        .collect();
+    ComputedCssImages {
+        references,
+        may_depend_on_container_sizes,
+    }
+}
+
+/// Whether Chromium shows something else than the children. It renders those of
+/// an `<object>` too late to hold `load` back.
+fn replaces_contents(host: &DomHost, element: DomHandle) -> bool {
+    ["audio", "object", "progress", "video"]
+        .iter()
+        .any(|name| host.is_html_element_named(element, name))
 }
 
 /// Whether the used `display` is `none`, which `contents` means for `img`,

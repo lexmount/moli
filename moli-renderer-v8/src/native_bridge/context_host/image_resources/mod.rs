@@ -453,6 +453,26 @@ impl super::PageScriptHost {
             .paint_snapshot(DocumentRuntime::css_image_fetch_enabled(self))
     }
 
+    /// Chromium updates the styles between `DOMContentLoaded` and its check for
+    /// `load`, and again when a later stylesheet has arrived or is gone. The
+    /// images of the elements that are rendered by then hold `load` back.
+    pub(crate) fn css_images_before_load(
+        &self,
+        document: DomHandle,
+    ) -> Vec<moli_layout::LayoutCssImageReference<DomHandle>> {
+        if !self.layout_policy().is_realtime()
+            || !DocumentRuntime::css_image_fetch_enabled(self)
+            || unsafe { &*self.document_runtime }.has_pending_render_blocking_stylesheet(document)
+        {
+            return Vec::new();
+        }
+
+        crate::layout_renderer::rendered_css_images(self, document).unwrap_or_else(|error| {
+            tracing::debug!(%error, "no layout to select the CSS images before load");
+            Vec::new()
+        })
+    }
+
     /// Until when a capture can wait for CSS images whose data has arrived, but
     /// which no paint can use yet. Captures wait `longest_wait` for each image.
     /// The decode of a replaced Document never completes, so it does not count.

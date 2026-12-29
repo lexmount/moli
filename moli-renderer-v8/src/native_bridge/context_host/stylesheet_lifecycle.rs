@@ -12,6 +12,13 @@ use crate::{
     stylesheet_blocking::DocumentOwnedStylesheetDiscoveryInput,
 };
 
+#[derive(Default)]
+pub(crate) struct RevokedStylesheetLoads {
+    pub(crate) changed_documents: Vec<FrameDocumentTaskOwner>,
+    /// `DOMContentLoaded` is over there, and no other stylesheet holds `load`.
+    pub(crate) documents_without_late_stylesheet: Vec<DomHandle>,
+}
+
 impl PageScriptHost {
     pub(crate) fn stylesheet_task_owner_for_node(
         &self,
@@ -89,16 +96,35 @@ impl PageScriptHost {
     pub(crate) fn settle_revoked_stylesheet_loads(
         &mut self,
         bindings: Vec<DocumentStyleLoadEventBinding>,
-    ) -> Vec<FrameDocumentTaskOwner> {
-        let mut documents = Vec::new();
+    ) -> RevokedStylesheetLoads {
+        let mut revoked = RevokedStylesheetLoads::default();
         for binding in bindings {
-            if self.settle_style_load_event(binding).settled()
-                && !documents.contains(&binding.owner())
-            {
-                documents.push(binding.owner());
+            let owner = binding.owner();
+            let is_last_late_stylesheet = self.is_last_style_load_after_domcontentloaded(binding);
+            if !self.settle_style_load_event(binding).settled() {
+                continue;
+            }
+
+            if !revoked.changed_documents.contains(&owner) {
+                revoked.changed_documents.push(owner);
+            }
+            if is_last_late_stylesheet {
+                revoked
+                    .documents_without_late_stylesheet
+                    .extend(self.document_handle_of_task_owner(owner));
             }
         }
-        documents
+        revoked
+    }
+
+    fn document_handle_of_task_owner(&self, owner: FrameDocumentTaskOwner) -> Option<DomHandle> {
+        if self.current_main_document_task_owner() == Some(owner) {
+            return Some(self.document_handle());
+        }
+        let (child, _) = self
+            .frame_owner_store
+            .current_child_document_task_target(owner.document_owner())?;
+        self.child_browsing_context_document_handle(child)
     }
 
     pub(in crate::native_bridge::context_host) fn child_document_has_script_blocking_stylesheets(

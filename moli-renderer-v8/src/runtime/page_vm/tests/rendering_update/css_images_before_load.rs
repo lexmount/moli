@@ -117,6 +117,36 @@ fn images_of_rendered_elements_are_requested_before_load_and_hold_it() {
                 "<div><p></p></div>",
                 vec!["/a.png", "/b.png"],
             ),
+            (
+                "details::details-content { background: url(/a.png) }",
+                "<details open><summary>s</summary>text</details>",
+                vec!["/a.png"],
+            ),
+            // Only the contents of its box are hidden.
+            (
+                "details::details-content { background: url(/a.png) }",
+                "<details><summary>s</summary>text</details>",
+                vec!["/a.png"],
+            ),
+            (
+                "p { background: url(/a.png) }",
+                "<canvas><p></p></canvas>",
+                vec!["/a.png"],
+            ),
+            // The layout decides which of the declarations wins.
+            (
+                "div { container-type: inline-size } p { background: url(/lost.png) }
+                 @container (min-width: 200px) { p { background: url(/a.png) } }",
+                "<div><p></p></div>",
+                vec!["/a.png"],
+            ),
+            (
+                "section { width: 100px } div { container-type: inline-size }
+                 p { background: url(/lost.png) }
+                 @container (max-width: 150px) { p { background: url(/a.png) } }",
+                "<section><div><p></p></div></section>",
+                vec!["/a.png"],
+            ),
         ];
 
         for (css, body, expected) in cases {
@@ -165,6 +195,22 @@ fn images_of_elements_without_a_box_do_not_hold_load() {
             (
                 "object { display: contents } p { background: url(/a.png) }",
                 "<object><p></p></object>",
+            ),
+            (
+                "details::details-content { display: none; background: url(/a.png) }",
+                "<details open><summary>s</summary>text</details>",
+            ),
+            // Chromium shows its own controls instead of these children, and
+            // renders those of an object only after it has checked for `load`.
+            (
+                "p { background: url(/a.png) }",
+                "<video><p></p></video><audio controls><p></p></audio>
+                 <progress><p></p></progress><object><p></p></object>",
+            ),
+            (
+                "div { container-type: inline-size } p { background: url(/a.png) }
+                 @container (min-width: 200px) { p { background: none } }",
+                "<div><p></p></div>",
             ),
         ];
 
