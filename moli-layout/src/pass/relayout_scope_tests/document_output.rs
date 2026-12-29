@@ -203,3 +203,45 @@ fn stacking_context_change_rebuilds_events_even_when_the_numeric_tree_survives()
     assert_eq!(complete.boxes, cold.boxes);
     assert_eq!(complete.fragments, cold.fragments);
 }
+
+#[test]
+fn a_cache_miss_with_the_same_used_width_writes_no_geometry_or_fragments() {
+    let mut services = DocumentLayoutServices::default();
+    let request = request(true).with_screen_paint(true);
+    let mut before = siblings();
+    before.styles.get_mut(&1).unwrap().1.max_size.width = LengthPercentageAuto::length(40.);
+    let mut previous = before.cold(&mut services, request);
+    for width in [93., 57., 40., 51.] {
+        let mut after = before.clone();
+        after.set_size(1, width, 20.);
+        let prepared = prepare_layout_pass_reusing(
+            &after,
+            &mut after.styles_since(&before),
+            request,
+            previous.take_retained_layout(),
+            Some(&[LayoutSourceChange::ElementStyle(1)]),
+        )
+        .unwrap();
+        let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
+        assert!(measured.numeric_metrics.affected_count > 0);
+        let mut tree = previous.into_tree();
+        let update = finish_measured_screen_layout_pass(
+            measured,
+            &after,
+            &mut NoEmbeddedFrames,
+            crate::InlineSvgConsumers::default(),
+            |visit| visit(&tree),
+        )
+        .unwrap()
+        .into_update()
+        .err()
+        .expect("retained publication");
+        assert_eq!(update.writes(), (0, 0));
+        let cold = after.cold(&mut services, request);
+        update.check_coverage(&tree, &cold);
+        previous = update.commit(&mut tree).unwrap();
+        assert_eq!(previous.boxes, cold.boxes);
+        assert!(previous.fragments.iter().eq(cold.fragments.iter()));
+        before = after;
+    }
+}

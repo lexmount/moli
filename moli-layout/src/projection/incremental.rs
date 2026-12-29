@@ -63,6 +63,10 @@ impl FragmentPatch {
         )
     }
 
+    pub(super) fn box_writes(&self) -> usize {
+        self.changes.iter().filter(|c| c.writes_box()).count()
+    }
+
     pub(super) fn retained_fragments(&self) -> usize {
         self.fragments.retained
     }
@@ -216,28 +220,39 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             control.paint_order = old.paint_order;
         }
         let scroll = previous.scroll_projection.as_deref()?;
-        if stats.enabled || cfg!(test) {
-            patch.changes = projection
-                .boxes
-                .iter()
-                .enumerate()
-                .map(|(slot, b)| {
-                    let i = b.id.index();
-                    if i >= prefix {
-                        let mut delta = Changes::default();
-                        delta.add(Changes::STRUCTURE | Changes::FRAGMENTS);
-                        return delta;
-                    }
-                    let moved = scroll.placements[i] != patch.geometry.placements[slot]
-                        || scroll
-                            .layout_origins
-                            .get(i)
-                            .is_some_and(|&origin| origin != patch.geometry.origins[slot]);
-                    Changes::between(&previous.boxes.local()[i], b, moved)
-                })
-                .collect();
-        }
+        patch.changes = projection
+            .boxes
+            .iter()
+            .enumerate()
+            .map(|(slot, b)| {
+                let i = b.id.index();
+                if i >= prefix {
+                    let mut delta = Changes::default();
+                    delta.add(Changes::STRUCTURE | Changes::FRAGMENTS);
+                    return delta;
+                }
+                let moved = scroll.placements[i] != patch.geometry.placements[slot]
+                    || scroll
+                        .layout_origins
+                        .get(i)
+                        .is_some_and(|&origin| origin != patch.geometry.origins[slot]);
+                Changes::between(&previous.boxes.local()[i], b, moved)
+            })
+            .collect();
         for i in changed_owners {
+            let slot = projection.record_slot(i);
+            let owner = &world.boxes[i];
+            let meta = &projection.paint_metadata.boxes[i];
+            // Direct fragments are box-local. A change in the owner's
+            // placement or scroll contribution cannot change this rectangle.
+            // Inline layout can change without any enclosing box changing.
+            if !patch.changes[slot].has(Changes::MODEL | Changes::STRUCTURE)
+                && owner.inline_layout.is_none()
+                && meta.inline_fragments == (0..0)
+                && owner.inline_flattened != meta.direct_fragment.is_some()
+            {
+                continue;
+            }
             let mut metadata = std::mem::take(&mut projection.paint_metadata.boxes[i]);
             projection.paint_metadata.boxes[i].content_clip = metadata.content_clip;
             let rects = patch.rects.len();
@@ -247,12 +262,13 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             if !matches {
                 return None;
             }
-            if !patch.changes.is_empty()
-                && (patch.rects.len() != rects || patch.registrations.contains_key(&i))
-            {
-                patch.changes[projection.record_slot(i)].add(Changes::FRAGMENTS);
+            if patch.rects.len() != rects || patch.registrations.contains_key(&i) {
+                patch.changes[slot].add(Changes::FRAGMENTS);
             }
             projection.paint_metadata.boxes[i] = metadata;
+        }
+        for &i in patch.registrations.keys() {
+            patch.changes[projection.record_slot(i)].add(Changes::REGISTRATIONS);
         }
         projection.fragments.clear();
         projection.inline_box_models.clear();
@@ -280,6 +296,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                 candidates = patch.changes.len(), model = count(Changes::MODEL),
                 placement = count(Changes::PLACEMENT), scroll = count(Changes::SCROLL),
                 hit = count(Changes::HIT), structure = count(Changes::STRUCTURE),
+                registrations = count(Changes::REGISTRATIONS),
                 fragments = count(Changes::FRAGMENTS), unchanged = patch.changes.len() - count(u8::MAX));
         }
         stats.reason = "accepted";
@@ -579,6 +596,14 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
         self.pass.tree.boxes.len()
     }
 
+    #[cfg(test)]
+    pub(crate) fn writes(&self) -> (usize, usize) {
+        (
+            self.patch.box_writes(),
+            self.patch.writes().0 + self.pass.fragments.len(),
+        )
+    }
+
     /// Test oracle for an unchanged topology. Full traversal is deliberately
     /// confined to tests. Local IDs in replaced paragraph runs can differ.
     #[cfg(test)]
@@ -773,11 +798,12 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
         }
         let allocation = patch.geometry.retained_bytes + tree.box_allocations();
         scroll.allocation_bytes = std::sync::OnceLock::from(allocation);
-        for ((new, base), origin) in tree
+        for (((new, base), origin), delta) in tree
             .boxes
             .iter()
             .zip(patch.geometry.placements)
             .zip(patch.geometry.origins)
+            .zip(&patch.changes)
         {
             let i = new.id.index();
             if i >= patch.boxes {
@@ -785,7 +811,7 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
                 if sticky {
                     scroll.layout_origins.push(origin);
                 }
-            } else {
+            } else if delta.has(Changes::PLACEMENT) {
                 scroll.placements[i] = base;
                 if sticky {
                     scroll.layout_origins[i] = origin;
@@ -800,7 +826,10 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
         }
         tree.image_sources = std::mem::take(&mut previous.image_sources);
         tree.split_inline_boxes = std::mem::take(&mut previous.split_inline_boxes);
-        for mut b in tree.boxes.drain(..count) {
+        for (mut b, delta) in tree.boxes.drain(..count).zip(patch.changes) {
+            if !delta.writes_box() {
+                continue;
+            }
             let old = &mut previous.boxes.local_mut()[b.id.index()];
             b.geometry.fragments = patch
                 .registrations
