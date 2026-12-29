@@ -4323,13 +4323,18 @@ pub(super) async fn webdriver_classic_send_keys_to_element(
         Err(error) => return classic_error_into_response(error),
     };
     let scroll = element_scroll_into_view_command(&context, node.reference);
-    if let Err(error) = webdriver_classic_expect_empty_result(
-        binding
-            .runtime
-            .execute_on_page(scroll, node.page_residence)
-            .await,
-        "element send keys scroll returned an unexpected result",
-    ) {
+    let result = binding
+        .runtime
+        .execute_on_page(scroll, node.page_residence)
+        .await;
+    // A target without a box has nothing to scroll. Let the normal focus
+    // check decide whether it can receive keys, including in a select picker.
+    if !matches!(&result, Err(error) if error.kind == DevToolsErrorKind::NoLayoutObject)
+        && let Err(error) = webdriver_classic_expect_empty_result(
+            result,
+            "element send keys scroll returned an unexpected result",
+        )
+    {
         return classic_error_into_response(error);
     }
     let send_keys_preflight = match webdriver_classic_prepare_target_for_send_keys(

@@ -418,6 +418,7 @@ fn bidi_error_code_from_devtools_error(error: &DevToolsError) -> BidiErrorCode {
         DevToolsErrorKind::UnableToSetFileInput => BidiErrorCode::UnableToSetFileInput,
         DevToolsErrorKind::Unsupported => BidiErrorCode::UnsupportedOperation,
         DevToolsErrorKind::NavigationChangingDocument
+        | DevToolsErrorKind::NoLayoutObject
         | DevToolsErrorKind::Timeout
         | DevToolsErrorKind::Internal => BidiErrorCode::UnknownError,
     }

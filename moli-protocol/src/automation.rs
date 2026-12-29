@@ -2101,6 +2101,7 @@ pub struct DevToolsScriptException {
 pub enum DevToolsErrorKind {
     InvalidArgument,
     InvalidSelector,
+    NoLayoutObject,
     NoSuchAlert,
     NoSuchHandle,
     NoSuchHistoryEntry,
