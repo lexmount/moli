@@ -13,10 +13,10 @@ use crate::context_bootstrap::navigation_handler_callbacks::{
     NAVIGATE_EVENT_PRECOMMIT_HANDLERS_SLOT, navigation_handler_array_is_empty,
     push_navigation_handler, run_navigation_handler_array,
 };
+use crate::context_bootstrap::navigation_lifecycle::scroll_navigated_document;
 use crate::context_bootstrap::navigation_window::{
     child_browsing_context_handle_for_runtime_owner, runtime_window_is_global, runtime_window_owner,
 };
-use crate::native_bridge::element::scroll_to_url_fragment_or_top;
 use crate::native_bridge::throw_dom_exception;
 use crate::util::context_host_ptr_from_global_bridge;
 use crate::util::{get_private_value, set_private_value};
@@ -637,15 +637,14 @@ fn navigate_event_scroll_callback<'s>(
     else {
         return;
     };
-    let Some((host_ptr, document)) = navigation
-        .map(|navigation| runtime_window_owner(scope, navigation))
-        .and_then(|owner| {
-            crate::context_bootstrap::window_accessors::window_current_document(scope, owner)
-        })
-    else {
+    let Some(navigation) = navigation else {
         return;
     };
-    if let Err(error) = scroll_to_url_fragment_or_top(scope, host_ptr, document, &target_url)
+    let Ok(url) = url::Url::parse(&target_url) else {
+        return;
+    };
+    let owner = runtime_window_owner(scope, navigation);
+    if let Err(error) = scroll_navigated_document(scope, owner, &url)
         && let Some(message) = v8_string(
             scope,
             &format!("Layout failed while scrolling navigation: {error}"),

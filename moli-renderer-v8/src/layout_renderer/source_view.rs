@@ -12,7 +12,7 @@ use moli_layout::{
 
 use crate::{
     document_runtime::DomHandle,
-    dom::native::{DomHost, Node},
+    dom::native::{DomHost, FragmentTarget, Node},
     dom_presentation::{
         flat_children, flat_parent, form_control_data, layout_element_classification, list_data,
         listbox_item_label, optional_positive_u16_attribute, select_control_data,
@@ -209,11 +209,10 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
         document_url.set_fragment(None);
         let destination = if without_fragment == document_url {
             let fragment = url.fragment().unwrap_or_default();
-            let decoded = percent_encoding::percent_decode_str(fragment).decode_utf8_lossy();
-            host.find_document_anchor(document, fragment)
-                .or_else(|| host.find_document_anchor(document, &decoded))
-                .or_else(|| {
-                    (decoded.is_empty() || decoded.eq_ignore_ascii_case("top")).then_some(self.root)
+            host.resolve_fragment_target(document, fragment)
+                .map(|target| match target {
+                    FragmentTarget::Element(element) => element,
+                    FragmentTarget::Top => self.root,
                 })
         } else {
             None

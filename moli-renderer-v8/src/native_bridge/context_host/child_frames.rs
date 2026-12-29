@@ -64,6 +64,7 @@ pub(super) struct ChildBrowsingContextEntry {
     pub(super) pending_stylesheet_resource_timing:
         Vec<crate::context_bootstrap::ResourcePerformanceEntry>,
     pending_document_load_id: Option<u64>,
+    pub(super) pending_reload_scroll: Option<(f64, f64)>,
     classic_script_document_state: classic_scripts::ChildClassicScriptDocumentState,
     document_domain_override: Rc<RefCell<Option<String>>>,
     credentialless: bool,
@@ -134,6 +135,7 @@ impl ChildBrowsingContextEntry {
         self.clear_script_execution_state();
         self.clear_document_domain_override();
         self.pending_stylesheet_resource_timing.clear();
+        self.pending_reload_scroll = None;
     }
 
     pub(super) fn document_domain_override(&self) -> Option<String> {
@@ -784,6 +786,16 @@ impl ChildBrowsingContextEntry {
             entry_seed,
             seed_is_committed: !has_uncommitted_navigation,
         })
+    }
+
+    pub(super) fn restores_scroll_on_reload(&self) -> bool {
+        self.committed_navigation_entry_seed
+            .activation
+            .as_ref()
+            .is_some_and(|activation| {
+                activation.navigation_type.as_deref() == Some("reload")
+                    && activation.entry.scroll_restoration == moli_history::ScrollRestoration::Auto
+            })
     }
 
     pub(super) fn performance_navigation_type(&self) -> &'static str {

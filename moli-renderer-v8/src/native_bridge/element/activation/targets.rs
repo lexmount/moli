@@ -558,8 +558,13 @@ pub(super) fn navigate_hyperlink_source_browsing_context(
         crate::native_bridge::OwnerDispatchScope::Top => false,
         crate::native_bridge::OwnerDispatchScope::Child(handle) => {
             let source_element = node_wrapper_from_handle(scope, source_handle);
-            if navigate_child_to_fragment(scope, runtime_ptr, handle, resolved_url, source_element)
-            {
+            if navigate_child_to_current_url(
+                scope,
+                runtime_ptr,
+                handle,
+                resolved_url,
+                source_element,
+            ) {
                 return true;
             }
 
@@ -882,9 +887,9 @@ pub(in crate::native_bridge) fn navigate_named_iframe_target_from_document<'s>(
     )
 }
 
-/// Moves a frame to a fragment of the document that it shows. Returns false when the
-/// address needs a new document.
-fn navigate_child_to_fragment<'s>(
+/// Route fragment changes and exact repeats through the frame's Location.
+/// Repeating a URL without a fragment replaces the entry but loads a new document.
+fn navigate_child_to_current_url<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
     frame: DomHandle,
@@ -898,7 +903,9 @@ fn navigate_child_to_fragment<'s>(
     let Some(current) = runtime.child_browsing_context_current_url(frame) else {
         return false;
     };
-    if target.fragment().is_none() || !urls_refer_to_same_document(&current, &target) {
+    if current != target
+        && (target.fragment().is_none() || !urls_refer_to_same_document(&current, &target))
+    {
         return false;
     }
 
@@ -939,7 +946,7 @@ pub(crate) fn navigate_iframe_target<'s>(
     source_document: Option<DomHandle>,
     source_element: Option<v8::Local<'s, v8::Object>>,
 ) -> bool {
-    if navigate_child_to_fragment(
+    if navigate_child_to_current_url(
         scope,
         runtime_ptr,
         target_iframe,

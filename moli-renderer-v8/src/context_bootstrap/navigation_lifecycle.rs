@@ -218,7 +218,7 @@ pub(super) fn perform_navigation_scroll_if_needed<'s>(
     if !succeeded {
         return;
     }
-    if let Some(event) = active_event {
+    let href = if let Some(event) = active_event {
         if crate::context_bootstrap::event_private_value(
             scope,
             event,
@@ -237,7 +237,7 @@ pub(super) fn perform_navigation_scroll_if_needed<'s>(
         {
             return;
         }
-        let Some(target_href) = target_href else {
+        let Some(target_href) = target_href.as_deref() else {
             return;
         };
         let owner = super::navigation_window::runtime_window_owner(scope, navigation);
@@ -252,12 +252,17 @@ pub(super) fn perform_navigation_scroll_if_needed<'s>(
         {
             return;
         }
-        scroll_navigated_document(scope, owner, &target_href);
-        return;
-    }
-    if !fallback_href.is_empty() {
+        target_href
+    } else {
+        fallback_href
+    };
+    if !href.is_empty()
+        && let Ok(url) = url::Url::parse(href)
+    {
         let owner = super::navigation_window::runtime_window_owner(scope, navigation);
-        scroll_navigated_document(scope, owner, fallback_href);
+        if let Err(error) = scroll_navigated_document(scope, owner, &url) {
+            tracing::warn!(%error, "failed to resolve navigation fragment geometry");
+        }
     }
 }
 
@@ -265,15 +270,12 @@ pub(super) fn perform_navigation_scroll_if_needed<'s>(
 pub(super) fn scroll_navigated_document<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
-    href: &str,
-) {
+    url: &url::Url,
+) -> Result<(), moli_layout::LayoutError> {
     let Some((host_ptr, document)) = window_accessors::window_current_document(scope, owner) else {
-        return;
+        return Ok(());
     };
-
-    if let Err(error) = scroll_to_url_fragment_or_top(scope, host_ptr, document, href) {
-        tracing::warn!(%error, "failed to resolve navigation fragment geometry");
-    }
+    scroll_to_url_fragment_or_top(scope, host_ptr, document, url)
 }
 
 pub(super) fn reset_navigation_focus_if_unchanged<'s>(

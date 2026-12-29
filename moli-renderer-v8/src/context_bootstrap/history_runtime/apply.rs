@@ -203,12 +203,26 @@ fn restore_traversal_scroll<'s>(
         return;
     }
 
-    if let Some(navigation) = window_navigation_for_holder(scope, applied.owner)
-        && (super::super::navigation_events::navigation_has_active_scroll_event(scope, navigation)
-            || !super::super::navigation_entry::restore_current_navigation_entry_scroll_position(
-                scope,
-                applied.owner,
-            ))
+    let Some(navigation) = window_navigation_for_holder(scope, applied.owner) else {
+        return;
+    };
+    // A live anchor can have moved since the entry was saved. A missing anchor
+    // or the special top destination still uses the entry's saved position.
+    let has_anchor = applied.parsed_url.fragment().is_some()
+        && window_accessors::window_current_document(scope, applied.owner).is_some_and(
+            |(host, document)| {
+                unsafe { &*host }
+                    .dom_host()
+                    .document_target_element(document)
+                    .is_some()
+            },
+        );
+    if super::super::navigation_events::navigation_has_active_scroll_event(scope, navigation)
+        || has_anchor
+        || !super::super::navigation_entry::restore_current_navigation_entry_scroll_position(
+            scope,
+            applied.owner,
+        )
     {
         super::super::navigation_lifecycle::perform_navigation_scroll_if_needed(
             scope,

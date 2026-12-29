@@ -1717,6 +1717,26 @@ mod tests {
     }
 
     #[test]
+    fn encoded_top_falls_back_only_after_matching_elements() {
+        use crate::native::FragmentTarget;
+
+        let mut host = test_host();
+        let document = host.document_handle();
+        let top = host.create_element("div");
+        assert!(host.set_attribute(top, "id", "top"));
+        assert!(host.append_child(document, top));
+        assert!(host.set_document_url(url::Url::parse("https://example.test/#%74op").unwrap()));
+        assert_eq!(host.document_target_element(document), Some(top));
+        assert!(host.remove_child(document, top));
+        assert_eq!(host.document_target_element(document), None);
+        assert_eq!(
+            host.resolve_fragment_target(document, "%54oP"),
+            Some(FragmentTarget::Top)
+        );
+        assert_eq!(host.resolve_fragment_target(document, "other"), None);
+    }
+
+    #[test]
     fn document_target_tries_the_literal_fragment_before_the_decoded_value() {
         let mut host = test_host();
         let document = host.document_handle();
