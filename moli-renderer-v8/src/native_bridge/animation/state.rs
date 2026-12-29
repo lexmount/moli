@@ -466,6 +466,7 @@ impl AnimationService {
             // No lifecycle tick will run to discard the preceding change.
             document.css.before_change_styles.clear();
             document.css.has_scanned_document = false;
+            document.css.observed_without_box.clear();
             document.css.take_disconnected(keep);
         }
     }
@@ -496,6 +497,9 @@ pub(super) struct CssAnimationState {
     reconciling_style: bool,
     // Every rendered element has a baseline from the first scan on.
     pub(super) has_scanned_document: bool,
+    // Elements whose style was read while they had no box, before the first scan.
+    // The last layout can still have a box for them.
+    pub(super) observed_without_box: HashSet<DomHandle>,
     pub(super) elements: HashMap<DomHandle, ElementAnimationState>,
     // Baselines also cover idle elements. Keep them separate so those elements
     // do not pay for empty animation/transition vectors.
@@ -649,6 +653,7 @@ impl CssAnimationState {
         self.reconciling_style = false;
         if mode == AdvanceMode::Tick {
             self.has_scanned_document = true;
+            self.observed_without_box.clear();
             self.before_change_styles.clear();
         }
         handles

@@ -342,6 +342,8 @@ struct CssStyleChange<'a> {
     marker: Option<Arc<ComputedValues>>,
     previous: Option<StyloComputedStyleSnapshot>,
     previous_marker: Option<Arc<ComputedValues>>,
+    /// An earlier read shows which boxes the element had, even if it had none.
+    has_known_boxes: bool,
 }
 
 impl CssStyleChange<'_> {
@@ -412,8 +414,13 @@ fn prepare_css_change<'a>(
     if !reconcile && !style.tracks_persistent_world() {
         return None;
     }
-    let (previous, previous_marker) = {
+    let (previous, previous_marker, has_known_boxes) = {
         let mut document = state.css_mut(owner);
+        let was_without_box = if current.is_none() && !document.has_scanned_document {
+            !document.observed_without_box.insert(handle)
+        } else {
+            document.observed_without_box.remove(&handle)
+        };
         let previous = match current {
             Some(snapshot) => document.before_styles.insert(handle, snapshot.clone()),
             None => document.before_styles.remove(&handle),
@@ -422,13 +429,15 @@ fn prepare_css_change<'a>(
             Some(marker) => document.before_markers.insert(handle, marker.clone()),
             None => document.before_markers.remove(&handle),
         };
-        (previous, previous_marker)
+        let has_known_boxes = was_without_box || previous.is_some();
+        (previous, previous_marker, has_known_boxes)
     };
     let change = CssStyleChange {
         current,
         marker,
         previous,
         previous_marker,
+        has_known_boxes,
     };
     if reconcile {
         return Some(change);
@@ -474,6 +483,7 @@ fn reconcile_css_element(
                 .previous
                 .as_ref()
                 .and_then(|s| s.animation_values(pseudo, change.previous_marker.as_ref())),
+            has_known_boxes: change.has_known_boxes,
         };
         if target.current.is_none() && target.previous.is_none() {
             continue;
@@ -506,6 +516,7 @@ struct CssTarget<'a> {
     pseudo: AnimationPseudo,
     current: Option<&'a style::servo_arc::Arc<style::properties::ComputedValues>>,
     previous: Option<&'a style::servo_arc::Arc<style::properties::ComputedValues>>,
+    has_known_boxes: bool,
 }
 
 fn scan_element_animations(
@@ -706,7 +717,8 @@ fn scan_element_transitions(
         )),
         // A new box has no such style. It starts from its `@starting-style`.
         None if crate::style_engine::has_starting_style(values)
-            && !had_box_without_baseline(runtime, owner, handle, pseudo) =>
+            && (target.has_known_boxes
+                || !had_box_without_baseline(runtime, owner, handle, pseudo)) =>
         {
             let context = AnimationStyleContext {
                 is_starting_style: true,

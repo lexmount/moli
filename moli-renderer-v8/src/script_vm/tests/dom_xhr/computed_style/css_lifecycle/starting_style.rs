@@ -158,3 +158,36 @@ fn a_late_stylesheet_treats_only_new_pseudo_elements_as_new() {
         .unwrap();
     assert_eq!(result, "[0,1]");
 }
+
+#[test]
+fn a_box_that_was_seen_to_disappear_is_new_again() {
+    let mut vm = new_parsed_test_vm(
+        "https://starting-style.test/seen-to-disappear",
+        r#"<!doctype html><style>
+          .panel { opacity:1 }
+          .tagged::before { content:''; display:block; opacity:1 }
+        </style><div id=box class=tagged></div><div id=panel class=panel></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    let result = vm
+        .eval(
+            r#"JSON.stringify((() => {
+            void box.offsetWidth;
+            const [sheet] = document.styleSheets;
+            sheet.insertRule('.panel, .tagged::before { transition:opacity 1s linear }', 2);
+            sheet.insertRule('@starting-style { .panel, .tagged::before { opacity:0 } }', 3);
+            const counts = () => [box, panel].map(e => e.getAnimations({subtree:true}).length);
+            const settled = counts();
+
+            box.className = '';
+            panel.style.display = 'none';
+            const hidden = counts();
+
+            box.className = 'tagged';
+            panel.style.display = '';
+            return [settled, hidden, counts()];
+        })())"#,
+        )
+        .unwrap();
+    assert_eq!(result, "[[0,0],[0,0],[1,1]]");
+}
