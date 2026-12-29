@@ -142,3 +142,47 @@ fn physical_geometry_snapshot_detects_same_length_slot_replacement() {
         "same length does not imply the same storage identities"
     );
 }
+
+#[test]
+fn size_query_candidates_follow_box_identity_and_style_membership() {
+    use style::{
+        properties::{ComputedValues, style_structs::Font},
+        servo_arc::Arc,
+        values::specified::box_::ContainerType,
+    };
+
+    let container_style = |kind| {
+        let initial = ComputedValues::initial_values_with_font_override(Font::initial_values());
+        let mut style = (*initial).clone();
+        style.mutate_box().set_container_type(kind);
+        ResolvedLayoutStyle::from_stylo(Arc::new(style))
+    };
+    let mut boxes = LayoutBoxes::default();
+    let first = boxes.insert(block(1));
+    let second = boxes.insert(block(2));
+    assert!(boxes.size_query_candidates().is_empty());
+    let inline = container_style(ContainerType::INLINE_SIZE);
+    let item = boxes.for_restyle(second, &inline);
+    item.style = inline;
+    assert_eq!(boxes.size_query_candidates(), &[second]);
+
+    let size = container_style(ContainerType::SIZE);
+    let item = boxes.for_restyle(second, &size);
+    item.style = size;
+    assert!(boxes.size_query_candidates.get().is_some());
+    assert_eq!(
+        boxes[second].size_query_axes(),
+        Some(taffy::Size {
+            width: true,
+            height: true
+        })
+    );
+
+    // Move the container to a different dense slot, then recycle its handle.
+    boxes.remove(first);
+    assert_eq!(boxes.size_query_candidates(), &[second]);
+    boxes.remove(second);
+    let replacement = boxes.insert(block(3));
+    assert_ne!(replacement, second);
+    assert!(boxes.size_query_candidates().is_empty());
+}

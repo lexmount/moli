@@ -376,9 +376,7 @@ pub(crate) fn validate_scope_member<N>(layout_box: &LayoutBox<N>) -> Result<(), 
         || crate::table::is_table_root(layout_box.kind)
         || layout_box.kind == LayoutBoxKind::TableCaption
         || (style.display().is_grid_container() && style.has_deferred_grid_template_mode())
-        || style
-            .stylo_computed_values()
-            .is_some_and(|values| values.clone_container_type().is_size_container_type())
+        || style.has_size_container_type()
         || layout_box.element_semantics().is_some_and(|element| {
             matches!(
                 element.category,

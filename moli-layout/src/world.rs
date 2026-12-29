@@ -1357,7 +1357,7 @@ where
         self.invalidate_retained_inline(id);
         self.clear_layout_caches(id);
         let is_document_element = self.is_document_element(id);
-        let old = &mut self.boxes[id];
+        let old = self.boxes.for_restyle(id, &replacement.style);
         replacement.structural_parent = old.structural_parent;
         replacement.parent = old.parent;
         replacement.cache_slot = old.cache_slot;

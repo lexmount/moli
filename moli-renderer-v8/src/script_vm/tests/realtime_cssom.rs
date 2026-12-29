@@ -236,6 +236,40 @@ fn realtime_cssom_size_container_query_refreshes_retained_color_and_display() {
 }
 
 #[test]
+fn realtime_size_query_membership_tracks_restyle_and_replacement() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+        #host { width: 320px; height: 90px }
+        #target { width: 10px; height: 10px }
+        @container (width > 250px) { #target { width: 20px } }
+        @container (height > 70px) { #target { height: 30px } }
+        </style><div id=host><div id=target></div></div>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+        const sizes = () => [target.offsetWidth, target.offsetHeight];
+        const results = [sizes()];
+        const set = (name, value) => { host.style[name] = value; results.push(sizes()); };
+        set('containerType', 'inline-size');
+        set('width', '220px');
+        set('containerType', 'size');
+        set('width', '320px');
+        set('containerType', 'normal');
+        set('contain', 'size');
+        host.outerHTML = '<div id=host style="container-type:size"><div id=target></div></div>';
+        results.push(sizes());
+        host.outerHTML = '<div id=host><div id=target></div></div>';
+        results.push(sizes());
+        JSON.stringify(results)
+        "#
+        )
+        .unwrap(),
+        "[[10,10],[20,10],[10,10],[10,30],[20,30],[10,10],[10,10],[20,30],[10,10]]"
+    );
+}
+
+#[test]
 fn realtime_cssom_container_query_refreshes_retained_property_names() {
     let mut vm = realtime_vm(
         r#"<!doctype html><style>

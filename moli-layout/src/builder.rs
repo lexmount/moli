@@ -446,7 +446,7 @@ where
                     // Compatible changes to a paragraph's inputs can rebreak
                     // the text with the retained shaping context.
                     children.changed |= old.text_selection != selection;
-                    let old = &mut world.boxes[id];
+                    let old = world.boxes.for_restyle(id, &style);
                     old.style = style;
                     old.text_selection = selection;
                     old.source_label = label;

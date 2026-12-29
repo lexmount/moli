@@ -1,4 +1,7 @@
-use std::ops::{Index, IndexMut};
+use std::{
+    cell::OnceCell,
+    ops::{Index, IndexMut},
+};
 
 use slotmap::DenseSlotMap;
 
@@ -10,6 +13,7 @@ use super::{LayoutBox, LayoutBoxId};
 pub(crate) struct LayoutBoxes<N> {
     entries: DenseSlotMap<LayoutBoxId, LayoutBox<N>>,
     storage_revision: u64,
+    size_query_candidates: OnceCell<Vec<LayoutBoxId>>,
 }
 
 impl<N> Default for LayoutBoxes<N> {
@@ -17,13 +21,48 @@ impl<N> Default for LayoutBoxes<N> {
         Self {
             entries: DenseSlotMap::with_key(),
             storage_revision: 0,
+            size_query_candidates: OnceCell::new(),
         }
     }
 }
 
 impl<N> LayoutBoxes<N> {
-    pub(crate) fn insert(&mut self, value: LayoutBox<N>) -> LayoutBoxId {
+    fn storage_changed(&mut self) {
         self.storage_revision += 1;
+        self.size_query_candidates.take();
+    }
+
+    // Cache only the CSS membership test. Flattening, writing mode and
+    // the actual dimensions are properties of the current measurement.
+    pub(crate) fn size_query_candidates(&self) -> &[LayoutBoxId] {
+        let cached = self.size_query_candidates.get().is_some();
+        let ids = self.size_query_candidates.get_or_init(|| {
+            self.keyed()
+                .filter_map(|(id, item)| item.style.has_size_container_type().then_some(id))
+                .collect()
+        });
+        if moli_trace::cpu_profile_enabled() {
+            tracing::info!(target: "moli_cpu_profile", stage = "layout_query_containers",
+                membership_checks = if cached { 0 } else { self.len() }, query_candidates = ids.len());
+        }
+        ids
+    }
+
+    pub(crate) fn for_restyle(
+        &mut self,
+        id: LayoutBoxId,
+        style: &crate::ResolvedLayoutStyle,
+    ) -> &mut LayoutBox<N> {
+        if self.size_query_candidates.get().is_some()
+            && self[id].style.has_size_container_type() != style.has_size_container_type()
+        {
+            self.size_query_candidates.take();
+        }
+        &mut self[id]
+    }
+
+    pub(crate) fn insert(&mut self, value: LayoutBox<N>) -> LayoutBoxId {
+        self.storage_changed();
         self.entries.insert(value)
     }
 
@@ -33,13 +72,13 @@ impl<N> LayoutBoxes<N> {
     }
 
     pub(crate) fn remove(&mut self, id: LayoutBoxId) -> LayoutBox<N> {
-        self.storage_revision += 1;
+        self.storage_changed();
         self.entries.remove(id).expect("retiring a live box")
     }
 
     pub(crate) fn pop(&mut self) -> Option<LayoutBox<N>> {
         let id = *self.entries.keys_as_slice().last()?;
-        self.storage_revision += 1;
+        self.storage_changed();
         self.entries.remove(id)
     }
 
@@ -114,7 +153,7 @@ impl<N> LayoutBoxes<N> {
         let previous_len = self.entries.len();
         self.entries.retain(|id, item| keep(id, item));
         if self.entries.len() != previous_len {
-            self.storage_revision += 1;
+            self.storage_changed();
         }
     }
 }
