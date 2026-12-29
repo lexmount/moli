@@ -2175,11 +2175,11 @@ fn resolve_inline_lines(
             InlineVerticalBounds::ZERO
         } else if is_kept_empty_line {
             // Empty editors still need their font strut for caret geometry, and
-            // list items for their marker. Parley has no metrics for a line with
-            // nothing but empty boxes.
-            context
-                .parent_strut
-                .map_or(fallback_root_bounds, InlineVerticalBounds::from_strut)
+            // list items for their marker, in quirks mode too. Parley has no
+            // metrics for a line with nothing but empty boxes.
+            root_bounds
+                .or_else(|| context.parent_strut.map(InlineVerticalBounds::from_strut))
+                .unwrap_or(fallback_root_bounds)
         } else if context.uses_quirks_line_height {
             root_bounds.unwrap_or(InlineVerticalBounds::ZERO)
         } else {

@@ -1802,6 +1802,26 @@ fn an_empty_list_item_has_one_line_for_its_marker() {
 }
 
 #[test]
+fn an_empty_inline_element_makes_the_line_of_a_list_item_higher() {
+    for (doctype, height) in [("<!doctype html>", "60"), ("", "20")] {
+        let mut vm = new_parsed_test_vm(
+            "https://empty-list-item.test/",
+            &format!(
+                "{doctype}<style>ul{{margin:0;font:16px/20px sans-serif}}</style>
+                 <ul><li id=item><span style='font-size:40px;line-height:60px'></span></li></ul>"
+            ),
+        );
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+
+        assert_eq!(
+            vm.eval("String(item.offsetHeight)").unwrap(),
+            height,
+            "{doctype}"
+        );
+    }
+}
+
+#[test]
 fn an_empty_list_item_has_one_line_in_vertical_text() {
     for mode in ["vertical-rl", "vertical-lr"] {
         let mut vm = list_item_vm(&format!(
