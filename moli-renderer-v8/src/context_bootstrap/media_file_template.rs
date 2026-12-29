@@ -100,7 +100,12 @@ struct XmlSerializerTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CanvasRenderingContext2D, enumerable, receiver = [web_api_interfaces::CanvasRenderingContext2D, web_api_interfaces::OffscreenCanvasRenderingContext2D])]
+#[webapi(
+    interface = web_api_interfaces::CanvasRenderingContext2D,
+    enumerable,
+    receiver = [web_api_interfaces::CanvasRenderingContext2D, web_api_interfaces::OffscreenCanvasRenderingContext2D],
+    signature
+)]
 struct CanvasRenderingContext2dTemplateDeclaration {
     #[webapi(accessor_property, resolved_getter = super::canvas::canvas_context_owner_getter)]
     canvas: (),
@@ -408,6 +413,14 @@ pub(super) fn install_media_file_template_bindings<'s>(
             OffscreenCanvasTemplateMethodsDeclaration::initialize_prototype_template(scope, proto);
         }
         "CanvasRenderingContext2D" | "OffscreenCanvasRenderingContext2D" => {
+            moli_webapi_declare::register_shared_receiver(
+                scope,
+                template,
+                [
+                    web_api_interfaces::CanvasRenderingContext2D::DESCRIPTOR,
+                    web_api_interfaces::OffscreenCanvasRenderingContext2D::DESCRIPTOR,
+                ],
+            );
             let proto = template.prototype_template(scope);
             CanvasRenderingContext2dTemplateDeclaration::initialize_prototype_template(
                 scope, proto,

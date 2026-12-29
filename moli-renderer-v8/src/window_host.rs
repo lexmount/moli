@@ -324,14 +324,15 @@ pub(super) fn event_target_remove_event_listener_callback<'s>(
 
 pub(super) fn event_target_dispatch_event_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    receiver: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     // IndexedDB retains its transaction-owner dispatch scope while sharing the
     // public EventTarget operation with every other interface.
-    if crate::web_api_interfaces::IDBDatabase::is_instance(scope, args.this())
-        || crate::web_api_interfaces::IDBRequest::is_instance(scope, args.this())
-        || crate::web_api_interfaces::IDBTransaction::is_instance(scope, args.this())
+    if receiver.implements(scope, crate::web_api_interfaces::IDBDatabase::DESCRIPTOR)
+        || receiver.implements(scope, crate::web_api_interfaces::IDBRequest::DESCRIPTOR)
+        || receiver.implements(scope, crate::web_api_interfaces::IDBTransaction::DESCRIPTOR)
     {
         crate::context_bootstrap::dispatch_indexed_db_event_callback(scope, args, rv);
         return;

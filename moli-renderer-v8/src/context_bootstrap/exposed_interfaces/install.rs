@@ -94,6 +94,18 @@ pub(in crate::context_bootstrap) fn install_worker_exposed_interfaces<'s>(
     // Window also accepts native proxies and keeps full receiver resolution.
     install_web_api_intrinsic_resolver(scope, super::materialize::resolve_worker_instance);
     moli_webapi_declare::enable_web_api_signatures(scope);
+    let event = crate::web_api_interfaces::Event::DESCRIPTOR;
+    if registry.id_by_name(event.name()).is_some() {
+        moli_webapi_declare::register_plain_receiver(
+            scope,
+            event,
+            Some(|scope| {
+                super::materialize::IntrinsicInterface::constructor_template(scope, "Event")
+                    .map(|_| ())
+                    .map_err(|err| moli_webapi_declare::BindError::new(err.to_string()))
+            }),
+        );
+    }
     install_event_runtime(scope);
 
     for metadata in registry.metadata_entries() {
@@ -199,6 +211,9 @@ pub(in crate::context_bootstrap) fn prepare_worker_event_target_template<'s>(
     realm_kind: RealmKind,
 ) -> Result<v8::Local<'s, v8::FunctionTemplate>> {
     let registry = worker_interface_template_registry(scope, realm_kind)?;
+    // EventTarget and the global templates are installed before the context
+    // exists. The worker's instance resolver is in place before any JS runs.
+    moli_webapi_declare::enable_web_api_signatures(scope);
     let event_target_id = registry
         .id_by_name("EventTarget")
         .ok_or_else(|| anyhow!("worker interface registry is missing EventTarget"))?;

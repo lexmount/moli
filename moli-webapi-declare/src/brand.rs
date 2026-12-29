@@ -192,7 +192,7 @@ pub fn receiver_signature<'s>(
     (registered == owner).then(|| v8::Signature::new(scope, owner))
 }
 
-fn signature_owner<'s>(
+pub(super) fn signature_owner<'s>(
     scope: &v8::PinScope<'s, '_, ()>,
     interface: WebApiInterfaceDescriptor,
     managed: bool,
@@ -740,23 +740,102 @@ pub fn web_api_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8:
     let template = if let Some(shell) = context.get_slot::<Shell>() {
         v8::Local::new(scope, &shell.0)
     } else {
-        // Set the hidden constructor's prototype once, before the first
-        // allocation. Keep the realm's intrinsic even if JS replaces Object.
         let constructor = holder_constructor(scope);
-        let template = constructor.instance_template(scope);
-        assert!(template.set_internal_field_count(1));
-        let function = constructor
-            .get_function(scope)
-            .expect("Web API constructor");
-        let prototype = v8::Object::new(scope)
-            .get_prototype(scope)
-            .expect("Object prototype");
-        let key = v8::String::new(scope, "prototype").unwrap();
-        assert_eq!(function.set(scope, key.into(), prototype), Some(true));
+        let template = plain_template(scope, constructor);
         context.set_slot(Rc::new(Shell(v8::Global::new(scope, template))));
         template
     };
     template.new_instance(scope).expect("Web API instance")
+}
+
+fn plain_template<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    constructor: v8::Local<'s, v8::FunctionTemplate>,
+) -> v8::Local<'s, v8::ObjectTemplate> {
+    // Set the hidden constructor's prototype once, before the first
+    // allocation. Keep the realm's intrinsic even if JS replaces Object.
+    let template = constructor.instance_template(scope);
+    assert!(template.set_internal_field_count(1));
+    let function = constructor
+        .get_function(scope)
+        .expect("Web API constructor");
+    let prototype = v8::Object::new(scope)
+        .get_prototype(scope)
+        .expect("Object prototype");
+    let key = v8::String::new(scope, "prototype").unwrap();
+    assert_eq!(function.set(scope, key.into(), prototype), Some(true));
+    template
+}
+
+type PrepareTemplate = fn(&mut v8::PinScope<'_, '_>) -> Result<(), BindError>;
+
+struct PlainReceiver {
+    interface: WebApiInterfaceDescriptor,
+    prepare: Option<PrepareTemplate>,
+    template: OnceCell<v8::Global<v8::ObjectTemplate>>,
+}
+
+#[derive(Default)]
+struct PlainReceivers(RefCell<Vec<PlainReceiver>>);
+
+/// Fallback objects keep Object.prototype and their own fields. Build a
+/// hidden subclass on first use so borrowed base methods accept them without
+/// forcing lazy interfaces during bootstrap. Register bases before subclasses.
+pub fn register_plain_receiver(
+    scope: &mut v8::PinScope<'_, '_>,
+    interface: WebApiInterfaceDescriptor,
+    prepare: Option<PrepareTemplate>,
+) {
+    let context = scope.get_current_context();
+    let receivers = context.get_slot::<PlainReceivers>().unwrap_or_else(|| {
+        let receivers = Rc::new(PlainReceivers::default());
+        context.set_slot(receivers.clone());
+        receivers
+    });
+    receivers.0.borrow_mut().push(PlainReceiver {
+        interface,
+        prepare,
+        template: OnceCell::new(),
+    });
+}
+
+pub fn plain_instance<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    interface: WebApiInterfaceDescriptor,
+) -> Result<v8::Local<'s, v8::Object>, BindError> {
+    if let Some(receivers) = scope.get_current_context().get_slot::<PlainReceivers>()
+        && let Some((catalog, id)) = interface.static_identity()
+        && let Some(receiver) = receivers.0.borrow().iter().rev().find(|r| {
+            r.interface
+                .index_in(catalog)
+                .is_some_and(|base| catalog.implements(id, base))
+        })
+    {
+        let template = if let Some(template) = receiver.template.get() {
+            v8::Local::new(scope, template)
+        } else {
+            if let Some(prepare) = receiver.prepare {
+                prepare(scope)?;
+            }
+            let parent = signature_owner(scope, receiver.interface, true).ok_or_else(|| {
+                BindError::new(format!(
+                    "missing native template for {}",
+                    receiver.interface.name()
+                ))
+            })?;
+            let constructor = v8::FunctionTemplate::new(scope, crate::illegal_constructor_callback);
+            constructor.inherit(parent);
+            let template = plain_template(scope, constructor);
+            receiver
+                .template
+                .get_or_init(|| v8::Global::new(scope, template));
+            template
+        };
+        return template
+            .new_instance(scope)
+            .ok_or_else(|| BindError::new("failed to allocate Web API instance"));
+    }
+    Ok(web_api_object(scope))
 }
 
 /// Use the caller's prototype directly for private state and custom wrappers.

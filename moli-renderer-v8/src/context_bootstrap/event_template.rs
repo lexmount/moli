@@ -30,7 +30,7 @@ use moli_webapi::events::subclasses::EventTemplateDeclaration;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Event, enumerable)]
+#[webapi(interface = web_api_interfaces::Event, enumerable, signature)]
 struct EventBaseTemplateMethodsDeclaration {
     #[webapi(accessor_property = "type", resolved_getter = event_type_getter_function)]
     event_type: (),
@@ -416,7 +416,7 @@ struct PointerEventTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::EventTarget, enumerable)]
+#[webapi(interface = web_api_interfaces::EventTarget, enumerable, signature)]
 struct EventTargetTemplateMethodsDeclaration {
     #[webapi(
         method = "addEventListener",
@@ -435,7 +435,7 @@ struct EventTargetTemplateMethodsDeclaration {
     #[webapi(
         method = "dispatchEvent",
         length = 1,
-        callback = window_host::event_target_dispatch_event_callback
+        resolved_callback = window_host::event_target_dispatch_event_callback
     )]
     dispatch_event: (),
 }

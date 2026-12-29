@@ -565,10 +565,6 @@ fn trusted_type_policy_create_callback<'s>(
         return;
     };
     let policy = args.this();
-    if !web_api_interfaces::TrustedTypePolicy::is_instance(scope, policy) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     let Some(input) = webidl::required_argument::<webidl::DomString16>(
         scope,
         &args,
@@ -714,10 +710,6 @@ fn trusted_type_policy_name_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !web_api_interfaces::TrustedTypePolicy::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     let Some(name) = get_private_value(scope, args.this(), TRUSTED_TYPES_POLICY_NAME_SLOT) else {
         throw_type_error(scope, "Illegal invocation");
         return;

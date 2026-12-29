@@ -247,6 +247,9 @@
 //! members on the exact registered prototype. Use this only if **all** valid
 //! receivers in the isolate use that template. V8 rejects other templates
 //! before entering Rust, including generic shells and native Proxies.
+//! Realm-specific members installed after template construction can use
+//! `#[webapi(fragment, receiver = [interfaces::Crypto], signature)]` when
+//! they have a single audited receiver. The realm still controls exposure.
 //! Two independent leaf interfaces can share a signature with a template-level
 //! `receiver = [interfaces::A, interfaces::B]` when both constructors use
 //! [`register_shared_receiver`]. This keeps the concrete identity check.
@@ -386,10 +389,10 @@ macro_rules! web_api_constructor {
 
 pub use brand::{
     WebApiInstance, WebApiObjectTemplate, WebApiType, enable_web_api_signatures,
-    implements_interface, initialize_web_api_object, register_shared_receiver,
-    register_web_api_constructor, register_web_api_interfaces, register_web_api_proxy,
-    register_web_api_type_field, web_api_object, web_api_object_target, web_api_object_template,
-    web_api_object_type, web_api_object_with_prototype,
+    implements_interface, initialize_web_api_object, register_plain_receiver,
+    register_shared_receiver, register_web_api_constructor, register_web_api_interfaces,
+    register_web_api_proxy, register_web_api_type_field, web_api_object, web_api_object_target,
+    web_api_object_template, web_api_object_type, web_api_object_with_prototype,
 };
 
 pub use cross_origin::{

@@ -30,8 +30,10 @@ struct FetchEventConstructorGlobalDeclaration<'scope> {
 pub(super) fn install_service_worker_fetch_event_constructor<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
+    parent: v8::Local<'s, v8::FunctionTemplate>,
 ) -> Result<()> {
     let template = FetchEventTemplateDeclaration::build(scope);
+    template.inherit(parent);
     moli_webapi::events::fetch::install_value_template_bindings(scope, template);
     let constructor = template
         .get_function(scope)

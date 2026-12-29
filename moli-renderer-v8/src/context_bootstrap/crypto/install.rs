@@ -10,9 +10,7 @@ use super::subtle::{
     crypto_subtle_verify_callback, crypto_subtle_wrap_key_callback,
 };
 use super::*;
-use crate::util::{
-    callback_data_index_value, callback_data_item, get_private_value, set_private_value,
-};
+use crate::util::{get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
@@ -28,18 +26,6 @@ struct CryptoObjectDeclaration {}
 #[webapi(interface = web_api_interfaces::SubtleCrypto)]
 struct SubtleCryptoObjectDeclaration {}
 
-#[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "Crypto")]
-struct CryptoPrototypeAccessorsDeclaration {
-    #[webapi(
-        accessor_property,
-        getter = crypto_attribute_getter_callback,
-        data = callback_data_index_value(scope, 0),
-        enumerable
-    )]
-    subtle: (),
-}
-
 #[derive(Default, WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Crypto, signature)]
 struct CryptoPrototypeOperationsDeclaration {
@@ -52,15 +38,13 @@ struct CryptoPrototypeOperationsDeclaration {
     _get_random_values: (),
 }
 
+// These members must appear only after the realm's secure-context check.
 #[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "Crypto")]
-struct CryptoSecurePrototypeOperationsDeclaration {
-    #[webapi(
-        method = "randomUUID",
-        enumerable,
-        length = 0,
-        callback = crypto_random_uuid_callback
-    )]
+#[webapi(fragment, prototype = "Crypto", receiver = [web_api_interfaces::Crypto], enumerable, signature)]
+struct CryptoSecureMembers {
+    #[webapi(accessor_property, getter = crypto_subtle_getter)]
+    subtle: (),
+    #[webapi(method = "randomUUID", length = 0, callback = crypto_random_uuid_callback)]
     _random_uuid: (),
 }
 
@@ -207,10 +191,7 @@ pub(in crate::context_bootstrap) fn finalize_crypto_realm_bindings<'s>(
     if !subtle_crypto_available {
         return Ok(());
     }
-    CryptoPrototypeAccessorsDeclaration::default()
-        .initialize(scope, prototype)
-        .map_err(|error| anyhow!(error))?;
-    CryptoSecurePrototypeOperationsDeclaration::default()
+    CryptoSecureMembers::default()
         .initialize(scope, prototype)
         .map_err(|error| anyhow!(error))
 }
@@ -224,37 +205,20 @@ fn remove_subtle_crypto_globals(
     }
 }
 
-fn crypto_attribute_getter_callback<'s>(
+fn crypto_subtle_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(slot) = callback_data_item(scope, &args, CRYPTO_ATTRIBUTE_SLOTS, "Crypto slots")
-    else {
-        rv.set_undefined();
-        return;
-    };
-    if !web_api_interfaces::Crypto::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
+    match ensure_crypto_subtle(scope, args.this()) {
+        Ok(Some(subtle)) => rv.set(subtle.into()),
+        Ok(None) => rv.set_undefined(),
+        Err(error) => throw_error(
+            scope,
+            &format!("Failed to materialize Crypto.subtle: {error}"),
+        ),
     }
-    if slot == CRYPTO_SUBTLE_SLOT {
-        match ensure_crypto_subtle(scope, args.this()) {
-            Ok(Some(subtle)) => rv.set(subtle.into()),
-            Ok(None) => rv.set_undefined(),
-            Err(error) => throw_error(
-                scope,
-                &format!("Failed to materialize Crypto.subtle: {error}"),
-            ),
-        }
-        return;
-    }
-    rv.set(
-        get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::undefined(scope).into()),
-    );
 }
-
-const CRYPTO_ATTRIBUTE_SLOTS: &[&str] = &[CRYPTO_SUBTLE_SLOT];
 
 fn ensure_crypto_subtle<'s>(
     scope: &mut v8::PinScope<'s, '_>,

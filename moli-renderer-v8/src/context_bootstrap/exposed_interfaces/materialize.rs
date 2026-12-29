@@ -227,14 +227,21 @@ fn allocate_instance<'s>(
 pub(crate) struct IntrinsicInterface(InterfaceId);
 
 impl IntrinsicInterface {
+    pub(crate) fn constructor_template<'s>(
+        scope: &mut v8::PinScope<'s, '_, ()>,
+        name: &str,
+    ) -> Result<(v8::Local<'s, v8::FunctionTemplate>, Self)> {
+        let (registry, id) = named_interface(scope, name)
+            .ok_or_else(|| anyhow!("unknown exposed interface `{name}`"))?;
+        Ok((registry.get_or_build_template(scope, id)?, Self(id)))
+    }
+
     pub(crate) fn template<'s>(
         scope: &mut v8::PinScope<'s, '_, ()>,
         name: &str,
     ) -> Result<(v8::Local<'s, v8::ObjectTemplate>, Self)> {
-        let (registry, id) = named_interface(scope, name)
-            .ok_or_else(|| anyhow!("unknown exposed interface `{name}`"))?;
-        let constructor = registry.get_or_build_template(scope, id)?;
-        Ok((constructor.instance_template(scope), Self(id)))
+        let (constructor, interface) = Self::constructor_template(scope, name)?;
+        Ok((constructor.instance_template(scope), interface))
     }
 
     pub(crate) fn ensure_ready(self, scope: &mut v8::PinScope<'_, '_>) -> Result<()> {
@@ -344,11 +351,14 @@ fn materialize_uninitialized_interface<'s>(
                 metadata.name
             ));
         }
-    } else if matches!(
-        metadata.name,
-        "WebGLRenderingContext" | "WebGL2RenderingContext"
-    ) && registry.profile() != super::metadata::TemplateBuildProfile::Window
-        && !super::super::canvas::native_webgl_enabled()
+    } else if registry.profile() != super::metadata::TemplateBuildProfile::Window
+        && match metadata.name {
+            "CanvasRenderingContext2D" | "OffscreenCanvasRenderingContext2D" => true,
+            "WebGLRenderingContext" | "WebGL2RenderingContext" => {
+                !super::super::canvas::native_webgl_enabled()
+            }
+            _ => false,
+        }
     {
         // The shared native parent accepts common operations on either
         // context. Both public prototypes still inherit Object.prototype.
