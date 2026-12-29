@@ -38,6 +38,7 @@ mod detached_objects;
 mod detached_surface;
 mod hit_test;
 mod insert_html;
+mod insert_text;
 mod lifecycle;
 mod live_collections;
 mod queries;
@@ -723,6 +724,15 @@ fn document_fragment_get_element_by_id_callback<'s>(
     } else {
         detached_get_element_by_id_method_callback(scope, args, rv);
     }
+}
+
+// Focus is tracked per page. Resolve it after argument conversion, which can
+// move focus to a different frame or detach the command document.
+fn active_command_element(runtime: &PageScriptHost, document: DomHandle) -> Option<DomHandle> {
+    let active = runtime.active_element_handle()?;
+    (runtime.document_is_fully_active(document)
+        && runtime.dom_host().owner_document_handle(active) == Some(document))
+    .then_some(active)
 }
 
 fn document_receiver_runtime_and_handle<'s>(
