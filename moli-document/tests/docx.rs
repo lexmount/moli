@@ -284,6 +284,41 @@ fn numbering_resumes_by_instance_after_prose_and_other_lists() {
 }
 
 #[test]
+fn block_wrappers_preserve_list_order_and_nesting() {
+    let a = numbered_paragraph(22, 0, "A", "");
+    let c = numbered_paragraph(22, 0, "C", "");
+    for (open, close) in [
+        ("<w:sdt><w:sdtContent>", "</w:sdtContent></w:sdt>"),
+        ("<w:customXml>", "</w:customXml>"),
+        ("<w:ins>", "</w:ins>"),
+    ] {
+        for (b, expected) in [
+            (
+                "<w:p><w:r><w:t>B</w:t></w:r></w:p>".to_owned(),
+                "1. A\n\nB\n\n2. C",
+            ),
+            (numbered_paragraph(22, 0, "B", ""), "1. A\n2. B\n3. C"),
+            (numbered_paragraph(22, 1, "B", ""), "1. A\n   - B\n2. C"),
+        ] {
+            let body = format!("{a}{open}{b}{close}{c}");
+            assert_eq!(numbered(&body), expected, "{body}");
+        }
+    }
+}
+
+#[test]
+fn wrapped_table_interrupts_the_list_and_keeps_cell_lists_separate() {
+    let a = numbered_paragraph(22, 0, "A", "");
+    let b = numbered_paragraph(22, 0, "B", "");
+    let c = numbered_paragraph(22, 0, "C", "");
+    let d = numbered_paragraph(22, 0, "D", "");
+    let body = format!(
+        "{a}<w:customXml><w:tbl><w:tr><w:tc>{b}</w:tc><w:tc>{c}</w:tc></w:tr></w:tbl></w:customXml>{d}"
+    );
+    assert_eq!(numbered(&body), "1. A\n\n2. B\n\n3. C\n\n4. D");
+}
+
+#[test]
 fn numbering_does_not_turn_a_heading_into_a_list_item() {
     let heading = r#"<w:pStyle w:val="Heading1"/>"#;
     let body = numbered_paragraph(22, 0, "Results", heading)
