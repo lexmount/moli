@@ -1909,6 +1909,34 @@ fn url_search_params_delete_preserves_opaque_path_trailing_space() {
 }
 
 #[test]
+fn url_search_params_has_reads_current_pairs_after_argument_conversion() {
+    let mut vm = new_storage_test_vm("https://params.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+                const url = new URL('https://params.test/?key=owner');
+                const linked = url.searchParams;
+                const direct = new URLSearchParams('key=direct');
+                const has = URLSearchParams.prototype.has;
+                if (!has.call(linked, 'key', 'owner') || !has.call(direct, 'key', 'direct'))
+                    return 'initial';
+                const key = { toString() {
+                    direct.set('key', 'updated');
+                    url.search = '?key=replaced';
+                    return 'key';
+                }};
+                if (!has.call(direct, key, 'updated') || has.call(direct, 'key', 'direct'))
+                    return 'standalone';
+                if (!has.call(linked, 'key', 'replaced') || has.call(linked, 'key', 'updated'))
+                    return 'linked';
+                return 'ok';
+            })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn url_search_params_methods_parse_webidl_arguments() {
     let mut vm = new_storage_test_vm("https://url-search-params-webidl.test/");
 

@@ -7,40 +7,40 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::XMLHttpRequest, enumerable, signature)]
 struct XmlHttpRequestTemplateMethodsDeclaration {
-    #[webapi(method = "open", length = 2, callback = xhr_open_callback)]
+    #[webapi(method = "open", length = 2, resolved_callback = xhr_open_callback)]
     open: (),
 
-    #[webapi(method = "send", length = 0, callback = xhr_send_callback)]
+    #[webapi(method = "send", length = 0, resolved_callback = xhr_send_callback)]
     send: (),
 
-    #[webapi(method = "abort", length = 0, callback = xhr_abort_callback)]
+    #[webapi(method = "abort", length = 0, resolved_callback = xhr_abort_callback)]
     abort: (),
 
     #[webapi(
         method = "setRequestHeader",
         length = 2,
-        callback = xhr_set_request_header_callback
+        resolved_callback = xhr_set_request_header_callback
     )]
     set_request_header: (),
 
     #[webapi(
         method = "getAllResponseHeaders",
         length = 0,
-        callback = xhr_get_all_response_headers_callback
+        resolved_callback = xhr_get_all_response_headers_callback
     )]
     get_all_response_headers: (),
 
     #[webapi(
         method = "getResponseHeader",
         length = 1,
-        callback = xhr_get_response_header_callback
+        resolved_callback = xhr_get_response_header_callback
     )]
     get_response_header: (),
 
     #[webapi(
         method = "overrideMimeType",
         length = 1,
-        callback = xhr_override_mime_type_callback
+        resolved_callback = xhr_override_mime_type_callback
     )]
     override_mime_type: (),
 }

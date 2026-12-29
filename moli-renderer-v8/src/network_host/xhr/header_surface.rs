@@ -27,10 +27,11 @@ struct XhrOverrideMimeTypeArgs {
 
 pub(super) fn xhr_set_request_header_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = xhr_receiver_target(scope, args.this());
+    let xhr = instance.target();
     let Some(parsed) = webidl::parse_args::<XhrSetRequestHeaderArgs>(scope, &args) else {
         return;
     };
@@ -101,12 +102,13 @@ pub(super) fn xhr_response_headers_for_script(
     headers
 }
 
-pub(super) fn xhr_get_all_response_headers_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+pub(super) fn xhr_get_all_response_headers_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = xhr_receiver_target(scope, args.this());
+    let xhr = instance.target();
     let headers_json = xhr_state_string_property(scope, xhr, XHR_RESPONSE_HEADERS_SLOT)
         .unwrap_or_else(|| "[]".to_owned());
 
@@ -133,10 +135,11 @@ pub(super) fn xhr_get_all_response_headers_callback(
 
 pub(super) fn xhr_get_response_header_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = xhr_receiver_target(scope, args.this());
+    let xhr = instance.target();
     let Some(parsed) = webidl::parse_args::<XhrHeaderNameArgs>(scope, &args) else {
         rv.set_null();
         return;
@@ -168,10 +171,11 @@ pub(super) fn xhr_get_response_header_callback<'s>(
 
 pub(super) fn xhr_override_mime_type_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = xhr_receiver_target(scope, args.this());
+    let xhr = instance.target();
     let Some(parsed) = webidl::parse_args::<XhrOverrideMimeTypeArgs>(scope, &args) else {
         return;
     };

@@ -172,7 +172,10 @@ const TYPE_ID: usize = 0;
 
 #[inline]
 fn read_id<'s>(scope: &v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) -> Option<usize> {
-    let value = object.get_internal_field(scope, TYPE_ID)?;
+    // The Data -> Uint32 cast also calls IsNumber. Once we have a Value,
+    // IsUint32 alone checks the exact type without coercing the field.
+    let field = object.get_internal_field(scope, TYPE_ID)?;
+    let value = v8::Local::<v8::Value>::try_from(field).ok()?;
     Some(v8::Local::<v8::Uint32>::try_from(value).ok()?.value() as usize)
 }
 
@@ -240,7 +243,8 @@ pub fn prototype_signature<'s>(
 
 // Only valid in the paired signed adapter. V8 already checked the template,
 // but the factory may not yet have committed the object's identity.
-#[inline]
+// Keep the expected ID constant and let target-only getters drop the metadata.
+#[inline(always)]
 pub fn signed_instance<'s>(
     scope: &v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
@@ -250,23 +254,38 @@ pub fn signed_instance<'s>(
     signature_tests::SIGNED.update(|n| n + 1);
     let (catalog, expected) = interface.static_identity()?;
     let id = read_id(scope, target)?;
-    if id != expected {
-        // A base signature does not prove the concrete subtype. Reuse the
-        // ordinary ownership check with the ID we already read, including
-        // rejection of a sibling template carrying another child's ID.
-        if !catalog.implements(id, expected) {
-            return None;
-        }
-        let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?;
-        if !registry.borrow().owns_field(scope, target, id) {
-            return None;
-        }
+    if id != expected
+        && (!catalog.implements(id, expected) || !owns_signed_subtype(scope, target, expected, id))
+    {
+        return None;
     }
     Some(WebApiInstance {
         target,
         ty: InstanceType::Catalog(catalog),
         id,
     })
+}
+
+// Keep the registry lookup out of exact-type callbacks. V8 already proved
+// ownership by the base template. As in owns_field's base-factory case, the
+// only remaining ambiguity is a different registered descendant. Consult the
+// live index because constructors can be registered after the callback.
+#[inline(never)]
+fn owns_signed_subtype(
+    scope: &v8::PinScope<'_, '_>,
+    target: v8::Local<'_, v8::Object>,
+    base: usize,
+    id: usize,
+) -> bool {
+    let Some(registry) = scope.get_slot::<Rc<RefCell<TypeRegistry>>>() else {
+        return false;
+    };
+    let registry = registry.borrow();
+    registry
+        .constructors
+        .get(base)
+        .is_some_and(|set| set.descendants == [id])
+        || registry.owns_field(scope, target, id)
 }
 
 struct TypeRegistry {
@@ -663,6 +682,8 @@ impl TypeRegistry {
         object: v8::Local<'_, v8::Object>,
         id: usize,
     ) -> bool {
+        #[cfg(test)]
+        signature_tests::OWNERSHIP_CHECKS.update(|n| n + 1);
         let matches = |root: &v8::Global<v8::FunctionTemplate>| {
             v8::Local::new(scope, root).has_instance(object.into())
         };

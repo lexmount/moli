@@ -32,10 +32,11 @@ use std::time::Duration;
 
 pub(super) fn xhr_send_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = xhr_receiver_target(scope, args.this());
+    let xhr = instance.target();
     if crate::worker::try_worker_xhr_send_callback(scope, &args, xhr) {
         return;
     }
