@@ -634,6 +634,12 @@ impl<N> LayoutBox<N> {
             .is_some_and(LayoutElementSemantics::is_text_area)
     }
 
+    pub(crate) fn is_date_or_time_input(&self) -> bool {
+        self.element_semantics
+            .as_ref()
+            .is_some_and(LayoutElementSemantics::is_date_or_time_input)
+    }
+
     /// Resolve the used ratio at the layout-node boundary, after both authored
     /// style and natural replaced-element sizing are available.
     pub(crate) fn resolved_aspect_ratio(&self) -> Option<taffy::ResolvedAspectRatio> {

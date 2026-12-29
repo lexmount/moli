@@ -1,10 +1,9 @@
 use super::*;
 use crate::native_bridge::LayoutPublicationRequest;
-use moli_layout::{LayoutFlushReason, PaintFragment, PaintViewport};
+use moli_layout::{LayoutFlushReason, PaintFragment, PaintGlyphRun, PaintViewport};
 use std::sync::Arc;
 
-/// The text of every painted control, in document order.
-fn painted_texts(vm: &mut ScriptVm) -> Vec<Arc<str>> {
+fn painted_glyph_runs(vm: &mut ScriptVm) -> Vec<PaintGlyphRun> {
     let snapshot = vm
         .paint_layout_snapshot(
             PaintViewport::new(800, 600, 1.0),
@@ -14,13 +13,22 @@ fn painted_texts(vm: &mut ScriptVm) -> Vec<Arc<str>> {
         )
         .unwrap()
         .unwrap();
-    let mut texts = snapshot
+
+    snapshot
         .fragments
         .iter()
         .filter_map(|fragment| match fragment {
-            PaintFragment::GlyphRun(run) => run.text.as_ref().map(|text| text.text.clone()),
+            PaintFragment::GlyphRun(run) => Some(run.clone()),
             _ => None,
         })
+        .collect()
+}
+
+/// The text of every painted control, in document order.
+fn painted_texts(vm: &mut ScriptVm) -> Vec<Arc<str>> {
+    let mut texts = painted_glyph_runs(vm)
+        .into_iter()
+        .filter_map(|run| run.text.map(|text| text.text))
         .collect::<Vec<_>>();
     // All glyph runs of one control share its text.
     texts.dedup_by(|a, b| Arc::ptr_eq(a, b));
@@ -79,4 +87,25 @@ fn a_type_with_spaces_around_it_is_a_text_input() {
 
     assert_eq!(selection, "text,1,3");
     assert_eq!(painted_texts(&mut vm), ["hello".into()]);
+}
+
+#[test]
+fn a_narrow_date_or_time_input_keeps_its_text_on_one_line() {
+    for kind in ["date", "datetime-local", "month", "time", "week"] {
+        let mut vm = realtime_vm(&format!(
+            "<!doctype html><input type={kind} style='width:30px'>"
+        ));
+
+        let baselines = painted_glyph_runs(&mut vm)
+            .iter()
+            .flat_map(|run| &run.glyphs)
+            .map(|glyph| glyph.y)
+            .collect::<Vec<_>>();
+
+        assert!(!baselines.is_empty(), "{kind}");
+        assert!(
+            baselines.iter().all(|baseline| *baseline == baselines[0]),
+            "{kind}: {baselines:?}"
+        );
+    }
 }

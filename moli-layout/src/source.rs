@@ -203,6 +203,16 @@ impl LayoutFormControlKind {
         )
     }
 
+    const fn is_date_or_time(self) -> bool {
+        use LayoutInputControlKind as Input;
+        matches!(
+            self,
+            Self::Input(
+                Input::Date | Input::DateTimeLocal | Input::Month | Input::Time | Input::Week
+            )
+        )
+    }
+
     const fn debug_name(self) -> &'static str {
         match self {
             Self::Button => "form-button",
@@ -489,6 +499,10 @@ impl LayoutElementSemantics {
             self.category,
             LayoutElementCategory::FormControl(LayoutFormControlKind::TextArea)
         )
+    }
+
+    pub(crate) const fn is_date_or_time_input(&self) -> bool {
+        matches!(self.category, LayoutElementCategory::FormControl(kind) if kind.is_date_or_time())
     }
 
     pub(crate) fn is_select_listbox(&self) -> bool {
