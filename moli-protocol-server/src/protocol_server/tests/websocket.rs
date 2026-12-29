@@ -12,6 +12,7 @@ mod dialog_sessions;
 mod document_response_chain;
 mod fetch_pause_removal;
 mod inspector_json;
+mod large_upload_events;
 mod navigation_debugger;
 mod prepared_document_actions;
 mod shared_script_cancellation;
