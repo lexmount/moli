@@ -146,9 +146,9 @@ mod navigator_runtime;
 mod platform_object_worlds;
 mod session_history;
 mod shared_event_targets;
-pub(crate) use shared_event_targets::resolve_event_target;
 #[cfg(test)]
 pub(crate) use shared_event_targets::{bind_dispatch_target, bind_shared_target};
+pub(crate) use shared_event_targets::{resolve_event_target, shared_target_owner};
 pub(crate) mod world_wrappers;
 #[cfg(test)]
 pub(crate) use navigator_runtime::{
@@ -474,8 +474,8 @@ pub(crate) use self::media_queries::SimpleObjectEventListenerInspectorSnapshot;
 #[cfg(feature = "devtools")]
 pub(crate) use self::media_queries::simple_event_target_inspector_listener_snapshots;
 pub(crate) use self::media_queries::{
-    ResolvedSimpleEventTarget, dispatch_media_query_events, dispatch_simple_event_target_event,
-    dispatch_simple_event_target_event_collecting_errors,
+    ResolvedSimpleEventTarget, SimpleEventListenerRegistry, dispatch_media_query_events,
+    dispatch_simple_event_target_event, dispatch_simple_event_target_event_collecting_errors,
     dispatch_simple_event_target_event_with_ancestors,
     dispatch_simple_event_target_event_with_checkpoint, initialize_simple_event_target,
     install_simple_event_target_handlers, invoke_simple_event_target_phase,
