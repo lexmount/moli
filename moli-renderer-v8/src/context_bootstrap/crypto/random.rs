@@ -1,4 +1,3 @@
-use crate::web_api_interfaces;
 use std::ptr;
 
 use moli_crypto::fill_secure_random;
@@ -14,11 +13,6 @@ pub(super) fn crypto_get_random_values_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !web_api_interfaces::Crypto::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-
     let target = args.get(0);
     let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(target) else {
         throw_type_error(
@@ -85,14 +79,9 @@ pub(super) fn crypto_get_random_values_callback<'s>(
 
 pub(super) fn crypto_random_uuid_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !web_api_interfaces::Crypto::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-
     let mut bytes = [0_u8; 16];
     if let Err(error) = fill_secure_random(&mut bytes) {
         throw_error_exception(scope, &format!("randomUUID failed: {error}"));

@@ -5,6 +5,7 @@
 
 use moli_canvas::{BitmapFont, CompositeOperation, DEFAULT_FONT, TextBaseline};
 use moli_layout::{LayoutTransform2D, PaintLineCap, PaintLineJoin};
+use moli_v8_util::CachedPrivateSlot;
 use moli_webapi_declare::WebApiInstance;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use style::color::AbsoluteColor;
@@ -14,7 +15,11 @@ use super::path::Canvas2dPathState;
 use super::pattern::PatternState;
 use crate::util::{get_private_object, get_private_value, set_private_value};
 
-const CANVAS_STATE_SLOT: &str = "__moliCanvasState";
+struct CanvasStateSlot;
+impl CachedPrivateSlot for CanvasStateSlot {
+    const NAME: &'static str = "__moliCanvasState";
+}
+
 type StateStore = Rc<RefCell<CanvasStates>>;
 
 #[derive(Default)]
@@ -230,7 +235,7 @@ fn state_id<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<u64> {
-    get_private_value(scope, object, CANVAS_STATE_SLOT)
+    CanvasStateSlot::get(scope, object)
         .and_then(|value| v8::Local::<v8::BigInt>::try_from(value).ok())
         .map(|value| value.u64_value().0)
 }
@@ -272,12 +277,7 @@ fn register<'s>(
             resource,
         },
     );
-    set_private_value(
-        scope,
-        object,
-        CANVAS_STATE_SLOT,
-        v8::BigInt::new_from_u64(scope, id).into(),
-    );
+    CanvasStateSlot::set(scope, object, v8::BigInt::new_from_u64(scope, id).into());
     id
 }
 
@@ -512,7 +512,7 @@ pub(super) fn reset_canvas_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
 ) {
-    if get_private_value(scope, context, CANVAS_STATE_SLOT).is_some() {
+    if CanvasStateSlot::get(scope, context).is_some() {
         set_private_value(scope, context, SAVED_STATE, v8::undefined(scope).into());
         for style in [StyleSlot::Fill, StyleSlot::Stroke] {
             set_private_value(scope, context, style.pattern_key(), v8::null(scope).into());

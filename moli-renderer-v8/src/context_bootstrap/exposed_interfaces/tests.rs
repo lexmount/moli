@@ -843,7 +843,10 @@ fn worker_factories_preserve_indexed_lists_and_plain_file_reader_events() {
             scope,
             r#"(() => {
             if (Object.getPrototypeOf(fallback) !== Object.prototype ||
+                Object.prototype.toString.call(fallback) !== '[object Object]' ||
                 !Object.hasOwn(fallback, 'loaded') || fallback.loaded !== 2) return false;
+            Event.prototype.preventDefault.call(fallback);
+            if (Event.prototype.composedPath.call(fallback).length !== 0) return false;
             if (typeof ProgressEvent === 'undefined') return true;
             const {get} = Object.getOwnPropertyDescriptor(ProgressEvent.prototype, 'loaded');
             if (get.call(new ProgressEvent('progress', {loaded: 4})) !== 4) return false;

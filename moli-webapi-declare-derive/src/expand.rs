@@ -17,6 +17,17 @@ struct CallbackMappings {
     helpers: Vec<proc_macro2::TokenStream>,
 }
 
+fn can_sign_callback(attrs: &FieldAttrs, setter: bool) -> bool {
+    let access = attrs.receiver_access_check.unwrap_or_default();
+    attrs.signature.unwrap_or(attrs.signature_getter && !setter)
+        && attrs.access_policy.is_none()
+        && if setter {
+            !access.checks_setter()
+        } else {
+            !access.checks_getter() && !attrs.returns_promise
+        }
+}
+
 impl CallbackMappings {
     fn template_callback(
         &mut self,
@@ -25,15 +36,7 @@ impl CallbackMappings {
         setter: bool,
     ) -> proc_macro2::TokenStream {
         let checked = self.map(expand_callback(callback, attrs, setter));
-        let access = attrs.receiver_access_check.unwrap_or_default();
-        let eligible = attrs.signature.unwrap_or(attrs.signature_getter && !setter)
-            && attrs.access_policy.is_none()
-            && if setter {
-                !access.checks_setter()
-            } else {
-                !access.checks_getter() && !attrs.returns_promise
-            };
-        let signed = if eligible {
+        let signed = if can_sign_callback(attrs, setter) {
             let mapping = self.map(expand_callback_adapter(callback, attrs, setter, true));
             quote!(::std::option::Option::Some(#mapping))
         } else {
@@ -469,7 +472,7 @@ pub(crate) fn expand_webapi_object(input: DeriveInput) -> Result<proc_macro2::To
         FieldDefaults {
             receiver: attrs.receiver.as_ref(),
             uses_interface_receiver: false,
-            signature: false,
+            signature: attrs.signature,
             receiver_access_check: attrs.receiver_access_check,
             data_properties: attrs.default_data_properties,
             enumerable: attrs.default_enumerable,
@@ -528,8 +531,8 @@ pub(crate) fn expand_webapi_object(input: DeriveInput) -> Result<proc_macro2::To
                 self.initialize(scope, object)?;
             }
         }
-        ObjectRole::Instance(_) => quote! {
-            let object = ::moli_webapi_declare::web_api_object(scope);
+        ObjectRole::Instance(interface) => quote! {
+            let object = ::moli_webapi_declare::__private::plain_instance(scope, <#interface>::DESCRIPTOR)?;
             self.bind_into(scope, object)?;
         },
         ObjectRole::Plain => quote! {
@@ -1448,21 +1451,15 @@ fn expand_accessor_property_field(
     let name = key.display_name;
     let property_key = key.property_key;
     let (getter, setter) = expand_accessor_callbacks(attrs, |callback, is_setter, data| {
-        let callback = expand_callback(callback, attrs, is_setter);
         let accessor_name = if is_setter { "setter" } else { "getter" };
-        let check_receiver = if is_setter {
-            attrs
-                .receiver_access_check
-                .unwrap_or_default()
-                .checks_setter()
-        } else {
-            attrs
-                .receiver_access_check
-                .unwrap_or_default()
-                .checks_getter()
-        };
-        let function =
-            expand_function_builder(&callback, i32::from(is_setter), data, &name, check_receiver);
+        let function = expand_function_builder(
+            callback,
+            attrs,
+            is_setter,
+            i32::from(is_setter),
+            data,
+            &name,
+        );
         quote! {
             #function.ok_or_else(|| {
                 ::moli_webapi_declare::BindError::new(
@@ -1551,17 +1548,8 @@ fn expand_object_method_field(
     let enumerable = attrs.enumerable;
     let writable = !attrs.readonly;
     let configurable = !attrs.dont_delete;
-    let callback = expand_callback(callback, attrs, false);
-    let build_function = expand_function_builder(
-        &callback,
-        length,
-        attrs.data.as_ref(),
-        &name,
-        attrs
-            .receiver_access_check
-            .unwrap_or_default()
-            .checks_getter(),
-    );
+    let build_function =
+        expand_function_builder(callback, attrs, false, length, attrs.data.as_ref(), &name);
     let install_method = quote! {
         let function = #build_function.ok_or_else(|| {
             ::moli_webapi_declare::BindError::new(
@@ -1876,12 +1864,32 @@ fn expand_callback_adapter(
 }
 
 fn expand_function_builder(
-    callback: &proc_macro2::TokenStream,
+    callback: &MemberCallback,
+    attrs: &FieldAttrs,
+    setter: bool,
     length: i32,
     data: Option<&syn::Expr>,
     display_name: &proc_macro2::TokenStream,
-    receiver_access_check: bool,
 ) -> proc_macro2::TokenStream {
+    let access = attrs.receiver_access_check.unwrap_or_default();
+    let receiver_access_check = if setter {
+        access.checks_setter()
+    } else {
+        access.checks_getter()
+    };
+    let signed = if can_sign_callback(attrs, setter) {
+        let Some(ReceiverAttr::Interfaces(types)) = &attrs.receiver else {
+            unreachable!("signed fragment receiver")
+        };
+        let interface = &types[0];
+        let adapter = expand_callback_adapter(callback, attrs, setter, true);
+        quote!(::std::option::Option::Some((#interface::DESCRIPTOR, ::moli_webapi_declare::v8::MapFnTo::<
+            ::moli_webapi_declare::v8::FunctionCallback
+        >::map_fn_to(#adapter))))
+    } else {
+        quote!(::std::option::Option::None)
+    };
+    let callback = expand_callback(callback, attrs, setter);
     // Evaluate callback state during installation, where both `scope` and
     // `self` exist. Merely carrying Rust state does not expose a JS property.
     let convert_data = data.map(|data| quote! {
@@ -1910,6 +1918,7 @@ fn expand_function_builder(
             #length,
             #data,
             #receiver_access_check,
+            #signed,
         )
     }}
 }

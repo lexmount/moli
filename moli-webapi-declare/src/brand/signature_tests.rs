@@ -103,9 +103,8 @@ struct Properties {
 
 fn eval<'s>(scope: &mut v8::PinScope<'s, '_>, js: &'static str) -> bool {
     let source = v8str(scope, js);
-    v8::Script::compile(scope, source, None)
-        .unwrap()
-        .run(scope)
+    let script = v8::Script::compile(scope, source, None).unwrap();
+    moli_v8_util::js::pending::run(scope, script)
         .unwrap()
         .is_true()
 }
@@ -298,6 +297,17 @@ struct Aliases {
     restricted: (),
 }
 
+#[derive(Default, crate::WebApiObject)]
+#[webapi(fragment, receiver = [interfaces::Base], signature)]
+struct LateMembers {
+    #[webapi(method, resolved_callback = concrete_type)]
+    identify_late: (),
+    #[webapi(accessor_property, resolved_getter = concrete_type)]
+    kind_late: (),
+    #[webapi(method, callback = echo, returns_promise)]
+    async_late: (),
+}
+
 #[test]
 fn managed_members_preserve_concrete_types_and_check_each_callback_independently() {
     ensure_v8();
@@ -327,6 +337,12 @@ fn managed_members_preserve_concrete_types_and_check_each_callback_independently
             .instance_template(scope)
             .new_instance(scope)
             .unwrap();
+        let proto = object
+            .get_prototype(scope)
+            .unwrap()
+            .to_object(scope)
+            .unwrap();
+        LateMembers::default().initialize(scope, proto).unwrap();
         let global = context.global(scope);
         let raw = Batch::accessor_setter_callback("kind").unwrap();
         let raw = v8::Function::builder_raw(raw).build(scope).unwrap();
@@ -347,7 +363,8 @@ fn managed_members_preserve_concrete_types_and_check_each_callback_independently
                 try { fn.call(receiver, effect); return false; }
                 catch (e) { return e instanceof TypeError; }
             }
-            const calls = [proto.identify, desc('kind').get, desc('kind').set, desc('target').get, raw];
+            const calls = [proto.identify, desc('kind').get, desc('kind').set,
+                desc('target').get, raw, proto.identifyLate, desc('kindLate').get];
             calls.every(fn => rejects(fn, obj) && rejects(fn, child)) && conversions === 0
         "#
         ));
@@ -355,6 +372,17 @@ fn managed_members_preserve_concrete_types_and_check_each_callback_independently
         child.initialize(scope, sample).unwrap();
         SIGNED.set(0);
         RESOLVED.set(0);
+        assert!(eval(
+            scope,
+            r#"
+            obj.kindLate === 'Base' && child.identifyLate() === 'Sample' &&
+            proto.asyncLate.call({}).catch(() => {}) instanceof Promise
+        "#
+        ));
+        assert_eq!(
+            (SIGNED.take(), RESOLVED.take()),
+            if enabled { (2, 1) } else { (0, 3) }
+        );
         assert!(eval(
             scope,
             r#"

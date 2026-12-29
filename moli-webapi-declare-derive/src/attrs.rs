@@ -117,6 +117,7 @@ pub(crate) enum RenameRule {
 
 #[derive(Default)]
 pub(crate) struct ObjectAttrs {
+    pub(crate) signature: bool,
     pub(crate) receiver: Option<ReceiverAttr>,
     pub(crate) receiver_access_check: bool,
     pub(crate) role: Option<ObjectRole>,
@@ -310,6 +311,10 @@ pub(crate) fn parse_object_attrs(attrs: &[syn::Attribute]) -> Result<ObjectAttrs
     let mut receiver = None;
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("webapi")) {
         attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("signature") {
+                parsed.signature = true;
+                return Ok(());
+            }
             if meta.path.is_ident("receiver_access_check") {
                 parsed.receiver_access_check = true;
                 return Ok(());
@@ -385,6 +390,15 @@ pub(crate) fn parse_object_attrs(attrs: &[syn::Attribute]) -> Result<ObjectAttrs
             .cloned()
             .map(|interface| ReceiverAttr::Interfaces(vec![interface]))
     });
+    if parsed.signature
+        && !(matches!(parsed.role, Some(ObjectRole::Fragment))
+            && matches!(&parsed.receiver, Some(ReceiverAttr::Interfaces(types)) if types.len() == 1))
+    {
+        return Err(Error::new_spanned(
+            &attrs[0],
+            "a signed object fragment requires a single interface receiver",
+        ));
+    }
     Ok(parsed)
 }
 
@@ -1244,6 +1258,22 @@ mod tests {
     };
     use syn::Field;
     use syn::parse::Parser;
+
+    #[test]
+    fn only_single_interface_fragments_can_sign_late_members() {
+        let attrs: Vec<syn::Attribute> =
+            syn::parse_quote!(#[webapi(fragment, receiver = [Crypto], signature)]);
+        assert!(parse_object_attrs(&attrs).unwrap().signature);
+        let invalid: [Vec<syn::Attribute>; 4] = [
+            syn::parse_quote!(#[webapi(fragment, signature)]),
+            syn::parse_quote!(#[webapi(fragment, receiver = is_current_global, signature)]),
+            syn::parse_quote!(#[webapi(fragment, receiver = [A, B], signature)]),
+            syn::parse_quote!(#[webapi(interface = A, signature)]),
+        ];
+        for attrs in invalid {
+            assert!(parse_object_attrs(&attrs).is_err());
+        }
+    }
 
     #[test]
     fn object_roles_are_exclusive() {

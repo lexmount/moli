@@ -2553,6 +2553,44 @@ async fn worker_offscreen_canvas_exposes_webgl_identity_consistently() {
 }
 
 #[tokio::test]
+async fn worker_graphics_methods_accept_native_receivers_after_prototype_changes() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        r#"
+        const context = new OffscreenCanvas(1, 1).getContext("2d");
+        const proto = OffscreenCanvasRenderingContext2D.prototype;
+        const alpha = Object.getOwnPropertyDescriptor(proto, "globalAlpha");
+        const gpu = navigator.gpu;
+        const format = gpu.getPreferredCanvasFormat();
+        const features = gpu.wgslLanguageFeatures;
+        const readFeatures = Object.getOwnPropertyDescriptor(GPU.prototype, "wgslLanguageFeatures").get;
+        const invalid = [
+            () => alpha.get.call(Object.create(proto)),
+            () => proto.beginPath.call(new Proxy(context, {})),
+            () => GPU.prototype.getPreferredCanvasFormat.call(features),
+            () => readFeatures.call(Object.create(GPU.prototype)),
+        ];
+        const rejected = invalid.every(call => {
+            try { call(); return false; } catch (e) { return e instanceof TypeError; }
+        });
+        Object.setPrototypeOf(context, null);
+        Object.setPrototypeOf(gpu, null);
+        alpha.set.call(context, 0.5);
+        proto.beginPath.call(context);
+        postMessage(rejected && Object.getPrototypeOf(proto) === Object.prototype &&
+            alpha.get.call(context) === 0.5 &&
+            GPU.prototype.getPreferredCanvasFormat.call(gpu) === format &&
+            readFeatures.call(gpu) === features);
+        close();
+        "#
+        .into(),
+        "https://worker-graphics.test/worker.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    assert_eq!(expect_post_json(message), "true");
+}
+
+#[tokio::test]
 async fn worker_offscreen_canvas_path2d_paints_pixels() {
     ensure_v8();
     let mut worker = spawn_worker(
