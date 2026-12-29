@@ -65,7 +65,9 @@ uv run python scripts/dom-oilpan/run.py --groups signatures \
   --trials 16 --warmups 4 --samples 8 --out results/signatures
 ```
 
-Each probe creates 128 receivers before the timer starts. Compare reads of
+Each probe creates its receivers before the timer starts. The WebGL probes
+call `isContextLost()` on one live context per version. The other probes
+rotate through 128 receivers. Compare reads of
 `CSSUnitValue.value` and `CountQueuingStrategy.highWaterMark`, a direct
 `DOMPoint.x` read and write, the getter from `DOMPointReadOnly` borrowed
 by a `DOMPoint`, and `URLSearchParams.has()`. Each loop does 262,144

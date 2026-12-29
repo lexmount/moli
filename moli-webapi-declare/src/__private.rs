@@ -1,4 +1,7 @@
-pub use crate::brand::{prototype_signature, receiver_signature, signed_instance};
+pub use crate::brand::{
+    prototype_signature, receiver_signature, shared_prototype_signature, signed_instance,
+    signed_shared_instance,
+};
 pub use crate::callback::{
     invoke_member_callback, invoke_promise_callback, invoke_web_api_constructor,
     throw_illegal_invocation,

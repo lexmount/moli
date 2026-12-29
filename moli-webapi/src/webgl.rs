@@ -4,7 +4,7 @@ use moli_v8_util::{
     CachedPrivateSlot, callback_data_index_value, callback_data_item, get_private_value,
     set_private_value, throw_type_error, v8_string, v8str,
 };
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, WebApiValue};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject, WebApiValue};
 use moli_webidl as webidl;
 
 mod texture_upload;
@@ -626,15 +626,56 @@ where
     values.to_v8_value(scope)
 }
 
-pub fn webgl_get_supported_extensions_callback<'s>(
+fn is_webgl2_context<'s>(scope: &v8::PinScope<'s, '_>, receiver: WebApiInstance<'s>) -> bool {
+    receiver.implements(
+        scope,
+        web_api_interfaces::WebGL2RenderingContext::DESCRIPTOR,
+    )
+}
+
+// Keep the raw callback entry points for standalone callers. The shared
+// prototype already knows the concrete type, even for a borrowed method.
+macro_rules! webgl_query {
+    ($raw:ident, $resolved:ident, $one:ident, $two:ident) => {
+        pub fn $raw<'s>(
+            scope: &mut v8::PinScope<'s, '_>,
+            args: v8::FunctionCallbackArguments<'s>,
+            rv: v8::ReturnValue<'s, v8::Value>,
+        ) {
+            if web_api_interfaces::WebGL2RenderingContext::is_instance(scope, args.this()) {
+                $two(scope, args, rv)
+            } else {
+                $one(scope, args, rv)
+            }
+        }
+
+        fn $resolved<'s>(
+            scope: &mut v8::PinScope<'s, '_>,
+            receiver: WebApiInstance<'s>,
+            args: v8::FunctionCallbackArguments<'s>,
+            rv: v8::ReturnValue<'s, v8::Value>,
+        ) {
+            if is_webgl2_context(scope, receiver) {
+                $two(scope, args, rv)
+            } else {
+                $one(scope, args, rv)
+            }
+        }
+    };
+}
+
+webgl_query!(
+    webgl_get_supported_extensions_callback,
+    resolved_get_supported_extensions,
+    webgl1_get_supported_extensions_callback,
+    webgl2_get_supported_extensions_callback
+);
+
+fn webgl1_get_supported_extensions_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if is_webgl2_context(scope, args.this()) {
-        webgl2_get_supported_extensions_callback(scope, args, rv);
-        return;
-    }
     let value = webgl_array_value(scope, WEBGL_SUPPORTED_EXTENSIONS)
         .unwrap_or_else(|| v8::Array::new(scope, 0).into());
     rv.set(value);
@@ -650,15 +691,18 @@ pub fn webgl2_get_supported_extensions_callback<'s>(
     rv.set(value);
 }
 
-pub fn webgl_get_extension_callback<'s>(
+webgl_query!(
+    webgl_get_extension_callback,
+    resolved_get_extension,
+    webgl1_get_extension_callback,
+    webgl2_get_extension_callback
+);
+
+fn webgl1_get_extension_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if is_webgl2_context(scope, args.this()) {
-        webgl2_get_extension_callback(scope, args, rv);
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<WebGlGetExtensionArgs>(scope, &args) else {
         rv.set_undefined();
         return;
@@ -711,15 +755,18 @@ fn build_webgl_extension_object<'s>(
         .map(|_| object)
 }
 
-pub fn webgl_get_parameter_callback<'s>(
+webgl_query!(
+    webgl_get_parameter_callback,
+    resolved_get_parameter,
+    webgl1_get_parameter_callback,
+    webgl2_get_parameter_callback
+);
+
+fn webgl1_get_parameter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if is_webgl2_context(scope, args.this()) {
-        webgl2_get_parameter_callback(scope, args, rv);
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<WebGlGetParameterArgs>(scope, &args) else {
         rv.set_undefined();
         return;
@@ -1091,6 +1138,7 @@ fn webgl_clear_color_callback<'s>(
 
 fn webgl_blend_color_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1098,7 +1146,7 @@ fn webgl_blend_color_callback<'s>(
         return;
     };
     let mut values = [parsed.red, parsed.green, parsed.blue, parsed.alpha];
-    if !is_webgl2_context(scope, args.this()) {
+    if !is_webgl2_context(scope, receiver) {
         values = values.map(|value| value.clamp(0.0, 1.0));
     }
     set_webgl_array_state(scope, args.this(), WEBGL_BLEND_COLOR_SLOT, values);
@@ -1359,13 +1407,6 @@ pub fn webgl_lose_context_noop_callback(
 ) {
 }
 
-fn is_webgl2_context<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> bool {
-    web_api_interfaces::WebGL2RenderingContext::is_instance(scope, object)
-}
-
 fn webgl2_color_space_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -1533,16 +1574,13 @@ pub fn build_webgl_lose_context_object<'s>(
         .ok()
 }
 
-fn is_webgl_context<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> bool {
-    web_api_interfaces::WebGLRenderingContext::is_instance(scope, receiver)
-        || web_api_interfaces::WebGL2RenderingContext::is_instance(scope, receiver)
-}
-
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WebGLRenderingContext, enumerable, receiver = is_webgl_context)]
+#[webapi(
+    interface = web_api_interfaces::WebGLRenderingContext,
+    enumerable,
+    receiver = [web_api_interfaces::WebGLRenderingContext, web_api_interfaces::WebGL2RenderingContext],
+    signature
+)]
 struct WebGlRenderingContextTemplateMethodsDeclaration {
     #[webapi(method = "viewport", length = 4, callback = webgl_viewport_callback)]
     viewport: (),
@@ -1553,7 +1591,7 @@ struct WebGlRenderingContextTemplateMethodsDeclaration {
     #[webapi(method = "clearColor", length = 4, callback = webgl_clear_color_callback)]
     clear_color: (),
 
-    #[webapi(method = "blendColor", length = 4, callback = webgl_blend_color_callback)]
+    #[webapi(method = "blendColor", length = 4, resolved_callback = webgl_blend_color_callback)]
     blend_color: (),
 
     #[webapi(method = "colorMask", length = 4, callback = webgl_color_mask_callback)]
@@ -1573,7 +1611,7 @@ struct WebGlRenderingContextTemplateMethodsDeclaration {
     #[webapi(method = "texParameteri", length = 3, callback = webgl_validate_args::<WebGlTexParameteriArgs>)]
     tex_parameteri: (),
 
-    #[webapi(method = "texImage2D", length = 6, callback = texture_upload::tex_image_2d)]
+    #[webapi(method = "texImage2D", length = 6, resolved_callback = texture_upload::tex_image_2d)]
     tex_image_2d: (),
 
     #[webapi(method = "clearDepth", length = 1, callback = webgl_validate_args::<WebGlClearDepthArgs>)]
@@ -1730,14 +1768,14 @@ struct WebGlRenderingContextTemplateMethodsDeclaration {
     #[webapi(
         method = "getSupportedExtensions",
         length = 0,
-        callback = webgl_get_supported_extensions_callback
+        resolved_callback = resolved_get_supported_extensions
     )]
     get_supported_extensions: (),
 
-    #[webapi(method = "getExtension", length = 1, callback = webgl_get_extension_callback)]
+    #[webapi(method = "getExtension", length = 1, resolved_callback = resolved_get_extension)]
     get_extension: (),
 
-    #[webapi(method = "getParameter", length = 1, callback = webgl_get_parameter_callback)]
+    #[webapi(method = "getParameter", length = 1, resolved_callback = resolved_get_parameter)]
     get_parameter: (),
 
     #[webapi(
