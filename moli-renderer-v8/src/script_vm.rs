@@ -699,9 +699,9 @@ mod main_world;
 use main_world::MainWorld;
 #[cfg(feature = "devtools")]
 mod native_drag_data;
-pub(crate) use inspector::dispatch_inspector_io_owner_wake;
 #[cfg(feature = "devtools")]
 pub(crate) use inspector::dispatch_inspector_main_owner_wake;
+pub(crate) use inspector::{dispatch_inspector_io_owner_wake, page_close_termination_active};
 mod document_context_transition;
 mod font_loading;
 mod initial_window_document;

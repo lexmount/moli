@@ -49,12 +49,12 @@ pub fn build_required_stream_callback<'s>(
 /// Result of publishing required V8 machinery for an internal Streams
 /// operation into its realm owner.
 ///
-/// V8 returns an empty `MaybeLocal` when `Worker.terminate()` interrupts the
-/// publication. That is not an allocation failure: the worker lifecycle owner
-/// abandons all realm-local continuations, and in particular must not turn a
-/// terminated transferred-stream worker into a peer-visible stream error.
-/// Generic V8 execution termination is deliberately insufficient here because
-/// the page watchdog can recover and continue using the same realm.
+/// V8 returns an empty `MaybeLocal` when execution is terminating: page close,
+/// the execution watchdog and `Worker.terminate()` interrupt the publication
+/// the same way. That is not an allocation failure. The interrupted turn
+/// cannot run a continuation, so its owner abandons every operation still in
+/// flight. In particular, a terminated transferred-stream worker must not
+/// surface a stream error to its peer.
 #[must_use = "Streams publication must distinguish live machinery from realm teardown"]
 pub enum StreamOwnerPublication<T> {
     Published(T),
@@ -64,7 +64,8 @@ pub enum StreamOwnerPublication<T> {
 impl<T> StreamOwnerPublication<T> {
     /// Consume a publication at a call boundary that has no later local
     /// effects. Both outcomes end the operation: the published machinery owns
-    /// continuation in a live realm, while Worker teardown owns abandonment.
+    /// continuation in a live realm, while the interrupted owner owns
+    /// abandonment.
     pub(in crate::streams) fn finish_at_owner_boundary(self) {
         match self {
             Self::Published(_) | Self::OwnerTerminating => {}
@@ -75,10 +76,10 @@ impl<T> StreamOwnerPublication<T> {
 /// Build and publish both terminal reactions required by an in-flight Streams
 /// operation as one transaction. Native `Promise::then2` does not invoke either
 /// reaction synchronously. An empty result in a live realm is therefore an
-/// internal machinery failure and must fail fast. Worker termination is an
-/// explicit abandonment outcome owned by realm teardown rather than by the
-/// stream state machine, regardless of whether it interrupts callback creation
-/// or the final `then2()` attachment.
+/// internal machinery failure and must fail fast. Terminating execution is an
+/// explicit abandonment outcome owned by the interrupted turn rather than by
+/// the stream state machine, regardless of whether it interrupts callback
+/// creation or the final `then2()` attachment.
 pub fn publish_required_stream_promise_reactions<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     promise: v8::Local<'s, v8::Promise>,
@@ -98,10 +99,12 @@ pub fn publish_required_stream_promise_reactions<'s>(
     else {
         return StreamOwnerPublication::OwnerTerminating;
     };
-    if let Some(attached) = promise.then2(scope, on_fulfilled, on_rejected) {
-        return StreamOwnerPublication::Published(attached);
-    }
-    publish_required_stream_value(scope, None, "promise reaction attachment", role)
+    // Without a handler, V8 clears a termination exception when an API call
+    // returns at depth zero, and the classification below could not see it.
+    let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
+    let scope = &mut try_catch.init();
+    let attached = promise.then2(scope, on_fulfilled, on_rejected);
+    publish_required_stream_value(&mut *scope, attached, "promise reaction attachment", role)
 }
 
 pub(in crate::streams::adapter) fn publish_required_stream_value<T>(
@@ -112,7 +115,9 @@ pub(in crate::streams::adapter) fn publish_required_stream_value<T>(
 ) -> StreamOwnerPublication<T> {
     match value {
         Some(value) => StreamOwnerPublication::Published(value),
-        None if streams_owner_terminating(scope) => StreamOwnerPublication::OwnerTerminating,
+        None if scope.is_execution_terminating() || streams_owner_terminating(scope) => {
+            StreamOwnerPublication::OwnerTerminating
+        }
         None => fail_internal_stream_operation(operation, role),
     }
 }
@@ -487,5 +492,76 @@ mod tests {
     )]
     fn required_internal_stream_value_fails_fast_when_missing() {
         require_internal_stream_value::<()>(None, "callback creation", "test reaction");
+    }
+
+    fn javascript_function<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        source: &str,
+    ) -> v8::Local<'s, v8::Function> {
+        let source = v8::String::new(scope, source).unwrap();
+        let script = v8::Script::compile(scope, source, None).unwrap();
+        v8::Local::<v8::Function>::try_from(script.run(scope).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn terminated_reaction_attachment_is_abandoned() {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let promise = v8::PromiseResolver::new(scope)
+            .expect("promise resolver")
+            .get_promise(scope);
+        scope.terminate_execution();
+
+        let publication = publish_required_stream_promise_reactions(
+            scope,
+            promise,
+            v8::Function::builder(promise_return_undefined_callback),
+            "test fulfillment",
+            v8::Function::builder(promise_return_undefined_callback),
+            "test rejection",
+            "test reaction",
+        );
+        assert!(matches!(
+            publication,
+            StreamOwnerPublication::OwnerTerminating
+        ));
+
+        scope.cancel_terminate_execution();
+    }
+
+    #[test]
+    fn terminated_algorithm_call_is_distinct_from_a_missing_method() {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let object = v8::Object::new(scope);
+        let pull = javascript_function(scope, "(function pull() { return 1; })");
+        object
+            .set(scope, v8str(scope, "pull").into(), pull.into())
+            .unwrap();
+        scope.terminate_execution();
+
+        assert!(
+            call_named_method_result(scope, object, "pull", &[]).is_err(),
+            "a terminated call reports its algorithm as failed"
+        );
+
+        scope.cancel_terminate_execution();
+        assert!(matches!(
+            call_named_method_result(scope, object, "absent", &[]),
+            Ok(None)
+        ));
+        assert!(
+            call_named_method_result(scope, object, "pull", &[])
+                .unwrap()
+                .is_some()
+        );
     }
 }

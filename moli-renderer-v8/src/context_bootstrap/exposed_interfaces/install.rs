@@ -389,7 +389,7 @@ pub(crate) fn capture_eager_intrinsic_interfaces<'s>(
                 },
                 abort_signal_owner: crate::abort_signal_route::resolve_abort_signal_owner,
                 structured_clone_value: crate::context_bootstrap::structured_clone_value,
-                owner_terminating: crate::worker::worker_termination_requested,
+                owner_terminating: crate::common_runtime::CommonRuntimeBinding::owner_terminating,
                 trace_callback: |scope, callback| {
                     crate::v8_traced_webidl_callback::V8TracedWebIdlCallbackFunction::new(
                         scope, callback,
