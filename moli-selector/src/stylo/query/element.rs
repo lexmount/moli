@@ -602,12 +602,12 @@ impl SelectorsElement for QueryElement<'_> {
         _context: &mut MatchingContext<Self::Impl>,
     ) -> bool {
         match pc {
+            NonTSPseudoClass::Open => self.matches_open_pseudo(),
             NonTSPseudoClass::Link | NonTSPseudoClass::AnyLink => self.is_link(),
             NonTSPseudoClass::Visited => false,
             NonTSPseudoClass::Hover => self.host.element_matches_hover(self.handle),
             NonTSPseudoClass::Active => self.host.element_matches_active(self.handle),
             NonTSPseudoClass::Fullscreen
-            | NonTSPseudoClass::Open
             | NonTSPseudoClass::SearchTextCurrent
             | NonTSPseudoClass::ServoNonZeroBorder
             | NonTSPseudoClass::MozMeterOptimum

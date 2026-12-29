@@ -117,6 +117,9 @@ impl<'a> QueryElement<'a> {
         if mask.intersects(S::URLTARGET) && self.matches_target_pseudo() {
             state |= S::URLTARGET;
         }
+        if mask.intersects(S::OPEN) && self.matches_open_pseudo() {
+            state |= S::OPEN;
+        }
         if mask.intersects(S::MODAL) && self.matches_modal_pseudo() {
             state |= S::MODAL;
         }
@@ -154,6 +157,12 @@ impl<'a> QueryElement<'a> {
             .host
             .assigned_nodes_for_slot_with_options(self.handle, true)
             .is_empty()
+    }
+
+    pub(super) fn matches_open_pseudo(self) -> bool {
+        let element = self.element();
+        (element.is_html_element("details") || element.is_html_element("dialog"))
+            && element.has_attribute_ns("", "open")
     }
 
     pub(super) fn matches_modal_pseudo(self) -> bool {
