@@ -258,7 +258,7 @@ fn css_supported_at_rule_materialization_uses_shallow_native_wrappers() {
 
     assert_eq!(
         result,
-        "4|true|true|0|alpha,beta|true|true|true|true|0|gamma|.x { margin: 0px; }|true|17|card|card (min-width: 10px)|true|.host|.end||true|delta|.d { padding: 1px; }|true|.fresh-rule { opacity: 1; }|true"
+        "4|true|true|0|alpha,beta|true|true|true|true|0|gamma|.x { margin: 0px; }|true|0|card|card (min-width: 10px)|true|.host|.end||true|delta|.d { padding: 1px; }|true|.fresh-rule { opacity: 1; }|true"
     );
 }
 #[test]

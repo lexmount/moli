@@ -591,7 +591,9 @@ fn css_container_rule_exposes_condition_surface() {
   sheet.insertRule('@container (min-width: 100px) {}', 1);
   const named = sheet.cssRules[0];
   const anonymous = sheet.cssRules[1];
-  return [
+  if ('CONTAINER_RULE' in CSSRule || 'CONTAINER_RULE' in CSSRule.prototype)
+    return 'unexpected container rule constant';
+  const attached = [
     named instanceof CSSContainerRule,
     named instanceof CSSConditionRule,
     named.containerName,
@@ -600,8 +602,11 @@ fn css_container_rule_exposes_condition_surface() {
     anonymous.containerName,
     anonymous.containerQuery,
     anonymous.conditionText,
-    CSSRule.CONTAINER_RULE
-  ].join('|');
+    named.type,
+    anonymous.type
+  ];
+  sheet.deleteRule(1);
+  return [...attached, anonymous.type].join('|');
 })()
 "#,
         )
@@ -609,7 +614,7 @@ fn css_container_rule_exposes_condition_surface() {
 
     assert_eq!(
         result,
-        "true|true|name|(min-width: 100px)|name (min-width: 100px)||(min-width: 100px)|(min-width: 100px)|17"
+        "true|true|name|(min-width: 100px)|name (min-width: 100px)||(min-width: 100px)|(min-width: 100px)|0|0|0"
     );
 }
 #[test]
