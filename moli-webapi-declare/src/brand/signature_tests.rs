@@ -10,6 +10,7 @@ use crate::{
 thread_local! {
     pub(super) static RESOLVED: Cell<usize> = const { Cell::new(0) };
     pub(super) static SIGNED: Cell<usize> = const { Cell::new(0) };
+    pub(super) static OWNERSHIP_CHECKS: Cell<usize> = const { Cell::new(0) };
 }
 
 mod interfaces {
@@ -233,6 +234,8 @@ struct Batch {
     guarded: (),
     #[webapi(method, callback = echo, signature = false)]
     excluded: (),
+    #[webapi(accessor_property, signature_getter = read)]
+    target: (),
     #[webapi(accessor_property, signature_getter = read, signature = false)]
     checked_target: (),
     #[webapi(accessor_property, getter = echo, setter = echo, returns_promise)]
@@ -301,7 +304,7 @@ fn managed_members_preserve_concrete_types_and_check_each_callback_independently
                 try { fn.call(receiver, effect); return false; }
                 catch (e) { return e instanceof TypeError; }
             }
-            const calls = [proto.identify, desc('kind').get, desc('kind').set, raw];
+            const calls = [proto.identify, desc('kind').get, desc('kind').set, desc('target').get, raw];
             calls.every(fn => rejects(fn, obj) && rejects(fn, child)) && conversions === 0
         "#
         ));
@@ -329,14 +332,15 @@ fn managed_members_preserve_concrete_types_and_check_each_callback_independently
             r#"
             child.kind === 'Sample' && proto.identify.call(child) === 'Sample' &&
             raw.call(child, effect) === 'Sample' && conversions === 3 &&
-            child.guarded === undefined && child.excluded() === undefined && child.checkedTarget === child &&
+            child.guarded === undefined && child.excluded() === undefined &&
+            child.target === child && child.checkedTarget === child &&
             child.restricted() === undefined && rejects(proto.restricted, obj) &&
             desc('ready').get.call({}).catch(() => {}) instanceof Promise
         "#
         ));
         assert_eq!(
             (SIGNED.take(), RESOLVED.take()),
-            if enabled { (2, 7) } else { (0, 9) }
+            if enabled { (3, 7) } else { (0, 10) }
         );
         assert!(eval(
             scope,
@@ -345,7 +349,25 @@ fn managed_members_preserve_concrete_types_and_check_each_callback_independently
                 o => calls.every(fn => rejects(fn, o))) && conversions === 3
         "#
         ));
-        // A valid descendant template does not authorize its sibling's ID.
+        OWNERSHIP_CHECKS.set(0);
+        assert!(eval(scope, "child.kind === 'Sample'"));
+        assert_eq!(OWNERSHIP_CHECKS.take(), usize::from(!enabled));
+
+        let sample_id = sample.get_internal_field(scope, 0).unwrap();
+        let id = v8::Local::<v8::Uint32>::try_from(sample_id)
+            .unwrap()
+            .value();
+        let string = v8::String::new(scope, &id.to_string()).unwrap();
+        let fraction = v8::Number::new(scope, f64::from(id) + 0.5);
+        for invalid in [string.into(), fraction.into()] {
+            assert!(sample.set_internal_field(0, invalid));
+            assert!(eval(
+                scope,
+                "calls.every(fn => rejects(fn, child)) && conversions === 3"
+            ));
+        }
+
+        // A single registered child cannot claim an unregistered sibling's ID.
         let sibling = crate::web_api_object(scope);
         interfaces::Sibling::DESCRIPTOR
             .initialize(scope, sibling)
@@ -354,6 +376,30 @@ fn managed_members_preserve_concrete_types_and_check_each_callback_independently
         assert!(eval(
             scope,
             "calls.every(fn => rejects(fn, child)) && conversions === 3"
+        ));
+
+        // The signed base callback already ran on Sample. Register a second
+        // constructor and check that it cannot claim Sample's ID either.
+        let other = interfaces::Sibling::DESCRIPTOR;
+        let template = other.illegal_constructor_template(scope);
+        register_web_api_constructor(scope, other, template).unwrap();
+        template.inherit(owner);
+        let late = template
+            .instance_template(scope)
+            .new_instance(scope)
+            .unwrap();
+        other.initialize(scope, late).unwrap();
+        assert_eq!(
+            global.set(scope, v8str(scope, "late").into(), late.into()),
+            Some(true)
+        );
+        OWNERSHIP_CHECKS.set(0);
+        assert!(eval(scope, "late.kind === 'Sibling'"));
+        assert_eq!(OWNERSHIP_CHECKS.take(), 1);
+        assert!(late.set_internal_field(0, sample_id));
+        assert!(eval(
+            scope,
+            "calls.every(fn => rejects(fn, late)) && conversions === 3"
         ));
     }
 }

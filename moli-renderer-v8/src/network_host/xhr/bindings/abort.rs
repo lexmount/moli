@@ -1,11 +1,12 @@
 use super::*;
 
-pub(super) fn xhr_abort_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+pub(super) fn xhr_abort_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = xhr_receiver_target(scope, args.this());
+    let xhr = instance.target();
     if crate::worker::try_worker_xhr_abort_callback(scope, xhr) {
         return;
     }
