@@ -1871,6 +1871,71 @@ async fn get_content_quads_and_box_model_for_split_inline_omit_empty_edge_quads(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn get_content_quads_preserves_decorated_split_inline_edge_quads() {
+    let html = r#"<!doctype html><html><head><style>html,body{margin:0;padding:0;font:16px/20px sans-serif}</style></head><body><a id="padded" href="/p" style="padding:10px"><div style="width:120px;height:20px">card</div></a><a id="bordered" href="/b" style="border:2px solid black"><div style="width:120px;height:20px">card</div></a></body></html>"#;
+
+    let mut ctx = TestContext::new_with_layout_policy(LayoutPolicy::Realtime);
+    load_bc(&mut ctx, "BID-A");
+    ctx.process_async(json!({
+        "id": 1,
+        "method": "Emulation.setDeviceMetricsOverride",
+        "params": { "width": 800, "height": 600, "deviceScaleFactor": 1, "mobile": false }
+    }))
+    .await;
+    let _ = take_response_by_id(&mut ctx, 1);
+    navigate_to_data_html_async(&mut ctx, 2, html).await;
+
+    ctx.process_async(json!({"id": 3, "method": "DOM.getDocument"}))
+        .await;
+    let root_id = take_response_by_id(&mut ctx, 3)["result"]["root"]["nodeId"]
+        .as_u64()
+        .unwrap_or(0);
+
+    let mut next_id = 10u64;
+    for (selector, edge_width) in [("#padded", 20.0), ("#bordered", 4.0)] {
+        let qid = next_id;
+        next_id += 1;
+        ctx.process_async(json!({
+            "id": qid,
+            "method": "DOM.querySelector",
+            "params": { "nodeId": root_id, "selector": selector }
+        }))
+        .await;
+        let node_id = take_response_by_id(&mut ctx, qid)["result"]["nodeId"]
+            .as_u64()
+            .unwrap_or(0);
+
+        let cqid = next_id;
+        next_id += 1;
+        ctx.process_async(json!({
+            "id": cqid,
+            "method": "DOM.getContentQuads",
+            "params": { "nodeId": node_id }
+        }))
+        .await;
+        let quads_resp = take_response_by_id(&mut ctx, cqid);
+        let quads = quads_resp["result"]["quads"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{selector}: missing content quads in {quads_resp}"));
+        assert_eq!(quads.len(), 3, "{selector}: quads={quads:?}");
+        let widths: Vec<f64> = quads
+            .iter()
+            .map(|quad| {
+                let pts = quad.as_array().expect("quad points");
+                let width = (pts[2].as_f64().unwrap() - pts[0].as_f64().unwrap()).abs();
+                let height = (pts[5].as_f64().unwrap() - pts[1].as_f64().unwrap()).abs();
+                assert!(
+                    width > 0.0 && height > 0.0,
+                    "{selector}: empty quad emitted: {quad:?}"
+                );
+                width
+            })
+            .collect();
+        assert_eq!(widths, vec![edge_width, 120.0, edge_width]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn get_content_quads_invalid_params_error() {
     let mut ctx = TestContext::new();
     load_bc(&mut ctx, "BID-A");

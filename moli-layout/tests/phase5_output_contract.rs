@@ -5293,3 +5293,115 @@ fn split_inline_wrapper_ignores_relative_and_sticky_child_offsets() {
     assert_close(sticky_quads[0].width, 120.0);
     assert_close(sticky_quads[0].height, 20.0);
 }
+
+#[test]
+fn split_inline_content_quads_preserve_padded_and_bordered_edge_fragments() {
+    let source = Source(vec![
+        Node::element("root", vec![1, 3, 5]),
+        // #padded: split inline with horizontal padding around a promoted block.
+        Node::html_element("padded", "a", vec![2]),
+        Node::element("padded-card", Vec::new()),
+        // #bordered: split inline with border around a promoted block.
+        Node::html_element("bordered", "a", vec![4]),
+        Node::element("bordered-card", Vec::new()),
+        // #plain: undecorated split inline still omits empty edge continuations.
+        Node::html_element("plain", "a", vec![6]),
+        Node::element("plain-card", Vec::new()),
+    ]);
+    let mut styles = Styles(HashMap::from([
+        (0, fixed_size(LayoutDisplay::Block, 300.0, 400.0)),
+        (
+            1,
+            resolved(
+                LayoutDisplay::Inline,
+                Style {
+                    padding: Rect {
+                        left: length(10.0),
+                        right: length(10.0),
+                        top: length(10.0),
+                        bottom: length(10.0),
+                    },
+                    ..Style::default()
+                },
+            ),
+        ),
+        (2, fixed_size(LayoutDisplay::Block, 120.0, 20.0)),
+        (
+            3,
+            resolved(
+                LayoutDisplay::Inline,
+                Style {
+                    border: Rect {
+                        left: length(2.0),
+                        right: length(2.0),
+                        top: length(2.0),
+                        bottom: length(2.0),
+                    },
+                    ..Style::default()
+                },
+            ),
+        ),
+        (4, fixed_size(LayoutDisplay::Block, 120.0, 20.0)),
+        (5, resolved(LayoutDisplay::Inline, Style::default())),
+        (6, fixed_size(LayoutDisplay::Block, 120.0, 20.0)),
+    ]));
+
+    let tree = build(&source, &mut styles);
+
+    let padded_client_rects: Vec<_> = tree
+        .client_rects_for_source(1)
+        .into_iter()
+        .map(|q| q.bounding_rect())
+        .collect();
+    let padded_quads: Vec<_> = tree
+        .content_quads_for_source(1)
+        .into_iter()
+        .map(|q| q.bounding_rect())
+        .collect();
+    assert_eq!(
+        padded_quads.len(),
+        3,
+        "padded split inline: {padded_quads:?}"
+    );
+    assert_eq!(padded_quads[0], padded_client_rects[0]);
+    assert_close(padded_quads[0].width, 20.0);
+    assert!(padded_quads[0].height > 0.0, "{padded_quads:?}");
+    assert_close(padded_quads[1].width, 120.0);
+    assert_close(padded_quads[1].height, 20.0);
+    assert_eq!(padded_quads[2], padded_client_rects[2]);
+    assert_close(padded_quads[2].width, 20.0);
+    assert!(padded_quads[2].height > 0.0, "{padded_quads:?}");
+
+    let bordered_client_rects: Vec<_> = tree
+        .client_rects_for_source(3)
+        .into_iter()
+        .map(|q| q.bounding_rect())
+        .collect();
+    let bordered_quads: Vec<_> = tree
+        .content_quads_for_source(3)
+        .into_iter()
+        .map(|q| q.bounding_rect())
+        .collect();
+    assert_eq!(
+        bordered_quads.len(),
+        3,
+        "bordered split inline: {bordered_quads:?}"
+    );
+    assert_eq!(bordered_quads[0], bordered_client_rects[0]);
+    assert_close(bordered_quads[0].width, 4.0);
+    assert!(bordered_quads[0].height > 0.0, "{bordered_quads:?}");
+    assert_close(bordered_quads[1].width, 120.0);
+    assert_close(bordered_quads[1].height, 20.0);
+    assert_eq!(bordered_quads[2], bordered_client_rects[2]);
+    assert_close(bordered_quads[2].width, 4.0);
+    assert!(bordered_quads[2].height > 0.0, "{bordered_quads:?}");
+
+    let plain_quads: Vec<_> = tree
+        .content_quads_for_source(5)
+        .into_iter()
+        .map(|q| q.bounding_rect())
+        .collect();
+    assert_eq!(plain_quads.len(), 1, "plain split inline: {plain_quads:?}");
+    assert_close(plain_quads[0].width, 120.0);
+    assert_close(plain_quads[0].height, 20.0);
+}

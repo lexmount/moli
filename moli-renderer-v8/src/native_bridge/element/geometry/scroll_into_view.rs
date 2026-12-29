@@ -355,16 +355,9 @@ fn convert_quads_to_parent_frame(
     )
 }
 
-fn quad_has_area(quad: moli_layout::LayoutQuad) -> bool {
-    let [p0, p1, p2, p3] = quad.points;
-    let cross = |a: moli_layout::LayoutPoint, b: moli_layout::LayoutPoint| {
-        let ax = f64::from(a.x - p0.x);
-        let ay = f64::from(a.y - p0.y);
-        let bx = f64::from(b.x - p0.x);
-        let by = f64::from(b.y - p0.y);
-        (ax * by - ay * bx).abs()
-    };
-    cross(p1, p2) + cross(p2, p3) > 0.0
+fn quad_has_non_empty_client_rect(quad: moli_layout::LayoutQuad) -> bool {
+    let rect = quad.bounding_rect();
+    rect.width > 0.0 && rect.height > 0.0
 }
 
 fn quads_bounding_rect(quads: &[moli_layout::LayoutQuad]) -> Option<moli_layout::LayoutRect> {
@@ -372,7 +365,7 @@ fn quads_bounding_rect(quads: &[moli_layout::LayoutQuad]) -> Option<moli_layout:
     let non_empty = quads
         .iter()
         .copied()
-        .filter(|quad| quad_has_area(*quad))
+        .filter(|quad| quad_has_non_empty_client_rect(*quad))
         .map(|quad| quad.bounding_rect())
         .reduce(moli_layout::LayoutRect::union);
     Some(non_empty.unwrap_or_else(|| first.bounding_rect()))
@@ -385,7 +378,9 @@ fn target_bounds_in_scroll_content(
     if target_quads.is_empty() {
         return None;
     }
-    let has_non_empty = target_quads.iter().any(|quad| quad_has_area(*quad));
+    let has_non_empty = target_quads
+        .iter()
+        .any(|quad| quad_has_non_empty_client_rect(*quad));
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
@@ -397,7 +392,7 @@ fn target_bounds_in_scroll_content(
     };
     for point in active_quads
         .iter()
-        .filter(|quad| !has_non_empty || quad_has_area(**quad))
+        .filter(|quad| !has_non_empty || quad_has_non_empty_client_rect(**quad))
         .flat_map(|quad| quad.points)
     {
         let local =
@@ -469,7 +464,11 @@ fn translate_quads_for_scroll(
 
 #[cfg(test)]
 mod tests {
-    use super::{convert_quads_to_parent_frame, scroll_axis_to_expose};
+    use super::super::client_rect::{ClientRect, bounding_client_rect};
+    use super::{
+        convert_quads_to_parent_frame, quads_bounding_rect, scroll_axis_to_expose,
+        target_bounds_in_scroll_content,
+    };
 
     #[test]
     fn center_if_needed_returns_the_unclamped_chromium_alignment_position() {
@@ -532,5 +531,68 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn skewed_zero_width_quad_with_non_empty_client_rect_is_retained_in_scroll_bounds() {
+        let block_quad = moli_layout::LayoutTransform2D::IDENTITY
+            .map_rect(moli_layout::LayoutRect::new(0.0, 0.0, 120.0, 20.0));
+        // A zero-width, 16px-high continuation at (0, 100) under skew matrix(1, 0, 1, 1, 0, 0):
+        // polygon area is 0, while the mapped client bounding rect is 16x16 at (100, 100).
+        let skewed_continuation = moli_layout::LayoutQuad {
+            points: [
+                moli_layout::LayoutPoint::new(100.0, 100.0),
+                moli_layout::LayoutPoint::new(100.0, 100.0),
+                moli_layout::LayoutPoint::new(116.0, 116.0),
+                moli_layout::LayoutPoint::new(116.0, 116.0),
+            ],
+        };
+        let axis_aligned_empty = moli_layout::LayoutTransform2D::IDENTITY
+            .map_rect(moli_layout::LayoutRect::new(0.0, 100.0, 0.0, 16.0));
+
+        let skewed_quads = [block_quad, skewed_continuation];
+        let expected_client = bounding_client_rect(skewed_quads.into_iter().map(ClientRect::from))
+            .expect("client rect");
+        assert_eq!(expected_client.height, 116.0);
+
+        let scroll_rect = quads_bounding_rect(&skewed_quads).expect("scroll bounds");
+        assert_eq!(f64::from(scroll_rect.height), expected_client.height);
+        assert_eq!(f64::from(scroll_rect.width), expected_client.width);
+
+        let scrollport = moli_layout::LayoutTransform2D::IDENTITY
+            .map_rect(moli_layout::LayoutRect::new(0.0, 0.0, 800.0, 600.0));
+        let metrics = moli_layout::LayoutElementMetrics {
+            offset_parent: None,
+            offset_position: moli_layout::LayoutPoint::ZERO,
+            border_origin_in_viewport_ignoring_css_transforms: moli_layout::LayoutPoint::ZERO,
+            offset_size: moli_layout::LayoutSize::new(800.0, 600.0),
+            content_size: moli_layout::LayoutSize::new(800.0, 600.0),
+            client_size: moli_layout::LayoutSize::new(800.0, 600.0),
+            client_border: moli_layout::LayoutPoint::ZERO,
+            scroll_size: moli_layout::LayoutSize::new(800.0, 1200.0),
+            scroll_offset: moli_layout::LayoutPoint::ZERO,
+            minimum_scroll_offset: moli_layout::LayoutPoint::ZERO,
+            maximum_scroll_offset: moli_layout::LayoutPoint::new(0.0, 600.0),
+            scrollport_size: moli_layout::LayoutSize::new(800.0, 600.0),
+            scrollport,
+            scrollable_overflow: scrollport,
+            is_scroll_container: true,
+            allows_user_scroll_x: false,
+            allows_user_scroll_y: true,
+            clips_overflow: true,
+            visible: true,
+            pointer_events: true,
+        };
+        let target_bounds =
+            target_bounds_in_scroll_content(&skewed_quads, &metrics).expect("target bounds");
+        assert_eq!(f64::from(target_bounds.height), expected_client.height);
+
+        // Axis-aligned zero-width continuation still has an empty client rect and is skipped.
+        let axis_aligned_quads = [block_quad, axis_aligned_empty];
+        let trimmed_rect = quads_bounding_rect(&axis_aligned_quads).expect("trimmed rect");
+        assert_eq!(trimmed_rect.height, 20.0);
+        let trimmed_bounds =
+            target_bounds_in_scroll_content(&axis_aligned_quads, &metrics).expect("trimmed bounds");
+        assert_eq!(trimmed_bounds.height, 20.0);
     }
 }

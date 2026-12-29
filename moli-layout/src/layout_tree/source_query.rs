@@ -749,26 +749,22 @@ where
                         | LayoutFragmentKind::Text { .. }
                 )
             })
-            .filter(|fragment| {
-                // Split inlines carry empty leading/trailing edge inline
-                // continuations around promoted block children. Omit those
-                // zero-content edge fragments from CDP content quads so
-                // hit/quad consumers see only the real inline and block quads.
-                if !has_promoted_block
-                    || !matches!(fragment.kind, LayoutFragmentKind::InlineBox { .. })
-                {
-                    return true;
-                }
-                let content = self
-                    .fragment_box_model(fragment)
-                    .map_or(fragment.rect, |model| model.content);
-                content.width > 0.0 && content.height > 0.0
-            })
             .filter_map(|fragment| {
                 // Chromium's content quads are border-box quads.
                 let rect = self
                     .fragment_box_model(fragment)
                     .map_or(fragment.rect, |model| model.border);
+                // Split inlines carry empty leading/trailing edge inline
+                // continuations around promoted block children. Omit those
+                // zero-area border-box edge fragments from CDP content quads so
+                // hit/quad consumers see only the real inline (including
+                // padded/bordered edges) and block quads.
+                if has_promoted_block
+                    && matches!(fragment.kind, LayoutFragmentKind::InlineBox { .. })
+                    && !(rect.width > 0.0 && rect.height > 0.0)
+                {
+                    return None;
+                }
                 self.coordinate_space(fragment.coordinate_space)
                     .map(|space| space.local_to_viewport.map_rect(rect))
             })
