@@ -64,8 +64,9 @@ impl EmbedderPausingTreeBuilder {
         context_handle: ParseHandle,
         opts: TreeBuilderOpts,
     ) -> Self {
+        let form = sink.fragment_form(&context_handle);
         Self {
-            inner: TreeBuilder::new_for_fragment(sink, context_handle, None, opts),
+            inner: TreeBuilder::new_for_fragment(sink, context_handle, form, opts),
             deferred_owner_interruption: Cell::new(false),
         }
     }

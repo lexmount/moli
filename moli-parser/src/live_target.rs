@@ -2345,7 +2345,7 @@ impl ParserStreamHtmlTreeSinkTarget {
         }
     }
 
-    fn read_parent_node(&self, node_id: NativeNodeId) -> Option<NativeNodeId> {
+    pub(super) fn read_parent_node(&self, node_id: NativeNodeId) -> Option<NativeNodeId> {
         if let Some(owner) = &self.runtime_dom_sinks {
             owner.dom_read_sink().parent_node(node_id)
         } else {
@@ -2420,7 +2420,11 @@ impl ParserStreamHtmlTreeSinkTarget {
         }
     }
 
-    fn read_is_html_element_named(&self, node_id: NativeNodeId, local_name: &str) -> bool {
+    pub(super) fn read_is_html_element_named(
+        &self,
+        node_id: NativeNodeId,
+        local_name: &str,
+    ) -> bool {
         if let Some(owner) = &self.runtime_dom_sinks {
             owner
                 .dom_read_sink()
@@ -3619,6 +3623,11 @@ impl ParserStreamHtmlTreeSinkTarget {
     }
 
     pub(super) fn associate_with_form(&mut self, target: NativeNodeId, form: NativeNodeId) {
+        // In fragments the form pointer affects tree construction only.
+        // Insertion into the destination tree determines each control's owner.
+        if !self.parses_whole_document() {
+            return;
+        }
         if let Some(owner) = &self.runtime_dom_sinks {
             let _ = owner
                 .dom_mutation_sink()

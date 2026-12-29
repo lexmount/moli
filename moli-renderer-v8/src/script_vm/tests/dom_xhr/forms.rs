@@ -8084,3 +8084,41 @@ fn arrow_down_dirties_only_the_newly_selected_option() {
         "three"
     );
 }
+
+#[test]
+fn fragment_form_pointer_distinguishes_template_contents_from_descendant_contexts() {
+    let mut vm = new_parsed_test_vm(
+        "https://forms.test/",
+        "<!doctype html><form><template></template></form>",
+    );
+    vm.eval(
+        r#"
+(() => {
+  const check = (ok, message) => { if (!ok) throw new Error(message); };
+  const outer = document.querySelector('form');
+  const template = outer.querySelector('template');
+  const markup = '<div><form></div><input></form>';
+  template.innerHTML = markup;
+  check(template.content.querySelector('form'), 'template accepts a form under the outer form');
+  check(template.content.querySelector('input').form === null, 'no parser-assigned owner in a fragment');
+
+  template.innerHTML = '<form><div></div></form>';
+  const form = template.content.querySelector('form');
+  const div = form.querySelector('div');
+  div.innerHTML = markup;
+  check(!div.querySelector('form'), 'the form inside the template blocks nested forms');
+  check(div.querySelector('input').form === form, 'the input belongs to its actual ancestor');
+
+  const range = document.createRange();
+  range.selectNodeContents(outer);
+  const fragment = range.createContextualFragment('<form><input></form>');
+  check(!fragment.querySelector('form'), 'a form context blocks a nested form');
+  const input = fragment.querySelector('input');
+  check(input.form === null, 'a detached fragment does not inherit the context as owner');
+  outer.append(fragment);
+  check(input.form === outer, 'insertion associates the input');
+})();
+        "#,
+    )
+    .expect("fragment form association");
+}
