@@ -1,7 +1,9 @@
 //! Host entry points into JavaScript. Keep the microtask nesting boundary at
 //! the actual V8 invocation; entering a context alone does not execute script.
 
-use crate::v8_execution_watchdog::V8ExecutionWatchdog;
+use std::rc::Rc;
+
+use crate::{v8_execution_watchdog::V8ExecutionWatchdog, v8_heap_limit::V8HeapLimit};
 
 pub(crate) fn execute_compiled_script<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -70,6 +72,12 @@ pub(crate) fn freeze_animation_time(
 }
 
 pub(crate) fn perform_animation_microtask_checkpoint(scope: &mut v8::PinScope<'_, '_>) {
+    // V8 forgets a termination once the callback before this checkpoint has
+    // unwound. Terminated again, it drops the microtasks instead of running them.
+    if let Some(heap_limit) = scope.get_slot::<Rc<V8HeapLimit>>() {
+        heap_limit.stop_script_if_exhausted();
+    }
+
     let _sample = freeze_animation_time(scope);
     scope.perform_microtask_checkpoint();
 }

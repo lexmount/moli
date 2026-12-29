@@ -181,6 +181,50 @@ mod tests {
     }
 
     #[test]
+    fn a_full_heap_drops_the_microtasks_of_its_page() {
+        struct MicrotaskRan;
+
+        fn record_microtask<'s>(
+            scope: &mut v8::PinScope<'s, '_>,
+            _args: v8::FunctionCallbackArguments<'s>,
+            _rv: v8::ReturnValue<'s>,
+        ) {
+            scope.set_slot(MicrotaskRan);
+        }
+
+        let mut page = SmallIsolate::new();
+        page.isolate
+            .set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
+        let scope = pin!(v8::HandleScope::new(&mut page.isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let name = v8::String::new(scope, "record").unwrap();
+        let record = v8::Function::new(scope, record_microtask).unwrap();
+        context
+            .global(scope)
+            .set(scope, name.into(), record.into())
+            .unwrap();
+        let source = v8::String::new(
+            scope,
+            "Promise.resolve().then(() => record());
+             const kept = []; for (;;) kept.push([1, 2, 3]);",
+        )
+        .unwrap();
+        let script = v8::Script::compile(scope, source, None).unwrap();
+        let result = crate::script_execution::execute_compiled_script(scope, script);
+        assert!(result.is_none());
+
+        crate::script_execution::perform_animation_microtask_checkpoint(scope);
+        assert!(scope.get_slot::<MicrotaskRan>().is_none());
+
+        // A related page in the same isolate must not run them either.
+        assert!(page.limit.take_exhaustion());
+        crate::script_execution::perform_animation_microtask_checkpoint(scope);
+        assert!(scope.get_slot::<MicrotaskRan>().is_none());
+    }
+
+    #[test]
     fn repeated_exhaustion_does_not_raise_the_limit() {
         let mut page = SmallIsolate::new();
         let original_limit = page.isolate.get_heap_statistics().heap_size_limit();
