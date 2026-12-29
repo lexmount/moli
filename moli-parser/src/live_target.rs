@@ -1936,6 +1936,11 @@ impl ParserDomMutationConsumer for TestReadTrackingCollector<'_> {
         node_id: NativeNodeId,
         attrs: Vec<NativeAttribute>,
     ) {
+        if attrs.is_empty()
+            && let Some(events) = self.read_events
+        {
+            events.borrow_mut().push("empty-attribute-merge");
+        }
         // SAFETY: tests keep the borrowed DomHost pointer alive and route the
         // parser pump through this collector for the duration of the step.
         unsafe { &mut *self.host }.add_attrs_if_missing_for_parser(node_id, attrs);
@@ -3357,7 +3362,7 @@ impl ParserStreamHtmlTreeSinkTarget {
         let attributes: Vec<NativeAttribute> = attrs
             .into_iter()
             .map(|attribute| {
-                if attribute.name.ns.to_string().is_empty()
+                if attribute.name.ns.is_empty()
                     && AsRef::<str>::as_ref(&attribute.name.local)
                         .eq_ignore_ascii_case("customelementregistry")
                 {
@@ -3411,7 +3416,11 @@ impl ParserStreamHtmlTreeSinkTarget {
         } else {
             let node = self.create_parser_element_with_name(document_handle, name.clone());
             let snapshot = needs_snapshot.then(|| attributes.clone());
-            self.add_attrs_if_missing_for_parser(node, attributes);
+            // A fresh element already has its attribute-free control and
+            // custom-element state. Only a nonempty token needs a merge.
+            if !attributes.is_empty() {
+                self.add_attrs_if_missing_for_parser(node, attributes);
+            }
             (node, snapshot)
         };
 
@@ -3426,11 +3435,11 @@ impl ParserStreamHtmlTreeSinkTarget {
             self.state
                 .script_start_positions
                 .insert(node_id, self.state.current_position);
-        }
-        if self.is_external_async_classic_candidate(node_id) {
-            self.state
-                .discovered_async_prefetch_candidates
-                .push_back(node_id);
+            if self.is_external_async_classic_candidate(node_id) {
+                self.state
+                    .discovered_async_prefetch_candidates
+                    .push_back(node_id);
+            }
         }
         if modulepreload {
             self.state
@@ -4308,10 +4317,18 @@ fn parser_stream_runtime_dom_sinks_routes_script_planning_reads_through_sink() {
     stream.restore_parser_stream_dom_host(dom_host);
 
     let events = read_events.borrow();
+    assert!(!events.contains(&"empty-attribute-merge"));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|&&event| event == "async-classic-candidate")
+            .count(),
+        1,
+        "only the script token needs a prefetch check"
+    );
     for expected in [
         "template-contents",
         "html-element-name",
-        "async-classic-candidate",
         "parser-script-read",
     ] {
         assert!(
