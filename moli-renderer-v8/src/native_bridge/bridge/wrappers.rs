@@ -44,9 +44,7 @@ impl NativeDomBridge {
         scope: &mut v8::PinScope<'s, '_>,
         handle: DomHandle,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        let reflector_id = self
-            .identity
-            .existing_reflector_id(&BridgeHandle::Node(handle))?;
+        let reflector_id = self.identity.existing_node_reflector_id(handle)?;
         self.identity.cached_wrapper(scope, reflector_id)
     }
 
@@ -55,10 +53,7 @@ impl NativeDomBridge {
         scope: &mut v8::PinScope<'s, '_>,
         handle: DomHandle,
     ) -> Vec<v8::Local<'s, v8::Object>> {
-        let Some(reflector_id) = self
-            .identity
-            .existing_reflector_id(&BridgeHandle::Node(handle))
-        else {
+        let Some(reflector_id) = self.identity.existing_node_reflector_id(handle) else {
             return Vec::new();
         };
         self.identity
