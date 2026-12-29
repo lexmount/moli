@@ -2341,6 +2341,11 @@ document.head.append(link);
   const second = root.cssRules[1].styleSheet;
   const firstLeaf = first?.cssRules[0]?.styleSheet ?? null;
   const secondLeaf = second?.cssRules[0]?.styleSheet ?? null;
+  if (root.cssRules[0].href !== './nested/child.css' ||
+      first?.href !== new URL('./nested/child.css', root.href).href ||
+      first.cssRules[0].href !== './leaf.css' ||
+      firstLeaf?.href !== new URL('./leaf.css', first.href).href)
+    return 'incorrect nested import URLs';
   return [
     first !== null,
     second !== null,

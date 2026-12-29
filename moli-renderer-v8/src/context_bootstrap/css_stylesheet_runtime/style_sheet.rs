@@ -375,13 +375,6 @@ pub(crate) fn css_style_sheet_href_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(owner_rule) = get_private_value(scope, args.this(), CSS_STYLE_SHEET_OWNER_RULE_SLOT)
-        .and_then(|owner_rule| v8::Local::<v8::Object>::try_from(owner_rule).ok())
-        && let Some(href) = owner_rule.get(scope, v8str(scope, "href").into())
-    {
-        rv.set(href);
-        return;
-    }
     let href = private_string(scope, args.this(), CSS_STYLE_SHEET_HREF_SLOT);
     if !href.is_empty() {
         rv.set(v8_dynamic_string_value(scope, &href));
@@ -952,6 +945,9 @@ pub(crate) fn css_import_rule_style_sheet_getter_callback<'s>(
     bind_css_style_sheet_to_live_stylesheet(scope, sheet, stylesheet.clone());
     set_css_style_sheet_href(scope, sheet, stylesheet.base_url());
     set_css_style_sheet_origin_clean(scope, sheet, stylesheet.origin_clean());
+    // Keep the rule's live list even if detaching the import later clears ownerRule.
+    let media = css_import_rule_media_list(scope, instance.target());
+    set_private_value(scope, sheet, CSS_STYLE_SHEET_MEDIA_LIST_SLOT, media.into());
     set_private_value(
         scope,
         sheet,
