@@ -584,7 +584,8 @@ fn event_has_own_property(
 }
 
 pub fn new_event_state<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
-    moli_v8_util::new_null_prototype_object(scope)
+    let null = v8::null(scope);
+    moli_webapi_declare::web_api_object_with_prototype(scope, null.into())
 }
 
 /// Engine reads bypass public wrappers, including own shadows and getters.

@@ -481,7 +481,7 @@ pub(super) fn build_svg_length_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     read_only: bool,
 ) -> v8::Local<'s, v8::Object> {
-    let template = v8::ObjectTemplate::new(scope);
+    let template = moli_webapi_declare::web_api_object_template(scope, 1);
     configure_svg_value_list_indexed_property_handler(template);
     let object = template
         .new_instance(scope)
@@ -496,7 +496,7 @@ pub(super) fn build_svg_number_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     read_only: bool,
 ) -> v8::Local<'s, v8::Object> {
-    let template = v8::ObjectTemplate::new(scope);
+    let template = moli_webapi_declare::web_api_object_template(scope, 1);
     configure_svg_value_list_indexed_property_handler(template);
     let object = template
         .new_instance(scope)
@@ -511,7 +511,7 @@ pub(super) fn build_svg_point_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     read_only: bool,
 ) -> v8::Local<'s, v8::Object> {
-    let template = v8::ObjectTemplate::new(scope);
+    let template = moli_webapi_declare::web_api_object_template(scope, 1);
     configure_svg_value_list_indexed_property_handler(template);
     let object = template
         .new_instance(scope)
@@ -538,7 +538,7 @@ pub(super) fn build_svg_string_list_for_attribute<'s>(
     owner: v8::Local<'s, v8::Object>,
     attribute: &str,
 ) -> v8::Local<'s, v8::Object> {
-    let template = v8::ObjectTemplate::new(scope);
+    let template = moli_webapi_declare::web_api_object_template(scope, 1);
     configure_svg_string_list_indexed_property_handler(template);
     let object = template
         .new_instance(scope)
@@ -703,7 +703,7 @@ fn serialize_svg_string_list<'s>(
 pub(super) fn build_svg_transform_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Object> {
-    let template = v8::ObjectTemplate::new(scope);
+    let template = moli_webapi_declare::web_api_object_template(scope, 1);
     configure_svg_value_list_indexed_property_handler(template);
     let list = template
         .new_instance(scope)

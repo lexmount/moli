@@ -163,7 +163,7 @@ impl WebApiInterfaceDescriptor {
                 self.name()
             ))),
             WebApiIntrinsicLookup::Unmanaged => {
-                let object = v8::Object::new(scope);
+                let object = crate::web_api_object(scope);
                 let bound = if require_prototype {
                     crate::set_required_interface_prototype(scope, object, self.name())?;
                     true

@@ -1317,7 +1317,7 @@ fn finalize_constructor_template<'s>(
     }
 
     install_constructor_template_bindings(scope, template, spec, profile);
-    install_interface_template_metadata(scope, template, spec.interface.name());
+    install_interface_template_metadata(scope, template, spec.interface)?;
     super::super::webgpu::install(scope, template, spec.interface.name());
 
     Ok(template)

@@ -167,7 +167,7 @@ pub(crate) fn build_lightweight_css_rule_style_declaration<'s>(
 }
 
 fn new_rule_declaration_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
-    let template = v8::ObjectTemplate::new(scope);
+    let template = moli_webapi_declare::web_api_object_template(scope, 1);
     template.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
             .getter(rule_style_indexed_getter)

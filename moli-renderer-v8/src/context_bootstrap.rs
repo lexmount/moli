@@ -800,8 +800,8 @@ pub(in crate::context_bootstrap) fn build_profiled_exposed_interface_template<'s
             exposed_interfaces::install_interface_template_metadata(
                 scope,
                 template,
-                "StorageManager",
-            );
+                spec.interface,
+            )?;
             template
         }
         "AbortSignal" => {
@@ -810,8 +810,8 @@ pub(in crate::context_bootstrap) fn build_profiled_exposed_interface_template<'s
             exposed_interfaces::install_interface_template_metadata(
                 scope,
                 template,
-                spec.interface.name(),
-            );
+                spec.interface,
+            )?;
             template
         }
         "AbortController" => {
@@ -820,8 +820,8 @@ pub(in crate::context_bootstrap) fn build_profiled_exposed_interface_template<'s
             exposed_interfaces::install_interface_template_metadata(
                 scope,
                 template,
-                spec.interface.name(),
-            );
+                spec.interface,
+            )?;
             template
         }
         "EventSource" => build_constructor_template_with_callback(

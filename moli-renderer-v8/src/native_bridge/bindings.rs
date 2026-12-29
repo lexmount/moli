@@ -135,13 +135,7 @@ pub(crate) fn prepare_node_instance_template<'s>(
     if let Some(slot) = templates.entries.get(name)
         && slot.uses_interface_template()
     {
-        if name == "Node" {
-            moli_webapi_declare::register_web_api_type_field(scope, constructor)
-                .expect("one Node template per isolate");
-        }
         let template = constructor.instance_template(scope);
-        // Keep the reflector in the last slot as for Window. Slot zero
-        // belongs to the native type on linked Node instances.
         assert!(template.set_internal_field_count(2));
         install_node_wrapper_template(scope, template, slot.descriptor);
     }
@@ -166,8 +160,7 @@ impl NodeWrapperTemplate {
                         .expect("node interface template must be available");
                 (template, Some(id))
             } else {
-                let template = v8::ObjectTemplate::new(scope);
-                assert!(template.set_internal_field_count(1));
+                let template = moli_webapi_declare::web_api_object_template(scope, 2);
                 install_node_wrapper_template(scope, template, self.descriptor);
                 (template, None)
             };
@@ -197,12 +190,7 @@ impl NodeWrapperTemplate {
             .objects
             .new_instance(scope)
             .expect("native node wrapper should initialize");
-        set_reflector_id(
-            scope,
-            wrapper,
-            usize::from(factory.interface.is_some()),
-            reflector_id,
-        );
+        set_reflector_id(scope, wrapper, reflector_id);
         if factory.interface.is_none() {
             set_named_constructor_prototype(scope, wrapper, prototype_name);
         }
@@ -226,14 +214,10 @@ impl NodeWrapperTemplate {
 fn set_reflector_id(
     scope: &mut v8::PinScope<'_, '_>,
     wrapper: v8::Local<'_, v8::Object>,
-    index: usize,
     reflector_id: ReflectorId,
 ) {
     assert!(
-        wrapper.set_internal_field(
-            index,
-            v8::Number::new(scope, reflector_id.raw() as f64).into()
-        ),
+        wrapper.set_internal_field(1, v8::Number::new(scope, reflector_id.raw() as f64).into()),
         "native wrapper must expose its reflector identity field"
     );
 }
@@ -431,7 +415,7 @@ impl NativeBridgeTemplates {
             // number of Window wrappers retain their object-local host marker.
             let host_external = v8::External::new(scope, host_ptr as *mut c_void);
             assert!(
-                wrapper.set_internal_field(0, host_external.into()),
+                wrapper.set_internal_field(super::WRAPPER_HOST_FIELD, host_external.into()),
                 "Window wrapper must expose its runtime field"
             );
             assert!(
@@ -442,7 +426,7 @@ impl NativeBridgeTemplates {
                 "Window wrapper must expose its reflector identity field"
             );
         } else {
-            set_reflector_id(scope, wrapper, 0, reflector_id);
+            set_reflector_id(scope, wrapper, reflector_id);
         }
         web_api_interfaces::initialize(scope, wrapper, prototype_name)
             .expect("native wrapper identity should initialize");
@@ -463,7 +447,7 @@ impl NativeBridgeTemplates {
             .expect("failed to instantiate synthetic Window wrapper");
         let host_external = v8::External::new(scope, host_ptr as *mut c_void);
         assert!(
-            wrapper.set_internal_field(0, host_external.into()),
+            wrapper.set_internal_field(super::WRAPPER_HOST_FIELD, host_external.into()),
             "synthetic Window wrapper must expose its runtime field"
         );
         assert!(

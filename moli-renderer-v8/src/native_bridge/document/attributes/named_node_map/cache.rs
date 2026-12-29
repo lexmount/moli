@@ -44,7 +44,7 @@ pub(crate) fn live_named_node_map_wrapper<'s>(
         .new_instance(scope)
         .expect("failed to instantiate NamedNodeMap wrapper");
     assert!(
-        wrapper.set_internal_field(0, element.into()),
+        wrapper.set_internal_field(1, element.into()),
         "NamedNodeMap wrapper must expose its owner element field"
     );
     web_api_interfaces::NamedNodeMap::DESCRIPTOR
