@@ -28,25 +28,14 @@ pub(super) fn adapt_result<'s>(
     };
     // AsyncFromSyncIteratorContinuation reads both properties synchronously,
     // including the final value, and awaits the value rather than the result.
-    let done = result
-        .get(scope, v8str(scope, "done").into())?
-        .boolean_value(scope);
-    let value = result.get(scope, v8str(scope, "value").into())?;
-    let resolved = {
-        v8::tc_scope!(let scope, scope);
-        let promise = ecmascript_promise_resolve(scope, value);
-        if let Some(error) = scope.exception() {
-            scope.reset();
-            Err(error)
-        } else {
-            Ok(promise)
-        }
-    };
-    let value_promise = match resolved {
+    let done = js::pending::get(scope, result, v8str(scope, "done").into())?.boolean_value(scope);
+    let value = js::pending::get(scope, result, v8str(scope, "value").into())?;
+    let value_promise = match js::capture(scope, |scope| ecmascript_promise_resolve(scope, value)) {
         Ok(promise) => promise?,
-        Err(error) => {
-            if !done && close_on_rejection {
-                close_preserving_error(scope, iterator);
+        Err(JsFailure::Terminated) => return None,
+        Err(JsFailure::Exception(error)) => {
+            if !done && close_on_rejection && !close_preserving_error(scope, iterator) {
+                return None;
             }
             scope.throw_exception(error);
             return None;
@@ -61,7 +50,7 @@ pub(super) fn adapt_result<'s>(
     let rejected = v8::Function::builder(value_rejected)
         .data(continuation.into())
         .build(scope)?;
-    value_promise.then2(scope, fulfilled, rejected)
+    moli_v8_util::js::pending::then2(scope, value_promise, fulfilled, rejected)
 }
 
 pub(super) fn iterator_result<'s>(
@@ -102,7 +91,9 @@ fn value_rejected<'s>(
         let iterator = get_private_value(scope, data, ITERATOR)
             .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
             .expect("sync iterator");
-        close_preserving_error(scope, iterator);
+        if !close_preserving_error(scope, iterator) {
+            return;
+        }
     }
     scope.throw_exception(args.get(0));
 }
@@ -110,20 +101,15 @@ fn value_rejected<'s>(
 fn close_preserving_error<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     iterator: v8::Local<'s, v8::Object>,
-) {
-    v8::tc_scope!(let scope, scope);
-    if let Some(Some(method)) = sequence_return_method(scope, iterator)
-        && let Some(result) = call_sequence_method(scope, method.into(), iterator.into(), &[])
-        && !result.is_object()
-    {
-        throw_type_error(
-            scope,
-            "Synchronous iterator return result must be an object",
-        );
-    }
-    // IteratorClose with a throw completion preserves the original error even
-    // when getting/calling return or validating its result throws.
-    if scope.has_caught() {
-        scope.reset();
-    }
+) -> bool {
+    // IteratorClose preserves the original throw if return also throws.
+    // Termination stops the operation before the caller can rethrow it.
+    !matches!(
+        js::capture(scope, |scope| {
+            if let Some(Some(method)) = sequence_return_method(scope, iterator) {
+                let _ = call_sequence_method(scope, method.into(), iterator.into(), &[]);
+            }
+        }),
+        Err(JsFailure::Terminated)
+    )
 }

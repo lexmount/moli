@@ -46,8 +46,7 @@ impl ScriptVm {
                             )
                         })?;
                 let promise = v8::Local::new(scope, &promise);
-                promise
-                    .then2(scope, on_fulfilled, on_rejected)
+                moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected)
                     .map(|_| ())
                     .ok_or_else(|| {
                         anyhow::anyhow!("failed to attach native dynamic import reactions")
@@ -117,8 +116,7 @@ impl ScriptVm {
                         anyhow::anyhow!("failed to create native module script failure reaction")
                     })?;
             let promise = v8::Local::new(scope, &promise);
-            promise
-                .then2(scope, on_fulfilled, on_rejected)
+            moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected)
                 .map(|_| ())
                 .ok_or_else(|| {
                     anyhow::anyhow!("failed to attach native module script reactions")
@@ -180,8 +178,7 @@ impl ScriptVm {
                             anyhow::anyhow!("failed to create child parser module failure reaction")
                         })?;
                 let promise = v8::Local::new(scope, &promise);
-                promise
-                    .then2(scope, on_fulfilled, on_rejected)
+                moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected)
                     .map(|_| ())
                     .ok_or_else(|| {
                         anyhow::anyhow!("failed to attach child parser module script reactions")

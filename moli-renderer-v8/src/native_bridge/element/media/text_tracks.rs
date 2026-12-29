@@ -2076,8 +2076,9 @@ fn build_vtt_cue<'s>(
         )
         .ok()?;
     let text = v8_string(scope, &parsed.text)?;
-    let cue = ctor.new_instance(
+    let cue = moli_v8_util::js::pending::construct(
         scope,
+        ctor,
         &[
             v8::Number::new(scope, parsed.start).into(),
             v8::Number::new(scope, parsed.end).into(),

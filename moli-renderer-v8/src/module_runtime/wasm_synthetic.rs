@@ -376,7 +376,7 @@ pub(crate) fn throw_wasm_link_error<'s>(
         ORIGINAL_WEBASSEMBLY_LINK_ERROR_CONSTRUCTOR_SLOT,
     )
     .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-    .and_then(|ctor| ctor.new_instance(scope, &[message.into()]))
+    .and_then(|ctor| moli_v8_util::js::pending::construct(scope, ctor, &[message.into()]))
     .map(v8::Local::<v8::Value>::from)
     .unwrap_or_else(|| v8::Exception::type_error(scope, message));
     scope.throw_exception(exception);
@@ -428,7 +428,7 @@ fn wasm_global_value<'s>(
         throw_type_error(scope, "WebAssembly.Global value getter is not available.");
         return None;
     };
-    getter.call(scope, global_value, &[])
+    moli_v8_util::js::pending::call(scope, getter, global_value, &[])
 }
 
 fn construct_webassembly_instance<'s>(
@@ -442,7 +442,7 @@ fn construct_webassembly_instance<'s>(
         ORIGINAL_WEBASSEMBLY_INSTANCE_CONSTRUCTOR_SLOT,
     )
     .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-    ctor.new_instance(scope, &[wasm_module.into(), imports.into()])
+    moli_v8_util::js::pending::construct(scope, ctor, &[wasm_module.into(), imports.into()])
 }
 
 fn webassembly_static_value<'s>(

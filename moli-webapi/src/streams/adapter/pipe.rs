@@ -215,8 +215,13 @@ fn drain_pipe_owner<'s>(scope: &mut v8::PinScope<'s, '_>, owner: PipeOwner<'s>) 
         owner.apply(scope, abandoned);
         return;
     }
-    let write_result = super::writable::writable_stream_write_from_pipe(scope, destination, chunk)
-        .expect("a pipe write must return its settlement promise");
+    let StreamOwnerPublication::Published(write_result) =
+        require_stream_operation_promise(scope, "pipe write", |scope| {
+            super::writable::writable_stream_write_from_pipe(scope, destination, chunk)
+        })
+    else {
+        return;
+    };
     let promise = v8::Local::<v8::Promise>::try_from(write_result)
         .expect("a pipe write result must be a promise");
     suppress_promise_unhandled_rejection(scope, promise.into());
@@ -233,7 +238,10 @@ fn drain_pipe_owner<'s>(scope: &mut v8::PinScope<'s, '_>, owner: PipeOwner<'s>) 
         }
         None => {}
     }
-    attach_pipe_write_reactions(scope, owner, promise);
+    let StreamOwnerPublication::Published(_) = attach_pipe_write_reactions(scope, owner, promise)
+    else {
+        return;
+    };
 
     if owner.state(scope).is_active() {
         finish_readable_stream_close_if_requested_and_queue_empty(scope, source);
@@ -500,8 +508,13 @@ fn run_pipe_abort_destination<'s>(
     let reason = owner
         .shutdown_reason(scope)
         .expect("pipe destination abort must retain the original reason");
-    let result = writable_stream_abort_internal(scope, destination, reason)
-        .expect("pipe destination abort must return a promise");
+    let StreamOwnerPublication::Published(result) =
+        require_stream_operation_promise(scope, "pipe destination abort", |scope| {
+            writable_stream_abort_internal(scope, destination, reason)
+        })
+    else {
+        return;
+    };
     attach_pipe_shutdown_action_reactions(scope, owner, operation, result);
 }
 
@@ -523,8 +536,13 @@ fn run_pipe_cancel_source<'s>(
     let reason = owner
         .shutdown_reason(scope)
         .expect("pipe source cancel must retain the original reason");
-    let result = cancel_readable_stream(scope, source, reason)
-        .expect("pipe source cancel must return a promise");
+    let StreamOwnerPublication::Published(result) =
+        require_stream_operation_promise(scope, "pipe source cancel", |scope| {
+            cancel_readable_stream(scope, source, reason)
+        })
+    else {
+        return;
+    };
     attach_pipe_shutdown_action_reactions(scope, owner, operation, result);
 }
 
@@ -645,7 +663,7 @@ fn attach_pipe_write_reactions<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: PipeOwner<'s>,
     promise: v8::Local<'s, v8::Promise>,
-) {
+) -> StreamOwnerPublication<v8::Local<'s, v8::Promise>> {
     publish_required_stream_promise_reactions(
         scope,
         promise,
@@ -655,7 +673,6 @@ fn attach_pipe_write_reactions<'s>(
         "pipe write rejection",
         "pipe write",
     )
-    .finish_at_owner_boundary();
 }
 
 fn pipe_write_fulfilled_callback<'s>(

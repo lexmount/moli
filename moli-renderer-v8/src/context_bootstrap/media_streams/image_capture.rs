@@ -123,7 +123,9 @@ fn grab_frame<'s>(
     else {
         return;
     };
-    let Some(delivery) = resolver.get_promise(scope).then(scope, callback) else {
+    let Some(delivery) =
+        moli_v8_util::js::pending::then(scope, resolver.get_promise(scope), callback)
+    else {
         return;
     };
     let resolver_object = v8::Local::<v8::Object>::from(resolver);

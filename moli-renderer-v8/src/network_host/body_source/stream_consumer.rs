@@ -115,7 +115,7 @@ impl<'s> Consumer<'s> {
             .data(self.0.into())
             .build(scope)
             .expect("body sink error callback");
-        if acknowledgement.then2(scope, resume, reject).is_none() {
+        if moli_v8_util::js::pending::then2(scope, acknowledgement, resume, reject).is_none() {
             let error = v8::Exception::type_error(
                 scope,
                 v8str(scope, "Could not await the response body consumer"),

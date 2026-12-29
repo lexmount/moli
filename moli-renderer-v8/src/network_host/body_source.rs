@@ -2610,7 +2610,7 @@ fn call_controller_method<'s>(
 ) -> Option<v8::Local<'s, v8::Value>> {
     let method = controller.get(scope, v8str(scope, name).into())?;
     let method = v8::Local::<v8::Function>::try_from(method).ok()?;
-    method.call(scope, controller.into(), argv)
+    moli_v8_util::js::pending::call(scope, method, controller.into(), argv)
 }
 
 #[cfg(test)]

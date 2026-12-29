@@ -314,7 +314,7 @@ pub(super) fn write_cache_response<'s>(
         };
     let complete = continuation(scope, owner, commit_cache_put);
     let failed = continuation(scope, owner, fail_cache_put);
-    let _ = read.then2(scope, complete, failed);
+    let _ = moli_v8_util::js::pending::then2(scope, read, complete, failed);
     dispatch_cache_operation(
         scope,
         begin,

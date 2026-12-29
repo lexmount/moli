@@ -330,7 +330,7 @@ fn start_iterator_next<'s>(
             "readable async iterator next rejection",
             "readable async iterator next",
         ),
-        StreamOwnerPublication::OwnerTerminating
+        StreamOwnerPublication::OwnerTerminating | StreamOwnerPublication::ExceptionPending
     ) {
         return;
     }
@@ -483,8 +483,13 @@ fn start_iterator_return<'s>(
     let stream = stream_slot_object(scope, reader, READABLE_STREAM_READER_STREAM_SLOT)
         .expect("a returning async iterator reader must retain its stream");
     let reason = iterator_operation_value(scope, operation);
-    let cancel_result = cancel_readable_stream(scope, stream, reason)
-        .expect("async iterator cancel must return a promise");
+    let StreamOwnerPublication::Published(cancel_result) =
+        require_stream_operation_promise(scope, "async iterator cancel", |scope| {
+            cancel_readable_stream(scope, stream, reason)
+        })
+    else {
+        return;
+    };
     release_readable_stream_async_iterator_reader(scope, iterator);
     let cancel_promise = v8::Local::<v8::Promise>::try_from(cancel_result)
         .expect("async iterator cancel result must be a promise");

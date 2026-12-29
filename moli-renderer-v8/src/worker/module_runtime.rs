@@ -1756,8 +1756,7 @@ fn attach_worker_module_evaluation_reactions<'s>(
                 WorkerParentErrorEventKind::Event,
             ))
         })?;
-    promise
-        .then2(scope, on_fulfilled, on_rejected)
+    moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected)
         .map(|_| ())
         .ok_or_else(|| {
             Box::new(worker_bootstrap_error(

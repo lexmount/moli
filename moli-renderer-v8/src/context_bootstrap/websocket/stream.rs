@@ -508,7 +508,7 @@ fn websocket_stream_sink_close_promise<'s>(
     let on_fulfilled = v8::Function::builder(websocket_stream_return_undefined_callback)
         .length(0)
         .build(scope)?;
-    promise.then(scope, on_fulfilled).map(Into::into)
+    moli_v8_util::js::pending::then(scope, promise, on_fulfilled).map(Into::into)
 }
 
 fn websocket_stream_return_undefined_callback<'s>(

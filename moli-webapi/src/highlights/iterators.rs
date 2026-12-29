@@ -194,7 +194,12 @@ fn highlight_iterator_next_callback<'s>(
         // This mapper is captured by the Highlight runtime, not an IDL callback registration.
         // Keep the existing native script-entry microtask policy.
         let Some(value) = moli_v8_util::with_microtasks_scope(scope, |scope| {
-            mapper.call(scope, v8::undefined(scope).into(), &[record.into()])
+            moli_v8_util::js::pending::call(
+                scope,
+                mapper,
+                v8::undefined(scope).into(),
+                &[record.into()],
+            )
         }) else {
             return;
         };

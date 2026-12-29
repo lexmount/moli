@@ -28,7 +28,7 @@ pub(super) fn start_read<'s>(scope: &mut v8::PinScope<'s, '_>, state: v8::Local<
             "transferred readable sender rejection",
             "transferred readable sender read",
         ),
-        StreamOwnerPublication::OwnerTerminating
+        StreamOwnerPublication::OwnerTerminating | StreamOwnerPublication::ExceptionPending
     ) {
         return;
     }

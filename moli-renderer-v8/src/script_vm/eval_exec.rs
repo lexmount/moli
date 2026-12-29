@@ -243,16 +243,26 @@ fn execute_source_text_on_current_stack_with_completion(
         SCRIPT_TURN_WATCHDOG_TIMEOUT,
     );
     let watchdog_timeout = watchdog.timeout();
-    let run_result = crate::script_execution::execute_compiled_script(&mut scope, script);
+    let run_result = watchdog.with_callback_dispatch_budget(&mut scope, |scope| {
+        crate::script_execution::execute_compiled_script(scope, script)
+    });
     let watchdog_timed_out = watchdog.disarm() == V8ExecutionWatchdogOutcome::TimedOut;
     scope.set_continuation_preserved_embedder_data(previous_continuation_data);
+    if watchdog_timed_out {
+        return Err(RawScriptExecutionError::Internal(anyhow!(
+            "script execution exceeded {:?} and was terminated",
+            watchdog_timeout
+        )));
+    }
+    // A forced close can outlive an inner TryCatch. There is no exception to
+    // report to the closing Window and no further checkpoint for this entry.
+    if super::page_close_termination_active(&scope) {
+        return Ok(match completion_mode {
+            SourceTextScriptCompletionMode::Ignore => SourceTextScriptCompletion::Ignored,
+            SourceTextScriptCompletionMode::ValueTypeAware => SourceTextScriptCompletion::NonString,
+        });
+    }
     let value = run_result.ok_or_else(|| {
-        if watchdog_timed_out {
-            return RawScriptExecutionError::Internal(anyhow!(
-                "script execution exceeded {:?} and was terminated",
-                watchdog_timeout
-            ));
-        }
         let exception = scope.exception();
         let message = scope.message();
         let stack_trace = scope.stack_trace();
@@ -623,7 +633,7 @@ impl ScriptVm {
             SCRIPT_TURN_WATCHDOG_TIMEOUT,
         );
         let watchdog_timeout = watchdog.timeout();
-        perform_window_microtask_checkpoint(scope);
+        watchdog.with_callback_dispatch_budget(scope, perform_window_microtask_checkpoint);
         let watchdog_timed_out = watchdog.disarm() == V8ExecutionWatchdogOutcome::TimedOut;
         if watchdog_timed_out {
             return Err(anyhow!(

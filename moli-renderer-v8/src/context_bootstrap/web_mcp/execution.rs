@@ -326,7 +326,12 @@ fn start_callback<'s>(
                         );
                         let resolver = v8::PromiseResolver::new(&scope)
                             .ok_or(CallbackInvocationError::CallbackUnavailable)?;
-                        match callback.call(&scope, receiver, &[input, options.into()]) {
+                        match moli_v8_util::js::pending::call(
+                            &scope,
+                            callback,
+                            receiver,
+                            &[input, options.into()],
+                        ) {
                             Some(value) => {
                                 resolver
                                     .resolve(&scope, value)
@@ -416,7 +421,7 @@ pub(super) fn await_response<'s>(
         .data(data.into())
         .build(scope)
         .expect("WebMCP rejection callback");
-    let _ = promise.then2(scope, fulfilled, rejected);
+    let _ = moli_v8_util::js::pending::then2(scope, promise, fulfilled, rejected);
 }
 
 fn caller_abort_callback<'s>(

@@ -160,7 +160,7 @@ fn readable_stream_from_pull_callback<'s>(
     else {
         return;
     };
-    if let Some(promise) = next_promise.then(scope, on_fulfilled) {
+    if let Some(promise) = moli_v8_util::js::pending::then(scope, next_promise, on_fulfilled) {
         rv.set(promise.into());
     }
 }
@@ -202,7 +202,7 @@ fn enqueue_readable_stream_from_value<'s>(
     value: v8::Local<'s, v8::Value>,
 ) {
     match enqueue_chunk(scope, stream, value) {
-        Ok(()) | Err(EnqueueChunkError::ClosedOrErrored) => {}
+        Ok(()) | Err(EnqueueChunkError::ClosedOrErrored | EnqueueChunkError::Terminated) => {}
         Err(EnqueueChunkError::Strategy(error)) => {
             scope.throw_exception(error);
         }
@@ -257,7 +257,7 @@ fn readable_stream_from_cancel_callback<'s>(
     else {
         return;
     };
-    if let Some(promise) = return_promise.then(scope, on_fulfilled) {
+    if let Some(promise) = moli_v8_util::js::pending::then(scope, return_promise, on_fulfilled) {
         rv.set(promise.into());
     }
 }
@@ -316,7 +316,7 @@ fn promise_resolved_with<'s>(
     }
     let resolver = v8::PromiseResolver::new(scope)?;
     let promise = resolver.get_promise(scope);
-    (resolver.resolve(scope, value) == Some(true)).then_some(promise)
+    (moli_v8_util::js::pending::resolve(scope, resolver, value) == Some(true)).then_some(promise)
 }
 
 fn call_sequence_method<'s>(
@@ -332,10 +332,10 @@ fn call_sequence_method<'s>(
         );
         return None;
     };
-    match call_function_result(scope, method, receiver, arguments) {
+    match js::call(scope, method, receiver, arguments) {
         Ok(result) => result,
         Err(error) => {
-            scope.throw_exception(error);
+            error.propagate(scope);
             None
         }
     }

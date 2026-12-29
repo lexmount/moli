@@ -140,6 +140,7 @@ fn readable_stream_controller_enqueue_callback<'s>(
     };
     if let Err(error) = result {
         match error {
+            EnqueueChunkError::Terminated => return,
             EnqueueChunkError::ClosedOrErrored => {
                 throw_type_error(
                     scope,
@@ -390,7 +391,7 @@ pub(in crate::streams) fn new_writable_stream_controller_object<'s>(
     let abort_controller = global
         .get(scope, v8str(scope, "AbortController").into())
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-        .and_then(|constructor| constructor.new_instance(scope, &[]))
+        .and_then(|constructor| moli_v8_util::js::pending::construct(scope, constructor, &[]))
         .expect("AbortController must be installed before WritableStream");
     let signal = abort_controller
         .get(scope, v8str(scope, "signal").into())

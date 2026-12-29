@@ -213,7 +213,7 @@ pub(super) fn invoke_writable_stream_algorithm<'s>(
     algorithm_index: u32,
     browser_method_name: &'static str,
     arguments: &[v8::Local<'s, v8::Value>],
-) -> Result<Option<v8::Local<'s, v8::Value>>, v8::Local<'s, v8::Value>> {
+) -> JsResult<'s, Option<v8::Local<'s, v8::Value>>> {
     if let Some(algorithms) = stream_slot_array(scope, stream, WRITABLE_STREAM_ALGORITHMS_SLOT) {
         let algorithm = algorithms
             .get_index(scope, algorithm_index)
@@ -281,7 +281,8 @@ fn writable_stream_write_with_owner<'s>(
     }
     let write_size = match writable_stream_write_size(scope, stream, chunk) {
         Ok(size) => size,
-        Err(error) => {
+        Err(JsFailure::Terminated) => return None,
+        Err(JsFailure::Exception(error)) => {
             if let Some(readable) =
                 stream_slot_object(scope, stream, WRITABLE_STREAM_TARGET_READABLE_SLOT)
                 && !readable.is_null_or_undefined()
@@ -495,7 +496,10 @@ fn process_writable_sink_write_queue<'s>(
                 attach_queued_writable_sink_close_settlement_handlers(scope, stream, result);
             }
             Ok(_) => finish_running_writable_sink_close(scope, stream, None),
-            Err(error) => finish_running_writable_sink_close(scope, stream, Some(error)),
+            Err(JsFailure::Terminated) => {}
+            Err(JsFailure::Exception(error)) => {
+                finish_running_writable_sink_close(scope, stream, Some(error))
+            }
         }
         return;
     }
@@ -532,7 +536,8 @@ fn process_writable_sink_write_queue<'s>(
             }
             finish_pending_transform_write(scope, stream, entry, WriteCompletion::Fulfilled);
         }
-        Err(error) => {
+        Err(JsFailure::Terminated) => return,
+        Err(JsFailure::Exception(error)) => {
             let _ = dequeue_pending_transform_write(scope, stream);
             if let Some(pending) = pending {
                 reject_pending_read(scope, pending, error);
@@ -1106,7 +1111,8 @@ fn perform_transform_stream_write_in_relevant_realm<'s>(
         TransformWriteAlgorithm::TextEncoder => {
             let input = match text_encoder_stream_chunk_utf16(scope, chunk) {
                 Ok(input) => input,
-                Err(error) => {
+                Err(JsFailure::Terminated) => return None,
+                Err(JsFailure::Exception(error)) => {
                     return reject_transform_stream_with_value(scope, stream, readable, error);
                 }
             };
@@ -1147,7 +1153,8 @@ fn perform_transform_stream_write_in_relevant_realm<'s>(
                 &[chunk, controller.into()],
             ) {
                 Ok(result) => result,
-                Err(error) => {
+                Err(JsFailure::Terminated) => return None,
+                Err(JsFailure::Exception(error)) => {
                     return rejected_promise_value(scope, error);
                 }
             };
@@ -1161,7 +1168,9 @@ fn perform_transform_stream_write_in_relevant_realm<'s>(
         TransformWriteAlgorithm::Identity => {}
     }
     let value = structured_clone_value(scope, chunk).unwrap_or(chunk);
-    if let Err(error) = enqueue_transform_readable_chunk(scope, stream, readable, value) {
+    if let Err(JsFailure::Exception(error)) =
+        enqueue_transform_readable_chunk(scope, stream, readable, value)
+    {
         return rejected_promise_value(scope, error);
     }
     None
@@ -1189,7 +1198,7 @@ fn transform_write_result_promise<'s>(
         "transform write",
     ) {
         StreamOwnerPublication::Published(promise) => Some(promise.into()),
-        StreamOwnerPublication::OwnerTerminating => None,
+        StreamOwnerPublication::OwnerTerminating | StreamOwnerPublication::ExceptionPending => None,
     }
 }
 
@@ -1613,9 +1622,10 @@ fn enqueue_transform_readable_chunk<'s>(
     writable: v8::Local<'s, v8::Object>,
     readable: v8::Local<'s, v8::Object>,
     chunk: v8::Local<'s, v8::Value>,
-) -> Result<(), v8::Local<'s, v8::Value>> {
+) -> JsResult<'s, ()> {
     match enqueue_chunk(scope, readable, chunk) {
         Ok(()) => Ok(()),
+        Err(EnqueueChunkError::Terminated) => Err(JsFailure::Terminated),
         Err(EnqueueChunkError::ClosedOrErrored) => {
             let synthesized = v8::Exception::type_error(
                 scope,
@@ -1637,7 +1647,7 @@ fn enqueue_transform_readable_chunk<'s>(
                 plan.returned_error(),
                 EnqueueErrorSource::SynthesizedTypeError
             );
-            Err(synthesized)
+            Err(JsFailure::Exception(synthesized))
         }
         Err(EnqueueChunkError::Strategy(provided)) => {
             let plan = transform_stream_snapshot(scope, writable, readable)
@@ -1645,8 +1655,8 @@ fn enqueue_transform_readable_chunk<'s>(
             let propagated =
                 apply_transform_error_plan(scope, writable, readable, provided, plan.propagation());
             match plan.returned_error() {
-                EnqueueErrorSource::Provided => Err(provided),
-                EnqueueErrorSource::ReadableStored => Err(propagated),
+                EnqueueErrorSource::Provided => Err(JsFailure::Exception(provided)),
+                EnqueueErrorSource::ReadableStored => Err(JsFailure::Exception(propagated)),
                 EnqueueErrorSource::SynthesizedTypeError => unreachable!(),
             }
         }
@@ -1936,30 +1946,9 @@ fn writable_stream_write_size<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
     chunk: v8::Local<'s, v8::Value>,
-) -> Result<f64, v8::Local<'s, v8::Value>> {
+) -> JsResult<'s, f64> {
     let size = writable_stream_chunk_size(scope, stream, chunk)?;
-    let size = match size.to_number(scope) {
-        Some(size) => size.value(),
-        None => {
-            return Err(v8::Exception::type_error(
-                scope,
-                v8str(
-                    scope,
-                    "The return value of a queuing strategy's size function could not be converted to a number",
-                ),
-            ));
-        }
-    };
-    if moli_streams::numeric::validate_queue_size(size).is_err() {
-        return Err(v8::Exception::range_error(
-            scope,
-            v8str(
-                scope,
-                "The return value of a queuing strategy's size function must be a finite, non-NaN, non-negative number",
-            ),
-        ));
-    }
-    Ok(size)
+    super::utils::validate_stream_chunk_size(scope, size)
 }
 
 fn record_writable_stream_write_size<'s>(
@@ -2001,7 +1990,7 @@ fn writable_stream_chunk_size<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
     chunk: v8::Local<'s, v8::Value>,
-) -> Result<v8::Local<'s, v8::Value>, v8::Local<'s, v8::Value>> {
+) -> JsResult<'s, v8::Local<'s, v8::Value>> {
     let Some(strategy) = stream_slot_array(scope, stream, WRITABLE_STREAM_STRATEGY_SLOT) else {
         return Ok(v8::Number::new(scope, 1.0).into());
     };
@@ -2146,7 +2135,7 @@ pub(super) fn attach_transform_writable_close_settlement<'s>(
         "transform writable close",
     ) {
         StreamOwnerPublication::Published(promise) => Some(promise.into()),
-        StreamOwnerPublication::OwnerTerminating => None,
+        StreamOwnerPublication::OwnerTerminating | StreamOwnerPublication::ExceptionPending => None,
     }
 }
 
@@ -2270,20 +2259,14 @@ pub(super) fn flush_text_decoder_stream<'s>(
 fn text_encoder_stream_chunk_utf16<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     chunk: v8::Local<'s, v8::Value>,
-) -> Result<Vec<u16>, v8::Local<'s, v8::Value>> {
-    let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-    let scope = &mut try_catch.init();
-    match chunk.to_string(scope) {
-        Some(value) => Ok(v8_string_to_u16_string(scope, value).into_vec()),
-        None if scope.has_caught() => Err(scope.exception().unwrap_or_else(|| {
-            let message = v8str(scope, "Failed to convert chunk");
-            v8::Exception::type_error(scope, message)
-        })),
-        None => {
-            let message = v8str(scope, "Failed to convert chunk");
-            Err(v8::Exception::type_error(scope, message))
-        }
-    }
+) -> JsResult<'s, Vec<u16>> {
+    let value = js::capture(scope, |scope| chunk.to_string(scope))?.ok_or_else(|| {
+        JsFailure::Exception(v8::Exception::type_error(
+            scope,
+            v8str(scope, "Failed to convert chunk"),
+        ))
+    })?;
+    Ok(v8_string_to_u16_string(scope, value).into_vec())
 }
 
 fn text_encoder_stream_state<'s>(
@@ -2327,8 +2310,8 @@ fn enqueue_text_encoder_stream_bytes<'s>(
     let bytes = new_uint8_array_from_bytes(scope, bytes)
         .expect("TextEncoderStream output allocation must succeed");
     match enqueue_transform_readable_chunk(scope, stream, readable, bytes.into()) {
-        Ok(()) => None,
-        Err(error) => rejected_promise_value(scope, error),
+        Ok(()) | Err(JsFailure::Terminated) => None,
+        Err(JsFailure::Exception(error)) => rejected_promise_value(scope, error),
     }
 }
 
@@ -2733,11 +2716,19 @@ fn run_writable_stream_abort_algorithm<'s>(
                 }
                 Ok(Some(result)) if result.is_promise() => Some(result),
                 Ok(_) => resolved_promise_value(scope, v8::undefined(scope).into()),
-                Err(error) => rejected_promise_value(scope, error),
+                Err(JsFailure::Terminated) => return,
+                Err(JsFailure::Exception(error)) => rejected_promise_value(scope, error),
             }
         }
-    }
-    .expect("a required writable abort algorithm must produce a promise");
+    };
+    let StreamOwnerPublication::Published(result) = super::utils::publish_required_stream_value(
+        scope,
+        result,
+        "promise creation",
+        "writable abort algorithm",
+    ) else {
+        return;
+    };
 
     let promise = v8::Local::<v8::Promise>::try_from(result)
         .expect("a normalized writable abort result must be a promise");

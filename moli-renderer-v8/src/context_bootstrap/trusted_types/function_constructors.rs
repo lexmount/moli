@@ -128,7 +128,7 @@ fn converted_trusted_function_argument<'s>(
     let global = scope.get_current_context().global(scope);
     let constructor = get_private_value(scope, global, TRUSTED_SCRIPT_CODE_LIKE_CONSTRUCTOR_SLOT)
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-    let argument = constructor.new_instance(scope, &[])?;
+    let argument = moli_v8_util::js::pending::construct(scope, constructor, &[])?;
     TrustedTypeObjectDeclaration::new(source)
         .initialize(scope, argument)
         .ok()?;

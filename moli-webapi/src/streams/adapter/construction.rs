@@ -202,7 +202,7 @@ pub(in crate::streams) fn initialize_transform_stream_object<'s>(
         match call_named_method_result(scope, transformer, "start", &[controller.into()]) {
             Ok(result) => result,
             Err(error) => {
-                scope.throw_exception(error);
+                error.propagate(scope);
                 return;
             }
         }
@@ -311,7 +311,7 @@ pub(in crate::streams) fn initialize_webidl_transform_stream_object<'s>(
         ) {
             Ok(result) => result,
             Err(error) => {
-                scope.throw_exception(error);
+                error.propagate(scope);
                 return;
             }
         },
@@ -428,14 +428,20 @@ fn new_lazy_readable_stream_object_with_kind<'s>(
     byte_stream: bool,
 ) -> v8::Local<'s, v8::Object> {
     let stream = new_readable_stream_shell_object(scope);
-    let pull_algorithm = resolve_callable_property_result(scope, source, "pull")
-        .ok()
-        .flatten()
+    let algorithms = resolve_callable_property_result(scope, source, "pull").and_then(|pull| {
+        resolve_callable_property_result(scope, source, "cancel").map(|cancel| (pull, cancel))
+    });
+    let (pull, cancel) = match algorithms {
+        Ok(algorithms) => algorithms,
+        Err(error) => {
+            error.propagate(scope);
+            return stream;
+        }
+    };
+    let pull_algorithm = pull
         .map(Into::into)
         .unwrap_or_else(|| v8::undefined(scope).into());
-    let cancel_algorithm = resolve_callable_property_result(scope, source, "cancel")
-        .ok()
-        .flatten()
+    let cancel_algorithm = cancel
         .map(Into::into)
         .unwrap_or_else(|| v8::undefined(scope).into());
     let size_algorithm = size_algorithm
@@ -514,7 +520,7 @@ pub fn initialize_readable_stream_object<'s>(
                     .map(|function| function.into())
                     .unwrap_or_else(|| v8::undefined(scope).into()),
                 Err(error) => {
-                    scope.throw_exception(error);
+                    error.propagate(scope);
                     return;
                 }
             };
@@ -523,7 +529,7 @@ pub fn initialize_readable_stream_object<'s>(
                     .map(|function| function.into())
                     .unwrap_or_else(|| v8::undefined(scope).into()),
                 Err(error) => {
-                    scope.throw_exception(error);
+                    error.propagate(scope);
                     return;
                 }
             };
@@ -669,7 +675,7 @@ fn finish_browser_readable_stream_start<'s>(
                 mark_readable_stream_started(scope, stream);
             }
             Err(error) => {
-                scope.throw_exception(error);
+                error.propagate(scope);
             }
         }
     } else {
@@ -703,7 +709,7 @@ fn finish_webidl_readable_stream_start<'s>(
             match invoke_stream_webidl_callback(scope, start, source.into(), &[controller.into()]) {
                 Ok(result) => result.unwrap_or_else(|| v8::undefined(scope).into()),
                 Err(error) => {
-                    scope.throw_exception(error);
+                    error.propagate(scope);
                     return;
                 }
             }
@@ -754,7 +760,7 @@ fn readable_stream_start_result_promise<'s>(
     }
     let resolver = v8::PromiseResolver::new(scope)?;
     let promise = resolver.get_promise(scope);
-    if resolver.resolve(scope, value) != Some(true) {
+    if moli_v8_util::js::pending::resolve(scope, resolver, value) != Some(true) {
         return None;
     }
     Some(promise)
@@ -905,7 +911,7 @@ pub(in crate::streams) fn initialize_webidl_writable_stream_object<'s>(
             match invoke_stream_webidl_callback(scope, start, object.into(), &[controller.into()]) {
                 Ok(result) => result,
                 Err(error) => {
-                    scope.throw_exception(error);
+                    error.propagate(scope);
                     return;
                 }
             }

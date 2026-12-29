@@ -251,9 +251,12 @@ pub(super) fn execute<'s>(
             .data(data.into())
             .build(scope)
             .unwrap();
-        let _ = resolver
-            .get_promise(scope)
-            .then2(scope, fulfilled, rejected);
+        let _ = moli_v8_util::js::pending::then2(
+            scope,
+            resolver.get_promise(scope),
+            fulfilled,
+            rejected,
+        );
     }
 }
 

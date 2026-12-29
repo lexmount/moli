@@ -103,6 +103,7 @@ fn message_callback<'s>(
         ReceiverMessagePlan::EnqueueChunk => {
             let outcome = match enqueue_chunk(scope, stream, value) {
                 Ok(()) => ReceiverEnqueueOutcome::Enqueued,
+                Err(EnqueueChunkError::Terminated) => return,
                 Err(EnqueueChunkError::ClosedOrErrored) => ReceiverEnqueueOutcome::StreamTerminal,
                 Err(EnqueueChunkError::Strategy(_)) => ReceiverEnqueueOutcome::StrategyError,
             };

@@ -359,6 +359,10 @@ impl V8ExecutionWatchdog {
             .get_slot::<CallbackDispatchWatchdogs>()
             .cloned()
             .unwrap_or_else(|| {
+                moli_v8_util::js::install_isolate_termination_check(
+                    scope,
+                    Self::callback_dispatch_has_timed_out,
+                );
                 let slot = CallbackDispatchWatchdogs::default();
                 scope.set_slot(slot.clone());
                 slot

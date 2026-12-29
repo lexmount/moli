@@ -362,8 +362,9 @@ fn install_window_fetch_abort_listener<'s>(
         return;
     };
     let options = abort_listener_options(scope);
-    let _ = add_event_listener.call(
+    let _ = moli_v8_util::js::pending::call(
         scope,
+        add_event_listener,
         signal.into(),
         &[
             v8str(scope, "abort").into(),

@@ -748,7 +748,7 @@ pub(in crate::network_host) fn new_abort_signal_for_request<'s>(
     let ctor =
         crate::context_bootstrap::ensure_intrinsic_interface_constructor(scope, "AbortController")
             .ok()?;
-    let controller = ctor.new_instance(scope, &[])?;
+    let controller = moli_v8_util::js::pending::construct(scope, ctor, &[])?;
     controller.get(scope, v8str(scope, "signal").into())
 }
 
@@ -767,7 +767,7 @@ pub(in crate::network_host) fn new_abort_signal_for_request_with_source<'s>(
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
     let signals = v8::Array::new(scope, 1);
     let _ = signals.set_index(scope, 0, source.into());
-    any.call(scope, abort_signal_ctor.into(), &[signals.into()])
+    moli_v8_util::js::pending::call(scope, any, abort_signal_ctor.into(), &[signals.into()])
 }
 
 pub(crate) fn install_request_bindings(
