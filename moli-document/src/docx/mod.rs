@@ -131,8 +131,17 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn blocks(&mut self, root: Xml<'_>, parent: Id, depth: usize) -> Result<()> {
+        self.block_children(root, parent, depth, &mut Lists::default())
+    }
+
+    fn block_children(
+        &mut self,
+        root: Xml<'_>,
+        parent: Id,
+        depth: usize,
+        lists: &mut Lists,
+    ) -> Result<()> {
         ensure!(depth < MAX_DEPTH, "DOCX nesting exceeds the depth limit");
-        let mut lists = Lists::default();
         for node in root.children().filter(Node::is_element) {
             match tag(node) {
                 "p" => {
@@ -145,15 +154,20 @@ impl Reader<'_> {
                     self.inlines(node, block, depth + 1)?;
                 }
                 "tbl" => {
-                    lists = Lists::default();
+                    *lists = Lists::default();
                     self.table(node, parent, depth + 1)?;
+                }
+                // These wrappers contribute blocks to the same container.
+                "sdt" | "sdtContent" | "customXml" | "ins" => {
+                    self.block_children(node, parent, depth + 1, lists)?;
                 }
                 "footnote" | "endnote"
                     if matches!(
                         attr(node, "type"),
                         Some("separator" | "continuationSeparator")
                     ) => {}
-                "body" | "sdt" | "sdtContent" | "customXml" | "ins" | "footnote" | "endnote" => {
+                "body" | "footnote" | "endnote" => {
+                    *lists = Lists::default();
                     self.blocks(node, parent, depth + 1)?;
                 }
                 _ => {}
