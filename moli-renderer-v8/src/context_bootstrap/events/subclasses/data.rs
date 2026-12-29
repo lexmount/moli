@@ -5,8 +5,8 @@ use moli_webapi::navigation_values::options::{
 use super::*;
 use crate::context_bootstrap::navigation_activation::install_navigation_transition;
 use crate::context_bootstrap::navigation_events::{
-    navigation_destination_url_value, navigation_scroll_event_is_active,
-    set_navigation_destination_url,
+    NAVIGATE_EVENT_PRECOMMIT_CONTROLLER_SLOT, navigation_destination_url_value,
+    navigation_scroll_event_is_active, set_navigation_destination_url,
 };
 use crate::context_bootstrap::navigation_handler_callbacks::{
     NAVIGATE_EVENT_ADDED_HANDLERS_SLOT, NAVIGATE_EVENT_DEFERRED_HANDLERS_SLOT,
@@ -14,7 +14,8 @@ use crate::context_bootstrap::navigation_handler_callbacks::{
     push_navigation_handler, run_navigation_handler_array,
 };
 use crate::context_bootstrap::navigation_window::{
-    child_browsing_context_handle_for_runtime_owner, runtime_window_is_global, runtime_window_owner,
+    child_browsing_context_handle_for_runtime_owner, navigation_document_is_active,
+    runtime_window_is_global, runtime_window_owner,
 };
 use crate::native_bridge::element::scroll_to_url_fragment_or_top;
 use crate::native_bridge::throw_dom_exception;
@@ -275,9 +276,9 @@ fn navigate_event_intercept_callback<'s>(
 
 /// Runs precommit handlers only after the complete `navigate` event dispatch.
 ///
-/// The controller stays active for the synchronous callback invocations and is
-/// retired before any returned Promise reactions run. The navigation
-/// transaction, not this helper, owns waiting and commit.
+/// The navigation transaction retires the controller when interception commits.
+/// Aborting a precommit navigation prevents its commit; it does not change the
+/// old event's interception state or disable edits to that event.
 pub(in crate::context_bootstrap) fn run_navigate_event_precommit_handlers<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event: v8::Local<'s, v8::Object>,
@@ -290,15 +291,19 @@ pub(in crate::context_bootstrap) fn run_navigate_event_precommit_handlers<'s>(
     }
     install_navigate_event_precommit_transition(scope, event);
     let controller = create_precommit_controller(scope, event);
+    crate::context_bootstrap::set_event_private_value(
+        scope,
+        event,
+        NAVIGATE_EVENT_PRECOMMIT_CONTROLLER_SLOT,
+        controller.into(),
+    );
     let arguments = [controller.into()];
-    let result = run_navigation_handler_array(
+    run_navigation_handler_array(
         scope,
         event,
         NAVIGATE_EVENT_PRECOMMIT_HANDLERS_SLOT,
         &arguments,
-    );
-    set_precommit_controller_active(scope, controller, false);
-    result
+    )
 }
 
 fn install_navigate_event_precommit_transition<'s>(
@@ -372,19 +377,6 @@ fn create_precommit_controller<'s>(
         .expect("precommit controller declaration should bind")
 }
 
-fn set_precommit_controller_active<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    controller: v8::Local<'s, v8::Object>,
-    active: bool,
-) {
-    set_private_value(
-        scope,
-        controller,
-        PRECOMMIT_CONTROLLER_ACTIVE_SLOT,
-        v8::Boolean::new(scope, active).into(),
-    );
-}
-
 fn precommit_controller_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     data: v8::Local<'s, v8::Value>,
@@ -401,7 +393,20 @@ fn precommit_controller_event<'s>(
     }
     let event = get_private_value(scope, controller, PRECOMMIT_CONTROLLER_EVENT_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
-    if !navigate_event_target_is_connected(scope, event) {
+    let owner_is_active = crate::context_bootstrap::event_private_value(
+        scope,
+        event,
+        NAVIGATE_EVENT_PRECOMMIT_TRANSITION_NAVIGATION_SLOT,
+    )
+    .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    .is_some_and(|navigation| {
+        let owner = runtime_window_owner(scope, navigation);
+        navigation_document_is_active(scope, owner)
+    });
+    if !owner_is_active
+        || !navigate_event_target_is_connected(scope, event)
+        || crate::context_bootstrap::event_bool_attribute(scope, event, "defaultPrevented")
+    {
         navigate_event_throw_invalid_state(scope);
         return None;
     }
@@ -557,12 +562,14 @@ fn apply_precommit_redirect_options<'s>(
         .map(|value| value.to_rust_string_lossy(scope))
         .filter(|value| matches!(value.as_str(), "push" | "replace"))
     {
+        let history = v8_string(scope, &history).unwrap();
         crate::context_bootstrap::set_event_private_value(
             scope,
             event,
             NAVIGATE_EVENT_REDIRECT_HISTORY_SLOT,
-            v8_string(scope, &history).unwrap().into(),
+            history.into(),
         );
+        define_event_property(scope, event, "navigationType", history.into());
     }
     true
 }
