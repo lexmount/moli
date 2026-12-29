@@ -137,6 +137,44 @@ fn tab_navigation_enters_and_leaves_nested_frame_documents() {
 }
 
 #[test]
+fn tab_navigation_uses_the_object_when_its_document_has_no_tab_stop() {
+    let mut vm = new_storage_html_test_vm("https://object-tab.test/");
+    vm.eval(
+        r#"
+        document.body.innerHTML = '<button id=before>Before</button>'
+            + '<object id=empty type="text/html" data="/empty.html"></object>'
+            + '<object tabindex=-1 type="text/html" data="/skip.html"></object>'
+            + '<object id=populated type="text/html" data="/controls.html"></object>'
+            + '<button id=after>After</button>';
+        const empty = document.getElementById('empty');
+        const populated = document.getElementById('populated');
+        empty.contentDocument.body.innerHTML = '<button disabled>Disabled</button>';
+        populated.contentDocument.body.innerHTML = '<input id=field>';
+        window.focusPath = () => document.activeElement === populated
+            ? 'populated/' + populated.contentDocument.activeElement.id
+            : document.activeElement.id;
+        window.keys = [];
+        empty.addEventListener('keydown', e => keys.push(e.key));
+        document.getElementById('before').focus();
+        "#,
+    )
+    .unwrap();
+    for (modifiers, expected) in [
+        (0, "empty"),
+        (0, "populated/field"),
+        (0, "after"),
+        (8, "populated/field"),
+        (8, "empty"),
+        (8, "before"),
+    ] {
+        vm.dispatch_key_event("keydown", "Tab", "Tab", "", modifiers, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("focusPath()").unwrap(), expected);
+    }
+    assert_eq!(vm.eval("keys.join(',')").unwrap(), "Tab,Tab");
+}
+
+#[test]
 fn document_has_focus_uses_the_branded_receiver_without_reading_author_properties() {
     let mut vm = new_storage_test_vm("https://document-focus-receiver.test/");
     assert_eq!(vm.eval(r#"(() => {

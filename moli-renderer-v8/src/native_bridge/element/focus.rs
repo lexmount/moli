@@ -1369,7 +1369,14 @@ fn resolve_sequential_focus_candidate(
         return None;
     }
     let order = sequential_focus_order(runtime, document, None);
-    resolve_sequential_focus_order(runtime, &order, reverse)
+    resolve_sequential_focus_order(runtime, &order, reverse).or_else(|| {
+        // An object is itself a Tab stop when its embedded document has
+        // no sequentially focusable area. Prefer the document's controls.
+        runtime
+            .dom_host()
+            .is_html_element_named(candidate.anchor(), "object")
+            .then_some(candidate)
+    })
 }
 
 fn sequential_focus_order(

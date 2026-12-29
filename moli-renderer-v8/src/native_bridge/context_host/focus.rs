@@ -324,9 +324,12 @@ impl PageScriptHost {
             })
             .or_else(|| self.focused_viewport_document())
             .unwrap_or_else(|| self.document_handle());
-        while let Some(child_document) = element
-            .and_then(|element| self.child_browsing_context_document_handle(element))
-            .filter(|document| self.document_is_fully_active(*document))
+        // The owner can itself hold focus, for example when Tab lands on
+        // an object whose embedded document has no focusable controls.
+        while let Some(owner) = element
+            && let Some(child_document) = self.child_browsing_context_document_handle(owner)
+            && self.focus_is_in_frame(owner)
+            && self.document_is_fully_active(child_document)
         {
             document = child_document;
             element = self.document_focused_area(document);
