@@ -425,7 +425,10 @@ impl Hash for LiveCollectionKey {
 #[derive(Debug, Default)]
 struct BridgeContextWrapperCache {
     wrappers: DenseReflectorMap<BridgeCachedWrapper>,
-    live_collection_wrappers: HashMap<LiveCollectionKey, BridgeCachedWrapper>,
+    // The owning bridge allocates one-based IDs in a separate sequence
+    // for live queries. Foreign bridges can have the same numeric IDs.
+    live_collection_wrappers: DenseReflectorMap<BridgeCachedWrapper>,
+    other_live_collection_wrappers: HashMap<LiveCollectionKey, BridgeCachedWrapper>,
 }
 
 #[derive(Debug)]
@@ -591,12 +594,16 @@ pub(crate) fn clear_context_wrapper_cache_for_teardown(
         .map(|token| token.as_u64());
     if let Some(cache) = context.get_slot::<RefCell<BridgeContextWrapperCache>>() {
         let mut entries = cache.borrow_mut();
-        for entry in entries.wrappers.values_mut() {
-            if all_entries || entry.creation_realm.map(NonZeroU64::get) == realm {
-                entry.wrapper.retain_in_realm(scope);
-            }
-        }
-        for entry in entries.live_collection_wrappers.values_mut() {
+        let BridgeContextWrapperCache {
+            wrappers,
+            live_collection_wrappers,
+            other_live_collection_wrappers,
+        } = &mut *entries;
+        for entry in wrappers
+            .values_mut()
+            .chain(live_collection_wrappers.values_mut())
+            .chain(other_live_collection_wrappers.values_mut())
+        {
             if all_entries || entry.creation_realm.map(NonZeroU64::get) == realm {
                 entry.wrapper.retain_in_realm(scope);
             }
@@ -765,12 +772,18 @@ impl BridgeIdentityStore {
         scope: &mut v8::PinScope<'s, '_>,
         collection_id: u32,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        let key = LiveCollectionKey(self.live_collection_descriptor(collection_id)?.clone());
-        context_wrapper_cache(scope)
-            .borrow()
-            .live_collection_wrappers
-            .get(&key)
-            .and_then(|entry| entry.wrapper.to_local(scope))
+        let cache = context_wrapper_cache(scope);
+        let local = Rc::ptr_eq(&cache, &self.default_world_wrapper_cache);
+        let cache = cache.borrow();
+        let entry = if local {
+            cache
+                .live_collection_wrappers
+                .get(&ReflectorId::from_raw(collection_id.into()))
+        } else {
+            let key = LiveCollectionKey(self.live_collection_descriptor(collection_id)?.clone());
+            cache.other_live_collection_wrappers.get(&key)
+        };
+        entry?.wrapper.to_local(scope)
     }
 
     pub(super) fn cache_live_collection_wrapper(
@@ -779,16 +792,22 @@ impl BridgeIdentityStore {
         collection_id: u32,
         wrapper: v8::Local<'_, v8::Object>,
     ) {
-        let descriptor = self
-            .live_collection_descriptor(collection_id)
-            .expect("registered live collection");
-        context_wrapper_cache(scope)
-            .borrow_mut()
-            .live_collection_wrappers
-            .insert(
-                LiveCollectionKey(descriptor.clone()),
-                BridgeCachedWrapper::new(scope, wrapper),
-            );
+        let cache = context_wrapper_cache(scope);
+        let entry = BridgeCachedWrapper::new(scope, wrapper);
+        if Rc::ptr_eq(&cache, &self.default_world_wrapper_cache) {
+            cache
+                .borrow_mut()
+                .live_collection_wrappers
+                .insert(ReflectorId::from_raw(collection_id.into()), entry);
+        } else {
+            let descriptor = self
+                .live_collection_descriptor(collection_id)
+                .expect("registered live collection");
+            cache
+                .borrow_mut()
+                .other_live_collection_wrappers
+                .insert(LiveCollectionKey(descriptor.clone()), entry);
+        }
     }
 
     pub(super) fn retire_default_world_wrappers_for_realm(
@@ -796,14 +815,17 @@ impl BridgeIdentityStore {
         realm_token: RuntimeObservableContextToken,
     ) {
         let mut cache = self.default_world_wrapper_cache.borrow_mut();
-        cache.wrappers.retain(|_, entry| {
+        let keep = |entry: &BridgeCachedWrapper| {
             entry.creation_realm.map(NonZeroU64::get) != Some(realm_token.as_u64())
                 || !entry.wrapper.is_strong()
-        });
-        cache.live_collection_wrappers.retain(|_, entry| {
-            entry.creation_realm.map(NonZeroU64::get) != Some(realm_token.as_u64())
-                || !entry.wrapper.is_strong()
-        });
+        };
+        cache.wrappers.retain(|_, entry| keep(entry));
+        cache
+            .live_collection_wrappers
+            .retain(|_, entry| keep(entry));
+        cache
+            .other_live_collection_wrappers
+            .retain(|_, entry| keep(entry));
     }
 
     pub(super) fn static_handle_collection_store(
@@ -900,6 +922,41 @@ mod tests {
         assert_eq!(size_of::<BridgeHandle>(), 16);
         #[cfg(target_pointer_width = "32")]
         assert!(size_of::<BridgeHandle>() <= 3 * size_of::<usize>());
+    }
+
+    #[test]
+    fn same_collection_id_in_two_bridges_sharing_a_context_does_not_alias() {
+        crate::ensure_v8_for_test();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let mut owner = BridgeIdentityStore::default();
+        let mut foreign = BridgeIdentityStore::default();
+        owner.install_default_world_wrapper_cache(context);
+        let local_wrapper = v8::Object::new(scope);
+        let foreign_wrapper = v8::Object::new(scope);
+        for (bridge, wrapper) in [(&mut owner, local_wrapper), (&mut foreign, foreign_wrapper)] {
+            bridge.register_live_collection(super::LiveCollectionDescriptor {
+                root: super::DomHandle::new(1),
+                collection_kind: super::CollectionKind::HtmlCollection,
+                query_kind: super::LiveCollectionQueryKind::Children,
+                query: None,
+                include_root: false,
+                tag_name_html_document: None,
+                resolution_cache: Default::default(),
+            });
+            bridge.cache_live_collection_wrapper(scope, 1, wrapper);
+        }
+        assert_eq!(
+            owner.cached_live_collection_wrapper(scope, 1),
+            Some(local_wrapper)
+        );
+        assert_eq!(
+            foreign.cached_live_collection_wrapper(scope, 1),
+            Some(foreign_wrapper)
+        );
     }
 
     #[test]
