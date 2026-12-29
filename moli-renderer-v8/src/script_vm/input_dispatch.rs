@@ -626,6 +626,92 @@ fn native_drag_source(
     ))
 }
 
+fn adjacent_select_option(
+    runtime: &PageScriptHost,
+    select: DomHandle,
+    highlighted: Option<DomHandle>,
+    direction: InputStepDirection,
+) -> Option<DomHandle> {
+    let host = runtime.dom_host();
+    let options = host.select_option_elements(select);
+    let current = highlighted
+        .or_else(|| {
+            host.select_selected_option_elements(select)
+                .first()
+                .copied()
+        })
+        .and_then(|option| options.iter().position(|&candidate| candidate == option));
+    let enabled = |option: &DomHandle| !option_is_disabled(runtime, *option);
+    if direction == InputStepDirection::Down {
+        options[current.map_or(0, |index| index + 1)..]
+            .iter()
+            .copied()
+            .find(enabled)
+    } else {
+        options[..current.unwrap_or(options.len())]
+            .iter()
+            .rev()
+            .copied()
+            .find(enabled)
+    }
+}
+
+fn select_picker_keydown(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    key: &str,
+    alt: bool,
+) -> bool {
+    let runtime = unsafe { &mut *runtime_ptr };
+    let toggle =
+        is_space_key(key) || key == "f4" || (alt && matches!(key, "arrowdown" | "arrowup"));
+    let Some(select) = runtime.dom_host().open_select_picker() else {
+        return toggle
+            && runtime.active_element_handle() == Some(handle)
+            && runtime.show_select_picker(handle);
+    };
+    // The open picker owns Escape before the enclosing dialog or popover.
+    if key == "escape" {
+        runtime.hide_select_picker();
+        return true;
+    }
+    if toggle || matches!(key, "enter" | "tab") {
+        let highlighted = runtime.dom_host().select_picker_highlight();
+        runtime.hide_select_picker();
+        if let Some(option) = highlighted {
+            pick_select_option_from_keyboard(scope, runtime_ptr, select, option);
+        }
+        return key != "tab";
+    }
+    let host = runtime.dom_host();
+    let option = match key {
+        "arrowdown" | "down" | "arrowup" | "up" => {
+            let direction = if matches!(key, "arrowdown" | "down") {
+                InputStepDirection::Down
+            } else {
+                InputStepDirection::Up
+            };
+            adjacent_select_option(runtime, select, host.select_picker_highlight(), direction)
+        }
+        "home" => host
+            .select_option_elements(select)
+            .into_iter()
+            .find(|&id| !host.option_is_disabled(id)),
+        "end" => host
+            .select_option_elements(select)
+            .into_iter()
+            .rev()
+            .find(|&id| !host.option_is_disabled(id)),
+        _ if key.chars().count() == 1 && !alt => runtime.select_type_ahead_target(select, key),
+        _ => return false,
+    };
+    if let Some(option) = option {
+        runtime.dom_host().highlight_select_picker_option(option);
+    }
+    true
+}
+
 fn pick_select_option_from_keyboard(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -2610,6 +2696,7 @@ impl ScriptVm {
                         let untouched_range =
                             unsafe { &mut *runtime_ptr }.take_untouched_control_range();
                         if button == 0 {
+                            unsafe { &mut *runtime_ptr }.select_picker_mouse_down(focus_target);
                             if unsafe { &mut *runtime_ptr }.begin_range_drag(focus_target) {
                                 gesture = Some(RangeInput);
                                 let point = position.for_target(runtime(), focus_target, None);
@@ -4093,6 +4180,13 @@ impl ScriptVm {
                 return Ok(input_dispatch_outcome(false));
             }
 
+            if event_name == "keydown"
+                && !ctrl
+                && !meta
+                && select_picker_keydown(scope, runtime_ptr, handle, &key_lower, alt)
+            {
+                return Ok(input_dispatch_outcome(true));
+            }
             if let Some(context) = close_request_context {
                 crate::context_bootstrap::process_close_watchers(scope, context);
             }
@@ -4322,28 +4416,9 @@ impl ScriptVm {
             if target.is_select
                 && let Some(direction) = step_direction
             {
-                let options = runtime.dom_host().select_option_elements(handle);
-                if options.is_empty() {
-                    return Ok(input_dispatch_outcome(true));
+                if let Some(option) = adjacent_select_option(runtime, handle, None, direction) {
+                    pick_select_option_from_keyboard(scope, runtime_ptr, handle, option);
                 }
-                let current = runtime
-                    .dom_host()
-                    .select_selected_option_elements(handle)
-                    .first()
-                    .and_then(|selected| {
-                        options.iter().position(|candidate| candidate == selected)
-                    });
-                let down = direction == InputStepDirection::Down;
-                let enabled = |&index: &usize| !option_is_disabled(runtime, options[index]);
-                let next_index = if down {
-                    (current.map_or(0, |index| index + 1)..options.len()).find(enabled)
-                } else {
-                    (0..current.unwrap_or(options.len())).rev().find(enabled)
-                };
-                let Some(next_index) = next_index else {
-                    return Ok(input_dispatch_outcome(true));
-                };
-                pick_select_option_from_keyboard(scope, runtime_ptr, handle, options[next_index]);
                 return Ok(input_dispatch_outcome(true));
             }
 

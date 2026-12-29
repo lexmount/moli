@@ -2488,6 +2488,13 @@ impl PageScriptHost {
         let dom_host = self.dom_host() as *const _;
         self.style_engine
             .invalidate_focus_state_changes(unsafe { &*dom_host }, changes);
+        if let Some(select) = self.dom_host().open_select_picker()
+            && changes
+                .iter()
+                .any(|change| change.element == select && change.was_focused == Some(true))
+        {
+            self.hide_select_picker();
+        }
         if let Some(pressed) = self.dom_host().space_pressed_control()
             && self.dom_host().active_element_handle() != Some(pressed)
         {

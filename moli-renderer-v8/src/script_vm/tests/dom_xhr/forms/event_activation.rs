@@ -973,6 +973,121 @@ host.onclick = () => events.push(
 
 #[cfg(feature = "devtools")]
 #[test]
+fn select_picker_opens_on_uncanceled_primary_press_and_dismisses_outside() {
+    let mut vm = new_rendered_test_vm(
+        "https://select-press.test/",
+        r#"<!doctype html><style>
+          select { position:absolute; left:10px; top:10px; width:100px; height:40px }
+          section { color: black }
+          section:has(select:open) { color: green }
+        </style><section><select><option>one<option>two</select></section>"#,
+    );
+    vm.eval(
+        r#"
+        const el = document.querySelector('select');
+        const state = () => [el.matches(':open'), document.querySelector(':open') === el,
+          getComputedStyle(el.parentNode).color === 'rgb(0, 128, 0)'].join(',');
+        el.click();
+        el.dispatchEvent(new MouseEvent('mousedown', {bubbles: true}));
+        el.addEventListener('mousedown', e => e.preventDefault(), {once:true});
+    "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("state()").unwrap(), "false,false,false");
+    for (x, expected) in [
+        (25.0, "false,false,false"),
+        (25.0, "true,true,true"),
+        (25.0, "false,false,false"),
+        (25.0, "true,true,true"),
+        (210.0, "false,false,false"),
+    ] {
+        for event in ["mousedown", "mouseup"] {
+            vm.dispatch_mouse_event_at_point(x, 25.0, event, 0, None, 0.0, 0.0)
+                .unwrap();
+        }
+        assert_eq!(vm.eval("state()").unwrap(), expected);
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn select_picker_commits_once_and_handles_escape_before_dialog() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-keys.test/",
+        "<!doctype html><dialog><select><option>A<optgroup disabled><option>B</optgroup><option>C</select></dialog>",
+    );
+    vm.eval(r#"
+        const dialog = document.querySelector('dialog'), el = dialog.querySelector('select');
+        dialog.showModal();
+        el.focus();
+        const events = [];
+        const state = () => [el.matches(':open'), el.value, dialog.open].join(',');
+        for (const type of ['input','change']) el.addEventListener(type, () => events.push(type + ':' + state()));
+    "#).unwrap();
+    for (key, expected) in [
+        (" ", "true,A,true"),
+        ("ArrowDown", "true,A,true"),
+        ("Enter", "false,C,true"),
+        (" ", "true,C,true"),
+        ("Escape", "false,C,true"),
+    ] {
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("state()").unwrap(), expected, "{key:?}");
+    }
+    assert_eq!(
+        vm.eval("events.join('|')").unwrap(),
+        "input:false,C,true|change:false,C,true"
+    );
+}
+
+#[test]
+fn select_show_picker_keeps_focus_and_observes_control_lifetime() {
+    let mut vm = new_rendered_test_vm(
+        "https://select-picker.test/",
+        "<!doctype html><button>Focus</button><fieldset><select><option>A</select></fieldset><select><option>B</select>",
+    );
+    vm.eval(
+        r#"
+        const [el, other] = document.querySelectorAll('select');
+        const button = document.querySelector('button');
+        const fieldset = document.querySelector('fieldset');
+        const open = () => el.matches(':open');
+        button.focus();
+    "#,
+    )
+    .unwrap();
+    for (setup, check) in [
+        ("", "open() && document.activeElement === button"),
+        ("", "open() && !other.matches(':open')"),
+        ("", "(el.focus(), button.focus(), !open())"),
+        ("", "(fieldset.disabled = true, !open())"),
+        (
+            "fieldset.disabled = false",
+            "(el.remove(), fieldset.append(el), !open())",
+        ),
+        ("", "(el.multiple = true, !open())"),
+        ("", "!open()"),
+        ("el.multiple = false; el.size = 3", "!open()"),
+        ("el.size = 1", "open()"),
+    ] {
+        vm.eval(setup).unwrap();
+        let mut host = vm._context_host.borrow_mut();
+        let document = host
+            .window_document_handle_for_dispatch_scope(
+                crate::native_bridge::OwnerDispatchScope::Top,
+            )
+            .unwrap();
+        host.notify_input_user_activation(document);
+        drop(host);
+        vm.eval("open() ? other.showPicker() : el.showPicker()")
+            .unwrap();
+        assert_eq!(vm.eval(check).unwrap(), "true", "{check}");
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn select_arrows_skip_disabled_choices_from_implicit_and_empty_selection() {
     let mut vm = new_parsed_test_vm(
         "https://select-arrows.test/",

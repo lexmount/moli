@@ -1495,6 +1495,9 @@ fn perform_option_click_default_action(
         && select_display_size(select) != 1;
     let changed = {
         let runtime = unsafe { &mut *runtime_ptr };
+        if source.is_trusted() && runtime.dom_host().open_select_picker() == Some(select_handle) {
+            runtime.hide_select_picker();
+        }
         let changed = if is_multiple && !replace_selection {
             let was_selected = runtime
                 .dom_host()

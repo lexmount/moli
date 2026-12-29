@@ -123,7 +123,9 @@ pub(in crate::native_bridge) fn select_show_picker_callback(
         );
         return;
     }
-    unsafe { &mut *runtime_ptr }.consume_transient_user_activation(owner);
+    let runtime = unsafe { &mut *runtime_ptr };
+    runtime.consume_transient_user_activation(owner);
+    runtime.show_select_picker(handle);
     rv.set_undefined();
 }
 

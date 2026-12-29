@@ -161,6 +161,9 @@ impl<'a> QueryElement<'a> {
 
     pub(super) fn matches_open_pseudo(self) -> bool {
         let element = self.element();
+        if element.is_html_select() {
+            return self.host.open_select_picker() == Some(self.handle);
+        }
         (element.is_html_element("details") || element.is_html_element("dialog"))
             && element.has_attribute_ns("", "open")
     }

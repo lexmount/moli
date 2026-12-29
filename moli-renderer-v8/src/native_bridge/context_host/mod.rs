@@ -222,6 +222,7 @@ mod runtime_observable;
 mod security_policy;
 
 mod document_editing;
+mod select_picker;
 mod selection_records;
 mod service_workers;
 pub(crate) use service_workers::ServiceWorkerWindowRequestContext;

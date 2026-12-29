@@ -150,8 +150,8 @@ pub(super) fn dispatch_touch_tap_activation(
     // A compatibility mouse sequence supersedes the stationary sample.
     unsafe { &mut *runtime_ptr }.set_hover_sample(None);
     let position = InputPosition::headless(x, y);
-    let coordinates = |hit| tap_event_coordinates(unsafe { &*runtime_ptr }, position, hit);
-    let clear_hover = || {
+    let coordinates = move |hit| tap_event_coordinates(unsafe { &*runtime_ptr }, position, hit);
+    let clear_hover = move || {
         unsafe { &mut *runtime_ptr }.set_hovered_element_for_input(None);
         let _ = unsafe { &mut *runtime_ptr }.move_mouse_boundary(None);
         Ok((input_dispatch_outcome(true), None))
@@ -225,6 +225,7 @@ pub(super) fn dispatch_touch_tap_activation(
             && press_document.contains(unsafe { &*runtime_ptr }, pressed)
         {
             perform_mouse_focus_default_action(scope, runtime_ptr, hit.handle);
+            unsafe { &mut *runtime_ptr }.select_picker_mouse_down(hit.handle);
         }
         // Removing the pressed node cancels its click, but the live document
         // still gets a mouseup at the current hit.

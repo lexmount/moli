@@ -88,6 +88,7 @@ impl DomHost {
             element_focus: Cell::default(),
             pointer_focus: Cell::default(),
             space_pressed_control: Cell::new(None),
+            select_picker: Cell::new(None),
             pointer_active_elements: RefCell::new(IndexSet::new()),
             hovered_elements: RefCell::new(IndexSet::new()),
             mutation_observer_records_enabled: Cell::new(false),
@@ -736,6 +737,37 @@ impl DomHost {
         self.shadow_including_root_handle(handle)
             .and_then(|root| self.node(root))
             .is_some_and(Node::is_document)
+    }
+
+    pub fn open_select_picker(&self) -> Option<DomHandle> {
+        self.select_picker.get().map(|picker| picker.select)
+    }
+
+    pub fn set_open_select_picker(&self, select: Option<DomHandle>) {
+        if self.open_select_picker() != select {
+            self.select_picker
+                .set(select.map(|select| super::types::SelectPicker {
+                    select,
+                    highlighted: None,
+                }));
+            self.record_mutation(MutationScope::QueryState, []);
+        }
+    }
+
+    /// Highlighting an option in the picker does not change DOM selectedness.
+    pub fn select_picker_highlight(&self) -> Option<DomHandle> {
+        let picker = self.select_picker.get()?;
+        let option = picker.highlighted?;
+        (self.option_nearest_ancestor_select(option) == Some(picker.select)
+            && !self.option_is_disabled(option))
+        .then_some(option)
+    }
+
+    pub fn highlight_select_picker_option(&self, option: DomHandle) {
+        if let Some(mut picker) = self.select_picker.get() {
+            picker.highlighted = Some(option);
+            self.select_picker.set(Some(picker));
+        }
     }
 
     pub fn space_pressed_control(&self) -> Option<DomHandle> {
@@ -2092,6 +2124,7 @@ impl DomHost {
     pub fn replace_main_document(&mut self, document: &Document) -> DomHandle {
         self.element_focus.set(Default::default());
         self.space_pressed_control.set(None);
+        self.select_picker.set(None);
         self.pointer_active_elements.borrow_mut().clear();
         self.hovered_elements.borrow_mut().clear();
         let handle = self.dom.replace_main_document(document);

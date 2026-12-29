@@ -152,6 +152,12 @@ pub(super) struct ShadowSlotNameIndex {
     pub(super) slots_by_name: HashMap<String, Vec<DomHandle>>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SelectPicker {
+    pub select: DomHandle,
+    pub highlighted: Option<DomHandle>,
+}
+
 #[derive(Debug, Clone)]
 pub struct DomHost {
     pub(super) dom: NativeDom,
@@ -189,6 +195,7 @@ pub struct DomHost {
     pub(super) element_focus: Cell<super::focus::ElementFocus>,
     pub(super) pointer_focus: Cell<bool>,
     pub(super) space_pressed_control: Cell<Option<DomHandle>>,
+    pub(super) select_picker: Cell<Option<SelectPicker>>,
     pub(super) pointer_active_elements: RefCell<IndexSet<DomHandle>>,
     pub(super) hovered_elements: RefCell<IndexSet<DomHandle>>,
     pub(super) mutation_observer_records_enabled: Cell<bool>,
