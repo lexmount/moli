@@ -113,7 +113,9 @@ fn named_node_map_expando_set<'s>(
         return Some(false);
     }
     let setter = v8::Local::<v8::Function>::try_from(setter).ok()?;
-    setter.call(scope, holder.into(), &[value]).map(|_| true)
+    moli_v8_util::js::pending::call(scope, setter, holder.into(), &[value])
+        .ok()
+        .map(|_| true)
 }
 
 fn named_node_map_expando_keys<'s>(

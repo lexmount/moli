@@ -20,7 +20,7 @@ fn capture_import_nonce<'s>(
     let resolver = v8::PromiseResolver::new(scope)?;
     let promise = resolver.get_promise(scope);
     let undefined = v8::undefined(scope).into();
-    resolver.resolve(scope, undefined);
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, undefined);
     Some(promise)
 }
 
@@ -44,7 +44,7 @@ fn run(scope: &mut v8::PinScope<'_, '_>, source: &str, nonce: Option<&str>) -> S
     let result = crate::script_execution::execute_compiled_script(scope, script)
         .expect("probe script should execute");
     let result = result.to_rust_string_lossy(scope);
-    scope.perform_microtask_checkpoint();
+    moli_v8_util::js::pending::checkpoint(scope).unwrap();
     result
 }
 

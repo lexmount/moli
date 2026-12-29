@@ -239,7 +239,7 @@ fn resolve_unsupported<'s>(
         .bind(scope)
         .expect("video support result");
     let resolver = v8::PromiseResolver::new(scope).expect("video support promise");
-    let _ = resolver.resolve(scope, support.into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, support.into());
     rv.set(resolver.get_promise(scope).into());
 }
 

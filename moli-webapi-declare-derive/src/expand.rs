@@ -1682,7 +1682,7 @@ fn expand_callback(
 ) -> proc_macro2::TokenStream {
     let returns_promise = attrs.returns_promise && !is_setter;
     if attrs.receiver.is_none() && attrs.access_policy.is_none() && !returns_promise {
-        return quote!(#callback);
+        return quote!(::moli_webapi_declare::__private::checked_callback(#callback));
     }
     let illegal_invocation = quote! {
         ::moli_webapi_declare::__private::throw_illegal_invocation(scope);
@@ -1734,7 +1734,9 @@ fn expand_callback(
             __webapi_promise_callback
         }
     } else {
-        quote!(__webapi_callback)
+        quote!(::moli_webapi_declare::__private::checked_callback(
+            __webapi_callback
+        ))
     };
     quote! {{
         fn __webapi_callback<'s>(

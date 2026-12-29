@@ -9,8 +9,8 @@ use super::owner_local_store::{
     LivePageEntryCheckoutError, LivePageNavigationFailureRecipient,
     LivePageNavigationFollowEntryAdvance, LivePageNavigationFollowOutcome,
     LivePageNavigationFollowTurn, LivePagePendingNavigationCompletion,
-    LivePagePendingNavigationPhaseOneAdvance, NavigationReplyPolicy, PendingPhaseOneEntryAdvance,
-    RendererDisplacedOrdinaryTurn, RendererDocumentIsolateAllocator,
+    LivePagePendingNavigationPhaseOneAdvance, NavigationReplyPolicy, PageRestore,
+    PendingPhaseOneEntryAdvance, RendererDisplacedOrdinaryTurn, RendererDocumentIsolateAllocator,
     RendererDocumentIsolateReservation, RendererOwnerLocalContext, RendererOwnerLocalStore,
     RendererPageCommandDispatch, RendererPageCreationResolution, RendererPageScheduledTurn,
     RendererPageToken, RendererPageTurnAdmission, RendererPageTurnCheckoutError,
@@ -38,7 +38,8 @@ use super::owner_local_store::{
     install_phase_one_blocked_page_on_bound_owner_local_store,
     next_owner_maintenance_deadline_on_bound_owner_local_store,
     next_page_task_deadline_on_bound_owner_local_store, observe_document_lifecycle_on_entry,
-    owner_local_store_session, page_turn_readiness_after_restore_on_bound_owner_local_store,
+    owner_local_store_session, page_accepts_continuations_on_bound_owner_local_store,
+    page_turn_readiness_after_restore_on_bound_owner_local_store,
     pending_phase_one_admission_after_restore_on_bound_owner_local_store,
     publish_page_navigation_failure_on_bound_owner_local_store,
     release_lifecycle_gate_on_bound_owner_local_store,
@@ -1266,6 +1267,8 @@ pub(super) struct RendererOwnerState {
     context_shutdown_notify: tokio::sync::Notify,
     #[cfg(test)]
     command_dispatch_gate: Mutex<Option<RendererCommandDispatchGateForTesting>>,
+    #[cfg(test)]
+    phase_one_restore_gate: Mutex<Option<RendererCommandDispatchGateForTesting>>,
     #[cfg(test)]
     publish_next_command_output_before_settlement: std::sync::atomic::AtomicBool,
     #[cfg(debug_assertions)]

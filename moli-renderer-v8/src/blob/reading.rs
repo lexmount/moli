@@ -65,7 +65,7 @@ impl BlobReadTask {
                     }
                 };
                 if let Some(value) = value {
-                    let _ = resolver.resolve(scope, value);
+                    let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
                 } else {
                     let error = scope.exception().unwrap_or_else(|| {
                         let message = v8::String::new(scope, "Could not allocate Blob read result")
@@ -73,7 +73,7 @@ impl BlobReadTask {
                         v8::Exception::error(scope, message)
                     });
                     scope.reset();
-                    let _ = resolver.reject(scope, error);
+                    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
                 }
             }
             BlobReadRecipient::Stream {

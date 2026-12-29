@@ -14,4 +14,10 @@ impl RendererInspectorSessionExecutorRouteId {
     pub(crate) fn new(raw: usize) -> Self {
         Self(NonZeroUsize::new(raw).expect("Inspector session executor route ID must be non-zero"))
     }
+
+    /// V8 can discard pending interrupts when an isolate is disposed. Pass
+    /// only the never-reused route number, with no allocation to reclaim.
+    pub(crate) fn interrupt_data(self) -> *mut std::ffi::c_void {
+        std::ptr::without_provenance_mut(self.0.get())
+    }
 }

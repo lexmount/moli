@@ -50,7 +50,7 @@ pub fn v8_json_parse<'s>(scope: &mut PinScope<'s, '_>, json: &str) -> Option<Loc
     let parse = get_static_property(scope, json_object, "parse")
         .and_then(|value| Local::<Function>::try_from(value).ok())?;
     let json = v8_string(scope, json)?;
-    parse.call(scope, json_object.into(), &[json.into()])
+    crate::js::pending::call(scope, parse, json_object.into(), &[json.into()]).ok()
 }
 
 pub fn array_contains_strict(

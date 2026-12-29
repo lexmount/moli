@@ -145,7 +145,7 @@ impl Write {
         v8::tc_scope!(let scope, scope);
         let result = self.materialize(scope, generated);
         if matches!(result, Err(KeyConversionError::Terminated))
-            || scope.is_execution_terminating()
+            || moli_v8_util::js::is_stopping(scope)
             || !scope.can_continue()
         {
             if scope.has_caught() {
@@ -323,7 +323,7 @@ fn cancel_write<'s>(
             },
         );
     if let Err(error) = submitted {
-        if scope.is_execution_terminating() {
+        if moli_v8_util::js::is_stopping(scope) {
             cancel();
         } else {
             // A live owner still owes request/error/abort events. Retirement

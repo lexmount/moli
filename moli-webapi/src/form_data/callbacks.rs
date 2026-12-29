@@ -306,7 +306,7 @@ pub(super) fn form_data_for_each_callback<'s>(
             this_arg,
             &[value, key.into(), object.into()],
         )
-        .is_none()
+        .is_err()
         {
             return;
         }

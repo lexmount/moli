@@ -62,9 +62,8 @@ fn call_node_contains(
     let Ok(contains) = v8::Local::<v8::Function>::try_from(contains) else {
         return false;
     };
-    contains
-        .call(scope, target.into(), &[candidate.into()])
-        .is_some_and(|value| value.boolean_value(scope))
+    moli_v8_util::js::pending::call(scope, contains, target.into(), &[candidate.into()])
+        .is_ok_and(|value| value.boolean_value(scope))
 }
 
 fn window_selection<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Object>> {
@@ -85,7 +84,12 @@ fn collapse_selection_to(
         return;
     };
     let offset = v8::Integer::new_from_unsigned(scope, offset);
-    let _ = collapse.call(scope, selection.into(), &[node.into(), offset.into()]);
+    let _ = moli_v8_util::js::pending::call(
+        scope,
+        collapse,
+        selection.into(),
+        &[node.into(), offset.into()],
+    );
 }
 
 fn selected_text_node_range<'s>(

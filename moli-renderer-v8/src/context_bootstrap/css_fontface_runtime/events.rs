@@ -404,7 +404,7 @@ fn resolve_font_face_set_ready<'s>(
 ) {
     if let Some(resolver) = super::loading::resolver_from_slot(scope, owner, READY_RESOLVER) {
         set_private_value(scope, owner, READY_RESOLVER, v8::undefined(scope).into());
-        let _ = resolver.resolve(scope, owner.into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, owner.into());
     }
 }
 

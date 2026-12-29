@@ -1073,11 +1073,13 @@ impl RendererOwnerHandle {
                 };
                 match advance_result {
                     Ok(LivePagePendingNavigationPhaseOneAdvance::Pending { wake_token }) => {
-                        self.restore_live_page_entry(token, entry);
-                        let admission =
-                            pending_phase_one_admission_after_restore_on_bound_owner_local_store(
-                                wake_token,
-                            );
+                        #[cfg(test)]
+                        Self::wait_on_gate_for_testing(&self.state.phase_one_restore_gate);
+                        let Some(admission) =
+                            self.restore_pending_phase_one(token, entry, wake_token)
+                        else {
+                            return Err(anyhow!("renderer page closed during navigation")).into();
+                        };
                         let continues_committed_document_parser_prefix = completion
                             .continues_committed_document_parser_prefix()
                             && admission == PhaseOneResidenceAdmission::ReadyPageTurn;

@@ -5,15 +5,28 @@ impl RendererOwnerHandle {
         &self,
         token: RendererPageToken,
         mut entry: LivePageEntry,
-    ) {
+    ) -> PageRestore {
         // Freeze this owner turn before making the Page resident again. The
         // concrete publication is already source-bound, so a later lifecycle
         // turn never needs to rescan or publish output on this turn's behalf.
         let output = entry.page_vm_mut().settle_renderer_output_publication();
-        restore_entry_after_command_on_bound_owner_local_store(token, entry);
+        let restored = restore_entry_after_command_on_bound_owner_local_store(token, entry);
         if let Some(output) = output {
             self.publish_renderer_output(output);
         }
+        restored
+    }
+
+    pub(super) fn restore_pending_phase_one(
+        &self,
+        token: RendererPageToken,
+        entry: LivePageEntry,
+        wake_token: RendererPageToken,
+    ) -> Option<PhaseOneResidenceAdmission> {
+        let PageRestore::Restored(page) = self.restore_live_page_entry(token, entry) else {
+            return None;
+        };
+        page.phase_one_admission(wake_token)
     }
 
     pub(super) fn retire_pending_phase_one_page_entry(
@@ -176,6 +189,15 @@ impl RendererOwnerHandle {
         parked_turns: &mut VecDeque<RenderRuntimeParkedTurn>,
         pending_turns: &mut RenderRuntimePendingTurnQueue,
     ) {
+        // A close can consume the entry on return from any command. Such a
+        // continuation has no producer left to wake it.
+        if !page_accepts_continuations_on_bound_owner_local_store(wake_token) {
+            self.cancel_pending_turn_on_owner_local_store(turn);
+            if let Some(reply) = reply_tx {
+                let _ = reply.send(Err(anyhow!("renderer page closed before continuation")));
+            }
+            return;
+        }
         if turn.reply_observer_cancelled(reply_tx.as_ref()) {
             self.detach_navigation_or_cancel_pending_turn(turn, pending_turns);
             return;
@@ -390,9 +412,11 @@ impl RendererOwnerHandle {
                     );
                     return;
                 }
-                let admission =
-                    pending_phase_one_admission_after_restore_on_bound_owner_local_store(token);
-                self.signal_pending_phase_one_admission(token, admission);
+                if let Some(admission) =
+                    pending_phase_one_admission_after_restore_on_bound_owner_local_store(token)
+                {
+                    self.signal_pending_phase_one_admission(token, admission);
+                }
             }
             #[cfg(feature = "devtools")]
             RendererOwnerWake::RuntimeInspectorResponsePublication { token, publication } => {
@@ -504,7 +528,12 @@ impl RendererOwnerHandle {
         }
         let claimed = entry.begin_renderer_navigation_follow_from_handoff(handoff);
         let expected = entry.pending_location_navigation_key();
-        self.restore_live_page_entry(token, entry);
+        if matches!(
+            self.restore_live_page_entry(token, entry),
+            PageRestore::Retired
+        ) {
+            return RenderRuntimeDispatchOutcome::BackgroundComplete(Ok(()));
+        }
         if !claimed {
             tracing::trace!(
                 page_id = token.page_id.as_u64(),

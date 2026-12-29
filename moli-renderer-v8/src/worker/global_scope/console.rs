@@ -112,5 +112,6 @@ fn call_original_worker_console_method<'s>(
     else {
         return;
     };
-    let _ = method.call(scope, original_console.into(), &forwarded_args);
+    let _ =
+        moli_v8_util::js::pending::call(scope, method, original_console.into(), &forwarded_args);
 }

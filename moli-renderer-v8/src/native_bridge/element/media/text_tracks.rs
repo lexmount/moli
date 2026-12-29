@@ -2076,14 +2076,16 @@ fn build_vtt_cue<'s>(
         )
         .ok()?;
     let text = v8_string(scope, &parsed.text)?;
-    let cue = ctor.new_instance(
+    let cue = moli_v8_util::js::pending::construct(
         scope,
+        ctor,
         &[
             v8::Number::new(scope, parsed.start).into(),
             v8::Number::new(scope, parsed.end).into(),
             text.into(),
         ],
-    )?;
+    )
+    .ok()?;
     // Loading a native track must not invoke script-defined property setters.
     if !parsed.id.is_empty() {
         set_private_value(

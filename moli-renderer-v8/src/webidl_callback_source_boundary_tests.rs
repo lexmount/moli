@@ -1,35 +1,12 @@
-//! Source-level closure guards for the Web IDL callback migration.
-//!
-//! These inventories are deliberately strict. A new raw V8 function root or
-//! low-level V8 `Function::call` at a renderer boundary must fail here first,
-//! then be classified by semantic owner. Updating a count merely to make the
-//! test pass would defeat the guard; page-supplied Web IDL callbacks belong in
-//! `moli-webidl-callback`.
+//! Raw function roots still need an explicit semantic owner. Host calls,
+//! constructions and Promise reactions must enter through moli-v8-util.
+//! Script and module entry also own renderer microtask policy.
 
 use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
-
-#[derive(Clone, Copy, Debug)]
-enum DirectCallOwner {
-    /// Shared renderer adapter for a typed Web IDL callback.
-    TypedWebIdlAdapter,
-    /// Shared renderer entry point that owns native JavaScript nesting.
-    JavaScriptEntryPoint,
-    /// Promise capability or browser-created algorithm function.
-    BrowserAlgorithm,
-    /// Captured native intrinsic, DOM forwarding method, or compiled script.
-    NativeForwardingOrScript,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct AllowedDirectCallFile {
-    path: &'static str,
-    matches: usize,
-    owner: DirectCallOwner,
-}
 
 const RAW_GLOBAL_FUNCTION_ALLOWLIST: &[(&str, usize)] = &[
     // WebMCP retains native registration/invocation abort algorithms here.
@@ -49,172 +26,6 @@ const RAW_GLOBAL_FUNCTION_ALLOWLIST: &[(&str, usize)] = &[
     ("worker/timer_callback.rs", 1),
 ];
 
-const DIRECT_V8_CALL_ALLOWLIST: &[AllowedDirectCallFile] = &[
-    // Typed Web IDL callback adapters. API-specific owner/currentness and
-    // completion policy remain outside the renderer-neutral callback crate.
-    // The synchronous function adapter moved unchanged to moli-webapi::callbacks;
-    // only the callback-interface adapter remains in this renderer inventory.
-    allowed(
-        "callback_invocation.rs",
-        1,
-        DirectCallOwner::TypedWebIdlAdapter,
-    ),
-    allowed(
-        "context_bootstrap/navigation_handler_callbacks.rs",
-        2,
-        DirectCallOwner::TypedWebIdlAdapter,
-    ),
-    allowed(
-        "context_bootstrap/trusted_types/policy_callbacks.rs",
-        1,
-        DirectCallOwner::TypedWebIdlAdapter,
-    ),
-    allowed(
-        "context_bootstrap/view_transition_runtime/lifecycle.rs",
-        1,
-        DirectCallOwner::TypedWebIdlAdapter,
-    ),
-    // The shared callback executor checks exact Realm currentness and
-    // enters the Web IDL relevant/incumbent contexts before normalizing the
-    // Promise-returning execute callback. It owns no raw author-function root.
-    allowed(
-        "context_bootstrap/web_mcp/execution.rs",
-        1,
-        DirectCallOwner::TypedWebIdlAdapter,
-    ),
-    // Ordinary calls, including HTML-owned callbacks and script wrappers,
-    // enter through the common JavaScript execution boundary.
-    allowed(
-        "script_execution.rs",
-        1,
-        DirectCallOwner::JavaScriptEntryPoint,
-    ),
-    // Browser-created functions, Promise capabilities, and algorithm steps.
-    // Animation Promise settlement now uses native PromiseResolver handles;
-    // it no longer calls a retained JavaScript resolver function.
-    allowed(
-        "context_bootstrap/history_runtime/traversal.rs",
-        // Post-commit settlement invokes the intercepted result's then method.
-        // Precommit adoption now uses PromiseResolver in the shared coordinator.
-        1,
-        DirectCallOwner::BrowserAlgorithm,
-    ),
-    allowed(
-        "context_bootstrap/navigation_callbacks/navigation.rs",
-        // Three settlement calls now go through the existing shared helpers.
-        8,
-        DirectCallOwner::BrowserAlgorithm,
-    ),
-    allowed(
-        "context_bootstrap/navigation_lifecycle.rs",
-        // Committed and deferred fulfillment share one realm-aware settlement
-        // helper. The other two calls reject browser-owned Promise capabilities.
-        3,
-        DirectCallOwner::BrowserAlgorithm,
-    ),
-    allowed(
-        "context_bootstrap/navigation_result.rs",
-        3,
-        DirectCallOwner::BrowserAlgorithm,
-    ),
-    allowed(
-        "context_bootstrap/websocket/constructor.rs",
-        1,
-        DirectCallOwner::BrowserAlgorithm,
-    ),
-    allowed(
-        "network_host/body_source.rs",
-        1,
-        DirectCallOwner::BrowserAlgorithm,
-    ),
-    allowed(
-        "network_host/fetch/bindings.rs",
-        1,
-        DirectCallOwner::BrowserAlgorithm,
-    ),
-    allowed(
-        "network_host/fetch_surface.rs",
-        1,
-        DirectCallOwner::BrowserAlgorithm,
-    ),
-    allowed(
-        "worker/timer_callback.rs",
-        1,
-        DirectCallOwner::BrowserAlgorithm,
-    ),
-    // Captured native intrinsics, DOM/native forwarding, and compiled jobs.
-    allowed(
-        "context_bootstrap/constructors/document_nodes.rs",
-        1,
-        DirectCallOwner::NativeForwardingOrScript,
-    ),
-    allowed(
-        "context_bootstrap/constructors/dom_implementation.rs",
-        3,
-        DirectCallOwner::NativeForwardingOrScript,
-    ),
-    allowed(
-        "context_bootstrap/constructors/elements.rs",
-        6,
-        DirectCallOwner::NativeForwardingOrScript,
-    ),
-    allowed(
-        "context_bootstrap/web_storage/interceptors.rs",
-        1,
-        DirectCallOwner::NativeForwardingOrScript,
-    ),
-    allowed(
-        "context_bootstrap/window_events/console.rs",
-        1,
-        DirectCallOwner::NativeForwardingOrScript,
-    ),
-    allowed(
-        "module_runtime/wasm_synthetic.rs",
-        1,
-        DirectCallOwner::NativeForwardingOrScript,
-    ),
-    allowed(
-        "native_bridge/child_window_surface/webassembly_realm.rs",
-        1,
-        DirectCallOwner::NativeForwardingOrScript,
-    ),
-    allowed(
-        "native_bridge/document/attributes/named_node_map/handlers.rs",
-        1,
-        DirectCallOwner::NativeForwardingOrScript,
-    ),
-    allowed(
-        "native_bridge/element/activation/default_action.rs",
-        // Drag data now uses private native readers, without forwarding to
-        // an author-replaceable DataTransfer.getData method.
-        2,
-        DirectCallOwner::NativeForwardingOrScript,
-    ),
-    allowed(
-        "script_vm/frame_script_jobs.rs",
-        1,
-        DirectCallOwner::NativeForwardingOrScript,
-    ),
-    // Native collection forwarding moved unchanged to moli_webapi::webidl_iterator.
-    allowed(
-        "worker/global_scope/console.rs",
-        1,
-        DirectCallOwner::NativeForwardingOrScript,
-    ),
-];
-
-const fn allowed(
-    path: &'static str,
-    matches: usize,
-    owner: DirectCallOwner,
-) -> AllowedDirectCallFile {
-    AllowedDirectCallFile {
-        path,
-        matches,
-        owner,
-    }
-}
-
 #[test]
 fn raw_global_function_inventory_is_frozen() {
     let actual = renderer_source_inventory(count_raw_global_functions);
@@ -230,21 +41,79 @@ fn raw_global_function_inventory_is_frozen() {
 }
 
 #[test]
-fn direct_v8_call_inventory_is_frozen() {
-    let actual = renderer_source_inventory(count_direct_v8_calls);
-    let expected = DIRECT_V8_CALL_ALLOWLIST
-        .iter()
-        .map(|entry| (entry.path.to_owned(), entry.matches))
-        .collect::<BTreeMap<_, _>>();
-    assert_eq!(
-        actual,
-        expected,
-        "direct V8 Function::call inventory changed; expected owner classifications:\n{:#?}",
-        DIRECT_V8_CALL_ALLOWLIST
-            .iter()
-            .map(|entry| (entry.path, entry.matches, entry.owner))
-            .collect::<Vec<_>>()
+fn renderer_and_bindings_use_checked_js_entry_points() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for package in [
+        "moli-renderer-v8",
+        "moli-webapi",
+        "moli-webapi-declare",
+        "moli-webidl",
+    ] {
+        let source = root.join("..").join(package).join("src");
+        let direct = source_inventory(&source, count_direct_v8_calls);
+        assert!(
+            direct.is_empty(),
+            "use moli_v8_util::js in {package}: {direct:#?}"
+        );
+    }
+}
+
+#[test]
+fn renderer_checks_the_execution_owner_even_when_v8_clears_its_flag() {
+    let mut raw = renderer_source_inventory(|source| {
+        compact_source(source)
+            .matches(".is_execution_terminating(")
+            .count()
+    });
+    // Tests inspect the isolate directly to distinguish a reusable isolate
+    // from an interrupted Page that must still refuse further execution.
+    raw.retain(|path, _| !path.contains("tests/") && !path.ends_with("tests.rs"));
+    assert!(
+        raw.is_empty(),
+        "consult the owner through moli_v8_util::js instead of V8 alone: {raw:#?}"
     );
+}
+
+#[test]
+fn streams_leave_termination_policy_to_the_bindings() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for source in [
+        root.join("src/context_bootstrap/streams"),
+        root.join("../moli-webapi/src/streams"),
+    ] {
+        let direct = source_inventory(&source, count_stream_termination_checks);
+        assert!(
+            direct.is_empty(),
+            "propagate JS failures with ? and handle ordinary exceptions with js::catch: {direct:#?}"
+        );
+        // Only the shared invariant check may consult the owner before
+        // asserting a required internal value.
+        for (path, count) in source_inventory(&source, |text| {
+            compact_source(text).matches("js::check(").count()
+        }) {
+            assert_eq!((path.as_str(), count), ("adapter/utils.rs", 1));
+        }
+        let module = fs::read_to_string(source.with_extension("rs")).unwrap();
+        assert_eq!(count_stream_termination_checks(&module), 0);
+    }
+}
+
+fn count_stream_termination_checks(source: &str) -> usize {
+    let source = compact_source(source);
+    let production = source.split("#[cfg(test)]modtests{").next().unwrap();
+    [
+        "::Terminated",
+        ".is_execution_terminating(",
+        ".has_terminated(",
+        ".terminate_execution(",
+        ".cancel_terminate_execution(",
+        "worker_termination_requested(",
+        "js::is_stopping(",
+        "js::propagate_termination(",
+    ]
+    .iter()
+    .map(|needle| production.matches(needle).count())
+    .sum()
 }
 
 #[test]
@@ -272,17 +141,11 @@ fn script_and_module_execution_use_the_shared_entry_points() {
 }
 
 fn count_script_runs(source: &str) -> usize {
-    let source = compact_source(source);
-    source.matches(concat!(".run(", "scope")).count()
-        + source.matches(concat!(".run(&", "scope")).count()
-        + source.matches(concat!(".run(&mut", "scope")).count()
+    compact_source(source).matches("pending::run(").count()
 }
 
 fn count_module_evaluations(source: &str) -> usize {
-    let source = compact_source(source);
-    source.matches(concat!(".evaluate(", "scope")).count()
-        + source.matches(concat!(".evaluate(&", "scope")).count()
-        + source.matches(concat!(".evaluate(&mut", "scope")).count()
+    compact_source(source).matches("pending::evaluate(").count()
 }
 
 fn count_microtask_scopes(source: &str) -> usize {
@@ -357,36 +220,38 @@ fn count_raw_global_functions(source: &str) -> usize {
 
 fn count_direct_v8_calls(source: &str) -> usize {
     let source = compact_source(source);
-    source.matches(concat!(".call(", "scope")).count()
-        + source.matches(concat!(".call(&", "scope")).count()
-        + source.matches(concat!(".call(&mut", "scope")).count()
+    let checkpoints = source
+        .matches("scope.perform_microtask_checkpoint(")
+        .count();
+    checkpoints
+        + ["scope", "&scope", "&mutscope"]
+            .into_iter()
+            .map(|scope| {
+                // A single argument to new_instance is ObjectTemplate allocation.
+                let constructors = source.matches(&format!(".new_instance({scope},")).count();
+                // Rust also has unrelated resolve/reject methods. Match V8
+                // capability receivers, including e.g. finished_resolver.
+                let settlements = ["resolve", "reject"]
+                    .into_iter()
+                    .map(|method| {
+                        source
+                            .matches(&format!("resolver.{method}({scope},"))
+                            .count()
+                    })
+                    .sum::<usize>();
+                constructors
+                    + settlements
+                    + ["call", "then", "then2", "run", "evaluate"]
+                        .into_iter()
+                        .map(|method| source.matches(&format!(".{method}({scope}")).count())
+                        .sum::<usize>()
+            })
+            .sum::<usize>()
 }
 
 #[test]
-fn shared_webapi_callback_and_native_forwarding_inventory_is_frozen() {
+fn shared_webapi_uses_typed_function_roots() {
     let source_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../moli-webapi/src");
-    assert_eq!(
-        source_inventory(&source_root, count_direct_v8_calls),
-        BTreeMap::from([
-            // The typed synchronous callback adapter delegates relevant/incumbent
-            // context handling to the existing Web IDL callback kernel.
-            ("callbacks.rs".to_owned(), 1),
-            // Runtime-generated Highlight mapper; retains the native microtask policy.
-            ("highlights/iterators.rs".to_owned(), 1),
-            // The captured Highlight runtime initializer, formerly in the Renderer.
-            ("highlights.rs".to_owned(), 1),
-            // Streams' browser-owned read steps and algorithm calls moved with
-            // their state. Web IDL stream callbacks still enter through the
-            // embedder's typed callback executor.
-            ("streams/adapter/read_request.rs".to_owned(), 2),
-            ("streams/adapter/utils.rs".to_owned(), 4),
-            // WebAssembly compatibility forwards to captured V8 functions
-            // and chains the streaming algorithm's Promise steps.
-            ("webassembly.rs".to_owned(), 11),
-            // Captured native collection intrinsics, not author callback calls.
-            ("webidl_iterator.rs".to_owned(), 4),
-        ])
-    );
     assert!(
         source_inventory(&source_root, count_raw_global_functions).is_empty(),
         "shared bindings must use typed callback tracing rather than raw V8 roots"

@@ -50,7 +50,7 @@ impl ScriptVm {
                 let resolver = v8::Local::new(scope, request.resolver());
                 let root_module = v8::Local::new(scope, target.module());
                 let namespace = root_module.get_module_namespace();
-                let _ = resolver.resolve(scope, namespace);
+                let _ = moli_v8_util::js::pending::resolve(scope, resolver, namespace);
                 Ok(())
             })
             .map_err(|error: anyhow::Error| {
@@ -74,10 +74,10 @@ impl ScriptVm {
                     let exception = v8_string(scope, "failed to materialize WebAssembly source")
                         .map(|message| v8::Exception::type_error(scope, message))
                         .unwrap_or_else(|| v8::undefined(scope).into());
-                    let _ = resolver.reject(scope, exception);
+                    let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
                     return Ok(NativeDynamicModuleSourceImportResolution::Rejected);
                 };
-                let _ = resolver.resolve(scope, source.into());
+                let _ = moli_v8_util::js::pending::resolve(scope, resolver, source.into());
                 Ok(NativeDynamicModuleSourceImportResolution::Resolved)
             })
             .map_err(|error: anyhow::Error| {
@@ -107,7 +107,7 @@ impl ScriptVm {
                             .or_else(|| Some(v8::Exception::type_error(scope, message)))
                     })
                     .unwrap_or_else(|| v8::undefined(scope).into());
-                let _ = resolver.reject(scope, exception);
+                let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
                 Ok(())
             })
             .map_err(|error: anyhow::Error| {
@@ -128,7 +128,7 @@ impl ScriptVm {
                 let scope = &mut v8::ContextScope::new(scope, context);
                 let resolver = v8::Local::new(scope, request.resolver());
                 let reason = v8::Local::new(scope, reason);
-                let _ = resolver.reject(scope, reason);
+                let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
                 Ok(())
             })
             .map_err(|error: anyhow::Error| {

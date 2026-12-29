@@ -30,7 +30,7 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_factory_databases_callback<'
             "Failed to execute 'databases' on 'IDBFactory': access to the Indexed Database API is denied in this context.",
             "SecurityError",
         );
-        let _ = resolver.reject(scope, exception);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
         return;
     };
     let storage_scope = idb_factory_effective_storage_scope(scope, args.this(), owner);
@@ -88,14 +88,14 @@ pub(in crate::context_bootstrap::indexed_db) fn flush_databases_settle_task<'s>(
                         scope,
                         snapshot.iter().map(|info| (&info.name, info.version)),
                     );
-                    let _ = resolver.resolve(scope, array.into());
+                    let _ = moli_v8_util::js::pending::resolve(scope, resolver, array.into());
                     return;
                 }
                 Err(error) => request_error_object(scope, error),
             }
         }
     };
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }
 
 fn info_array<'s, 'a>(
