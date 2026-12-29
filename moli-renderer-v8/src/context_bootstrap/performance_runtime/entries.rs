@@ -120,9 +120,6 @@ pub(super) fn push_performance_entry<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    if super::install::is_window_performance(scope, performance) {
-        super::install::ensure_navigation_performance_entry(scope, performance);
-    }
     assign_queued_performance_entry_identity(scope, performance, entry);
     let entry_type = performance_entry_slot_string(scope, entry, PERFORMANCE_ENTRY_TYPE_SLOT)
         .unwrap_or_default();
@@ -148,7 +145,10 @@ pub(super) fn assign_queued_performance_entry_identity<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     performance: v8::Local<'s, v8::Object>,
     entry: v8::Local<'s, v8::Object>,
-) {
+) -> f64 {
+    if super::install::is_window_performance(scope, performance) {
+        super::install::ensure_navigation_performance_entry(scope, performance);
+    }
     ensure_performance_entry_id(scope, performance, entry);
     let navigation_id = get_private_value(scope, performance, PERFORMANCE_NAVIGATION_ENTRY_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
@@ -162,6 +162,7 @@ pub(super) fn assign_queued_performance_entry_identity<'s>(
         PERFORMANCE_ENTRY_NAVIGATION_ID_SLOT,
         navigation_id,
     );
+    navigation_id
 }
 
 fn ensure_performance_entry_id<'s>(
