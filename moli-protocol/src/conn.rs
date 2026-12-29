@@ -895,7 +895,7 @@ impl CdpInitialStoragePartition {
         id: String,
         fetch: &FetchConfig,
         debugger_enabled: bool,
-    ) -> BrowserContext {
+    ) -> Result<BrowserContext> {
         BrowserContext::new_with_storage_partition(
             id,
             self.handles.clone(),
@@ -1092,22 +1092,27 @@ impl StandaloneNavigationEngineSlot {
         self.engine.take()
     }
 
-    fn new_engine(&self) -> NavigationEngine {
-        let partition = self
-            .initial_partition
-            .new_ephemeral_partition()
-            .expect("initialize temporary navigation storage partition");
-        NavigationEngine::new_with_owned_partition(self.runtime_config(), partition)
+    fn new_engine(&self) -> Result<NavigationEngine> {
+        let partition = self.initial_partition.new_ephemeral_partition()?;
+        NavigationEngine::try_new_with_owned_partition(self.runtime_config(), partition)
     }
 
-    fn ensure(&self) -> &NavigationEngine {
-        self.engine.get_or_init(|| {
-            let engine = self.new_engine();
+    fn try_ensure(&self) -> Result<&NavigationEngine> {
+        if self.engine.get().is_none() {
+            let engine = self.new_engine()?;
             if let Some(sender) = self.renderer_publication_sender.as_ref() {
                 engine.set_renderer_output_transport_sender(sender.clone());
             }
-            engine
-        })
+            self.engine
+                .set(engine)
+                .expect("standalone engine slot was empty");
+        }
+        Ok(self.engine.get().expect("standalone engine initialized"))
+    }
+
+    fn ensure(&self) -> &NavigationEngine {
+        self.try_ensure()
+            .expect("initialize standalone navigation engine")
     }
 
     fn ensure_mut(&mut self) -> &mut NavigationEngine {
@@ -3154,7 +3159,18 @@ impl CdpConnection {
             };
         }
 
-        let replacement = self.standalone_navigation_engine.new_engine();
+        let replacement = match self.standalone_navigation_engine.new_engine() {
+            Ok(replacement) => replacement,
+            Err(error) => {
+                tracing::warn!("keeping idle navigation engine after reset failed: {error:#}");
+                return IdleNavigationEngineReleaseResult {
+                    reset: false,
+                    reason: "replacement-failed",
+                    loaded_browser_context_count,
+                    live_target_browser_context_count,
+                };
+            }
+        };
         self.replace_standalone_navigation_engine(replacement);
         IdleNavigationEngineReleaseResult {
             reset: true,
@@ -3182,7 +3198,13 @@ impl CdpConnection {
             .to_protocol_json()
     }
 
+    #[cfg(test)]
     pub(crate) fn new_browser_context(&self, id: String) -> BrowserContext {
+        self.try_new_browser_context(id)
+            .expect("initialize test browser context")
+    }
+
+    fn try_new_browser_context(&self, id: String) -> Result<BrowserContext> {
         let fetch = self.fetch_config_for_new_context(None, None, None);
         let mut browser_context = self.initial_storage_partition.new_default_browser_context(
             id,
@@ -3190,21 +3212,26 @@ impl CdpConnection {
             self.standalone_navigation_engine
                 .runtime_config()
                 .debugger_enabled(),
-        );
+        )?;
         self.initialize_browser_context_state(&mut browser_context);
-        browser_context
+        Ok(browser_context)
     }
 
-    pub(crate) fn ensure_browser_context_for_implicit_target_creation(&mut self) {
+    pub(crate) fn create_default_browser_context(&mut self, id: String) -> Result<()> {
+        let context = self.try_new_browser_context(id)?;
+        self.try_insert_browser_context(context)
+    }
+
+    pub(crate) fn ensure_browser_context_for_implicit_target_creation(&mut self) -> Result<()> {
         if self.browser_context.is_some() || !self.inactive_browser_contexts.is_empty() {
-            return;
+            return Ok(());
         }
         let browser_context_id = if self.default_target_lifecycle.is_placeholder() {
             self.default_browser_context_id().to_owned()
         } else {
             self.gen_bc_id()
         };
-        self.insert_browser_context(self.new_browser_context(browser_context_id));
+        self.create_default_browser_context(browser_context_id)
     }
 
     fn initialize_browser_context_state(&self, browser_context: &mut BrowserContext) {
@@ -3413,10 +3440,11 @@ impl CdpConnection {
 
     /// Crosses the default target's placeholder-to-live boundary when the
     /// requested operation genuinely needs a page owner.
-    pub(crate) fn ensure_default_target_live(&mut self, target_id: &str) {
+    pub(crate) fn ensure_default_target_live(&mut self, target_id: &str) -> Result<()> {
         if self.default_target_is_placeholder(target_id) {
-            self.install_default_browser_target();
+            self.try_install_default_browser_target()?;
         }
+        Ok(())
     }
 
     pub(crate) fn default_placeholder_is_logically_active(&self, target_id: &str) -> bool {
@@ -3920,18 +3948,26 @@ impl CdpConnection {
     }
 
     pub fn install_default_browser_target(&mut self) {
+        if let Err(error) = self.try_install_default_browser_target() {
+            tracing::warn!("deferring default browser target: {error:#}");
+            self.publish_default_browser_target();
+        }
+    }
+
+    fn try_install_default_browser_target(&mut self) -> Result<()> {
         if self.default_target_lifecycle.is_live() || self.default_target_lifecycle.is_closed() {
-            return;
+            return Ok(());
         }
 
         let was_placeholder = self.default_target_lifecycle.is_placeholder();
         let default_browser_context_id = self.default_browser_context_id().to_owned();
         let default_target_id = self.default_target_id().to_owned();
         if !self.has_browser_context_id(&default_browser_context_id) {
-            let mut browser_context = self.new_browser_context(default_browser_context_id.clone());
+            let mut browser_context =
+                self.try_new_browser_context(default_browser_context_id.clone())?;
             browser_context.set_active_target_id(default_target_id.clone());
             browser_context.begin_active_target_initial_empty_document("about:blank".to_owned());
-            self.insert_browser_context(browser_context);
+            self.try_insert_browser_context(browser_context)?;
         } else {
             let browser_context = self
                 .browser_context_by_id_mut(&default_browser_context_id)
@@ -3966,16 +4002,20 @@ impl CdpConnection {
         if !was_placeholder {
             self.notify_target_host_activated(&default_target_id);
         }
+        Ok(())
     }
 
     pub fn enable_default_target_on_auto_attach(&mut self) {
         self.install_default_target_on_auto_attach = true;
     }
 
-    pub(crate) fn install_default_browser_target_for_auto_attach_if_enabled(&mut self) {
+    pub(crate) fn install_default_browser_target_for_auto_attach_if_enabled(
+        &mut self,
+    ) -> Result<()> {
         if self.install_default_target_on_auto_attach {
-            self.install_default_browser_target();
+            self.try_install_default_browser_target()?;
         }
+        Ok(())
     }
 
     pub fn gen_target_id(&mut self) -> String {

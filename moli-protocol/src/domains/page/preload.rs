@@ -385,9 +385,7 @@ fn default_add_preload_command_route(
     conn: &mut CdpConnection,
 ) -> Result<CdpSessionRoute, DevToolsError> {
     if conn.browser_context.is_none() {
-        let browser_context =
-            conn.new_browser_context(conn.default_browser_context_id().to_owned());
-        conn.insert_browser_context(browser_context);
+        conn.create_default_browser_context(conn.default_browser_context_id().to_owned())?;
     }
     let browser_context = conn
         .browser_context

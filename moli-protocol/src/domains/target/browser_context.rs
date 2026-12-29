@@ -272,17 +272,15 @@ pub(super) fn execute_devtools_create_browser_context_command(
         ));
     }
 
-    let mut browser_context = conn
-        .new_ephemeral_browser_context_with_overrides(
-            id.clone(),
-            command.proxy_server,
-            normalize_proxy_bypass_list_for_loader(command.proxy_bypass_list.as_deref()),
-            command.accept_insecure_certs.map(|accept| !accept),
-        )
-        .map_err(|error| DevToolsError::new(DevToolsErrorKind::Internal, error))?;
+    let mut browser_context = conn.new_ephemeral_browser_context_with_overrides(
+        id.clone(),
+        command.proxy_server,
+        normalize_proxy_bypass_list_for_loader(command.proxy_bypass_list.as_deref()),
+        command.accept_insecure_certs.map(|accept| !accept),
+    )?;
     browser_context.proxy_autoconfig_url = command.proxy_autoconfig_url;
     browser_context.proxy_socks_version = command.proxy_socks_version;
-    conn.insert_browser_context(browser_context);
+    conn.try_insert_browser_context(browser_context)?;
     Ok(DevToolsCreateBrowserContextResult {
         browser_context_id: crate::automation::DevToolsBrowserContextId::from(id),
     })

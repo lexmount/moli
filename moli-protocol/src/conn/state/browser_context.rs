@@ -488,6 +488,7 @@ impl BrowserContext {
             &moli_fetch::FetchConfig::default(),
             false,
         )
+        .expect("initialize standalone browser context")
     }
 
     pub(crate) fn new_ephemeral(
@@ -502,13 +503,7 @@ impl BrowserContext {
         );
         partition.configure_http_cache(&mut fetch);
         let identity = BrowserContextStoragePartitionIdentity::ephemeral(&id);
-        Ok(Self::new_with_storage_partition_identity(
-            id,
-            partition,
-            identity,
-            &fetch,
-            debugger_enabled,
-        ))
+        Self::new_with_storage_partition_identity(id, partition, identity, &fetch, debugger_enabled)
     }
 
     pub(crate) fn new_with_storage_partition(
@@ -516,7 +511,7 @@ impl BrowserContext {
         partition: BrowserContextStoragePartitionHandles,
         fetch: &moli_fetch::FetchConfig,
         debugger_enabled: bool,
-    ) -> Self {
+    ) -> anyhow::Result<Self> {
         Self::new_with_storage_partition_identity(
             id,
             partition,
@@ -532,27 +527,27 @@ impl BrowserContext {
         identity: BrowserContextStoragePartitionIdentity,
         fetch: &moli_fetch::FetchConfig,
         debugger_enabled: bool,
-    ) -> Self {
+    ) -> anyhow::Result<Self> {
         // Use the partition's cookie store and cache from the start. Otherwise
         // the first navigation has to open a second transport before retiring this one.
-        let resources = moli_core::network::BrowserResourceRuntimeOwner::with_disk_pool(
+        let resources = moli_core::network::BrowserResourceRuntimeOwner::try_with_disk_pool(
             fetch,
             partition.cookie_store.clone(),
             partition.owner.disk_pool(),
-        );
+        )?;
         let renderer_runtime_owner =
             RendererBrowserContextRuntime::new_owned_with_service_worker_resource_store_and_browser_resource_runtime(
                 partition.owner.renderer_service_worker_storage(),
                 resources,
                 debugger_enabled,
             );
-        Self::with_renderer_context(
+        Ok(Self::with_renderer_context(
             id,
             partition,
             identity,
             fetch.http_cache_store().cloned(),
             RendererOwner::Standalone(renderer_runtime_owner),
-        )
+        ))
     }
 
     #[cfg(feature = "molio")]

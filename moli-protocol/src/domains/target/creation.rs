@@ -330,7 +330,7 @@ fn execute_devtools_create_target_command_in_window(
         restore_previously_active_browser_context(conn, restore_browser_context_id.as_deref());
         return Err(error);
     }
-    conn.ensure_browser_context_for_implicit_target_creation();
+    conn.ensure_browser_context_for_implicit_target_creation()?;
     if conn
         .browser_context
         .as_ref()
@@ -585,7 +585,7 @@ fn activate_browser_context_for_create_target(
         if wanted_id.as_str() == conn.default_browser_context_id()
             && !conn.has_browser_context_id(wanted_id.as_str())
         {
-            conn.insert_browser_context(conn.new_browser_context(wanted_id.as_str().to_owned()));
+            conn.create_default_browser_context(wanted_id.as_str().to_owned())?;
         }
         if conn.activate_browser_context_by_id(wanted_id.as_str()) {
             return Ok(());

@@ -138,7 +138,7 @@ pub(crate) fn prepare_target_activation_for_target(
     if conn.default_placeholder_is_logically_active(requested_target_id) {
         return Ok(None);
     }
-    conn.ensure_default_target_live(requested_target_id);
+    conn.ensure_default_target_live(requested_target_id)?;
     let target_id = conn
         .primary_page_target_id_for_tab_target_id(requested_target_id)
         .map(str::to_owned)
