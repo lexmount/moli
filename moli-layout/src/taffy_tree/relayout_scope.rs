@@ -499,7 +499,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         members: &HashSet<LayoutBoxId>,
     ) -> Option<Self> {
         let inputs = world.inline_numeric_reuse.as_ref()?.final_input(root)?;
-        let output = world.numeric_cache(root)?.get(&inputs)?;
+        let output = world.cached_numeric_layout(root, inputs)?;
         if !can_replay_in_flow(inputs) || !output.oof_candidates.is_empty() {
             return None;
         }

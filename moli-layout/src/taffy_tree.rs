@@ -1691,7 +1691,7 @@ where
             viewport.cache.get(inputs)
         } else {
             let id = LayoutBoxId::from_taffy(node_id);
-            let cached = self.numeric_cache(id).and_then(|cache| cache.get(inputs));
+            let cached = self.cached_numeric_layout(id, *inputs);
             if inputs.run_mode == RunMode::PerformLayout && cached.is_some() {
                 self.note_retained_cache_access(id, true);
             }
@@ -1716,7 +1716,8 @@ where
                 self.record_numeric_layout_touch(id, crate::world::NumericWrite::Cache);
                 relayout_scope::observe_boundary_layout(self, id, inputs, &output);
             }
-            self.numeric_cache_mut(id).store(inputs, output);
+            let key = self.numeric_cache_key(id, *inputs);
+            self.numeric_cache_mut(id).store(&key, output);
         }
     }
 
@@ -1781,12 +1782,22 @@ fn block_ignores_parent_width<N: Copy + Debug + Eq + Hash>(
     id: LayoutBoxId,
 ) -> bool {
     let item = &world.boxes[id];
-    if item.kind != LayoutBoxKind::PrincipalBlock
-        || item.inline_formatting_context
+    if item.inline_formatting_context
         || item.is_replaced()
         || item.style.has_deferred_intrinsic_sizing()
         || !item.style.uses_horizontal_writing_mode()
-        || !item.style.overflow_is_visible_along_both_axes()
+        || item.style.is_out_of_flow()
+        || item.style.is_floated()
+        || !matches!(
+            item.kind,
+            LayoutBoxKind::PrincipalBlock
+                | LayoutBoxKind::PrincipalFlowRoot
+                | LayoutBoxKind::PrincipalFlex
+                | LayoutBoxKind::PrincipalGrid
+        )
+        || !item
+            .layout_parent
+            .is_some_and(|parent| original_parent_uses_block_layout(world, parent))
     {
         return false;
     }
@@ -1849,19 +1860,35 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
                 measured_sizes,
             );
         }
-        // The parent still positions the block (including auto margins).
-        // Only its final size and local overflow can be shared across widths.
-        let mut cache_inputs = inputs;
-        if block_context.is_some()
-            && inputs.parent_writing_mode.is_horizontal()
-            && inputs.known_dimensions.width.is_some()
-            && block_ignores_parent_width(self, LayoutBoxId::from_taffy(node_id))
-        {
-            cache_inputs.parent_size.width = None;
-        }
-        compute_cached_layout(self, node_id, cache_inputs, |world, node_id, _| {
+        compute_cached_layout(self, node_id, inputs, |world, node_id, inputs| {
             world.compute_child_layout_uncached(node_id, inputs, block_context, None)
         })
+    }
+
+    fn cached_numeric_layout(
+        &mut self,
+        id: LayoutBoxId,
+        inputs: LayoutInput,
+    ) -> Option<LayoutOutput> {
+        // A discarded box or a first visit has no slot. Check this before
+        // consulting the box's style or its layout parent.
+        let slot = self.numeric_cache_index(id)?;
+        let key = self.numeric_cache_key(id, inputs);
+        self.box_caches.get_mut(slot)?.get(&key)
+    }
+
+    // A block parent positions both ordinary blocks and independent formatting
+    // contexts. Normalize only Taffy's final cache key so sizing, layout and
+    // relayout boundary snapshots all receive the original constraints.
+    fn numeric_cache_key(&self, id: LayoutBoxId, mut inputs: LayoutInput) -> LayoutInput {
+        if inputs.run_mode == RunMode::PerformLayout
+            && inputs.parent_writing_mode.is_horizontal()
+            && inputs.known_dimensions.width.is_some()
+            && block_ignores_parent_width(self, id)
+        {
+            inputs.parent_size.width = None;
+        }
+        inputs
     }
 }
 
