@@ -973,6 +973,60 @@ host.onclick = () => events.push(
 
 #[cfg(feature = "devtools")]
 #[test]
+fn select_picker_opens_after_uncanceled_label_activation() {
+    let mut vm = new_rendered_test_vm(
+        "https://select-label.test/",
+        r#"<!doctype html><body style="margin:0">
+          <label for="menu"><span style="display:block;width:100px;height:40px">Name</span></label>
+          <select id="menu"><option>one<option>two</select><button>Other</button>"#,
+    );
+    vm.eval(
+        r#"
+        const label = document.querySelector('label');
+        const menu = label.control;
+        const other = document.querySelector('button');
+        const opened = () => menu.matches(':open');
+        const clicks = [];
+        menu.addEventListener('click', () => clicks.push(opened()));
+        label.click();
+    "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("opened()").unwrap(), "false");
+    for (setup, expected) in [
+        ("label.onclick = e => e.preventDefault()", "false"),
+        (
+            "label.onclick = null; menu.onclick = e => e.preventDefault()",
+            "false",
+        ),
+        ("menu.onclick = () => other.focus()", "false"),
+        ("menu.onclick = () => menu.disabled = true", "false"),
+        (
+            "menu.onclick = null; menu.disabled = false; menu.size = 3",
+            "false",
+        ),
+        ("menu.size = 1", "true"),
+        (
+            "menu.blur(); label.removeAttribute('for'); label.append(menu); menu.multiple = true",
+            "true",
+        ),
+    ] {
+        vm.eval(setup).unwrap();
+        for event in ["mousedown", "mouseup"] {
+            vm.dispatch_mouse_event_at_point(25.0, 20.0, event, 0, None, 0.0, 0.0)
+                .unwrap();
+        }
+        assert_eq!(vm.eval("opened()").unwrap(), expected, "{setup}");
+    }
+    assert_eq!(
+        vm.eval("clicks.length === 7 && clicks.every(open => !open)")
+            .unwrap(),
+        "true"
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn select_picker_opens_on_uncanceled_primary_press_and_dismisses_outside() {
     let mut vm = new_rendered_test_vm(
         "https://select-press.test/",

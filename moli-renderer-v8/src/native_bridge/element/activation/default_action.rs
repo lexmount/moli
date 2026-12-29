@@ -1337,6 +1337,14 @@ fn perform_click_default_action(
                     source,
                     ClickFocusBehavior::Apply,
                 );
+                // A label forwards a click without a press on the control.
+                // Its listeners may cancel activation or move focus away.
+                if source.is_trusted() && outcome.handled {
+                    let runtime = unsafe { &mut *runtime_ptr };
+                    if runtime.active_element_handle() == Some(control) {
+                        runtime.show_select_picker(control);
+                    }
+                }
                 return (outcome.pending_download, outcome.pending_file_chooser);
             }
             ClickAction::Element(handle) => {
