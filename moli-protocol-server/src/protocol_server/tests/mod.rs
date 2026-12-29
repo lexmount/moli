@@ -583,11 +583,12 @@ async fn spawn_delayed_download_fixture_server(
     (addr, server)
 }
 
-async fn spawn_plain_attachment_fixture_server(
+async fn spawn_plain_download_fixture_server(
     body: &'static str,
     delay: Duration,
     frame_depth: usize,
     body_gate: Option<Arc<tokio::sync::Notify>>,
+    inline_mime: Option<&'static str>,
 ) -> (
     std::net::SocketAddr,
     tokio::task::JoinHandle<()>,
@@ -599,6 +600,10 @@ async fn spawn_plain_attachment_fixture_server(
     let addr = listener
         .local_addr()
         .expect("delayed plain attachment fixture server addr");
+    let (mime, disposition) = match inline_mime {
+        Some(mime) => (mime, r#"inline; filename="saved.txt""#),
+        None => ("text/plain", r#"attachment; filename="saved.txt""#),
+    };
     let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let request_counter = requests.clone();
     let server = tokio::spawn(async move {
@@ -647,13 +652,7 @@ async fn spawn_plain_attachment_fixture_server(
                         counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         sleep(delay).await;
                         (
-                            [
-                                (axum::http::header::CONTENT_TYPE.as_str(), "text/plain"),
-                                (
-                                    axum::http::header::CONTENT_DISPOSITION.as_str(),
-                                    "attachment; filename=\"saved.txt\"",
-                                ),
-                            ],
+                            [("content-type", mime), ("content-disposition", disposition)],
                             axum::body::Body::from_stream(futures_util::stream::once(async move {
                                 if let Some(gate) = gate {
                                     gate.notified().await;
