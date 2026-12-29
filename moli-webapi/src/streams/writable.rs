@@ -144,7 +144,7 @@ fn transform_stream_writable_getter_callback<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TransformStream, enumerable)]
+#[webapi(interface = web_api_interfaces::TransformStream, enumerable, signature)]
 struct TransformStreamPrototypeAttributesDeclaration {
     #[webapi(accessor_property, resolved_getter = transform_stream_readable_getter_callback)]
     readable: (),

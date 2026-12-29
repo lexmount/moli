@@ -7,7 +7,7 @@ use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl as webidl;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMStringList, enumerable)]
+#[webapi(interface = web_api_interfaces::DOMStringList, enumerable, signature)]
 struct DomStringListPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = dom_string_list_length_getter)]
     length: (),
@@ -47,26 +47,32 @@ pub fn new_dom_string_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     values: v8::Local<'s, v8::Array>,
 ) -> v8::Local<'s, v8::Object> {
-    let template = moli_webapi_declare::web_api_object_template(scope, 1);
+    web_api_interfaces::DOMStringList::DESCRIPTOR
+        .bind_indexed(
+            scope,
+            DomStringListObjectDeclaration::new(values),
+            install_indexed,
+        )
+        .expect("IDB DOMStringList declaration should bind")
+}
+
+fn install_indexed(template: v8::Local<'_, v8::ObjectTemplate>) {
     template.set_indexed_property_handler(
         readonly_index_handler().definer(dom_string_list_indexed_definer),
     );
-    let object = template
-        .new_instance(scope)
-        .expect("IDB DOMStringList object template should instantiate");
-    DomStringListObjectDeclaration::new(values)
-        .bind_into(scope, object)
-        .expect("IDB DOMStringList declaration should bind");
-    object
 }
 
 pub fn install_dom_string_list_template_bindings<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
-    prototype: v8::Local<'s, v8::ObjectTemplate>,
+    template: v8::Local<'s, v8::FunctionTemplate>,
     interface_name: &str,
 ) {
     if interface_name == "DOMStringList" {
-        DomStringListPrototypeDeclaration::initialize_prototype_template(scope, prototype);
+        DomStringListPrototypeDeclaration::initialize_prototype_template(
+            scope,
+            template.prototype_template(scope),
+        );
+        install_indexed(template.instance_template(scope));
     }
 }
 

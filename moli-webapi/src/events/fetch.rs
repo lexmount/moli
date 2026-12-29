@@ -136,6 +136,7 @@ pub fn fetch_event_attribute_getter<'s>(
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::FetchEvent,
+    signature,
     readonly_prototype
 )]
 struct FetchEventValueTemplateDeclaration {

@@ -14,6 +14,22 @@
   }
 
   const cases = {
+    unitRead: workload(
+      () => Array.from({length: 128}, (_, i) => CSS.px(i)),
+      values => {
+        let sum = 0;
+        for (let i = 0; i < count; ++i) sum += values[i & 127].value;
+        if (sum !== count * 63.5) throw Error('CSSUnitValue.value');
+        return sum;
+      }, 'reads'),
+    strategyRead: workload(
+      () => Array.from({length: 128}, (_, i) => new CountQueuingStrategy({highWaterMark: i})),
+      values => {
+        let sum = 0;
+        for (let i = 0; i < count; ++i) sum += values[i & 127].highWaterMark;
+        if (sum !== count * 63.5) throw Error('CountQueuingStrategy.highWaterMark');
+        return sum;
+      }, 'reads'),
     pointRead: workload(points, values => {
       let sum = 0;
       for (let i = 0; i < count; ++i) sum += values[i & 127].x;

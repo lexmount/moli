@@ -104,9 +104,7 @@ struct ServiceWorkerLifecycleEventDeclaration<'scope> {
 }
 
 #[derive(WebApiObject)]
-#[webapi(
-    interface = web_api_interfaces::FetchEvent,
-    prototype = "Object",)]
+#[webapi(interface = web_api_interfaces::FetchEvent)]
 struct ServiceWorkerFetchEventDeclaration<'scope> {
     #[webapi(data_property, enumerable)]
     r#type: v8::Local<'scope, v8::String>,
@@ -1237,26 +1235,23 @@ fn new_service_worker_fetch_event<'s>(
         .resulting_client_id
         .map(service_worker_exposed_client_id)
         .unwrap_or_default();
-    let object = ServiceWorkerFetchEventDeclaration {
+    let fields = ServiceWorkerFetchEventDeclaration {
         r#type: v8::String::new(scope, "fetch").unwrap(),
         default_prevented: false,
         is_reload: event.request.is_reload,
         prevent_default: (),
         wait_until: (),
         respond_with: (),
-    }
-    .bind(scope)
-    .expect("service worker fetch event declaration should bind");
-    super::super::global_scope::initialize_native_fetch_event(
+    };
+    super::super::global_scope::new_native_fetch_event(
         scope,
-        object,
+        fields,
         request,
         handled,
         preload_response,
         &client_id,
         &resulting_client_id,
-    );
-    object
+    )
 }
 
 fn new_service_worker_preload_response_promise<'s>(

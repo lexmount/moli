@@ -74,7 +74,7 @@ struct ReadableStreamDefaultControllerPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ReadableByteStreamController, enumerable)]
+#[webapi(interface = web_api_interfaces::ReadableByteStreamController, enumerable, signature)]
 struct ReadableByteStreamControllerPrototypeDeclaration {
     #[webapi(method, length = 1, resolved_callback = readable_stream_controller_enqueue_callback)]
     enqueue: (),

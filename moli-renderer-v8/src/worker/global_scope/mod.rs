@@ -155,8 +155,8 @@ pub(super) use extendable_events::{
     PendingServiceWorkerPushEvent, PendingServiceWorkerSyncEvent, ServiceWorkerResponsePipe,
     ServiceWorkerResponseStream,
 };
-pub(in crate::worker) use fetch_events::initialize_native_fetch_event;
 use fetch_events::install_service_worker_fetch_event_constructor;
+pub(in crate::worker) use fetch_events::new_native_fetch_event;
 pub(super) use import_scripts::{
     WORKER_EXCEPTION_COLUMN_SLOT, WORKER_EXCEPTION_LINE_SLOT, WORKER_EXCEPTION_SOURCE_SLOT,
 };

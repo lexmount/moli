@@ -65,7 +65,8 @@ uv run python scripts/dom-oilpan/run.py --groups signatures \
   --trials 16 --warmups 4 --samples 8 --out results/signatures
 ```
 
-Each probe creates 128 receivers before the timer starts. Compare a direct
+Each probe creates 128 receivers before the timer starts. Compare reads of
+`CSSUnitValue.value` and `CountQueuingStrategy.highWaterMark`, a direct
 `DOMPoint.x` read and write, the getter from `DOMPointReadOnly` borrowed
 by a `DOMPoint`, and `URLSearchParams.has()`. Each loop does 262,144
 operations. Writes also check the final value of every point. Cases ending
