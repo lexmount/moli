@@ -43,7 +43,7 @@ mod oof;
 mod quirks;
 pub(crate) mod relayout_scope;
 mod subgrid;
-use measurement::ContainerTree;
+use measurement::FullMeasurementTree;
 pub(crate) use measurement::{CompleteMeasureCache, MeasuredSizes};
 pub(crate) use oof::InlineContainingEdges;
 
@@ -2184,20 +2184,24 @@ where
             return self.layout_grid(id, inputs, full_measurement, measured_sizes);
         }
 
-        // Pseudo elements retain their own box kind. Dispatch by computed
-        // display so they use the same algorithm as principal boxes.
-        if display.is_flex_container() {
-            return ContainerTree::layout_items(self, id, inputs, full_measurement, measured_sizes);
-        }
         if full_measurement && !kind.is_table_wrapper() {
-            let mut tree = ContainerTree::new(self, measured_sizes);
+            let mut tree = FullMeasurementTree::new(self, measured_sizes);
             let full_inputs = LayoutInput {
                 run_mode: RunMode::PerformLayout,
                 ..inputs
             };
-            return compute_block_layout(&mut tree, node_id, full_inputs, block_context);
+            return if display.is_flex_container() {
+                compute_flexbox_layout(&mut tree, node_id, full_inputs)
+            } else {
+                compute_block_layout(&mut tree, node_id, full_inputs, block_context)
+            };
         }
 
+        // Pseudo elements retain their own box kind. Dispatch by computed
+        // display so they use the same algorithm as principal boxes.
+        if display.is_flex_container() {
+            return compute_flexbox_layout(self, node_id, inputs);
+        }
         if kind.is_table_wrapper() {
             // Isolate temporary cell styles and percentage height bases.
             let outer_measurements = self.complete_measurements.take();
@@ -2531,31 +2535,32 @@ where
             };
             output.block_content_end =
                 Some(measurement.alignment_block_size + block_start + block_offset);
-            if text_mode.is_horizontal() {
-                output.scrollable_overflow_rect.bottom =
-                    output.scrollable_overflow_rect.bottom.max(
-                        measurement.scrollable_block_size
-                            + padding.vertical_axis_sum()
-                            + block_offset.max(0.0),
-                    );
-                output.baselines.first = measurement.first_baseline.map(|y| y + inset.top);
-                output.baselines.last = measurement.last_baseline.map(|y| y + inset.top);
+            let block_padding = padding.sum_axes().get_abs(text_mode.block_axis());
+            let overflow_end = if text_mode.is_horizontal() {
+                &mut output.scrollable_overflow_rect.bottom
             } else {
-                output.scrollable_overflow_rect.right = output.scrollable_overflow_rect.right.max(
-                    measurement.scrollable_block_size
-                        + padding.horizontal_axis_sum()
-                        + block_offset.max(0.0),
-                );
-                let physical_x = |block: f32| {
-                    if text_mode.is_block_flow_reversed() {
-                        inset.left + content_size.width - block
-                    } else {
-                        inset.left + block
-                    }
-                };
-                output.horizontal_baselines.first = measurement.first_baseline.map(physical_x);
-                output.horizontal_baselines.last = measurement.last_baseline.map(physical_x);
-            }
+                &mut output.scrollable_overflow_rect.right
+            };
+            *overflow_end = overflow_end
+                .max(measurement.scrollable_block_size + block_padding + block_offset.max(0.0));
+
+            // Inline measurement counts from block-start. Taffy stores the
+            // physical offset from the left or top border, before positioning.
+            let physical = |block: f32| {
+                if text_mode.is_block_flow_reversed() {
+                    inset.left + content_size.width - block
+                } else {
+                    block_start + block
+                }
+            };
+            output.set_line_baselines(
+                text_mode,
+                style.contain(),
+                taffy::Baselines {
+                    first: measurement.first_baseline.map(physical),
+                    last: measurement.last_baseline.map(physical),
+                },
+            );
             if measurement.has_non_phantom_line {
                 output.margins_can_collapse_through = false;
             }
@@ -3525,11 +3530,7 @@ impl AtomicMeasurement {
         kind: Option<AtomicInlineBaseline>,
         block_size: f32,
     ) -> Option<f32> {
-        let baselines = if mode.is_horizontal() {
-            self.output.baselines
-        } else {
-            self.output.horizontal_baselines
-        };
+        let baselines = self.output.line_baselines(mode);
         let offset = match kind {
             Some(AtomicInlineBaseline::First) => baselines.first,
             Some(AtomicInlineBaseline::Last) => baselines.last,

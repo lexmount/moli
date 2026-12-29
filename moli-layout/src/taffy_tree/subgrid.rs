@@ -148,7 +148,7 @@ impl GridProbe {
         inputs: LayoutInput,
     ) -> Option<Placement> {
         compute_grid_layout(
-            &mut ContainerTree::for_grid(world, self),
+            &mut FullMeasurementTree::for_grid(world, self),
             NodeId::new(0),
             LayoutInput {
                 run_mode: RunMode::PerformLayout,
@@ -573,7 +573,18 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
         sizes: Option<&mut MeasuredSizes>,
     ) -> LayoutOutput {
         let layout = |world: &mut Self| {
-            ContainerTree::layout_items(world, id, inputs, full_measurement, sizes)
+            if full_measurement {
+                compute_grid_layout(
+                    &mut FullMeasurementTree::new(world, sizes),
+                    id.to_taffy(),
+                    LayoutInput {
+                        run_mode: RunMode::PerformLayout,
+                        ..inputs
+                    },
+                )
+            } else {
+                compute_grid_layout(world, id.to_taffy(), inputs)
+            }
         };
         let root = &self.boxes[id];
         let inherited = root.style.numeric().inherited_axes();
