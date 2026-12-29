@@ -8,7 +8,6 @@ use std::{fmt::Debug, hash::Hash, time::Instant};
 use taffy::{
     CoreStyle, ExpandedDimension, Layout, LayoutInput, LayoutOutput, LayoutPartialTree,
     OofCandidate, OofPositioningArea, Point, RoundTree, SizingMode, SizingPurpose,
-    round_layout_with_origin,
 };
 
 use crate::{
@@ -17,11 +16,11 @@ use crate::{
     world::LayoutBoxes,
 };
 
+use super::rounding::round_subtree;
 use super::{
     DocumentLayoutMode, NumericTree, PositionedStaticSource, original_parent_uses_block_layout,
     rebuild_numeric_tree,
 };
-use crate::LAYOUT_SUBPIXELS_PER_CSS_PIXEL;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BoundaryKind {
@@ -894,29 +893,6 @@ fn restore_outside_static_positions<N: Copy + Debug + Eq + Hash>(
         }
     }
     placeholders.is_empty()
-}
-
-fn round_subtree<N: Copy + Debug + Eq + Hash>(world: &mut LayoutWorld<N>, root: LayoutBoxId) {
-    let mut ancestors = Vec::new();
-    let mut parent = world.boxes[root].layout_parent;
-    while let Some(id) = parent {
-        let item = &world.boxes[id];
-        ancestors.push(item.unrounded_layout.location);
-        parent = item.layout_parent;
-    }
-    let origin = ancestors.into_iter().rev().fold(
-        world.viewport_layout.unrounded_layout.location,
-        |origin, location| Point {
-            x: origin.x + location.x,
-            y: origin.y + location.y,
-        },
-    );
-    round_layout_with_origin(
-        world,
-        root.to_taffy(),
-        origin,
-        LAYOUT_SUBPIXELS_PER_CSS_PIXEL,
-    );
 }
 
 fn same_in_flow_layout<N: Copy + Debug + Eq + Hash>(

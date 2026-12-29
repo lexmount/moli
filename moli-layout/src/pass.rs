@@ -1211,7 +1211,7 @@ where
             compute_screen_layout(
                 world,
                 prepared.request.viewport,
-                true,
+                GeometryReuse::Reconnected,
                 &invalidated,
                 output.as_deref_mut(),
             )?
@@ -1305,7 +1305,13 @@ where
         let (metrics, overflow) = compute_screen_layout(
             world,
             request.viewport,
-            reuse_numeric_layout,
+            if !reuse_numeric_layout {
+                GeometryReuse::Fresh
+            } else if scoped {
+                GeometryReuse::Reconnected
+            } else {
+                GeometryReuse::Stable
+            },
             &invalidated,
             scoped_output.as_deref_mut(),
         )?;
@@ -1581,10 +1587,18 @@ where
     Ok((metrics, Some(Box::new(breaks))))
 }
 
+// Inline edits can relink numeric children. A rejected subtree trial
+// may also have overwritten intermediate positions before tracking begins.
+enum GeometryReuse {
+    Fresh,
+    Reconnected,
+    Stable,
+}
+
 fn compute_screen_layout<N>(
     world: &mut LayoutWorld<N>,
     viewport: PaintViewport,
-    reuse_numeric_layout: bool,
+    reuse: GeometryReuse,
     invalidated: &[crate::LayoutBoxId],
     scoped_output: Option<&mut ScopedOutput>,
 ) -> Result<(NumericLayoutMetrics, Option<LayoutResults>), LayoutError>
@@ -1592,6 +1606,7 @@ where
     N: Copy + std::fmt::Debug + Eq + Hash,
 {
     let started = Instant::now();
+    let reuse_numeric_layout = !matches!(reuse, GeometryReuse::Fresh);
     let prepared = crate::taffy_tree::prepare_world_layout(world, viewport, reuse_numeric_layout)?;
     if reuse_numeric_layout {
         world.track_retained_cache_reads();
@@ -1602,7 +1617,11 @@ where
     if overflow.is_some() {
         world.begin_numeric_layout_tracking();
     }
-    compute_full_numeric_layout(world, viewport);
+    crate::taffy_tree::compute_document_numeric_layout(
+        world,
+        viewport,
+        prepared.reused_tree && matches!(reuse, GeometryReuse::Stable),
+    );
 
     let mut metrics = NumericLayoutMetrics {
         pass_count: 1,

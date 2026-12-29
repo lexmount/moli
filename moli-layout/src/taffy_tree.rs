@@ -40,6 +40,7 @@ mod measurement;
 mod oof;
 mod quirks;
 pub(crate) mod relayout_scope;
+mod rounding;
 mod subgrid;
 use measurement::FullMeasurementTree;
 pub(crate) use measurement::{CompleteMeasureCache, MeasuredSizes};
@@ -392,8 +393,16 @@ pub(crate) fn compute_full_numeric_layout<N: Copy + Debug + Eq + Hash>(
     world: &mut LayoutWorld<N>,
     viewport: PaintViewport,
 ) {
+    compute_document_numeric_layout(world, viewport, false);
+}
+
+pub(crate) fn compute_document_numeric_layout<N: Copy + Debug + Eq + Hash>(
+    world: &mut LayoutWorld<N>,
+    viewport: PaintViewport,
+    stable_graph: bool,
+) {
     compute_numeric_layout(world, viewport);
-    finish_numeric_layout(world);
+    finish_numeric_layout(world, stable_graph);
 }
 
 fn compute_numeric_layout<N: Copy + Debug + Eq + Hash>(
@@ -428,7 +437,10 @@ fn compute_numeric_layout<N: Copy + Debug + Eq + Hash>(
     }
 }
 
-fn finish_numeric_layout<N: Copy + Debug + Eq + Hash>(world: &mut LayoutWorld<N>) {
+fn finish_numeric_layout<N: Copy + Debug + Eq + Hash>(
+    world: &mut LayoutWorld<N>,
+    stable_graph: bool,
+) {
     // These owners belong to the numeric graph. The finishing passes need
     // mutable access to the world while they lay out their detached children.
     let tree = world.numeric_tree.as_mut().expect("prepared numeric tree");
@@ -436,19 +448,7 @@ fn finish_numeric_layout<N: Copy + Debug + Eq + Hash>(world: &mut LayoutWorld<N>
     let markers = std::mem::take(&mut tree.outside_list_markers);
     finish_form_control_contents(world, &controls);
     finish_outside_list_markers(world, &markers);
-    let root = world.viewport_taffy_node();
-    round_layout_to_css_subpixels(world, root);
-    if world.fixed_viewport_layout.is_some() {
-        let fixed_root = world.fixed_viewport_taffy_node();
-        round_layout_to_css_subpixels(world, fixed_root);
-    }
-    // Outside markers deliberately are not numeric children of the list item,
-    // otherwise Taffy would allocate them a normal-flow row. Round each
-    // detached numeric root explicitly so paint consumes the geometry written
-    // by `finish_outside_list_markers` rather than its zeroed final layout.
-    for &marker in &markers {
-        round_layout_to_css_subpixels(world, marker.to_taffy());
-    }
+    rounding::round_document(world, &markers, stable_graph);
     let tree = world.numeric_tree.as_mut().expect("prepared numeric tree");
     tree.control_contents = controls;
     tree.outside_list_markers = markers;
@@ -1411,8 +1411,14 @@ where
             viewport.unrounded_layout = *layout;
         } else {
             let id = LayoutBoxId::from_taffy(node_id);
-            if self.boxes[id].unrounded_layout != *layout {
-                self.record_numeric_layout_touch(id, crate::world::NumericWrite::Unrounded);
+            let previous = &self.boxes[id].unrounded_layout;
+            if previous != layout {
+                let reason = if previous.location == layout.location {
+                    crate::world::NumericWrite::Unrounded
+                } else {
+                    crate::world::NumericWrite::Moved
+                };
+                self.record_numeric_layout_touch(id, reason);
             }
             self.boxes[id].unrounded_layout = *layout;
         }
@@ -1844,6 +1850,10 @@ where
             return;
         }
         let id = LayoutBoxId::from_taffy(node_id);
+        #[cfg(test)]
+        {
+            self.rounded_boxes.push(id);
+        }
         let old = self.boxes[id].final_layout;
         if old != *layout {
             self.record_numeric_layout_touch(id, crate::world::NumericWrite::Final);
@@ -3292,7 +3302,7 @@ where
         let margin = style
             .margin()
             .resolve_or_zero(percentage_basis, resolve_stylo_calc_value);
-        self.boxes[child].unrounded_layout = Layout {
+        let layout = Layout {
             order: u32::try_from(order).unwrap_or(u32::MAX),
             location,
             size: output.size,
@@ -3302,6 +3312,7 @@ where
             padding,
             margin,
         };
+        self.set_unrounded_layout(child.to_taffy(), &layout);
     }
 }
 
