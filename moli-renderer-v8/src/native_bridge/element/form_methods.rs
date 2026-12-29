@@ -25,6 +25,13 @@ struct HtmlFormElementTemplateMethodsDeclaration {
 #[webapi(interface = web_api_interfaces::HTMLFormElement, enumerable)]
 struct HtmlFormElementPrototypeAccessorsDeclaration {
     #[webapi(
+        accessor_property = "windowFeatures",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::FormWindowFeatures
+    )]
+    window_features: (),
+    #[webapi(
         accessor_property,
         getter = form_action_getter_function,
         setter = form_action_setter_function
