@@ -5295,6 +5295,558 @@ fn split_inline_wrapper_ignores_relative_and_sticky_child_offsets() {
 }
 
 #[test]
+fn split_inline_wrapper_preserves_resolved_height_definiteness_for_relative_percentage_offsets() {
+    let source = Source(vec![
+        Node::html_element("root", "html", vec![1]),
+        Node::html_element("body", "body", vec![2, 13, 19, 26, 32]),
+        // 2: row flex container (height: 200px, default align-items: stretch)
+        //    with two stretched auto-height flex items (top: 50% and bottom: 50%)
+        Node::element("flex-stretch", vec![3, 8]),
+        Node::element("flex-item-top", vec![4]),
+        Node::html_element("flex-top-a", "a", vec![5, 6, 7]),
+        Node::text("flex-top-before", "before"),
+        Node::element("flex-top-div", vec![]),
+        Node::text("flex-top-after", "after"),
+        Node::element("flex-item-bottom", vec![9]),
+        Node::html_element("flex-bottom-a", "a", vec![10, 11, 12]),
+        Node::text("flex-bottom-before", "before"),
+        Node::element("flex-bottom-div", vec![]),
+        Node::text("flex-bottom-after", "after"),
+        // 13: grid container (grid-template-rows: 200px) with stretched auto-height grid item
+        Node::element("grid-stretch", vec![14]),
+        Node::element("grid-item", vec![15]),
+        Node::html_element("grid-a", "a", vec![16, 17, 18]),
+        Node::text("grid-before", "before"),
+        Node::element("grid-div", vec![]),
+        Node::text("grid-after", "after"),
+        // 19: row flex container (height: 200px) -> stretched auto-height flex item
+        //     -> nested height: 100% block -> split inline with top: 50%
+        Node::element("flex-nested", vec![20]),
+        Node::element("flex-nested-item", vec![21]),
+        Node::element("flex-nested-pct", vec![22]),
+        Node::html_element("flex-nested-a", "a", vec![23, 24, 25]),
+        Node::text("flex-nested-before", "before"),
+        Node::element("flex-nested-div", vec![]),
+        Node::text("flex-nested-after", "after"),
+        // 26: negative control #1 — unstretched auto-height flex item (align-items: flex-start)
+        Node::element("flex-unstretched", vec![27]),
+        Node::element("flex-unstretched-item", vec![28]),
+        Node::html_element("flex-unstretched-a", "a", vec![29, 30, 31]),
+        Node::text("flex-unstretched-before", "before"),
+        Node::element("flex-unstretched-div", vec![]),
+        Node::text("flex-unstretched-after", "after"),
+        // 32: negative control #2 — ordinary auto-height block with top: 50%
+        Node::element("auto-block", vec![33]),
+        Node::html_element("auto-block-a", "a", vec![34, 35, 36]),
+        Node::text("auto-block-before", "before"),
+        Node::element("auto-block-div", vec![]),
+        Node::text("auto-block-after", "after"),
+    ]);
+
+    let rel_top_50 = || {
+        resolved(
+            LayoutDisplay::Block,
+            Style {
+                size: Size {
+                    width: length(120.0),
+                    height: length(20.0),
+                },
+                inset: Rect {
+                    top: percent(0.5),
+                    ..Rect::auto()
+                },
+                ..Style::default()
+            },
+        )
+        .with_position(LayoutPosition::Relative)
+    };
+    let rel_bottom_50 = || {
+        resolved(
+            LayoutDisplay::Block,
+            Style {
+                size: Size {
+                    width: length(120.0),
+                    height: length(20.0),
+                },
+                inset: Rect {
+                    bottom: percent(0.5),
+                    ..Rect::auto()
+                },
+                ..Style::default()
+            },
+        )
+        .with_position(LayoutPosition::Relative)
+    };
+
+    let mut styles = Styles(HashMap::from([
+        (
+            0,
+            resolved(
+                LayoutDisplay::Block,
+                Style {
+                    size: Size {
+                        width: length(800.0),
+                        height: Dimension::auto(),
+                    },
+                    ..Style::default()
+                },
+            ),
+        ),
+        (
+            1,
+            resolved(
+                LayoutDisplay::Block,
+                Style {
+                    size: Size {
+                        width: length(800.0),
+                        height: Dimension::auto(),
+                    },
+                    ..Style::default()
+                },
+            ),
+        ),
+        (
+            2,
+            resolved(
+                LayoutDisplay::Flex,
+                Style {
+                    size: Size {
+                        width: length(600.0),
+                        height: length(200.0),
+                    },
+                    ..Style::default()
+                },
+            ),
+        ),
+        (
+            3,
+            resolved(
+                LayoutDisplay::Block,
+                Style {
+                    size: Size {
+                        width: length(300.0),
+                        height: Dimension::auto(),
+                    },
+                    ..Style::default()
+                },
+            ),
+        ),
+        (4, resolved(LayoutDisplay::Inline, Style::default())),
+        (6, rel_top_50()),
+        (
+            8,
+            resolved(
+                LayoutDisplay::Block,
+                Style {
+                    size: Size {
+                        width: length(300.0),
+                        height: Dimension::auto(),
+                    },
+                    ..Style::default()
+                },
+            ),
+        ),
+        (9, resolved(LayoutDisplay::Inline, Style::default())),
+        (11, rel_bottom_50()),
+        (
+            13,
+            resolved(
+                LayoutDisplay::Grid,
+                Style {
+                    size: Size {
+                        width: length(300.0),
+                        height: Dimension::auto(),
+                    },
+                    grid_template_columns: vec![length(300.0)],
+                    grid_template_rows: vec![length(200.0)],
+                    ..Style::default()
+                },
+            ),
+        ),
+        (
+            14,
+            resolved(
+                LayoutDisplay::Block,
+                Style {
+                    size: Size {
+                        width: length(300.0),
+                        height: Dimension::auto(),
+                    },
+                    ..Style::default()
+                },
+            ),
+        ),
+        (15, resolved(LayoutDisplay::Inline, Style::default())),
+        (17, rel_top_50()),
+        (
+            19,
+            resolved(
+                LayoutDisplay::Flex,
+                Style {
+                    size: Size {
+                        width: length(300.0),
+                        height: length(200.0),
+                    },
+                    ..Style::default()
+                },
+            ),
+        ),
+        (
+            20,
+            resolved(
+                LayoutDisplay::Block,
+                Style {
+                    size: Size {
+                        width: length(300.0),
+                        height: Dimension::auto(),
+                    },
+                    ..Style::default()
+                },
+            ),
+        ),
+        (
+            21,
+            resolved(
+                LayoutDisplay::Block,
+                Style {
+                    size: Size {
+                        width: length(300.0),
+                        height: percent(1.0),
+                    },
+                    ..Style::default()
+                },
+            ),
+        ),
+        (22, resolved(LayoutDisplay::Inline, Style::default())),
+        (24, rel_top_50()),
+        (
+            26,
+            resolved(
+                LayoutDisplay::Flex,
+                Style {
+                    size: Size {
+                        width: length(300.0),
+                        height: length(200.0),
+                    },
+                    align_items: taffy::AlignItems::FLEX_START,
+                    ..Style::default()
+                },
+            ),
+        ),
+        (
+            27,
+            resolved(
+                LayoutDisplay::Block,
+                Style {
+                    size: Size {
+                        width: length(300.0),
+                        height: Dimension::auto(),
+                    },
+                    ..Style::default()
+                },
+            ),
+        ),
+        (28, resolved(LayoutDisplay::Inline, Style::default())),
+        (30, rel_top_50()),
+        (
+            32,
+            resolved(
+                LayoutDisplay::Block,
+                Style {
+                    size: Size {
+                        width: length(300.0),
+                        height: Dimension::auto(),
+                    },
+                    ..Style::default()
+                },
+            ),
+        ),
+        (33, resolved(LayoutDisplay::Inline, Style::default())),
+        (35, rel_top_50()),
+    ]));
+
+    let tree = build(&source, &mut styles);
+
+    let assert_split_inline_percentage_case =
+        |label: &str, inline_source: usize, expected_visual_dy: f32| {
+            let rects: Vec<_> = tree
+                .client_rects_for_source(inline_source)
+                .into_iter()
+                .map(|q| q.bounding_rect())
+                .filter(|r| r.width > 0.0 && r.height > 0.0)
+                .collect();
+            assert_eq!(rects.len(), 3, "{label}: {rects:?}");
+            assert_close(rects[1].width, 300.0);
+            assert_close(rects[1].height, 20.0);
+            assert!(
+                rects[0].y < rects[1].y && rects[1].y < rects[2].y,
+                "{label}: anonymous wrapper must stay at normal-flow y between before/after: {rects:?}"
+            );
+            let quads: Vec<_> = tree
+                .content_quads_for_source(inline_source)
+                .into_iter()
+                .map(|q| q.bounding_rect())
+                .collect();
+            assert_eq!(quads.len(), 3, "{label}: {quads:?}");
+            assert_close(quads[1].y, rects[1].y + expected_visual_dy);
+
+            let box_model = tree
+                .box_model_for_source(inline_source)
+                .expect("split inline box model")
+                .border
+                .bounding_rect();
+            assert_close(box_model.y, rects[0].y);
+            assert_close(box_model.bottom(), rects[2].bottom());
+        };
+
+    // Sanity check that stretched items actually resolved to 200px height while
+    // the unstretched flex item stayed content-sized (< 200px).
+    assert_close(
+        tree.client_rects_for_source(3)[0].bounding_rect().height,
+        200.0,
+    );
+    assert_close(
+        tree.client_rects_for_source(8)[0].bounding_rect().height,
+        200.0,
+    );
+    assert_close(
+        tree.client_rects_for_source(14)[0].bounding_rect().height,
+        200.0,
+    );
+    assert_close(
+        tree.client_rects_for_source(21)[0].bounding_rect().height,
+        200.0,
+    );
+    assert!(tree.client_rects_for_source(27)[0].bounding_rect().height < 200.0);
+
+    assert_split_inline_percentage_case("flex-stretch top:50%", 4, 100.0);
+    assert_split_inline_percentage_case("flex-stretch bottom:50%", 9, -100.0);
+    assert_split_inline_percentage_case("grid-stretch top:50%", 15, 100.0);
+    assert_split_inline_percentage_case("flex-stretch nested height:100% top:50%", 22, 100.0);
+    assert_split_inline_percentage_case("flex-unstretched top:50%", 28, 0.0);
+    assert_split_inline_percentage_case("auto-block top:50%", 33, 0.0);
+}
+
+#[test]
+fn split_inline_wrapper_updates_relative_height_definiteness_across_retained_relayout() {
+    struct NoFrames;
+    impl moli_layout::EmbeddedFrameRenderer<usize> for NoFrames {
+        fn render_embedded_frame(
+            &mut self,
+            _: usize,
+            _: LayoutViewport,
+            _: Option<moli_layout::EmbeddedFramePaintRequest>,
+        ) -> Result<Option<moli_layout::EmbeddedFrameSnapshot<usize>>, LayoutError> {
+            Ok(None)
+        }
+    }
+
+    struct ToggleableStyles {
+        styles: Styles,
+        dirty: Option<usize>,
+    }
+
+    impl LayoutStyleResolver<usize> for ToggleableStyles {
+        fn element_styles(
+            &mut self,
+            node: usize,
+        ) -> Result<Option<ResolvedLayoutElementStyles>, LayoutError> {
+            self.styles.element_styles(node)
+        }
+
+        fn can_reuse_element_style(&mut self, node: usize, _: &ResolvedLayoutStyle) -> bool {
+            self.dirty != Some(node)
+        }
+    }
+
+    let source = Source(vec![
+        Node::html_element("root", "html", vec![1]),
+        Node::html_element("body", "body", vec![2, 8]),
+        Node::element("flex", vec![3]),
+        Node::element("flex-item", vec![4]),
+        Node::html_element("split-a", "a", vec![5, 6, 7]),
+        Node::text("before", "before"),
+        Node::element("rel-div", vec![]),
+        Node::text("after", "after"),
+        Node::element("sibling", vec![]),
+    ]);
+
+    let make_flex = |align_items| {
+        resolved(
+            LayoutDisplay::Flex,
+            Style {
+                size: Size {
+                    width: length(300.0),
+                    height: length(200.0),
+                },
+                align_items,
+                ..Style::default()
+            },
+        )
+    };
+
+    let mut resolver = ToggleableStyles {
+        styles: Styles(HashMap::from([
+            (
+                0,
+                resolved(
+                    LayoutDisplay::Block,
+                    Style {
+                        size: Size {
+                            width: length(800.0),
+                            height: Dimension::auto(),
+                        },
+                        ..Style::default()
+                    },
+                ),
+            ),
+            (
+                1,
+                resolved(
+                    LayoutDisplay::Block,
+                    Style {
+                        size: Size {
+                            width: length(800.0),
+                            height: Dimension::auto(),
+                        },
+                        ..Style::default()
+                    },
+                ),
+            ),
+            (2, make_flex(taffy::AlignItems::NORMAL)),
+            (
+                3,
+                resolved(
+                    LayoutDisplay::Block,
+                    Style {
+                        size: Size {
+                            width: length(300.0),
+                            height: Dimension::auto(),
+                        },
+                        ..Style::default()
+                    },
+                ),
+            ),
+            (4, resolved(LayoutDisplay::Inline, Style::default())),
+            (
+                6,
+                resolved(
+                    LayoutDisplay::Block,
+                    Style {
+                        size: Size {
+                            width: length(120.0),
+                            height: length(20.0),
+                        },
+                        inset: Rect {
+                            top: percent(0.5),
+                            ..Rect::auto()
+                        },
+                        ..Style::default()
+                    },
+                )
+                .with_position(LayoutPosition::Relative),
+            ),
+            (8, fixed_size(LayoutDisplay::Block, 300.0, 20.0)),
+        ])),
+        dirty: None,
+    };
+
+    let assert_state = |label: &str, tree: &moli_layout::FrozenLayoutTree<usize>, expected_dy| {
+        let rects: Vec<_> = tree
+            .client_rects_for_source(4)
+            .into_iter()
+            .map(|q| q.bounding_rect())
+            .filter(|r| r.width > 0.0 && r.height > 0.0)
+            .collect();
+        assert_eq!(rects.len(), 3, "{label}: {rects:?}");
+        assert!(
+            rects[0].y < rects[1].y && rects[1].y < rects[2].y,
+            "{label}: wrapper must stay in normal flow: {rects:?}"
+        );
+        let quads: Vec<_> = tree
+            .content_quads_for_source(4)
+            .into_iter()
+            .map(|q| q.bounding_rect())
+            .collect();
+        assert_eq!(quads.len(), 3, "{label}: {quads:?}");
+        assert_close(quads[1].y, rects[1].y + expected_dy);
+    };
+
+    let request =
+        LayoutPassRequest::new(LayoutViewport::new(800, 600, 1.0), LayoutFlushReason::Test)
+            .with_retained_layout_world();
+    let mut services = DocumentLayoutServices::default();
+    let mut output = build_layout_pass(&source, &mut resolver, &mut services, request).unwrap();
+    assert_state("initial stretched", &output.tree, 100.0);
+
+    // Unrelated sibling style change: flex item stays cached and must retain
+    // its resolved vertical definiteness.
+    resolver
+        .styles
+        .0
+        .insert(8, fixed_size(LayoutDisplay::Block, 300.0, 40.0));
+    resolver.dirty = Some(8);
+    let prepared = moli_layout::prepare_layout_pass_reusing(
+        &source,
+        &mut resolver,
+        request,
+        Some(output.take_retained_layout().unwrap()),
+        Some(&[moli_layout::LayoutSourceChange::ElementStyle(8)]),
+    )
+    .unwrap();
+    output =
+        moli_layout::finish_prepared_layout_pass(prepared, &source, &mut services, &mut NoFrames)
+            .unwrap();
+    assert!(output.metrics.retained_box_count > 0);
+    assert!(output.metrics.retained_numeric_layout_hits > 0);
+    assert_state(
+        "retained sibling edit (cached stretched)",
+        &output.tree,
+        100.0,
+    );
+
+    // Toggle align-items to flex-start: flex item becomes unstretched/indefinite.
+    resolver
+        .styles
+        .0
+        .insert(2, make_flex(taffy::AlignItems::FLEX_START));
+    resolver.dirty = Some(2);
+    let prepared = moli_layout::prepare_layout_pass_reusing(
+        &source,
+        &mut resolver,
+        request,
+        Some(output.take_retained_layout().unwrap()),
+        Some(&[moli_layout::LayoutSourceChange::ElementStyle(2)]),
+    )
+    .unwrap();
+    output =
+        moli_layout::finish_prepared_layout_pass(prepared, &source, &mut services, &mut NoFrames)
+            .unwrap();
+    assert!(output.metrics.retained_box_count > 0);
+    assert_state("retained toggle to flex-start", &output.tree, 0.0);
+
+    // Toggle align-items back to stretch: flex item becomes definite again.
+    resolver
+        .styles
+        .0
+        .insert(2, make_flex(taffy::AlignItems::NORMAL));
+    resolver.dirty = Some(2);
+    let prepared = moli_layout::prepare_layout_pass_reusing(
+        &source,
+        &mut resolver,
+        request,
+        Some(output.take_retained_layout().unwrap()),
+        Some(&[moli_layout::LayoutSourceChange::ElementStyle(2)]),
+    )
+    .unwrap();
+    output =
+        moli_layout::finish_prepared_layout_pass(prepared, &source, &mut services, &mut NoFrames)
+            .unwrap();
+    assert!(output.metrics.retained_box_count > 0);
+    assert_state("retained toggle back to stretch", &output.tree, 100.0);
+}
+
+#[test]
 fn split_inline_content_quads_preserve_padded_and_bordered_edge_fragments() {
     let source = Source(vec![
         Node::element("root", vec![1, 3, 5]),

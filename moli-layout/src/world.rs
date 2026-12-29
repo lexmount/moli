@@ -311,6 +311,9 @@ pub struct LayoutBox<N> {
     /// owner's conflict-resolution grid.
     pub(crate) collapsed_table_border_part: bool,
     pub(crate) inline_formatting_context: bool,
+    /// Whether the most recent accepted numeric layout resolved a definite
+    /// vertical percentage basis for relatively positioned children.
+    pub(crate) relative_height_is_definite: bool,
     /// One-based index into the owning world's compact numeric cache storage.
     cache_slot: Option<NonZeroU32>,
     pub(crate) table_measure_cache: Option<Box<crate::taffy_tree::CompleteMeasureCache>>,
@@ -2163,6 +2166,7 @@ where
             replaced_image: None,
             collapsed_table_border_part: false,
             inline_formatting_context: false,
+            relative_height_is_definite: false,
             cache_slot: None,
             table_measure_cache: None,
             unrounded_layout: Layout::with_order(0),

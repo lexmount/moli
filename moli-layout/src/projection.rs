@@ -39,7 +39,7 @@ use std::{
     num::NonZeroU32,
     time::Instant,
 };
-use taffy::{CoreStyle, MaybeResolve};
+use taffy::CoreStyle;
 
 use crate::layout_tree::{CssSizing, CssSizingBox, LayoutScrollbarControls, PublishedSvgLayouts};
 use crate::overflow::{LayoutResults, offset_rect};
@@ -753,44 +753,6 @@ fn unadjusted_origin_in_containing_block<N: Copy + Debug + Eq + Hash>(
     LayoutPoint::new(block_origin.x - cb_origin.x, block_origin.y - cb_origin.y)
 }
 
-fn has_definite_block_height<N: Copy + Debug + Eq + Hash>(
-    world: &LayoutWorld<N>,
-    mut id: LayoutBoxId,
-) -> bool {
-    let mut visited = 0usize;
-    let limit = world.boxes.len();
-    while visited < limit {
-        visited += 1;
-        let layout_box = &world.boxes[id];
-        let style = layout_box.style.numeric();
-        let height = style.size().height;
-        if height
-            .maybe_resolve(None, crate::style::resolve_stylo_calc_value)
-            .is_some()
-        {
-            return true;
-        }
-        let is_percentage = height
-            .maybe_resolve(Some(100.0), crate::style::resolve_stylo_calc_value)
-            .is_some();
-        let stretched_out_of_flow = layout_box.style.is_out_of_flow()
-            && height.is_auto()
-            && !style.inset().top.is_auto()
-            && !style.inset().bottom.is_auto();
-        if !is_percentage && !stretched_out_of_flow {
-            return false;
-        }
-        if id == world.root {
-            return true;
-        }
-        let Some(parent) = layout_box.layout_parent else {
-            return true;
-        };
-        id = parent;
-    }
-    false
-}
-
 fn promoted_block_flow_origin_in_containing_block<N: Copy + Debug + Eq + Hash>(
     world: &LayoutWorld<N>,
     block_id: LayoutBoxId,
@@ -803,13 +765,14 @@ fn promoted_block_flow_origin_in_containing_block<N: Copy + Debug + Eq + Hash>(
         return local;
     }
     let cb = &world.boxes[cb_id];
-    let relative_height_is_definite =
-        !cb.style.writing_mode().is_horizontal() || has_definite_block_height(world, cb_id);
+    let scrollbar = cb.final_layout.scrollbar_size;
     let relative = crate::inline::relative_atomic_inset_offset(
         block.style.numeric().inset(),
         taffy::Size {
-            width: Some(cb_content_box.width),
-            height: relative_height_is_definite.then_some(cb_content_box.height),
+            width: Some((cb_content_box.width - scrollbar.width).max(0.0)),
+            height: cb
+                .relative_height_is_definite
+                .then_some((cb_content_box.height - scrollbar.height).max(0.0)),
         },
         cb.style.direction(),
     );
