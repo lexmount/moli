@@ -58,7 +58,7 @@ pub(in crate::context_bootstrap::indexed_db) fn flush_request_success_task<'s>(
             |_, _| {},
         ))
     };
-    if scope.is_execution_terminating() {
+    if moli_v8_util::js::is_stopping(scope) {
         if let Some(cancel) = cancel {
             cancel();
         }

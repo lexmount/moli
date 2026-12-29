@@ -649,9 +649,9 @@ globalThis.closedWirePayload = [closedWirePort, 7];
             let scope = &mut try_catch.init();
             let failed = if message_event {
                 crate::structured_clone::deserialize_message_event_from_wire(scope, &payload)
-                    .is_none()
+                    .is_err()
             } else {
-                crate::structured_clone::deserialize_from_wire(scope, &payload).is_none()
+                crate::structured_clone::deserialize_from_wire(scope, &payload).is_err()
             };
             assert!(
                 failed,

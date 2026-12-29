@@ -105,7 +105,7 @@ pub(in crate::context_bootstrap::indexed_db) fn finish_transaction_abort<'s>(
             if submitted.is_ok() {
                 return;
             }
-            if !scope.is_execution_terminating()
+            if !moli_v8_util::js::is_stopping(scope)
                 && let Some(database) = indexed_db_transaction_database(scope, transaction)
                 && let Some(connection) = indexed_db_database_sql_connection(scope, database)
             {

@@ -33,7 +33,7 @@ fn observe_in_current_turn<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s
         "#,
     );
     let value = v8::Script::compile(scope, source, None)
-        .and_then(|script| crate::script_execution::execute_compiled_script(scope, script))
+        .and_then(|script| crate::script_execution::execute_compiled_script(scope, script).ok())
         .expect("register ResizeObserver without completing the current JS turn");
     v8::Local::<v8::Object>::try_from(value).unwrap()
 }

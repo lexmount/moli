@@ -219,7 +219,7 @@ pub(super) fn navigation_reload_callback<'s>(
         rv.set(v8::undefined(scope).into());
         return;
     };
-    let options = args.get(0).to_object(scope);
+    let options = crate::webidl::optional_object_arg(&args, 0);
     let navigation_info = options.and_then(|options| {
         options
             .get(scope, v8str(scope, "info").into())
@@ -455,8 +455,7 @@ fn navigation_traversal_info_arg<'s>(
     args: &v8::FunctionCallbackArguments<'s>,
     index: i32,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    args.get(index)
-        .to_object(scope)
+    crate::webidl::optional_object_arg(args, index)
         .and_then(|options| options.get(scope, v8str(scope, "info").into()))
         .filter(|value| !value.is_undefined())
 }

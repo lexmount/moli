@@ -281,7 +281,7 @@ fn invoke<'s>(scope: &mut Scope<'s, '_>, args: Args<'s>, mut rv: v8::ReturnValue
         } else if let Some(exception) = scope.exception() {
             scope.reset();
             if let Some(resolver) = v8::PromiseResolver::new(&scope) {
-                let _ = resolver.reject(&scope, exception);
+                let _ = moli_v8_util::js::pending::reject(&scope, resolver, exception);
                 rv.set(resolver.get_promise(&scope).into());
             }
         }

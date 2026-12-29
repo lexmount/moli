@@ -156,7 +156,7 @@ impl CallbackBinding {
                     .get_slot::<CommonRuntimeBinding>()
                     .is_some_and(|binding| Rc::ptr_eq(&binding, &self.execution))
                     && self.execution.worker_can_deliver_task()
-                    && !scope.is_execution_terminating()
+                    && !moli_v8_util::js::is_stopping(scope)
             }
         }
     }

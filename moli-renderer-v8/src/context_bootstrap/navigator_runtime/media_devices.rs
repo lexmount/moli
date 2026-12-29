@@ -83,7 +83,7 @@ fn enumerate_devices_callback<'s>(
 
     // The headless media backend currently has no input or output devices.
     let devices = v8::Array::new(scope, 0);
-    let _ = resolver.resolve(scope, devices.into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, devices.into());
 }
 
 fn ondevicechange_getter<'s>(

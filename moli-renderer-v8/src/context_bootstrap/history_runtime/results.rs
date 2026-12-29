@@ -9,7 +9,7 @@ pub(in crate::context_bootstrap) fn resolve_pending_navigation_committed(
 ) {
     for result in results {
         let committed_resolver = v8::Local::new(scope, &result.committed_resolver);
-        let _ = committed_resolver.resolve(scope, resolved_value);
+        let _ = moli_v8_util::js::pending::resolve(scope, committed_resolver, resolved_value);
     }
 }
 
@@ -20,7 +20,7 @@ pub(in crate::context_bootstrap) fn resolve_pending_navigation_finished(
 ) {
     for result in results {
         let finished_resolver = v8::Local::new(scope, &result.finished_resolver);
-        let _ = finished_resolver.resolve(scope, resolved_value);
+        let _ = moli_v8_util::js::pending::resolve(scope, finished_resolver, resolved_value);
     }
 }
 
@@ -40,7 +40,7 @@ pub(in crate::context_bootstrap) fn reject_pending_navigation_committed(
 ) {
     for result in results {
         let committed_resolver = v8::Local::new(scope, &result.committed_resolver);
-        let _ = committed_resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, committed_resolver, error);
     }
 }
 
@@ -51,7 +51,7 @@ pub(in crate::context_bootstrap) fn reject_pending_navigation_finished(
 ) {
     for result in results {
         let finished_resolver = v8::Local::new(scope, &result.finished_resolver);
-        let _ = finished_resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, finished_resolver, error);
         suppress_unhandled_rejection(scope, finished_resolver.get_promise(scope));
     }
 }

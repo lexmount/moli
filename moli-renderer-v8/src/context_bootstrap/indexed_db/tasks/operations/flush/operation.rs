@@ -45,7 +45,7 @@ fn pump_operations<'s>(
                 "IndexedDB requests must be prepared before entering the operation queue"
             ),
         };
-        if scope.is_execution_terminating() {
+        if moli_v8_util::js::is_stopping(scope) {
             return;
         }
         if restore_immediately {
@@ -70,7 +70,7 @@ pub(in crate::context_bootstrap::indexed_db) fn finish_transaction_operation<'s>
     scope: &mut v8::PinScope<'s, '_>,
     request: v8::Local<'s, v8::Object>,
 ) {
-    if scope.is_execution_terminating() {
+    if moli_v8_util::js::is_stopping(scope) {
         return;
     }
     let Some(transaction) =

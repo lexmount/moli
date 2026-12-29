@@ -62,7 +62,7 @@ pub(in crate::context_bootstrap::indexed_db) fn flush_request_error_task<'s>(
             )
         });
     let outcome = dispatch_idb_named_event_with_result(scope, request, "error", |_, _| {});
-    if scope.is_execution_terminating() {
+    if moli_v8_util::js::is_stopping(scope) {
         if let Some(cancel) = cancel {
             cancel();
         }

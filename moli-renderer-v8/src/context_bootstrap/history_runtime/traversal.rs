@@ -349,8 +349,13 @@ fn queue_pending_traversal_intercept_settlement<'s>(
     else {
         return false;
     };
-    then.call(scope, result, &[on_fulfilled.into(), on_rejected.into()])
-        .is_some()
+    moli_v8_util::js::pending::call(
+        scope,
+        then,
+        result,
+        &[on_fulfilled.into(), on_rejected.into()],
+    )
+    .is_ok()
 }
 
 fn set_active_traversal_intercept_settlement<'s>(
@@ -540,7 +545,7 @@ pub(in crate::context_bootstrap) fn resolve_resolver_array<'s>(
         else {
             continue;
         };
-        let _ = resolver.resolve(scope, value);
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
     }
 }
 
@@ -558,7 +563,7 @@ pub(in crate::context_bootstrap) fn reject_resolver_array<'s>(
         else {
             continue;
         };
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         if suppress_unhandled {
             suppress_unhandled_rejection(scope, resolver.get_promise(scope));
         }

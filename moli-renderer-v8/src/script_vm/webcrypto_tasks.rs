@@ -126,25 +126,25 @@ pub(crate) fn settle_webcrypto_task_result<'s>(
         Ok(WebCryptoTaskResult::Bytes(bytes)) => {
             match crate::blob::array_buffer_from_bytes(scope, bytes) {
                 Some(buffer) => {
-                    let _ = resolver.resolve(scope, buffer.into());
+                    let _ = moli_v8_util::js::pending::resolve(scope, resolver, buffer.into());
                 }
                 None => reject_webcrypto_task(scope, resolver, WebCryptoRejection::Type),
             }
         }
         Ok(WebCryptoTaskResult::Bool(value)) => {
             let value = v8::Boolean::new(scope, value);
-            let _ = resolver.resolve(scope, value.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, value.into());
         }
         Ok(WebCryptoTaskResult::JsonWebKey(value)) => match serde_v8::to_v8(scope, value) {
             Ok(value) => {
-                let _ = resolver.resolve(scope, value);
+                let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
             }
             Err(_) => reject_webcrypto_task(scope, resolver, WebCryptoRejection::Type),
         },
         Ok(WebCryptoTaskResult::CryptoKey(payload)) => {
             match crate::context_bootstrap::crypto_key_object_from_clone_payload(scope, *payload) {
                 Some(key) => {
-                    let _ = resolver.resolve(scope, key.into());
+                    let _ = moli_v8_util::js::pending::resolve(scope, resolver, key.into());
                 }
                 None => reject_webcrypto_task(scope, resolver, WebCryptoRejection::Type),
             }
@@ -164,7 +164,7 @@ pub(crate) fn settle_webcrypto_task_result<'s>(
                         private_key,
                         public_key,
                     );
-                    let _ = resolver.resolve(scope, pair.into());
+                    let _ = moli_v8_util::js::pending::resolve(scope, resolver, pair.into());
                 }
                 _ => reject_webcrypto_task(scope, resolver, WebCryptoRejection::Type),
             }
@@ -185,5 +185,5 @@ pub(crate) fn reject_webcrypto_task<'s>(
     } else {
         crate::context_bootstrap::new_dom_exception_value(scope, name, name)
     };
-    let _ = resolver.reject(scope, exception);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
 }

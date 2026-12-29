@@ -247,7 +247,7 @@ fn serialize_test_crypto_value(expression: &str) -> V8StructuredClonePayload {
             if promise.state() != v8::PromiseState::Pending {
                 break;
             }
-            scope.perform_microtask_checkpoint();
+            moli_v8_util::js::pending::checkpoint(scope).unwrap();
             crate::context_bootstrap::run_end_of_microtask_checkpoint_tasks(scope);
         }
         match promise.state() {

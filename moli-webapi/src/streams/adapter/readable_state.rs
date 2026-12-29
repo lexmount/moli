@@ -10,11 +10,11 @@ pub fn enqueue_chunk<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
     value: v8::Local<'s, v8::Value>,
-) -> Result<(), EnqueueChunkError<'s>> {
+) -> Result<(), JsFailure<EnqueueChunkError<'s>>> {
     if readable_stream_snapshot(scope, stream).plan_enqueue()
         == moli_streams::readable::EnqueuePlan::Reject
     {
-        return Err(EnqueueChunkError::ClosedOrErrored);
+        return Err(JsFailure::Exception(EnqueueChunkError::ClosedOrErrored));
     }
     let plan = super::pipe::pipe_owner_state_for_source(scope, stream).map_or(
         moli_streams::pipe::PipeIncomingChunkPlan::NotPiped,
@@ -37,7 +37,7 @@ pub fn enqueue_chunk<'s>(
                 }
             };
             enqueue_readable_stream_queue_value(scope, stream, value, size)
-                .map_err(|_| EnqueueChunkError::ClosedOrErrored)?;
+                .map_err(|_| JsFailure::Exception(EnqueueChunkError::ClosedOrErrored))?;
             super::pipe::schedule_pipe_drain_after_incoming_chunk(
                 scope,
                 stream,
@@ -52,7 +52,7 @@ pub fn enqueue_chunk<'s>(
     }
     let size = readable_stream_enqueue_size(scope, stream, value)?;
     enqueue_readable_stream_queue_value(scope, stream, value, size)
-        .map_err(|_| EnqueueChunkError::ClosedOrErrored)?;
+        .map_err(|_| JsFailure::Exception(EnqueueChunkError::ClosedOrErrored))?;
     Ok(())
 }
 
@@ -67,43 +67,16 @@ fn readable_stream_enqueue_size<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
     value: v8::Local<'s, v8::Value>,
-) -> Result<f64, EnqueueChunkError<'s>> {
-    let size = match readable_stream_chunk_size(scope, stream, value) {
-        Ok(size) => size,
-        Err(error) => {
+) -> Result<f64, JsFailure<EnqueueChunkError<'s>>> {
+    let size = readable_stream_chunk_size(scope, stream, value)
+        .and_then(|size| super::utils::validate_stream_chunk_size(scope, size));
+    size.map_err(|failure| {
+        failure.map_exception(|error| {
             let stream_error = readable_stream_error(scope, stream).unwrap_or(error);
             error_stream(scope, stream, stream_error);
-            return Err(EnqueueChunkError::Strategy(error));
-        }
-    };
-    let size = match size.to_number(scope) {
-        Some(size) => size.value(),
-        None => {
-            let fallback_error = v8::Exception::type_error(
-                scope,
-                v8str(
-                    scope,
-                    "The return value of a queuing strategy's size function could not be converted to a number",
-                ),
-            );
-            let stream_error = readable_stream_error(scope, stream).unwrap_or(fallback_error);
-            error_stream(scope, stream, stream_error);
-            return Err(EnqueueChunkError::Strategy(fallback_error));
-        }
-    };
-    if moli_streams::numeric::validate_queue_size(size).is_err() {
-        let fallback_error = v8::Exception::range_error(
-            scope,
-            v8str(
-                scope,
-                "The return value of a queuing strategy's size function must be a finite, non-NaN, non-negative number",
-            ),
-        );
-        let stream_error = readable_stream_error(scope, stream).unwrap_or(fallback_error);
-        error_stream(scope, stream, stream_error);
-        return Err(EnqueueChunkError::Strategy(fallback_error));
-    };
-    Ok(size)
+            EnqueueChunkError::Strategy(error)
+        })
+    })
 }
 
 pub fn close_stream<'s>(
@@ -219,11 +192,14 @@ pub fn error_stream<'s>(
             else {
                 continue;
             };
-            if readable_stream_child_realm_rejections_are_handled(scope, stream)
-                && reject_pending_read_after_timeout(scope, entry, reason)
-            {
-                suppress_pending_read_unhandled_rejection(scope, entry);
-                continue;
+            if readable_stream_child_realm_rejections_are_handled(scope, stream) {
+                let Ok(scheduled) = reject_pending_read_after_timeout(scope, entry, reason) else {
+                    return;
+                };
+                if scheduled {
+                    suppress_pending_read_unhandled_rejection(scope, entry);
+                    continue;
+                }
             }
             error_read_request(scope, entry, reason);
         }
@@ -463,7 +439,7 @@ fn readable_stream_chunk_size<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
     chunk: v8::Local<'s, v8::Value>,
-) -> Result<v8::Local<'s, v8::Value>, v8::Local<'s, v8::Value>> {
+) -> JsResult<'s, v8::Local<'s, v8::Value>> {
     let Some(size_algorithm) = readable_stream_controller_algorithm_value(
         scope,
         stream,

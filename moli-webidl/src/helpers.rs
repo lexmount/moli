@@ -85,6 +85,19 @@ pub fn property<'s>(
         .flatten()
 }
 
+/// Preserve the author's exception value and stop conversion on termination.
+/// Both cases must suppress the conversion fallback TypeError.
+pub(super) fn convert_js_result<'s, T>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: Context,
+    result: moli_v8_util::js::JsResult<'s, T>,
+) -> Result<T, WebIdlError> {
+    result.map_err(|failure| {
+        failure.propagate(scope);
+        WebIdlError::pending_exception(context)
+    })
+}
+
 /// Reads a named property while preserving JavaScript getter exceptions.
 ///
 /// The returned `None` means V8 did not provide a value and no exception was
@@ -96,17 +109,9 @@ pub fn property_result<'s>(
     key: &'static str,
     context: Context,
 ) -> Result<Option<v8::Local<'s, v8::Value>>, WebIdlError> {
-    let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-    let mut scope = try_catch.init();
-    let key = v8str(&scope, key);
-    match object.get(&scope, key.into()) {
-        Some(value) => Ok(Some(value)),
-        None if scope.has_caught() => {
-            let _ = scope.rethrow();
-            Err(WebIdlError::pending_exception(context))
-        }
-        None => Ok(None),
-    }
+    let key = v8str(scope, key);
+    let result = moli_v8_util::js::get(scope, object, key.into());
+    convert_js_result(scope, context, result)
 }
 
 /// Reads a symbol-named property while preserving JavaScript getter exceptions.
@@ -116,16 +121,8 @@ pub fn symbol_property_result<'s>(
     key: v8::Local<'s, v8::Symbol>,
     context: Context,
 ) -> Result<Option<v8::Local<'s, v8::Value>>, WebIdlError> {
-    let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-    let mut scope = try_catch.init();
-    match object.get(&scope, key.into()) {
-        Some(value) => Ok(Some(value)),
-        None if scope.has_caught() => {
-            let _ = scope.rethrow();
-            Err(WebIdlError::pending_exception(context))
-        }
-        None => Ok(None),
-    }
+    let result = moli_v8_util::js::get(scope, object, key.into());
+    convert_js_result(scope, context, result)
 }
 
 /// Best-effort property read that filters out `null` and `undefined`.

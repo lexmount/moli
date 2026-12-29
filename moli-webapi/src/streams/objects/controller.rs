@@ -136,7 +136,10 @@ fn readable_stream_controller_enqueue_callback<'s>(
     let result = if byte_stream {
         enqueue_byte_chunk(scope, stream, chunk)
     } else {
-        enqueue_chunk(scope, stream, chunk)
+        let Ok(result) = js::catch(enqueue_chunk(scope, stream, chunk)) else {
+            return;
+        };
+        result
     };
     if let Err(error) = result {
         match error {
@@ -385,20 +388,29 @@ pub(in crate::streams) fn new_transform_stream_controller_object<'s>(
 pub(in crate::streams) fn new_writable_stream_controller_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Object> {
+) -> js::PendingResult<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    let abort_controller = global
-        .get(scope, v8str(scope, "AbortController").into())
-        .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-        .and_then(|constructor| constructor.new_instance(scope, &[]))
-        .expect("AbortController must be installed before WritableStream");
-    let signal = abort_controller
-        .get(scope, v8str(scope, "signal").into())
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        .expect("AbortController must expose its signal");
-    WritableStreamControllerObjectDeclaration::new(stream, signal)
-        .bind(scope)
-        .expect("WritableStreamDefaultController declaration should bind")
+    let constructor = js::pending::get(scope, global, v8str(scope, "AbortController").into())?;
+    let constructor = v8::Local::<v8::Function>::try_from(constructor).map_err(|_| {
+        throw_type_error(scope, "AbortController is not a constructor");
+        JsFailure::Exception(())
+    })?;
+    let abort_controller = js::pending::construct(scope, constructor, &[])?;
+    let signal = js::pending::get(scope, abort_controller, v8str(scope, "signal").into())?;
+    let signal = v8::Local::<v8::Object>::try_from(signal).map_err(|_| {
+        throw_type_error(scope, "AbortController did not provide a signal");
+        JsFailure::Exception(())
+    })?;
+    super::super::adapter::require_internal_stream_value(
+        scope,
+        "controller creation",
+        "writable stream",
+        |scope| {
+            WritableStreamControllerObjectDeclaration::new(stream, signal)
+                .bind(scope)
+                .ok()
+        },
+    )
 }
 
 pub(in crate::streams) fn install_stream_controller_template_bindings<'s>(
