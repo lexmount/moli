@@ -107,12 +107,14 @@ impl ComputedStyleRead<'_> {
             items.accept(value)
         };
         if let Some(longhand) = id.longhand_id() {
-            // Physical corners and column-rule lists have no scalar computed form.
+            // Computed pairs and lists stay opaque even when equal components
+            // serialize as a single keyword or length.
             if matches!(
                 property,
                 "column-rule-width"
                     | "column-rule-style"
                     | "border-image-repeat"
+                    | "scroll-snap-align"
                     | "border-top-left-radius"
                     | "border-top-right-radius"
                     | "border-bottom-left-radius"
