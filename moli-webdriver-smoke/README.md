@@ -243,10 +243,11 @@ uv sync
 uv run moli-webdriver-smoke
 ```
 
-With no `--group`, both local and CI runs execute all eight Moli groups:
+Without `--group` or `MOLI_WEBDRIVER_SMOKE_GROUPS`, local and CI runs execute
+all eleven Moli groups in this order.
 
 ```text
-classic,bidi,bidi-storage,selenium,semantics,url-policy,navigation-errors,script-interrupt
+classic-alert-progress,bidi-progress,classic,bidi,bidi-network,bidi-storage,selenium,semantics,url-policy,navigation-errors,script-interrupt
 ```
 
 CI adds `--continue-on-failure` so one failing group does not hide later smoke
