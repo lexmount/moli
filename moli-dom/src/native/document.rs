@@ -4,7 +4,7 @@ use html5ever::tree_builder::QuirksMode as HtmlQuirksMode;
 use selectors::matching::QuirksMode;
 use url::Url;
 
-use super::{DomStringValue, NativeDom, NativeNodeId};
+use super::{DomStringValue, Element, NativeDom, NativeNodeId, NodeRef};
 
 mod base_url;
 mod referrer_policy;
@@ -390,21 +390,25 @@ impl Document {
         dom: &NativeDom,
         document_node_id: NativeNodeId,
     ) -> Option<NativeNodeId> {
-        dom.find_child(document_node_id, |handle| {
-            dom.node(handle).is_some_and(|node| node.is_element())
-        })
+        dom.node_ref(document_node_id)?
+            .first_element_child()
+            .map(NodeRef::id)
     }
 
-    fn html_document_element_handle(
+    fn find_html_root_child(
         &self,
         dom: &NativeDom,
         document_node_id: NativeNodeId,
+        matches: impl Fn(&Element) -> bool,
     ) -> Option<NativeNodeId> {
-        self.document_element_handle(dom, document_node_id)
-            .filter(|handle| {
-                dom.node(*handle)
-                    .is_some_and(|node| node.is_html_element_named("html"))
-            })
+        let root = dom.node_ref(document_node_id)?.first_element_child()?;
+        if !root.data().as_element()?.is_html_element("html") {
+            return None;
+        }
+        root.children().find_map(|child| {
+            let element = child.data().as_element()?;
+            matches(element).then(|| child.id())
+        })
     }
 
     pub fn head_handle(
@@ -412,10 +416,8 @@ impl Document {
         dom: &NativeDom,
         document_node_id: NativeNodeId,
     ) -> Option<NativeNodeId> {
-        let document_element = self.html_document_element_handle(dom, document_node_id)?;
-        dom.find_child(document_element, |handle| {
-            dom.node(handle)
-                .is_some_and(|node| node.is_html_element_named("head"))
+        self.find_html_root_child(dom, document_node_id, |element| {
+            element.is_html_element("head")
         })
     }
 
@@ -424,10 +426,8 @@ impl Document {
         dom: &NativeDom,
         document_node_id: NativeNodeId,
     ) -> Option<NativeNodeId> {
-        let document_element = self.html_document_element_handle(dom, document_node_id)?;
-        dom.find_child(document_element, |handle| {
-            dom.node(handle)
-                .is_some_and(|node| node.is_html_element_named("body"))
+        self.find_html_root_child(dom, document_node_id, |element| {
+            element.is_html_element("body")
         })
     }
 
@@ -436,11 +436,8 @@ impl Document {
         dom: &NativeDom,
         document_node_id: NativeNodeId,
     ) -> Option<NativeNodeId> {
-        let document_element = self.html_document_element_handle(dom, document_node_id)?;
-        dom.find_child(document_element, |handle| {
-            dom.node(handle).is_some_and(|node| {
-                node.is_html_element_named("body") || node.is_html_element_named("frameset")
-            })
+        self.find_html_root_child(dom, document_node_id, |element| {
+            element.is_html_element("body") || element.is_html_element("frameset")
         })
     }
 }

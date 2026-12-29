@@ -6,6 +6,36 @@ fn test_url() -> Url {
 }
 
 #[test]
+fn html_structure_lookup_checks_the_root_and_child_namespaces() {
+    let mut dom = NativeDom::new_html(test_url());
+    let document = dom.document_node_id();
+    let comment = dom.create_comment("before root");
+    let foreign = dom.create_element_ns(Some("urn:test"), "html").unwrap();
+    let body = dom.create_element("body");
+    assert!(dom.append_child(document, comment));
+    assert!(dom.append_child(document, foreign));
+    assert!(dom.append_child(foreign, body));
+    assert_eq!(dom.document_element_handle(), Some(foreign));
+    assert_eq!(dom.document_body_handle(), None);
+
+    let html = dom.create_element("html");
+    assert!(dom.remove_child(document, foreign));
+    assert!(dom.append_child(document, html));
+    for name in ["head", "frameset", "body"] {
+        let child = dom.create_element_ns(Some("urn:test"), name).unwrap();
+        assert!(dom.append_child(html, child));
+    }
+    assert!(dom.append_child(html, body));
+    assert_eq!(dom.document_head_handle(), None);
+    assert_eq!(dom.document_body_handle(), Some(body));
+    let document_node = dom.document().unwrap();
+    assert_eq!(
+        document_node.body_or_frameset_handle(&dom, document),
+        Some(body)
+    );
+}
+
+#[test]
 fn replacing_document_discards_foreign_template_owner_handles() {
     for source_padding in [0, 6] {
         let mut source = NativeDom::new_html(test_url());
