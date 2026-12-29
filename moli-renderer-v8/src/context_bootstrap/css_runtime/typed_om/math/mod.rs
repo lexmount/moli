@@ -8,7 +8,6 @@ mod reification;
 mod serialization;
 
 pub(super) use graph::{read as snapshot, read_unit};
-pub(super) use reification::{from_calculation, from_expression, from_native};
 pub(super) use serialization::{serialize, serialize_transform_argument};
 use style::typed_om::numeric_type::{ALL_NUMERIC_BASE_TYPES, NUMERIC_BASE_TYPE_COUNT, NumericType};
 use style::values::generics::Optional;
@@ -44,7 +43,7 @@ macro_rules! math_classes {
                 #[webapi(slot = KIND_SLOT)]
                 kind: u32,
                 #[webapi(slot = TYPE_SLOT)]
-                numeric_type: v8::Local<'s, v8::Array>,
+                numeric_type: v8::Local<'s, v8::Value>,
             }
 
             impl $object<'_> {
@@ -71,7 +70,7 @@ macro_rules! math_classes {
             scope: &mut v8::PinScope<'s, '_>,
             kind: Kind,
             values: v8::Local<'s, v8::Array>,
-            numeric_type: v8::Local<'s, v8::Array>,
+            numeric_type: v8::Local<'s, v8::Value>,
         ) -> v8::Local<'s, v8::Object> {
             match kind {
                 $(Kind::$kind => $object::new(values, kind as u32, numeric_type).bind(scope),)+
@@ -152,7 +151,7 @@ pub(super) fn numberish_in_realm<'s>(
     // and its exceptions; an author Proxy does not inherit the target's brand.
     let number = f64::from(webidl::convert::<webidl::Double>(scope, value, context)?);
     let scope = &mut v8::ContextScope::new(scope, realm);
-    Ok(values::unit_value(scope, number, "number".into()))
+    Ok(values::unit_value(scope, number, "number"))
 }
 
 fn numberish_arguments<'s>(
@@ -180,7 +179,7 @@ fn constructor_arguments<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
     kind: Kind,
-) -> Option<(v8::Local<'s, v8::Array>, v8::Local<'s, v8::Array>)> {
+) -> Option<(v8::Local<'s, v8::Array>, v8::Local<'s, v8::Value>)> {
     if !args.is_construct_call() {
         throw_type_error(scope, "CSS math constructors require new");
         return None;
@@ -205,7 +204,7 @@ fn constructor_arguments<'s>(
     let items = items.into_iter().map(Into::into).collect::<Vec<_>>();
     Some((
         v8::Array::new_with_elements(scope, &items),
-        type_array(scope, numeric_type),
+        type_slot(scope, numeric_type),
     ))
 }
 
@@ -250,7 +249,7 @@ fn math_value<'s>(
     };
     // Validate in the callee realm, then allocate in the receiver realm.
     let scope = &mut v8::ContextScope::new(scope, realm);
-    let numeric_type = type_array(scope, numeric_type);
+    let numeric_type = type_slot(scope, numeric_type);
     let elements = items.iter().copied().map(Into::into).collect::<Vec<_>>();
     let values = v8::Array::new_with_elements(scope, &elements);
     // Bind intrinsic objects in the receiver's realm without calling an
@@ -268,10 +267,22 @@ fn operands<'s>(
         .collect()
 }
 
-fn type_array<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: NumericType,
-) -> v8::Local<'s, v8::Array> {
+fn type_slot<'s>(scope: &mut v8::PinScope<'s, '_>, value: NumericType) -> v8::Local<'s, v8::Value> {
+    // Most expressions have no percent hint and only zeroth or first
+    // powers. One bit per base type also covers dimensionless numbers.
+    if matches!(value.percent_hint(), Optional::None)
+        && value
+            .exponents()
+            .iter()
+            .all(|&power| matches!(power, 0 | 1))
+    {
+        let mask = value
+            .exponents()
+            .iter()
+            .rev()
+            .fold(0, |bits, power| (bits << 1) | power);
+        return v8::Integer::new(scope, mask).into();
+    }
     let hint = match value.percent_hint() {
         Optional::None => -1,
         Optional::Some(base) => base as i32,
@@ -283,7 +294,7 @@ fn type_array<'s>(
         .chain([hint])
         .map(|i| v8::Integer::new(scope, i).into())
         .collect::<Vec<_>>();
-    v8::Array::new_with_elements(scope, &entries)
+    v8::Array::new_with_elements(scope, &entries).into()
 }
 
 pub(super) fn numeric_type<'s>(
@@ -295,8 +306,12 @@ pub(super) fn numeric_type<'s>(
     }
     // Children and units are immutable, so the type is immutable even when a
     // descendant CSSUnitValue.value changes. Caching also bounds DAG traversal.
-    let array = get_private_object(scope, object, TYPE_SLOT)
-        .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())?;
+    let slot = get_private_value(scope, object, TYPE_SLOT)?;
+    if slot.is_int32() {
+        let mask = slot.int32_value(scope)?;
+        return NumericType::from_exponents(std::array::from_fn(|i| (mask >> i) & 1), None);
+    }
+    let array = v8::Local::<v8::Array>::try_from(slot).ok()?;
     let mut powers = [0; NUMERIC_BASE_TYPE_COUNT];
     for (i, power) in powers.iter_mut().enumerate() {
         *power = array.get_index(scope, i as u32)?.int32_value(scope)?;
@@ -342,7 +357,7 @@ fn type_callback<'s>(
     rv.set(result.into());
 }
 
-fn children<'s>(
+pub(super) fn children<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Array>> {

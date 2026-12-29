@@ -1,6 +1,6 @@
 use super::*;
 use crate::native_bridge::element::{
-    MapValueSelection, computed_style_map_entries_from_object, computed_style_map_has_from_object,
+    StyleMapValues, computed_style_map_entries_from_object, computed_style_map_has_from_object,
     computed_style_map_values_from_object, computed_style_property_names_from_object,
 };
 use crate::web_api_interfaces;
@@ -140,10 +140,10 @@ fn style_property_map_get_callback<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let Some(values) = style.values(scope, &property, MapValueSelection::First) else {
+    let Some(value) = style.values::<Option<_>>(scope, &property) else {
         return;
     };
-    if let Some(value) = values.into_iter().next() {
+    if let Some(value) = value {
         if let Some(object) = values::bind(scope, value, &property.name) {
             rv.set(object.into());
         }
@@ -165,7 +165,7 @@ fn style_property_map_get_all_callback<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let Some(values) = style.values(scope, &property, MapValueSelection::All) else {
+    let Some(values) = style.values(scope, &property) else {
         return;
     };
     if let Some(array) = style_values_array(scope, &property.name, values) {
@@ -361,10 +361,15 @@ fn style_values_array<'s>(
     property: &str,
     values: Vec<native_bridge::element::StyleMapValue>,
 ) -> Option<v8::Local<'s, v8::Array>> {
+    let mut factory = values::StyleValueFactory::default();
     let values = values
         .into_iter()
-        .map(|value| values::bind(scope, value, property).map(v8::Local::<v8::Value>::from))
-        .collect::<Option<smallvec::SmallVec<[_; 1]>>>()?;
+        .map(|value| {
+            factory
+                .bind(scope, value, property)
+                .map(v8::Local::<v8::Value>::from)
+        })
+        .collect::<Option<values::StyleValueHandles<'s>>>()?;
     Some(v8::Array::new_with_elements(scope, &values))
 }
 

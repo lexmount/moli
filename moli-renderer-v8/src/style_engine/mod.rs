@@ -102,7 +102,6 @@ pub(crate) use registered_properties::{
     CssCustomPropertyRegistration, CssCustomPropertyRegistrationRecord,
 };
 pub(crate) use source::adopted::AdoptedStyleSheetInstallation;
-pub(crate) use source::inline::InlineStyleCspState;
 pub(crate) use source::store::{
     OwnerStyleSheetSource, StylesheetFontFaceDescriptor, StyloStylesheetSource,
 };

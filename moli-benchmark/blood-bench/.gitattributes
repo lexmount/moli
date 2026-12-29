@@ -1,0 +1,4 @@
+# Preserve the exact parser inputs, including whitespace from the upstream pages.
+fixtures/*.html text eol=lf whitespace=-blank-at-eol
+fixtures/*.json text eol=lf
+*.mjs text eol=lf

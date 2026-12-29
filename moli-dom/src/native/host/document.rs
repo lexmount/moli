@@ -1,4 +1,4 @@
-use super::super::{Document, DocumentReadyState};
+use super::super::{Document, DocumentReadyState, Text};
 use super::*;
 
 pub(super) type ShadowTreeSlotSnapshot = (DomHandle, DomHandle, String, Vec<DomHandle>);
@@ -22,12 +22,7 @@ impl DomHost {
     }
 
     pub fn create_detached_html_document_with_url(&mut self, url: Url) -> DomHandle {
-        self.dom.create_node(
-            NodeData::Document(Box::new(Document::new_html(url))),
-            None,
-            false,
-            false,
-        )
+        self.create_detached_document(Document::new_html(url))
     }
 
     pub fn create_detached_xml_document(&mut self) -> DomHandle {
@@ -40,12 +35,12 @@ impl DomHost {
     }
 
     pub fn create_detached_xml_document_with_url(&mut self, url: Url) -> DomHandle {
-        self.dom.create_node(
-            NodeData::Document(Box::new(Document::new_xml(url))),
-            None,
-            false,
-            false,
-        )
+        self.create_detached_document(Document::new_xml(url))
+    }
+
+    pub(super) fn create_detached_document(&mut self, document: Document) -> DomHandle {
+        self.dom
+            .create_node(NodeData::Document(Box::new(document)), None, false, false)
     }
 
     pub fn from_dom(dom: NativeDom) -> Self {
@@ -71,6 +66,7 @@ impl DomHost {
             connected_shadow_roots_cache: RefCell::new(None),
             manual_slot_assignments: RefCell::new(HashMap::new()),
             child_browsing_context_host_candidates: RefCell::new(Vec::new()),
+            declarative_tool_forms: HashSet::new(),
             svg_use_candidates: RefCell::new(None),
             shadow_disabled_custom_element_definitions: RefCell::new(HashSet::new()),
             element_focus: Cell::default(),
@@ -419,6 +415,19 @@ impl DomHost {
 
     /// Releases an unexposed subtree's live indexes before retiring its arena
     /// records. COW snapshots retain their own view of the old records.
+    pub(super) fn retire_private_document(&mut self, document: DomHandle, allocations_end: usize) {
+        let range = document.index()..allocations_end;
+        self.dom.retire_stylesheet_candidate_tree_scope(document);
+        self.document_layout_versions.borrow_mut().remove(&document);
+        self.document_tree_scope_versions
+            .borrow_mut()
+            .remove(&document);
+        self.child_browsing_context_host_candidates
+            .borrow_mut()
+            .retain(|handle| !range.contains(&handle.index()));
+        self.retire_private_nodes(&range.map(DomHandle::new).collect::<Vec<_>>());
+    }
+
     pub(super) fn retire_private_nodes(&mut self, retired: &[DomHandle]) {
         {
             let mut ids = self.id_index.borrow_mut();
@@ -437,6 +446,7 @@ impl DomHost {
                 {
                     queries.forget_materialized(handle, element);
                 }
+                self.declarative_tool_forms.remove(&handle);
                 if let Some(candidates) = &mut *svg_uses {
                     candidates.swap_remove(&handle);
                 }
@@ -469,6 +479,9 @@ impl DomHost {
             let owner_document = self.node(handle).and_then(Node::owner_document);
             if let Some(node) = self.node_mut(handle) {
                 node.set_tree_scope(owner_document, true, true);
+            }
+            if self.is_html_element_named(handle, "form") {
+                self.refresh_tool_form_candidate(handle);
             }
             if self.shadow_root_handle(handle).is_some() {
                 if let Some(document) = self.tree_scope_owner_document_for_shadow_host(handle) {
@@ -505,6 +518,7 @@ impl DomHost {
             if let Some(node) = self.node_mut(handle) {
                 node.set_tree_scope(owner_document, false, false);
             }
+            self.declarative_tool_forms.remove(&handle);
             if self.shadow_root_handle(handle).is_some() {
                 if let Some(document) = self.tree_scope_owner_document_for_shadow_host(handle) {
                     touched_documents.insert(document);
@@ -1033,6 +1047,33 @@ impl DomHost {
         self.element_handle_in_subtree(root, |element| element.id() == Some(id))
     }
 
+    /// Visit all current targets of one ID without sorting duplicates or
+    /// materializing the unrelated name index.
+    pub(super) fn visit_id_candidates_in_tree_scope(
+        &self,
+        root: DomHandle,
+        id: &str,
+        mut visit: impl FnMut(DomHandle),
+    ) {
+        if id.is_empty() {
+            return;
+        }
+        self.ensure_id_index();
+        let index = self.id_index.borrow();
+        if let Some(candidates) = index
+            .as_ref()
+            .and_then(|index| index.handles_by_value.get(id))
+        {
+            for &candidate in candidates.iter() {
+                if self.root_node_handle(candidate) == Some(root)
+                    && self.element(candidate).and_then(Element::id) == Some(id)
+                {
+                    visit(candidate);
+                }
+            }
+        }
+    }
+
     /// Looks up an ID in a Document or ShadowRoot using the arena's shared
     /// candidates. DOM tree order resolves duplicates within that scope.
     pub fn element_handle_by_id_in_tree_scope(
@@ -1558,12 +1599,9 @@ impl DomHost {
     ) -> DomHandle {
         let is_child_browsing_context_host_candidate =
             is_html_frame_owner_candidate(element.local_name(), element.namespace());
-        let node_id = self
-            .dom
-            .allocate_element_for_document(document_handle, element);
-        if let Some(node) = self.node_mut(node_id) {
-            node.set_parser_created(parser_created);
-        }
+        let node_id =
+            self.dom
+                .allocate_element_for_document(document_handle, element, parser_created);
         self.record_element_query_index_candidate(node_id);
         if is_child_browsing_context_host_candidate {
             let mut candidates = self.child_browsing_context_host_candidates.borrow_mut();
@@ -1667,15 +1705,18 @@ impl DomHost {
             });
     }
 
-    fn initialize_element_candidates(&self) {
-        let mut frames = self.child_browsing_context_host_candidates.borrow_mut();
-        let mut uses = self.svg_use_candidates.borrow_mut();
+    fn initialize_element_candidates(&mut self) {
+        let frames = self.child_browsing_context_host_candidates.get_mut();
+        let uses = self.svg_use_candidates.get_mut();
         for node in self.dom.nodes() {
             let Some(element) = node.as_element() else {
                 continue;
             };
             if is_html_frame_owner_candidate(element.local_name(), element.namespace()) {
                 frames.push(node.id());
+            }
+            if node.flags().connected() && element.is_declarative_tool_form() {
+                self.declarative_tool_forms.insert(node.id());
             }
             if element.is_svg_element("use") {
                 uses.get_or_insert_with(Default::default).insert(node.id());
@@ -1698,27 +1739,31 @@ impl DomHost {
     }
 
     pub(super) fn record_inserted_subtree_candidates_in_subtrees(
-        &self,
+        &mut self,
         roots: &[DomHandle],
+        effects: &mut DomMutationEffects,
     ) -> Vec<DomHandle> {
         let record_names = self.id_index.borrow().is_some() || self.name_index.borrow().is_some();
         let mut shadow_hosts = Vec::new();
-        let mut stack = roots
-            .iter()
-            .rev()
-            .map(|&root| (root, true))
-            .collect::<Vec<_>>();
-        while let Some((handle, record_candidates)) = stack.pop() {
+        let mut roots = roots.iter().map(|&root| (root, true));
+        let mut stack = Vec::new();
+        while let Some((handle, record_candidates)) = stack.pop().or_else(|| roots.next()) {
             if record_candidates && record_names {
                 self.record_named_index_candidate(handle);
             }
             if record_candidates && let Some(element) = self.node(handle).and_then(Node::as_element)
             {
+                if element.is_html_element("meta") {
+                    effects.record_inserted_meta(handle);
+                }
                 self.record_child_browsing_context_host_candidate_if_needed(
                     handle,
                     element.local_name(),
                     element.namespace(),
                 );
+                if element.is_html_form() {
+                    self.refresh_tool_form_candidate(handle);
+                }
             }
             if self.shadow_root_handle(handle).is_some() {
                 shadow_hosts.push(handle);
@@ -1751,7 +1796,7 @@ impl DomHost {
     pub fn create_text_node_for_document(
         &mut self,
         document_handle: DomHandle,
-        data: impl Into<String>,
+        data: impl Into<Text>,
     ) -> DomHandle {
         self.dom
             .create_text_node_for_document(document_handle, data)
@@ -1864,7 +1909,8 @@ impl DomHost {
         host: DomHandle,
         init: ShadowRootInit,
     ) -> Option<DomHandle> {
-        self.attach_shadow_root_with_init_internal(host, init, false)
+        self.attach_shadow_root_with_init_effects(host, init)
+            .map(|(root, _)| root)
     }
 
     pub fn attach_shadow_root_with_init_effects(
@@ -1873,8 +1919,7 @@ impl DomHost {
         init: ShadowRootInit,
     ) -> Option<(DomHandle, DomMutationEffects)> {
         let focus_before = self.focus_before_tree_change(host, std::slice::from_ref(&host));
-        let root = self.attach_shadow_root_with_init(host, init)?;
-        let mut effects = DomMutationEffects::changed();
+        let (root, mut effects) = self.attach_shadow_root_with_init_internal(host, init, false)?;
         self.finish_focus_tree_change(focus_before, false, &mut effects);
         Some((root, effects))
     }
@@ -1885,6 +1930,7 @@ impl DomHost {
         init: ShadowRootInit,
     ) -> Option<DomHandle> {
         self.attach_shadow_root_with_init_internal(host, init, true)
+            .map(|(root, _)| root)
     }
 
     fn attach_shadow_root_with_init_internal(
@@ -1892,7 +1938,7 @@ impl DomHost {
         host: DomHandle,
         init: ShadowRootInit,
         declarative: bool,
-    ) -> Option<DomHandle> {
+    ) -> Option<(DomHandle, DomMutationEffects)> {
         let element = self.node(host).and_then(Node::as_element)?;
         if !can_host_shadow_root(element) {
             return None;
@@ -1905,14 +1951,19 @@ impl DomHost {
         };
         if let Some((existing_root, existing_init, existing_declarative)) = existing_shadow_root {
             if !declarative && existing_declarative && existing_init.mode() == init.mode() {
+                // Claiming a declarative root disconnects its children just like
+                // explicit removals, even if the caller immediately refills it.
+                let mut effects = DomMutationEffects::changed();
                 for child in self.dom.child_ids(existing_root).collect::<Vec<_>>() {
-                    let _ = self.remove_child(existing_root, child);
+                    effects.merge_distinct_child_removal(
+                        self.remove_child_effects(existing_root, child),
+                    );
                 }
                 if let Some(state) = self.shadow_roots_by_host.borrow_mut().get_mut(&host) {
                     state.declarative = false;
                 }
                 self.update_shadow_root_binding_version(false);
-                return Some(existing_root);
+                return Some((existing_root, effects));
             }
             return None;
         }
@@ -1927,7 +1978,7 @@ impl DomHost {
                 available_to_element_internals: declarative,
             },
         );
-        Some(root)
+        Some((root, DomMutationEffects::changed()))
     }
 
     pub(super) fn bind_shadow_root(&mut self, host: DomHandle, state: ShadowRootState) {
@@ -2113,12 +2164,17 @@ impl DomHost {
         while let Some((handle, owner_document, connected)) = stack.pop() {
             // A detached shadow tree may have lost its frame candidates to
             // compaction. Restore them during the existing connection walk.
-            if connected && let Some(element) = self.node(handle).and_then(Node::as_element) {
+            if !connected {
+                self.declarative_tool_forms.remove(&handle);
+            } else if let Some(element) = self.node(handle).and_then(Node::as_element) {
                 self.record_child_browsing_context_host_candidate_if_needed(
                     handle,
                     element.local_name(),
                     element.namespace(),
                 );
+                if element.is_html_form() {
+                    self.refresh_tool_form_candidate(handle);
+                }
             }
 
             stack.extend(

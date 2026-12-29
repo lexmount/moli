@@ -48,7 +48,7 @@ impl<N> SvgHitTarget<N> {
         match self.events {
             None if !ignore_none => false,
             Auto | Visiblepainted | Visiblefill | Visiblestroke | Visible | None => self.visible,
-            Painted | Fill | Stroke | All => true,
+            Painted | Fill | Stroke | All | BoundingBox => true,
         }
     }
 
@@ -64,7 +64,7 @@ impl<N> SvgHitTarget<N> {
             Visiblefill => (self.visible, false),
             Visiblestroke => (false, self.visible),
             Visible => (self.visible, self.visible),
-            Fill => (true, false),
+            Fill | BoundingBox => (true, false),
             Stroke => (false, true),
             All => (true, true),
         }
@@ -156,6 +156,14 @@ impl<N: Copy + Debug + Eq + Hash> SvgLayoutResult<N> {
                         ignore_none,
                         hits,
                     )?;
+                    if let Some(target) = target
+                        && target.events == PointerEvents::BoundingBox
+                        && children
+                            .bounds()
+                            .is_some_and(|bounds| bbox_contains(super::layout_rect(bounds), local))
+                    {
+                        hits.record(svg_hit(target.source, local))?;
+                    }
                 }
                 SvgSceneNode::Embedded { content, .. } => {
                     let inside = content.bounds.contains(local);
@@ -173,6 +181,18 @@ impl<N: Copy + Debug + Eq + Hash> SvgLayoutResult<N> {
                 }
                 SvgSceneNode::Shape(shape) => {
                     let Some(target) = target else { continue };
+                    // The point is already in local user space and clips have
+                    // been applied. Stroke and paint do not enlarge this box.
+                    if target.events == PointerEvents::BoundingBox {
+                        if shape
+                            .geometry
+                            .bounds
+                            .is_some_and(|bounds| bbox_contains(super::layout_rect(bounds), local))
+                        {
+                            hits.record(svg_hit(target.source, local))?;
+                        }
+                        continue;
+                    }
                     let (fill, stroke) = target.coverage(ignore_none);
                     let svg_point = SvgGeometryPoint::new(local.x.into(), local.y.into());
                     if (fill
@@ -200,6 +220,7 @@ impl<N: Copy + Debug + Eq + Hash> SvgLayoutResult<N> {
                     }
                 }
                 SvgSceneNode::Text { text, spans, .. } => {
+                    let mut hit_text = false;
                     for range in text.hit_character_ranges(local) {
                         // Ranges are emitted in postorder, with inner spans before their parents.
                         let source_index = spans
@@ -214,14 +235,30 @@ impl<N: Copy + Debug + Eq + Hash> SvgLayoutResult<N> {
                         };
                         let (fill, stroke) = target.coverage(ignore_none);
                         if fill || stroke {
+                            hit_text |= source_index == index;
                             hits.record(svg_hit(target.source, local))?;
                         }
+                    }
+                    // Preserve hit spans ahead of the enclosing text, including
+                    // when the point falls between separately positioned runs.
+                    if !hit_text
+                        && let Some(target) = target
+                        && target.events == PointerEvents::BoundingBox
+                        && bbox_contains(text.bounds(), local)
+                    {
+                        hits.record(svg_hit(target.source, local))?;
                     }
                 }
             }
         }
         ControlFlow::Continue(())
     }
+}
+
+// SVG object boxes include both edges, even for a horizontal or vertical line.
+fn bbox_contains(bounds: LayoutRect, point: LayoutPoint) -> bool {
+    (bounds.x..=bounds.right()).contains(&point.x)
+        && (bounds.y..=bounds.bottom()).contains(&point.y)
 }
 
 trait SvgHitVisitor<N: Copy + Debug + Eq + Hash> {

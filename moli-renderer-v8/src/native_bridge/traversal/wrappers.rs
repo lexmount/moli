@@ -77,17 +77,13 @@ struct TreeWalkerPrototypeDeclaration {
 pub(in crate::native_bridge) fn build_node_iterator_wrapper_template<'s, 'i>(
     scope: &mut v8::PinScope<'s, 'i, ()>,
 ) -> v8::Local<'s, v8::ObjectTemplate> {
-    let template = v8::ObjectTemplate::new(scope);
-    let _ = template.set_internal_field_count(2);
-    template
+    moli_webapi_declare::web_api_object_template(scope, 3)
 }
 
 pub(in crate::native_bridge) fn build_tree_walker_wrapper_template<'s, 'i>(
     scope: &mut v8::PinScope<'s, 'i, ()>,
 ) -> v8::Local<'s, v8::ObjectTemplate> {
-    let template = v8::ObjectTemplate::new(scope);
-    let _ = template.set_internal_field_count(2);
-    template
+    moli_webapi_declare::web_api_object_template(scope, 3)
 }
 
 pub(crate) fn install_traversal_template_bindings<'s>(
@@ -123,7 +119,10 @@ pub(in crate::native_bridge) fn build_node_iterator_wrapper<'s>(
     let id = bridge.register_node_iterator(root, what_to_show, filter);
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
     assert!(
-        wrapper.set_internal_field(0, runtime_external.into()),
+        wrapper.set_internal_field(
+            crate::native_bridge::WRAPPER_HOST_FIELD,
+            runtime_external.into()
+        ),
         "NodeIterator wrapper must expose its runtime field"
     );
     assert!(
@@ -153,7 +152,10 @@ pub(in crate::native_bridge) fn build_tree_walker_wrapper<'s>(
     let id = bridge.register_tree_walker(root, what_to_show, filter);
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
     assert!(
-        wrapper.set_internal_field(0, runtime_external.into()),
+        wrapper.set_internal_field(
+            crate::native_bridge::WRAPPER_HOST_FIELD,
+            runtime_external.into()
+        ),
         "TreeWalker wrapper must expose its runtime field"
     );
     assert!(

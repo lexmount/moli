@@ -6,9 +6,11 @@ use super::super::*;
 use crate::util::{get_private_value, set_private_value};
 use crate::v8_traced_webidl_callback::V8TracedWebIdlCallbackFunction;
 use crate::{web_api_interfaces, webidl};
+use moli_webapi::media_metadata;
 use moli_webapi::navigator_options::{PlaybackState, PlaybackStateArgs, SetActionHandlerArgs};
 use moli_webapi::window_values::{
-    MEDIA_SESSION_HANDLERS_SLOT as HANDLERS, MEDIA_SESSION_PLAYBACK_STATE_SLOT as PLAYBACK_STATE,
+    MEDIA_SESSION_HANDLERS_SLOT as HANDLERS, MEDIA_SESSION_METADATA_SLOT as METADATA,
+    MEDIA_SESSION_PLAYBACK_STATE_SLOT as PLAYBACK_STATE,
     MEDIA_SESSION_POSITION_STATE_SLOT as POSITION, MEDIA_SESSION_STATE_SLOT as STATE,
     new_media_session, new_media_session_state,
 };
@@ -17,6 +19,8 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::MediaSession, enumerable)]
 struct MediaSessionPrototypeDeclaration {
+    #[webapi(accessor_property, resolved_getter = metadata, resolved_setter = set_metadata)]
+    metadata: (),
     #[webapi(method, length = 2, resolved_callback = set_action_handler)]
     set_action_handler: (),
     #[webapi(accessor_property, resolved_getter = playback_state, resolved_setter = set_playback_state)]
@@ -86,12 +90,98 @@ pub(super) fn install<'s>(
     template: v8::Local<'s, v8::FunctionTemplate>,
     interface_name: &str,
 ) {
-    if interface_name == "MediaSession" {
-        MediaSessionPrototypeDeclaration::initialize_prototype_template(
+    match interface_name {
+        "MediaSession" => MediaSessionPrototypeDeclaration::initialize_prototype_template(
             scope,
             template.prototype_template(scope),
-        );
+        ),
+        "MediaMetadata" => MediaMetadataPrototypeDeclaration::initialize_prototype_template(
+            scope,
+            template.prototype_template(scope),
+        ),
+        "ChapterInformation" => media_metadata::ChapterPrototype::initialize_prototype_template(
+            scope,
+            template.prototype_template(scope),
+        ),
+        _ => {}
     }
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::MediaMetadata, enumerable)]
+struct MediaMetadataPrototypeDeclaration {
+    #[webapi(accessor_property, resolved_getter = media_metadata::attribute, resolved_setter = media_metadata::set_text, data = v8str(scope, "title"))]
+    title: (),
+    #[webapi(accessor_property, resolved_getter = media_metadata::attribute, resolved_setter = media_metadata::set_text, data = v8str(scope, "artist"))]
+    artist: (),
+    #[webapi(accessor_property, resolved_getter = media_metadata::attribute, resolved_setter = media_metadata::set_text, data = v8str(scope, "album"))]
+    album: (),
+    #[webapi(accessor_property, resolved_getter = media_metadata::artwork, resolved_setter = set_artwork)]
+    artwork: (),
+    #[webapi(accessor_property, resolved_getter = media_metadata::chapter_info)]
+    chapter_info: (),
+}
+
+fn artwork_base_url(scope: &mut v8::PinScope<'_, '_>) -> Option<url::Url> {
+    let host = crate::util::context_host_ptr_from_context_slot(scope.get_current_context())?;
+    let host = unsafe { &*host };
+    let owner = host
+        .current_runtime_window_execution_context_identity(scope)?
+        .dispatch_scope();
+    crate::network_host::subresource_api_base_url(scope, host, owner)
+}
+
+pub(in crate::context_bootstrap) fn metadata_constructor<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    if let Some(value) = media_metadata::construct(scope, args, artwork_base_url) {
+        rv.set(value.into());
+    }
+}
+
+fn set_artwork<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'s>,
+) {
+    let _ = media_metadata::set_artwork(scope, instance, args, artwork_base_url);
+}
+
+fn metadata<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    let state = session_state(scope, instance.target());
+    let Some(value) = get_private_value(scope, state, METADATA) else {
+        return;
+    };
+    let context = scope.get_current_context();
+    if let Some(value) = super::super::platform_object_worlds::in_realm(scope, value, context) {
+        rv.set(value);
+    }
+}
+
+fn set_metadata<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'s>,
+) {
+    let Some(parsed) = webidl::parse_args::<media_metadata::SessionMetadataArgs>(scope, &args)
+    else {
+        return;
+    };
+    let state = session_state(scope, instance.target());
+    let value = match parsed.value {
+        Some(object) => super::super::world_wrappers::owner(scope, object).into(),
+        None => v8::null(scope).into(),
+    };
+    set_private_value(scope, state, METADATA, value);
 }
 
 fn set_action_handler<'s>(

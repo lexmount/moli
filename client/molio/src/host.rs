@@ -40,6 +40,12 @@ use tokio::{
 use crate::downloads::{DownloadClient, Downloads};
 pub use page_export::PageFormat;
 
+/// Process-wide tasks owned by the application's browser host.
+pub struct AppTasks {
+    pub quit_on_signal: oneshot::Sender<()>,
+    pub cache: Option<moli_v8_init::allocator::Maintenance>,
+}
+
 pub struct BrowserHost {
     tabs: mpsc::UnboundedSender<OpenTab>,
     prefers_dark: watch::Sender<bool>,
@@ -312,12 +318,12 @@ impl BrowserHost {
     pub fn start(
         profile: Option<PathBuf>,
         max_fps: Option<u32>,
-        quit_on_signal: Option<oneshot::Sender<()>>,
+        app_tasks: Option<AppTasks>,
     ) -> Result<(Self, mpsc::UnboundedReceiver<BrowserEvent>)> {
         Self::start_with_debugging(
             profile,
             max_fps,
-            quit_on_signal,
+            app_tasks,
             None,
             LocalFilePolicy::default(),
         )
@@ -326,7 +332,7 @@ impl BrowserHost {
     pub fn start_with_debugging(
         profile: Option<PathBuf>,
         max_fps: Option<u32>,
-        quit_on_signal: Option<oneshot::Sender<()>>,
+        app_tasks: Option<AppTasks>,
         debugging_port: Option<u16>,
         local_file_policy: LocalFilePolicy,
     ) -> Result<(Self, mpsc::UnboundedReceiver<BrowserEvent>)> {
@@ -338,7 +344,7 @@ impl BrowserHost {
             profile,
             directory,
             max_fps,
-            quit_on_signal,
+            app_tasks,
             debugging_port,
             local_file_policy,
             crate::touch::max_touch_points(),
@@ -350,13 +356,13 @@ impl BrowserHost {
         profile: Option<PathBuf>,
         directory: PathBuf,
         max_fps: Option<u32>,
-        quit_on_signal: Option<oneshot::Sender<()>>,
+        app_tasks: Option<AppTasks>,
     ) -> Result<(Self, mpsc::UnboundedReceiver<BrowserEvent>)> {
         Self::start_host(
             profile,
             directory,
             max_fps,
-            quit_on_signal,
+            app_tasks,
             None,
             LocalFilePolicy::default(),
             0,
@@ -367,7 +373,7 @@ impl BrowserHost {
         profile: Option<PathBuf>,
         directory: PathBuf,
         max_fps: Option<u32>,
-        quit_on_signal: Option<oneshot::Sender<()>>,
+        app_tasks: Option<AppTasks>,
         debugging_port: Option<u16>,
         local_file_policy: LocalFilePolicy,
         native_max_touch_points: u32,
@@ -429,7 +435,10 @@ impl BrowserHost {
                     };
                     let context = browser.viewport_context().runtime();
                     let _ = startup.send(Ok(context.viewport_prefers_dark().clone()));
-                    if let Some(quit_on_signal) = quit_on_signal {
+                    if let Some(AppTasks { quit_on_signal, cache }) = app_tasks {
+                        if let Some(cache) = cache {
+                            tokio::spawn(cache.run());
+                        }
                         let control = tools.control();
                         tokio::task::spawn_local(async move {
                             tokio::select! {

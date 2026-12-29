@@ -198,7 +198,7 @@ mod security_policy;
 
 mod selection_records;
 mod service_workers;
-pub(crate) use service_workers::{ServiceWorkerWindowOwner, ServiceWorkerWindowRequestContext};
+pub(crate) use service_workers::ServiceWorkerWindowRequestContext;
 mod document_execution_context;
 mod font_face_loads;
 mod shared_workers;
@@ -1121,6 +1121,10 @@ pub(crate) struct PageScriptHost {
     resource_timing_buffers: SharedResourceTimingBufferRegistry,
     pending_font_face_loads: HashMap<u64, font_face_loads::PendingFontFaceLoad>,
     next_webcrypto_task_id: crate::page_task_queue::RendererPageWebCryptoTaskId,
+    pub(crate) crash_reports: HashMap<
+        RuntimeObservableContextToken,
+        crate::context_bootstrap::crash_report::CrashReportBuffer,
+    >,
     #[cfg(feature = "audio-ext")]
     pub(crate) window_audio: HashMap<
         RuntimeObservableContextToken,
@@ -1187,6 +1191,7 @@ pub(crate) struct PageScriptHost {
     form_past_named_items: HashMap<(DomHandle, String), DomHandle>,
     constructing_form_data_forms: Vec<DomHandle>,
     active_form_submission_forms: Vec<DomHandle>,
+    active_dialog_request_closes: HashSet<DomHandle>,
     pending_form_submission_child_targets: HashMap<DomHandle, Vec<DomHandle>>,
     active_image_submitter_coordinate: Option<(DomHandle, u32, u32)>,
     current_inline_script_stack: Vec<DomHandle>,

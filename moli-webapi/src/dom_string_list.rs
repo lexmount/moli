@@ -47,7 +47,7 @@ pub fn new_dom_string_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     values: v8::Local<'s, v8::Array>,
 ) -> v8::Local<'s, v8::Object> {
-    let template = v8::ObjectTemplate::new(scope);
+    let template = moli_webapi_declare::web_api_object_template(scope, 1);
     template.set_indexed_property_handler(
         readonly_index_handler().definer(dom_string_list_indexed_definer),
     );

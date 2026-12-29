@@ -83,7 +83,7 @@ impl ScriptVm {
     pub(crate) fn current_service_worker_client_message_owner(
         &self,
         target: crate::types::ServiceWorkerWindowClientTarget,
-    ) -> Option<crate::native_bridge::ServiceWorkerWindowOwner> {
+    ) -> Option<crate::native_bridge::WindowDocumentTaskTarget> {
         self._context_host
             .borrow()
             .service_worker_window_client_completion_owner(target)
@@ -132,7 +132,7 @@ impl ScriptVm {
         assert!(
             self._context_host
                 .borrow()
-                .service_worker_window_owner_is_current(window_owner),
+                .window_document_target_is_current(window_owner),
             "authorized ServiceWorker client-message owner changed inside one Page turn"
         );
         let completion = task.into_completion();

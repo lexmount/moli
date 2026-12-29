@@ -3,19 +3,13 @@ use super::*;
 pub(in crate::native_bridge) fn build_collection_wrapper_template<'s, 'i>(
     scope: &mut v8::PinScope<'s, 'i, ()>,
 ) -> v8::Local<'s, v8::ObjectTemplate> {
-    let template = v8::ObjectTemplate::new(scope);
-    let _ = template.set_internal_field_count(3);
-    template
+    moli_webapi_declare::web_api_object_template(scope, 4)
 }
 
 pub(in crate::native_bridge) fn build_static_handle_node_list_wrapper_template<'s, 'i>(
     scope: &mut v8::PinScope<'s, 'i, ()>,
 ) -> v8::Local<'s, v8::ObjectTemplate> {
-    let template = v8::ObjectTemplate::new(scope);
-    assert!(
-        template.set_internal_field_count(4),
-        "handle-backed static NodeList template must expose four internal fields"
-    );
+    let template = moli_webapi_declare::web_api_object_template(scope, 5);
     template.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
             .getter(static_handle_collection_indexed_getter)
@@ -32,8 +26,7 @@ pub(in crate::native_bridge) fn build_static_handle_node_list_wrapper_template<'
 pub(in crate::native_bridge) fn build_live_collection_wrapper_template<'s, 'i>(
     scope: &mut v8::PinScope<'s, 'i, ()>,
 ) -> v8::Local<'s, v8::ObjectTemplate> {
-    let template = v8::ObjectTemplate::new(scope);
-    let _ = template.set_internal_field_count(2);
+    let template = moli_webapi_declare::web_api_object_template(scope, 3);
     template.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
             .getter(live_collection_indexed_getter)

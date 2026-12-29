@@ -47,9 +47,16 @@ binaries are ad-hoc signed again and verified before packaging. They are not
 Developer ID signed or notarized. Windows executables are not Authenticode
 signed.
 
-On GNU/Linux and macOS, x86_64 and ARM64 releases use the allocator shim
-bundled with V8 to route native allocations to PartitionAlloc. Linux ARMv7
-uses jemalloc. Windows uses the system allocator.
+The seven desktop builds use PartitionAlloc with thread caches. GNU/Linux
+(including ARMv7) interposes on malloc. macOS installs a default malloc zone.
+Windows builds use the static release CRT, the UCRT shim and a Rust global
+allocator that calls the same shim directly. The CLI and Molio acquire
+the cache before starting worker threads. The release workflow requires
+successful activation with `MOLI_PA_THREAD_CACHE=1` during the packaged
+startup check. Set it to `0` for a standalone comparison without caching.
+
+iOS, Android and OHOS use the same ThinLTO binding configuration and retain
+their previous allocators. No mobile app or SDK starts a PA thread cache.
 
 Release builds use one code-generation unit. The release workflow and the CI
 release-regression binaries both invoke Cargo with `--release`, so they consume

@@ -1500,7 +1500,7 @@ pub fn build_webgl_debug_renderer_info_object<'s>(
         return Some(object);
     }
     // Workers expose the constants without the extension's public interface.
-    let object = v8::Object::new(scope);
+    let object = moli_webapi_declare::web_api_object(scope);
     interface.initialize(scope, object).ok()?;
     for (name, value) in [
         ("UNMASKED_VENDOR_WEBGL", 0x9245),

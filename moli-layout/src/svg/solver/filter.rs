@@ -7,26 +7,18 @@ use crate::{
         SvgFilterNode, SvgFilterOperation, SvgViewport, resolve_svg_length,
     },
 };
-use cssparser::Parser;
 use moli_svg::{
     SvgAttributeState, SvgElementKind, SvgGeometryBox, SvgLengthUnit, SvgPropertyId, SvgValue,
 };
 
-use super::{SvgElement, SvgLayoutSource, SvgReference, gradient::computed_svg_color};
+use super::{SvgElement, SvgLayoutSource, gradient::computed_svg_color};
 
 pub(super) fn svg_filter<S: SvgLayoutSource>(
     reads: &S,
-    consumer: S::NodeId,
-    raw: &str,
+    source: S::NodeId,
     viewport: SvgViewport,
     bounds: moli_svg::SvgGeometryBox,
 ) -> Option<SvgFilter> {
-    let mut parser = Parser::new(raw);
-    let reference = parser.expect_url().ok()?;
-    if !parser.is_exhausted() {
-        return None;
-    }
-    let source = reads.resolve_reference(consumer, SvgReference::Href(&reference))?;
     let filter = SvgElement::new(reads, source)
         .filter(|element| element.descriptor().kind == SvgElementKind::Filter)?;
     if filter.href().is_some() {

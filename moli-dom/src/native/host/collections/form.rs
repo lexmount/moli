@@ -2,6 +2,40 @@ use super::*;
 use crate::forms::{ButtonTypeState, InputType};
 
 impl DomHost {
+    // Only connected candidates participate in invalidation. Registration can
+    // fail (e.g. a name conflict), so membership is independent of registration.
+    // Return whether this form has just lost eligibility.
+    pub(in crate::native::host) fn refresh_tool_form_candidate(
+        &mut self,
+        handle: DomHandle,
+    ) -> bool {
+        if self
+            .element(handle)
+            .is_some_and(Element::is_declarative_tool_form)
+            && self.is_connected(handle)
+            && !self.is_svg_use_instance_member(handle)
+        {
+            self.declarative_tool_forms.insert(handle);
+            false
+        } else {
+            self.declarative_tool_forms.remove(&handle)
+        }
+    }
+
+    pub fn is_connected_declarative_tool_form(&self, handle: DomHandle) -> bool {
+        self.declarative_tool_forms.contains(&handle) && self.is_connected(handle)
+    }
+
+    pub fn declarative_tool_forms(&self, document: DomHandle) -> Vec<DomHandle> {
+        self.declarative_tool_forms
+            .iter()
+            .copied()
+            .filter(|&handle| {
+                self.is_connected(handle) && self.owner_document_handle(handle) == Some(document)
+            })
+            .collect()
+    }
+
     pub fn form_control_has_datalist_ancestor(&self, handle: DomHandle) -> bool {
         let mut current = self.parent_node(handle);
         while let Some(parent) = current {

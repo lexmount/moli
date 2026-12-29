@@ -5,6 +5,7 @@ use tracing::debug;
 
 use crate::style_engine;
 use moli_dom::native::{DomStringValue, Element, Node, NodeType};
+use smallvec::SmallVec;
 
 use super::*;
 
@@ -638,8 +639,11 @@ impl DocumentRuntime {
         declarations_changed: bool,
     ) {
         unsafe { &mut *host_ptr }.break_on_dom_debugger_will_modify_dom_attribute(handle);
-        let was_cssom = unsafe { &*host_ptr }.element_inline_style_csp_state(handle)
-            == crate::style_engine::InlineStyleCspState::Cssom;
+        let was_cssom = self
+            .dom_host
+            .dom()
+            .find_attribute(handle, "style")
+            .is_some_and(moli_dom::native::Attribute::style_is_cssom_authored);
         let (effects, old_value) = self
             .dom_host
             .set_cssom_style_attribute(handle, Box::new(source), Some(value))
@@ -690,7 +694,7 @@ impl DocumentRuntime {
             scope,
             host_ptr,
             effects,
-            RuntimeMutationOptions::js_dom_api().with_inline_style_csp_check(false),
+            RuntimeMutationOptions::js_dom_api(),
         )
     }
 
@@ -2002,24 +2006,9 @@ pub(crate) struct RuntimeMutationApplyResult {
     disconnected_svg_use_roots: Vec<DomHandle>,
     changed_slots: Vec<DomHandle>,
     stylesheet_owner_changes: Vec<crate::dom::native::DomStylesheetOwnerChange>,
-    inline_style_attribute_csp_mutations: Vec<InlineStyleAttributeCspMutation>,
-    connected_style_csp_roots: Vec<DomHandle>,
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct InlineStyleAttributeCspMutation {
-    target: DomHandle,
-    new_value: Option<String>,
-}
-
-impl InlineStyleAttributeCspMutation {
-    pub(super) fn target(&self) -> DomHandle {
-        self.target
-    }
-
-    pub(super) fn new_value(&self) -> Option<&str> {
-        self.new_value.as_deref()
-    }
+    inline_style_attribute_csp_mutations: Vec<DomHandle>,
+    inserted_meta_elements: SmallVec<[DomHandle; 1]>,
+    connected_style_csp_roots: SmallVec<[DomHandle; 1]>,
 }
 
 /// Consumes runtime/V8 followups only after the low-level mutation function
@@ -2041,6 +2030,7 @@ pub(super) fn finish_runtime_mutation_effects(
         changed_slots,
         stylesheet_owner_changes,
         inline_style_attribute_csp_mutations,
+        inserted_meta_elements,
         connected_style_csp_roots,
     } = result;
 
@@ -2060,9 +2050,9 @@ pub(super) fn finish_runtime_mutation_effects(
 
     if changed {
         runtime.apply_style_csp_mutation_followups(
-            scope,
             host_ptr,
-            &inline_style_attribute_csp_mutations,
+            inline_style_attribute_csp_mutations.into_iter(),
+            &inserted_meta_elements,
             &connected_style_csp_roots,
             &stylesheet_owner_changes,
         );
@@ -2332,44 +2322,54 @@ fn execute_committed_inline_classic_script(
     }
 }
 
+fn inline_style_attribute_targets(
+    effects: &DomMutationEffects,
+) -> impl Iterator<Item = DomHandle> + '_ {
+    effects
+        .style()
+        .attribute_mutations()
+        .iter()
+        .filter(|mutation| {
+            mutation.namespace().is_none() && mutation.local_name().eq_ignore_ascii_case("style")
+        })
+        .map(|mutation| mutation.target())
+}
+
+impl DocumentRuntime {
+    /// Parser owners with no deferred runtime work can consume these facts
+    /// directly. The ordinary mutation path retains them across callbacks.
+    pub(crate) fn apply_parser_style_policy(
+        &mut self,
+        host_ptr: *mut PageScriptHost,
+        effects: &DomMutationEffects,
+    ) {
+        if effects.did_change() {
+            self.apply_style_csp_mutation_followups(
+                host_ptr,
+                inline_style_attribute_targets(effects),
+                effects.tree().inserted_meta_elements(),
+                effects.tree().connected_roots(),
+                effects.stylesheet_owners().changes(),
+            );
+        }
+    }
+}
+
 pub(super) fn prepare_runtime_mutation_effects(
     dom_host: &DomHost,
     effects: &DomMutationEffects,
-    options: RuntimeMutationOptions,
 ) -> RuntimeMutationApplyResult {
     let stylesheet_owner_changes = effects.stylesheet_owners().changes().to_vec();
     let meta_refresh_candidates =
         super::meta_refresh::meta_refresh_navigations_from_mutation(dom_host, effects);
-    let inline_style_attribute_csp_mutations = if options.check_inline_style_csp {
-        effects
-            .style()
-            .attribute_mutations()
-            .iter()
-            .filter(|mutation| {
-                mutation.namespace().is_none()
-                    && dom_host
-                        .node(mutation.target())
-                        .and_then(Node::as_element)
-                        .is_some_and(|element| {
-                            element
-                                .normalized_attribute_name(mutation.local_name())
-                                .eq_ignore_ascii_case("style")
-                        })
-            })
-            .map(|mutation| InlineStyleAttributeCspMutation {
-                target: mutation.target(),
-                new_value: mutation.new_value().map(str::to_owned),
-            })
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    let connected_style_csp_roots = if options.check_inline_style_csp {
-        // Script scan roots are already included in the tree connection roots.
-        effects.tree().connected_roots().to_vec()
-    } else {
-        Vec::new()
-    };
+    let inline_style_attribute_csp_mutations = inline_style_attribute_targets(effects)
+        .filter(|&target| {
+            dom_host
+                .dom()
+                .find_attribute(target, "style")
+                .is_some_and(moli_dom::native::Attribute::style_needs_admission)
+        })
+        .collect();
     let devtools_dom_mutations =
         super::devtools_mutations::capture_devtools_dom_mutation_facts(dom_host, effects);
     RuntimeMutationApplyResult {
@@ -2387,7 +2387,8 @@ pub(super) fn prepare_runtime_mutation_effects(
         changed_slots: effects.slots().changed_slots().to_vec(),
         stylesheet_owner_changes,
         inline_style_attribute_csp_mutations,
-        connected_style_csp_roots,
+        inserted_meta_elements: SmallVec::from_slice(effects.tree().inserted_meta_elements()),
+        connected_style_csp_roots: SmallVec::from_slice(effects.tree().connected_roots()),
     }
 }
 
@@ -2403,7 +2404,7 @@ pub(super) fn apply_runtime_mutation_effects_to_dom_host(
     let cpu_profile_enabled = moli_trace::cpu_profile_enabled();
     let total_started = cpu_profile_enabled.then(Instant::now);
     let preparation_started = cpu_profile_enabled.then(Instant::now);
-    let mut result = prepare_runtime_mutation_effects(dom_host, &effects, options);
+    let mut result = prepare_runtime_mutation_effects(dom_host, &effects);
     let preparation_us = preparation_started
         .map(|started| started.elapsed().as_micros())
         .unwrap_or_default();

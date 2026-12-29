@@ -1,8 +1,7 @@
 use super::super::PageScriptHost;
 use crate::{
     context_bootstrap::{
-        construct_original_event, dispatch_beforeunload_for_runtime_owner,
-        dispatch_pagehide_for_runtime_owner,
+        dispatch_beforeunload_for_runtime_owner, dispatch_pagehide_for_runtime_owner,
     },
     detached_event_target::dispatch_detached_simple_event,
     document_runtime::DomHandle,
@@ -15,10 +14,7 @@ use crate::{
         FrameDocumentTaskOwner, FrameRealmId,
     },
     native_bridge::document::DETACHED_STATE_SLOT,
-    util::{
-        call_object_method, context_host_ptr_from_global_bridge, get_private_object, v8_string,
-        v8str,
-    },
+    util::{context_host_ptr_from_global_bridge, get_private_object, v8_string, v8str},
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -888,9 +884,8 @@ impl PageScriptHost {
         );
 
         dispatch_pagehide_for_runtime_owner(scope, window);
-        if let Some(event) = construct_original_event(scope, "visibilitychange") {
-            let _ = call_object_method(scope, document, "dispatchEvent", &[event.into()]);
-        }
+        let _ =
+            dispatch_detached_simple_event(scope, document, "visibilitychange", true, false, false);
         let _ = unsafe { &mut *host_ptr }
             .frame_owner_store
             .finish_current_child_document_unload(action);

@@ -165,6 +165,7 @@ fn pending_fetch_continuation<'s>(
             moli_fetch::RequestCacheMode::Default,
             crate::document_runtime::DocumentConnectPolicySnapshot::from_policy_container(
                 &crate::document_runtime::DocumentPolicyContainer::default(),
+                [],
             ),
             crate::network_host::capture_window_csp_report_request_context(
                 scope,

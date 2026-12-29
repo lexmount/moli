@@ -123,8 +123,7 @@ fn storage_object_template<'s>(
     if let Some(cached) = scope.get_slot::<StorageObjectTemplate>() {
         return v8::Local::new(scope, &cached.0);
     }
-    let template = v8::ObjectTemplate::new(scope);
-    let _ = template.set_internal_field_count(2);
+    let template = moli_webapi_declare::web_api_object_template(scope, 3);
     template.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
             .getter(storage_indexed_getter)

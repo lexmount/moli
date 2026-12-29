@@ -920,6 +920,7 @@ pub(crate) fn dispatched_click_activation_target(
             }
             EventTargetHandle::Window
             | EventTargetHandle::ChildWindow(_)
+            | EventTargetHandle::PopupWindow(_)
             | EventTargetHandle::Node(_) => None,
         })
 }
@@ -1744,6 +1745,13 @@ fn anchor_click_default_action(
                 .element(handle)
                 .and_then(|element| element.attribute("target"))
                 .filter(|value| !value.is_empty())
+                .or_else(|| {
+                    let document = runtime.dom_host().owner_document_handle(handle)?;
+                    runtime
+                        .dom_host()
+                        .document_base_target_for_handle(document)
+                        .filter(|target| !target.is_empty())
+                })
                 .map(str::to_owned);
             (target, RendererPopupDisposition::Foreground)
         }
@@ -1799,7 +1807,7 @@ fn anchor_download_activation(
         .browser_context_runtime()
         .has_desktop_download_receiver();
     let navigation_initiator = if desktop && matches!(url.scheme(), "http" | "https") {
-        super::targets::hyperlink_download_initiator(scope, runtime_ptr, handle)
+        super::targets::hyperlink_download_initiator(runtime, handle)
     } else {
         None
     };

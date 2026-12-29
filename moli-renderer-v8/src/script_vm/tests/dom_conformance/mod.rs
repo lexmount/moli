@@ -29,7 +29,7 @@ fn option_values() {
 
 #[test]
 fn xml_fragments() {
-    check_cases(include_str!("xml_fragments.js"), 252);
+    check_cases(include_str!("xml_fragments.js"), 266);
 }
 
 #[test]
@@ -59,7 +59,7 @@ fn attribute_nodes() {
 
 #[test]
 fn xml_node_serialization() {
-    check_cases(include_str!("xml_node_serialization.js"), 1100);
+    check_cases(include_str!("xml_node_serialization.js"), 1376);
 }
 
 #[test]
@@ -89,10 +89,183 @@ fn svg_transform_lists() {
 
 #[test]
 fn svg_href_reflection() {
-    check_cases(include_str!("svg_href_reflection.js"), 2508);
+    check_cases(include_str!("svg_href_reflection.js"), 2574);
 }
 
 #[test]
 fn token_list_receivers() {
     check_cases(include_str!("token_list_receivers.js"), 196);
+}
+
+#[test]
+fn attribute_mutation_snapshots() {
+    check_cases(include_str!("attribute_mutation_snapshots.js"), 1022);
+}
+
+#[test]
+fn canvas_patterns() {
+    check_cases(include_str!("canvas_patterns.js"), 288);
+}
+
+#[test]
+fn canvas_gradients() {
+    check_cases(include_str!("canvas_gradients.js"), 232);
+}
+
+#[test]
+fn canvas_clip_arguments() {
+    check_cases(include_str!("canvas_clip_arguments.js"), 168);
+}
+
+#[test]
+fn canvas_draw_image() {
+    check_cases(include_str!("canvas_draw_image.js"), 256);
+}
+
+#[test]
+fn xml_prefix_bindings() {
+    check_cases(include_str!("xml_prefix_bindings.js"), 4614);
+}
+
+#[test]
+fn svg_list_operations() {
+    check_cases(include_str!("svg_list_operations.js"), 5670);
+}
+
+#[test]
+fn path2d_round_rect() {
+    check_cases(include_str!("path2d_round_rect.js"), 72);
+}
+
+#[test]
+fn canvas_context_stack() {
+    check_cases(include_str!("canvas_context_stack.js"), 36);
+}
+
+#[test]
+fn image_bitmap_clone_errors() {
+    check_cases(include_str!("image_bitmap_clone_errors.js"), 28);
+}
+
+#[test]
+fn offscreen_canvas_clone_errors() {
+    check_cases(include_str!("offscreen_canvas_clone_errors.js"), 24);
+}
+
+#[test]
+fn normalize_text_runs() {
+    check_cases(include_str!("normalize_text_runs.js"), 109);
+}
+
+#[test]
+fn xml_character_serialization() {
+    check_cases(include_str!("xml_character_serialization.js"), 468);
+}
+
+#[test]
+fn native_constructors() {
+    check_cases(include_str!("native_constructors.js"), 171);
+}
+
+#[test]
+fn html_markup_getters() {
+    check_cases(include_str!("html_markup_getters.js"), 1140);
+}
+
+#[test]
+fn ordinary_xmlns() {
+    check_cases(include_str!("ordinary_xmlns.js"), 3760);
+}
+
+#[test]
+fn input_value_modes() {
+    check_cases(include_str!("input_value_modes.js"), 264);
+}
+
+#[test]
+fn canvas_compositing() {
+    check_cases(include_str!("canvas_compositing.js"), 680);
+}
+
+#[test]
+fn canvas_clip_state() {
+    check_cases(include_str!("canvas_clip_state.js"), 56);
+}
+
+#[test]
+fn draw_image_arguments() {
+    check_cases(include_str!("draw_image_arguments.js"), 208);
+}
+
+#[test]
+fn attribute_argument_order() {
+    check_cases(include_str!("attribute_argument_order.js"), 464);
+}
+
+#[test]
+fn script_insertion_owners() {
+    check_cases(include_str!("script_insertion_owners.js"), 168);
+}
+
+#[test]
+fn media_handler_accessors() {
+    check_cases(include_str!("media_handler_accessors.js"), 120);
+}
+
+#[test]
+fn canvas_shadow_pixels() {
+    check_cases(include_str!("canvas_shadow_pixels.js"), 32);
+}
+
+#[test]
+fn svg_rotation_items() {
+    check_cases(include_str!("svg_rotation_items.js"), 12);
+}
+
+#[test]
+fn canvas_attribute_receivers() {
+    check_cases(include_str!("canvas_attribute_receivers.js"), 16);
+}
+
+#[test]
+fn attribute_observer_delivery_drains_the_old_value_queue() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://dom-cases.test/");
+    vm.eval(
+        r#"
+        document.body.innerHTML = '<iframe id=child></iframe>';
+        const values = ['', 'plain', '\0', '\ufffd', '😀'];
+        const observed = [window, document.getElementById('child').contentWindow].map(w => {
+          const delivered = [], target = w.document.createElement('div');
+          const observer = new w.MutationObserver(records => delivered.push(...records));
+          observer.observe(target, {attributes: true, attributeOldValue: true});
+          for (const value of values) target.setAttribute('data-value', value);
+          target.removeAttribute('data-value');
+          return {delivered, observer};
+        });
+    "#,
+    )
+    .unwrap();
+    let result = vm
+        .eval(
+            r#"
+        observed.every(({delivered, observer}) => {
+          const records = observer.takeRecords();
+          observer.disconnect();
+          return records.length === 0 &&
+            JSON.stringify(delivered.map(r => r.oldValue)) === JSON.stringify([null, ...values]);
+        })
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn active_frame_target_dispatch() {
+    check_cases(include_str!("active_frame_target_dispatch.js"), 22);
+}
+
+#[test]
+fn popup_window_handler_ownership() {
+    check_cases(include_str!("popup_window_handler_ownership.js"), 128);
 }

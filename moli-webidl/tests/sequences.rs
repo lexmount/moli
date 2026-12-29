@@ -208,7 +208,7 @@ fn run_checks(source: &str) {
     let callee = v8::Context::new(scope, Default::default());
     let exports = {
         let scope = &mut v8::ContextScope::new(scope, callee);
-        let foreign = v8::Object::new(scope);
+        let foreign = moli_webapi_declare::web_api_object(scope);
         interfaces::Derived::DESCRIPTOR
             .initialize(scope, foreign)
             .unwrap();
@@ -254,7 +254,7 @@ fn run_checks(source: &str) {
     };
     let caller = v8::Context::new(scope, Default::default());
     let scope = &mut v8::ContextScope::new(scope, caller);
-    let real = v8::Object::new(scope);
+    let real = moli_webapi_declare::web_api_object(scope);
     interfaces::Derived::DESCRIPTOR
         .initialize(scope, real)
         .unwrap();

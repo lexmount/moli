@@ -32,7 +32,7 @@ use super::{
 };
 
 pub(super) struct HtmlTreeSinkStream {
-    parser: HtmlParserSession,
+    parser: HtmlParserSession<'static>,
     script_input: ParserInputQueue,
     parser_script_positions: RefCell<HashMap<NativeNodeId, usize>>,
     next_parser_script_position: Cell<usize>,
@@ -436,7 +436,7 @@ impl HtmlTreeSinkStream {
     }
 
     pub(super) fn from_target_with_scripting(
-        target: ParserStreamHtmlTreeSinkTarget,
+        target: ParserStreamHtmlTreeSinkTarget<'static>,
         scripting_enabled: bool,
     ) -> Self {
         Self::from_target_with_options(
@@ -446,14 +446,14 @@ impl HtmlTreeSinkStream {
     }
 
     pub(super) fn from_target_with_options(
-        target: ParserStreamHtmlTreeSinkTarget,
+        target: ParserStreamHtmlTreeSinkTarget<'static>,
         options: html5ever::ParseOpts,
     ) -> Self {
         Self::from_session(new_html_tree_sink_session(target, options))
     }
 
     pub(super) fn from_fragment_target(
-        target: ParserStreamHtmlTreeSinkTarget,
+        target: ParserStreamHtmlTreeSinkTarget<'static>,
         context: HtmlFragmentContext,
         scripting_enabled: bool,
     ) -> Self {

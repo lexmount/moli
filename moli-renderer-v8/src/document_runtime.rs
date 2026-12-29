@@ -44,9 +44,9 @@ use super::{
     context_bootstrap, custom_elements,
     document_cookie::DocumentCookieFacade,
     host::{
-        HostEventTargetRegistry, HostScriptScheduler, HostTimeoutRunResult, HostTimeoutScheduler,
-        SelectorDebugCounters, SelectorDebugSnapshot, create_host_event, dispatch_public_event,
-        dispatch_public_event_with_original_target, event_target_value, host_event_defaults,
+        EventPath, HostEventTargetRegistry, HostScriptScheduler, HostTimeoutRunResult,
+        HostTimeoutScheduler, SelectorDebugCounters, SelectorDebugSnapshot, create_host_event,
+        event_target_value, host_event_defaults,
     },
     mutation_coordinator::{MutationCoordinator, RuntimeMutationOptions},
     native_bridge::{self, PageScriptHost},
@@ -95,8 +95,7 @@ pub(crate) use script_lifecycle::{
 pub(crate) use security_policy::{
     DocumentConnectPolicySnapshot, DocumentContentSecurityPolicyCheck,
     DocumentContentSecurityPolicyViolation, DocumentNavigationEmbeddingContext,
-    DocumentSubresourceCspKind, create_content_security_policy_violation_event,
-    document_content_security_policy_error_message,
+    DocumentSubresourceCspKind, document_content_security_policy_error_message,
 };
 pub(crate) use stylesheet_runtime::attribute_reprocesses_connected_stylesheet;
 #[cfg(test)]
@@ -674,7 +673,8 @@ pub(crate) struct DocumentPolicyContainer {
         crate::cross_origin_isolation::CrossOriginEmbedderPolicy,
     pub(crate) document_isolation_policy: crate::cross_origin_isolation::DocumentIsolationPolicy,
     pub(crate) cross_origin_isolated: bool,
-    pub(crate) document_content_security_policies: Vec<ContentSecurityPolicy>,
+    // The response or the inherited snapshot, once per delivered policy.
+    // Meta policies of this live Document are processed separately.
     pub(crate) response_content_security_policies: Vec<ContentSecurityPolicy>,
     pub(crate) response_content_security_report_only_policies: Vec<ContentSecurityPolicy>,
     pub(crate) content_security_reporting_endpoints:
@@ -779,9 +779,7 @@ pub(super) struct DocumentRuntime {
     author_styles_disabled: bool,
     bypass_content_security_policy: bool,
     policy_container: DocumentPolicyContainer,
-    delivered_meta_content_security_policies:
-        Arc<parking_lot::RwLock<HashMap<DomHandle, Vec<ContentSecurityPolicy>>>>,
-    processed_meta_content_security_policy_handles: RefCell<HashSet<(DomHandle, DomHandle)>>,
+    meta_csp_processing: RefCell<HashMap<DomHandle, security_policy::MetaCspProcessing>>,
     resource_loader_binding: Option<DocumentResourceLoaderBinding>,
     script_context_stack: Vec<CurrentScriptContext>,
     root_document_parser: Option<DocumentParserSession>,
@@ -803,6 +801,9 @@ pub(super) struct DocumentRuntime {
     pending_inspector_issues: Vec<inspector_issues::PendingInspectorIssue>,
     quirks_mode_issue_reported: bool,
     script_lifecycle: DocumentScriptLifecycle,
+    // Both script tasks and import() callbacks need the current realm's module map.
+    pub(crate) child_document_modulator_store:
+        crate::frame_owner_model::ChildDocumentModulatorStore,
     parser_script_start_positions: HashMap<DomHandle, ParserScriptStartPosition>,
     timeouts: HostTimeoutScheduler,
     pub(crate) events: HostEventTargetRegistry,
@@ -1963,7 +1964,12 @@ mod tests {
             script
         );
 
-        let connect_wrapper = host.append_child_effects(body_handle, wrapper);
+        let fragment = host.create_document_fragment();
+        let detached = host.append_child_effects(fragment, wrapper);
+        assert_eq!(detached.tree().connected_roots(), &[wrapper]);
+        assert!(detached.scripts().connected_roots().is_empty());
+
+        let connect_wrapper = host.append_child_effects(body_handle, fragment);
         assert_eq!(connect_wrapper.tree().connected_roots(), &[wrapper]);
         assert_eq!(connect_wrapper.scripts().connected_roots(), &[wrapper]);
         assert!(connect_wrapper.scripts().prepare_triggers().is_empty());

@@ -1733,10 +1733,9 @@ impl PageVm {
             permission_overrides: self.permission_overrides.clone(),
             extra_http_headers: self.extra_http_headers.clone(),
             navigator_identity: self.navigator_identity.clone(),
-            document_policy_container: crate::document_runtime::DocumentPolicyContainer {
-                document_content_security_policies: self.vm().document_content_security_policies(),
-                ..Default::default()
-            },
+            // The commit installs the response policy or an explicit inherited
+            // environment. A previous Document is never an implicit source.
+            document_policy_container: Default::default(),
             document_default_language: None,
             document_last_modified: None,
             document_settings: moli_page_types::DocumentSettings {

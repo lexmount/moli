@@ -190,8 +190,11 @@
             exception(() => node.connect(other.destination), 'InvalidAccessError', w);
             exception(() => node.connect(other.destination, 3), 'IndexSizeError', w);
             exception(() => node.connect(source), 'IndexSizeError', w);
-            exception(() => context.destination.connect(node), 'IndexSizeError', w);
-            exception(() => context.destination.disconnect(0), 'IndexSizeError', w);
+            assert(context.destination.connect(node) === node, 'capture destination output');
+            exception(() => context.destination.connect(node, 1), 'IndexSizeError', w);
+            exception(() => context.destination.disconnect(1), 'IndexSizeError', w);
+            context.destination.disconnect(0);
+            exception(() => context.destination.disconnect(node), 'InvalidAccessError', w);
           } finally { other.close(); }
         });
       } finally { await context.close(); }

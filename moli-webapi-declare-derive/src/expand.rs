@@ -91,6 +91,13 @@ pub(crate) fn expand_webapi_function_template(
         let name = LitStr::new(&struct_name.to_string(), struct_name.span());
         quote!(#name)
     };
+    let register_constructor = match (&attrs.constructor, &attrs.interface) {
+        (Some(ConstructorAttr::Callback(_)), Some(interface)) => quote! {
+            ::moli_webapi_declare::register_web_api_constructor(scope, <#interface>::DESCRIPTOR, template)
+                .expect("register Web API constructor template");
+        },
+        _ => quote!(),
+    };
     let constructor_callback = match attrs
         .constructor
         .clone()
@@ -230,6 +237,7 @@ pub(crate) fn expand_webapi_function_template(
                 Self::initialize_template(scope, template);
                 let prototype = template.prototype_template(scope);
                 Self::initialize_prototype_template(scope, prototype);
+                #register_constructor
                 template
             }
 
@@ -424,7 +432,11 @@ pub(crate) fn expand_webapi_object(input: DeriveInput) -> Result<proc_macro2::To
                 self.initialize(scope, object)?;
             }
         }
-        ObjectRole::Instance(_) | ObjectRole::Plain => quote! {
+        ObjectRole::Instance(_) => quote! {
+            let object = ::moli_webapi_declare::web_api_object(scope);
+            self.bind_into(scope, object)?;
+        },
+        ObjectRole::Plain => quote! {
             let object = ::moli_webapi_declare::v8::Object::new(scope);
             self.bind_into(scope, object)?;
         },

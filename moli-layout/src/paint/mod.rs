@@ -510,7 +510,7 @@ where
                     layout_box,
                     line,
                     item,
-                    space.local_transform(),
+                    space,
                     current_cull.local_rect(viewport_space.local_transform()),
                     &mut metrics,
                     &mut snapshot,
@@ -1002,16 +1002,16 @@ fn project_box_text_clip_mask<N>(
     if !layout_box.style.is_visible() {
         return;
     }
-    let viewport_transform = projection.paint_space_of_lines(id).local_transform();
-    let local_cull = cull.local_rect(viewport_transform);
-    let transform = snapshot.viewport_to_surface.concatenate(viewport_transform);
+    let space = projection.paint_space_of_lines(id);
+    let local_cull = cull.local_rect(space.local_transform());
+    let space = space.with_outer_transform(snapshot.viewport_to_surface);
     let clip_count = push_clip_chain(
         projection,
         projection.metadata.boxes[projection.world.boxes.index_of(id)].content_clip,
         filter_output_clips,
         snapshot,
     );
-    project_text_clip_mask(layout_box, transform, local_cull, metrics, snapshot, scope);
+    project_text_clip_mask(layout_box, space, local_cull, metrics, snapshot, scope);
     pop_clips(clip_count, snapshot);
 }
 
@@ -1233,12 +1233,9 @@ fn project_box_text<N>(
         return;
     }
     let space = projection.paint_space_of_lines(id);
-    let transform = space
-        .with_outer_transform(snapshot.viewport_to_surface)
-        .local_transform();
     project_text(
         layout_box,
-        transform,
+        space.with_outer_transform(snapshot.viewport_to_surface),
         cull.local_rect(space.local_transform()),
         metrics,
         snapshot,

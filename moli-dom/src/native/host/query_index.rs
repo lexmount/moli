@@ -202,20 +202,10 @@ impl ElementQueryScope {
 
 impl DomHost {
     pub fn script_handles_in_light_subtree(&self, root: DomHandle) -> Vec<DomHandle> {
-        if self.node(root).is_none() {
-            return Vec::new();
-        }
-        let mut handles = Vec::new();
-        let mut stack = vec![root];
-        while let Some(handle) = stack.pop() {
-            if self.node(handle).is_some_and(Node::is_script_element) {
-                handles.push(handle);
-            }
-            let mut children = self.child_handles(handle).collect::<Vec<_>>();
-            children.reverse();
-            stack.extend(children);
-        }
-        handles
+        self.dom
+            .light_subtree_handles(root, true)
+            .filter(|&handle| self.is_script_element(handle))
+            .collect()
     }
 
     pub fn html_elements_by_local_name_in_document_tree_order(
@@ -996,6 +986,44 @@ mod tests {
     }
 
     #[test]
+    fn declarative_tool_candidates_follow_attributes_and_shadow_connectivity() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let root = host.create_element("section");
+        assert!(host.append_child(document, root));
+        let shadow = host.attach_shadow_root(root, "closed").unwrap();
+        let form = host.create_element("form");
+        assert!(host.append_child(shadow, form));
+        assert!(host.set_attribute(form, "toolname", "search"));
+        assert!(host.declarative_tool_forms(document).is_empty());
+
+        host.add_attrs_if_missing_for_parser(
+            form,
+            vec![crate::native::Attribute::new(
+                "tooldescription".to_owned(),
+                String::new(),
+                None,
+                "Search".to_owned(),
+            )],
+        );
+        assert_eq!(host.declarative_tool_forms(document), vec![form]);
+        assert!(host.remove_child(document, root));
+        assert!(host.declarative_tool_forms(document).is_empty());
+        assert!(host.append_child(document, root));
+        assert_eq!(host.declarative_tool_forms(document), vec![form]);
+        let clone = host.clone_node(form, false).unwrap();
+        assert!(host.remove_attribute(form, "toolname"));
+        assert!(host.declarative_tool_forms(document).is_empty());
+        assert!(host.append_child(root, clone));
+        assert_eq!(host.declarative_tool_forms(document), vec![clone]);
+        assert!(host.remove_child(root, clone));
+        assert!(host.set_attribute(form, "toolname", "lookup"));
+        assert_eq!(host.declarative_tool_forms(document), vec![form]);
+        assert!(host.remove_attribute(form, "tooldescription"));
+        assert!(host.declarative_tool_forms(document).is_empty());
+    }
+
+    #[test]
     fn light_subtree_membership_stops_on_a_cyclic_parent_chain() {
         let mut host = test_host();
         let root = host.create_element("section");
@@ -1219,6 +1247,22 @@ mod tests {
             host.elements_by_tag_name_ns(document, Some(HTML_NAMESPACE_URI), "meta", true,),
             vec![element]
         );
+        let snapshot = host.snapshot_document();
+        assert!(host.set_element_prefix(element, None));
+        assert!(!host.set_element_prefix(element, None));
+        assert!(
+            host.cached_elements_by_tag_name_in_html_document(document, "new:meta", true, true)
+                .is_empty()
+        );
+        assert_eq!(
+            host.cached_elements_by_tag_name_in_html_document(document, "META", true, true),
+            vec![element]
+        );
+        assert_eq!(host.node(element).unwrap().prefix(), None);
+        assert_eq!(snapshot.node(element).unwrap().prefix(), Some("new"));
+        // HTML serialization uses the local name even for prefixed HTML.
+        assert_eq!(snapshot.outer_html(element).as_deref(), Some("<meta>"));
+        assert_eq!(host.dom().outer_html(element), snapshot.outer_html(element));
     }
 
     #[test]

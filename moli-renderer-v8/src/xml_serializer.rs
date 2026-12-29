@@ -451,10 +451,8 @@ fn generate_namespace_prefix(
 fn write_processing_instruction(output: &mut String, target: &str, data: &str) {
     output.push_str("<?");
     output.push_str(target);
-    if !data.is_empty() {
-        output.push(' ');
-        output.push_str(data);
-    }
+    output.push(' ');
+    output.push_str(data);
     output.push_str("?>");
 }
 

@@ -104,6 +104,7 @@ fn bar_props_follow_popup_features_and_close() {
   const names = ['locationbar', 'menubar', 'personalbar', 'scrollbars', 'statusbar', 'toolbar'];
   const results = [];
   for (const [features, visible] of [['', true], ['popup', false], ['popup=0', true],
+      ['split,splitposition=left,width=300', true], ['split,popup', false], ['split=0', false],
       ['width=300', false], ['location,menubar,scrollbars,status', true], ['popup=0,width=300', true]]) {
     const popup = window.open('about:blank', '', features);
     const bars = names.map(name => popup[name]);

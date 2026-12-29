@@ -259,13 +259,14 @@ use details_dialog::{
     close_dialog_element, closed_details_ancestors_to_reveal, details_open_getter_function,
     details_open_setter_function, dialog_close_callback, dialog_closed_by_getter_function,
     dialog_closed_by_setter_function, dialog_open_getter_function, dialog_open_setter_function,
-    dialog_return_value_getter_function, dialog_return_value_setter_function, dialog_show_callback,
-    dialog_show_modal_callback, perform_summary_click_default_action,
+    dialog_request_close_callback, dialog_return_value_getter_function,
+    dialog_return_value_setter_function, dialog_show_callback, dialog_show_modal_callback,
+    perform_summary_click_default_action,
 };
 pub(crate) use details_dialog::{
     perform_dialog_escape_default_action_for_dispatched_event,
     queue_details_toggle_event_for_attribute_change, queue_parser_details_toggle_event,
-    queue_parser_details_toggle_events_in_subtree,
+    queue_parser_details_toggle_events_in_subtrees,
 };
 use event_handlers::install_global_event_handler_template_bindings as install_global_event_handler_templates_for_owner;
 pub(crate) use event_handlers::{
@@ -377,13 +378,12 @@ pub(super) use forms::{
     input_webkitdirectory_setter_function, input_width_getter_function,
     input_width_setter_function, interest_for_element_getter_function,
     interest_for_element_setter_function, label_activation_control_handle,
-    label_control_getter_function, label_control_handle, label_form_getter_function,
-    label_html_for_getter_function, label_html_for_setter_function,
-    label_receives_programmatic_focus, legend_form_getter_function, meter_high_getter_function,
-    meter_high_setter_function, meter_low_getter_function, meter_low_setter_function,
-    meter_max_getter_function, meter_max_setter_function, meter_min_getter_function,
-    meter_min_setter_function, meter_optimum_getter_function, meter_optimum_setter_function,
-    meter_value_getter_function, meter_value_setter_function,
+    label_control_getter_function, label_form_getter_function, label_html_for_getter_function,
+    label_html_for_setter_function, label_receives_programmatic_focus, legend_form_getter_function,
+    meter_high_getter_function, meter_high_setter_function, meter_low_getter_function,
+    meter_low_setter_function, meter_max_getter_function, meter_max_setter_function,
+    meter_min_getter_function, meter_min_setter_function, meter_optimum_getter_function,
+    meter_optimum_setter_function, meter_value_getter_function, meter_value_setter_function,
     option_default_selected_getter_function, option_default_selected_setter_function,
     option_disabled_getter_function, option_disabled_setter_function, option_form_getter_function,
     option_index_getter_function, option_label_getter_function, option_label_setter_function,
@@ -421,7 +421,7 @@ pub(super) use forms::{
     textarea_type_getter_function, textarea_value_getter_function, textarea_value_setter_function,
     textarea_wrap_getter_function, textarea_wrap_setter_function,
 };
-pub(crate) use forms::{control_label_handles, v8_pattern_is_usable};
+pub(crate) use forms::{control_label_handles, label_control_handle, v8_pattern_is_usable};
 pub(crate) use forms::{
     dispatch_text_control_event, is_text_control, is_text_control_user_editable,
     queue_text_control_selection_change_event, replace_text_control_selection,
@@ -673,7 +673,7 @@ pub(super) use state_callbacks::{
     bridge_set_input_value_callback, bridge_set_selected_state_callback,
 };
 pub(crate) use styles::{
-    MapValueSelection, StyleMapEntries, StyleMapValue, computed_style_map_entries_from_object,
+    StyleMapEntries, StyleMapValue, StyleMapValues, computed_style_map_entries_from_object,
     computed_style_map_has_from_object, computed_style_map_size_from_object,
     computed_style_map_values_from_object, computed_style_property_names_from_object,
     edit_inline_style_declaration, is_live_style_declaration_object,

@@ -6,6 +6,36 @@ use std::pin::pin;
 use support::{eval, finish_template, illegal_constructor, install_errors, publish};
 
 #[test]
+fn trusted_script_constructors_stay_in_their_creation_realms() {
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    v8::scope!(let scope, &mut isolate);
+    let first = v8::Context::new(scope, Default::default());
+    let second = v8::Context::new(scope, Default::default());
+    let [a, b, again] = [first, second, first].map(|context| {
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let global = context.global(scope);
+        trusted_values::install_trusted_script_code_like_constructor(scope, global).unwrap();
+        let value = moli_v8_util::get_private_value(
+            scope,
+            global,
+            trusted_values::TRUSTED_SCRIPT_CODE_LIKE_CONSTRUCTOR_SLOT,
+        )
+        .unwrap();
+        let constructor = v8::Local::<v8::Function>::try_from(value).unwrap();
+        let script = constructor.new_instance(scope, &[]).unwrap();
+        assert_eq!(script.get_creation_context(scope), Some(context));
+        interfaces::TrustedScript::DESCRIPTOR
+            .initialize(scope, script)
+            .unwrap();
+        assert!(interfaces::TrustedScript::is_instance(scope, script));
+        v8::Global::new(scope, constructor)
+    });
+    assert_ne!(a, b);
+    assert_eq!(a, again);
+}
+
+#[test]
 fn websocket_error_values_validate_close_info_without_a_transport_host() {
     with_constructors(|scope| {
         eval(

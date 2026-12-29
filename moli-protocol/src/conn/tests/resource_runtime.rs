@@ -333,6 +333,68 @@ fn connection_ephemeral_browser_context_uses_isolated_storage_partition() {
 }
 
 #[test]
+#[cfg(unix)]
+fn ephemeral_context_creation_preserves_the_storage_error() -> anyhow::Result<()> {
+    let scratch = StoragePartitionState::open(None)?;
+    let profile = scratch.temporary_directory().join("profile");
+    let partition = Arc::new(StoragePartitionState::open(Some(&profile))?);
+    let conn = CdpConnection::new_with_deferred_navigation_runtime(
+        CdpInitialStoragePartition::from_storage_partition(&partition),
+        NavigationRuntimeConfig::default(),
+    );
+
+    // Make the parent of the next temporary partition unavailable.
+    std::fs::rename(&profile, scratch.temporary_directory().join("moved"))?;
+    let error = conn
+        .new_ephemeral_browser_context("BID-private".into())
+        .unwrap_err();
+    assert_eq!(
+        error
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind),
+        Some(std::io::ErrorKind::NotFound)
+    );
+    Ok(())
+}
+
+#[test]
+fn first_page_reuses_the_ephemeral_context_transport() {
+    let mut conn = CdpConnection::new();
+    let proxy = "http://127.0.0.1:9000";
+    let mut context = conn
+        .new_ephemeral_browser_context_with_overrides(
+            "BID-private".to_owned(),
+            Some(proxy.to_owned()),
+            Some("localhost".to_owned()),
+            Some(false),
+        )
+        .unwrap();
+    let initial = context.renderer_runtime().browser_resource_runtime();
+    assert!(Arc::ptr_eq(
+        &initial.cookie_store(),
+        context.cookie_store_for_test()
+    ));
+    context.set_active_target_id("TID-private");
+    conn.try_insert_browser_context(context).unwrap();
+
+    let client = conn.ensure_resource_request_client().unwrap();
+    assert!(initial.shares_state_with(&client.browser_resource_runtime()));
+    assert_eq!(conn.fetch_config().http_proxy(), Some(proxy));
+    assert_eq!(conn.fetch_config().http_no_proxy(), Some("localhost"));
+    assert!(!conn.fetch_config().tls_verify_host());
+
+    let other = conn
+        .new_ephemeral_browser_context("BID-other".to_owned())
+        .unwrap();
+    let independent = other.renderer_runtime().browser_resource_runtime();
+    assert!(!initial.shares_state_with(&independent));
+    assert!(!Arc::ptr_eq(
+        &initial.cookie_store(),
+        &independent.cookie_store()
+    ));
+}
+
+#[test]
 fn connection_default_and_ephemeral_context_creation_use_named_partition_paths() {
     let storage_partition =
         std::sync::Arc::new(StoragePartitionState::open(None).expect("temporary partition"));

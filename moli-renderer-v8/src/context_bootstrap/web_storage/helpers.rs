@@ -10,8 +10,8 @@ use moli_webapi_declare::WebApiObject;
 
 pub(super) const STORAGE_PROTOTYPE_INDEXED_DESCRIPTORS_SLOT: &str =
     "__moliStoragePrototypeIndexedDescriptors";
-pub(super) const STORAGE_KIND_INTERNAL_FIELD_INDEX: usize = 0;
-pub(super) const STORAGE_OWNER_INTERNAL_FIELD_INDEX: usize = 1;
+pub(super) const STORAGE_KIND_INTERNAL_FIELD_INDEX: usize = 1;
+pub(super) const STORAGE_OWNER_INTERNAL_FIELD_INDEX: usize = 2;
 pub(super) const STORAGE_OWNER_CHILD_HANDLE_SLOT: &str = "__moliStorageOwnerChildHandle";
 
 #[derive(Default, WebApiObject)]

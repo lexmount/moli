@@ -399,12 +399,6 @@ impl StyloComputedStyleSnapshot {
         self.primary.get_box().original_display
     }
 
-    pub(crate) fn has_own_visibility_value(&self) -> bool {
-        self.primary
-            .flags
-            .contains(ComputedValueFlags::HAS_OWN_VISIBILITY)
-    }
-
     pub(crate) fn resolved_property_value(&self, id: PropertyId) -> Option<String> {
         serialize_resolved_computed_property(&self.primary, id)
     }
@@ -1221,13 +1215,6 @@ fn populate_inline_style_attribute_for_resolution(
         engine.dom_adapter.clear_inline_style_attribute(node);
         return;
     };
-    if !attribute.is_cssom_authored()
-        && world.inline_style_metadata.csp_state(node)
-            == super::InlineStyleCspState::BlockedAttribute
-    {
-        engine.dom_adapter.clear_inline_style_attribute(node);
-        return;
-    }
     let base_url = world
         .inline_style_metadata
         .base_url(node)

@@ -74,46 +74,7 @@ pub(super) fn convert<'s>(
     }
 }
 
-/// A single parse or Web IDL conversion can bind several components. Resolve
-/// the realm template only if a numeric wrapper is needed, and keep every
-/// mutable wrapper distinct.
-#[derive(Default)]
-pub(super) struct Components<'s> {
-    template: Option<v8::Local<'s, v8::ObjectTemplate>>,
-}
-
-impl<'s> Components<'s> {
-    pub(super) fn unit(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        value: f64,
-        kind: ComponentType,
-    ) -> Option<v8::Local<'s, v8::Object>> {
-        let unit = match kind {
-            ComponentType::Number | ComponentType::Rgb => "number",
-            ComponentType::Percent => "percent",
-            ComponentType::Angle => "deg",
-        };
-        let template = match self.template {
-            Some(template) => template,
-            None => *self.template.insert(
-                crate::context_bootstrap::exposed_interfaces::intrinsic_instance_template(
-                    scope,
-                    web_api_interfaces::CSSUnitValue::DESCRIPTOR.name(),
-                )
-                .ok()?,
-            ),
-        };
-        let object = template.new_instance(scope)?;
-        let unit = crate::util::v8str(scope, unit);
-        Some(moli_webapi::css_values::bind_unit_value(
-            scope,
-            Some(object),
-            value,
-            unit,
-        ))
-    }
-
+impl<'s> StyleValueFactory<'s> {
     pub(super) fn rectify(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -125,9 +86,10 @@ impl<'s> Components<'s> {
                 // A JS fraction is a percentage even for an RGB channel.
                 return match kind {
                     ComponentType::Rgb | ComponentType::Percent => {
-                        self.unit(scope, number * 100., ComponentType::Percent)
+                        self.unit(scope, number * 100., "percent")
                     }
-                    _ => self.unit(scope, number, kind),
+                    ComponentType::Number => self.unit(scope, number, "number"),
+                    ComponentType::Angle => self.unit(scope, number, "deg"),
                 };
             }
             Operand::Keyword(keyword) if keyword.eq_ignore_ascii_case("none") => {

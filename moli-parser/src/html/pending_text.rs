@@ -7,7 +7,7 @@ pub(super) struct PendingText {
     text: String,
 }
 
-impl DocumentSink {
+impl DocumentSink<'_> {
     pub(super) fn buffer_text(&self, point: ParserTextInsertionPoint, text: &str) {
         if text.is_empty() {
             return;

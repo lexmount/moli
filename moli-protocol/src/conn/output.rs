@@ -4491,11 +4491,15 @@ impl NavigationBackgroundEvent {
 }
 
 pub(crate) fn build_event(event: LocalCdpEvent, params: Value, session_id: Option<&str>) -> Value {
-    let mut v = json!({ "method": event.method(), "params": params });
+    // Interpolating params into json! would serialize the entire tree
+    // again, including any request body. Preserve ownership and key order.
+    let mut fields = serde_json::Map::with_capacity(2 + usize::from(session_id.is_some()));
+    fields.insert("method".into(), Value::String(event.method().into()));
+    fields.insert("params".into(), params);
     if let Some(sid) = session_id {
-        v["sessionId"] = json!(sid);
+        fields.insert("sessionId".into(), Value::String(sid.into()));
     }
-    v
+    Value::Object(fields)
 }
 
 #[cfg(test)]
@@ -4724,6 +4728,27 @@ mod tests {
             !BackgroundProtocolEvent::automation_only(AutomationEvent::DocumentLifecycle(fact))
                 .matches_document_load_wait_key(&matching)
         );
+    }
+
+    #[test]
+    fn event_envelope_moves_the_existing_parameters_with_or_without_a_session() {
+        for session in [None, Some("SID-1")] {
+            let params = json!({ "frameId": "frame-1" });
+            let frame = params["frameId"].as_str().unwrap().as_ptr();
+            let message = build_event(LocalCdpEvent::PageFrameStartedLoading, params, session);
+            let mut expected = json!({
+                "method": "Page.frameStartedLoading",
+                "params": { "frameId": "frame-1" }
+            });
+            if let Some(session) = session {
+                expected["sessionId"] = json!(session);
+            }
+            assert_eq!(message, expected);
+            assert_eq!(
+                message["params"]["frameId"].as_str().unwrap().as_ptr(),
+                frame
+            );
+        }
     }
 
     #[test]

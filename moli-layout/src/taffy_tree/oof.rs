@@ -34,43 +34,41 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
         output: &mut LayoutOutput,
     ) {
         let owner = (!self.is_viewport_taffy_node(node)).then(|| LayoutBoxId::from_taffy(node));
-        if let Some(id) = owner {
-            self.physicalize_vertical_block_children(id, inputs, output);
-            if self
+        if let Some(id) = owner
+            && self
                 .numeric_tree
                 .as_ref()
                 .is_some_and(|tree| tree.adapter_oof_owners.contains(&id))
-            {
-                // The virtual table grid and IFC own their flow children; register
-                // their positioned numeric children here, once, at the same owner.
-                for (order, &child) in self.boxes[id].layout_children.iter().enumerate() {
-                    let style = self.boxes[child].style.numeric();
-                    if style.position().is_out_of_flow() && style.display() != Display::None {
-                        output.oof_candidates.push(OofCandidate {
-                            node: child.to_taffy(),
-                            order: order as u32,
-                            position: style.position(),
-                            static_position: None,
-                        });
-                    }
-                }
-                if output.oof_positioning_area.is_none() {
-                    let style = self.boxes[id].style.numeric();
-                    let basis = inputs
-                        .constraint_space(self.boxes[id].style.writing_mode())
-                        .margin_padding_percentage_basis();
-                    let insets = style
-                        .border()
-                        .resolve_or_zero(basis, resolve_stylo_calc_value)
-                        + self.get_scrollbar_insets(node);
-                    output.oof_positioning_area = Some(OofPositioningArea {
-                        size: (output.size - insets.sum_axes()).map(|value| value.max(0.0)),
-                        offset: Point {
-                            x: insets.left,
-                            y: insets.top,
-                        },
+        {
+            // The virtual table grid and IFC own their flow children; register
+            // their positioned numeric children here, once, at the same owner.
+            for (order, &child) in self.boxes[id].layout_children.iter().enumerate() {
+                let style = self.boxes[child].style.numeric();
+                if style.position().is_out_of_flow() && style.display() != Display::None {
+                    output.oof_candidates.push(OofCandidate {
+                        node: child.to_taffy(),
+                        order: order as u32,
+                        position: style.position(),
+                        static_position: None,
                     });
                 }
+            }
+            if output.oof_positioning_area.is_none() {
+                let style = self.boxes[id].style.numeric();
+                let basis = inputs
+                    .constraint_space(self.boxes[id].style.writing_mode())
+                    .margin_padding_percentage_basis();
+                let insets = style
+                    .border()
+                    .resolve_or_zero(basis, resolve_stylo_calc_value)
+                    + self.get_scrollbar_insets(node);
+                output.oof_positioning_area = Some(OofPositioningArea {
+                    size: (output.size - insets.sum_axes()).map(|value| value.max(0.0)),
+                    offset: Point {
+                        x: insets.left,
+                        y: insets.top,
+                    },
+                });
             }
         }
         if owner.is_some() || node == self.viewport_taffy_node() {
@@ -119,7 +117,9 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
                 continue;
             }
             let style = &self.boxes[first.box_id].style;
-            let start = first.box_model(style, origin, containing_width);
+            let start = first
+                .geometry(style, origin, containing_width, fragments.coordinates)
+                .model;
             let last = group.iter().rfind(|fragment| {
                 line_placements
                     .get(fragment.line_index)
@@ -128,7 +128,9 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
             let end = last
                 .filter(|fragment| fragment.line_index != first.line_index)
                 .map_or(start, |fragment| {
-                    fragment.box_model(style, origin, containing_width)
+                    fragment
+                        .geometry(style, origin, containing_width, fragments.coordinates)
+                        .model
                 });
             // Opposite inline directions use the same flow-relative corner
             // selection but leave inline borders outside the edge adjustment.

@@ -78,7 +78,7 @@ fn install_values(
         (interfaces::EncodedVideoChunk::DESCRIPTOR, chunk),
         (interfaces::TimeRanges::DESCRIPTOR, ranges),
     ] {
-        interface.register(scope).unwrap();
+        moli_webapi_declare::register_web_api_constructor(scope, interface, template).unwrap();
         template.set_class_name(v8str(scope, interface.name()));
         template.read_only_prototype();
         geometry::install_geometry_template_bindings(scope, template, interface.name(), realm);

@@ -4668,6 +4668,20 @@ fn child_document_script_delays_own_dcl_and_complete_readiness() {
         .prepare_current_child_document_complete_transition(child_handle, owner)
         .expect("the final async-module terminal should unblock complete");
     assert!(store.apply_current_child_document_complete_transition(complete));
+    assert_eq!(
+        store.acquire_current_child_async_module_script_load_delay(child_handle, owner),
+        Some(DocumentLoadDelay::AlreadyUnblocked),
+        "dynamic modules remain admissible after load without reopening its gate",
+    );
+    assert_eq!(
+        store.current_child_document_has_load_delay_tokens(child_handle, owner),
+        Some(false)
+    );
+    assert!(
+        store
+            .prepare_current_child_document_complete_transition(child_handle, owner)
+            .is_none()
+    );
 
     let replacement_transition = store
         .replace_child_document(

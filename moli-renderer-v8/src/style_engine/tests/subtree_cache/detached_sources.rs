@@ -171,7 +171,7 @@ fn detached_document_inline_style_metadata_uses_owner_document_world() {
         Some("url(\"https://detached.test/cssom/icon.png\")".into())
     );
 
-    engine.clear_inline_style_base_url_with_host(&host, detached);
+    engine.clear_inline_style_base_url(detached);
 
     assert_eq!(
         engine.inline_style_base_url_count_for_document_for_test(detached_document),

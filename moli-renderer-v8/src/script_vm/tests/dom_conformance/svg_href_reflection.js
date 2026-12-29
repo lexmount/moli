@@ -72,6 +72,7 @@
           ['undefined', undefined], ['null', null], ['boolean', true], ['number', 42], ['symbol', Symbol('receiver')],
           ['plain', {}], ['interface-prototype', proto], ['forged-prototype', Object.create(proto)],
           ['inherit-real', Object.create(real)], ['author-proxy', author], ['revoked-proxy', revoked.proxy],
+          ['html-namespace', doc.createElementNS('http://www.w3.org/1999/xhtml', tag)],
         ]) {
           check(prefix + '/receiver/' + label, () => typeError(getter, receiver, realm) && traps === 0);
         }
