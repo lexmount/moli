@@ -262,7 +262,7 @@ pub(super) fn perform_navigation_scroll_if_needed<'s>(
 }
 
 // The navigation of a frame can finish in the realm of another window.
-fn scroll_navigated_document<'s>(
+pub(super) fn scroll_navigated_document<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
     href: &str,

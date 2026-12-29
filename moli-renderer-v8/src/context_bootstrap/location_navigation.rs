@@ -20,7 +20,7 @@ use super::navigation_events::{
     dispatch_navigation_navigate_event_with_outcome, dispatch_popstate_event,
     queue_hash_change_for_runtime_owner,
 };
-use super::navigation_lifecycle::finish_navigation_error_events;
+use super::navigation_lifecycle::{finish_navigation_error_events, scroll_navigated_document};
 use super::navigation_mutation::{
     apply_local_window_location_navigation, apply_navigation_navigate_same_document,
     sync_local_document_front_from_window, update_navigation_current_entry_for_same_document,
@@ -682,6 +682,9 @@ fn navigate_location_object_with_options<'s>(
                     Some(resolved.as_str()),
                 );
             }
+        } else {
+            // An opaque origin has no navigation events whose end would scroll.
+            scroll_navigated_document(scope, owner, resolved.as_str());
         }
         return;
     }

@@ -209,17 +209,25 @@ async fn a_link_to_an_empty_fragment_keeps_the_document_of_a_frame() {
 }
 
 #[test]
-fn a_fragment_without_an_element_keeps_the_position() {
-    let mut vm = new_parsed_test_vm("https://realtime-frame.test/", FRAGMENT_CHILD);
-    vm.set_layout_policy(LayoutPolicy::Realtime);
+fn fragments_scroll_a_main_document_only_to_an_element_or_its_top() {
+    // A document with an opaque origin has no navigation events.
+    for url in ["https://realtime-frame.test/", "data:text/html,opaque"] {
+        let mut vm = new_parsed_test_vm(url, FRAGMENT_CHILD);
+        vm.set_layout_policy(LayoutPolicy::Realtime);
 
-    for (action, position) in [
-        ("scrollTo(0, 300); location.hash = 'missing'", "300"),
-        ("location.hash = 'TOP'", "0"),
-        ("scrollTo(0, 300); location.href = '#'", "0"),
-    ] {
-        vm.eval(&format!("{action}; ''")).unwrap();
-        assert_eq!(vm.eval("String(scrollY)").unwrap(), position, "{action}");
+        for (action, position) in [
+            ("location.hash = 'c'", "500"),
+            ("scrollTo(0, 300); location.hash = 'missing'", "300"),
+            ("location.hash = 'TOP'", "0"),
+            ("scrollTo(0, 300); location.href = '#'", "0"),
+        ] {
+            vm.eval(&format!("{action}; ''")).unwrap();
+            assert_eq!(
+                vm.eval("String(scrollY)").unwrap(),
+                position,
+                "{action} in {url}"
+            );
+        }
     }
 }
 
