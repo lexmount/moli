@@ -24,6 +24,8 @@ pub(in crate::runtime) enum StreamingNavigationPageCreationResult {
 #[derive(Clone, Copy)]
 enum CommittedNavigationBootstrapBoundary {
     ContinuePhaseOne,
+    #[cfg(test)]
+    StandaloneNetwork,
     DocumentCommit,
 }
 
@@ -48,7 +50,7 @@ impl ConcurrentParseTimeRuntime {
             stage,
             started,
             response,
-            CommittedNavigationBootstrapBoundary::ContinuePhaseOne,
+            CommittedNavigationBootstrapBoundary::StandaloneNetwork,
         )
         .await
     }
@@ -747,29 +749,33 @@ async fn settle_streaming_raw_response_at_boundary(
     started: Instant,
     boundary: CommittedNavigationBootstrapBoundary,
 ) -> Result<ParseTimePageVmCreationOutcome> {
-    match boundary {
-        CommittedNavigationBootstrapBoundary::ContinuePhaseOne => {
-            drive_streaming_raw_response_through_phase_one(
-                bootstrap_outcome,
-                response,
-                prebootstrap_chunks,
-                decoder,
-                service_worker_context,
-                started,
-            )
-            .await
-        }
-        CommittedNavigationBootstrapBoundary::DocumentCommit => {
-            park_streaming_raw_response_at_document_commit(
-                bootstrap_outcome,
-                response,
-                prebootstrap_chunks,
-                decoder,
-                service_worker_context,
-                started,
-            )
-        }
+    if matches!(
+        boundary,
+        CommittedNavigationBootstrapBoundary::DocumentCommit
+    ) {
+        return park_streaming_raw_response_at_document_commit(
+            bootstrap_outcome,
+            response,
+            prebootstrap_chunks,
+            decoder,
+            service_worker_context,
+            started,
+        );
     }
+    drive_streaming_raw_response_through_phase_one(
+        bootstrap_outcome,
+        response,
+        prebootstrap_chunks,
+        decoder,
+        service_worker_context,
+        started,
+        #[cfg(test)]
+        matches!(
+            boundary,
+            CommittedNavigationBootstrapBoundary::StandaloneNetwork
+        ),
+    )
+    .await
 }
 
 fn park_streaming_raw_response_at_document_commit(
@@ -824,6 +830,7 @@ async fn drive_streaming_raw_response_through_phase_one(
     mut decoder: DocumentStreamingDecoder,
     service_worker_context: Option<ServiceWorkerScriptPreloadContext>,
     started: Instant,
+    #[cfg(test)] standalone: bool,
 ) -> Result<ParseTimePageVmCreationOutcome> {
     let mut runtime = match bootstrap_outcome {
         ParseTimePageVmStreamingBootstrapOutcome::TriggeredNavigation { page_vm, stage } => {
@@ -847,6 +854,20 @@ async fn drive_streaming_raw_response_through_phase_one(
         &mut decoder,
         service_worker_context.as_ref(),
     );
+    // The standalone PageVm navigation fixture has no owner to resume a
+    // partial network response. Only this fixture waits for EOF. External
+    // body producers can depend on the parser returning control first.
+    #[cfg(test)]
+    if standalone {
+        while let Some(chunk) = response.next_chunk().await {
+            enqueue_streaming_raw_chunk(
+                &mut runtime,
+                &mut decoder,
+                chunk,
+                service_worker_context.as_ref(),
+            );
+        }
+    }
     let input_finished = response.body_chunk_stream_is_exhausted();
     if input_finished {
         response.finish().await?;

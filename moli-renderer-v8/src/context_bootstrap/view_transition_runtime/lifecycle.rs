@@ -6,6 +6,7 @@ use crate::{
     webidl_callback_execution::WebIdlCallbackExecutionOutcome,
     window_webidl_callback::WindowWebIdlCallbackFunction,
 };
+use moli_v8_util::js::{self, JsFailure};
 use moli_webapi_declare::{WebApiInstance, WebApiObject};
 
 const DOCUMENT_ACTIVE_VIEW_TRANSITION_SLOT: &str = "__lmDocumentActiveViewTransition";
@@ -127,7 +128,7 @@ pub(super) fn view_transition_wait_until_callback<'s>(
         return;
     };
     let promise = resolver.get_promise(scope);
-    if resolver.resolve(scope, args.get(0)) != Some(true) {
+    if js::pending::resolve(scope, resolver, args.get(0)) != Ok(true) {
         decrement_wait_count(scope, transition);
         return;
     }
@@ -145,7 +146,7 @@ pub(super) fn view_transition_wait_until_callback<'s>(
         decrement_wait_count(scope, transition);
         return;
     };
-    if promise.then2(scope, on_fulfilled, on_rejected).is_none() {
+    if moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected).is_err() {
         decrement_wait_count(scope, transition);
     }
     rv.set_undefined();
@@ -261,21 +262,26 @@ pub(crate) fn run_view_transition_update_callback<'s>(
             receiver,
             &arguments,
             |scope, callback, receiver, arguments| {
-                let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-                let mut scope = try_catch.init();
-                let result = callback.call(&scope, receiver, arguments).ok_or_else(|| {
-                    ViewTransitionUpdateInvocationFailure::CallbackThrew(
-                        scope
-                            .exception()
-                            .map(|error| v8::Global::new(&scope, error)),
-                    )
-                })?;
-                install_view_transition_update_reactions(&mut scope, transition, result)
-                    .then_some(())
-                    .ok_or(ViewTransitionUpdateInvocationFailure::PromiseNormalizationFailed)
+                let result = js::call(scope, callback, receiver, arguments)
+                    .map_err(|failure| {
+                        failure.map_exception(|error| {
+                            ViewTransitionUpdateInvocationFailure::CallbackThrew(Some(
+                                v8::Global::new(scope, error),
+                            ))
+                        })
+                    })?
+                    .ok_or(JsFailure::Exception(
+                        ViewTransitionUpdateInvocationFailure::CallbackThrew(None),
+                    ))?;
+                let installed = install_view_transition_update_reactions(scope, transition, result);
+                js::check(scope)?;
+                installed.then_some(()).ok_or(JsFailure::Exception(
+                    ViewTransitionUpdateInvocationFailure::PromiseNormalizationFailed,
+                ))
             },
         ) {
             WebIdlCallbackExecutionOutcome::Returned(()) => true,
+            WebIdlCallbackExecutionOutcome::Terminated => return,
             WebIdlCallbackExecutionOutcome::Failed(
                 ViewTransitionUpdateInvocationFailure::CallbackThrew(error),
             ) => {
@@ -319,7 +325,7 @@ fn install_view_transition_update_reactions<'s>(
         return false;
     };
     let promise = resolver.get_promise(scope);
-    if resolver.resolve(scope, result) != Some(true) {
+    if js::pending::resolve(scope, resolver, result) != Ok(true) {
         return false;
     }
     let Some(on_fulfilled) = v8::Function::builder(view_transition_update_fulfilled_callback)
@@ -334,7 +340,7 @@ fn install_view_transition_update_reactions<'s>(
     else {
         return false;
     };
-    promise.then2(scope, on_fulfilled, on_rejected).is_some()
+    moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected).is_ok()
 }
 
 fn view_transition_callback_failure<'s>(
@@ -451,7 +457,7 @@ fn resolve_resolver<'s>(
     slot: &str,
 ) {
     if let Some(resolver) = transition_resolver(scope, transition, slot) {
-        let _ = resolver.resolve(scope, v8::undefined(scope).into());
+        let _ = js::pending::resolve(scope, resolver, v8::undefined(scope).into());
     }
 }
 
@@ -462,7 +468,7 @@ fn reject_resolver<'s>(
     error: v8::Local<'s, v8::Value>,
 ) {
     if let Some(resolver) = transition_resolver(scope, transition, slot) {
-        let _ = resolver.reject(scope, error);
+        let _ = js::pending::reject(scope, resolver, error);
     }
 }
 

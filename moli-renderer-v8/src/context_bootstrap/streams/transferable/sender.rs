@@ -5,37 +5,39 @@ use moli_streams::transfer::{
 };
 use protocol::{MessageKind, parts, post};
 
-pub(super) fn start_read<'s>(scope: &mut v8::PinScope<'s, '_>, state: v8::Local<'s, v8::Object>) {
+pub(super) fn start_read<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    state: v8::Local<'s, v8::Object>,
+) -> PendingResult<()> {
     if matches!(
         state::snapshot(scope, state).plan_sender_start_read(),
         SenderStartReadPlan::Ignore
     ) {
-        return;
+        return Ok(());
     }
-    let Some(stream) = state::stream(scope, state) else {
-        return;
-    };
-    let Some(promise) = read_from_stream_as_promise(scope, stream) else {
-        return;
-    };
-    if matches!(
-        publish_required_stream_promise_reactions(
-            scope,
-            promise,
-            v8::Function::builder(read_fulfilled_callback).data(state.into()),
-            "transferred readable sender fulfillment",
-            v8::Function::builder(read_rejected_callback).data(state.into()),
-            "transferred readable sender rejection",
-            "transferred readable sender read",
-        ),
-        StreamOwnerPublication::OwnerTerminating
-    ) {
-        return;
-    }
+    let promise = require_internal_stream_value(
+        scope,
+        "read promise creation",
+        "transferred readable",
+        |scope| {
+            let stream = state::stream(scope, state)?;
+            read_from_stream_as_promise(scope, stream)
+        },
+    )?;
+    publish_required_stream_promise_reactions(
+        scope,
+        promise,
+        v8::Function::builder(read_fulfilled_callback).data(state.into()),
+        "transferred readable sender fulfillment",
+        v8::Function::builder(read_rejected_callback).data(state.into()),
+        "transferred readable sender rejection",
+        "transferred readable sender read",
+    )?;
     // `then2` only queues reactions; publishing the in-flight bit after the
     // attachment cannot race the callbacks and avoids a false owner when V8
     // abandons publication for worker teardown.
     state::set_read_in_flight(scope, state, true);
+    Ok(())
 }
 
 fn read_fulfilled_callback<'s>(
@@ -109,13 +111,7 @@ fn apply_read_fulfillment<'s>(
                 unreachable!("posting a transfer chunk requires a read value")
             };
             state::set_pull_demand(scope, state, pull_demand_after);
-            match post(scope, state, MessageKind::Chunk, value) {
-                Ok(()) => start_read(scope, state),
-                Err(error) => {
-                    let error = error.into_value(scope);
-                    fail(scope, state, error);
-                }
-            }
+            let _ = post_chunk(scope, state, value);
         }
     }
 }
@@ -207,20 +203,30 @@ fn apply_drain<'s>(
 ) {
     match plan {
         SenderDrainPlan::Ignore => {}
-        SenderDrainPlan::StartRead => start_read(scope, state),
+        SenderDrainPlan::StartRead => {
+            let _ = start_read(scope, state);
+        }
         SenderDrainPlan::PostStagedChunk { pull_demand_after } => {
             let Some(chunk) = state::take_staged_chunk(scope, state) else {
-                start_read(scope, state);
+                let _ = start_read(scope, state);
                 return;
             };
             state::set_pull_demand(scope, state, pull_demand_after);
-            match post(scope, state, MessageKind::Chunk, chunk) {
-                Ok(()) => start_read(scope, state),
-                Err(error) => {
-                    let error = error.into_value(scope);
-                    fail(scope, state, error);
-                }
-            }
+            let _ = post_chunk(scope, state, chunk);
+        }
+    }
+}
+
+fn post_chunk<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    state: v8::Local<'s, v8::Object>,
+    chunk: v8::Local<'s, v8::Value>,
+) -> PendingResult<()> {
+    match js::catch(post(scope, state, MessageKind::Chunk, chunk))? {
+        Ok(()) => start_read(scope, state),
+        Err(error) => {
+            fail(scope, state, error);
+            Ok(())
         }
     }
 }
@@ -249,7 +255,7 @@ fn close_port_and_cancel_source<'s>(
     // channel before cancellation can reenter or terminate the owning realm.
     state::close_port(scope, state);
     if let Some(stream) = state::stream(scope, state)
-        && let Some(promise) = cancel_readable_stream(scope, stream, reason)
+        && let Ok(promise) = cancel_readable_stream(scope, stream, reason)
     {
         suppress_promise_unhandled_rejection(scope, promise);
     }

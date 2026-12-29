@@ -665,7 +665,7 @@ pub(crate) fn css_font_feature_values_map_for_each_callback<'s>(
     else {
         return;
     };
-    if let Some(result) = call_maplike_webidl_for_each(
+    if let Ok(result) = call_maplike_webidl_for_each(
         scope,
         backing,
         args.this(),

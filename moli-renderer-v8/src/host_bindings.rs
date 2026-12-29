@@ -37,7 +37,7 @@ pub(crate) fn install_webdriver_script_factory(scope: &mut v8::PinScope<'_, '_>)
     // factory allocates helpers only for commands that need them.
     let source = v8str(scope, include_str!("webdriver_script_helpers.js"));
     let factory = v8::Script::compile(scope, source, None)
-        .and_then(|script| execute_compiled_script(scope, script))
+        .and_then(|script| execute_compiled_script(scope, script).ok())
         .filter(|value| value.is_function())
         .context("failed to initialize the private WebDriver script factory")?;
     let global = scope.get_current_context().global(scope);
@@ -82,8 +82,12 @@ pub(crate) fn webdriver_script_bindings<'s>(
         receiver.into(),
         &[object.into(), classic.into()],
     )
-    .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    .context("failed to create private WebDriver script helpers")
+    .map_err(|error| anyhow!("WebDriver script factory failed: {error:?}"))
+    .and_then(|value| {
+        v8::Local::<v8::Object>::try_from(value)
+            .ok()
+            .context("failed to create private WebDriver script helpers")
+    })
 }
 
 fn host_computed_label_callback<'s>(

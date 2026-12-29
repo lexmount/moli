@@ -112,7 +112,7 @@ pub(super) fn finish_read<'s>(
     let cancelled =
         get_private_value(scope, source, CANCELLED).is_some_and(|value| value.boolean_value(scope));
     if cancelled {
-        let _ = resolver.resolve(scope, v8::undefined(scope).into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
         return;
     }
     let scope = std::pin::pin!(v8::TryCatch::new(scope));
@@ -131,7 +131,7 @@ pub(super) fn finish_read<'s>(
                     scope.reset();
                     crate::context_bootstrap::error_stream(scope, stream, error);
                     set_private_value(scope, source, BLOB, null.into());
-                    let _ = resolver.reject(scope, error);
+                    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
                     return;
                 };
                 let _ = crate::context_bootstrap::enqueue_byte_chunk(scope, stream, chunk.into());
@@ -140,7 +140,8 @@ pub(super) fn finish_read<'s>(
                 crate::context_bootstrap::close_stream(scope, stream);
                 set_private_value(scope, source, BLOB, null.into());
             }
-            let _ = resolver.resolve(scope, v8::undefined(scope).into());
+            let _ =
+                moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
         }
         Err(error) => {
             let error = crate::context_bootstrap::new_dom_exception_value(
@@ -150,7 +151,7 @@ pub(super) fn finish_read<'s>(
             );
             crate::context_bootstrap::error_stream(scope, stream, error);
             set_private_value(scope, source, BLOB, null.into());
-            let _ = resolver.reject(scope, error);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         }
     }
 }

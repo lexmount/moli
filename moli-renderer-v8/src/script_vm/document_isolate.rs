@@ -504,6 +504,14 @@ impl RendererPageScriptEnvironment {
 
     pub(crate) fn close_browsing_context(&self) {
         self.inner.closed.set(true);
+        self.inner
+            .inspector_isolate_backend
+            .devtools_target()
+            .finish_page_close();
+    }
+
+    pub(crate) fn page_close_requested(&self) -> bool {
+        self.inner.inspector_isolate_backend.page_close_requested()
     }
 
     pub(crate) fn browsing_context_is_closed(&self) -> bool {
@@ -1128,6 +1136,7 @@ fn with_entered_owned_isolate<T>(
         isolate.enter();
     }
     let _guard = EnteredIsolateGuard(isolate);
+    let _execution = moli_v8_util::js::ExecutionScope::enter(isolate);
     op(isolate)
 }
 

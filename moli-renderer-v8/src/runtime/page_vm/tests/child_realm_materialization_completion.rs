@@ -425,3 +425,30 @@ Promise.resolve().then(() => __staleChildRealmCheckpoint = 1);
     .await
     .expect("stale child realm completion witness should run");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn forced_page_close_blocks_the_next_document_start_script_in_the_same_task() {
+    let page_vm = test_page_vm();
+    let local_executor = page_vm.local_executor.clone();
+    run_on_page_vm_local_executor(local_executor, async move {
+        let mut page_vm = page_vm;
+        let scripts = [
+            "document.title = 'entered'; Error.prepareStackTrace = () => { document.title = 'diagnostics'; return ''; }; const end = Date.now() + 4000; while (Date.now() < end) {} document.title = 'continued'",
+            "document.title = 'second script'",
+            "function invalid(",
+
+        ].map(|source| crate::DocumentStartScript {
+            registry_key: None, devtools_session: None, source: source.to_owned(), world_name: None,
+            has_bidi_channel_argument: false, bidi_channel_handoffs: Vec::new()
+        });
+        page_vm.vm_mut().eval("document.documentElement || document.appendChild(document.createElement('html')); document.head || document.documentElement.appendChild(document.createElement('head'))").unwrap();
+        let target = page_vm.devtools_target();
+        let closer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(target.close("close while executing document-start scripts"));
+        });
+        page_vm.run_document_start_scripts_on_named_owner_lane(&scripts, |_| {}).unwrap();
+        closer.join().unwrap();
+        assert_eq!(page_vm.vm().document_runtime.dom_host().dom().document_title(), "entered");
+    }).await;
+}

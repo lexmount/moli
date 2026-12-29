@@ -314,6 +314,102 @@ fn page_ids_are_unique_across_threads() {
     let unique = ids.iter().copied().collect::<HashSet<_>>();
     assert_eq!(unique.len(), 4);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn page_close_rejects_a_queued_command_before_owner_removal() {
+    let runtime = JsRuntime::initialize();
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = create_test_html_page(
+        &runtime,
+        &loader,
+        url::Url::parse("https://example.test/closing").unwrap(),
+        "<!doctype html>",
+    )
+    .await;
+    let testing = RendererPageTestingHandle::new_for_testing(&page);
+    let (entered, release) = runtime.install_owner_command_dispatch_gate_for_testing();
+    let queued = page
+        .enqueue_async_command(RendererPageCommand::EvaluateExpression {
+            expression: "42".to_owned(),
+            await_promise: false,
+        })
+        .unwrap();
+    tokio::task::spawn_blocking(move || entered.recv_timeout(Duration::from_secs(5)))
+        .await
+        .unwrap()
+        .unwrap();
+
+    // The owner has already dequeued the command. Publish the close before
+    // letting that command check out its Page, then await real removal.
+    let mut close = Box::pin(page.close_async());
+    assert!(futures_util::poll!(&mut close).is_pending());
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), close)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        queued.wait().await.is_err(),
+        "a closing Page ran another command"
+    );
+    assert!(testing.owner_slot_async().await.is_err());
+    page.close_async().await.unwrap();
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread")]
+async fn page_close_unpauses_and_retires_the_running_page_before_its_follower() {
+    let runtime = JsRuntime::initialize();
+    let (output_tx, _output_rx) = renderer_external_activity_test_channel();
+    runtime.set_renderer_output_transport_sender(output_tx);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = create_test_html_page(
+        &runtime,
+        &loader,
+        url::Url::parse("https://example.test/paused-close").unwrap(),
+        "<!doctype html>",
+    )
+    .await;
+    // Test Pages start with Inspector pauses disabled.
+    for request in [
+        serde_json::json!({"id":1,"method":"Debugger.enable"}),
+        serde_json::json!({"id":2,"method":"Debugger.setSkipAllPauses","params":{"skip":false}}),
+    ] {
+        let id = request["id"].as_i64().unwrap();
+        let messages = dispatch_runtime_protocol_for_test(&page, request)
+            .await
+            .unwrap();
+        let response = runtime_protocol_response_by_id(&messages, id).unwrap();
+        assert!(response.get("result").is_some(), "{response}");
+    }
+    let running = page
+        .enqueue_async_command(RendererPageCommand::EvaluateExpression {
+            expression: "debugger; 6 * 7".to_owned(),
+            await_promise: false,
+        })
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !page.runtime_inspector_pause_active() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the owner must enter the debugger pause");
+    let follower = page
+        .enqueue_async_command(RendererPageCommand::EvaluateExpression {
+            expression: "1 + 1".to_owned(),
+            await_promise: false,
+        })
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), page.close_async())
+        .await
+        .unwrap()
+        .unwrap();
+    let (reply, _) = running.wait().await.unwrap().into_reply_and_state();
+    assert_eq!(renderer_json_value(reply), Some(serde_json::json!(42)));
+    assert!(follower.wait().await.is_err());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn dropping_page_handle_runs_detached_owner_cleanup() {
     let runtime = JsRuntime::initialize();
@@ -4454,4 +4550,62 @@ async fn wait_for_script_truthy_polls_already_ready_promise_after_deadline_expir
     page.close_async()
         .await
         .expect("close wait-for-script-truthy-expiry page");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn page_close_releases_the_active_dialog_and_refuses_the_next_modal_wait() {
+    let runtime = JsRuntime::initialize();
+    let (output_tx, mut output_rx) = renderer_external_activity_test_channel();
+    runtime.set_renderer_output_transport_sender(output_tx);
+    runtime
+        .browser_context_runtime()
+        .set_javascript_dialog_handler_enabled(true);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = create_test_html_page(
+        &runtime,
+        &loader,
+        url::Url::parse("https://example.test/dialogs").unwrap(),
+        "<!doctype html>",
+    )
+    .await;
+    let _command = page
+        .enqueue_async_command(RendererPageCommand::EvaluateExpression {
+            expression: "alert('first'); alert('second')".to_owned(),
+            await_promise: false,
+        })
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(publication) = output_rx.recv().await {
+            for record in publication.records() {
+                if let RendererOutputItem::OwnerAction(RendererOwnerAction::JavaScriptDialog(
+                    dialog,
+                )) = record.item()
+                {
+                    assert_eq!(dialog.message(), "first");
+                    return;
+                }
+            }
+        }
+        panic!("renderer stopped before the first dialog");
+    })
+    .await
+    .unwrap();
+
+    // A protocol client can have taken the notification without replying.
+    let dialogs = page.take_pending_modal_javascript_dialogs();
+    assert_eq!(dialogs.len(), 1);
+    let result = tokio::time::timeout(Duration::from_secs(3), page.close_async()).await;
+    if result.is_err() {
+        // Never leave a blocked owner thread behind on a regression.
+        dialogs[0].finish(false, String::new());
+        runtime
+            .browser_context_runtime()
+            .set_javascript_dialog_handler_enabled(false);
+        for dialog in page.take_pending_modal_javascript_dialogs() {
+            dialog.finish(false, String::new());
+        }
+    }
+    result.unwrap().unwrap();
+    assert!(!dialogs[0].finish(true, String::new()));
+    assert!(page.take_pending_modal_javascript_dialogs().is_empty());
 }

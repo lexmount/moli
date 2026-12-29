@@ -360,7 +360,7 @@ impl CaptureTee {
         for resolver in waiting {
             if let Some(resolver) = resolver.into_local(scope) {
                 let value = v8::undefined(scope);
-                let _ = resolver.resolve(scope, value.into());
+                let _ = moli_v8_util::js::pending::resolve(scope, resolver, value.into());
             }
         }
     }
@@ -1484,10 +1484,16 @@ pub(crate) fn consume_native_body_value_for_teardown_test<'s>(
     let resolver = v8::PromiseResolver::new(scope).unwrap();
     match result {
         NetworkBodyConsumption::Ready(value) => {
-            assert_eq!(resolver.resolve(scope, value), Some(true));
+            assert_eq!(
+                moli_v8_util::js::pending::resolve(scope, resolver, value),
+                Ok(true)
+            );
         }
         NetworkBodyConsumption::Rejected(reason) => {
-            assert_eq!(resolver.reject(scope, reason), Some(true));
+            assert_eq!(
+                moli_v8_util::js::pending::reject(scope, resolver, reason),
+                Ok(true)
+            );
         }
         NetworkBodyConsumption::Failed => panic!("retained native body could not be consumed"),
         NetworkBodyConsumption::Pending(_) => unreachable!(),
@@ -2176,7 +2182,7 @@ fn resolve_pending_body_bytes<'s>(
             if let Some(destination) = destination {
                 completion::queue_body_value(scope, resolver, blob.into(), destination);
             } else {
-                let _ = resolver.resolve(scope, blob.into());
+                let _ = moli_v8_util::js::pending::resolve(scope, resolver, blob.into());
             }
         } else {
             reject_body_materialization(
@@ -2254,7 +2260,7 @@ fn reject_body_materialization_with_reason<'s>(
     if let Some(destination) = task_destination {
         completion::queue_body_completion(scope, resolver, Err(error), kind, destination);
     } else {
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
     }
 }
 
@@ -2275,7 +2281,7 @@ fn resolve_body_materialization<'s, 'bytes>(
             match body_materialization_value(scope, bytes, kind) {
                 Ok(value) => completion::queue_body_value(scope, resolver, value, destination),
                 Err(error) => {
-                    let _ = resolver.reject(scope, error);
+                    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
                 }
             }
         } else {
@@ -2291,10 +2297,10 @@ fn resolve_body_materialization<'s, 'bytes>(
     }
     match body_materialization_value(scope, bytes, kind) {
         Ok(value) => {
-            let _ = resolver.resolve(scope, value);
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
         }
         Err(error) => {
-            let _ = resolver.reject(scope, error);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         }
     }
 }
@@ -2610,7 +2616,7 @@ fn call_controller_method<'s>(
 ) -> Option<v8::Local<'s, v8::Value>> {
     let method = controller.get(scope, v8str(scope, name).into())?;
     let method = v8::Local::<v8::Function>::try_from(method).ok()?;
-    method.call(scope, controller.into(), argv)
+    moli_v8_util::js::pending::call(scope, method, controller.into(), argv).ok()
 }
 
 #[cfg(test)]

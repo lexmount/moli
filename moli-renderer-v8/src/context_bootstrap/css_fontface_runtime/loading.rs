@@ -20,7 +20,7 @@ pub(super) fn load_matching_faces<'s>(
     let resolver = v8::PromiseResolver::new(scope).expect("FontFaceSet.load resolver");
     let promise = resolver.get_promise(scope);
     if faces.length() == 0 {
-        let _ = resolver.resolve(scope, faces.into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, faces.into());
         return promise;
     }
     let state = v8::Object::new(scope);
@@ -49,8 +49,10 @@ pub(super) fn load_matching_faces<'s>(
             .get_index(scope, index)
             .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
             .expect("matched FontFace");
-        if let Some(loaded) = load_font(scope, face) {
-            let _ = loaded.then2(scope, fulfilled, rejected);
+        if let Some(loaded) = load_font(scope, face)
+            && moli_v8_util::js::pending::then2(scope, loaded, fulfilled, rejected).is_err()
+        {
+            return promise;
         }
     }
     promise
@@ -79,7 +81,7 @@ fn query_face_loaded<'s>(
             resolver_from_slot(scope, state, QUERY_RESOLVER).expect("font query resolver");
         let faces = get_private_value(scope, state, QUERY_FACES).expect("font query faces");
         release_query_state(scope, state, resolver);
-        let _ = resolver.resolve(scope, faces);
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, faces);
     }
 }
 
@@ -98,7 +100,7 @@ fn query_face_failed<'s>(
     }
     let resolver = resolver_from_slot(scope, state, QUERY_RESOLVER).expect("font query resolver");
     release_query_state(scope, state, resolver);
-    let _ = resolver.reject(scope, args.get(0));
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, args.get(0));
 }
 
 fn release_query_state<'s>(
@@ -212,12 +214,12 @@ pub(super) fn loaded_promise<'s>(
     set_private_value(scope, face, FONT_FACE_LOADED_SLOT, promise.into());
     match status {
         FontFaceStatus::Loaded => {
-            let _ = resolver.resolve(scope, face.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, face.into());
         }
         FontFaceStatus::Error => {
             let error = error.expect("native failed font has an error");
             let exception = new_dom_exception_value(scope, error.message, error.name);
-            let _ = resolver.reject(scope, exception);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
         }
         FontFaceStatus::Unloaded | FontFaceStatus::Loading => {
             set_private_value(scope, face, RESOLVER, resolver.into());
@@ -272,13 +274,13 @@ fn settle_loaded_promise<'s>(
     match status {
         FontFaceStatus::Loaded => {
             release_promise_owner(scope, face, resolver);
-            let _ = resolver.resolve(scope, face.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, face.into());
         }
         FontFaceStatus::Error => {
             let error = error.expect("native failed font has an error");
             let exception = new_dom_exception_value(scope, error.message, error.name);
             release_promise_owner(scope, face, resolver);
-            let _ = resolver.reject(scope, exception);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
         }
         FontFaceStatus::Unloaded | FontFaceStatus::Loading => {}
     }

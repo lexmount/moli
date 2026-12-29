@@ -12,6 +12,12 @@ pub(crate) struct NativeEventDispatch<'event> {
     cancelable: bool,
 }
 
+impl NativeEventDispatch<'_> {
+    pub(crate) fn event_type(&self) -> &str {
+        self.event_type
+    }
+}
+
 impl DocumentRuntime {
     pub(crate) fn prepare_native_event_dispatch<'event>(
         &self,

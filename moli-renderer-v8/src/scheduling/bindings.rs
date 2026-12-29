@@ -303,7 +303,7 @@ fn schedule<'s>(
             "The scheduler's global is no longer active.",
             "NotSupportedError",
         );
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         return Some(promise);
     };
     let body = match (callback, &owner) {
@@ -322,7 +322,7 @@ fn schedule<'s>(
         let reason = signal
             .reason(scope)
             .unwrap_or_else(|| v8::undefined(scope).into());
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         return Some(promise);
     }
     let registration = if let Some(signal) = abort_signal {
@@ -356,7 +356,7 @@ fn schedule<'s>(
             "The scheduler's global is no longer active.",
             "NotSupportedError",
         );
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         return Some(promise);
     };
     if let Some((signal, algorithm, data)) = registration {
@@ -397,6 +397,6 @@ fn abort_task(
     {
         // The first element is the resolver installed by schedule().
         let resolver = unsafe { v8::Local::<v8::PromiseResolver>::cast_unchecked(resolver) };
-        let _ = resolver.reject(scope, args.get(0));
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, args.get(0));
     }
 }

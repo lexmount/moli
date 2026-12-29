@@ -35,7 +35,7 @@ pub fn dom_exception_value<'s>(
         && let Ok(constructor) = Local::<Function>::try_from(constructor_value)
     {
         let args: [Local<'_, v8::Value>; 2] = [message_value.into(), v8str(scope, name).into()];
-        if let Some(exception) = constructor.new_instance(scope, &args) {
+        if let Ok(exception) = crate::js::pending::construct(scope, constructor, &args) {
             return exception.into();
         }
     }

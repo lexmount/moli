@@ -11,7 +11,6 @@ use crate::{
     exception_reporting::CallbackExceptionLogLevel,
     host::report_event_callback_exception,
     util::context_host_ptr_from_global_bridge,
-    v8_execution_watchdog::V8ExecutionWatchdog,
 };
 use moli_webapi::events::state::EventState;
 
@@ -211,7 +210,7 @@ fn invoke_simple_event_listeners<'s>(
     let listeners = simple_object_event_listeners_snapshot_in_registry(scope, registry, event_type);
     let policy = crate::context_bootstrap::EventWorldPolicy::for_event(scope, event);
     for listener in &listeners {
-        if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
+        if moli_v8_util::js::is_stopping(scope) {
             break;
         }
         if listener.capture != capture

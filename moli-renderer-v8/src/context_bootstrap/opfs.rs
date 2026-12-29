@@ -1179,7 +1179,7 @@ fn file_system_handle_permission_callback<'s>(
     // than probing entry or bucket liveness, so a handle whose entry was
     // removed still reports "granted".
     let granted = v8str(scope, "granted");
-    let _ = resolver.resolve(scope, granted.into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, granted.into());
 }
 
 fn file_system_handle_is_same_entry_callback<'s>(
@@ -1211,7 +1211,11 @@ fn file_system_handle_is_same_entry_callback<'s>(
         return;
     };
     if left.locator != right.locator {
-        let _ = resolver.resolve(scope, v8::Boolean::new(scope, false).into());
+        let _ = moli_v8_util::js::pending::resolve(
+            scope,
+            resolver,
+            v8::Boolean::new(scope, false).into(),
+        );
         return;
     }
     let (service, _, left_path, handle_access) = match service_for_handle(scope, args.this(), &left)
@@ -1688,7 +1692,7 @@ fn file_system_directory_resolve_callback<'s>(
         return;
     };
     if base_state.locator != target_state.locator {
-        let _ = resolver.resolve(scope, v8::null(scope).into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::null(scope).into());
         return;
     }
     let (service, key, base, handle_access) =
@@ -1941,7 +1945,7 @@ fn settle_directory_iterator_next<'s>(
         let result = ObjectLiteralDeclaration::bind(scope);
         result.set_string_property(scope, "value", v8::undefined(scope).into());
         result.set_string_property(scope, "done", v8::Boolean::new(scope, true).into());
-        let _ = resolver.resolve(scope, result.into_value());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, result.into_value());
         return;
     };
     let Ok(state) = serde_json::from_str::<FileSystemHandleState>(&descriptor.state_json) else {
@@ -2008,7 +2012,7 @@ fn settle_directory_iterator_next<'s>(
     let result = ObjectLiteralDeclaration::bind(scope);
     result.set_string_property(scope, "value", value);
     result.set_string_property(scope, "done", v8::Boolean::new(scope, false).into());
-    let _ = resolver.resolve(scope, result.into_value());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, result.into_value());
 }
 
 fn directory_iterator_id<'s>(
@@ -2642,7 +2646,12 @@ fn build_writable_file_stream<'s>(
             return None;
         }
     };
-    initialize_writable_stream_object(scope, stream, Some(sink), 1.0, None);
+    if initialize_writable_stream_object(scope, stream, Some(sink), 1.0, None).is_err() {
+        if let Some(access_id) = access_id {
+            registry.remove_derived_access(access_id);
+        }
+        return None;
+    }
     let cleanup_registry = registry.clone();
     crate::v8_finalizer::track_context_owned_v8_finalizer(scope, stream, move || {
         if let Some(access_id) = access_id {
@@ -2726,7 +2735,10 @@ fn enqueue_file_system_writable_chunk<'s>(
         set_rejected_type_error(scope, rv, "WritableStream is locked");
         return;
     }
-    if let Some(result) = writable_stream_write_internal(scope, stream, chunk) {
+    let Ok(result) = writable_stream_write_internal(scope, stream, chunk) else {
+        return;
+    };
+    if let Some(result) = result {
         rv.set(result);
     } else {
         set_resolved_promise(scope, rv, v8::undefined(scope).into());
@@ -3253,7 +3265,7 @@ pub(crate) fn settle_opfs_task_result<'s>(
                 );
                 return;
             };
-            let _ = resolver.resolve(scope, handle.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, handle.into());
         }
         OpfsTaskResult::CreateWritable { mode, result } => {
             let Some(lease) = take_opfs_owner_result(
@@ -3282,7 +3294,7 @@ pub(crate) fn settle_opfs_task_result<'s>(
                 );
                 return;
             };
-            let _ = resolver.resolve(scope, stream.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, stream.into());
         }
         OpfsTaskResult::GetRoot(result) => {
             let Some(path) = take_opfs_owner_result(
@@ -3332,7 +3344,11 @@ pub(crate) fn settle_opfs_task_result<'s>(
             ) else {
                 return;
             };
-            let _ = resolver.resolve(scope, v8::Boolean::new(scope, is_same).into());
+            let _ = moli_v8_util::js::pending::resolve(
+                scope,
+                resolver,
+                v8::Boolean::new(scope, is_same).into(),
+            );
         }
         OpfsTaskResult::GetUniqueId(result) => {
             let Some(unique_id) = take_opfs_owner_result(
@@ -3352,7 +3368,7 @@ pub(crate) fn settle_opfs_task_result<'s>(
                 );
                 return;
             };
-            let _ = resolver.resolve(scope, unique_id.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, unique_id.into());
         }
         OpfsTaskResult::Move(_) => reject_dom_exception(
             scope,
@@ -3376,7 +3392,8 @@ pub(crate) fn settle_opfs_task_result<'s>(
                 return;
             };
             drop(mutation_lease);
-            let _ = resolver.resolve(scope, v8::undefined(scope).into());
+            let _ =
+                moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
         }
         OpfsTaskResult::Resolve(result) => {
             let Some(components) = take_opfs_owner_result(
@@ -3388,7 +3405,7 @@ pub(crate) fn settle_opfs_task_result<'s>(
                 return;
             };
             let Some(components) = components else {
-                let _ = resolver.resolve(scope, v8::null(scope).into());
+                let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::null(scope).into());
                 return;
             };
             let array = v8::Array::new(scope, components.len() as i32);
@@ -3397,7 +3414,7 @@ pub(crate) fn settle_opfs_task_result<'s>(
                     let _ = array.set_index(scope, index as u32, component.into());
                 }
             }
-            let _ = resolver.resolve(scope, array.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, array.into());
         }
         OpfsTaskResult::WritableInput {
             bytes,
@@ -3449,13 +3466,17 @@ pub(crate) fn settle_opfs_task_result<'s>(
         } => match result {
             Ok(Ok(())) => {
                 cleanup.disarm();
-                let _ = resolver.resolve(scope, v8::undefined(scope).into());
+                let _ = moli_v8_util::js::pending::resolve(
+                    scope,
+                    resolver,
+                    v8::undefined(scope).into(),
+                );
             }
             Ok(Err(error)) => {
                 if let Some(exception) =
                     writable_error_value(scope, WritableSinkError::Backend(error))
                 {
-                    let _ = resolver.reject(scope, exception);
+                    let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
                 }
             }
             Err(_) => reject_dom_exception(
@@ -3543,7 +3564,7 @@ pub(crate) fn settle_opfs_move_task_result<'s>(
         state_json.into(),
     );
     drop(mutation_lease);
-    let _ = resolver.resolve(scope, v8::undefined(scope).into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
 }
 
 pub(crate) fn settle_opfs_directory_iterator_task_result<'s>(
@@ -3607,7 +3628,7 @@ fn reject_directory_iterator_load<'s>(
 ) {
     for resolver in registry.fail_load(iterator_id) {
         let resolver = v8::Local::new(scope, &resolver);
-        let _ = resolver.reject(scope, exception);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
     }
 }
 
@@ -3640,7 +3661,7 @@ fn settle_handle_task_result<'s>(
 ) {
     match build_handle_object(scope, locator, path, kind, handle_access) {
         Some(handle) => {
-            let _ = resolver.resolve(scope, handle.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, handle.into());
         }
         None => reject_dom_exception(
             scope,
@@ -3686,7 +3707,7 @@ fn settle_get_file_task_result<'s>(
                 );
                 return;
             }
-            let _ = resolver.resolve(scope, file.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, file.into());
         }
         None => reject_dom_exception(
             scope,
@@ -3800,7 +3821,7 @@ fn reject_handle_access_error<'s>(
     error: HandleAccessError,
 ) {
     let exception = handle_access_error_value(scope, error);
-    let _ = resolver.reject(scope, exception);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
 }
 
 fn handle_access_error_value<'s>(
@@ -3833,7 +3854,7 @@ fn reject_opfs_error<'s>(
     error: OpfsError,
 ) {
     let exception = opfs_error_value(scope, error);
-    let _ = resolver.reject(scope, exception);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
 }
 
 fn opfs_error_value<'s>(
@@ -3888,7 +3909,7 @@ fn reject_type_error<'s>(
     let exception = v8::String::new(scope, message)
         .map(|message| v8::Exception::type_error(scope, message))
         .unwrap_or_else(|| v8::undefined(scope).into());
-    let _ = resolver.reject(scope, exception);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
 }
 
 fn reject_dom_exception<'s>(
@@ -3898,5 +3919,5 @@ fn reject_dom_exception<'s>(
     message: &str,
 ) {
     let exception = crate::context_bootstrap::new_dom_exception_value(scope, message, name);
-    let _ = resolver.reject(scope, exception);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
 }

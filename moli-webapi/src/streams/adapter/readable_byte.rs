@@ -933,16 +933,21 @@ fn commit_byte_read_start<'s>(
         read_state,
         read_plan,
     } = start;
-    let mut descriptor = super::utils::require_internal_stream_value(
-        new_descriptor(
-            scope,
-            transferred,
-            read_state.minimum_fill(),
-            PullIntoReaderType::Byob,
-        ),
+    let Ok(mut descriptor) = super::utils::require_internal_stream_value(
+        scope,
         "pull-into descriptor allocation",
         "byte-stream read request",
-    );
+        |scope| {
+            new_descriptor(
+                scope,
+                transferred,
+                read_state.minimum_fill(),
+                PullIntoReaderType::Byob,
+            )
+        },
+    ) else {
+        return false;
+    };
     match read_plan {
         ByteReadIntoPlan::ResolveDone => {
             let _ = resolve_descriptor(scope, descriptor, request, true);

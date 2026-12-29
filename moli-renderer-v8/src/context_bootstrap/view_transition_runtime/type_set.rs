@@ -154,7 +154,7 @@ pub(super) fn view_transition_type_set_for_each_callback<'s>(
     let Some(backing) = type_set_backing(scope, receiver, "forEach") else {
         return;
     };
-    if let Some(result) = call_setlike_webidl_for_each(
+    if let Ok(result) = call_setlike_webidl_for_each(
         scope,
         backing,
         args.this(),
@@ -206,7 +206,7 @@ fn set_view_transition_type_set_iterator<'s>(
     method: SetlikeWebIdlIteratorMethod,
     rv: &mut v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(iterator) = new_setlike_webidl_iterator(
+    if let Ok(iterator) = new_setlike_webidl_iterator(
         scope,
         backing,
         SetlikeWebIdlIteratorKind::ViewTransitionTypeSet,

@@ -276,8 +276,9 @@ pub(super) fn service_worker_registration_show_notification_callback<'s>(
     };
     let Some((registration_id, version_id, parent_tx)) = service_worker_runtime_identity(scope)
     else {
-        let _ = resolver.reject(
+        let _ = moli_v8_util::js::pending::reject(
             scope,
+            resolver,
             v8::Exception::type_error(
                 scope,
                 v8str(
@@ -289,8 +290,9 @@ pub(super) fn service_worker_registration_show_notification_callback<'s>(
         return;
     };
     let Some(state) = get_worker_state(scope) else {
-        let _ = resolver.reject(
+        let _ = moli_v8_util::js::pending::reject(
             scope,
+            resolver,
             v8::Exception::type_error(
                 scope,
                 v8str(
@@ -306,8 +308,9 @@ pub(super) fn service_worker_registration_show_notification_callback<'s>(
         worker_permission_state(&state, "notifications")
     };
     if permission_state != "granted" {
-        let _ = resolver.reject(
+        let _ = moli_v8_util::js::pending::reject(
             scope,
+            resolver,
             v8::Exception::type_error(
                 scope,
                 v8str(
@@ -364,8 +367,9 @@ pub(super) fn service_worker_registration_get_notifications_callback<'s>(
     };
     let Some((registration_id, version_id, parent_tx)) = service_worker_runtime_identity(scope)
     else {
-        let _ = resolver.reject(
+        let _ = moli_v8_util::js::pending::reject(
             scope,
+            resolver,
             v8::Exception::type_error(
                 scope,
                 v8str(
@@ -377,8 +381,9 @@ pub(super) fn service_worker_registration_get_notifications_callback<'s>(
         return;
     };
     let Some(state) = get_worker_state(scope) else {
-        let _ = resolver.reject(
+        let _ = moli_v8_util::js::pending::reject(
             scope,
+            resolver,
             v8::Exception::type_error(
                 scope,
                 v8str(
@@ -429,8 +434,9 @@ pub(super) fn service_worker_sync_manager_register_callback<'s>(
     };
     let Some((registration_id, version_id, parent_tx)) = service_worker_runtime_identity(scope)
     else {
-        let _ = resolver.reject(
+        let _ = moli_v8_util::js::pending::reject(
             scope,
+            resolver,
             v8::Exception::type_error(
                 scope,
                 v8str(
@@ -442,8 +448,9 @@ pub(super) fn service_worker_sync_manager_register_callback<'s>(
         return;
     };
     let Some(state) = get_worker_state(scope) else {
-        let _ = resolver.reject(
+        let _ = moli_v8_util::js::pending::reject(
             scope,
+            resolver,
             v8::Exception::type_error(
                 scope,
                 v8str(
@@ -464,7 +471,7 @@ pub(super) fn service_worker_sync_manager_register_callback<'s>(
             "Background Sync permission has not been granted.",
             "NotAllowedError",
         );
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         return;
     }
     let _ = state
@@ -498,8 +505,9 @@ pub(super) fn service_worker_sync_manager_get_tags_callback<'s>(
 
     let Some((registration_id, version_id, parent_tx)) = service_worker_runtime_identity(scope)
     else {
-        let _ = resolver.reject(
+        let _ = moli_v8_util::js::pending::reject(
             scope,
+            resolver,
             v8::Exception::type_error(
                 scope,
                 v8str(
@@ -511,8 +519,9 @@ pub(super) fn service_worker_sync_manager_get_tags_callback<'s>(
         return;
     };
     let Some(state) = get_worker_state(scope) else {
-        let _ = resolver.reject(
+        let _ = moli_v8_util::js::pending::reject(
             scope,
+            resolver,
             v8::Exception::type_error(
                 scope,
                 v8str(
@@ -565,8 +574,9 @@ pub(super) fn service_worker_periodic_sync_manager_register_callback<'s>(
     };
     let Some((registration_id, version_id, parent_tx)) = service_worker_runtime_identity(scope)
     else {
-        let _ = resolver.reject(
+        let _ = moli_v8_util::js::pending::reject(
             scope,
+            resolver,
             v8::Exception::type_error(
                 scope,
                 v8str(
@@ -578,8 +588,9 @@ pub(super) fn service_worker_periodic_sync_manager_register_callback<'s>(
         return;
     };
     let Some(state) = get_worker_state(scope) else {
-        let _ = resolver.reject(
+        let _ = moli_v8_util::js::pending::reject(
             scope,
+            resolver,
             v8::Exception::type_error(
                 scope,
                 v8str(
@@ -600,7 +611,7 @@ pub(super) fn service_worker_periodic_sync_manager_register_callback<'s>(
             "Periodic Background Sync permission has not been granted.",
             "NotAllowedError",
         );
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         return;
     }
     let _ = state
@@ -637,8 +648,9 @@ pub(super) fn service_worker_periodic_sync_manager_get_tags_callback<'s>(
 
     let Some((registration_id, version_id, parent_tx)) = service_worker_runtime_identity(scope)
     else {
-        let _ = resolver.reject(
+        let _ = moli_v8_util::js::pending::reject(
             scope,
+            resolver,
             v8::Exception::type_error(
                 scope,
                 v8str(
@@ -650,8 +662,9 @@ pub(super) fn service_worker_periodic_sync_manager_get_tags_callback<'s>(
         return;
     };
     let Some(state) = get_worker_state(scope) else {
-        let _ = resolver.reject(
+        let _ = moli_v8_util::js::pending::reject(
             scope,
+            resolver,
             v8::Exception::type_error(
                 scope,
                 v8str(
@@ -701,11 +714,11 @@ pub(super) fn service_worker_periodic_sync_manager_unregister_callback<'s>(
     };
     let Some((registration_id, version_id, parent_tx)) = service_worker_runtime_identity(scope)
     else {
-        let _ = resolver.resolve(scope, v8::undefined(scope).into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
         return;
     };
     let Some(state) = get_worker_state(scope) else {
-        let _ = resolver.resolve(scope, v8::undefined(scope).into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
         return;
     };
     let _ = state
@@ -801,7 +814,8 @@ fn service_worker_navigation_preload_manager_set_enabled<'s>(
     };
     match runtime.set_navigation_preload_enabled_for_registration(registration_id, enabled) {
         Ok(()) => {
-            let _ = resolver.resolve(scope, v8::undefined(scope).into());
+            let _ =
+                moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
         }
         Err(error) => reject_worker_navigation_preload_state_error(scope, resolver, error),
     }
@@ -854,7 +868,8 @@ pub(super) fn service_worker_navigation_preload_manager_set_header_value_callbac
         .set_navigation_preload_header_value_for_registration(registration_id, header_value)
     {
         Ok(()) => {
-            let _ = resolver.resolve(scope, v8::undefined(scope).into());
+            let _ =
+                moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
         }
         Err(error) => reject_worker_navigation_preload_state_error(scope, resolver, error),
     }
@@ -897,7 +912,7 @@ pub(super) fn service_worker_navigation_preload_manager_get_state_callback<'s>(
         return;
     };
     let state_object = build_worker_navigation_preload_state_object(scope, &state);
-    let _ = resolver.resolve(scope, state_object.into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, state_object.into());
 }
 
 fn worker_service_worker_runtime(
@@ -950,7 +965,7 @@ fn reject_worker_navigation_preload_state_error(
                 "Registration failed - no active Service Worker",
                 "InvalidStateError",
             );
-            let _ = resolver.reject(scope, reason);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         }
         ServiceWorkerNavigationPreloadStateError::StorageFailure => {
             reject_worker_type_error(
@@ -968,10 +983,14 @@ fn reject_worker_type_error(
     message: &str,
 ) {
     let Some(message) = v8_string(scope, message) else {
-        let _ = resolver.reject(scope, v8::undefined(scope).into());
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
         return;
     };
-    let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+    let _ = moli_v8_util::js::pending::reject(
+        scope,
+        resolver,
+        v8::Exception::type_error(scope, message),
+    );
 }
 
 pub(super) fn service_worker_push_manager_subscribe_callback<'s>(
@@ -991,7 +1010,7 @@ pub(super) fn service_worker_push_manager_subscribe_callback<'s>(
             "Push permission has not been granted.",
             "NotAllowedError",
         );
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         return;
     }
     let Some((registration_id, version_id, parent_tx)) = service_worker_runtime_identity(scope)
@@ -1000,10 +1019,14 @@ pub(super) fn service_worker_push_manager_subscribe_callback<'s>(
             scope,
             "Failed to execute 'subscribe' on 'PushManager': registration is unavailable.",
         ) else {
-            let _ = resolver.reject(scope, v8::undefined(scope).into());
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
             return;
         };
-        let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+        let _ = moli_v8_util::js::pending::reject(
+            scope,
+            resolver,
+            v8::Exception::type_error(scope, message),
+        );
         return;
     };
     let Some(state) = get_worker_state(scope) else {
@@ -1011,10 +1034,14 @@ pub(super) fn service_worker_push_manager_subscribe_callback<'s>(
             scope,
             "Failed to execute 'subscribe' on 'PushManager': Service Worker runtime is unavailable.",
         ) else {
-            let _ = resolver.reject(scope, v8::undefined(scope).into());
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
             return;
         };
-        let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+        let _ = moli_v8_util::js::pending::reject(
+            scope,
+            resolver,
+            v8::Exception::type_error(scope, message),
+        );
         return;
     };
     let user_visible_only = service_worker_push_subscribe_user_visible_only(scope, args.get(0));
@@ -1053,10 +1080,14 @@ pub(super) fn service_worker_push_manager_get_subscription_callback<'s>(
             scope,
             "Failed to execute 'getSubscription' on 'PushManager': registration is unavailable.",
         ) else {
-            let _ = resolver.reject(scope, v8::undefined(scope).into());
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
             return;
         };
-        let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+        let _ = moli_v8_util::js::pending::reject(
+            scope,
+            resolver,
+            v8::Exception::type_error(scope, message),
+        );
         return;
     };
     let Some(state) = get_worker_state(scope) else {
@@ -1064,10 +1095,14 @@ pub(super) fn service_worker_push_manager_get_subscription_callback<'s>(
             scope,
             "Failed to execute 'getSubscription' on 'PushManager': Service Worker runtime is unavailable.",
         ) else {
-            let _ = resolver.reject(scope, v8::undefined(scope).into());
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
             return;
         };
-        let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+        let _ = moli_v8_util::js::pending::reject(
+            scope,
+            resolver,
+            v8::Exception::type_error(scope, message),
+        );
         return;
     };
     let _ = state
@@ -1101,7 +1136,7 @@ pub(super) fn service_worker_push_manager_permission_state_callback<'s>(
     let value = v8_string(scope, &state)
         .map(v8::Local::into)
         .unwrap_or_else(|| v8::undefined(scope).into());
-    let _ = resolver.resolve(scope, value);
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
 }
 
 fn service_worker_push_subscribe_user_visible_only(
@@ -1161,10 +1196,14 @@ pub(super) fn service_worker_push_subscription_unsubscribe_callback<'s>(
             scope,
             "Failed to execute 'unsubscribe' on 'PushSubscription': registration is unavailable.",
         ) else {
-            let _ = resolver.reject(scope, v8::undefined(scope).into());
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
             return;
         };
-        let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+        let _ = moli_v8_util::js::pending::reject(
+            scope,
+            resolver,
+            v8::Exception::type_error(scope, message),
+        );
         return;
     };
     let Some(state) = get_worker_state(scope) else {
@@ -1172,10 +1211,14 @@ pub(super) fn service_worker_push_subscription_unsubscribe_callback<'s>(
             scope,
             "Failed to execute 'unsubscribe' on 'PushSubscription': Service Worker runtime is unavailable.",
         ) else {
-            let _ = resolver.reject(scope, v8::undefined(scope).into());
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
             return;
         };
-        let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+        let _ = moli_v8_util::js::pending::reject(
+            scope,
+            resolver,
+            v8::Exception::type_error(scope, message),
+        );
         return;
     };
     let _ = state
@@ -1247,7 +1290,7 @@ pub(super) fn service_worker_clients_claim_callback<'s>(
     {
         return;
     }
-    let _ = resolver.resolve(scope, v8::undefined(scope).into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
 }
 
 pub(super) fn service_worker_clients_get_callback<'s>(
@@ -1263,11 +1306,11 @@ pub(super) fn service_worker_clients_get_callback<'s>(
     let id = args.get(0).to_rust_string_lossy(scope);
     let Some((registration_id, version_id, parent_tx)) = service_worker_runtime_identity(scope)
     else {
-        let _ = resolver.resolve(scope, v8::undefined(scope).into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
         return;
     };
     let Some(state) = get_worker_state(scope) else {
-        let _ = resolver.resolve(scope, v8::undefined(scope).into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
         return;
     };
     let _ = state
@@ -1308,11 +1351,13 @@ pub(super) fn service_worker_clients_match_all_callback<'s>(
     rv.set(promise.into());
     let Some((registration_id, version_id, parent_tx)) = service_worker_runtime_identity(scope)
     else {
-        let _ = resolver.resolve(scope, v8::Array::new(scope, 0).into());
+        let _ =
+            moli_v8_util::js::pending::resolve(scope, resolver, v8::Array::new(scope, 0).into());
         return;
     };
     let Some(state) = get_worker_state(scope) else {
-        let _ = resolver.resolve(scope, v8::Array::new(scope, 0).into());
+        let _ =
+            moli_v8_util::js::pending::resolve(scope, resolver, v8::Array::new(scope, 0).into());
         return;
     };
     let options = service_worker_client_query_options(scope, args.get(0));
@@ -1356,10 +1401,14 @@ pub(super) fn service_worker_clients_open_window_callback<'s>(
     let url = args.get(0).to_rust_string_lossy(scope);
     let Some(state) = get_worker_state(scope) else {
         let Some(message) = v8_string(scope, "Service Worker runtime is unavailable.") else {
-            let _ = resolver.reject(scope, v8::undefined(scope).into());
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
             return;
         };
-        let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+        let _ = moli_v8_util::js::pending::reject(
+            scope,
+            resolver,
+            v8::Exception::type_error(scope, message),
+        );
         return;
     };
     let base_url = {
@@ -1372,10 +1421,14 @@ pub(super) fn service_worker_clients_open_window_callback<'s>(
         .or_else(|| Url::parse(&url).ok());
     let Some(parsed_url) = parsed_url else {
         let Some(message) = v8_string(scope, &format!("'{url}' is not a valid URL.")) else {
-            let _ = resolver.reject(scope, v8::undefined(scope).into());
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
             return;
         };
-        let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+        let _ = moli_v8_util::js::pending::reject(
+            scope,
+            resolver,
+            v8::Exception::type_error(scope, message),
+        );
         return;
     };
     if !service_worker_clients_open_window_scheme_can_display(&parsed_url) {
@@ -1383,10 +1436,14 @@ pub(super) fn service_worker_clients_open_window_callback<'s>(
             scope,
             &format!("'{}' cannot be opened.", parsed_url.as_str()),
         ) else {
-            let _ = resolver.reject(scope, v8::undefined(scope).into());
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
             return;
         };
-        let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+        let _ = moli_v8_util::js::pending::reject(
+            scope,
+            resolver,
+            v8::Exception::type_error(scope, message),
+        );
         return;
     }
     if !state
@@ -1398,17 +1455,21 @@ pub(super) fn service_worker_clients_open_window_callback<'s>(
             "Not allowed to open a window.",
             "InvalidAccessError",
         );
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         return;
     }
 
     let Some((source_version_id, parent_tx)) = service_worker_runtime_message_identity(scope)
     else {
         let Some(message) = v8_string(scope, "Service Worker runtime is unavailable.") else {
-            let _ = resolver.reject(scope, v8::undefined(scope).into());
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
             return;
         };
-        let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+        let _ = moli_v8_util::js::pending::reject(
+            scope,
+            resolver,
+            v8::Exception::type_error(scope, message),
+        );
         return;
     };
     let _ = state
@@ -1469,7 +1530,7 @@ fn resolved_worker_promise<'s>(
     value: v8::Local<'s, v8::Value>,
 ) -> v8::Local<'s, v8::Promise> {
     let resolver = v8::PromiseResolver::new(scope).expect("promise resolver");
-    let _ = resolver.resolve(scope, value);
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
     resolver.get_promise(scope)
 }
 
@@ -1748,10 +1809,14 @@ pub(super) fn service_worker_window_client_focus_callback<'s>(
 
     let Some(state) = get_worker_state(scope) else {
         let Some(message) = v8_string(scope, "Service Worker runtime is unavailable.") else {
-            let _ = resolver.reject(scope, v8::undefined(scope).into());
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
             return;
         };
-        let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+        let _ = moli_v8_util::js::pending::reject(
+            scope,
+            resolver,
+            v8::Exception::type_error(scope, message),
+        );
         return;
     };
     if !state
@@ -1763,24 +1828,32 @@ pub(super) fn service_worker_window_client_focus_callback<'s>(
             "Not allowed to focus a window.",
             "InvalidAccessError",
         );
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         return;
     }
     let Some(target_client_id) = service_worker_client_id_from_object(scope, args.this()) else {
         let Some(message) = v8_string(scope, "The client was not found.") else {
-            let _ = resolver.reject(scope, v8::undefined(scope).into());
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
             return;
         };
-        let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+        let _ = moli_v8_util::js::pending::reject(
+            scope,
+            resolver,
+            v8::Exception::type_error(scope, message),
+        );
         return;
     };
     let Some((source_version_id, parent_tx)) = service_worker_runtime_message_identity(scope)
     else {
         let Some(message) = v8_string(scope, "Service Worker runtime is unavailable.") else {
-            let _ = resolver.reject(scope, v8::undefined(scope).into());
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
             return;
         };
-        let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+        let _ = moli_v8_util::js::pending::reject(
+            scope,
+            resolver,
+            v8::Exception::type_error(scope, message),
+        );
         return;
     };
     let _ = state
@@ -1813,28 +1886,41 @@ pub(super) fn service_worker_window_client_navigate_callback<'s>(
     let url = args.get(0).to_rust_string_lossy(scope);
     let Some(target_client_id) = service_worker_client_id_from_object(scope, args.this()) else {
         let Some(message) = v8_string(scope, "The client was not found.") else {
-            let _ = resolver.reject(scope, v8::undefined(scope).into());
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
             return;
         };
-        let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+        let _ = moli_v8_util::js::pending::reject(
+            scope,
+            resolver,
+            v8::Exception::type_error(scope, message),
+        );
         return;
     };
     let Some((source_version_id, parent_tx)) = service_worker_runtime_message_identity(scope)
     else {
         let Some(message) = v8_string(scope, "Service Worker runtime is unavailable.") else {
-            let _ = resolver.reject(scope, v8::undefined(scope).into());
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
             return;
         };
-        let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+        let _ = moli_v8_util::js::pending::reject(
+            scope,
+            resolver,
+            v8::Exception::type_error(scope, message),
+        );
         return;
     };
     let base_url = {
         let Some(state) = get_worker_state(scope) else {
             let Some(message) = v8_string(scope, "Service Worker runtime is unavailable.") else {
-                let _ = resolver.reject(scope, v8::undefined(scope).into());
+                let _ =
+                    moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
                 return;
             };
-            let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+            let _ = moli_v8_util::js::pending::reject(
+                scope,
+                resolver,
+                v8::Exception::type_error(scope, message),
+            );
             return;
         };
         let state = state.borrow();
@@ -1852,28 +1938,40 @@ pub(super) fn service_worker_window_client_navigate_callback<'s>(
             scope,
             "Failed to execute 'navigate' on 'WindowClient': URL is invalid.",
         ) else {
-            let _ = resolver.reject(scope, v8::undefined(scope).into());
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
             return;
         };
-        let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+        let _ = moli_v8_util::js::pending::reject(
+            scope,
+            resolver,
+            v8::Exception::type_error(scope, message),
+        );
         return;
     }
     let parsed_url = parsed_url.expect("checked parsed service worker client navigate URL");
     if !service_worker_window_client_can_display_url(&parsed_url) {
         let message = format!("'{}' cannot navigate.", parsed_url.as_str());
         let Some(message) = v8_string(scope, &message) else {
-            let _ = resolver.reject(scope, v8::undefined(scope).into());
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
             return;
         };
-        let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+        let _ = moli_v8_util::js::pending::reject(
+            scope,
+            resolver,
+            v8::Exception::type_error(scope, message),
+        );
         return;
     }
     let Some(state) = get_worker_state(scope) else {
         let Some(message) = v8_string(scope, "Service Worker runtime is unavailable.") else {
-            let _ = resolver.reject(scope, v8::undefined(scope).into());
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
             return;
         };
-        let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+        let _ = moli_v8_util::js::pending::reject(
+            scope,
+            resolver,
+            v8::Exception::type_error(scope, message),
+        );
         return;
     };
     let _ = state

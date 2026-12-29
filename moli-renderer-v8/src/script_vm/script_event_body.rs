@@ -175,7 +175,9 @@ fn window_script_failure_error_value<'s>(
         _ => None,
     };
     constructor
-        .and_then(|constructor| constructor.new_instance(scope, &[message.into()]))
+        .and_then(|constructor| {
+            moli_v8_util::js::pending::construct(scope, constructor, &[message.into()]).ok()
+        })
         .map(v8::Local::<v8::Value>::from)
         .unwrap_or_else(|| match error_constructor {
             Some(crate::types::ScriptErrorConstructorKind::SyntaxError) => {
