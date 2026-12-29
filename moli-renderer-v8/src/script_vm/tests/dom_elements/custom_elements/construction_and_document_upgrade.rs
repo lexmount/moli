@@ -1,5 +1,33 @@
 use super::*;
 
+#[test]
+fn registering_an_html_interface_does_not_make_it_constructible() {
+    let mut vm = new_storage_html_test_vm("https://example.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const Native = HTMLElement;
+  const nativeElement = document.body.appendChild(document.createElement('x-native-super'));
+  window.addEventListener('error', event => event.preventDefault());
+  customElements.define('x-native-super', Native);
+  const later = document.createElement('x-native-super');
+  let directError;
+  try { new Native(); } catch (error) { directError = error.name; }
+
+  class ValidElement extends Native {}
+  customElements.define('x-valid-super', ValidElement);
+  return JSON.stringify([
+    nativeElement.matches(':defined'), later.matches(':defined'), directError,
+    document.createElement('x-valid-super') instanceof ValidElement,
+  ]);
+})()
+"#,
+        )
+        .expect("registered HTML interface must retain its constructor restrictions");
+    assert_eq!(result, r#"[false,false,"TypeError",true]"#);
+}
+
 #[tokio::test]
 async fn popup_classic_script_custom_element_microtasks_wait_for_outer_javascript() {
     assert_popup_custom_element_microtask_order(false).await;
