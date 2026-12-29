@@ -789,6 +789,7 @@ impl ScriptVm {
                         *sequence,
                         started.internal_id,
                         false,
+                        false,
                         None,
                     ),
                     PendingSubresourceContinuation::TextTrack {
@@ -1059,6 +1060,7 @@ impl ScriptVm {
                     *sequence,
                     started.internal_id,
                     crate::network_host::media_response_status_is_successful(started.head.status),
+                    false,
                     None,
                 ),
                 PendingSubresourceContinuation::TextTrack {

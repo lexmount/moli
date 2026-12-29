@@ -97,6 +97,8 @@ pub(crate) fn start_media_element_resource_fetch(
             && let Ok(response) = &mut result
         {
             if is_mp4_video_response(response) {
+                // Only the page itself can use its data and blob URLs.
+                host.set_video_origin_clean(media_handle, true);
                 ensure!(
                     host.start_buffered_video(
                         scope,

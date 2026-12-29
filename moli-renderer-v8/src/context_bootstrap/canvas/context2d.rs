@@ -1937,6 +1937,16 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     } else {
         None
     };
+    #[cfg(all(
+        feature = "media-ext",
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
+    let image = image.or_else(|| {
+        let (pixels, origin_clean) = super::image_source::video_element_pixels(scope, source)?;
+        let size = (f64::from(pixels.width), f64::from(pixels.height));
+        Some((pixels, size, origin_clean))
+    });
     let owned_pixels;
     let canvas_pixels;
     let (source_pixels, source_width, source_height, presentation_size, origin_clean) =
