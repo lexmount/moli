@@ -437,6 +437,23 @@ pub(crate) fn process_post_parse_autofocus(
     true
 }
 
+pub(super) fn apply_inert_modal_dialog_focus_fixup(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    dialog: DomHandle,
+) {
+    let should_clear_focus = {
+        let runtime = unsafe { &*runtime_ptr };
+        runtime.dom_host().is_inert_in_document(dialog)
+            && runtime
+                .active_element_handle()
+                .is_some_and(|active| !shadow_including_contains(runtime, dialog, active))
+    };
+    if should_clear_focus {
+        update_focus(scope, runtime_ptr, None);
+    }
+}
+
 pub(crate) fn clear_focused_element_if_unavailable(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
