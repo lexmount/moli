@@ -30,7 +30,8 @@ use moli_page_types::NavigationHistoryMutation;
 use super::super::super::PageScriptHost;
 use super::super::forms::{
     FormAssociatedResetCallbackTiming, dispatch_form_reset_event, is_dialog_command,
-    normalized_button_command, popover_command_action, reset_form_default_action,
+    is_interactive_content, normalized_button_command, popover_command_action,
+    reset_form_default_action,
 };
 use super::super::url_attributes::parsed_hyperlink_url;
 use super::super::{
@@ -759,6 +760,14 @@ fn click_handle_internal(
 
     let pending_child_navigations_before_click =
         unsafe { &*runtime_ptr }.pending_live_child_browsing_context_navigation_snapshot();
+    // A listener can remove controls or usemap. Remember only the blocked
+    // summary so other default actions still see the post-click form state.
+    let blocked_summary = {
+        let runtime = unsafe { &*runtime_ptr };
+        std::iter::successors(Some(handle), |node| runtime.dom_host().parent_node(*node))
+            .find(|&node| element_has_click_activation_behavior(runtime, node))
+            .filter(|&node| summary_activation_blocked(runtime, handle, node))
+    };
     if let Some(outcome) = dispatch_click_event(
         scope,
         runtime_ptr,
@@ -782,40 +791,42 @@ fn click_handle_internal(
             );
         }
         let mut pending_file_chooser = None;
-        let pending_download =
-            click_activation_default_action_handle(unsafe { &*runtime_ptr }, handle).and_then(
-                |default_action| match default_action {
-                    ClickActivationDefaultAction::Element(handle) => perform_click_default_action(
-                        scope,
-                        runtime_ptr,
-                        handle,
-                        coordinates.client_x,
-                        coordinates.client_y,
-                        button,
-                        modifiers,
-                        source,
-                        &pending_child_navigations_before_click,
-                    ),
-                    ClickActivationDefaultAction::LabelControl(control) => {
-                        let control_outcome = click_handle_internal(
-                            scope,
-                            runtime_ptr,
-                            control,
-                            coordinates,
-                            button,
-                            buttons,
-                            click_detail,
-                            modifiers,
-                            source,
-                            // Label activation focuses its associated control,
-                            // even when the initiating script click does not.
-                            ClickFocusBehavior::Apply,
-                        );
-                        pending_file_chooser = control_outcome.pending_file_chooser;
-                        control_outcome.pending_download
-                    }
-                },
-            );
+        let pending_download = click_activation_default_action_handle(
+            unsafe { &*runtime_ptr },
+            handle,
+            blocked_summary,
+        )
+        .and_then(|default_action| match default_action {
+            ClickActivationDefaultAction::Element(handle) => perform_click_default_action(
+                scope,
+                runtime_ptr,
+                handle,
+                coordinates.client_x,
+                coordinates.client_y,
+                button,
+                modifiers,
+                source,
+                &pending_child_navigations_before_click,
+            ),
+            ClickActivationDefaultAction::LabelControl(control) => {
+                let control_outcome = click_handle_internal(
+                    scope,
+                    runtime_ptr,
+                    control,
+                    coordinates,
+                    button,
+                    buttons,
+                    click_detail,
+                    modifiers,
+                    source,
+                    // Label activation focuses its associated control,
+                    // even when the initiating script click does not.
+                    ClickFocusBehavior::Apply,
+                );
+                pending_file_chooser = control_outcome.pending_file_chooser;
+                control_outcome.pending_download
+            }
+        });
         return input_dispatch_outcome_after_click(
             runtime_ptr,
             true,
@@ -858,6 +869,7 @@ fn input_dispatch_outcome_after_click(
 fn click_activation_default_action_handle(
     runtime: &PageScriptHost,
     target: DomHandle,
+    blocked_summary: Option<DomHandle>,
 ) -> Option<ClickActivationDefaultAction> {
     if let Some(control) = label_activation_control_handle(runtime, target) {
         return Some(ClickActivationDefaultAction::LabelControl(control));
@@ -869,7 +881,8 @@ fn click_activation_default_action_handle(
             return None;
         }
         if element_has_click_activation_behavior(runtime, handle) {
-            return Some(ClickActivationDefaultAction::Element(handle));
+            return (blocked_summary != Some(handle))
+                .then_some(ClickActivationDefaultAction::Element(handle));
         }
         current = runtime.dom_host().parent_node(handle);
     }
@@ -879,6 +892,21 @@ fn click_activation_default_action_handle(
 enum ClickActivationDefaultAction {
     Element(DomHandle),
     LabelControl(DomHandle),
+}
+
+fn summary_activation_blocked(
+    runtime: &PageScriptHost,
+    target: DomHandle,
+    candidate: DomHandle,
+) -> bool {
+    let dom = runtime.dom_host();
+    if target == candidate || !dom.is_html_element_named(candidate, "summary") {
+        return false;
+    }
+    std::iter::successors(Some(target), |node| dom.flat_tree_parent(*node))
+        .take_while(|node| *node != candidate)
+        .filter_map(|node| dom.node(node).and_then(Node::as_element))
+        .any(is_interactive_content)
 }
 
 fn element_has_click_activation_behavior(runtime: &PageScriptHost, handle: DomHandle) -> bool {
@@ -923,6 +951,7 @@ pub(crate) fn dispatched_click_activation_target(
             | EventTargetHandle::PopupWindow(_)
             | EventTargetHandle::Node(_) => None,
         })
+        .filter(|handle| !summary_activation_blocked(runtime, target, *handle))
 }
 
 fn synthetic_click_focuses_element(runtime: &PageScriptHost, handle: DomHandle) -> bool {

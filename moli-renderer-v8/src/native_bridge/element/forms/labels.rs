@@ -8,21 +8,6 @@ fn is_labelable_handle(runtime: &PageScriptHost, handle: DomHandle, element: &El
         || crate::custom_elements::is_form_associated_custom_element_handle(runtime, handle)
 }
 
-fn is_label_interactive_content(element: &Element) -> bool {
-    if element.namespace() != "http://www.w3.org/1999/xhtml" {
-        return false;
-    }
-    match element.local_name() {
-        "button" | "details" | "embed" | "iframe" | "select" | "textarea" => true,
-        "a" | "area" => element.has_attribute("href"),
-        "audio" | "video" => element.has_attribute("controls"),
-        "img" => element.has_attribute("usemap"),
-        "input" => element.input_type() != InputType::Hidden,
-        "label" => true,
-        _ => false,
-    }
-}
-
 fn label_association(
     runtime: &PageScriptHost,
     label_handle: DomHandle,
@@ -65,7 +50,7 @@ pub(in crate::native_bridge) fn label_activation_control_handle(
             return (control != target_handle && !blocked_by_interactive_content)
                 .then_some(control);
         }
-        if element.is_some_and(is_label_interactive_content) {
+        if element.is_some_and(is_interactive_content) {
             blocked_by_interactive_content = true;
         }
         current = runtime.dom_host().parent_node(handle);
