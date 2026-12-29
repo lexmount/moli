@@ -3892,7 +3892,7 @@ async fn data_image_navigation_loads_from_synthetic_response_without_curl() {
         )
         .await
         .expect("data:image navigation should load without a network fetch");
-    let navigation = commit_navigation_outcome_for_test(&mut conn, outcome).await;
+    let mut navigation = commit_navigation_outcome_for_test(&mut conn, outcome).await;
 
     assert_eq!(navigation.requested_url.as_str(), data_url);
     assert_eq!(navigation.final_url.as_str(), data_url);
@@ -3917,6 +3917,30 @@ async fn data_image_navigation_loads_from_synthetic_response_without_curl() {
     );
     assert!(network_events.response_cookie_reports.is_empty());
     assert!(network_events.redirect_chain.is_empty());
+    let image = navigation
+        .page
+        .evaluate_runtime_expression_async("document.querySelector('img').getAttribute('src')")
+        .await
+        .expect("image document");
+    assert_eq!(image["value"], data_url);
+}
+
+#[tokio::test]
+async fn binary_data_navigation_returns_a_download() {
+    let mut conn = CdpConnection::new();
+    for url in [
+        "data:application/octet-stream,bytes",
+        "data:application/pdf,bytes",
+    ] {
+        let outcome = conn
+            .load_navigation_request_via_runtime_async("GET", url, None, Default::default())
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, NavigationLoadOutcome::Download(_)),
+            "{url}"
+        );
+    }
 }
 
 #[tokio::test]
