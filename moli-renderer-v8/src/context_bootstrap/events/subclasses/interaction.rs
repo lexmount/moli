@@ -5,9 +5,8 @@ use crate::web_api_interfaces;
 
 fn native_node_identity<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    value: v8::Local<'s, v8::Value>,
+    object: v8::Local<'s, v8::Object>,
 ) -> Option<(*mut PageScriptHost, DomHandle)> {
-    let object = v8::Local::<v8::Object>::try_from(value).ok()?;
     let target = web_api_interfaces::Node::DESCRIPTOR
         .resolve_instance(scope, object)?
         .target();
@@ -21,7 +20,9 @@ pub(super) fn current_target_in_dom<'s>(
     event: v8::Local<'s, v8::Object>,
     source_host: *mut PageScriptHost,
 ) -> Option<DomHandle> {
-    let current_target = event_attribute(scope, event, "currentTarget")?;
+    let current_target = event_attribute(scope, event, "currentTarget")?
+        .try_into()
+        .ok()?;
     native_node_identity(scope, current_target).and_then(|(host, node)| {
         // Child realms can have different hosts over the same DOM arena.
         std::ptr::eq(
@@ -32,26 +33,35 @@ pub(super) fn current_target_in_dom<'s>(
     })
 }
 
-fn retargeted_source<'s>(
+pub(in crate::context_bootstrap) fn retarget_event_source<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    event: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let source = event_attribute(scope, event, "source")?;
+    source: v8::Local<'s, v8::Object>,
+    event: Option<v8::Local<'s, v8::Object>>,
+) -> Option<v8::Local<'s, v8::Object>> {
     let Some((source_host, source_node)) = native_node_identity(scope, source) else {
         return Some(source);
     };
-    let against = current_target_in_dom(scope, event, source_host);
+    let against = event.and_then(|event| current_target_in_dom(scope, event, source_host));
     let retargeted = unsafe { &*source_host }
         .dom_host()
         .retarget(source_node, against);
     if retargeted == source_node {
         return Some(source);
     }
-    let source_object = v8::Local::<v8::Object>::try_from(source).ok()?;
     unsafe { &mut *source_host }
         .native_bridge_mut()
-        .wrap_handle_for_receiver(scope, source_host, source_object, retargeted)
-        .map(Into::into)
+        .wrap_handle_for_receiver(scope, source_host, source, retargeted)
+}
+
+fn retargeted_source<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Value>> {
+    let value = event_attribute(scope, event, "source")?;
+    let Ok(source) = v8::Local::<v8::Object>::try_from(value) else {
+        return Some(value);
+    };
+    retarget_event_source(scope, source, Some(event)).map(Into::into)
 }
 
 pub(in crate::context_bootstrap) fn interaction_event_source_getter<'s>(

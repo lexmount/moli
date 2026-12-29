@@ -37,8 +37,10 @@ pub(in crate::context_bootstrap) use value::{
     ValueEventKind, build_value_event_template, install_value_event_template_bindings,
 };
 
-pub(in crate::context_bootstrap) use subclasses::interaction_event_source_getter;
 pub(in crate::context_bootstrap) use subclasses::keyboard_event_init_callback;
+pub(in crate::context_bootstrap) use subclasses::{
+    interaction_event_source_getter, retarget_event_source,
+};
 pub(crate) use time::construct_svg_time_event;
 pub(in crate::context_bootstrap) use time::time_event_init_callback;
 

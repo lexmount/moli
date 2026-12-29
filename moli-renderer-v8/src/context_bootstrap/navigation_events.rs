@@ -1,6 +1,7 @@
 use super::events::{
     construct_original_before_unload_event, construct_original_event,
-    construct_original_page_transition_event, run_navigate_event_precommit_handlers,
+    construct_original_page_transition_event, retarget_event_source,
+    run_navigate_event_precommit_handlers,
 };
 use super::location_runtime::location_href_slot;
 use super::media_queries::dispatch_simple_event_target_event;
@@ -873,6 +874,10 @@ pub(super) fn dispatch_navigation_navigate_event_with_form_data_and_outcome<'s>(
     let Some(signal) = create_navigation_abort_signal(scope) else {
         return NavigationDispatchOutcome::proceed();
     };
+    // Navigation is a non-Node target. Snapshot its view of the source before
+    // dispatch so moving or removing the link or submitter cannot change it.
+    let source_element =
+        source_element.and_then(|source| retarget_event_source(scope, source, None));
     let Some(event) = construct_native_navigate_event(
         scope,
         navigation_type,

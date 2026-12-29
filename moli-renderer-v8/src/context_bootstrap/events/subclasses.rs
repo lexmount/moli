@@ -29,4 +29,6 @@ pub(crate) use security_policy::initialize_native_security_policy_violation_even
 
 pub(in crate::context_bootstrap) use input::input_event_get_target_ranges_callback;
 pub(crate) use input::{clear_input_event_target_ranges, set_beforeinput_target_range};
-pub(in crate::context_bootstrap) use interaction::interaction_event_source_getter;
+pub(in crate::context_bootstrap) use interaction::{
+    interaction_event_source_getter, retarget_event_source,
+};

@@ -84,6 +84,52 @@ fn link_navigation_checks_connectedness_after_click_listeners() {
 }
 
 #[test]
+fn navigate_event_snapshots_the_shadow_host_and_preserves_slotted_links() {
+    let mut vm = new_parsed_test_vm(
+        "https://anchor-navigation-target.test/source",
+        "<!doctype html><body></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                for (const mode of ['open', 'closed']) {
+                    const host = document.body.appendChild(document.createElement('div'));
+                    const root = host.attachShadow({mode});
+                    const inner = root.appendChild(document.createElement('section'));
+                    const link = document.createElement('a');
+                    inner.attachShadow({mode}).appendChild(link);
+                    link.href = '#nested';
+                    let nested;
+                    navigation.onnavigate = event => {
+                        event.preventDefault();
+                        link.remove();
+                        nested = event;
+                    };
+                    link.click();
+                    if (nested.sourceElement !== host) return mode + ' nested';
+
+                    root.appendChild(document.createElement('slot'));
+                    host.appendChild(link);
+                    link.href = '#slotted';
+                    let slotted;
+                    navigation.onnavigate = event => {
+                        event.preventDefault();
+                        slotted = event;
+                    };
+                    link.click();
+                    if (slotted.sourceElement !== link) return mode + ' slotted';
+                    if (nested.sourceElement !== host) return mode + ' moved';
+                }
+                return 'ok';
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn anchor_navigation_fires_once_when_click_is_borrowed_from_child_realm() {
     for target in ["", "_sElF", "_ToP", "_PARENT"] {
         for use_child_realm in [true, false] {
@@ -1204,6 +1250,43 @@ async fn planned_form_navigation_survives_later_javascript_links() {
                 "popup={popup}: {code}",
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn navigate_event_uses_the_shadow_host_for_form_and_submitter() {
+    for submit in ["form.requestSubmit()", "form.requestSubmit(button)"] {
+        let mut vm =
+            new_storage_page_task_executor_test_vm("https://form-navigation-target.test/source");
+        vm.eval(
+            r#"
+            const host = document.body.appendChild(document.createElement('div'));
+            const root = host.attachShadow({mode: 'closed'});
+            const form = root.appendChild(document.createElement('form'));
+            form.action = '/submitted';
+            const button = form.appendChild(document.createElement('button'));
+            let seen;
+            navigation.onnavigate = event => {
+                event.preventDefault();
+                seen = event;
+            };
+            "#,
+        )
+        .unwrap();
+        vm.eval(submit).unwrap();
+        assert!(
+            vm.run_one_dom_manipulation_body_for_test(
+                crate::runtime::PageDomManipulationTestFamily::FormNavigation,
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(
+            vm.eval("form.remove(); seen.sourceElement === host")
+                .unwrap(),
+            "true",
+            "{submit}"
+        );
     }
 }
 
