@@ -566,14 +566,11 @@ impl RendererPageChildFrameTaskSender {
         ))
     }
 
-    pub(crate) fn send_interactive_lifecycle(
+    pub(crate) fn send_parser_lifecycle(
         &self,
         target: RendererPageChildDocumentLifecycleTarget,
     ) -> Result<(), RendererPageChildFrameTaskRouteClosed> {
-        debug_assert!(matches!(
-            target.action(),
-            crate::frame_owner_model::FrameDocumentLifecycleAction::Interactive(_)
-        ));
+        debug_assert!(target.action().uses_networking_task_source());
         self.send(RendererPageChildFrameTaskTarget::DocumentLifecycle(target))
     }
 

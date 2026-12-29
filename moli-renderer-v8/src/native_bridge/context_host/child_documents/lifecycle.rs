@@ -35,12 +35,12 @@ impl ChildDocumentCompleteBlockers {
 }
 
 impl PageScriptHost {
-    fn route_child_document_lifecycle_action(
+    pub(super) fn route_child_document_lifecycle_action(
         &self,
         action: FrameDocumentLifecycleAction,
         realm_id: FrameRealmId,
     ) -> bool {
-        if !matches!(action, FrameDocumentLifecycleAction::Interactive(_)) {
+        if !action.uses_networking_task_source() {
             return self
                 .page_task_capabilities
                 .get()
@@ -54,7 +54,7 @@ impl PageScriptHost {
                 .is_ok();
         }
         self.page_child_frame_task_sender()
-            .send_interactive_lifecycle(
+            .send_parser_lifecycle(
                 crate::page_task_queue::RendererPageChildDocumentLifecycleTarget::new(
                     action, realm_id,
                 ),
@@ -657,6 +657,9 @@ impl PageScriptHost {
         self.frame_owner_store
             .current_child_document_lifecycle_action_is_pending(action)
             && match action {
+                FrameDocumentLifecycleAction::ContinueParser { owner, permit, .. } => self
+                    .child_document_parsers
+                    .has_pending_input_turn(owner.document_owner(), permit),
                 FrameDocumentLifecycleAction::ResumeParserAfterStylesheet { owner, .. } => {
                     self.child_parser_stylesheet_pause_is_ready(owner.document_owner())
                 }
@@ -691,6 +694,20 @@ impl PageScriptHost {
         let child_handle = action.child_handle();
         let owner = action.owner();
         let effect = match action {
+            FrameDocumentLifecycleAction::ContinueParser { .. } => {
+                let resume = self.resume_live_child_document_parser_after_blocker(
+                    scope,
+                    child_handle,
+                    owner.document_owner(),
+                );
+                if !resume.parser_was_resumed() {
+                    return FrameDocumentLifecycleTaskEffect::NotApplied;
+                }
+                if let Some(work) = resume.into_scheduler_work() {
+                    self.push_child_document_script_ready_input(work);
+                }
+                return FrameDocumentLifecycleTaskEffect::ConsumedWithoutEvent;
+            }
             FrameDocumentLifecycleAction::ResumeParserAfterStylesheet { .. } => {
                 return if self.resume_child_parser_after_stylesheet_release(
                     scope,

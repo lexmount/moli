@@ -212,6 +212,7 @@ pub(crate) struct ParserSuspensionId(u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ParserSuspensionCause {
+    ChildInputBoundary,
     ParserClassicSource { script: NativeNodeId },
     ParserClassicStylesheets { script: NativeNodeId },
     ParserCreatedStylesheet { owner: NativeNodeId },

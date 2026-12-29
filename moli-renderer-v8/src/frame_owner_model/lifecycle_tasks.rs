@@ -615,6 +615,11 @@ impl FrameDocumentDomContentLoadedLifecycleAction {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FrameDocumentLifecycleAction {
+    ContinueParser {
+        child_handle: DomHandle,
+        owner: FrameDocumentTaskOwner,
+        permit: crate::live_document_parser::ParserResumePermit,
+    },
     ResumeParserAfterStylesheet {
         child_handle: DomHandle,
         owner: FrameDocumentTaskOwner,
@@ -640,9 +645,14 @@ pub(crate) enum FrameDocumentLifecycleTaskEffect {
 }
 
 impl FrameDocumentLifecycleAction {
+    pub(crate) fn uses_networking_task_source(self) -> bool {
+        matches!(self, Self::ContinueParser { .. } | Self::Interactive(_))
+    }
+
     pub(crate) fn child_handle(self) -> DomHandle {
         match self {
-            Self::ResumeParserAfterStylesheet { child_handle, .. } => child_handle,
+            Self::ContinueParser { child_handle, .. }
+            | Self::ResumeParserAfterStylesheet { child_handle, .. } => child_handle,
             Self::Interactive(action) => action.child_handle(),
             Self::DomContentLoaded(action) => action.child_handle(),
             Self::Complete(action) => action.child_handle(),
@@ -651,7 +661,8 @@ impl FrameDocumentLifecycleAction {
 
     pub(crate) fn owner(self) -> FrameDocumentTaskOwner {
         match self {
-            Self::ResumeParserAfterStylesheet { owner, .. } => owner,
+            Self::ContinueParser { owner, .. }
+            | Self::ResumeParserAfterStylesheet { owner, .. } => owner,
             Self::Interactive(action) => action.owner(),
             Self::DomContentLoaded(action) => action.owner(),
             Self::Complete(action) => action.owner(),

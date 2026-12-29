@@ -2258,7 +2258,8 @@ impl FrameOwnerStore {
             return false;
         };
         match action {
-            FrameDocumentLifecycleAction::ResumeParserAfterStylesheet { .. } => true,
+            FrameDocumentLifecycleAction::ContinueParser { .. }
+            | FrameDocumentLifecycleAction::ResumeParserAfterStylesheet { .. } => true,
             FrameDocumentLifecycleAction::Interactive(action) => {
                 lifecycle.interactive_transition_is_pending(action.delay_token())
             }

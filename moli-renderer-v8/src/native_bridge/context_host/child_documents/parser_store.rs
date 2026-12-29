@@ -125,6 +125,17 @@ impl ChildDocumentParserStore {
         self.sessions.contains_key(&owner) || self.insertion_handle(owner).is_some()
     }
 
+    pub(super) fn has_pending_input_turn(
+        &self,
+        owner: FrameDocumentOwner,
+        permit: ParserResumePermit,
+    ) -> bool {
+        self.sessions.get(&owner).is_some_and(|parser| {
+            parser.suspension_cause() == Some(ParserSuspensionCause::ChildInputBoundary)
+                && parser.current_resume_permit() == Some(permit)
+        })
+    }
+
     pub(in crate::native_bridge::context_host) fn parser_script_resume_permit(
         &self,
         owner: FrameDocumentOwner,

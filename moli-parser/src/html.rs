@@ -1242,6 +1242,23 @@ impl DocumentStream {
         }
     }
 
+    /// Queue a buffered document in bounded UTF-8 segments. Split once here
+    /// so each parser turn can take its segment without copying the suffix.
+    pub fn append_buffered_html(&self, html: &str) {
+        self.input
+            .borrow_mut()
+            .end_segments
+            .extend(crate::html_chunks(html).map(str::to_owned));
+    }
+
+    /// Only yield between outer segments. A script insertion or tokenizer
+    /// tail still belongs to the segment currently being processed.
+    pub fn next_input_is_end_segment(&self) -> bool {
+        !self.inner.has_script_input()
+            && !self.inner.has_buffered_input()
+            && !self.input.borrow().end_segments.is_empty()
+    }
+
     /// Append input at the end of the currently active parser-inserted frame.
     ///
     /// This is used when a parser script has already inserted input and then

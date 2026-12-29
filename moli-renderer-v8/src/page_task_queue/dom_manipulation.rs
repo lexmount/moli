@@ -513,10 +513,7 @@ impl RendererPageDomManipulationSender {
         &self,
         target: super::RendererPageChildDocumentLifecycleTarget,
     ) -> Result<(), super::child_frame_task::RendererPageChildFrameTaskRouteClosed> {
-        debug_assert!(!matches!(
-            target.action(),
-            crate::frame_owner_model::FrameDocumentLifecycleAction::Interactive(_)
-        ));
+        debug_assert!(!target.action().uses_networking_task_source());
         self.route
             .send(RendererPageDomManipulationTask::ChildDocumentLifecycle(
                 super::RendererPageChildFrameTask::new(

@@ -1975,6 +1975,8 @@ impl<'loader, 'state> ParserDriver<'loader, 'state> {
             return None;
         };
         Some(match cause {
+            // Only the finite child parser driver yields between buffered segments.
+            ParserSuspensionCause::ChildInputBoundary => return None,
             ParserSuspensionCause::ParserClassicStylesheets { .. }
             | ParserSuspensionCause::ParserCreatedStylesheet { .. } => {
                 ParserStepAdvanceOutcome::BlockedOnStylesheetParserPause

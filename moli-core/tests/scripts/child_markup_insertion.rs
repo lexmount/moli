@@ -35,6 +35,55 @@ async fn evaluate_child_markup_probe(body: &str) -> Result<serde_json::Value> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn child_parser_allows_posted_messages_between_buffered_html_segments() -> Result<()> {
+    let result = evaluate_child_markup_probe(
+        r#"
+        const frame = document.createElement('iframe');
+        frames.push(frame);
+        const holder = document.implementation.createHTMLDocument('');
+        const payload = 'a🦊'.repeat(20000);
+        let before;
+        let section;
+        const ready = new Promise(resolve => {
+          window.addEventListener('message', function onMessage(event) {
+            if (event.source !== frame.contentWindow || event.data !== 'open') return;
+            window.removeEventListener('message', onMessage);
+            const doc = frame.contentDocument;
+            section = doc.querySelector('section');
+            before = [doc.readyState, !!section, !!doc.querySelector('#late')];
+            if (section) holder.body.appendChild(section);
+            resolve();
+          });
+        });
+        const loaded = new Promise(resolve => { frame.onload = resolve; });
+        frame.srcdoc = '<!doctype html><body><section><script>parent.postMessage("open","*")</script>' +
+          '<span>' + payload + '</span><script id="late">window.ran = true</script></section>' +
+          '<script>document.write("<b>after</b>")</script>';
+        document.body.appendChild(frame);
+        await Promise.all([ready, loaded]);
+        const doc = frame.contentDocument;
+        doc.body.appendChild(section);
+        return [before, section.querySelector('span').textContent === payload,
+          !!section.querySelector('#late'), !!frame.contentWindow.ran,
+          doc.querySelector('b').textContent, doc.readyState];
+        "#,
+    )
+    .await?;
+    assert_eq!(
+        result,
+        serde_json::json!([
+            ["loading", true, false],
+            true,
+            true,
+            false,
+            "after",
+            "complete"
+        ])
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn decoded_feff_survives_dom_strings_and_child_parser_resumption() -> Result<()> {
     let result = evaluate_child_markup_probe(
         r#"
