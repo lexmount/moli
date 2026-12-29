@@ -95,6 +95,52 @@ pub(super) fn word_boundary(
     if forward { end } else { previous_word }
 }
 
+/// Keep a grapheme column through short lines, but return DOM offsets in UTF-16.
+pub(super) fn adjacent_line_position(
+    value: &[u16],
+    offset: u32,
+    forward: bool,
+    preferred_column: Option<usize>,
+) -> (u32, usize) {
+    let offset = (offset as usize).min(value.len());
+    let start_of_line = |end: usize| {
+        value[..end]
+            .iter()
+            .rposition(|&unit| unit == 0x0a)
+            .map_or(0, |i| i + 1)
+    };
+    let end_of_line = |start: usize| {
+        value[start..]
+            .iter()
+            .position(|&unit| unit == 0x0a)
+            .map_or(value.len(), |i| start + i)
+    };
+    let start = start_of_line(offset);
+    let column = preferred_column.unwrap_or_else(|| {
+        String::from_utf16_lossy(&value[start..offset])
+            .graphemes(true)
+            .count()
+    });
+    let (left, right) = if forward {
+        let end = end_of_line(offset);
+        if end == value.len() {
+            return (end as u32, column);
+        }
+        (end + 1, end_of_line(end + 1))
+    } else {
+        if start == 0 {
+            return (0, column);
+        }
+        (start_of_line(start - 1), start - 1)
+    };
+    let advance = String::from_utf16_lossy(&value[left..right])
+        .graphemes(true)
+        .take(column)
+        .map(|g| g.encode_utf16().count())
+        .sum::<usize>();
+    ((left + advance) as u32, column)
+}
+
 pub(super) fn line_boundary(value: &str, offset: u32, forward: bool) -> u32 {
     let mut start = 0;
     for line in value.split('\n') {

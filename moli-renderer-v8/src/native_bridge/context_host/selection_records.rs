@@ -104,6 +104,9 @@ impl SelectionDirection {
 }
 
 pub(super) struct SelectionRecordRegistry {
+    // The selection revision invalidates a saved column after an edit.
+    #[cfg(feature = "devtools")]
+    preferred_column: Option<(DomHandle, u64, usize)>,
     next_id: u64,
     records: HashMap<SelectionRecordHandle, SelectionRecord>,
 }
@@ -318,6 +321,8 @@ impl SelectionRecordRegistry {
         Self {
             next_id: 1,
             records: HashMap::new(),
+            #[cfg(feature = "devtools")]
+            preferred_column: None,
         }
     }
 
@@ -545,6 +550,25 @@ impl SelectionRecord {
 }
 
 impl PageScriptHost {
+    #[cfg(feature = "devtools")]
+    pub(crate) fn text_control_preferred_column(&self, control: DomHandle) -> Option<usize> {
+        let (owner, revision, column) = self.selection_record_registry.preferred_column?;
+        (owner == control && self.control_selection_revision(control) == Some(revision))
+            .then_some(column)
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn remember_text_control_column(
+        &mut self,
+        control: DomHandle,
+        column: Option<usize>,
+    ) {
+        self.selection_record_registry.preferred_column = column.and_then(|column| {
+            self.control_selection_revision(control)
+                .map(|revision| (control, revision, column))
+        });
+    }
+
     pub(crate) fn create_selection_record(&mut self) -> Option<SelectionRecordHandle> {
         self.selection_record_registry.create_record()
     }

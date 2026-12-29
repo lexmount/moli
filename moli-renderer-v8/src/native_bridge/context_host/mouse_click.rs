@@ -107,6 +107,9 @@ impl PageScriptHost {
     }
 
     pub(crate) fn note_text_control_range_set(&mut self, control: DomHandle) {
+        if self.text_control_preferred_column(control).is_some() {
+            self.remember_text_control_column(control, None);
+        }
         // A focus handler can claim the existing range without changing either
         // endpoint. Only an untouched range is eligible for mouse collapse.
         if self
