@@ -3,6 +3,7 @@ use moli_file_api::data_transfer::{
     drag_operations_mask_from_effect_allowed, drop_effect_allowed_by_effect_allowed,
     preferred_drop_effect_from_mask,
 };
+use moli_input::InputModifiers;
 use moli_layout::{LayoutPoint, LayoutTransform2D};
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -52,8 +53,8 @@ use crate::native_bridge::document::{
 };
 use crate::native_bridge::element::{
     ClickEventSource, InputEventCoordinates, InputHit, InputHitTestMode, InputHitTestPolicy,
-    InputSurfaceHit, NodePublicEventDispatchOutcome, TextEditInputType, TextInputSource,
-    TouchEventPoint, WheelScrollTarget, activate_handle_after_pointer_release,
+    InputSurfaceHit, NodePublicEventDispatchOutcome, StyleObservation, TextEditInputType,
+    TextInputSource, TouchEventPoint, WheelScrollTarget, activate_handle_after_pointer_release,
     activate_handle_after_touch_release, activate_handle_via_keyboard,
     cache_input_files_from_selected_files, captured_frame_input_surface_hit_test,
     construct_drag_event_with_related_target, construct_keyboard_event,
@@ -626,14 +627,28 @@ fn native_drag_source(
     ))
 }
 
-fn adjacent_select_option(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SelectNavigation {
+    First,
+    Previous,
+    Next,
+    Last,
+}
+
+fn select_navigation_target(
     runtime: &PageScriptHost,
     select: DomHandle,
     highlighted: Option<DomHandle>,
-    direction: InputStepDirection,
+    navigation: SelectNavigation,
 ) -> Option<DomHandle> {
     let host = runtime.dom_host();
     let options = host.select_option_elements(select);
+    let enabled = |option: &DomHandle| !option_is_disabled(runtime, *option);
+    match navigation {
+        SelectNavigation::First => return options.into_iter().find(enabled),
+        SelectNavigation::Last => return options.into_iter().rev().find(enabled),
+        SelectNavigation::Previous | SelectNavigation::Next => {}
+    }
     let current = highlighted
         .or_else(|| {
             host.select_selected_option_elements(select)
@@ -641,8 +656,7 @@ fn adjacent_select_option(
                 .copied()
         })
         .and_then(|option| options.iter().position(|&candidate| candidate == option));
-    let enabled = |option: &DomHandle| !option_is_disabled(runtime, *option);
-    if direction == InputStepDirection::Down {
+    if navigation == SelectNavigation::Next {
         options[current.map_or(0, |index| index + 1)..]
             .iter()
             .copied()
@@ -656,58 +670,85 @@ fn adjacent_select_option(
     }
 }
 
-fn select_picker_keydown(
+fn select_keydown(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
     key: &str,
-    alt: bool,
+    modifiers: InputModifiers,
 ) -> bool {
     let runtime = unsafe { &mut *runtime_ptr };
-    let toggle =
-        is_space_key(key) || key == "f4" || (alt && matches!(key, "arrowdown" | "arrowup"));
-    let Some(select) = runtime.dom_host().open_select_picker() else {
-        return toggle
-            && runtime.active_element_handle() == Some(handle)
-            && runtime.show_select_picker(handle);
+    let picker = runtime.dom_host().open_select_picker();
+    let alt = modifiers.contains(InputModifiers::ALT);
+    let select = if let Some(select) = picker {
+        // Close before firing events so listeners observe the committed state.
+        // Escape accepts the highlight without clicking or closing the dialog.
+        if matches!(key, "escape" | "enter" | "tab") {
+            let highlighted = runtime.dom_host().select_picker_highlight();
+            runtime.hide_select_picker();
+            if let Some(option) = highlighted {
+                pick_select_option_from_keyboard(scope, runtime_ptr, select, option);
+            }
+            if key != "escape" {
+                activate_handle_via_keyboard(scope, runtime_ptr, select, modifiers.bits());
+            }
+            return true;
+        }
+        if alt || is_space_key(key) || key == "f4" {
+            return true;
+        }
+        select
+    } else {
+        let Some(element) = runtime.dom_host().element(handle) else {
+            return false;
+        };
+        if !element.is_html_select()
+            || runtime.active_element_handle() != Some(handle)
+            || is_disabled_form_control(runtime, handle)
+        {
+            return false;
+        }
+        if is_space_key(key) || key == "f4" || (alt && matches!(key, "arrowdown" | "arrowup")) {
+            return runtime.show_select_picker(handle);
+        }
+        if modifiers != InputModifiers::NONE {
+            return false;
+        }
+        handle
     };
-    // The open picker owns Escape before the enclosing dialog or popover.
-    if key == "escape" {
-        runtime.hide_select_picker();
-        return true;
-    }
-    if toggle || matches!(key, "enter" | "tab") {
-        let highlighted = runtime.dom_host().select_picker_highlight();
-        runtime.hide_select_picker();
-        if let Some(option) = highlighted {
-            pick_select_option_from_keyboard(scope, runtime_ptr, select, option);
-        }
-        return key != "tab";
-    }
-    let host = runtime.dom_host();
-    let option = match key {
-        "arrowdown" | "down" | "arrowup" | "up" => {
-            let direction = if matches!(key, "arrowdown" | "down") {
-                InputStepDirection::Down
+
+    let navigation = match key {
+        "home" => SelectNavigation::First,
+        "end" => SelectNavigation::Last,
+        "arrowdown" | "down" => SelectNavigation::Next,
+        "arrowup" | "up" => SelectNavigation::Previous,
+        "arrowleft" | "left" | "arrowright" | "right" if runtime.can_open_select_picker(select) => {
+            // In vertical text the block axis runs along the horizontal arrows.
+            let right_to_left = StyleObservation::new(runtime)
+                .read(select)
+                .computed_values()
+                .is_some_and(|style| style.writing_mode.is_vertical_rl());
+            if matches!(key, "arrowleft" | "left") == right_to_left {
+                SelectNavigation::Next
             } else {
-                InputStepDirection::Up
-            };
-            adjacent_select_option(runtime, select, host.select_picker_highlight(), direction)
+                SelectNavigation::Previous
+            }
         }
-        "home" => host
-            .select_option_elements(select)
-            .into_iter()
-            .find(|&id| !host.option_is_disabled(id)),
-        "end" => host
-            .select_option_elements(select)
-            .into_iter()
-            .rev()
-            .find(|&id| !host.option_is_disabled(id)),
-        _ if key.chars().count() == 1 && !alt => runtime.select_type_ahead_target(select, key),
+        _ if picker.is_some() && key.chars().count() == 1 => {
+            if let Some(option) = runtime.select_type_ahead_target(select, key) {
+                runtime.dom_host().highlight_select_picker_option(option);
+            }
+            return true;
+        }
         _ => return false,
     };
-    if let Some(option) = option {
-        runtime.dom_host().highlight_select_picker_option(option);
+    let highlighted = runtime.dom_host().select_picker_highlight();
+    if let Some(option) = select_navigation_target(runtime, select, highlighted, navigation) {
+        if picker.is_some() {
+            runtime.dom_host().highlight_select_picker_option(option);
+        } else {
+            pick_select_option_from_keyboard(scope, runtime_ptr, select, option);
+        }
     }
     true
 }
@@ -2713,7 +2754,7 @@ impl ScriptVm {
                                 focus_target,
                                 position,
                                 click_count,
-                                moli_input::InputModifiers::from_bits(modifiers),
+                                InputModifiers::from_bits(modifiers),
                                 untouched_range,
                             )? {
                                 gesture = Some(ControlSelection(selection));
@@ -4183,7 +4224,13 @@ impl ScriptVm {
             if event_name == "keydown"
                 && !ctrl
                 && !meta
-                && select_picker_keydown(scope, runtime_ptr, handle, &key_lower, alt)
+                && select_keydown(
+                    scope,
+                    runtime_ptr,
+                    handle,
+                    &key_lower,
+                    InputModifiers::from_bits(modifiers),
+                )
             {
                 return Ok(input_dispatch_outcome(true));
             }
@@ -4413,15 +4460,6 @@ impl ScriptVm {
                 )));
             }
 
-            if target.is_select
-                && let Some(direction) = step_direction
-            {
-                if let Some(option) = adjacent_select_option(runtime, handle, None, direction) {
-                    pick_select_option_from_keyboard(scope, runtime_ptr, handle, option);
-                }
-                return Ok(input_dispatch_outcome(true));
-            }
-
             if target.is_text_control && matches!(key_lower.as_str(), "backspace" | "delete") {
                 return Ok(input_dispatch_outcome(replace_text_control_selection(
                     scope,
@@ -4482,7 +4520,7 @@ impl ScriptVm {
                     runtime_ptr,
                     handle,
                     &key_lower,
-                    moli_input::InputModifiers::from_bits(modifiers),
+                    InputModifiers::from_bits(modifiers),
                 );
             }
 

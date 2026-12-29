@@ -1014,7 +1014,7 @@ fn select_picker_opens_on_uncanceled_primary_press_and_dismisses_outside() {
 fn select_picker_commits_once_and_handles_escape_before_dialog() {
     let mut vm = new_parsed_test_vm(
         "https://select-keys.test/",
-        "<!doctype html><dialog><select><option>A<optgroup disabled><option>B</optgroup><option>C</select></dialog>",
+        "<!doctype html><dialog><select><option>A<optgroup disabled><option>B</optgroup><option>C</select><button>Next</button></dialog>",
     );
     vm.eval(r#"
         const dialog = document.querySelector('dialog'), el = dialog.querySelector('select');
@@ -1022,14 +1022,20 @@ fn select_picker_commits_once_and_handles_escape_before_dialog() {
         el.focus();
         const events = [];
         const state = () => [el.matches(':open'), el.value, dialog.open].join(',');
-        for (const type of ['input','change']) el.addEventListener(type, () => events.push(type + ':' + state()));
+        for (const type of ['input','change','click']) el.addEventListener(type, () => events.push(type + ':' + state()));
     "#).unwrap();
     for (key, expected) in [
         (" ", "true,A,true"),
         ("ArrowDown", "true,A,true"),
         ("Enter", "false,C,true"),
         (" ", "true,C,true"),
-        ("Escape", "false,C,true"),
+        ("ArrowUp", "true,C,true"),
+        ("Escape", "false,A,true"),
+        (" ", "true,A,true"),
+        ("End", "true,A,true"),
+        ("Tab", "false,C,true"),
+        (" ", "true,C,true"),
+        ("Enter", "false,C,true"),
     ] {
         vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
             .unwrap();
@@ -1037,7 +1043,62 @@ fn select_picker_commits_once_and_handles_escape_before_dialog() {
     }
     assert_eq!(
         vm.eval("events.join('|')").unwrap(),
-        "input:false,C,true|change:false,C,true"
+        concat!(
+            "input:false,C,true|change:false,C,true|click:false,C,true|",
+            "input:false,A,true|change:false,A,true|",
+            "input:false,C,true|change:false,C,true|click:false,C,true|",
+            "click:false,C,true"
+        )
+    );
+    assert_eq!(vm.eval("document.activeElement === el").unwrap(), "true");
+    vm.dispatch_key_event("keydown", "Tab", "Tab", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("document.activeElement.localName").unwrap(),
+        "button"
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn select_closed_navigation_follows_writing_mode_and_respects_keydown() {
+    let mut vm = new_rendered_test_vm(
+        "https://select-navigation.test/",
+        "<!doctype html><select><option disabled>A<option>B<optgroup disabled><option>C</optgroup><option>D<option disabled>E</select>",
+    );
+    vm.eval(
+        r#"
+        const el = document.querySelector('select');
+        el.focus();
+        const events = [];
+        for (const name of ['input', 'change', 'click'])
+            el.addEventListener(name, () => events.push(name + el.value));
+        el.addEventListener('keydown', e => e.preventDefault(), {once:true});
+    "#,
+    )
+    .unwrap();
+    for (mode, key, modifiers, expected) in [
+        ("horizontal-tb", "End", 0, "B"),
+        ("horizontal-tb", "ArrowDown", 2, "B"),
+        ("horizontal-tb", "End", 0, "D"),
+        ("horizontal-tb", "End", 0, "D"),
+        ("horizontal-tb", "Home", 0, "B"),
+        ("vertical-lr", "ArrowRight", 0, "D"),
+        ("vertical-lr", "ArrowRight", 0, "D"),
+        ("vertical-lr", "ArrowLeft", 0, "B"),
+        ("vertical-rl", "ArrowLeft", 0, "D"),
+        ("vertical-rl", "ArrowRight", 0, "B"),
+    ] {
+        vm.eval(&format!("el.style.writingMode = '{mode}'"))
+            .unwrap();
+        vm.dispatch_key_event("keydown", key, key, "", modifiers, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("el.value").unwrap(), expected, "{mode} {key}");
+        assert_eq!(vm.eval("el.matches(':open')").unwrap(), "false");
+    }
+    assert_eq!(
+        vm.eval("events.join(',')").unwrap(),
+        ["inputD,changeD,inputB,changeB"; 3].join(",")
     );
 }
 

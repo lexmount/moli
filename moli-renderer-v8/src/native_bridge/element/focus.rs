@@ -1218,8 +1218,14 @@ pub(crate) fn perform_keyboard_focus_default_action_for_dispatched_event(
         return;
     };
     let target = if key == "Tab" {
+        let runtime = unsafe { &*runtime_ptr };
+        // Tab first accepts the highlight in the native picker. Moving focus
+        // here would dismiss it before the select's keydown default action.
+        if runtime.dom_host().open_select_picker().is_some() {
+            return;
+        }
         let reverse = event_boolean_property(scope, event, "shiftKey");
-        sequential_focus_target(unsafe { &*runtime_ptr }, reverse)
+        sequential_focus_target(runtime, reverse)
     } else {
         let (Some(key), EventTargetHandle::Node(handle)) =
             (group::Key::from_key(&key), dispatch_target)

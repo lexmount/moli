@@ -23,10 +23,12 @@ fn can_open_picker(host: &DomHost, select: DomHandle) -> bool {
 }
 
 impl PageScriptHost {
+    pub(crate) fn can_open_select_picker(&self, select: DomHandle) -> bool {
+        self.dom_host().open_select_picker().is_none() && can_open_picker(self.dom_host(), select)
+    }
+
     pub(crate) fn show_select_picker(&mut self, select: DomHandle) -> bool {
-        if self.dom_host().open_select_picker().is_some()
-            || !can_open_picker(self.dom_host(), select)
-        {
+        if !self.can_open_select_picker(select) {
             return false;
         }
         self.set_select_picker_open(select, true);
