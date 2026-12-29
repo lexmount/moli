@@ -1009,7 +1009,7 @@ fn browser_style_module_subresource_headers_use_style_destination() {
 
     let headers = outgoing_request_headers(&config, &request, None);
 
-    assert_eq!(header_value(&headers, "accept"), Some("*/*"));
+    assert_eq!(header_value(&headers, "accept"), Some("text/css,*/*;q=0.1"));
     assert_eq!(
         header_value(&headers, "sec-fetch-site"),
         Some("same-origin")
@@ -1046,7 +1046,10 @@ fn browser_stylesheet_subresource_headers_follow_request_mode() {
     .with_browser_request_metadata(BrowserRequestMetadata::Style);
 
     let plain_headers = outgoing_request_headers(&config, &plain, None);
-    assert_eq!(header_value(&plain_headers, "accept"), Some("*/*"));
+    assert_eq!(
+        header_value(&plain_headers, "accept"),
+        Some("text/css,*/*;q=0.1")
+    );
     assert_eq!(
         header_value(&plain_headers, "sec-fetch-mode"),
         Some("no-cors")

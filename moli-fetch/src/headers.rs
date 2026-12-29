@@ -16,6 +16,7 @@ pub enum DefaultAcceptKind {
     Navigation,
     Image,
     EventSource,
+    Stylesheet,
     TextTrack,
     TextModule,
     Other,
@@ -31,6 +32,7 @@ pub fn default_accept_header(kind: DefaultAcceptKind) -> &'static str {
             "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
         }
         DefaultAcceptKind::EventSource => "text/event-stream",
+        DefaultAcceptKind::Stylesheet => "text/css,*/*;q=0.1",
         DefaultAcceptKind::TextTrack => "text/vtt,*/*;q=0.1",
         DefaultAcceptKind::TextModule => "text/plain,*/*;q=0.5",
         DefaultAcceptKind::Other => "*/*",

@@ -964,6 +964,9 @@ impl Request {
             match self.browser_request_metadata {
                 Some(BrowserRequestMetadata::Image) => crate::DefaultAcceptKind::Image,
                 Some(BrowserRequestMetadata::EventSource) => crate::DefaultAcceptKind::EventSource,
+                Some(BrowserRequestMetadata::Style | BrowserRequestMetadata::StyleModule) => {
+                    crate::DefaultAcceptKind::Stylesheet
+                }
                 Some(BrowserRequestMetadata::TextTrack) => crate::DefaultAcceptKind::TextTrack,
                 Some(BrowserRequestMetadata::TextModule) => crate::DefaultAcceptKind::TextModule,
                 Some(_) => crate::DefaultAcceptKind::Other,
