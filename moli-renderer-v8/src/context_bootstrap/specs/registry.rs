@@ -1125,10 +1125,6 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
         kind: ConstructorKind::CssRule,
     },
     ConstructorSpec {
-        interface: web_api_interfaces::CSSSupportsConditionRule::DESCRIPTOR,
-        kind: ConstructorKind::CssRule,
-    },
-    ConstructorSpec {
         interface: web_api_interfaces::CSSContainerRule::DESCRIPTOR,
         kind: ConstructorKind::CssRule,
     },
