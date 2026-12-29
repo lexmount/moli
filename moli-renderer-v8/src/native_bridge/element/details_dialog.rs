@@ -482,6 +482,7 @@ pub(super) fn dialog_show_modal_callback<'s>(
     set_reflected_boolean_attribute(scope, runtime_ptr, handle, "open", true);
     set_dialog_modal_state(runtime_ptr, handle, true);
     close_open_auto_popovers(scope, runtime_ptr, handle, None);
+    super::focus::apply_inert_modal_dialog_focus_fixup(scope, runtime_ptr, handle);
     focus_dialog_autofocus_target(scope, runtime_ptr, handle);
 }
 
