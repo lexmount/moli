@@ -55,3 +55,8 @@ async fn request_init_window_accepts_only_null_without_consuming_invalid_input()
 async fn request_init_getter_exceptions_precede_construction_validation() -> Result<()> {
     assert_request_init_validation("getters", &["window", "child", "worker"]).await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn request_and_fetch_check_stream_options_before_abort() -> Result<()> {
+    assert_request_init_validation("stream", &["window", "child", "worker"]).await
+}

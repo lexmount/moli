@@ -89,7 +89,7 @@ pub(crate) use self::event_source::{
     fail_event_source_connection, install_event_source_bindings, open_event_source_connection,
     update_event_source_stream_state,
 };
-pub(crate) use self::fetch::validate_no_cors_http_redirect_mode;
+pub(crate) use self::fetch::{FetchInput, validate_no_cors_http_redirect_mode};
 pub(crate) use self::fetch_surface::set_response_slot_string;
 pub(in crate::network_host) use self::fetch_surface::{
     REQUEST_BODY_SLOT, REQUEST_BODY_USED_SLOT, REQUEST_CACHE_SLOT, REQUEST_CREDENTIALS_SLOT,
@@ -138,15 +138,11 @@ pub(crate) use self::media::{
 pub(in crate::network_host) use self::preflight_events::CorsPreflightNetworkObserver;
 pub(in crate::network_host) use self::request::normalize_request_method;
 pub(crate) use self::request::request_constructor_callback;
-pub(crate) use self::request::{
-    FetchArgs, parse_fetch_init, parse_request_redirect_mode_label, request_object_credentials_mode,
-};
 pub(crate) use self::request::{FetchArgumentError, convert_fetch_arguments};
 pub(crate) use self::request::{build_cached_request_object, build_service_worker_request_object};
 pub(crate) use self::request::{
-    mark_request_input_body_used_for_fetch, request_body_already_used_error,
-    try_resolve_request_constructor_url, try_resolve_request_constructor_url_for_base,
-    try_resolve_request_constructor_url_for_child, validate_request_method_body,
+    mark_request_input_body_used_for_fetch, try_resolve_request_constructor_url,
+    try_resolve_request_constructor_url_for_base, try_resolve_request_constructor_url_for_child,
 };
 pub(in crate::network_host) use self::request_scope::{
     XHR_CHILD_CONTEXT_HANDLE_SLOT, active_subresource_network_partition_key,
