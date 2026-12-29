@@ -106,6 +106,8 @@ impl RendererOwnerHandle {
             #[cfg(test)]
             command_dispatch_gate: Mutex::new(None),
             #[cfg(test)]
+            phase_one_restore_gate: Mutex::new(None),
+            #[cfg(test)]
             publish_next_command_output_before_settlement: std::sync::atomic::AtomicBool::new(
                 false,
             ),
@@ -481,10 +483,12 @@ impl RendererOwnerHandle {
         // one side of this boundary: rejected with ownership returned to the
         // caller, or durably enqueued for the renderer terminal drain.
         self.render_runtime.close_admission();
-        self.state.devtools_target_shutdown_registry.terminate_all();
+        // The first cancellation reason is retained. Publish the context
+        // shutdown before closing individual targets wakes their native waits.
         self.state
             .page_table
             .terminate_and_cancel_all_contexts(RendererPageContextCancelReason::ContextDropped);
+        self.state.devtools_target_shutdown_registry.terminate_all();
         self.state.context_shutdown_notify.notify_one();
     }
 
@@ -500,14 +504,32 @@ impl RendererOwnerHandle {
         crossbeam_channel::Receiver<()>,
         crossbeam_channel::Sender<()>,
     ) {
+        Self::install_gate_for_testing(&self.state.command_dispatch_gate)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn install_phase_one_restore_gate_for_testing(
+        &self,
+    ) -> (
+        crossbeam_channel::Receiver<()>,
+        crossbeam_channel::Sender<()>,
+    ) {
+        Self::install_gate_for_testing(&self.state.phase_one_restore_gate)
+    }
+
+    #[cfg(test)]
+    fn install_gate_for_testing(
+        slot: &Mutex<Option<RendererCommandDispatchGateForTesting>>,
+    ) -> (
+        crossbeam_channel::Receiver<()>,
+        crossbeam_channel::Sender<()>,
+    ) {
         let (entered_tx, entered_rx) = crossbeam_channel::bounded(1);
         let (release_tx, release_rx) = crossbeam_channel::bounded(1);
-        let previous = self.state.command_dispatch_gate.lock().replace(
-            RendererCommandDispatchGateForTesting {
-                entered_tx,
-                release_rx,
-            },
-        );
+        let previous = slot.lock().replace(RendererCommandDispatchGateForTesting {
+            entered_tx,
+            release_rx,
+        });
         assert!(
             previous.is_none(),
             "renderer command test gate already installed"
@@ -533,7 +555,14 @@ impl RendererOwnerHandle {
 
     #[cfg(test)]
     pub(super) fn wait_on_command_dispatch_gate_for_testing(&self) {
-        let gate = self.state.command_dispatch_gate.lock().take();
+        Self::wait_on_gate_for_testing(&self.state.command_dispatch_gate);
+    }
+
+    #[cfg(test)]
+    pub(super) fn wait_on_gate_for_testing(
+        slot: &Mutex<Option<RendererCommandDispatchGateForTesting>>,
+    ) {
+        let gate = slot.lock().take();
         let Some(gate) = gate else {
             return;
         };

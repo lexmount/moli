@@ -158,7 +158,7 @@ pub(crate) fn request_storage_access_with_types<'s>(
             .bind(scope);
     match handle {
         Ok(handle) => {
-            let _ = resolver.resolve(scope, handle.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, handle.into());
         }
         Err(_) => reject_dom_exception(
             scope,
@@ -310,7 +310,7 @@ fn reject_dom_exception<'s>(
     message: &str,
 ) {
     let error = crate::context_bootstrap::new_dom_exception_value(scope, message, name);
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }
 
 #[cfg(test)]

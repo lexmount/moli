@@ -934,7 +934,7 @@ fn set_custom_state_set_iterator<'s>(
     method: SetlikeWebIdlIteratorMethod,
     rv: &mut v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(iterator) = new_setlike_webidl_iterator(
+    if let Ok(iterator) = new_setlike_webidl_iterator(
         scope,
         backing,
         SetlikeWebIdlIteratorKind::CustomStateSet,
@@ -959,7 +959,7 @@ fn custom_state_set_for_each_callback<'s>(
     else {
         return;
     };
-    if let Some(result) = call_setlike_webidl_for_each(
+    if let Ok(result) = call_setlike_webidl_for_each(
         scope,
         backing,
         instance.target(),

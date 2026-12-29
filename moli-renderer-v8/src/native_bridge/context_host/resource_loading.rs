@@ -2794,6 +2794,6 @@ fn reject_fetch_continuation(
         && let Some(resolver) = fetch.into_resolver()
     {
         let resolver = v8::Local::new(scope, &resolver);
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
     }
 }

@@ -1235,14 +1235,14 @@ impl RendererPageHandle {
         let Some(token) = self.token else {
             return Ok(());
         };
-        let requested_execution_interrupt = self
+        let close_requested = self
             .devtools_target
             .close("Inspector target closed with its Page handle");
-        self.javascript_dialog_broker.dismiss_pending();
+        self.javascript_dialog_broker.shutdown();
         cancel.cancel(RendererPageContextCancelReason::PageClosed);
         tracing::debug!(
             page_id = token.page_id.as_u64(),
-            requested_execution_interrupt,
+            close_requested,
             "closing renderer page handle"
         );
 
@@ -1361,7 +1361,7 @@ impl Drop for RendererPageHandle {
         };
         self.devtools_target
             .detach_page(token.page_id, "Inspector Page handle was dropped");
-        self.javascript_dialog_broker.dismiss_pending();
+        self.javascript_dialog_broker.shutdown();
         cancel.cancel(RendererPageContextCancelReason::PageClosed);
 
         if is_on_named_owner_execution_lane_for(&self.local_executor)

@@ -130,7 +130,7 @@ pub(super) fn resolve_navigation_transition_committed<'s>(
     navigation: v8::Local<'s, v8::Object>,
 ) {
     if let Some(resolver) = take_navigation_transition_committed_resolver(scope, navigation) {
-        let _ = resolver.resolve(scope, v8::undefined(scope).into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
     }
 }
 
@@ -140,7 +140,7 @@ pub(super) fn reject_navigation_transition_committed<'s>(
     error: v8::Local<'s, v8::Value>,
 ) {
     if let Some(resolver) = take_navigation_transition_committed_resolver(scope, navigation) {
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
     }
 }
 
@@ -212,9 +212,9 @@ fn settle_navigation_transition_callback<'s>(
     if let Some(error) = get_private_value(scope, data, NAVIGATION_TRANSITION_SETTLE_ERROR_SLOT)
         .filter(|value| !value.is_undefined())
     {
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
     } else {
-        let _ = resolver.resolve(scope, v8::undefined(scope).into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
     }
 }
 

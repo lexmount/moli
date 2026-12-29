@@ -46,10 +46,9 @@ impl ScriptVm {
                             )
                         })?;
                 let promise = v8::Local::new(scope, &promise);
-                promise
-                    .then2(scope, on_fulfilled, on_rejected)
+                moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected)
                     .map(|_| ())
-                    .ok_or_else(|| {
+                    .map_err(|_| {
                         anyhow::anyhow!("failed to attach native dynamic import reactions")
                     })?;
                 // `then` does not invoke the dynamic-import reaction inline. It
@@ -66,7 +65,27 @@ impl ScriptVm {
                 .document_runtime
                 .take_native_dynamic_module_evaluation_reaction(reaction_id, document_owner)
             {
-                let (request, _) = reaction.into_parts();
+                let (request, target) = reaction.into_parts();
+                // Evaluation can be interrupted just after a top-level
+                // await. Its reaction will never complete that map entry.
+                // Commit failure before rejection can replace the Document.
+                if self.dynamic_module_import_owner_is_current(document_owner) {
+                    let failure =
+                        ModuleLoadError::new(ModuleLoadStage::Evaluate, error.to_string());
+                    if let Some((_, owner, realm)) = document_owner.child_parts() {
+                        self.document_runtime
+                            .child_document_modulator_store
+                            .fail_interrupted_module_evaluation(
+                                owner.document_owner(),
+                                realm,
+                                target.root_entry(),
+                                failure,
+                            );
+                    } else {
+                        self.document_runtime
+                            .fail_interrupted_module_evaluation(target.root_entry(), failure);
+                    }
+                }
                 let _ = self.reject_native_dynamic_module_import(request, &error.to_string());
             }
             return Err(ModuleLoadError::new(
@@ -117,12 +136,9 @@ impl ScriptVm {
                         anyhow::anyhow!("failed to create native module script failure reaction")
                     })?;
             let promise = v8::Local::new(scope, &promise);
-            promise
-                .then2(scope, on_fulfilled, on_rejected)
+            moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected)
                 .map(|_| ())
-                .ok_or_else(|| {
-                    anyhow::anyhow!("failed to attach native module script reactions")
-                })?;
+                .map_err(|_| anyhow::anyhow!("failed to attach native module script reactions"))?;
             // `then` schedules the module-script evaluation reaction as a
             // V8 microtask, even if the evaluation promise is already
             // settled. Chromium runs module evaluation's error handling
@@ -180,10 +196,9 @@ impl ScriptVm {
                             anyhow::anyhow!("failed to create child parser module failure reaction")
                         })?;
                 let promise = v8::Local::new(scope, &promise);
-                promise
-                    .then2(scope, on_fulfilled, on_rejected)
+                moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected)
                     .map(|_| ())
-                    .ok_or_else(|| {
+                    .map_err(|_| {
                         anyhow::anyhow!("failed to attach child parser module script reactions")
                     })?;
                 // Evaluation has just returned a genuinely pending promise
@@ -210,7 +225,7 @@ impl ScriptVm {
                 let resolver = v8::Local::new(scope, request.resolver());
                 let root_module = v8::Local::new(scope, target.module());
                 let namespace = root_module.get_module_namespace();
-                let _ = resolver.resolve(scope, namespace);
+                let _ = moli_v8_util::js::pending::resolve(scope, resolver, namespace);
                 Self::perform_microtask_checkpoints(scope, None)?;
                 Ok(())
             })
@@ -256,11 +271,11 @@ impl ScriptVm {
                     let exception = v8_string(scope, "failed to materialize WebAssembly source")
                         .map(|message| v8::Exception::type_error(scope, message))
                         .unwrap_or_else(|| v8::undefined(scope).into());
-                    let _ = resolver.reject(scope, exception);
+                    let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
                     Self::perform_microtask_checkpoints(scope, None)?;
                     return Ok(NativeDynamicModuleSourceImportResolution::Rejected);
                 };
-                let _ = resolver.resolve(scope, source.into());
+                let _ = moli_v8_util::js::pending::resolve(scope, resolver, source.into());
                 Self::perform_microtask_checkpoints(scope, None)?;
                 Ok(NativeDynamicModuleSourceImportResolution::Resolved)
             })
@@ -308,7 +323,7 @@ impl ScriptVm {
                             .or_else(|| Some(v8::Exception::type_error(scope, message)))
                     })
                     .unwrap_or_else(|| v8::undefined(scope).into());
-                let _ = resolver.reject(scope, exception);
+                let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
                 Self::perform_microtask_checkpoints(scope, None)?;
                 Ok(())
             })

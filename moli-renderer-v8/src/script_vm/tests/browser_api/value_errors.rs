@@ -103,7 +103,7 @@ fn web_transport_error_deserialization_respects_native_realm_exposure() {
         .with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
             let scope = std::pin::pin!(v8::TryCatch::new(scope));
             let scope = &mut scope.init();
-            assert!(crate::structured_clone::deserialize_from_wire(scope, &payload).is_none());
+            assert!(crate::structured_clone::deserialize_from_wire(scope, &payload).is_err());
             let exception = scope
                 .exception()
                 .expect("unexposed interface should throw DataCloneError");

@@ -17,30 +17,6 @@ pub const REPLACES_CLIENT_ID_SLOT: &str = "__moliFetchEventReplacesClientId";
 
 pub const HANDLED_SLOT: &str = "__moliFetchEventHandled";
 
-// Promise-valued dictionary members need a fresh intrinsic capability even
-// when the input is already a native Promise with an author-defined `then`.
-struct FetchEventInitPromise<'s>(v8::Local<'s, v8::Promise>);
-
-impl<'s> webidl::WebIdlConverter<'s> for FetchEventInitPromise<'s> {
-    type Options = ();
-
-    fn convert(
-        scope: &mut v8::PinScope<'s, '_>,
-        value: v8::Local<'s, v8::Value>,
-        context: webidl::Context,
-        _options: &Self::Options,
-    ) -> std::result::Result<Self, webidl::WebIdlError> {
-        let error = || webidl::WebIdlError::cannot_convert(context, "Promise");
-        let resolver = v8::PromiseResolver::new(scope).ok_or_else(error)?;
-        let promise = resolver.get_promise(scope);
-        if resolver.resolve(scope, value) == Some(true) {
-            Ok(Self(promise))
-        } else {
-            Err(error())
-        }
-    }
-}
-
 #[derive(webidl::WebIdlDictionary)]
 #[webidl(prefix = "FetchEventInit")]
 struct FetchEventInit<'s> {
@@ -49,9 +25,9 @@ struct FetchEventInit<'s> {
     #[webidl(default = webidl::DomString16(Vec::new()), converter = "raw")]
     client_id: webidl::DomString16,
     #[webidl(converter = "raw")]
-    handled: Option<FetchEventInitPromise<'s>>,
+    handled: Option<v8::Local<'s, v8::Promise>>,
     #[webidl(converter = "raw")]
-    preload_response: Option<FetchEventInitPromise<'s>>,
+    preload_response: Option<v8::Local<'s, v8::Promise>>,
     #[webidl(default = webidl::DomString16(Vec::new()), converter = "raw")]
     replaces_client_id: webidl::DomString16,
     #[webidl(required, interface = web_api_interfaces::Request)]
@@ -119,15 +95,12 @@ pub fn fetch_event_constructor_callback<'s>(
     if super::initialize_event_wrapper(scope, event, state).is_none() {
         return;
     }
-    let preload_response = init
-        .preload_response
-        .map(|promise| promise.0)
-        .unwrap_or_else(|| {
-            let resolver = v8::PromiseResolver::new(scope).expect("FetchEvent preload promise");
-            let _ = resolver.resolve(scope, v8::undefined(scope).into());
-            resolver.get_promise(scope)
-        });
-    let handled = init.handled.map(|promise| promise.0).unwrap_or_else(|| {
+    let preload_response = init.preload_response.unwrap_or_else(|| {
+        let resolver = v8::PromiseResolver::new(scope).expect("FetchEvent preload promise");
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
+        resolver.get_promise(scope)
+    });
+    let handled = init.handled.unwrap_or_else(|| {
         v8::PromiseResolver::new(scope)
             .expect("FetchEvent handled promise")
             .get_promise(scope)

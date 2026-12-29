@@ -538,7 +538,7 @@ fn page_detach_does_not_close_target_persistent_bridge_or_new_page_route() {
     configure_page(&bridge, first_page_id);
 
     assert!(expect_immediate_preface(route_paused(&bridge)).is_empty());
-    assert!(bridge.detach_page(first_page_id));
+    assert!(bridge.detach_page(first_page_id, || {}));
     {
         let state = bridge.shared.state.lock();
         assert_eq!(state.frontend.phase, RendererInspectorPausePhase::Running);
@@ -547,7 +547,7 @@ fn page_detach_does_not_close_target_persistent_bridge_or_new_page_route() {
     }
 
     configure_page(&bridge, second_page_id);
-    assert!(!bridge.detach_page(first_page_id));
+    assert!(!bridge.detach_page(first_page_id, || panic!("stale close reached the new Page")));
     {
         let state = bridge.shared.state.lock();
         assert_eq!(
@@ -612,7 +612,7 @@ fn detached_page_cannot_enter_a_new_pause() {
     let bridge = RendererInspectorPauseBridge::default();
     let page_id = PageId::new_for_testing(1);
     configure_page(&bridge, page_id);
-    bridge.detach_page(page_id);
+    bridge.detach_page(page_id, || {});
 
     assert_eq!(
         route_paused(&bridge),

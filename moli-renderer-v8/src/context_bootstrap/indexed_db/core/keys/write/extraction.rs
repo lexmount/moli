@@ -10,7 +10,7 @@ pub(in crate::context_bootstrap::indexed_db) fn extract_index_keys_from_value<'s
     v8::tc_scope!(let scope, scope);
     let result = index_keys(scope, value, key_path, multi_entry);
     if matches!(&result, Err(KeyConversionError::Terminated))
-        || scope.is_execution_terminating()
+        || moli_v8_util::js::is_stopping(scope)
         || !scope.can_continue()
     {
         if scope.has_caught() {
@@ -88,7 +88,7 @@ fn index_keys<'s>(
                 continue;
             };
             let key = parsed_index_key(scope, value, 0)?;
-            if scope.is_execution_terminating() || !scope.can_continue() {
+            if moli_v8_util::js::is_stopping(scope) || !scope.can_continue() {
                 if scope.has_caught() {
                     scope.rethrow();
                 }
@@ -191,7 +191,7 @@ pub(in crate::context_bootstrap::indexed_db) fn extract_object_store_key_from_va
 ) -> ObjectStoreKey {
     v8::tc_scope!(let scope, scope);
     let result = object_store_key(scope, value, key_path);
-    if scope.is_execution_terminating() || scope.has_caught() {
+    if moli_v8_util::js::is_stopping(scope) || scope.has_caught() {
         if scope.has_caught() {
             scope.rethrow();
         }

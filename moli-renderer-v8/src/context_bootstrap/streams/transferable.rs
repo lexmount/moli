@@ -17,26 +17,26 @@ use crate::{
         stream_adapter::{
             EnqueueChunkError, READABLE_STREAM_ALGORITHM_CANCEL_INDEX,
             READABLE_STREAM_ALGORITHM_PULL_INDEX, READABLE_STREAM_ALGORITHM_SOURCE_INDEX,
-            StreamOwnerPublication, apply_readable_stream_access_transition,
-            build_required_stream_callback, enqueue_chunk, error_writable_stream_with_value,
-            initialize_readable_stream_object, initialize_transform_stream_endpoints,
-            initialize_writable_stream_object, new_pending_read_promise,
-            new_readable_stream_shell_object, new_transform_stream_shell_object,
-            new_writable_stream_shell_object, publish_required_stream_promise_reactions,
-            read_from_stream_as_promise, readable_stream_access_snapshot, reject_pending_read,
-            rejected_promise_value, resolve_pending_promise, set_stream_slot_bool,
+            apply_readable_stream_access_transition, build_required_stream_callback, enqueue_chunk,
+            error_writable_stream_with_value, initialize_readable_stream_object,
+            initialize_transform_stream_endpoints, initialize_writable_stream_object,
+            new_pending_read_promise, new_readable_stream_shell_object,
+            new_transform_stream_shell_object, new_writable_stream_shell_object,
+            publish_required_stream_promise_reactions, read_from_stream_as_promise,
+            readable_stream_access_snapshot, reject_pending_read, rejected_promise_value,
+            require_internal_stream_value, resolve_pending_promise, set_stream_slot_bool,
             set_stream_slot_value, stream_slot_array, stream_slot_bool, stream_slot_number,
             stream_slot_object, suppress_promise_unhandled_rejection, writable_stream_snapshot,
         },
     },
     message_port_runtime::SharedMessagePortRegistry,
-    structured_clone::V8StructuredClonePayload,
     types::MessagePortId,
 };
 use moli_streams::{
     readable::{ReadableAccessTransition, ReadableLockPlan},
     transfer::{TransferEntryPlan, TransferEntrySnapshot},
 };
+use moli_v8_util::js::{self, JsFailure, PendingResult};
 use moli_webapi::streams::is_writable_stream_object;
 
 mod protocol;
@@ -108,11 +108,12 @@ pub(crate) struct PreparedReadableStreamTransfer<'s> {
 }
 
 impl<'s> PreparedReadableStreamTransfer<'s> {
-    /// Make the transfer author-observable. All operations here are infallible;
-    /// fallible V8 and channel setup belongs in `prepare_readable_stream_transfer`.
-    /// Structured-clone preparation and commit run synchronously without
-    /// author JavaScript, so the captured access transition remains immediate.
-    pub(crate) fn commit(self, scope: &mut v8::PinScope<'s, '_>) -> ReadableStreamClonePayload {
+    /// A committed source stays locked if a later step is interrupted. Retire
+    /// its private channel unless we can return the payload to the batch.
+    pub(crate) fn commit(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> PendingResult<ReadableStreamClonePayload> {
         self.registry
             .detach_message_port_owner_for_transfer(self.receiver_port_id);
         install_transfer_port_handlers(
@@ -122,13 +123,15 @@ impl<'s> PreparedReadableStreamTransfer<'s> {
             self.onmessageerror,
         );
         apply_readable_stream_access_transition(scope, self.stream, self.access);
-        sender::start_read(scope, self.state);
-        ReadableStreamClonePayload {
+        sender::start_read(scope, self.state).inspect_err(|_| {
+            discard_clone_port(scope, self.receiver_port_id);
+        })?;
+        Ok(ReadableStreamClonePayload {
             port_id: self.receiver_port_id,
-        }
+        })
     }
 
-    fn discard(self, scope: &mut v8::PinScope<'s, '_>) {
+    fn discard(&self, scope: &mut v8::PinScope<'s, '_>) {
         discard_prepared_port_pair(
             scope,
             &self.registry,
@@ -146,19 +149,25 @@ pub(crate) struct PreparedWritableStreamTransfer<'s> {
 }
 
 impl<'s> PreparedWritableStreamTransfer<'s> {
-    pub(crate) fn commit(self, scope: &mut v8::PinScope<'s, '_>) -> WritableStreamClonePayload {
+    pub(crate) fn commit(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> PendingResult<WritableStreamClonePayload> {
         self.registry
             .detach_message_port_owner_for_transfer(self.receiver_port_id);
-        let pipe = moli_webapi::streams::start_internal_readable_stream_pipe_to(
-            scope,
-            self.transfer_readable,
-            self.stream,
-        )
-        .expect("a prepared WritableStream transfer must create its internal pipe");
+        let pipe =
+            require_internal_stream_value(scope, "pipe creation", "writable transfer", |scope| {
+                moli_webapi::streams::start_internal_readable_stream_pipe_to(
+                    scope,
+                    self.transfer_readable,
+                    self.stream,
+                )
+            })
+            .inspect_err(|_| discard_clone_port(scope, self.receiver_port_id))?;
         suppress_promise_unhandled_rejection(scope, pipe);
-        WritableStreamClonePayload {
+        Ok(WritableStreamClonePayload {
             port_id: self.receiver_port_id,
-        }
+        })
     }
 }
 
@@ -168,27 +177,35 @@ pub(crate) struct PreparedTransformStreamTransfer<'s> {
 }
 
 impl<'s> PreparedTransformStreamTransfer<'s> {
-    pub(crate) fn commit(self, scope: &mut v8::PinScope<'s, '_>) -> TransformStreamClonePayload {
-        TransformStreamClonePayload {
-            readable: self.readable.commit(scope),
-            writable: self.writable.commit(scope),
-        }
+    pub(crate) fn commit(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> PendingResult<TransformStreamClonePayload> {
+        let readable = self
+            .readable
+            .commit(scope)
+            .inspect_err(|_| discard_clone_port(scope, self.writable.receiver_port_id))?;
+        let writable = self
+            .writable
+            .commit(scope)
+            .inspect_err(|_| readable.discard_port(scope))?;
+        Ok(TransformStreamClonePayload { readable, writable })
     }
 }
 
 pub(crate) fn prepare_readable_stream_transfer<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
-) -> Option<PreparedReadableStreamTransfer<'s>> {
+) -> PendingResult<PreparedReadableStreamTransfer<'s>> {
     if !is_readable_stream_object(scope, stream) {
         throw_transfer_data_clone_error(scope, "Value is not a ReadableStream.");
-        return None;
+        return Err(JsFailure::Exception(()));
     }
     let access_snapshot = readable_stream_access_snapshot(scope, stream);
     match TransferEntrySnapshot::new(access_snapshot.locked()).plan() {
         TransferEntryPlan::RejectLocked => {
             throw_transfer_data_clone_error(scope, "ReadableStream is already locked.");
-            return None;
+            return Err(JsFailure::Exception(()));
         }
         TransferEntryPlan::Prepare => {}
     }
@@ -201,7 +218,7 @@ pub(crate) fn prepare_readable_stream_transfer<'s>(
             scope,
             "ReadableStream transfer has no execution-context port binding.",
         );
-        return None;
+        return Err(JsFailure::Exception(()));
     };
     let registry = realm.registry().clone();
     let (sender_port_id, receiver_port_id) =
@@ -210,20 +227,20 @@ pub(crate) fn prepare_readable_stream_transfer<'s>(
         ensure_message_port_wrapper_for_id_in_realm(scope, sender_port_id, &realm)
     else {
         discard_prepared_port_pair(scope, &registry, None, sender_port_id);
-        return None;
+        return Err(JsFailure::Exception(()));
     };
     let state = state::create(scope, stream, sender_port);
-    let Some((onmessage, onmessageerror)) = build_transfer_port_handlers(
+    let (onmessage, onmessageerror) = build_transfer_port_handlers(
         scope,
         state,
         sender::message_callback,
         sender::messageerror_callback,
-    ) else {
-        discard_prepared_port_pair(scope, &registry, Some(sender_port), sender_port_id);
-        return None;
-    };
+    )
+    .inspect_err(|_| {
+        discard_prepared_port_pair(scope, &registry, Some(sender_port), sender_port_id)
+    })?;
 
-    Some(PreparedReadableStreamTransfer {
+    Ok(PreparedReadableStreamTransfer {
         registry,
         stream,
         state,
@@ -239,17 +256,17 @@ pub(crate) fn prepare_readable_stream_transfer<'s>(
 pub(crate) fn prepare_writable_stream_transfer<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
-) -> Option<PreparedWritableStreamTransfer<'s>> {
+) -> PendingResult<PreparedWritableStreamTransfer<'s>> {
     if !is_writable_stream_object(scope, stream) {
         throw_transfer_data_clone_error(scope, "Value is not a WritableStream.");
-        return None;
+        return Err(JsFailure::Exception(()));
     }
     if matches!(
         TransferEntrySnapshot::new(writable_stream_snapshot(scope, stream).locked()).plan(),
         TransferEntryPlan::RejectLocked
     ) {
         throw_transfer_data_clone_error(scope, "WritableStream is already locked.");
-        return None;
+        return Err(JsFailure::Exception(()));
     }
 
     let Some(realm) = MessagePortRealmBinding::current(scope) else {
@@ -257,7 +274,7 @@ pub(crate) fn prepare_writable_stream_transfer<'s>(
             scope,
             "WritableStream transfer has no execution-context port binding.",
         );
-        return None;
+        return Err(JsFailure::Exception(()));
     };
     let registry = realm.registry().clone();
     let (sender_port_id, receiver_port_id) =
@@ -266,14 +283,13 @@ pub(crate) fn prepare_writable_stream_transfer<'s>(
         ensure_message_port_wrapper_for_id_in_realm(scope, sender_port_id, &realm)
     else {
         discard_prepared_port_pair(scope, &registry, None, sender_port_id);
-        return None;
+        return Err(JsFailure::Exception(()));
     };
-    let Some(transfer_readable) = receiver::new_from_port(scope, sender_port) else {
-        discard_prepared_port_pair(scope, &registry, Some(sender_port), sender_port_id);
-        return None;
-    };
+    let transfer_readable = receiver::new_from_port(scope, sender_port).inspect_err(|_| {
+        discard_prepared_port_pair(scope, &registry, Some(sender_port), sender_port_id)
+    })?;
 
-    Some(PreparedWritableStreamTransfer {
+    Ok(PreparedWritableStreamTransfer {
         registry,
         stream,
         transfer_readable,
@@ -284,32 +300,30 @@ pub(crate) fn prepare_writable_stream_transfer<'s>(
 pub(crate) fn prepare_transform_stream_transfer<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
-) -> Option<PreparedTransformStreamTransfer<'s>> {
+) -> PendingResult<PreparedTransformStreamTransfer<'s>> {
     let Some(readable) = stream_slot_object(scope, stream, TRANSFORM_STREAM_READABLE_SLOT)
         .filter(|readable| is_readable_stream_object(scope, *readable))
     else {
         throw_transfer_data_clone_error(scope, "Value is not a TransformStream.");
-        return None;
+        return Err(JsFailure::Exception(()));
     };
     let Some(writable) = stream_slot_object(scope, stream, TRANSFORM_STREAM_WRITABLE_SLOT)
         .filter(|writable| is_writable_stream_object(scope, *writable))
     else {
         throw_transfer_data_clone_error(scope, "Value is not a TransformStream.");
-        return None;
+        return Err(JsFailure::Exception(()));
     };
     if readable_stream_access_snapshot(scope, readable).locked()
         || writable_stream_snapshot(scope, writable).locked()
     {
         throw_transfer_data_clone_error(scope, "TransformStream is already locked.");
-        return None;
+        return Err(JsFailure::Exception(()));
     }
 
     let readable_transfer = prepare_readable_stream_transfer(scope, readable)?;
-    let Some(writable_transfer) = prepare_writable_stream_transfer(scope, writable) else {
-        readable_transfer.discard(scope);
-        return None;
-    };
-    Some(PreparedTransformStreamTransfer {
+    let writable_transfer = prepare_writable_stream_transfer(scope, writable)
+        .inspect_err(|_| readable_transfer.discard(scope))?;
+    Ok(PreparedTransformStreamTransfer {
         readable: readable_transfer,
         writable: writable_transfer,
     })
@@ -325,7 +339,7 @@ pub(crate) fn initialize_readable_stream_clone_shell<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
     payload: &ReadableStreamClonePayload,
-) -> Option<()> {
+) -> PendingResult<()> {
     receiver::initialize(scope, stream, payload)
 }
 
@@ -339,7 +353,7 @@ pub(crate) fn initialize_writable_stream_clone_shell<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
     payload: &WritableStreamClonePayload,
-) -> Option<()> {
+) -> PendingResult<()> {
     writable::initialize(scope, stream, payload)
 }
 
@@ -353,13 +367,13 @@ pub(crate) fn initialize_transform_stream_clone_shell<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
     payload: &TransformStreamClonePayload,
-) -> Option<()> {
+) -> PendingResult<()> {
     let readable = build_readable_stream_clone_shell(scope);
     let writable = build_writable_stream_clone_shell(scope);
     initialize_readable_stream_clone_shell(scope, readable, &payload.readable)?;
     initialize_writable_stream_clone_shell(scope, writable, &payload.writable)?;
     initialize_transform_stream_endpoints(scope, stream, readable, writable);
-    Some(())
+    Ok(())
 }
 
 fn discard_clone_port(scope: &mut v8::PinScope<'_, '_>, port_id: MessagePortId) {
@@ -371,22 +385,18 @@ fn build_transfer_port_handlers<'s>(
     state: v8::Local<'s, v8::Object>,
     onmessage: impl v8::MapFnTo<v8::FunctionCallback>,
     onmessageerror: impl v8::MapFnTo<v8::FunctionCallback>,
-) -> Option<(v8::Local<'s, v8::Function>, v8::Local<'s, v8::Function>)> {
-    let StreamOwnerPublication::Published(onmessage) = build_required_stream_callback(
+) -> PendingResult<(v8::Local<'s, v8::Function>, v8::Local<'s, v8::Function>)> {
+    let onmessage = build_required_stream_callback(
         scope,
         v8::Function::builder(onmessage).data(state.into()),
         "transferred stream port message handler",
-    ) else {
-        return None;
-    };
-    let StreamOwnerPublication::Published(onmessageerror) = build_required_stream_callback(
+    )?;
+    let onmessageerror = build_required_stream_callback(
         scope,
         v8::Function::builder(onmessageerror).data(state.into()),
         "transferred stream port message-error handler",
-    ) else {
-        return None;
-    };
-    Some((onmessage, onmessageerror))
+    )?;
+    Ok((onmessage, onmessageerror))
 }
 
 fn install_transfer_port_handlers<'s>(

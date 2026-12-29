@@ -81,7 +81,9 @@ pub(super) fn invoke_policy_callback<'s>(
         WebIdlCallbackExecutionOutcome::Returned(value) => {
             TrustedTypePolicyCallbackOutcome::Returned(value)
         }
-        WebIdlCallbackExecutionOutcome::Failed(()) => TrustedTypePolicyCallbackOutcome::Abrupt,
+        WebIdlCallbackExecutionOutcome::Terminated | WebIdlCallbackExecutionOutcome::Failed(()) => {
+            TrustedTypePolicyCallbackOutcome::Abrupt
+        }
         WebIdlCallbackExecutionOutcome::Unavailable => {
             throw_callback_no_longer_runnable(scope);
             TrustedTypePolicyCallbackOutcome::Abrupt
@@ -95,8 +97,8 @@ fn invoke_and_convert_policy_callback<'s>(
     receiver: v8::Local<'s, v8::Value>,
     arguments: &[v8::Local<'s, v8::Value>],
     kind: TrustedTypeKind,
-) -> Result<Option<DomStringValue>, ()> {
-    let result = callback.call(scope, receiver, arguments).ok_or(())?;
+) -> moli_v8_util::js::PendingResult<Option<DomStringValue>> {
+    let result = moli_v8_util::js::pending::call(scope, callback, receiver, arguments)?;
     if result.is_null() || result.is_undefined() {
         return Ok(None);
     }
@@ -109,8 +111,10 @@ fn invoke_and_convert_policy_callback<'s>(
         TrustedTypeKind::ScriptUrl => webidl::convert::<webidl::UsvString>(scope, result, context)
             .map(|value| DomStringValue::from(value.0)),
     };
+    moli_v8_util::js::check(scope)?;
     converted.map(Some).map_err(|error| {
         webidl::throw_error(scope, &error);
+        moli_v8_util::js::JsFailure::Exception(())
     })
 }
 

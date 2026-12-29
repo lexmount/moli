@@ -12,6 +12,7 @@ use crate::native_bridge::PageScriptHost;
 #[cfg(feature = "devtools")]
 use moli_page_types::RendererWebMcpObservation;
 use moli_page_types::{RendererWebMcpEvent, RendererWebMcpResult, RendererWebMcpToolId};
+use moli_v8_util::js::{self, JsFailure};
 
 use crate::{
     abort_signal_route::ResolvedAbortSignal,
@@ -152,14 +153,14 @@ fn delivery_callback<'s>(
     let resolver = v8::Local::new(scope, &delivery.resolver);
     match delivery.result {
         CallerResult::Completed(value) => {
-            let _ = resolver.resolve(scope, js_string(scope, &value).into());
+            let _ = js::pending::resolve(scope, resolver, js_string(scope, &value).into());
         }
         CallerResult::Navigated => {
-            let _ = resolver.resolve(scope, v8::null(scope).into());
+            let _ = js::pending::resolve(scope, resolver, v8::null(scope).into());
         }
         CallerResult::Error(message) => {
             let error = dom_error(scope, "UnknownError", &message);
-            let _ = resolver.reject(scope, error);
+            let _ = js::pending::reject(scope, resolver, error);
         }
     }
 }
@@ -311,38 +312,28 @@ fn start_callback<'s>(
                     v8::undefined(scope).into(),
                     &[],
                     |scope, callback, receiver, _arguments| {
-                        let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-                        let mut scope = try_catch.init();
-                        // Invoke enters the callback's relevant realm before allocating
-                        // input (including nested objects/arrays) and its options object.
-                        let input = v8::json::parse(&scope, js_string(&scope, &input))
-                            .filter(|input| input.is_object())
-                            .ok_or(CallbackInvocationError::InvalidInput)?;
-                        let options = v8::Object::new(&scope);
+                        // Allocate the input and options in the callback's relevant Realm.
+                        let input = js::capture(scope, |scope| {
+                            v8::json::parse(scope, js_string(scope, &input))
+                        })
+                        .map_err(|failure| {
+                            failure.map_exception(|_| CallbackInvocationError::InvalidInput)
+                        })?
+                        .filter(|input| input.is_object())
+                        .ok_or(JsFailure::Exception(CallbackInvocationError::InvalidInput))?;
+                        let options = v8::Object::new(scope);
                         let _ = options.create_data_property(
-                            &scope,
-                            js_string(&scope, "signal").into(),
+                            scope,
+                            js_string(scope, "signal").into(),
                             signal.into(),
                         );
-                        let resolver = v8::PromiseResolver::new(&scope)
-                            .ok_or(CallbackInvocationError::CallbackUnavailable)?;
-                        match callback.call(&scope, receiver, &[input, options.into()]) {
-                            Some(value) => {
-                                resolver
-                                    .resolve(&scope, value)
-                                    .ok_or(CallbackInvocationError::CallbackUnavailable)?;
-                            }
-                            None => {
-                                let exception = scope
-                                    .exception()
-                                    .unwrap_or_else(|| v8::undefined(&scope).into());
-                                scope.reset();
-                                resolver
-                                    .reject(&scope, exception)
-                                    .ok_or(CallbackInvocationError::CallbackUnavailable)?;
-                            }
-                        }
-                        Ok(v8::Global::new(&scope, resolver.get_promise(&scope)))
+                        let result = js::call(scope, callback, receiver, &[input, options.into()]);
+                        let promise =
+                            js::promise_from_result(scope, result).map_err(|failure| {
+                                failure
+                                    .map_exception(|_| CallbackInvocationError::CallbackUnavailable)
+                            })?;
+                        Ok(v8::Global::new(scope, promise))
                     },
                 )
             });
@@ -350,6 +341,10 @@ fn start_callback<'s>(
     // that failure distinct from a retired or otherwise unavailable callback,
     // and retain the owner before finish_error removes the pending invocation.
     let activation_owner = match result {
+        WebIdlCallbackExecutionOutcome::Terminated => {
+            finish_interrupted_invocation(scope, id);
+            return;
+        }
         WebIdlCallbackExecutionOutcome::Returned(promise) => {
             let promise = v8::Local::new(scope, &promise);
             await_response(scope, host_ptr, id, promise);
@@ -416,7 +411,29 @@ pub(super) fn await_response<'s>(
         .data(data.into())
         .build(scope)
         .expect("WebMCP rejection callback");
-    let _ = promise.then2(scope, fulfilled, rejected);
+    match js::then2(scope, promise, fulfilled, rejected) {
+        Ok(Some(_)) => {}
+        Ok(None) => finish_error(scope, host_ptr, id, "Could not observe tool response"),
+        Err(JsFailure::Exception(error)) => finish_failure(
+            scope,
+            host_ptr,
+            id,
+            "Could not observe tool response",
+            Some(error),
+        ),
+        Err(JsFailure::Terminated) => finish_interrupted_invocation(scope, id),
+    }
+}
+
+// The interrupted callback cannot install its reactions. Keep only the
+// invocation id until V8 unwinds, then use the ordinary caller task. A
+// cancellation or navigation that already consumed this id wins.
+fn finish_interrupted_invocation(scope: &v8::PinScope<'_, '_>, id: u64) {
+    crate::v8_execution_watchdog::V8ExecutionWatchdog::after_timeout(scope, move |scope| {
+        if let Some(host_ptr) = crate::util::context_host_ptr_from_global_bridge(scope) {
+            finish_error(scope, host_ptr, id, "Tool execution timed out");
+        }
+    });
 }
 
 fn caller_abort_callback<'s>(
@@ -440,7 +457,7 @@ fn caller_abort_callback<'s>(
             .unwrap_or_else(|| crate::native_bridge::abort::abort_error_value(scope));
         remove_abort_registration(scope, delivery.caller_abort);
         let resolver = v8::Local::new(scope, &delivery.resolver);
-        let _ = resolver.reject(scope, reason);
+        let _ = js::pending::reject(scope, resolver, reason);
         return;
     }
     let rejection = {
@@ -471,7 +488,7 @@ fn caller_abort_callback<'s>(
     let reason = signal
         .map(|signal| signal_reason(scope, signal))
         .unwrap_or_else(|| crate::native_bridge::abort::abort_error_value(scope));
-    let _ = resolver.reject(scope, reason);
+    let _ = js::pending::reject(scope, resolver, reason);
     // The caller's rejection reaction precedes the target signal's abort event.
     // An already posted invocation still starts before this cancellation task.
     let cancel = v8::Function::builder(cancel_callback)
@@ -541,7 +558,7 @@ pub(super) fn abort_taken_invocation(
                 "The tool document is no longer active.",
             ),
         };
-        let _ = resolver.reject(scope, error);
+        let _ = js::pending::reject(scope, resolver, error);
     }
     abort_target(scope, host_ptr, &pending);
 }

@@ -1,8 +1,6 @@
 use super::window_callbacks::{ScheduledWindowWebIdlCallback, WindowWebIdlCallbackTaskKind};
 use super::*;
-use crate::v8_execution_watchdog::{
-    V8ExecutionWatchdog, V8ExecutionWatchdogKind, V8ExecutionWatchdogOutcome,
-};
+use crate::v8_execution_watchdog::{V8ExecutionWatchdog, V8ExecutionWatchdogKind};
 use crate::{
     context_bootstrap::CHILD_BROWSING_CONTEXT_HANDLE_SLOT,
     document_runtime::DomHandle,
@@ -1140,22 +1138,32 @@ fn run_window_timer_callback(
     callback: &ScheduledTimerCallback,
     extra_args: &[v8::Global<v8::Value>],
 ) -> std::result::Result<HostTimeoutRunResult, HostTimeoutRunResult> {
+    if moli_v8_util::js::is_stopping(scope) {
+        return Ok(HostTimeoutRunResult::Consumed);
+    }
+    V8ExecutionWatchdog::with_budget(
+        scope,
+        V8ExecutionWatchdogKind::TimerCallback,
+        TIMER_CALLBACK_WATCHDOG_TIMEOUT,
+        |scope| dispatch_window_timer_callback(scope, callback, extra_args),
+    )
+    .map_err(|timeout| {
+        HostTimeoutRunResult::CallbackError(format!(
+            "timer callback exceeded {timeout:?} and was terminated"
+        ))
+    })?
+}
+
+fn dispatch_window_timer_callback(
+    scope: &mut v8::PinScope<'_, '_>,
+    callback: &ScheduledTimerCallback,
+    extra_args: &[v8::Global<v8::Value>],
+) -> std::result::Result<HostTimeoutRunResult, HostTimeoutRunResult> {
     match callback {
         ScheduledTimerCallback::SchedulerTask(task) => {
-            let watchdog = V8ExecutionWatchdog::arm(
-                V8ExecutionWatchdogKind::TimerCallback,
-                scope.thread_safe_handle(),
-                TIMER_CALLBACK_WATCHDOG_TIMEOUT,
-            );
             let host = context_host_ptr_from_global_bridge(scope);
             task.dispatch(scope, host);
-            if watchdog.disarm() == V8ExecutionWatchdogOutcome::TimedOut {
-                Err(HostTimeoutRunResult::CallbackError(
-                    "scheduled task was terminated by the callback watchdog".to_owned(),
-                ))
-            } else {
-                Ok(HostTimeoutRunResult::Consumed)
-            }
+            Ok(HostTimeoutRunResult::Consumed)
         }
         ScheduledTimerCallback::Function(function)
         | ScheduledTimerCallback::InternalFunction(function)
@@ -1183,12 +1191,6 @@ fn run_window_timer_callback(
             } else {
                 invocation
             };
-            let watchdog = V8ExecutionWatchdog::arm(
-                V8ExecutionWatchdogKind::TimerCallback,
-                scope.thread_safe_handle(),
-                TIMER_CALLBACK_WATCHDOG_TIMEOUT,
-            );
-            let watchdog_timeout = watchdog.timeout();
             let result = CallbackInvoker::invoke(
                 scope,
                 "callback",
@@ -1197,13 +1199,6 @@ fn run_window_timer_callback(
                 "timer callback",
                 invocation,
             );
-            let watchdog_timed_out = watchdog.disarm() == V8ExecutionWatchdogOutcome::TimedOut;
-            if watchdog_timed_out {
-                return Err(HostTimeoutRunResult::CallbackError(format!(
-                    "timer callback exceeded {:?} and was terminated",
-                    watchdog_timeout
-                )));
-            }
             match result {
                 CallbackInvocationOutcome::Returned(_) | CallbackInvocationOutcome::Retired => {
                     Ok(HostTimeoutRunResult::Consumed)
@@ -1226,22 +1221,10 @@ fn run_window_timer_callback(
                     "Window Web IDL callback lost its renderer host".to_owned(),
                 ));
             };
-            let watchdog = V8ExecutionWatchdog::arm(
-                V8ExecutionWatchdogKind::TimerCallback,
-                scope.thread_safe_handle(),
-                TIMER_CALLBACK_WATCHDOG_TIMEOUT,
-            );
-            let watchdog_timeout = watchdog.timeout();
             let result = callback.invoke(scope, host_ptr, extra_args);
-            let watchdog_timed_out = watchdog.disarm() == V8ExecutionWatchdogOutcome::TimedOut;
-            if watchdog_timed_out {
-                return Err(HostTimeoutRunResult::CallbackError(format!(
-                    "Window Web IDL callback exceeded {:?} and was terminated",
-                    watchdog_timeout
-                )));
-            }
             match result {
                 crate::webidl_callback_execution::WebIdlCallbackExecutionOutcome::Returned(_)
+                | crate::webidl_callback_execution::WebIdlCallbackExecutionOutcome::Terminated
                 | crate::webidl_callback_execution::WebIdlCallbackExecutionOutcome::Unavailable => {
                     Ok(HostTimeoutRunResult::Consumed)
                 }
@@ -1260,20 +1243,7 @@ fn run_window_timer_callback(
             }
         }
         ScheduledTimerCallback::Source(source) => {
-            let watchdog = V8ExecutionWatchdog::arm(
-                V8ExecutionWatchdogKind::TimerCallback,
-                scope.thread_safe_handle(),
-                TIMER_CALLBACK_WATCHDOG_TIMEOUT,
-            );
-            let watchdog_timeout = watchdog.timeout();
             let result = run_window_timer_source(scope, source);
-            let watchdog_timed_out = watchdog.disarm() == V8ExecutionWatchdogOutcome::TimedOut;
-            if watchdog_timed_out {
-                return Err(HostTimeoutRunResult::CallbackError(format!(
-                    "timer source exceeded {:?} and was terminated",
-                    watchdog_timeout
-                )));
-            }
             result
                 .map(|_| HostTimeoutRunResult::Consumed)
                 .map_err(|report| {
@@ -1339,7 +1309,7 @@ fn run_window_timer_source(
     let result = crate::resource_initiator::with_callback_anchor(&mut scope, initiator, |scope| {
         crate::script_execution::execute_compiled_script(scope, script)
     });
-    if result.is_some() {
+    if result.is_ok() || moli_v8_util::js::propagate_termination(&mut scope) {
         Ok(())
     } else {
         let exception = scope.exception();

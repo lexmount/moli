@@ -68,12 +68,15 @@ pub(super) fn call<'s>(
                 args.get(0),
                 args.get(1),
                 "WebGPU features forEach",
-            );
+            )
+            .ok();
         }
         "entries" => Method::Entries,
         "keys" => Method::Keys,
         "values" => Method::Values,
         _ => return None,
     };
-    new_setlike_webidl_iterator(scope, set, kind, iter).map(Into::into)
+    new_setlike_webidl_iterator(scope, set, kind, iter)
+        .ok()
+        .map(Into::into)
 }

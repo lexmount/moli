@@ -253,7 +253,7 @@ pub(in crate::native_bridge) fn detached_set_attribute_method_callback<'s>(
     let Some(value) = v8_string(scope, &parsed.value) else {
         return;
     };
-    if let Some(result) = call_global_bridge_method(
+    if let Ok(result) = call_global_bridge_method(
         scope,
         "__detachedSetAttribute",
         &[args.this().into(), name.into(), value.into()],
@@ -287,7 +287,7 @@ pub(in crate::native_bridge) fn detached_set_attribute_ns_method_callback<'s>(
     let Some(value) = v8_string(scope, &parsed.value) else {
         return;
     };
-    if let Some(result) = call_global_bridge_method(
+    if let Ok(result) = call_global_bridge_method(
         scope,
         "__detachedSetAttributeNS",
         &[args.this().into(), namespace, name.into(), value.into()],
@@ -599,6 +599,7 @@ pub(in crate::native_bridge::document) fn detached_remove_method_callback<'a>(
 ) {
     let this = args.this();
     let Some(parent) = call_global_bridge_method(scope, "__detachedParentNode", &[this.into()])
+        .ok()
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
         return;

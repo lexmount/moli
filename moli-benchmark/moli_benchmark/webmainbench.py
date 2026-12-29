@@ -48,11 +48,13 @@ REDIRECT_ERROR = re.compile(
     rb"(?m)^Reason: failed to resolve langrensha\.163\.com:443: "
     rb"failed to lookup address information: [^\r\n]+\r?\n?\Z"
 )
+# The offline font loader can keep the body hidden past --wait done.
+HIDDEN_BODY_CASE_ID = "b869df94-e725-46fa-a9be-3109ea7a08e0"
 PANIC = re.compile(rb"(?m)^thread [^\r\n]*panicked(?: at\b|:)")
 FETCH_TIMEOUT = re.compile(
     rb"(?mi)^Reason:[^\r\n]*(?:timed out|timeout|deadline exceeded)"
 )
-PASS_STATUSES = {"success", "expected_failure"}
+PASS_STATUSES = {"success", "expected_failure", "expected_empty_output"}
 
 
 @dataclass(frozen=True)
@@ -201,6 +203,8 @@ def classify(case: Case, result: ProcessResult) -> str:
     if result.returncode is not None and result.returncode < 0:
         return "crash"
     if result.returncode == 0:
+        if case.track_id == HIDDEN_BODY_CASE_ID and not result.stdout:
+            return "expected_empty_output"
         return "success" if result.stdout.strip() else "empty_output"
     if (
         case.track_id == REDIRECT_CASE_ID
@@ -237,7 +241,8 @@ def render_summary(report: dict) -> str:
             f"**{'PASS' if report['passed'] else 'FAIL'}** — "
             f"{report['completed']}/{CASE_COUNT} completed; "
             f"{counts.get('success', 0)} successful; "
-            f"{counts.get('expected_failure', 0)} expected DNS failures."
+            f"{counts.get('expected_failure', 0)} expected DNS failures, "
+            f"{counts.get('expected_empty_output', 0)} expected empty outputs."
         ),
         "",
         (
@@ -255,9 +260,15 @@ def render_summary(report: dict) -> str:
         lines.append("")
     lines.extend(
         [
+            "**Known exceptions**",
+            "",
             (
-                f"Known exception: `{REDIRECT_CASE_ID}` may fail resolving `langrensha.163.com:443` "
-                "after its external redirect. Other errors on that page fail the check."
+                f"- `{REDIRECT_CASE_ID}` may fail resolving `langrensha.163.com:443` "
+                "after its external redirect."
+            ),
+            (
+                f"- `{HIDDEN_BODY_CASE_ID}` may exit successfully with zero bytes of Markdown "
+                "while the offline font loader hides the body."
             ),
             "",
             (

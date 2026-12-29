@@ -505,6 +505,14 @@ impl RendererPageScriptEnvironment {
 
     pub(crate) fn close_browsing_context(&self) {
         self.inner.closed.set(true);
+        self.inner
+            .inspector_isolate_backend
+            .devtools_target()
+            .finish_page_close();
+    }
+
+    pub(crate) fn page_close_requested(&self) -> bool {
+        self.inner.inspector_isolate_backend.page_close_requested()
     }
 
     pub(crate) fn browsing_context_is_closed(&self) -> bool {
@@ -857,7 +865,17 @@ impl RendererIsolateHandle {
 
     /// Whether a script of the turn that ends now has filled the V8 heap.
     pub(super) fn take_heap_exhaustion(&self) -> bool {
-        self.inner.borrow().heap_limit.take_exhaustion()
+        let mut holder = self.inner.borrow_mut();
+        let RendererIsolateHolder {
+            isolate,
+            heap_limit,
+            ..
+        } = &mut *holder;
+        if !heap_limit.is_exhausted() {
+            return false;
+        }
+
+        with_entered_owned_isolate(isolate, |isolate| heap_limit.take_exhaustion(isolate))
     }
 
     /// Gives the pages that share the isolate of a removed page their original
@@ -1179,6 +1197,7 @@ fn with_entered_owned_isolate<T>(
         heap_limit.stop_script_if_exhausted();
     }
     let _guard = EnteredIsolateGuard(isolate);
+    let _execution = moli_v8_util::js::ExecutionScope::enter(isolate);
     op(isolate)
 }
 

@@ -110,6 +110,7 @@ impl CommonRuntimeBinding {
             );
             return;
         }
+        moli_v8_util::js::install_termination_check(context, Self::owner_terminating);
         TextCodecStore::install(context, &common.text_codecs);
         let previous = context.set_slot(Rc::new(Self {
             common: Rc::downgrade(common),
@@ -132,6 +133,7 @@ impl CommonRuntimeBinding {
                 Arc::clone(&state.termination_requested),
             )
         };
+        moli_v8_util::js::install_termination_check(context, Self::owner_terminating);
         TextCodecStore::install(context, &common.text_codecs);
         let previous = context.set_slot(Rc::new(Self {
             common: Rc::downgrade(&common),
@@ -200,22 +202,31 @@ impl CommonRuntimeBinding {
     }
 
     /// Recheck the exact Context and owner immediately before author code.
-    /// Worker termination is checked in the same pass as owner resolution;
-    /// `close()` remains the task owner's separate delivery policy.
+    /// A graceful close may finish the current task. Once the owner forces
+    /// termination, a native catch must not admit another author callback.
     pub(crate) fn callback_execution_context(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
     ) -> Option<RuntimeExecutionContext> {
         let context = self.execution_context(scope)?;
-        if let RuntimeOwner::Worker {
-            termination_requested,
-            ..
-        } = &self.owner
-            && termination_requested.load(Ordering::Acquire)
-        {
-            return None;
+        (!self.should_stop(scope)).then_some(context)
+    }
+
+    fn should_stop(&self, scope: &v8::PinScope<'_, '_>) -> bool {
+        match &self.owner {
+            RuntimeOwner::Window { .. } => crate::script_vm::page_close_termination_active(scope),
+            RuntimeOwner::Worker {
+                termination_requested,
+                ..
+            } => termination_requested.load(Ordering::Acquire),
         }
-        Some(context)
+    }
+
+    fn owner_terminating(scope: &v8::PinScope<'_, '_>) -> bool {
+        let context = scope.get_current_context();
+        context.get_slot::<Self>().is_none_or(|binding| {
+            binding.should_stop(scope) || binding.resolve_owner(context).is_none()
+        })
     }
 
     pub(crate) fn window_host_ptr(&self) -> Option<*mut PageScriptHost> {
@@ -285,6 +296,7 @@ mod tests {
                 &common
             ));
             assert!(binding.callback_execution_context(scope).is_some());
+            assert!(!moli_v8_util::js::is_stopping(scope));
             binding
         };
         {
@@ -309,6 +321,7 @@ mod tests {
             assert!(CommonRuntimeState::from_context(other).is_none());
             // A previously resolved owner is not a cached execution permit.
             assert!(binding.callback_execution_context(scope).is_none());
+            assert!(moli_v8_util::js::is_stopping(scope));
         }
         drop(common);
         let scope = &mut v8::ContextScope::new(scope, first);

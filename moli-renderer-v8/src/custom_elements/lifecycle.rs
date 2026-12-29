@@ -15,7 +15,7 @@ pub(super) fn invoke_custom_element_callback<'s>(
     receiver: v8::Local<'s, v8::Value>,
     args: &[v8::Local<'s, v8::Value>],
 ) {
-    if let Err(report) = invoke_callback_with_report(
+    if let Err(moli_v8_util::js::JsFailure::Exception(report)) = invoke_callback_with_report(
         scope,
         "custom element callback",
         "custom element callback threw",

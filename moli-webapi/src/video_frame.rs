@@ -885,7 +885,7 @@ fn copy_to<'s>(
     }
     let resolver = v8::PromiseResolver::new(scope).expect("VideoFrame copy promise");
     let result = v8::Array::new_with_elements(scope, &results);
-    resolver.resolve(scope, result.into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, result.into());
     rv.set(resolver.get_promise(scope).into());
 }
 

@@ -79,14 +79,15 @@ pub(in crate::context_bootstrap) fn settle_storage_bucket_operation<'s>(
     match &result.result {
         Ok(SqlBucketOperationValue::Opened(identity)) => {
             let bucket = build_storage_bucket_object(scope, identity.clone());
-            let _ = resolver.resolve(scope, bucket.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, bucket.into());
         }
         Ok(SqlBucketOperationValue::Keys { names, .. }) => {
             let array = strings_to_array(scope, names);
-            let _ = resolver.resolve(scope, array.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, array.into());
         }
         Ok(SqlBucketOperationValue::Complete) => {
-            let _ = resolver.resolve(scope, v8::undefined(scope).into());
+            let _ =
+                moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
         }
         Ok(SqlBucketOperationValue::Stale) => {
             reject_storage_bucket_unknown_error(scope, resolver, "setExpires");

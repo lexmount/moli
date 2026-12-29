@@ -307,8 +307,8 @@ impl ScriptVm {
             let body = v8_string(scope, &source.body)
                 .ok_or_else(|| anyhow!("failed to allocate Function body string"))?;
             args.push(body.into());
-            let function = function_constructor
-                .new_instance(scope, &args)
+            let function = moli_v8_util::js::pending::construct(scope, function_constructor, &args)
+                .ok()
                 .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
                 .ok_or_else(|| anyhow!("Function constructor did not return a function object"))?;
             Ok(v8::Global::new(scope, function))
@@ -324,9 +324,8 @@ impl ScriptVm {
         self.with_frame_realm_scope_and_checkpoint_for_test(realm_id, |scope, _host_ptr| {
             let function = v8::Local::new(scope, function);
             let receiver = v8::undefined(scope).into();
-            let result = function
-                .call(scope, receiver, &[])
-                .ok_or_else(|| anyhow!("frame function call failed"))?;
+            let result = moli_v8_util::js::pending::call(scope, function, receiver, &[])
+                .map_err(|_| anyhow!("frame function call failed"))?;
             Ok(result
                 .to_string(scope)
                 .map(|value| value.to_rust_string_lossy(scope))

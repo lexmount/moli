@@ -182,13 +182,15 @@ pub(in crate::streams) fn writable_stream_constructor_callback<'s>(
             return;
         }
     };
-    initialize_webidl_writable_stream_object(
+    let Ok(()) = initialize_webidl_writable_stream_object(
         scope,
         args.this(),
         sink,
         strategy.high_water_mark,
         strategy.size,
-    );
+    ) else {
+        return;
+    };
     rv.set(args.this().into());
 }
 

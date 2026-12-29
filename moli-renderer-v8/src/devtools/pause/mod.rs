@@ -158,7 +158,7 @@ impl RendererInspectorPauseBridge {
             .expect("document replacement scope must be balanced");
     }
 
-    pub(crate) fn detach_page(&self, page_id: PageId) -> bool {
+    pub(crate) fn detach_page(&self, page_id: PageId, on_match: impl FnOnce()) -> bool {
         let mut state = self.shared.state.lock();
         let route_page_id = state.route.as_ref().and_then(|route| {
             match route.output_journal.stream().residence() {
@@ -170,6 +170,9 @@ impl RendererInspectorPauseBridge {
         if route_page_id != Some(page_id) {
             return false;
         }
+        // Publish retirement before a paused task can resume and return to
+        // its owner. A stale handle must leave the new Page's route alone.
+        on_match();
         state.route = None;
         #[cfg(feature = "devtools")]
         if state.frontend.detach_page() {

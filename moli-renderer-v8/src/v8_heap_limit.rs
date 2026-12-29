@@ -14,6 +14,8 @@ use std::{
     },
 };
 
+use crate::v8_execution_watchdog::V8ExecutionWatchdog;
+
 /// More than the largest single object of a V8 heap, an array of 2^27 doubles:
 /// V8 finishes the allocation at hand before it stops the script.
 const UNWINDING_HEADROOM_BYTES: usize = 1280 * 1024 * 1024;
@@ -43,8 +45,11 @@ impl V8HeapLimit {
             worker_termination,
         });
         limit.register(isolate);
-        // Every callback dispatch asks this slot whether it must stop.
         isolate.set_slot(Rc::clone(&limit));
+        moli_v8_util::js::install_isolate_termination_check(
+            isolate,
+            V8ExecutionWatchdog::must_stop_execution,
+        );
 
         limit
     }
@@ -69,11 +74,18 @@ impl V8HeapLimit {
     }
 
     /// Hands the crash to the page whose turn has just ended. Related pages in
-    /// the same isolate may run again.
-    pub(crate) fn take_exhaustion(&self) -> bool {
-        if !self.is_exhausted.replace(false) {
+    /// the same isolate may run again, but not the microtasks it has left.
+    pub(crate) fn take_exhaustion(&self, isolate: &mut v8::Isolate) -> bool {
+        if !self.is_exhausted() {
             return false;
         }
+
+        // No checkpoint has run since the heap was full. V8 drops the queue
+        // when a termination interrupts it.
+        self.stop_script_if_exhausted();
+        isolate.perform_microtask_checkpoint();
+
+        self.is_exhausted.set(false);
         self.isolate.cancel_terminate_execution();
 
         true
@@ -129,6 +141,8 @@ unsafe extern "C" fn stop_script_near_heap_limit(
 mod tests {
     use std::pin::pin;
 
+    use moli_v8_util::js::JsFailure;
+
     use super::*;
 
     const TEST_HEAP_LIMIT_BYTES: usize = 32 * 1024 * 1024;
@@ -156,7 +170,7 @@ mod tests {
             let scope = &mut v8::ContextScope::new(scope, context);
             let source = v8::String::new(scope, source)?;
             let script = v8::Script::compile(scope, source, None)?;
-            let value = crate::script_execution::execute_compiled_script(scope, script)?;
+            let value = crate::script_execution::execute_compiled_script(scope, script).ok()?;
 
             Some(value.to_string(scope)?.to_rust_string_lossy(scope))
         }
@@ -175,8 +189,8 @@ mod tests {
         assert_eq!(page.evaluate("for (;;) {}"), None);
 
         page.limit.stop_script_if_exhausted();
-        assert!(page.limit.take_exhaustion());
-        assert!(!page.limit.take_exhaustion());
+        assert!(page.limit.take_exhaustion(&mut page.isolate));
+        assert!(!page.limit.take_exhaustion(&mut page.isolate));
         assert_eq!(page.evaluate("'ran'").as_deref(), Some("ran"));
     }
 
@@ -213,15 +227,24 @@ mod tests {
         .unwrap();
         let script = v8::Script::compile(scope, source, None).unwrap();
         let result = crate::script_execution::execute_compiled_script(scope, script);
-        assert!(result.is_none());
+        assert!(matches!(result, Err(JsFailure::Terminated)));
 
-        crate::script_execution::perform_animation_microtask_checkpoint(scope);
+        let checkpoint = crate::script_execution::perform_animation_microtask_checkpoint(scope);
+        assert_eq!(checkpoint, Err(JsFailure::Terminated));
         assert!(scope.get_slot::<MicrotaskRan>().is_none());
 
         // A related page in the same isolate must not run them either.
-        assert!(page.limit.take_exhaustion());
-        crate::script_execution::perform_animation_microtask_checkpoint(scope);
+        assert!(page.limit.take_exhaustion(scope));
+        let checkpoint = crate::script_execution::perform_animation_microtask_checkpoint(scope);
+        assert_eq!(checkpoint, Ok(()));
         assert!(scope.get_slot::<MicrotaskRan>().is_none());
+
+        // Its own microtasks run as usual.
+        let source = v8::String::new(scope, "Promise.resolve().then(() => record());").unwrap();
+        let script = v8::Script::compile(scope, source, None).unwrap();
+        crate::script_execution::execute_compiled_script(scope, script).unwrap();
+        crate::script_execution::perform_animation_microtask_checkpoint(scope).unwrap();
+        assert!(scope.get_slot::<MicrotaskRan>().is_some());
     }
 
     #[test]
@@ -232,7 +255,7 @@ mod tests {
         for _ in 0..3 {
             let result = page.evaluate("const kept = []; for (;;) kept.push([1, 2, 3]);");
             assert_eq!(result, None);
-            assert!(page.limit.take_exhaustion());
+            assert!(page.limit.take_exhaustion(&mut page.isolate));
 
             page.isolate.low_memory_notification();
             page.limit.restore(&mut page.isolate);

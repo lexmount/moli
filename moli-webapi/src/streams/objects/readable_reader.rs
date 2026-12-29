@@ -182,7 +182,11 @@ pub(in crate::streams) fn readable_stream_byob_reader_read_callback<'s>(
         }
         return;
     }
-    let minimum_elements = match readable_stream_byob_read_minimum(scope, &args) {
+    let Ok(result) = moli_v8_util::js::catch(readable_stream_byob_read_minimum(scope, &args))
+    else {
+        return;
+    };
+    let minimum_elements = match result {
         Ok(value) => value,
         Err(reason) => {
             if let Some(promise) = rejected_promise_value(scope, reason) {
@@ -201,52 +205,34 @@ pub(in crate::streams) fn readable_stream_byob_reader_read_callback<'s>(
 fn readable_stream_byob_read_minimum<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
-) -> Result<usize, v8::Local<'s, v8::Value>> {
+) -> JsResult<'s, usize> {
     if args.length() < 2 || args.get(1).is_null_or_undefined() {
         return Ok(1);
     }
-    let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-    let mut scope = try_catch.init();
-    let Some(options) = args.get(1).to_object(&scope) else {
-        return Err(scope
-            .exception()
-            .unwrap_or_else(|| v8::undefined(&scope).into()));
-    };
-    let value = match options.get(&scope, v8str(&scope, "min").into()) {
-        Some(value) => value,
-        None if scope.has_caught() => {
-            return Err(scope
-                .exception()
-                .unwrap_or_else(|| v8::undefined(&scope).into()));
-        }
-        None => return Ok(1),
-    };
-    if value.is_undefined() {
+    let options = js::capture(scope, |scope| args.get(1).to_object(scope))?
+        .ok_or_else(|| JsFailure::Exception(v8::undefined(scope).into()))?;
+    let key = v8str(scope, "min");
+    let Some(value) = js::get(scope, options, key.into())?.filter(|value| !value.is_undefined())
+    else {
         return Ok(1);
-    }
-    let converted = match webidl::convert::<webidl::EnforceRangeUnsignedLongLong>(
-        &mut scope,
-        value,
-        webidl::Context::member("ReadableStreamBYOBReaderReadOptions", "min"),
-    ) {
-        Ok(value) => value,
-        Err(_) if scope.has_caught() => {
-            return Err(scope
-                .exception()
-                .unwrap_or_else(|| v8::undefined(&scope).into()));
-        }
-        Err(error) => {
-            let message = error.to_string();
-            let message = v8::String::new(&scope, &message)
-                .unwrap_or_else(|| v8str(&scope, "Invalid BYOB read minimum"));
-            return Err(v8::Exception::type_error(&scope, message));
-        }
     };
-    usize::try_from(u64::from(converted)).map_err(|_| {
-        v8::Exception::range_error(
-            &scope,
-            v8str(&scope, "BYOB read minimum is too large for this platform"),
+    let converted = js::capture(scope, |scope| {
+        webidl::convert::<webidl::EnforceRangeUnsignedLongLong>(
+            scope,
+            value,
+            webidl::Context::member("ReadableStreamBYOBReaderReadOptions", "min"),
         )
+    })?
+    .map_err(|error| {
+        let message = v8::String::new(scope, &error.to_string())
+            .unwrap_or_else(|| v8str(scope, "Invalid BYOB read minimum"));
+        JsFailure::Exception(v8::Exception::type_error(scope, message))
+    })?;
+    usize::try_from(u64::from(converted)).map_err(|_| {
+        JsFailure::Exception(v8::Exception::range_error(
+            scope,
+            v8str(scope, "BYOB read minimum is too large for this platform"),
+        ))
     })
 }
 
@@ -367,7 +353,7 @@ pub(in crate::streams) fn readable_stream_reader_cancel_callback<'s>(
         return;
     };
     let reason = parsed.reason.unwrap_or_else(|| v8::undefined(scope).into());
-    if let Some(promise) = cancel_readable_stream(scope, stream, reason) {
+    if let Ok(promise) = cancel_readable_stream(scope, stream, reason) {
         rv.set(promise);
     } else {
         rv.set_undefined();

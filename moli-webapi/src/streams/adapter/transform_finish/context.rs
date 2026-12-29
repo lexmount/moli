@@ -4,7 +4,7 @@
 
 use moli_webapi_declare::WebApiObject;
 
-use super::super::utils::{StreamOwnerPublication, publish_required_stream_value};
+use super::super::utils::publish_required_stream_value;
 use moli_v8_util::{get_private_object, private_key};
 
 const WRITABLE_SLOT: &str = "__moliTransformFinishWritable";
@@ -40,7 +40,7 @@ impl<'s> TransformFinishContext<'s> {
     pub(super) fn into_callback_data(
         self,
         scope: &mut v8::PinScope<'s, '_>,
-    ) -> StreamOwnerPublication<v8::Local<'s, v8::Object>> {
+    ) -> moli_v8_util::js::PendingResult<v8::Local<'s, v8::Object>> {
         let data = FinishDeclaration::new(self.writable, self.readable, self.residence)
             .bind(scope)
             .ok();
@@ -59,7 +59,7 @@ impl<'s> TransformFinishContext<'s> {
     pub(super) fn from_callback_data(
         scope: &mut v8::PinScope<'s, '_>,
         data: v8::Local<'s, v8::Value>,
-    ) -> StreamOwnerPublication<Self> {
+    ) -> moli_v8_util::js::PendingResult<Self> {
         let context = Self::decode(scope, data);
         publish_required_stream_value(scope, context, "callback data decoding", "transform finish")
     }
@@ -74,10 +74,8 @@ impl<'s> TransformFinishWithReason<'s> {
     pub(super) fn into_callback_data(
         self,
         scope: &mut v8::PinScope<'s, '_>,
-    ) -> StreamOwnerPublication<v8::Local<'s, v8::Object>> {
-        let StreamOwnerPublication::Published(data) = self.finish.into_callback_data(scope) else {
-            return StreamOwnerPublication::OwnerTerminating;
-        };
+    ) -> moli_v8_util::js::PendingResult<v8::Local<'s, v8::Object>> {
+        let data = self.finish.into_callback_data(scope)?;
         let data = ReasonDeclaration::new(self.reason)
             .initialize(scope, data)
             .ok()
@@ -93,7 +91,7 @@ impl<'s> TransformFinishWithReason<'s> {
     pub(super) fn from_callback_data(
         scope: &mut v8::PinScope<'s, '_>,
         data: v8::Local<'s, v8::Value>,
-    ) -> StreamOwnerPublication<Self> {
+    ) -> moli_v8_util::js::PendingResult<Self> {
         let context = (|| {
             let finish = TransformFinishContext::decode(scope, data)?;
             let data = v8::Local::<v8::Object>::try_from(data).ok()?;
@@ -139,12 +137,10 @@ mod tests {
             finish: finish(scope),
             reason: v8::undefined(scope).into(),
         };
-        let StreamOwnerPublication::Published(data) = context.into_callback_data(scope) else {
+        let Ok(data) = context.into_callback_data(scope) else {
             panic!("live context must publish callback data")
         };
-        let StreamOwnerPublication::Published(context) =
-            TransformFinishWithReason::from_callback_data(scope, data.into())
-        else {
+        let Ok(context) = TransformFinishWithReason::from_callback_data(scope, data.into()) else {
             panic!("undefined is a valid cancel reason")
         };
         assert!(context.reason.is_undefined());
@@ -159,11 +155,9 @@ mod tests {
         let scope = &mut scope.init();
         let context = v8::Context::new(scope, Default::default());
         let scope = &mut v8::ContextScope::new(scope, context);
-        let StreamOwnerPublication::Published(data) = finish(scope).into_callback_data(scope)
-        else {
+        let Ok(data) = finish(scope).into_callback_data(scope) else {
             panic!("live context must publish callback data")
         };
-        TransformFinishWithReason::from_callback_data(scope, data.into())
-            .finish_at_owner_boundary();
+        let _ = TransformFinishWithReason::from_callback_data(scope, data.into());
     }
 }

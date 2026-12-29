@@ -101,7 +101,7 @@ fn screen_orientation_lock_callback<'s>(
     let parsed = match screen_orientation_lock_args(scope, &args) {
         Ok(parsed) => parsed,
         Err(exception) => {
-            let _ = resolver.reject(scope, exception);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
             rv.set(promise.into());
             return;
         }
@@ -111,7 +111,7 @@ fn screen_orientation_lock_callback<'s>(
         scope,
         "screen.orientation.lock() is not available on this device.",
     );
-    let _ = resolver.reject(scope, exception);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
     rv.set(promise.into());
 }
 

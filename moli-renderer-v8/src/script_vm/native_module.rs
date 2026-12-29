@@ -621,6 +621,30 @@ pub(crate) struct NativeDynamicModuleEvaluation {
     promise: Option<v8::Global<v8::Promise>>,
 }
 
+/// A synchronous interruption cannot be represented by an absent promise:
+/// that is the successful terminal state for a module without top-level await.
+enum CompiledModuleEvaluation {
+    Fulfilled,
+    Pending(v8::Global<v8::Promise>),
+    Interrupted(ModuleLoadError),
+}
+
+impl CompiledModuleEvaluation {
+    fn into_promise(
+        self,
+        interrupted: impl FnOnce(ModuleLoadError),
+    ) -> std::result::Result<Option<v8::Global<v8::Promise>>, ModuleLoadError> {
+        match self {
+            Self::Fulfilled => Ok(None),
+            Self::Pending(promise) => Ok(Some(promise)),
+            Self::Interrupted(error) => {
+                interrupted(error.clone());
+                Err(error)
+            }
+        }
+    }
+}
+
 struct NativeModuleEvaluationResult {
     module: v8::Global<v8::Module>,
     promise: Option<v8::Global<v8::Promise>>,
@@ -1104,7 +1128,9 @@ fn script_error_value<'s>(
                 ORIGINAL_WEBASSEMBLY_COMPILE_ERROR_CONSTRUCTOR_SLOT,
             )
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-            .and_then(|constructor| constructor.new_instance(scope, &[message.into()]))
+            .and_then(|constructor| {
+                moli_v8_util::js::pending::construct(scope, constructor, &[message.into()]).ok()
+            })
             .map(v8::Local::<v8::Value>::from)
         }
         ScriptErrorConstructorKind::WebAssemblyLinkError => captured_webassembly_error_constructor(
@@ -1112,7 +1138,9 @@ fn script_error_value<'s>(
             ORIGINAL_WEBASSEMBLY_LINK_ERROR_CONSTRUCTOR_SLOT,
         )
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-        .and_then(|constructor| constructor.new_instance(scope, &[message.into()]))
+        .and_then(|constructor| {
+            moli_v8_util::js::pending::construct(scope, constructor, &[message.into()]).ok()
+        })
         .map(v8::Local::<v8::Value>::from),
     }
 }
@@ -1132,7 +1160,9 @@ fn script_error_prototype<'s>(
                 ORIGINAL_WEBASSEMBLY_COMPILE_ERROR_CONSTRUCTOR_SLOT,
             )
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-            constructor.new_instance(scope, &[])?.into()
+            moli_v8_util::js::pending::construct(scope, constructor, &[])
+                .ok()?
+                .into()
         }
         ScriptErrorConstructorKind::WebAssemblyLinkError => {
             let constructor = captured_webassembly_error_constructor(
@@ -1140,7 +1170,9 @@ fn script_error_prototype<'s>(
                 ORIGINAL_WEBASSEMBLY_LINK_ERROR_CONSTRUCTOR_SLOT,
             )
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-            constructor.new_instance(scope, &[])?.into()
+            moli_v8_util::js::pending::construct(scope, constructor, &[])
+                .ok()?
+                .into()
         }
     };
     v8::Local::<v8::Object>::try_from(error)

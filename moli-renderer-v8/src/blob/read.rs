@@ -94,7 +94,7 @@ fn settle<'s>(
                 &error.to_string(),
                 moli_file_api::file::read_error_name(&error),
             );
-            let _ = resolver.reject(scope, error);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
             return;
         }
     };
@@ -108,7 +108,7 @@ fn settle<'s>(
         BlobReadFormat::Bytes => new_uint8_array_from_bytes(scope, bytes).map(Into::into),
     };
     if let Some(value) = value {
-        let _ = resolver.resolve(scope, value);
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
     } else {
         let error = scope.exception().unwrap_or_else(|| {
             let message = v8::String::new(scope, "Could not allocate Blob read result")
@@ -116,7 +116,7 @@ fn settle<'s>(
             v8::Exception::error(scope, message)
         });
         scope.reset();
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
     }
 }
 
@@ -196,7 +196,7 @@ pub(super) fn stream_read<'s>(
                 "Blob read has no live execution owner",
                 "NotReadableError",
             );
-            let _ = resolver.reject(scope, error);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         }
         return;
     }
@@ -251,7 +251,7 @@ fn submit<'s>(
             "Blob read has no live execution owner",
             "NotReadableError",
         );
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
     }
 }
 
