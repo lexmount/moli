@@ -124,6 +124,13 @@ pub(in crate::native_bridge) fn element_attach_shadow_callback<'s>(
         return;
     };
     runtime.note_focus_state_changes(effects.style().focus_state_changes());
+    if !effects.tool_form_changes().is_empty() {
+        crate::context_bootstrap::web_mcp::note_form_changes(
+            scope,
+            runtime,
+            effects.tool_form_changes(),
+        );
+    }
     runtime
         .dom_host_mut()
         .set_shadow_root_available_to_element_internals(

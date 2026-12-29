@@ -577,6 +577,36 @@ fn child_content_document_template_uses_child_realm_template_surface() {
 }
 
 #[test]
+fn menu_containers_use_their_own_html_interfaces_in_each_window() {
+    let mut vm = new_parsed_test_vm(
+        "https://menu-containers.test/",
+        "<!doctype html><body><menubar><submenu><menulist></menulist></submenu></menubar><iframe></iframe>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const child = document.querySelector('iframe').contentWindow;
+  for (const [tag, name] of [['menubar', 'HTMLMenuBarElement'],
+                             ['submenu', 'HTMLSubMenuElement'],
+                             ['menulist', 'HTMLMenuListElement']]) {
+    const ctor = window[name];
+    const parsed = document.querySelector(tag);
+    if (Object.getPrototypeOf(ctor.prototype) !== HTMLElement.prototype) return name + ': parent';
+    for (const node of [parsed, parsed.cloneNode(), document.createElement(tag.toUpperCase())]) {
+      if (Object.getPrototypeOf(node) !== ctor.prototype ||
+          Object.prototype.toString.call(node) !== '[object ' + name + ']') return name + ': prototype';
+    }
+    const nested = child.document.createElement(tag);
+    if (child[name] === ctor || Object.getPrototypeOf(nested) !== child[name].prototype)
+      return name + ': child';
+    if (document.createElementNS('urn:menu', tag) instanceof ctor) return name + ': namespace';
+  }
+  return 'ok';
+})()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn live_html_create_element_uses_html_unknown_element_for_observed_unknown_tags() {
     let mut vm = new_storage_test_vm("https://live-html-unknown-element-brands.test/");
 

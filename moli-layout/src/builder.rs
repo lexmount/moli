@@ -28,8 +28,8 @@ use crate::{
 mod listbox;
 mod retained;
 pub(crate) use retained::{
-    BoxScope, InlineScope, can_retain_root, inline_update_scope, refresh_box_scopes,
-    select_relayout_scopes, update_layout_world,
+    BoxScope, InlineScope, can_retain_root, inline_update_scope, ordinary_block,
+    refresh_block_styles, refresh_box_scopes, select_relayout_scopes, update_layout_world,
 };
 use retained::{RestyledChildren, RetainedBoxes, can_refresh_box};
 
@@ -228,6 +228,9 @@ where
         }
         let mut world = LayoutWorld::new(root, self.source.root_is_document_element());
         world.quirks_mode = self.source.quirks_mode();
+        if !root_generates_principal_box && world.root_is_document_element {
+            world.unboxed_root_uses_dark_scheme = self.source.page_uses_dark_scheme();
+        }
         let root_box = world.root();
         if root_generates_principal_box {
             world.map_source(source_root, root_box);

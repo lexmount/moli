@@ -134,8 +134,19 @@ impl Page {
         &self,
         reference: RendererDomNodeReference,
     ) -> anyhow::Result<PendingPageCommand> {
+        self.start_accessibility_child_node_payloads_for_target(reference, false)
+    }
+
+    pub fn start_accessibility_child_node_payloads_for_target(
+        &self,
+        reference: RendererDomNodeReference,
+        list_marker: bool,
+    ) -> anyhow::Result<PendingPageCommand> {
         self.start_page_command(RendererPageCommand::DevTools(
-            RendererDevToolsPageCommand::AccessibilityChildNodePayloadsForNode { reference },
+            RendererDevToolsPageCommand::AccessibilityChildNodePayloadsForNode {
+                reference,
+                list_marker,
+            },
         ))
     }
 

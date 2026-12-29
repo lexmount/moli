@@ -56,10 +56,7 @@ pub(crate) fn element_has_inline_css_lifecycle(
     let Some(attribute) = runtime.dom_host().dom().find_attribute(handle, "style") else {
         return false;
     };
-    if attribute
-        .cssom_style()
-        .is_some_and(|style| style.is_cssom_authored())
-    {
+    if attribute.style_is_blocked() || attribute.style_is_cssom_authored() {
         return runtime
             .element_inline_style_declaration_state(handle)
             .is_some_and(|style| {
@@ -133,7 +130,8 @@ pub(crate) fn note_style_mutations(
             }
             StyleMutationEffect::ConnectedSubtrees { roots } => {
                 for &root in roots.iter() {
-                    if let Some(owner) = service::animation_owner_for_node(runtime, root)
+                    if host.is_connected(root)
+                        && let Some(owner) = service::animation_owner_for_node(runtime, root)
                         && let Some(sources) =
                             &mut runtime.animation_service().css_mut(owner).inline_sources
                     {

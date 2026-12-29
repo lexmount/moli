@@ -336,6 +336,33 @@ mod tests {
     }
 
     #[test]
+    fn same_position_reinsert_keeps_native_inputs_and_checks_subtree_state() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(Url::parse("about:blank").unwrap()));
+        let document = host.document_handle();
+        let root = host.create_element("main");
+        let row = host.create_element("div");
+        let digit = host.create_element("span");
+        let text = host.create_text_node("1");
+        assert!(host.append_child(document, root));
+        assert!(host.append_child(root, row));
+        assert!(host.append_child(row, digit));
+        assert!(host.append_child(digit, text));
+
+        host.track_layout_changes(Some(document));
+        assert!(host.append_child(root, row));
+        assert!(host.tracked_layout_changes_allow_projection(document));
+        host.note_tracked_resource_target(digit);
+        assert!(host.append_child(root, row));
+        assert!(!host.tracked_layout_changes_allow_projection(document));
+
+        let control = host.create_element("input");
+        assert!(host.append_child(digit, control));
+        host.track_layout_changes(Some(document));
+        assert!(host.append_child(root, row));
+        assert!(!host.tracked_layout_changes_allow_projection(document));
+    }
+
+    #[test]
     fn layout_tracking_records_both_flat_tree_locations_of_a_moved_subtree() {
         let mut host = DomHost::from_dom(NativeDom::new_html(Url::parse("about:blank").unwrap()));
         let document = host.document_handle();

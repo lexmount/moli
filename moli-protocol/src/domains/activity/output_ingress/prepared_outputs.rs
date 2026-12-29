@@ -105,7 +105,7 @@ impl PreparedProtocolOutputs {
         conn: &mut CdpConnection,
         owner: &CommandOwnerScope,
         source_residence: moli_core::RendererOutputResidenceIdentity,
-        observation: &RendererProtocolObservation,
+        observation: RendererProtocolObservation,
     ) -> Self {
         let mut prepared = Self::empty();
         match observation {
@@ -113,7 +113,7 @@ impl PreparedProtocolOutputs {
                 crate::domains::web_mcp::append_observation(
                     conn,
                     owner,
-                    observation,
+                    &observation,
                     &mut prepared,
                 );
             }
@@ -134,20 +134,20 @@ impl PreparedProtocolOutputs {
                 }
                 retired.append_to_dedicated_worker_target_lifecycle_output_sink(&mut prepared);
                 crate::domains::page::append_renderer_main_document_commit_to_output_sink(
-                    *source_document,
-                    commit.clone(),
+                    source_document,
+                    commit,
                     &mut prepared,
                 );
             }
             RendererProtocolObservation::DocumentTitleChanged(change) => {
                 crate::domains::page::PagePreparedOutputs::from_renderer_document_title_change(
-                    change.clone(),
+                    change,
                 )
                 .append_to_document_title_output_sink(&mut prepared);
             }
             RendererProtocolObservation::DocumentLifecycle(event) => {
                 crate::domains::page::PagePreparedOutputs::from_renderer_document_lifecycle_event(
-                    *event,
+                    event,
                 )
                 .append_to_document_lifecycle_output_sink(&mut prepared);
             }
@@ -161,14 +161,14 @@ impl PreparedProtocolOutputs {
                     return prepared;
                 };
                 crate::domains::runtime::RuntimePreparedOutputs::
-                    from_renderer_runtime_binding_call(conn, owner, renderer_page, call.clone())
+                    from_renderer_runtime_binding_call(conn, owner, renderer_page, call)
                 .append_to_output_sink(&mut prepared);
             }
             RendererProtocolObservation::DomMutations(batch) => {
                 crate::domains::dom::DomPreparedOutputs::from_renderer_dom_mutation_event_batches(
                     conn,
                     owner,
-                    std::slice::from_ref(batch),
+                    std::slice::from_ref(&batch),
                 )
                 .append_to_output_sink(&mut prepared);
             }
@@ -192,7 +192,7 @@ impl PreparedProtocolOutputs {
                         from_worker_renderer_runtime_inspector_message_batch(
                             conn,
                             source_residence,
-                            batch,
+                            &batch,
                         )
                         .append_to_output_sink(&mut prepared);
                     return prepared;
@@ -207,15 +207,13 @@ impl PreparedProtocolOutputs {
                         conn,
                         owner,
                         renderer_page,
-                        vec![batch.clone()],
+                        vec![batch],
                     )
                     .append_to_output_sink(&mut prepared);
             }
             RendererProtocolObservation::RuntimeConsole(message) => {
                 crate::domains::observable_output::runtime_console_message_prepared_outputs(
-                    conn,
-                    message.clone(),
-                    owner,
+                    conn, message, owner,
                 )
                 .append_to_output_sink(&mut prepared);
             }
@@ -225,17 +223,15 @@ impl PreparedProtocolOutputs {
             } => {
                 crate::domains::observable_output::inspector_issue_prepared_outputs(
                     conn,
-                    *source_document,
-                    issue.clone(),
+                    source_document,
+                    issue,
                     owner,
                 )
                 .append_to_output_sink(&mut prepared);
             }
             RendererProtocolObservation::WindowOpen(event) => {
                 crate::domains::page::PagePreparedOutputs::from_renderer_window_open_event(
-                    conn,
-                    owner,
-                    event.clone(),
+                    conn, owner, event,
                 )
                 .append_to_window_open_output_sink(&mut prepared);
             }
@@ -245,8 +241,8 @@ impl PreparedProtocolOutputs {
             } => {
                 crate::domains::observable_output::runtime_lifecycle_error_prepared_outputs(
                     conn,
-                    text.clone(),
-                    *execution_context_id,
+                    text,
+                    execution_context_id,
                     owner,
                 )
                 .append_to_output_sink(&mut prepared);

@@ -1,5 +1,31 @@
 use super::*;
 
+#[test]
+fn document_open_fires_trusted_visibilitychange_on_descendant_document() {
+    let mut vm = new_parsed_test_vm("https://document-open.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const outer = document.body.appendChild(document.createElement("iframe"));
+            const doc = outer.contentDocument;
+            const inner = doc.body.appendChild(doc.createElement("iframe"));
+            const child = inner.contentDocument;
+            const events = [];
+            child.dispatchEvent = () => events.push("intercepted");
+            child.addEventListener("visibilitychange", e => {
+                events.push(e.isTrusted, e.bubbles, e.target === child);
+            });
+            doc.open();
+            doc.close();
+            return events.join();
+        })()
+    "#,
+        )
+        .expect("unload a descendant document with an overridden dispatchEvent");
+    assert_eq!(result, "true,true,true");
+}
+
 #[tokio::test]
 async fn child_navigation_retires_runtime_binding_context_and_stale_function() {
     let mut vm = new_storage_test_vm("https://child-runtime-binding-owner.test/");

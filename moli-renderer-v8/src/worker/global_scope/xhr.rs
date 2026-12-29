@@ -331,7 +331,11 @@ pub(crate) fn try_worker_xhr_send_callback<'s>(
     // A rejected fetch still completes in a networking task. Keep the pending
     // XHR and its load lease until delivery so abort/open can cancel that task.
     let local_response = request_error.map(Err).or_else(|| {
-        local_url_response_result(&prepared.resolved_url, &prepared.method)
+        state
+            .borrow()
+            .loader
+            .request_client()
+            .local_url_response_result(&prepared.resolved_url, &prepared.method)
             .map(|response| response.map_err(|error| error.to_string()))
     });
     if !async_request && let Some(result) = local_response {

@@ -1,5 +1,6 @@
 use super::*;
 
+mod block_refresh;
 mod document_output;
 
 use std::collections::BTreeMap;
@@ -1526,6 +1527,58 @@ fn parent_width_change_reuses_fixed_blocks_but_repositions_auto_margins() {
             width - 64.0
         );
         before = after;
+    }
+}
+
+#[test]
+fn parent_width_change_reuses_independent_formatting_contexts() {
+    let request = request(true);
+    let mut services = DocumentLayoutServices::default();
+    for display in [
+        LayoutDisplay::Block,
+        LayoutDisplay::FlowRoot,
+        LayoutDisplay::Flex,
+        LayoutDisplay::Grid,
+    ] {
+        let mut before = Fixture::in_flow_panel(display);
+        before.children.insert(0, vec![1]);
+        before.children.insert(3, vec![4, 5]);
+        before.set_size(5, 20.0, 20.0);
+        let panel = &mut before.styles.get_mut(&3).unwrap().1;
+        panel.size.height = Dimension::auto();
+        panel.margin.left = LengthPercentageAuto::auto();
+        let mut pass = before.cold(&mut services, request);
+        for width in [240.0, 181.25] {
+            let mut after = before.clone();
+            after.set_size(1, width, 100.0);
+            pass = relayout(
+                &before,
+                &after,
+                &mut pass,
+                &[LayoutSourceChange::ElementStyle(1)],
+                request,
+                &mut services,
+                ExpectedLayout::Document,
+            );
+            // One hit on the panel skips both children. Descending into
+            // the panel would produce two separate child hits.
+            assert_eq!(pass.metrics.retained_numeric_layout_hits, 1, "{display:?}");
+            before = after;
+        }
+
+        // Replaying a descendant edit must still have the panel's actual
+        // layout inputs after the parent repositioned it.
+        let mut after = before.clone();
+        after.set_size(4, 24.0, 20.0);
+        relayout(
+            &before,
+            &after,
+            &mut pass,
+            &[LayoutSourceChange::ElementStyle(4)],
+            request,
+            &mut services,
+            ExpectedLayout::Subtree(3),
+        );
     }
 }
 

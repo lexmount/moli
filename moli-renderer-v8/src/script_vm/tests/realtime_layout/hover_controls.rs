@@ -1334,6 +1334,71 @@ async fn realtime_hover_controls_top_layer_paints_over_positioned_cells() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn z_index_and_will_change_isolate_descendants_only_where_applicable() {
+    use moli_layout::PaintColor;
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin: 0 }
+                    #host { position: relative; width: 96px; height: 40px }
+                    #leaf, #cover { width: 96px; height: 40px }
+                    #leaf { position: relative; z-index: 2; background: lime }
+                    #cover { position: absolute; inset: 0; z-index: 1; background: blue }
+                </style>
+                <div id="host"><div id="wrapper"><div id="leaf"></div></div><div id="cover"></div></div>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            let green = PaintColor::new(0., 1., 0., 1.);
+            let blue = PaintColor::new(0., 0., 1., 1.);
+            // The leaf outranks the cover unless the wrapper isolates it at level zero.
+            for (display, style, expected, computed_z) in [
+                ("block", "z-index:0", "leaf", "0"),
+                ("block", "will-change:z-index", "leaf", "auto"),
+                ("block", "will-change:z-index;z-index:3", "leaf", "3"),
+                ("block", "will-change:opacity,z-index", "cover", "auto"),
+                ("block", "position:relative;will-change:z-index", "cover", "auto"),
+                ("block", "position:relative;will-change:z-index;z-index:3", "leaf", "3"),
+                ("block", "position:relative;z-index:auto", "leaf", "auto"),
+                ("block", "position:relative;z-index:0", "cover", "0"),
+                ("block", "position:sticky", "cover", "auto"),
+                ("block", "transform:translateX(0);z-index:3", "cover", "3"),
+                ("flex", "transform:translateX(0);z-index:3", "leaf", "3"),
+                ("flex", "will-change:z-index", "cover", "auto"),
+                ("grid", "will-change:z-index", "cover", "auto"),
+                ("block", "will-change:z-index", "leaf", "auto"),
+            ] {
+                let edit = format!(
+                    "document.getElementById('host').style.display='{display}';
+                     document.getElementById('wrapper').style.cssText='{style}';"
+                );
+                let hit = vm
+                    .eval(&format!("{edit} document.elementFromPoint(10,10).id"))
+                    .unwrap();
+                assert_eq!(hit, expected, "{edit}");
+                assert_eq!(
+                    vm.eval("getComputedStyle(document.getElementById('wrapper')).zIndex")
+                        .unwrap(),
+                    computed_z,
+                    "{edit}"
+                );
+                let snapshot = paint(&mut vm, &session);
+                check_fresh_paint(&vm, &snapshot, &edit);
+                let colors = snapshot
+                    .fragments
+                    .iter()
+                    .filter_map(|f| f.solid_fill().map(|(_, color, _)| color))
+                    .filter(|&c| c == green || c == blue)
+                    .collect::<Vec<_>>();
+                let order = if expected == "leaf" { [blue, green] } else { [green, blue] };
+                assert_eq!(colors, order, "{edit}");
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_hover_controls_retain_groups_open_before_the_first_capture() {
     tokio::task::LocalSet::new()
         .run_until(async {
@@ -2968,4 +3033,127 @@ async fn realtime_pointer_events_follow_inheritance_without_numeric_layout() {
             assert!(vm.layout_pass_observability_for_test().1 > before);
             assert_eq!(vm.layout_pass_observability_for_test().3.unwrap().subtree_layout_root_count, 1);
         }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_visibility_updates_inherited_hits_and_split_text_without_layout() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0;font:14px/20px monospace}
+                    #under,#over {position:absolute;left:0;top:0;width:180px;height:60px}
+                    #under {background:green}
+                    #over {background:orange}
+                    #label,#allow {width:150px;height:20px}
+                    #allow {visibility:visible;background:blue}
+                </style><div id=under></div><div id=over><div id=label>sample</div><div id=allow>kept</div></div>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            let before = solves();
+            for (edit, hit) in [
+                ("over.style.visibility='hidden'", "under,allow,under"),
+                ("over.style.visibility='visible'", "label,allow,over"),
+                ("over.style.cssText='visibility:hidden;pointer-events:none'", "under,under,under"),
+                ("over.style.cssText='visibility:visible;transform:translateX(8px)'", "label,allow,over"),
+            ] {
+                assert_eq!(
+                    vm.eval(&format!("{edit}; [8,26,51].map(y=>document.elementFromPoint(22,y).id).join(',')")).unwrap(),
+                    hit, "{edit}"
+                );
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(solves(), before, "{edit}");
+                check_fresh_paint(&vm, &snapshot, edit);
+            }
+            vm.eval("label.innerHTML='left <span id=middle>middle</span> end'").unwrap();
+            let original = paint(&mut vm, &session);
+            let before = solves();
+            // Different visibilities split the paragraph into paint events.
+            // Restoring the same visibility must also restore the old order.
+            for edit in [
+                "middle.style.visibility='hidden'",
+                "label.style.visibility='hidden';middle.style.visibility='visible'",
+                "label.style.visibility='visible'",
+            ] {
+                vm.eval(edit).unwrap();
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(solves(), before, "{edit}");
+                check_fresh_paint(&vm, &snapshot, edit);
+                assert_eq!(snapshot == original, edit == "label.style.visibility='visible'");
+            }
+            assert_eq!(vm.eval("over.style.cssText='visibility:hidden;width:90px';over.offsetWidth").unwrap(), "90");
+            assert!(solves() > before);
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_filter_damage_repaints_and_preserves_simultaneous_sizing() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0;background:linear-gradient(blue,white)}
+                    #tile {width:80px;height:40px;background:rgba(200,100,0,.5)}
+                </style><div id=tile>label</div>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+            let session = RendererScreencastPaintSession::default();
+            let original = paint(&mut vm, &session);
+            let before = solves();
+            for property in ["filter", "backdrop-filter"] {
+                for value in ["blur(1px)", "blur(3px)", "none"] {
+                    let edit = format!("tile.style.setProperty('{property}','{value}')");
+                    assert_eq!(
+                        vm.eval(&format!("{edit};tile.getBoundingClientRect().width"))
+                            .unwrap(),
+                        "80"
+                    );
+                    let snapshot = paint(&mut vm, &session);
+                    assert_eq!(solves(), before, "{edit}");
+                    assert_eq!(snapshot == original, value == "none", "{edit}");
+                    check_fresh_paint(&vm, &snapshot, &edit);
+                }
+            }
+            assert_eq!(
+                vm.eval("tile.style.cssText='filter:blur(1px);width:104px';tile.offsetWidth")
+                    .unwrap(),
+                "104"
+            );
+            assert!(solves() > before);
+        })
+        .await;
+}
+
+#[test]
+fn realtime_filter_damage_rechecks_positioned_descendants_with_opacity() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            body {margin:0}
+            #box {margin-left:50px;opacity:.5}
+            i {left:20px;top:10px;width:10px;height:10px}
+        </style><div id=box><i id=a style="position:absolute"></i><div><i id=b style="position:fixed"></i></div></div>"#,
+    );
+    let read = "[a,b].map(n=>n.getBoundingClientRect().left).join(',')";
+    assert_eq!(vm.eval(read).unwrap(), "20,20");
+    for property in ["filter", "backdrop-filter"] {
+        for (value, expected) in [
+            ("blur(2px)", "70,70"),
+            ("blur(1px)", "70,70"),
+            ("none", "20,20"),
+        ] {
+            assert_eq!(
+                vm.eval(&format!(
+                    "box.style.setProperty('{property}','{value}');{read}"
+                ))
+                .unwrap(),
+                expected,
+                "{property}={value}"
+            );
+        }
+    }
 }

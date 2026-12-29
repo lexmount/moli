@@ -67,6 +67,12 @@
     check(run('//root/*', xml, 2).stringValue === '4', 'node-set to string');
   }
 
+  const recursive = Object.freeze(document.createExpression('1 + 2'));
+  const result = recursive.evaluate(xml, {valueOf() {
+    check(recursive.evaluate(xml, 1).numberValue === 3, 'reentrant evaluation');
+    return 2;
+  }});
+  check(result.stringValue === '3', 'expression survives reentrant type conversion');
   const iterator = compiled.evaluate(xml);
   const another = xml.createElementNS('urn:items', 'p:item');
   xml.documentElement.appendChild(another);

@@ -1,6 +1,26 @@
+use super::super::Document;
 use super::*;
 
 impl DomHost {
+    /// Build an unpublished document synchronously. During the callback the
+    /// parser has exclusive access to the host and allocates only for this
+    /// document. Its diagnostics must never become errors of the live page.
+    pub fn parse_inert_document(
+        &mut self,
+        document: Document,
+        parse: impl FnOnce(&mut Self, DomHandle) -> Option<()>,
+    ) -> Option<DomHandle> {
+        let document = self.create_detached_document(document);
+        let page_errors = std::mem::take(&mut self.dom.parse_errors);
+        let result = parse(self, document);
+        self.dom.parse_errors = page_errors;
+        if result.is_none() {
+            self.retire_private_document(document, self.dom.len());
+            return None;
+        }
+        Some(document)
+    }
+
     /// Append to a parser staging tree. Creation and parser attribute repair
     /// already register these nodes in the host's materialized query indexes.
     pub fn append_detached_parser_child(&mut self, parent: DomHandle, child: DomHandle) -> bool {
@@ -94,12 +114,6 @@ impl DomHost {
             Element::new_parser_created(local_name, namespace, prefix, Vec::new()),
             true,
         )
-    }
-
-    pub(in crate::native) fn begin_parsing_children(&mut self, node: DomHandle) -> bool {
-        self.node_mut(node)
-            .and_then(|node| node.data_mut().as_element_mut())
-            .is_some_and(Element::begin_parsing_children)
     }
 
     pub fn parser_template_contents_handle(&self, node_id: DomHandle) -> Option<DomHandle> {
@@ -257,6 +271,7 @@ impl DomHost {
         let mut named_index_changed = false;
         let mut base_state_changed = false;
         let mut referrer_attribute_changed = false;
+        let mut csp_attribute_changed = false;
         for attribute in attrs {
             let already_exists = element.attributes().iter().any(|existing| {
                 existing.namespace() == attribute.namespace()
@@ -279,6 +294,9 @@ impl DomHost {
                 referrer_attribute_changed |= attribute_changed
                     && attribute.namespace().is_empty()
                     && matches!(attribute.local_name(), "name" | "content");
+                csp_attribute_changed |= attribute_changed
+                    && attribute.namespace().is_empty()
+                    && attribute.local_name() == "http-equiv";
                 changed |= attribute_changed;
             }
         }
@@ -286,6 +304,9 @@ impl DomHost {
         changed |= element.mark_undefined_custom_element_candidate_from_identity();
 
         if changed {
+            if element.is_html_form() {
+                self.refresh_tool_form_candidate(node_id);
+            }
             if named_index_changed {
                 // Parser attribute repair bypasses the public setAttribute
                 // helpers, so publish any newly introduced named candidate here.
@@ -296,6 +317,9 @@ impl DomHost {
             }
             if referrer_attribute_changed {
                 self.dom.process_meta_referrer(node_id);
+            }
+            if csp_attribute_changed {
+                self.dom.note_meta_csp_candidate(node_id);
             }
             self.record_mutation(MutationScope::QueryState, [node_id]);
         }
@@ -312,6 +336,25 @@ mod tests {
         DomHost::from_dom(NativeDom::new_html(
             url::Url::parse("https://parser-element.test/").expect("test url"),
         ))
+    }
+
+    #[test]
+    fn rejected_inert_document_retires_its_nodes_and_restores_page_errors() {
+        let mut host = test_host();
+        host.push_parse_error("page".to_owned());
+        let before = host.dom().len();
+        let metadata = Document::new_xml(Url::parse("https://example.test/invalid").unwrap());
+        let result = host.parse_inert_document(metadata, |host, document| {
+            assert!(host.dom().parse_errors().is_empty());
+            let text = host.create_text_node_for_document(document, "unattached");
+            assert!(host.node(text).is_some());
+            host.push_parse_error("invalid XML".to_owned());
+            None
+        });
+        assert!(result.is_none());
+        assert_eq!(host.dom().parse_errors(), ["page"]);
+        assert_eq!(host.dom().nodes().count(), before);
+        assert!(host.node(host.document_handle()).is_some());
     }
 
     #[test]

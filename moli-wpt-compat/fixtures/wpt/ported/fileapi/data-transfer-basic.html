@@ -30,7 +30,7 @@ test(function () {
   assert_equals(item.getAsFile(), file, "file item returns the original File");
   assert_true(transfer.items instanceof DataTransferItemList, "items list interface");
   assert_equals(transfer.items[0], item, "indexed item is stable");
-  assert_equals(transfer.items.item(0), item, "item() result is stable");
+  assert_equals(Array.from(transfer.items)[0], item, "iteration preserves the indexed wrapper");
   assert_equals(transfer.items.length, 1, "items length");
   assert_equals(Object.prototype.toString.call(transfer.files), "[object FileList]", "files brand");
 

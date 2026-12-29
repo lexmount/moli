@@ -18,7 +18,6 @@ use crate::{
     webidl,
 };
 use moli_webapi::interface_constants::NOTIFICATION_MAX_ACTIONS;
-use moli_webapi::interface_constants::NotificationConstructorConstantsDeclaration;
 pub(crate) use moli_webapi::notification::notification_get_options_tag;
 use moli_webapi::notification::{NotificationArgs, NotificationOptionsInit};
 use moli_webapi_declare::{ObjectLiteralDeclaration, WebApiFunctionTemplate, WebApiObject};
@@ -99,14 +98,14 @@ struct NotificationObjectDeclaration<'scope> {
 
     #[webapi(slot = SIMPLE_EVENT_TARGET_LISTENERS_SLOT, init = "null_object")]
     event_listeners: (),
-
-    #[webapi(method, enumerable, callback = notification_close_callback)]
-    close: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Notification)]
 struct NotificationPrototypeDeclaration {
+    #[webapi(method, length = 0, enumerable, resolved_callback = notification_close_callback)]
+    close: (),
+
     #[webapi(
         accessor_property = "onclick",
         getter = simple_event_target_handler_getter_callback,
@@ -146,55 +145,55 @@ struct NotificationPrototypeDeclaration {
 
     #[webapi(
         accessor_property,
-        getter = notification_title_getter_callback,
+        resolved_getter = notification_title_getter_callback,
         enumerable
     )]
     title: (),
 
-    #[webapi(accessor_property, getter = notification_data_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = notification_data_getter_callback, enumerable)]
     data: (),
 
-    #[webapi(accessor_property, getter = notification_tag_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = notification_tag_getter_callback, enumerable)]
     tag: (),
 
-    #[webapi(accessor_property, getter = notification_dir_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = notification_dir_getter_callback, enumerable)]
     dir: (),
 
-    #[webapi(accessor_property, getter = notification_lang_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = notification_lang_getter_callback, enumerable)]
     lang: (),
 
-    #[webapi(accessor_property, getter = notification_body_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = notification_body_getter_callback, enumerable)]
     body: (),
 
-    #[webapi(accessor_property, getter = notification_icon_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = notification_icon_getter_callback, enumerable)]
     icon: (),
 
-    #[webapi(accessor_property, getter = notification_image_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = notification_image_getter_callback, enumerable)]
     image: (),
 
-    #[webapi(accessor_property, getter = notification_badge_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = notification_badge_getter_callback, enumerable)]
     badge: (),
 
-    #[webapi(accessor_property, getter = notification_vibrate_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = notification_vibrate_getter_callback, enumerable)]
     vibrate: (),
 
-    #[webapi(accessor_property, getter = notification_timestamp_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = notification_timestamp_getter_callback, enumerable)]
     timestamp: (),
 
-    #[webapi(accessor_property, getter = notification_renotify_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = notification_renotify_getter_callback, enumerable)]
     renotify: (),
 
-    #[webapi(accessor_property, getter = notification_silent_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = notification_silent_getter_callback, enumerable)]
     silent: (),
 
     #[webapi(
         accessor_property,
-        getter = notification_require_interaction_getter_callback,
+        resolved_getter = notification_require_interaction_getter_callback,
         enumerable
     )]
     require_interaction: (),
 
-    #[webapi(accessor_property, getter = notification_actions_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = notification_actions_getter_callback, enumerable)]
     actions: (),
 }
 
@@ -207,12 +206,15 @@ struct NotificationConstructorDeclaration {
 
 #[derive(Default, WebApiObject)]
 #[webapi(plain)]
-struct NotificationConstructorPermissionDeclaration {
+struct NotificationConstructorAttributesDeclaration {
     #[webapi(
         accessor_property,
-        getter = notification_permission_getter_callback
+        getter = notification_permission_getter_callback,
+        enumerable
     )]
     permission: (),
+    #[webapi(accessor_property = "maxActions", getter = notification_max_actions_getter_callback, enumerable)]
+    max_actions: (),
 }
 
 pub(in crate::context_bootstrap) fn notification_constructor_callback<'s>(
@@ -254,7 +256,6 @@ pub(in crate::context_bootstrap) fn install_notification_template_bindings<'s>(
 ) {
     let prototype = template.prototype_template(scope);
     NotificationConstructorDeclaration::initialize_template(scope, template);
-    NotificationConstructorConstantsDeclaration::initialize_template(scope, template);
     NotificationPrototypeDeclaration::initialize_prototype_template(scope, prototype);
 }
 
@@ -262,7 +263,7 @@ pub(in crate::context_bootstrap) fn finalize_notification_realm_bindings<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     constructor: v8::Local<'s, v8::Object>,
 ) -> anyhow::Result<()> {
-    NotificationConstructorPermissionDeclaration::default()
+    NotificationConstructorAttributesDeclaration::default()
         .initialize(scope, constructor)
         .map_err(|error| anyhow::anyhow!("failed to finalize Notification: {error}"))
 }
@@ -402,7 +403,6 @@ fn initialize_notification_object<'s>(
         require_interaction: metadata.require_interaction,
         actions: action_array,
         event_listeners: (),
-        close: (),
     }
     .initialize(scope, notification)
     .expect("Notification declaration should initialize");
@@ -531,173 +531,235 @@ fn set_notification_record_slots<'s>(
 
 fn notification_title_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     rv.set(
-        get_private_value(scope, args.this(), NOTIFICATION_TITLE_SLOT)
+        get_private_value(scope, instance.target(), NOTIFICATION_TITLE_SLOT)
             .unwrap_or_else(|| v8str(scope, "").into()),
     );
 }
 
 fn notification_data_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     rv.set(
-        get_private_value(scope, args.this(), NOTIFICATION_DATA_SLOT)
+        get_private_value(scope, instance.target(), NOTIFICATION_DATA_SLOT)
             .unwrap_or_else(|| v8::null(scope).into()),
     );
 }
 
 fn notification_tag_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    notification_string_slot_getter(scope, args, &mut rv, NOTIFICATION_TAG_SLOT, "");
+    notification_string_slot_getter(scope, instance.target(), &mut rv, NOTIFICATION_TAG_SLOT, "");
 }
 
 fn notification_dir_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    notification_string_slot_getter(scope, args, &mut rv, NOTIFICATION_DIR_SLOT, "auto");
+    notification_string_slot_getter(
+        scope,
+        instance.target(),
+        &mut rv,
+        NOTIFICATION_DIR_SLOT,
+        "auto",
+    );
 }
 
 fn notification_lang_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    notification_string_slot_getter(scope, args, &mut rv, NOTIFICATION_LANG_SLOT, "");
+    notification_string_slot_getter(
+        scope,
+        instance.target(),
+        &mut rv,
+        NOTIFICATION_LANG_SLOT,
+        "",
+    );
 }
 
 fn notification_body_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    notification_string_slot_getter(scope, args, &mut rv, NOTIFICATION_BODY_SLOT, "");
+    notification_string_slot_getter(
+        scope,
+        instance.target(),
+        &mut rv,
+        NOTIFICATION_BODY_SLOT,
+        "",
+    );
 }
 
 fn notification_icon_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    notification_string_slot_getter(scope, args, &mut rv, NOTIFICATION_ICON_SLOT, "");
+    notification_string_slot_getter(
+        scope,
+        instance.target(),
+        &mut rv,
+        NOTIFICATION_ICON_SLOT,
+        "",
+    );
 }
 
 fn notification_image_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    notification_string_slot_getter(scope, args, &mut rv, NOTIFICATION_IMAGE_SLOT, "");
+    notification_string_slot_getter(
+        scope,
+        instance.target(),
+        &mut rv,
+        NOTIFICATION_IMAGE_SLOT,
+        "",
+    );
 }
 
 fn notification_badge_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    notification_string_slot_getter(scope, args, &mut rv, NOTIFICATION_BADGE_SLOT, "");
+    notification_string_slot_getter(
+        scope,
+        instance.target(),
+        &mut rv,
+        NOTIFICATION_BADGE_SLOT,
+        "",
+    );
 }
 
 fn notification_vibrate_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     rv.set(
-        get_private_value(scope, args.this(), NOTIFICATION_VIBRATE_SLOT)
+        get_private_value(scope, instance.target(), NOTIFICATION_VIBRATE_SLOT)
             .unwrap_or_else(|| v8::Array::new(scope, 0).into()),
     );
 }
 
 fn notification_timestamp_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     rv.set(
-        get_private_value(scope, args.this(), NOTIFICATION_TIMESTAMP_SLOT)
+        get_private_value(scope, instance.target(), NOTIFICATION_TIMESTAMP_SLOT)
             .unwrap_or_else(|| v8::Number::new(scope, 0.0).into()),
     );
 }
 
 fn notification_renotify_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    notification_bool_slot_getter(scope, args, &mut rv, NOTIFICATION_RENOTIFY_SLOT);
+    notification_bool_slot_getter(
+        scope,
+        instance.target(),
+        &mut rv,
+        NOTIFICATION_RENOTIFY_SLOT,
+    );
 }
 
 fn notification_silent_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     rv.set(
-        get_private_value(scope, args.this(), NOTIFICATION_SILENT_SLOT)
+        get_private_value(scope, instance.target(), NOTIFICATION_SILENT_SLOT)
             .unwrap_or_else(|| v8::null(scope).into()),
     );
 }
 
 fn notification_require_interaction_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    notification_bool_slot_getter(scope, args, &mut rv, NOTIFICATION_REQUIRE_INTERACTION_SLOT);
+    notification_bool_slot_getter(
+        scope,
+        instance.target(),
+        &mut rv,
+        NOTIFICATION_REQUIRE_INTERACTION_SLOT,
+    );
 }
 
 fn notification_string_slot_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    notification: v8::Local<'s, v8::Object>,
     rv: &mut v8::ReturnValue<'s, v8::Value>,
     slot: &'static str,
     default_value: &'static str,
 ) {
     rv.set(
-        get_private_value(scope, args.this(), slot)
+        get_private_value(scope, notification, slot)
             .unwrap_or_else(|| v8str(scope, default_value).into()),
     );
 }
 
 fn notification_bool_slot_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    notification: v8::Local<'s, v8::Object>,
     rv: &mut v8::ReturnValue<'s, v8::Value>,
     slot: &'static str,
 ) {
     rv.set(
-        get_private_value(scope, args.this(), slot)
+        get_private_value(scope, notification, slot)
             .unwrap_or_else(|| v8::Boolean::new(scope, false).into()),
     );
 }
 
 fn notification_actions_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     rv.set(
-        get_private_value(scope, args.this(), NOTIFICATION_ACTIONS_SLOT)
+        get_private_value(scope, instance.target(), NOTIFICATION_ACTIONS_SLOT)
             .unwrap_or_else(|| v8::Array::new(scope, 0).into()),
     );
 }
 
 fn notification_close_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let this = args.this();
+    let this = instance.target();
     let Some(record_id) = notification_private_u64(scope, this, NOTIFICATION_RECORD_ID_SLOT) else {
         return;
     };
@@ -737,6 +799,14 @@ fn notification_private_u64<'s>(
     let value = v8::Local::<v8::BigInt>::try_from(value).ok()?;
     let (id, lossless) = value.u64_value();
     lossless.then_some(id)
+}
+
+fn notification_max_actions_getter_callback<'s>(
+    _scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    rv.set_uint32(NOTIFICATION_MAX_ACTIONS as u32);
 }
 
 fn notification_permission_getter_callback<'s>(

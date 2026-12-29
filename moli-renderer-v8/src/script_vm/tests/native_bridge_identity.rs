@@ -1,6 +1,6 @@
 use super::*;
 use crate::native_bridge::{
-    ComputedStyleDescriptor, ComputedStylePseudoKey, ComputedStyleTargetKey, NativeNodeReference,
+    ComputedStyleDescriptor, ComputedStyleTargetKey, NativeNodeReference,
     node_runtime_and_handle_from_object,
 };
 use crate::util::{ContextHostLifecycle, install_context_host_pointer_slot};
@@ -25,15 +25,28 @@ fn native_node_identity_requires_a_live_wrapper_or_explicit_owner_context() {
         ));
         let reflector = native.get_internal_field(scope, 1).unwrap();
 
+        // The same numeric value in a collection's descriptor slot must
+        // never resolve through the node reflector table, even with a host.
+        let collection_template = moli_webapi_declare::web_api_object_template(scope, 3);
+        let collection = collection_template.new_instance(scope).unwrap();
+        crate::web_api_interfaces::HTMLCollection::DESCRIPTOR
+            .initialize(scope, collection)
+            .unwrap();
+        assert!(collection.set_internal_field(1, reflector));
+        let token = v8::Object::new(scope);
+        assert!(
+            collection.set_internal_field(crate::native_bridge::WRAPPER_HOST_FIELD, token.into())
+        );
+        assert!(node_runtime_and_handle_from_object(scope, collection).is_err());
+
         // This V8-only fixture has a real, colliding reflector ID but no host.
         // Looking up that ID in the caller's bridge would return nativeNode.
         let context = v8::Context::new(scope, Default::default());
         let unowned = {
             let scope = &mut v8::ContextScope::new(scope, context);
-            let template = v8::ObjectTemplate::new(scope);
-            template.set_internal_field_count(1);
+            let template = moli_webapi_declare::web_api_object_template(scope, 3);
             let object = template.new_instance(scope).unwrap();
-            assert!(object.set_internal_field(0, reflector));
+            assert!(object.set_internal_field(1, reflector));
             crate::web_api_interfaces::Node::DESCRIPTOR
                 .initialize(scope, object)
                 .unwrap();
@@ -56,7 +69,7 @@ fn native_node_identity_requires_a_live_wrapper_or_explicit_owner_context() {
             v8::Global::new(scope, v8::Object::new(scope))
         };
         let token = v8::Local::new(scope, token);
-        crate::util::set_private_value(scope, unowned, "__moliNativeBridgeOwner", token.into());
+        assert!(unowned.set_internal_field(crate::native_bridge::WRAPPER_HOST_FIELD, token.into()));
         let node = NativeNodeReference::from_object(scope, unowned)
             .and_then(|node| node.tree_node())
             .unwrap();
@@ -67,9 +80,9 @@ fn native_node_identity_requires_a_live_wrapper_or_explicit_owner_context() {
             .unwrap()
             .to_object(scope)
             .unwrap();
-        assert!(unowned.set_internal_field(0, boxed.into()));
+        assert!(unowned.set_internal_field(1, boxed.into()));
         assert!(NativeNodeReference::from_object(scope, unowned).is_none());
-        assert!(unowned.set_internal_field(0, reflector));
+        assert!(unowned.set_internal_field(1, reflector));
 
         for state in [
             ContextHostLifecycle::Detached,
@@ -100,7 +113,7 @@ fn native_node_wrapper_materialization_requires_a_host_for_the_current_context()
         let native = v8::Local::<v8::Object>::try_from(value).unwrap();
         let (_, handle) = node_runtime_and_handle_from_object(scope, native).unwrap();
         let descriptor = ComputedStyleDescriptor::new(
-            ComputedStylePseudoKey::Originating,
+            moli_selector::GetComputedStylePseudoElement::OriginatingElement,
             ComputedStyleTargetKey::Dynamic,
         );
 

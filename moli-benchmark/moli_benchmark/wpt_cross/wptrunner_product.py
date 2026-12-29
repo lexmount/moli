@@ -20,6 +20,7 @@ from wptrunner.executors.executorwebdriver import (
     WebDriverBidiProtocol,
     WebDriverCrashtestExecutor,
     WebDriverRefTestExecutor,
+    WebDriverSelectorProtocolPart,
     WebDriverTestharnessExecutor,
     WebDriverTestDriverProtocolPart,
     bidi_deserialize,
@@ -44,15 +45,16 @@ class MoliServerOutput(OutputHandler):
 
 class MoliBrowser(WebDriverBrowser):
     init_timeout = 30
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.profile = TemporaryDirectory(prefix="wpt-cross-moli-")
+    _profile: TemporaryDirectory[str] | None = None
 
     def make_command(self):
+        # wptrunner reuses this Browser across WebDriver restarts. A new
+        # process must not restore registrations left by the previous test.
+        if self._profile is None:
+            self._profile = TemporaryDirectory(prefix="wpt-cross-moli-")
         return [
             self.webdriver_binary, "serve", "--host", self.host, "--port", "0",
-            "--profile-dir", self.profile.name, *self.webdriver_args,
+            "--profile-dir", self._profile.name, *self.webdriver_args,
         ]
 
     def create_output_handler(self, cmd):
@@ -66,11 +68,12 @@ class MoliBrowser(WebDriverBrowser):
         assert self.init_deadline is not None
         return self._output_handler.bound_port.result(timeout=max(0, self.init_deadline - time.time()))
 
-    def cleanup(self):
-        try:
-            super().cleanup()
-        finally:
-            self.profile.cleanup()
+    def stop(self, force=False):
+        stopped = super().stop(force=force)
+        if stopped and self._profile is not None:
+            self._profile.cleanup()
+            self._profile = None
+        return stopped
 
 
 class MoliBaseProtocolPart(WebDriverBaseProtocolPart):
@@ -188,6 +191,24 @@ class MoliTestDriverProtocolPart(WebDriverTestDriverProtocolPart):
             self.result = None
 
 
+class MoliSelectorProtocolPart(WebDriverSelectorProtocolPart):
+    def elements_by_selector_array(self, selectors):
+        if not selectors:
+            return []
+        matches = self.elements_by_selector(selectors[0])
+        # Each further selector is scoped to the previous matches' shadow roots.
+        for selector in selectors[1:]:
+            descendants = []
+            for host in matches:
+                try:
+                    root = host.shadow_root
+                except classic_error.NoSuchShadowRootException:
+                    continue
+                descendants.extend(root.find_elements("css selector", selector))
+            matches = descendants
+        return matches
+
+
 class MoliProtocol(WebDriverBidiProtocol):
     # Keep upstream part order and prefer the BiDi WebExtensions part on
     # revisions that include both implementations with the same name.
@@ -195,6 +216,8 @@ class MoliProtocol(WebDriverBidiProtocol):
     for part in WebDriverBidiProtocol.implements:
         if part is WebDriverTestDriverProtocolPart:
             part = MoliTestDriverProtocolPart
+        elif part is WebDriverSelectorProtocolPart:
+            part = MoliSelectorProtocolPart
         if part.name not in {item.name for item in implements}:
             implements.append(part)
 

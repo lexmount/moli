@@ -121,7 +121,7 @@ impl DocumentRuntime {
         effects: DomMutationEffects,
     ) {
         if effects.did_change() {
-            self.apply_node_iterator_pre_remove_plans(host_ptr, &insertion_plan.node_iterator_plan);
+            self.apply_tree_insertion_context_changes(host_ptr, &insertion_plan);
         }
         self.assert_active_parser_document_incarnation();
         let result = {

@@ -3,10 +3,11 @@ use crate::Cookie;
 use std::sync::Arc;
 
 /// Canonical identity, shared by all write, expiry, eviction and access paths.
-/// Source scheme, source port and host-only are metadata, not key components.
+/// Source scheme and port are metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CookieStoreKey {
     pub domain: String,
+    pub host_only: bool,
     pub path: String,
     pub name: String,
     pub partition_key: Option<crate::CookiePartitionKey>,
@@ -15,6 +16,7 @@ impl CookieStoreKey {
     pub fn for_cookie(cookie: &Cookie<'_>) -> Self {
         Self {
             domain: String::from(&cookie.domain),
+            host_only: matches!(cookie.domain, crate::CookieDomain::HostOnly(_)),
             path: String::from(&cookie.path),
             name: cookie.name().to_owned(),
             partition_key: cookie.partition_key().cloned(),

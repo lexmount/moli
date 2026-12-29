@@ -11,7 +11,7 @@ use std::{
 
 use clap::Parser;
 use moli::{app, cli::Cli, config::AppConfig};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const CHILD_MODE: &str = "MOLI_TEST_PIPE_LIBRARY_OWNERSHIP";
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -71,17 +71,117 @@ fn spawn_with_pipe(mut command: Command, input: UnixStream, output: UnixStream) 
     ServingChild(command.spawn().expect("spawn pipe child"))
 }
 
-fn read_reply(output: &mut BufReader<UnixStream>, id: u64) -> Value {
+fn read_response(output: &mut BufReader<UnixStream>, id: u64) -> Value {
     loop {
         let mut frame = Vec::new();
         output.read_until(0, &mut frame).expect("read CDP reply");
         assert_eq!(frame.pop(), Some(0), "CDP reply must be terminated");
         let message: Value = serde_json::from_slice(&frame).expect("CDP reply JSON");
         if message["id"] == id {
-            assert!(message.get("error").is_none(), "{message}");
             return message;
         }
     }
+}
+
+fn read_reply(output: &mut BufReader<UnixStream>, id: u64) -> Value {
+    let message = read_response(output, id);
+    assert!(message.get("error").is_none(), "{message}");
+    message
+}
+
+#[test]
+fn descriptor_pressure_rejects_new_contexts_and_preserves_live_sessions() {
+    let (mut input, server_input) = UnixStream::pair().unwrap();
+    let (server_output, output) = UnixStream::pair().unwrap();
+    output.set_read_timeout(Some(TIMEOUT)).unwrap();
+    // Constrain only the child. Exercise the actual executable, where panic aborts.
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", "ulimit -n 64 && exec \"$@\"", "moli-low-fd"])
+        .args([
+            env!("CARGO_BIN_EXE_moli"),
+            "serve",
+            "--remote-debugging-pipe",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    let mut child = spawn_with_pipe(command, server_input, server_output);
+    let mut output = BufReader::new(output);
+    let mut id = 0;
+    let mut call = |mut request: Value| {
+        id += 1;
+        request["id"] = json!(id);
+        serde_json::to_writer(&mut input, &request).unwrap();
+        input.write_all(&[0]).unwrap();
+        read_response(&mut output, id)
+    };
+
+    // Materializing the default page leaves the fallback engine deferred.
+    let targets = call(json!({"method": "Target.getTargets"}));
+    let page = targets["result"]["targetInfos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|info| info["type"] == "page")
+        .unwrap();
+    let attached = call(json!({"method": "Target.attachToTarget", "params": {
+        "targetId": page["targetId"], "flatten": true
+    }}));
+    let session = &attached["result"]["sessionId"];
+    assert!(session.is_string(), "{attached}");
+    let evaluate = json!({"method": "Runtime.evaluate", "sessionId": session, "params": {
+        "expression": "globalThis.counter = (globalThis.counter || 0) + 1"
+    }});
+    assert_eq!(call(evaluate.clone())["result"]["result"]["value"], 1);
+
+    let create = json!({"method": "Target.createBrowserContext"});
+    let mut contexts = vec![page["browserContextId"].clone()];
+    loop {
+        let response = call(create.clone());
+        if let Some(error) = response.get("error") {
+            assert_eq!(error["code"], -32000, "{response}");
+            // Storage can report EMFILE directly. libcurl only reports a null handle.
+            let message = error["message"].as_str().unwrap();
+            let limit = std::io::Error::from_raw_os_error(libc::EMFILE).to_string();
+            assert!(
+                message.contains(&limit)
+                    || message.contains("failed to initialize the curl multi handle"),
+                "{response}"
+            );
+            break;
+        }
+        assert!(
+            response["result"]["browserContextId"].is_string(),
+            "{response}"
+        );
+        contexts.push(response["result"]["browserContextId"].clone());
+        assert!(
+            contexts.len() < 64,
+            "child did not reach its descriptor limit"
+        );
+    }
+    assert!(contexts.len() > 1);
+    assert_eq!(call(create.clone())["error"]["code"], -32000);
+    let listed = call(json!({"method": "Target.getBrowserContexts"}));
+    assert_eq!(listed["result"]["browserContextIds"], json!(contexts));
+    // Activating a previously accepted context must still work at the limit.
+    let target = call(json!({"method": "Target.createTarget", "params": {
+        "browserContextId": contexts[1], "url": "about:blank"
+    }}));
+    assert!(target["result"]["targetId"].is_string(), "{target}");
+    assert_eq!(call(evaluate)["result"]["result"]["value"], 2);
+
+    let disposed = call(json!({"method": "Target.disposeBrowserContext", "params": {
+        "browserContextId": contexts.last().unwrap()
+    }}));
+    assert_eq!(disposed["result"], json!({}), "{disposed}");
+    let retry = call(create);
+    assert!(retry["result"]["browserContextId"].is_string(), "{retry}");
+    assert_eq!(
+        call(json!({"method": "Browser.close"}))["result"],
+        json!({})
+    );
+    assert!(child.wait().success());
 }
 
 #[test]

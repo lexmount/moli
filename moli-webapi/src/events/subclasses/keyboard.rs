@@ -173,13 +173,14 @@ struct LegacyKeyboardEventInitDeclaration<'scope> {
 
 pub fn keyboard_event_init_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<InitKeyboardEventArgs>(scope, &args) else {
         return;
     };
-    let event = event_backing(scope, args.this());
+    let event = event_backing(scope, instance.target());
     if !reinitialize_event_object(
         scope,
         event,

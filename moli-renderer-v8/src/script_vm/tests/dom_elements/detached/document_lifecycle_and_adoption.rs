@@ -542,26 +542,14 @@ fn detached_document_all_declared_members_ignore_public_data_spoofing() {
               doc.body.appendChild(div);
               const all = doc.all;
               const summarize = name => {
-                const descriptor = Object.getOwnPropertyDescriptor(all, name);
+                const descriptor = Object.getOwnPropertyDescriptor(HTMLAllCollection.prototype, name);
                 return [
-                  !!descriptor,
-                  descriptor && descriptor.enumerable,
-                  descriptor && descriptor.configurable,
-                  descriptor && descriptor.writable,
-                  descriptor && typeof descriptor.value
-                ].join(":");
-              };
-              const summarizePrototype = name => {
-                const descriptor = Object.getOwnPropertyDescriptor(
-                  HTMLAllCollection.prototype,
-                  name
-                );
-                return [
-                  !!descriptor,
-                  descriptor && descriptor.enumerable,
-                  descriptor && descriptor.configurable,
-                  descriptor && descriptor.writable,
-                  descriptor && typeof descriptor.value
+                  Object.hasOwn(all, name),
+                  descriptor.enumerable,
+                  descriptor.configurable,
+                  name === "length"
+                    ? typeof descriptor.get === "function" && descriptor.set === undefined
+                    : descriptor.writable && typeof descriptor.value === "function"
                 ].join(":");
               };
               const beforeNames = Object.getOwnPropertyNames(all).includes("data");
@@ -573,8 +561,7 @@ fn detached_document_all_declared_members_ignore_public_data_spoofing() {
                 summarize("length"),
                 summarize("item"),
                 summarize("namedItem"),
-                summarizePrototype(Symbol.iterator),
-                Object.prototype.hasOwnProperty.call(all, Symbol.iterator),
+                summarize(Symbol.iterator),
                 beforeNames,
                 Object.prototype.hasOwnProperty.call(all, "data"),
                 all.data && Array.isArray(all.data.items),
@@ -590,7 +577,7 @@ fn detached_document_all_declared_members_ignore_public_data_spoofing() {
 
     assert_eq!(
         result,
-        "true:false:true:false:number|true:false:true:true:function|true:false:true:true:function|true:false:true:true:function|false|false|true|true|true|true|true|function"
+        "false:true:true:true|false:true:true:true|false:true:true:true|false:false:true:true|false|true|true|true|true|true|function"
     );
 }
 

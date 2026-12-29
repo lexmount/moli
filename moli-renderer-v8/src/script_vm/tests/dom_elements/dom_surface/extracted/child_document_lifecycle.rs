@@ -2138,7 +2138,7 @@ async fn child_document_open_in_dom_content_loaded_yields_to_timer() {
     );
 }
 #[tokio::test]
-async fn child_document_close_without_defer_queues_replacement_domcontentloaded() {
+async fn child_document_close_without_defer_dispatches_replacement_domcontentloaded_inline() {
     let mut vm = new_storage_test_vm("https://child-document-close-dcl.test/");
 
     vm.eval(
@@ -2194,20 +2194,14 @@ async fn child_document_close_without_defer_queues_replacement_domcontentloaded(
     assert_eq!(
         vm.eval("globalThis.__childCloseLifecycleEvents.join('|')")
             .expect("child document.close return trace should evaluate"),
-        "after-close",
-        "replacement DOMContentLoaded must not dispatch inline from document.close"
+        "replacement-dcl|after-close",
+        "the replacement finishes on the close stack before the original DCL handler resumes"
     );
-
-    expect_child_frame_task_source_after_realm_prerequisite(
-        &mut vm,
-        ChildFrameSemanticTurnKind::DocumentLifecycle,
-        "replacement DOMContentLoaded should remain a later lifecycle source turn",
-    )
-    .await;
+    vm.drain_pending_child_frame_work_for_test();
     assert_eq!(
         vm.eval("globalThis.__childCloseLifecycleEvents.join('|')")
-            .expect("replacement DCL trace should evaluate"),
-        "after-close|replacement-dcl"
+            .unwrap(),
+        "replacement-dcl|after-close"
     );
 }
 #[test]

@@ -82,7 +82,7 @@ pub(crate) use graph::{
 };
 use graph_fetch_store::NativeModuleGraphFetchStore;
 pub(crate) use host_callbacks::{
-    dynamic_import_callback, dynamic_import_with_phase_callback,
+    dynamic_import_callback, dynamic_import_with_phase_callback, enqueue_cached_import,
     initialize_import_meta_object_callback,
 };
 pub(crate) use wasm_synthetic::{

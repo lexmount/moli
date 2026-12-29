@@ -170,6 +170,36 @@ fn content_visibility_auto_state_change_snapshots_inherited_event_init_and_skipp
 }
 
 #[test]
+fn text_encoder_results_belong_to_the_encoder_and_keep_partial_write_counts() {
+    let mut vm = new_parsed_test_vm(
+        "https://textencoder-result-realm.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  for (const [owner, caller] of [[window,w], [w,window]]) {
+    const encoder = new owner.TextEncoder();
+    const proto = caller.TextEncoder.prototype;
+    const bytes = proto.encode.call(encoder, 'aé');
+    if (!(bytes instanceof owner.Uint8Array) || bytes.join() !== '97,195,169') return 'bytes';
+    const dest = new caller.Uint8Array(3);
+    const result = proto.encodeInto.call(encoder, 'é😀', dest);
+    if (Object.getPrototypeOf(result) !== owner.Object.prototype) return 'record';
+    if (result.read !== 1 || result.written !== 2 || dest.join() !== '195,169,0') return 'write';
+    try { proto.encode.call(encoder, Symbol()); return 'symbol'; } catch (e) { if (!(e instanceof caller.TypeError)) throw e; }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("allocate encoder results in the TextEncoder realm");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn webidl_attribute_setters_preserve_undefined_and_replaceable_semantics() {
     let mut vm = new_storage_test_vm("https://webidl-attribute-setters.test/");
 
@@ -1926,6 +1956,32 @@ fn notification_declared_surface_uses_private_slots_and_methods() {
 }
 
 #[test]
+fn notification_static_attributes_are_enumerable_configurable_getters() {
+    let mut vm = new_parsed_test_vm(
+        "https://notification-static-readonly.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const keys = Object.keys(Notification);
+  for (const k of ['permission', 'maxActions']) {
+    const d = Object.getOwnPropertyDescriptor(Notification, k);
+    if (!keys.includes(k) || !d.configurable || !d.enumerable || d.set || typeof d.get !== 'function') return k;
+    if (d.get.call(null) !== Notification[k] || Reflect.set(Notification, k, 4)) return 'static read';
+    if (k in Notification.prototype) return 'prototype';
+  }
+  if (!Number.isInteger(Notification.maxActions) || Notification.maxActions < 0) return 'limit';
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose permission and maxActions as readonly static attributes");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn dom_matrix_window_operations_use_webidl_descriptors() {
     let mut vm = new_storage_test_vm("https://dommatrix-operation-descriptors.test/");
 
@@ -1963,6 +2019,34 @@ fn dom_matrix_window_operations_use_webidl_descriptors() {
 }
 
 #[test]
+fn notification_close_is_a_shared_operation_with_cross_realm_brand_checks() {
+    let mut vm = new_parsed_test_vm(
+        "https://notification-close-operation.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const a = new Notification('a');
+  const b = new Notification('b');
+  const proto = Notification.prototype;
+  const d = Object.getOwnPropertyDescriptor(proto, 'close');
+  if (!d || !d.enumerable || !d.configurable || !d.writable || d.value.length) return 'descriptor';
+  if (Object.hasOwn(a, 'close') || a.close !== b.close || a.close !== d.value) return 'shared';
+  if (a.close() !== undefined || a.close() !== undefined) return 'nonpersistent';
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  if (w.Notification.prototype.close.call(b) !== undefined) return 'borrowed';
+  try { d.value.call(Object.create(proto)); return 'brand'; }
+  catch (e) { return e instanceof TypeError ? 'ok' : 'exception'; }
+})()
+"##,
+        )
+        .expect("share close through the Notification prototype");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn dom_point_from_point_has_a_webidl_operation_descriptor() {
     let mut vm = new_storage_test_vm("https://geometry-descriptors.test/");
     assert_eq!(
@@ -1977,6 +2061,28 @@ fn dom_point_from_point_has_a_webidl_operation_descriptor() {
         .unwrap(),
         "function|true|true|true|0|12|34"
     );
+}
+
+#[test]
+fn gamepad_actuator_type_is_branded_and_effect_parameters_count_toward_length() {
+    let mut vm = new_parsed_test_vm("https://gamepad-haptic-type.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const p = GamepadHapticActuator.prototype;
+  const d = Object.getOwnPropertyDescriptor(p, 'type');
+  if (!d || !d.enumerable || !d.configurable || d.set || d.get.length !== 0) return 'type';
+  if (p.playEffect.length !== 2 || p.reset.length !== 0) return 'arity';
+  for (const value of [{}, p, Object.create(p)]) {
+    try { d.get.call(value); return 'brand'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose actuator type and both playEffect parameters");
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -2014,6 +2120,34 @@ fn content_visibility_and_scroll_snap_handlers_share_global_event_dispatch() {
 "##,
         )
         .expect("register content visibility and scroll snap handlers");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn navigation_navigate_exposes_one_required_url_and_validates_before_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://navigation-navigate-optional-options.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  for (const w of [window, child]) {
+    const d = Object.getOwnPropertyDescriptor(w.Navigation.prototype, 'navigate');
+    if (d.value.length !== 1 || !d.enumerable || !d.writable || !d.configurable) return 'descriptor';
+    let reads = 0;
+    const url = {toString() { ++reads; return '#new'; }};
+    try { d.value.call({}, url); return 'receiver'; } catch (e) { if (!(e instanceof w.TypeError)) throw e; }
+    try { d.value.call(w.navigation); return 'missing'; } catch (e) { if (!(e instanceof w.TypeError)) throw e; }
+    if (reads) return 'conversion';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("count only the URL as required by navigate");
     assert_eq!(result, "ok");
 }
 

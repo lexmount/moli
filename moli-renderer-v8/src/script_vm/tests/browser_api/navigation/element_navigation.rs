@@ -1137,9 +1137,11 @@ async fn javascript_form_actions_execute_without_serializing_the_entry_list() {
                     ++formDataEvents; event.formData.append('event', 'ignored');
                 }};
                 document.body.append(form); form.submit();
+                globalThis.afterSubmit = formResult;
             "#
             ))
             .unwrap();
+            assert_eq!(vm.eval("String(afterSubmit)").unwrap(), "null");
             advance_page_task_executor_until_eval_equals(
                 &mut vm,
                 &loader,
@@ -1403,5 +1405,26 @@ async fn navigation_event_constructors_convert_webidl_dictionaries_before_initia
         );
         assert_eq!(result["checks"], 146, "{target}: {result}");
         assert_eq!(server.finish_targets().await.len(), 1);
+    }
+}
+
+#[test]
+fn element_window_features_reflect_the_content_attribute() {
+    for (tag, features) in [("a", "split"), ("area", "popup"), ("form", "split, popup")] {
+        let mut vm = new_storage_test_vm("https://target-features.test/source");
+        vm.eval(&format!(
+            r#"
+            const html = document.createElement('html');
+            const head = document.createElement('head'), body = document.createElement('body');
+            html.append(head, body); document.append(html);
+            const el = document.createElement({tag:?});
+            if (el.windowFeatures !== '') throw new Error('missing reflection');
+            el.setAttribute('windowfeatures', 'popup');
+            if (el.windowFeatures !== 'popup') throw new Error('stale getter');
+            el.windowFeatures = {features:?};
+            if (el.getAttribute('windowfeatures') !== {features:?}) throw new Error('stale setter');
+            "#,
+        ))
+        .unwrap();
     }
 }

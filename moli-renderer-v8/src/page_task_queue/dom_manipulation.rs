@@ -65,7 +65,8 @@ use crate::runtime::RendererDocumentToken;
 pub(crate) enum RendererPageDomManipulationOwner {
     CheckDocumentCompletion(RendererPageMainDocumentTaskOwner),
     BroadcastChannel(RendererPageBroadcastChannelDeliveryOwner),
-    PromiseRejection(RendererPagePromiseRejectionOwner),
+    PromiseRejection(RendererPageWindowDocumentTaskOwner),
+    CrashReportInitialization(RendererPageWindowDocumentTaskOwner),
     StorageEvent(RendererPageStorageEventDeliveryOwner),
     HashChange(RendererPageHashChangeDeliveryOwner),
     ElementToggle(RendererPageElementToggleEventOwner),
@@ -86,6 +87,7 @@ pub(crate) enum RendererPageDomManipulationTask {
     CheckDocumentCompletion(RendererPageMainDocumentTaskOwner),
     BroadcastChannel(RendererPageBroadcastChannelDeliveryTask),
     PromiseRejection(RendererPagePromiseRejectionTask),
+    CrashReportInitialization(RendererPageWindowDocumentTaskOwner),
     StorageEvent(RendererPageStorageEventDeliveryTask),
     HashChange(RendererPageHashChangeDeliveryTask),
     ElementToggle(RendererPageElementToggleEventTask),
@@ -119,6 +121,9 @@ impl RendererPageDomManipulationTask {
             }
             Self::PromiseRejection(task) => {
                 RendererPageDomManipulationOwner::PromiseRejection(task.owner)
+            }
+            Self::CrashReportInitialization(owner) => {
+                RendererPageDomManipulationOwner::CrashReportInitialization(*owner)
             }
             Self::StorageEvent(task) => {
                 RendererPageDomManipulationOwner::StorageEvent(task.owner())
@@ -170,7 +175,7 @@ pub(crate) struct RendererPageSvgUseEvent {
 
 /// A notification follows its Window realm across in-place document resets.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct RendererPagePromiseRejectionOwner {
+pub(crate) struct RendererPageWindowDocumentTaskOwner {
     pub(crate) root_document: RendererDocumentToken,
     pub(crate) execution_context: WindowExecutionContextIdentity,
 }
@@ -183,7 +188,7 @@ slotmap::new_key_type! {
 /// crosses the shared task route.
 #[derive(Debug)]
 pub(crate) struct RendererPagePromiseRejectionTask {
-    pub(crate) owner: RendererPagePromiseRejectionOwner,
+    pub(crate) owner: RendererPageWindowDocumentTaskOwner,
     pub(crate) id: RendererPagePromiseRejectionTaskId,
 }
 
@@ -204,6 +209,7 @@ pub(crate) enum PageDomManipulationTurnAction {
     CheckedDocumentCompletion,
     BroadcastChannel(super::PageBroadcastChannelDeliveryTurnAction),
     PromiseRejection(PagePromiseRejectionTurnAction),
+    CrashReportInitialization { settled: bool },
     StorageEvent(super::PageStorageEventDeliveryTurnAction),
     HashChange(super::PageHashChangeDeliveryTurnAction),
     ElementToggle(super::PageElementToggleEventTurnAction),
@@ -312,6 +318,19 @@ impl RendererPageDomManipulationSender {
             })
     }
 
+    pub(crate) fn send_crash_report_initialization(
+        &self,
+        identity: WindowExecutionContextIdentity,
+    ) -> Result<(), RendererPageDomManipulationRouteClosed> {
+        self.route
+            .send(RendererPageDomManipulationTask::CrashReportInitialization(
+                RendererPageWindowDocumentTaskOwner {
+                    root_document: self.root_document,
+                    execution_context: identity,
+                },
+            ))
+    }
+
     pub(crate) fn send_promise_rejection(
         &self,
         execution_context: WindowExecutionContextIdentity,
@@ -320,7 +339,7 @@ impl RendererPageDomManipulationSender {
         self.route
             .send(RendererPageDomManipulationTask::PromiseRejection(
                 RendererPagePromiseRejectionTask {
-                    owner: RendererPagePromiseRejectionOwner {
+                    owner: RendererPageWindowDocumentTaskOwner {
                         root_document: self.root_document,
                         execution_context,
                     },

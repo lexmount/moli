@@ -826,15 +826,7 @@ impl PageVm {
             }
 
             let engine = QueryEngine;
-            let result = if root == dom_host.dom().document_node_id() {
-                if multiple {
-                    engine.query_selector_all_host(dom_host, selector)
-                } else {
-                    engine
-                        .query_selector_host(dom_host, selector)
-                        .map(|node_id| node_id.into_iter().collect())
-                }
-            } else if multiple {
+            let result = if multiple {
                 engine.query_selector_all_in_host(dom_host, root, selector)
             } else {
                 engine

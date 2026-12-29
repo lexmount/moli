@@ -83,7 +83,7 @@ pub(crate) fn finish_layout_pass<N, S, F>(
     reason: LayoutFlushReason,
     started: Instant,
     paint_capture: Option<PaintCaptureRequest>,
-    paint_cull_rect: Option<LayoutRect>,
+    frame_paint: Option<crate::EmbeddedFramePaintRequest>,
     retain_scroll_projection: bool,
     retain_screen_paint: bool,
     retain_published_paint: bool,
@@ -211,19 +211,12 @@ where
             });
         let paint_projection =
             PaintProjection::from_layout_pass(&projection, &css_images, &live_images, inline_svg);
-        let mut paint_frame = |id, cull_rect| {
+        let mut paint_frame = |id, paint| {
             let Some((source, child_viewport)) = embedded_viewports.remove(&id) else {
                 return Ok(None);
             };
             let started = Instant::now();
-            let child = frames.render_embedded_frame(
-                source,
-                child_viewport,
-                Some(crate::EmbeddedFramePaintRequest {
-                    include_backgrounds: capture.include_backgrounds,
-                    cull_rect,
-                }),
-            )?;
+            let child = frames.render_embedded_frame(source, child_viewport, Some(paint))?;
             embedded_frame_elapsed += started.elapsed();
             let mut child = child;
             let paint = child.as_mut().and_then(|child| child.paint.take());
@@ -236,7 +229,7 @@ where
             content_size,
             (reason == LayoutFlushReason::Print)
                 .then(|| crate::paint::LinkProjection::new(&paint_projection, source)),
-            paint_cull_rect,
+            frame_paint,
             &mut paint_frame,
         )?;
         paint_projection_metrics = output.metrics;
@@ -625,15 +618,14 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         &self,
         tree: &FrozenLayoutTree<N>,
         request: PaintCaptureRequest,
-        cull_rect: Option<LayoutRect>,
+        frame_paint: Option<crate::EmbeddedFramePaintRequest>,
         css_images: &dyn Fn(N, &str) -> crate::LayoutCssImageState,
         live_replaced_images: &crate::source::LiveReplacedImageLookup<'_, N>,
         svg_input_lookup: &crate::SvgLayoutLookup<'_, N>,
         svg_image_lookup: &crate::InlineSvgImageLookup<'_, N>,
         paint_embedded_frame: &mut dyn FnMut(
             &crate::FrozenEmbeddedFrame<N>,
-            PaintCaptureRequest,
-            Option<LayoutRect>,
+            crate::EmbeddedFramePaintRequest,
         ) -> Result<Option<PaintSnapshot>, LayoutError>,
     ) -> Result<PaintSnapshot, LayoutError> {
         let paint = self
@@ -688,16 +680,11 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             }
             frames.insert(world.boxes.id_at(frame.parent_box.index()), frame);
         }
-        let child_request = PaintCaptureRequest {
-            include_backgrounds: request.include_backgrounds,
-            base_background_color: crate::PaintColor::TRANSPARENT,
-            ..PaintCaptureRequest::viewport()
-        };
-        let mut paint_frame = |id, child_cull_rect| {
+        let mut paint_frame = |id, paint| {
             let Some(frame) = frames.remove(&id) else {
                 return Ok(None);
             };
-            paint_embedded_frame(frame, child_request, child_cull_rect)
+            paint_embedded_frame(frame, paint)
         };
 
         let capture = request.resolve(tree.viewport, tree.viewport_scroll, tree.content_size)?;
@@ -706,7 +693,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             capture,
             tree.content_size,
             None,
-            cull_rect,
+            frame_paint,
             &mut paint_frame,
         )?;
         paint.retain_svg_layouts(request, &output.snapshot);
@@ -1050,6 +1037,7 @@ where
             hit_source,
             pseudo: layout_box.pseudo,
             css_sizing,
+            positioned_insets: layout_box.positioned_insets(),
             is_event_layer: world.has_event_layer(box_id),
             svg_layout: None,
             resolved_grid_tracks,
@@ -1316,8 +1304,7 @@ where
         };
         let box_id = self.world.boxes.id_at(index);
         let content_origin = self.world.inline_content_origin(box_id);
-        let form_content =
-            layout_box.anonymous_reason == Some(LayoutAnonymousReason::FormControlContent);
+        let form_content = layout_box.is_form_control_content();
         let password_offsets = form_content
             .then_some(layout_box.owner)
             .flatten()
@@ -1363,9 +1350,20 @@ where
             self.register_box_fragment(index, fragment);
         }
         let inline_start = self.fragments.len();
+        let coordinates = context.fragments.coordinates;
+        let basis = (!context.fragments.boxes.is_empty()).then(|| {
+            coordinates.inline_size(crate::overflow::query_content_box_size(self.world, box_id))
+        });
         for inline in &context.fragments.boxes {
             let target = self.world.boxes.index_of(inline.box_id);
-            let box_model = inline_fragment_box_model(self.world, index, inline);
+            let box_model = inline
+                .geometry(
+                    &self.world.boxes[inline.box_id].style,
+                    content_origin,
+                    basis,
+                    coordinates,
+                )
+                .model;
             self.inline_box_models.push(box_model);
             let inline_box_model = NonZeroU32::new(
                 u32::try_from(self.inline_box_models.len())
@@ -1387,7 +1385,7 @@ where
             });
             self.register_box_fragment(target, fragment);
         }
-        for text in context.fragments.text.iter(&context.source_map) {
+        for text in context.fragments.text_fragments(&context.source_map) {
             let target = self.world.boxes.index_of(text.box_id);
             let fragment = self.push_fragment(LayoutFragment {
                 id: LayoutFragmentId::from_index(0),
@@ -1397,6 +1395,7 @@ where
                     source_utf16_range: value_offset(text.source_utf16_range.start)
                         ..value_offset(text.source_utf16_range.end),
                     rtl: text.rtl,
+                    vertical: coordinates.is_vertical(),
                 },
                 rect: offset_rect(text.rect, content_origin),
                 inline_box_model: None,
@@ -1553,8 +1552,10 @@ where
                             .clone();
                         let text_fragments =
                             &self.fragments[range][context.fragments.boxes.len()..];
-                        for (index, text) in
-                            context.fragments.text.iter(&context.source_map).enumerate()
+                        for (index, text) in context
+                            .fragments
+                            .text_fragments(&context.source_map)
+                            .enumerate()
                         {
                             lines[text.line_index]
                                 .1
@@ -1602,10 +1603,9 @@ where
         }
     }
 
-    /// A scroller that owns a stacking context paints its controls inside
-    /// that context after the outlines. Other controls follow clipped content
-    /// and local paint group ends. Deferred outlines can paint after unrelated
-    /// stacking contexts.
+    /// A scroller that owns a stacking context paints its controls at the end
+    /// of that context. Other controls follow clipped content and local paint
+    /// group ends.
     fn place_scrollbar_events(&mut self, root_end: usize) {
         let root = self.world.root;
         let root_owner = self.world.output_id(root);
@@ -1613,12 +1613,12 @@ where
         if self.scrollbar_controls.is_empty() {
             return;
         }
-        let root_outline = root_end - 2;
-        debug_assert_eq!(events[root_outline], PaintOrderEvent::BoxOutline(root));
+        let root_pop = root_end - 1;
+        debug_assert_eq!(events[root_pop], PaintOrderEvent::PopStackingContext(root));
         if self.scrollbar_controls.len() == 1 && self.scrollbar_controls[0].owner == root_owner {
             self.paint_metadata
                 .events
-                .insert(root_outline, PaintOrderEvent::Scrollbar(root));
+                .insert(root_pop, PaintOrderEvent::Scrollbar(root));
             return;
         }
 
@@ -1676,7 +1676,7 @@ where
                 let owner = control.owner.index();
                 let content_clip = self.paint_metadata.boxes[owner].content_clip?.index();
                 let before = if control.owner == root_owner {
-                    root_outline
+                    root_pop
                 } else if let Some(end) = context_ends[slot] {
                     end
                 } else {
@@ -1972,24 +1972,6 @@ where
         tree.scroll_projection = scroll_projection;
         tree
     }
-}
-
-fn inline_fragment_box_model<N>(
-    world: &LayoutWorld<N>,
-    owner_index: usize,
-    fragment: &crate::inline::InlineBoxFragment,
-) -> LayoutFragmentBoxModel
-where
-    N: Copy + Debug + Eq + Hash,
-{
-    let owner = world.boxes.id_at(owner_index);
-    let content_origin = world.inline_content_origin(owner);
-    let containing_width = crate::overflow::query_content_box_size(world, owner).width;
-    fragment.box_model(
-        &world.boxes[fragment.box_id].style,
-        content_origin,
-        Some(containing_width),
-    )
 }
 
 #[cfg(test)]

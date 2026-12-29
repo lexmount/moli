@@ -409,14 +409,12 @@ fn emit_context<N>(
     for context in stacking.negative {
         emit_context(world, context.id, sequence, inline, events);
     }
-    let outlines = std::mem::take(&mut flow.outlines);
     emit_flow(world, flow, sequence, inline, events);
+    events.push(PaintOrderEvent::BoxOutline(root));
     emit_entries(world, stacking.positioned, sequence, inline, events);
     for context in stacking.positive {
         emit_context(world, context.id, sequence, inline, events);
     }
-    events.extend(outlines.into_iter().map(PaintOrderEvent::BoxOutline));
-    events.push(PaintOrderEvent::BoxOutline(root));
     events.push(PaintOrderEvent::PopStackingContext(root));
 }
 
@@ -435,9 +433,9 @@ pub(crate) fn role<N: Copy + Debug + Eq + Hash>(world: &LayoutWorld<N>, id: Layo
     let item = is_flex_or_grid_item(world, id);
     if b.style.is_in_top_layer() {
         Role::TopLayer
-    } else if b.creates_stacking_context(false, item) {
-        Role::Context(b.style.explicit_z_index().unwrap_or(0))
-    } else if b.style.position() != LayoutPosition::Static {
+    } else if let Some(level) = b.stacking_context_level(false, item) {
+        Role::Context(level)
+    } else if b.style.position().is_positioned() {
         Role::Positioned
     } else if b.style.is_floated() && !item {
         Role::Float

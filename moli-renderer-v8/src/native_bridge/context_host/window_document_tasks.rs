@@ -115,12 +115,28 @@ impl PageScriptHost {
         Some(WindowDocumentTaskTarget::new(owner, dispatch_scope))
     }
 
+    pub(crate) fn window_document_target_is_current(
+        &self,
+        target: WindowDocumentTaskTarget,
+    ) -> bool {
+        self.current_window_document_task_target_for_dispatch_scope(target.dispatch_scope())
+            == Some(target)
+    }
+
+    pub(crate) fn window_document_owner_is_current_for_dispatch_scope(
+        &self,
+        owner: WindowDocumentOwner,
+        dispatch_scope: OwnerDispatchScope,
+    ) -> bool {
+        self.window_document_target_is_current(WindowDocumentTaskTarget::new(owner, dispatch_scope))
+    }
+
     pub(crate) fn input_document_for_owner(
         &self,
         owner: WindowDocumentTaskTarget,
     ) -> Option<DomHandle> {
         let scope = owner.dispatch_scope();
-        if self.current_window_document_task_target_for_dispatch_scope(scope) != Some(owner) {
+        if !self.window_document_target_is_current(owner) {
             return None;
         }
         self.window_document_handle_for_dispatch_scope(scope)

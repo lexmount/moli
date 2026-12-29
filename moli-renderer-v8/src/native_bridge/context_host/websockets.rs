@@ -8,6 +8,7 @@ use url::Url;
 pub(super) struct WebSocketConnectionState {
     pub(super) owner: super::WindowExecutionContextBinding,
     pub(super) resource_loader: Option<crate::network::context::DocumentResourceLoader>,
+    pub(super) cookie_context: moli_cookie_jar::NetworkCookieRequestContext,
     pub(super) wrapper: v8::Global<v8::Object>,
     pub(super) connection: Option<WebSocketConnectionHandle>,
     pub(super) url: Url,

@@ -138,6 +138,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     CSPViolationReportBody: ReportBody;
     PermissionsPolicyViolationReportBody: ReportBody;
     ReportingObserver;
+    CrashReportContext;
     SpeechSynthesisErrorEvent: SpeechSynthesisEvent;
     SpeechSynthesisEvent: Event;
     WebTransport;
@@ -195,6 +196,8 @@ moli_webapi_declare::declare_web_api_catalog! {
     BroadcastChannel: EventTarget;
     ByteLengthQueuingStrategy;
     CDATASection: Text;
+    CSSColor: CSSColorValue;
+    CSSColorValue: CSSStyleValue;
 
     CSSConditionRule: CSSGroupingRule;
     CSSContainerRule: CSSConditionRule;
@@ -206,21 +209,28 @@ moli_webapi_declare::declare_web_api_catalog! {
     CSSFontFeatureValuesRule: CSSRule;
     CSSFontPaletteValuesRule: CSSRule;
     CSSGroupingRule: CSSRule;
+    CSSHSL: CSSColorValue;
+    CSSHWB: CSSColorValue;
     CSSImportRule: CSSRule;
     CSSKeyframeRule: CSSRule;
     CSSKeyframesRule: CSSRule;
     CSSKeywordValue: CSSStyleValue;
+    CSSLab: CSSColorValue;
     CSSLayerBlockRule: CSSGroupingRule;
     CSSLayerStatementRule: CSSRule;
+    CSSLCH: CSSColorValue;
     CSSMarginRule: CSSRule;
     CSSMediaRule: CSSConditionRule;
     CSSCustomMediaRule: CSSRule;
     CSSNamespaceRule: CSSRule;
     CSSNestedDeclarations: CSSRule;
     CSSNumericValue: CSSStyleValue;
+    CSSOKLab: CSSColorValue;
+    CSSOKLCH: CSSColorValue;
     CSSPageDescriptors: CSSStyleDeclaration;
     CSSPageRule: CSSGroupingRule;
     CSSPropertyRule: CSSRule;
+    CSSRGB: CSSColorValue;
     CSSRule;
     CSSRuleList;
     CSSScopeRule: CSSGroupingRule;
@@ -404,6 +414,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     HTMLMapElement: HTMLElement;
     HTMLMarqueeElement: HTMLElement;
     HTMLMediaElement: HTMLElement;
+    HTMLMenuBarElement: HTMLElement;
     HTMLMenuElement: HTMLElement;
     HTMLMenuListElement: HTMLElement;
     HTMLMetaElement: HTMLElement;
@@ -428,6 +439,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     HTMLSourceElement: HTMLElement;
     HTMLSpanElement: HTMLElement;
     HTMLStyleElement: HTMLElement;
+    HTMLSubMenuElement: HTMLElement;
     HTMLTableCaptionElement: HTMLElement;
     HTMLTableCellElement: HTMLElement;
     HTMLTableColElement: HTMLElement;
@@ -599,6 +611,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     RTCSessionDescription;
 
     RadioNodeList: NodeList;
+    OpaqueRange: AbstractRange;
     Range: AbstractRange;
     ReadableByteStreamController;
     ReadableStream;
@@ -785,6 +798,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     ViewTransition;
     ViewTransitionTypeSet;
     ViewTransitionTypeSetIterator = "ViewTransitionTypeSet Iterator";
+    Viewport;
     VisualViewport: EventTarget;
     WEBGLDebugRendererInfo = "WEBGL_debug_renderer_info";
     WEBGLLoseContext = "WEBGL_lose_context";
@@ -853,9 +867,12 @@ fn catalog_ranges_match_declared_inheritance_for_every_receiver_pair() {
     let context = v8::Context::new(scope, Default::default());
     let scope = &mut v8::ContextScope::new(scope, context);
     CATALOG.install(scope, []).unwrap();
-    for actual in CATALOG.interfaces() {
-        let object = v8::Object::new(scope);
+    for (id, actual) in CATALOG.interfaces().enumerate() {
+        let object = moli_webapi_declare::web_api_object(scope);
         actual.initialize(scope, object).unwrap();
+        let field = object.get_internal_field(scope, 0).unwrap();
+        let stored = v8::Local::<v8::Uint32>::try_from(field).unwrap().value();
+        assert_eq!(stored as usize, id, "type field for {}", actual.name());
         let receiver = moli_webapi_declare::WebApiInstance::from_object(scope, object).unwrap();
         assert_eq!(receiver.ty().name(), actual.name());
         let parents = std::iter::successors(Some(actual), |d| d.parent_name().and_then(descriptor))

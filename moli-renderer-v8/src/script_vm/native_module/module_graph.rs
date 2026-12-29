@@ -490,6 +490,18 @@ impl ScriptVm {
                 let try_catch = pin!(v8::TryCatch::new(scope));
                 let mut scope = try_catch.init();
 
+                // A module script has no currentScript. Enter the counter only
+                // for evaluation, after any suspended graph fetches have resumed.
+                let _ignore_writes = if owner == NativeModuleEvaluationOwner::Script {
+                    let host = self._context_host.borrow();
+                    host.current_window_document_task_target(&mut scope)
+                        .and_then(|target| {
+                            host.window_document_handle_for_dispatch_scope(target.dispatch_scope())
+                        })
+                        .map(|document| host.ignore_destructive_writes(document))
+                } else {
+                    None
+                };
                 let root_module = v8::Local::new(&scope, root_module);
                 let Some(value) = crate::script_execution::evaluate_module(&mut scope, root_module)
                 else {

@@ -4,15 +4,11 @@ use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiObject;
 
 #[derive(Default, WebApiObject)]
-#[webapi(prototype = "Object", interface = web_api_interfaces::IDBRequest)]
-struct IdbRequestObjectDeclaration {
+#[webapi(fragment)]
+struct RequestFields {
     #[webapi(slot = SIMPLE_EVENT_TARGET_LISTENERS_SLOT, init = "null_object")]
     event_listeners: (),
 }
-
-#[derive(Default, WebApiObject)]
-#[webapi(prototype = "Object", interface = web_api_interfaces::IDBOpenDBRequest)]
-struct IdbOpenRequestObjectDeclaration {}
 
 pub(in crate::context_bootstrap::indexed_db) fn create_request_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -106,25 +102,19 @@ fn create_request_object_in_current_context<'s>(
     let transaction_value = transaction
         .map(Into::into)
         .unwrap_or_else(|| v8::null(scope).into());
-    let request = IdbRequestObjectDeclaration::default().bind(scope).ok()?;
-    if is_open {
-        IdbOpenRequestObjectDeclaration::default()
-            .initialize(scope, request)
-            .ok()?;
-    }
-    let prototype = if is_open {
-        global_constructor_prototype(scope, "IDBOpenDBRequest")?
+    let (interface, kind) = if is_open {
+        (
+            web_api_interfaces::IDBOpenDBRequest::DESCRIPTOR,
+            IndexedDbWrapperKind::OpenRequest,
+        )
     } else {
-        global_constructor_prototype(scope, "IDBRequest")?
+        (
+            web_api_interfaces::IDBRequest::DESCRIPTOR,
+            IndexedDbWrapperKind::Request,
+        )
     };
-    request
-        .set_prototype(scope, prototype.into())?
-        .then_some(())?;
-    let kind = if is_open {
-        IndexedDbWrapperKind::OpenRequest
-    } else {
-        IndexedDbWrapperKind::Request
-    };
+    let request = interface.new_instance(scope).ok()?;
+    RequestFields::default().initialize(scope, request).ok()?;
     register_indexed_db_wrapper_with_owner(scope, request, kind, owner, storage_scope);
     register_indexed_db_request_lifecycle(scope, request, source, transaction_value);
     Some(request)

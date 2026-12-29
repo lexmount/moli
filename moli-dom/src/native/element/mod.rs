@@ -14,7 +14,7 @@ pub use interface_names::{
     html_element_interface_name, is_mathml_namespace, mathml_element_interface_name,
     svg_element_interface_name,
 };
-pub use svg::{SvgElementRef, SvgGeometryRef};
+pub use svg::{SvgBaseValueWrite, SvgElementRef, SvgGeometryRef};
 
 use super::inline_style::CssomStyleAttribute;
 use attribute::{html_aware_text_content, split_class_names};
@@ -86,18 +86,39 @@ fn is_element_reference_attribute(name: &str) -> bool {
 pub struct Element {
     local_name: LocalName,
     namespace: Namespace,
-    prefix: Option<Prefix>,
     attributes: ThinVec<Attribute>,
     rare_data: ElementRareData,
 }
 
 impl Element {
     pub fn new_html(local_name: &str) -> Self {
-        Self::new(
-            local_name.to_ascii_lowercase(),
-            "http://www.w3.org/1999/xhtml".to_owned(),
+        Self::from_name(
+            LocalName::from(local_name).to_ascii_lowercase(),
+            html5ever::ns!(html),
             None,
+        )
+    }
+
+    pub(in crate::native) fn from_name(
+        local_name: LocalName,
+        namespace: Namespace,
+        prefix: Option<Prefix>,
+    ) -> Self {
+        Self::new_with_creation_source(
+            QualName::new(prefix, namespace, local_name),
             Vec::new(),
+            ElementCreationSource::Default,
+        )
+    }
+
+    /// Cloning and importing start with a fresh element of the same name.
+    /// Only the interned name is shared. The receiving document initializes
+    /// template contents and the clone algorithm applies the permitted state.
+    pub(in crate::native) fn clone_name_only(&self) -> Self {
+        Self::from_name(
+            self.local_name.clone(),
+            self.namespace.clone(),
+            self.rare_data.prefix().cloned(),
         )
     }
 
@@ -156,6 +177,7 @@ impl Element {
         let mut rare_data = ElementRareData::from_element_parts(
             &namespace,
             &local_name,
+            prefix,
             &attributes,
             custom_element_state,
         );
@@ -171,7 +193,6 @@ impl Element {
         Self {
             local_name,
             namespace,
-            prefix,
             attributes: attributes.into(),
             rare_data,
         }
@@ -194,7 +215,7 @@ impl Element {
     }
 
     pub fn prefix(&self) -> Option<&str> {
-        self.prefix.as_ref().map(AsRef::as_ref)
+        self.rare_data.prefix().map(AsRef::as_ref)
     }
 
     pub(super) fn internals_element_references(&self, name: &str) -> Option<&[NativeNodeId]> {
@@ -249,10 +270,10 @@ impl Element {
     }
 
     pub fn set_prefix(&mut self, prefix: Option<String>) -> bool {
-        if self.prefix.as_deref() == prefix.as_deref() {
+        if self.prefix() == prefix.as_deref() {
             return false;
         }
-        self.prefix = prefix.map(Prefix::from);
+        self.rare_data.set_prefix(prefix.map(Prefix::from));
         true
     }
 
@@ -276,6 +297,25 @@ impl Element {
         self.attributes.iter().find(|attribute| {
             attribute.namespace() == namespace && attribute.local_name() == local_name
         })
+    }
+
+    pub(super) fn copy_attributes_from(&mut self, source: &Self) {
+        debug_assert!(self.attributes.is_empty());
+        for attribute in source.attributes() {
+            if attribute.namespace().is_empty() && attribute.local_name() == "style" {
+                // Cloning copies the raw value and the admitted declarations.
+                // Replaying setAttribute would check a later policy and lose
+                // the last accepted declarations after a rejected write.
+                self.attributes.push(attribute.clone());
+            } else {
+                let _ = self.set_attribute_ns(
+                    attribute.local_name().to_owned(),
+                    attribute.namespace().to_owned(),
+                    attribute.prefix().map(str::to_owned),
+                    attribute.value().to_owned(),
+                );
+            }
+        }
     }
 
     pub(super) fn set_cssom_style_attribute(&mut self, source: Box<CssomStyleAttribute>) {
@@ -384,6 +424,14 @@ impl Element {
         self.namespace() == "http://www.w3.org/1999/xhtml" && self.local_name() == local_name
     }
 
+    pub fn is_meta_csp_candidate(&self) -> bool {
+        self.namespace() == "http://www.w3.org/1999/xhtml"
+            && self.local_name().eq_ignore_ascii_case("meta")
+            && self
+                .attribute("http-equiv")
+                .is_some_and(|value| value.eq_ignore_ascii_case("content-security-policy"))
+    }
+
     /// The HTML draggable state, shared by the IDL getter and native input.
     pub fn is_draggable(&self) -> bool {
         if self.namespace() != "http://www.w3.org/1999/xhtml" {
@@ -453,12 +501,29 @@ impl Element {
         self.is_html_element("label")
     }
 
+    pub fn is_builtin_labelable(&self) -> bool {
+        if self.namespace() != "http://www.w3.org/1999/xhtml" {
+            return false;
+        }
+        match self.local_name() {
+            "button" | "meter" | "output" | "progress" | "select" | "textarea" => true,
+            "input" => self.input_type() != InputType::Hidden,
+            _ => false,
+        }
+    }
+
     pub fn is_html_textarea(&self) -> bool {
         self.is_html_element("textarea")
     }
 
     pub fn is_html_form(&self) -> bool {
         self.is_html_element("form")
+    }
+
+    pub(in crate::native) fn is_declarative_tool_form(&self) -> bool {
+        self.is_html_form()
+            && self.has_attribute("toolname")
+            && self.has_attribute("tooldescription")
     }
 
     pub fn is_html_audio(&self) -> bool {
@@ -1112,6 +1177,10 @@ impl Element {
         self.control_state().media_paused().unwrap_or(true)
     }
 
+    pub fn media_preserves_pitch(&self) -> bool {
+        self.control_state().media_preserves_pitch()
+    }
+
     pub fn media_audio_source_created(&self) -> bool {
         self.control_state().media_audio_source_created()
     }
@@ -1125,6 +1194,14 @@ impl Element {
             return false;
         }
         self.control_state_mut().set_media_paused(paused)
+    }
+
+    pub fn set_media_preserves_pitch(&mut self, preserves_pitch: bool) -> bool {
+        if !self.is_html_media() {
+            return false;
+        }
+        self.control_state_mut()
+            .set_media_preserves_pitch(preserves_pitch)
     }
 
     pub fn media_volume(&self) -> f64 {
@@ -1577,6 +1654,8 @@ impl Element {
             // preserve its current namespace/prefix and only update the value. Callers that need
             // namespace/local-name replacement semantics must go through `set_attribute_ns()`.
             if self.attributes[index].value() == value {
+                // The previous SVG value may have come from a numeric setter.
+                self.invalidate_svg_attribute_at(index);
                 return false;
             }
             self.attributes[index].set_value(value);
@@ -1633,6 +1712,7 @@ impl Element {
             let attribute = &mut self.attributes[index];
             let prefix_changed = replace_existing_prefix && attribute.prefix() != prefix.as_deref();
             if !prefix_changed && attribute.value() == value {
+                self.invalidate_svg_attribute_at(index);
                 return false;
             }
             if prefix_changed {

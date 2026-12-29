@@ -1,9 +1,8 @@
 use super::*;
 use crate::context_bootstrap::css_stylesheet_runtime as rules;
-use crate::native_bridge::element::{self, StyleMapValue};
+use crate::native_bridge::element::{self, StyleMapEntries};
 use moli_css_parse::CssDeclarationBlock;
-use std::ops::ControlFlow;
-use style::{moli_declaration_block::CssomDeclaration, properties::PropertyId};
+use style::moli_declaration_block::CssomDeclaration;
 
 #[derive(Clone, Copy)]
 pub(super) enum MapSource<'s> {
@@ -20,11 +19,11 @@ pub(super) enum Owner<'s> {
 impl<'s> MapSource<'s> {
     pub(super) fn from_map(
         scope: &mut v8::PinScope<'s, '_>,
-        map: v8::Local<'s, v8::Object>,
+        map: WebApiInstance<'s>,
     ) -> Option<Self> {
-        let object = moli_webapi::css_values::style_property_map_style(scope, map)?;
+        let object = moli_webapi::css_values::style_property_map_style(scope, map.target())?;
         Some(
-            if !web_api_interfaces::StylePropertyMap::is_instance(scope, map) {
+            if !map.implements(scope, web_api_interfaces::StylePropertyMap::DESCRIPTOR) {
                 Self::Computed(object)
             } else if web_api_interfaces::CSSStyleRule::is_instance(scope, object) {
                 Self::Declared(Owner::Rule(object))
@@ -34,45 +33,48 @@ impl<'s> MapSource<'s> {
         )
     }
 
-    pub(super) fn values(
+    pub(super) fn values<V: StyleMapValues>(
         self,
         scope: &mut v8::PinScope<'s, '_>,
-        name: &str,
-        selection: MapValueSelection,
-    ) -> Option<Vec<StyleMapValue>> {
+        property: &StyleMapProperty,
+    ) -> Option<V> {
         match self {
-            Self::Computed(style) => {
-                computed_style_map_values_from_object(scope, style, name, selection)
-            }
+            Self::Computed(style) => computed_style_map_values_from_object(scope, style, property),
             Self::Declared(owner) => owner.read(scope, |block| {
-                let Ok(id) = PropertyId::parse_enabled_for_all_content(name) else {
-                    return vec![];
-                };
-                if let Some(values) = block.with_declarations(|decls| {
-                    decls
-                        .cssom_declaration(&id)
-                        .map(|decl| snapshot(decls, decl, selection))
-                }) {
-                    return values;
-                }
-                // A shorthand has no independent declaration after expansion.
-                shorthand(block, &id)
-                    .map(StyleMapValue::Opaque)
-                    .into_iter()
-                    .collect()
+                let id = &property.id;
+                block.with_declarations(|decls| {
+                    if let Some(decl) = decls.cssom_declaration(id) {
+                        return snapshot(decls, decl);
+                    }
+                    let mut items = V::default();
+                    if let Ok(id) = id.as_shorthand()
+                        && let Some(value) = decls.shorthand_style_value(id)
+                    {
+                        let _ = items.accept(value);
+                    }
+                    items
+                })
             }),
         }
     }
 
-    pub(super) fn has(self, scope: &mut v8::PinScope<'s, '_>, name: &str) -> Option<bool> {
+    pub(super) fn has(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        property: &StyleMapProperty,
+    ) -> Option<bool> {
         match self {
-            Self::Computed(style) => computed_style_map_has_from_object(scope, style, name),
+            Self::Computed(style) => computed_style_map_has_from_object(scope, style, property),
             Self::Declared(owner) => owner.read(scope, |block| {
-                PropertyId::parse_enabled_for_all_content(name).is_ok_and(|id| {
-                    block.with_declarations(|decls| decls.cssom_declaration(&id).is_some())
-                        || shorthand(block, &id).is_some()
-                })
+                block.with_declarations(|decls| decls.has_cssom_value(&property.id))
             }),
+        }
+    }
+
+    pub(super) fn size(self, scope: &mut v8::PinScope<'s, '_>) -> Option<usize> {
+        match self {
+            Self::Computed(style) => element::computed_style_map_size_from_object(scope, style),
+            Self::Declared(owner) => owner.read(scope, CssDeclarationBlock::len),
         }
     }
 
@@ -89,22 +91,14 @@ impl<'s> MapSource<'s> {
         }
     }
 
-    pub(super) fn entries(
-        self,
-        scope: &mut v8::PinScope<'s, '_>,
-    ) -> Option<Vec<(String, Vec<StyleMapValue>)>> {
+    pub(super) fn entries(self, scope: &mut v8::PinScope<'s, '_>) -> Option<StyleMapEntries> {
         match self {
             Self::Computed(style) => computed_style_map_entries_from_object(scope, style),
             Self::Declared(owner) => owner.read(scope, |block| {
                 block.with_declarations(|decls| {
                     (0..decls.cssom_len())
                         .filter_map(|i| decls.cssom_declaration_at(i))
-                        .map(|decl| {
-                            (
-                                decl.name().into_owned(),
-                                snapshot(decls, decl, MapValueSelection::All),
-                            )
-                        })
+                        .map(|decl| (decl.name(), snapshot(decls, decl)))
                         .collect()
                 })
             }),
@@ -112,24 +106,12 @@ impl<'s> MapSource<'s> {
     }
 }
 
-fn shorthand(block: &CssDeclarationBlock, id: &PropertyId) -> Option<String> {
-    let id = id.as_shorthand().ok()?;
-    block.with_declarations(|decls| decls.cssom_shorthand_value(id))
-}
-
-fn snapshot(
+fn snapshot<V: StyleMapValues>(
     decls: &style::properties::PropertyDeclarationBlock,
     decl: CssomDeclaration<'_>,
-    selection: MapValueSelection,
-) -> Vec<StyleMapValue> {
-    let mut items = Vec::new();
-    let _ = decl.visit_style_values(decls, &mut |value| {
-        items.push(value);
-        match selection {
-            MapValueSelection::First => ControlFlow::Break(()),
-            MapValueSelection::All => ControlFlow::Continue(()),
-        }
-    });
+) -> V {
+    let mut items = V::default();
+    let _ = decl.visit_style_values(decls, &mut |value| items.accept(value));
     items
 }
 

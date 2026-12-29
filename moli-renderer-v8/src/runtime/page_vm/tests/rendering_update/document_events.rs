@@ -1066,7 +1066,7 @@ fn inline_transition_sources_follow_shadow_mutations_and_detachment() {
             page.vm_mut()
                 .eval(
                     r#"
-                const container = document.body.appendChild(document.createElement('div'));
+                const container = document.createElement('div');
                 const root = container.attachShadow({mode:'open'});
                 const events = [];
                 root.innerHTML = '<div style="transition:opacity 60s"></div>';
@@ -1075,6 +1075,10 @@ fn inline_transition_sources_follow_shadow_mutations_and_detachment() {
                 box.ontransitioncancel = () => events.push('cancel');
             "#,
                 )
+                .unwrap();
+            assert!(!has_inline(), "detached shadow content, {policy:?}");
+            page.vm_mut()
+                .eval("document.body.appendChild(container)")
                 .unwrap();
             assert!(has_inline(), "{policy:?}");
             drain_rendering_updates(&mut page, &loader).await;

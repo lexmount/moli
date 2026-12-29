@@ -25,6 +25,13 @@ struct HtmlFormElementTemplateMethodsDeclaration {
 #[webapi(interface = web_api_interfaces::HTMLFormElement, enumerable)]
 struct HtmlFormElementPrototypeAccessorsDeclaration {
     #[webapi(
+        accessor_property = "windowFeatures",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::FormWindowFeatures
+    )]
+    window_features: (),
+    #[webapi(
         accessor_property,
         getter = form_action_getter_function,
         setter = form_action_setter_function
@@ -88,7 +95,7 @@ struct HtmlFormElementPrototypeAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLMediaElement, enumerable)]
 pub(super) struct HtmlMediaElementPrototypeMethodsDeclaration {
-    #[webapi(method, length = 0, callback = media_play_callback)]
+    #[webapi(method, length = 0, callback = media_play_callback, returns_promise)]
     play: (),
     #[webapi(method, length = 0, callback = media_pause_callback)]
     pause: (),
@@ -110,6 +117,8 @@ pub(super) struct HtmlImageElementPrototypeMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLInputElement, enumerable)]
 pub(super) struct HtmlInputElementPrototypeMethodsDeclaration {
+    #[webapi(method, length = 2, callback = crate::context_bootstrap::create_value_range_callback)]
+    create_value_range: (),
     #[webapi(
         accessor_property,
         getter = input_autocomplete_getter_function,
@@ -127,6 +136,8 @@ pub(super) struct HtmlInputElementPrototypeMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLTextAreaElement, enumerable)]
 pub(super) struct HtmlTextAreaElementPrototypeDeclaration {
+    #[webapi(method, length = 2, callback = crate::context_bootstrap::create_value_range_callback)]
+    create_value_range: (),
     #[webapi(
         accessor_property,
         getter = textarea_autocomplete_getter_function,

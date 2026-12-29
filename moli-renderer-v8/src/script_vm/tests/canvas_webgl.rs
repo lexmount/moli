@@ -215,6 +215,33 @@ fn create_image_bitmap_matches_chromium_offscreen_canvas_and_close_contract() {
 }
 
 #[test]
+fn create_image_bitmap_converts_options_before_reading_pixels() {
+    let mut vm = new_storage_test_vm("https://bitmap-options.test/");
+    vm.exec(
+        r#"
+        const image = new ImageData(1, 1), marker = {}, reads = [];
+        const options = new Proxy({}, { get(_, key) {
+            reads.push(key);
+            if (key === "imageOrientation") throw marker;
+        }});
+        const observe = p => p.then(() => "resolved", e => e === marker ? "marker" : e.name);
+        Promise.all([
+            observe(createImageBitmap(image, 0, 0, 1, 1, options)),
+            observe(createImageBitmap(new Blob(), options)),
+            observe(createImageBitmap({}, options)),
+            observe(createImageBitmap(image, {imageOrientation: "invalid"})),
+        ]).then(results => globalThis.bitmapOptions = [results, reads]);
+        "#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(bitmapOptions)").unwrap(),
+        r#"[["marker","marker","TypeError","TypeError"],["colorSpaceConversion","imageOrientation","colorSpaceConversion","imageOrientation"]]"#
+    );
+}
+
+#[test]
 fn create_image_bitmap_captures_canvas_pixels_at_call_time() {
     let mut vm = new_storage_test_vm("https://html-canvas-bitmap.test/");
     vm.exec(
@@ -2748,6 +2775,50 @@ fn canvas_context_text_methods_parse_webidl_arguments() {
 }
 
 #[test]
+fn canvas_bitmap_font_follows_drawing_state_and_uses_the_shorthand_size() {
+    let mut vm = new_storage_html_test_vm("https://canvas-font-state.test/");
+    let result = vm.eval(r#"
+        (() => {
+          for (const canvas of [document.createElement("canvas"), new OffscreenCanvas(64, 48)]) {
+            const ctx = canvas.getContext("2d");
+            const width = () => ctx.measureText("F").width;
+            const ink = () => {
+              ctx.clearRect(0, 0, 64, 48);
+              ctx.fillText("F", 0, 32);
+              return ctx.getImageData(0, 0, 64, 48).data.filter(x => x).length;
+            };
+            const base = width(), pixels = ink();
+            if (ctx.font !== "10px sans-serif") return "initial font";
+            if (!base || !pixels) return "empty";
+            for (const size of [16, 16, 24, 16, 24, 32, 16]) {
+              const value = size + "px serif";
+              ctx.font = value;
+              if (ctx.font !== value || width() !== size / 8 * base) return "switch";
+            }
+            const font = "italic calc(16px + 8px)/32px serif";
+            ctx.font = font;
+            ctx.save();
+            ctx.font = "1em / 32px serif";
+            if (width() !== base) return "line-height";
+            ctx.save();
+            ctx.font = "12pt serif";
+            if (width() !== 2 * base) return "pt";
+            ctx.restore();
+            if (width() !== base) return "relative";
+            ctx.restore();
+            if (ctx.font !== font || width() !== 3 * base || ink() !== 9 * pixels) return "restore";
+            ctx.save();
+            canvas.width += 1;
+            ctx.restore();
+            if (ctx.font !== "10px sans-serif" || width() !== base || ink() !== pixels) return "resize";
+          }
+          return "ok";
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn html_canvas_fill_text_changes_export_and_measure_text_scales_with_font() {
     let mut vm = new_storage_test_vm("https://canvas-fill-text.test/");
 
@@ -3861,6 +3932,7 @@ fn html_legacy_factory_constructors_use_element_interface_prototypes() {
     return [
       label,
       ctor.name,
+      ctor.length,
       Object.getPrototypeOf(ctor) === Function.prototype,
       ctor.prototype === iface.prototype,
       Object.getPrototypeOf(instance) === iface.prototype,
@@ -3884,9 +3956,9 @@ fn html_legacy_factory_constructors_use_element_interface_prototypes() {
     assert_eq!(
         result,
         concat!(
-            "Audio:Audio:true:true:true:false:false:false:audio:http://www.w3.org/1999/xhtml|",
-            "Image:Image:true:true:true:false:false:false:img:http://www.w3.org/1999/xhtml|",
-            "Option:Option:true:true:true:false:false:false:option:http://www.w3.org/1999/xhtml"
+            "Audio:Audio:0:true:true:true:false:false:false:audio:http://www.w3.org/1999/xhtml|",
+            "Image:Image:0:true:true:true:false:false:false:img:http://www.w3.org/1999/xhtml|",
+            "Option:Option:0:true:true:true:false:false:false:option:http://www.w3.org/1999/xhtml"
         )
     );
 }
@@ -5020,6 +5092,7 @@ async fn html_image_decode_uses_owned_resource_state_and_tracks_source_changes()
         "image decode DOM-manipulation tasks should run"
     );
 
+    super::browser_api::images::finish_image_decodes(&mut vm, &loader).await;
     let result = vm
         .eval("JSON.stringify(globalThis.__lmImageDecode)")
         .expect("image decode outcomes should be readable");
@@ -6186,4 +6259,61 @@ fn native_canvas_compositing_uses_registered_proxy_state_without_public_getters(
         prototype.strokeRect.call(nativeContext,0,0,2,2);
         return Array.from(context.getImageData(3,3,1,1).data).join()==='0,0,0,0';
     })()"#).unwrap(),"true");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn canvas_to_blob_validates_arguments_and_exports_a_snapshot() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://canvas-export.test/", &loader);
+    vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
+        .unwrap();
+    vm.eval(include_str!("browser_api/canvas_to_blob.js"))
+        .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "typeof __canvasToBlobResults === 'object'",
+        "true",
+        "canvas export callbacks should finish",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("JSON.stringify(__canvasToBlobResults.rows.filter(row => !row.passed))")
+            .unwrap(),
+        "[]"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn display_p3_bitmap_survives_a_canvas_round_trip() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://bitmap-colors.test/", &loader);
+    vm.eval(r#"
+        globalThis.bitmapColor = 'pending';
+        (async () => {
+            const bytes = new Uint8ClampedArray([255, 0, 0, 255]);
+            const bitmap = await createImageBitmap(new ImageData(bytes, 1, 1, {colorSpace: 'display-p3'}));
+            try {
+                const canvas = document.createElement('canvas');
+                canvas.width = canvas.height = 1;
+                const ctx = canvas.getContext('2d', {colorType: 'float16'});
+                ctx.drawImage(bitmap, 0, 0);
+                const pixel = ctx.getImageData(0, 0, 1, 1, {colorSpace: 'display-p3'});
+                return Array.from(pixel.data).every((v, i) => Math.abs(v - bytes[i]) <= 1);
+            } finally {
+                bitmap.close();
+            }
+        })().then(value => bitmapColor = String(value), error => bitmapColor = String(error));
+    "#).unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "bitmapColor !== 'pending'",
+        "true",
+        "bitmap decoding should finish",
+    )
+    .await;
+    assert_eq!(vm.eval("bitmapColor").unwrap(), "true");
 }

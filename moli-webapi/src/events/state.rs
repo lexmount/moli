@@ -1,14 +1,14 @@
 //! V8-managed Event state shared by payload bindings and the host dispatcher.
-//! This module does not retain native hosts or persistent V8 handles.
+//! Only fixed private symbols are retained on the isolate. Event values
+//! and their wrappers stay on the JavaScript heap.
 
 use crate::interfaces as web_api_interfaces;
-use moli_v8_util::{get_private_value, set_private_value, throw_type_error, v8_string, v8str};
+use moli_v8_util::{
+    CachedPrivateSlot, get_private_value, set_private_value, throw_type_error, v8_string, v8str,
+};
 use moli_webapi_declare::WebApiObject;
 
-pub const EVENT_DISPATCHING_SLOT: &str = "__lmDispatching";
-pub const EVENT_STOP_PROPAGATION_SLOT: &str = "__lmSp";
-pub const EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT: &str = "__lmSip";
-pub const EVENT_PASSIVE_SLOT: &str = "__lmPassive";
+const EVENT_FLAGS_SLOT: &str = "__moliEventFlags";
 pub const EVENT_COMPOSED_PATH_SLOT: &str = "__lmCp";
 const EVENT_INITIALIZED_SLOT: &str = "__moliEventInitialized";
 const EVENT_TRUSTED_PRIVATE_SLOT: &str = "__moliEventTrusted";
@@ -18,12 +18,204 @@ pub const EVENT_BACKING_SLOT: &str = "__moliEventBacking";
 pub const EVENT_MOUSE_POSITIONLESS_SLOT: &str = "__moliMouseEventPositionless";
 pub const MOUSE_EVENT_RELATIVE_POSITION_SLOT: &str = "__moliMouseEventRelativePosition";
 
+struct EventBacking;
+impl CachedPrivateSlot for EventBacking {
+    const NAME: &'static str = EVENT_BACKING_SLOT;
+}
+
+struct Flags;
+impl CachedPrivateSlot for Flags {
+    const NAME: &'static str = EVENT_FLAGS_SLOT;
+}
+
+struct Initialized;
+impl CachedPrivateSlot for Initialized {
+    const NAME: &'static str = EVENT_INITIALIZED_SLOT;
+}
+
+struct Trusted;
+impl CachedPrivateSlot for Trusted {
+    const NAME: &'static str = EVENT_TRUSTED_PRIVATE_SLOT;
+}
+
+struct ComposedPath;
+impl CachedPrivateSlot for ComposedPath {
+    const NAME: &'static str = EVENT_COMPOSED_PATH_SLOT;
+}
+
+struct MouseRelativePosition;
+impl CachedPrivateSlot for MouseRelativePosition {
+    const NAME: &'static str = MOUSE_EVENT_RELATIVE_POSITION_SLOT;
+}
+
 pub fn event_backing<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event: v8::Local<'_, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
-    let event = v8::Local::new(scope, event);
-    moli_v8_util::get_private_object(scope, event, EVENT_BACKING_SLOT).unwrap_or(event)
+    EventState::new(scope, event).backing()
+}
+
+// These bits live together on the backing object. Never retain a snapshot
+// across a listener call, which can change propagation or cancellation.
+const DISPATCHING: u32 = 1;
+const STOP: u32 = 2;
+const IMMEDIATE: u32 = 4;
+const PASSIVE: u32 = 8;
+
+#[derive(Clone, Copy)]
+pub struct DispatchFlags(u32);
+
+impl DispatchFlags {
+    pub fn dispatching(self) -> bool {
+        self.0 & DISPATCHING != 0
+    }
+
+    pub fn propagation_stopped(self) -> bool {
+        self.0 & STOP != 0
+    }
+
+    pub fn immediate_propagation_stopped(self) -> bool {
+        self.0 & IMMEDIATE != 0
+    }
+
+    pub fn passive(self) -> bool {
+        self.0 & PASSIVE != 0
+    }
+}
+
+/// A handle-scope view of the event and its world-independent state. Only
+/// the handles are cached. Listener calls can change the state at any time.
+#[derive(Clone, Copy)]
+pub struct EventState<'s> {
+    pub event: v8::Local<'s, v8::Object>,
+    backing: v8::Local<'s, v8::Object>,
+}
+
+impl<'s> EventState<'s> {
+    pub fn new(scope: &mut v8::PinScope<'s, '_>, event: v8::Local<'_, v8::Object>) -> Self {
+        let event = v8::Local::new(scope, event);
+        let backing = EventBacking::get_object(scope, event).unwrap_or(event);
+        Self { event, backing }
+    }
+
+    pub fn backing(self) -> v8::Local<'s, v8::Object> {
+        self.backing
+    }
+
+    /// Only private backing fields can be updated without invoking author accessors.
+    pub fn has_private_backing(self) -> bool {
+        self.event != self.backing
+    }
+
+    pub fn initialized(self, scope: &mut v8::PinScope<'s, '_>) -> Option<bool> {
+        Initialized::get(scope, self.backing).map(|value| value.boolean_value(scope))
+    }
+
+    pub fn get(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        key: &'static str,
+    ) -> Option<v8::Local<'s, v8::Value>> {
+        self.backing.get(scope, v8str(scope, key).into())
+    }
+
+    pub fn event_type(self, scope: &mut v8::PinScope<'s, '_>) -> Option<String> {
+        let value = self.get(scope, "type")?;
+        if value.is_null_or_undefined() {
+            return None;
+        }
+        Some(value.to_string(scope)?.to_rust_string_lossy(scope))
+    }
+
+    pub fn boolean(self, scope: &mut v8::PinScope<'s, '_>, key: &'static str) -> bool {
+        self.get(scope, key)
+            .is_some_and(|value| value.boolean_value(scope))
+    }
+
+    pub fn set(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        key: &'static str,
+        value: v8::Local<'_, v8::Value>,
+    ) {
+        let _ = self.backing.set(scope, v8str(scope, key).into(), value);
+    }
+
+    pub fn set_trusted(self, scope: &mut v8::PinScope<'s, '_>, trusted: bool) {
+        Trusted::set(scope, self.backing, v8::Boolean::new(scope, trusted).into());
+    }
+
+    pub fn set_target(self, scope: &mut v8::PinScope<'s, '_>, value: v8::Local<'_, v8::Value>) {
+        set_target_on_backing(scope, self.backing, value);
+    }
+
+    pub fn flags(self, scope: &mut v8::PinScope<'s, '_>) -> DispatchFlags {
+        let bits = Flags::get(scope, self.backing)
+            .and_then(|value| value.uint32_value(scope))
+            .unwrap_or_default();
+        DispatchFlags(bits)
+    }
+
+    fn store_flags(self, scope: &mut v8::PinScope<'s, '_>, flags: u32) {
+        Flags::set(
+            scope,
+            self.backing,
+            v8::Integer::new_from_unsigned(scope, flags).into(),
+        );
+    }
+
+    fn set_bits(self, scope: &mut v8::PinScope<'s, '_>, mask: u32, enabled: bool) {
+        let bits = self.flags(scope).0;
+        self.store_flags(scope, if enabled { bits | mask } else { bits & !mask });
+    }
+
+    pub fn set_passive(self, scope: &mut v8::PinScope<'s, '_>, passive: bool) {
+        self.set_bits(scope, PASSIVE, passive);
+    }
+
+    pub fn stop_propagation(self, scope: &mut v8::PinScope<'s, '_>) {
+        self.set_bits(scope, STOP, true);
+    }
+
+    pub fn stop_immediate_propagation(self, scope: &mut v8::PinScope<'s, '_>) {
+        self.set_bits(scope, STOP | IMMEDIATE, true);
+    }
+
+    /// Start dispatch and report whether propagation was already stopped.
+    pub fn begin(self, scope: &mut v8::PinScope<'s, '_>) -> bool {
+        let flags = self.flags(scope);
+        self.store_flags(scope, flags.0 | DISPATCHING);
+        flags.propagation_stopped()
+    }
+
+    pub fn set_current_target(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        target: v8::Local<'_, v8::Value>,
+        phase: u32,
+    ) {
+        self.set(scope, "currentTarget", target);
+        self.set(
+            scope,
+            "eventPhase",
+            v8::Integer::new_from_unsigned(scope, phase).into(),
+        );
+    }
+
+    pub fn set_path(self, scope: &mut v8::PinScope<'s, '_>, path: v8::Local<'s, v8::Array>) {
+        ComposedPath::set(scope, self.backing, path.into());
+    }
+
+    pub fn clear_path(self, scope: &mut v8::PinScope<'s, '_>) {
+        // composedPath() creates a fresh array when script actually reads it.
+        ComposedPath::set(scope, self.backing, v8::undefined(scope).into());
+    }
+
+    pub fn finish(self, scope: &mut v8::PinScope<'s, '_>) {
+        self.set_current_target(scope, v8::null(scope).into(), 0);
+        self.store_flags(scope, 0);
+        self.clear_path(scope);
+    }
 }
 
 #[derive(WebApiObject)]
@@ -46,12 +238,8 @@ struct InitializedEventHeaderDeclaration<'scope> {
 struct InitializedEventStateDeclaration {
     bubbles: bool,
     cancelable: bool,
-    #[webapi(slot = EVENT_STOP_PROPAGATION_SLOT, init = false)]
-    stop_propagation: (),
-    #[webapi(slot = EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT, init = false)]
-    stop_immediate_propagation: (),
-    #[webapi(slot = EVENT_PASSIVE_SLOT, init = false)]
-    passive: (),
+    #[webapi(slot = EVENT_FLAGS_SLOT, init = 0)]
+    flags: (),
     #[webapi(slot = EVENT_TRUSTED_PRIVATE_SLOT, init = false)]
     trusted_slot: (),
     #[webapi(slot = EVENT_INITIALIZED_SLOT, init = true)]
@@ -77,11 +265,9 @@ struct InitializedEventTailDeclaration {
     composed: (),
     #[webapi(init = 0)]
     event_phase: (),
-    #[webapi(slot = EVENT_DISPATCHING_SLOT, init = false)]
-    dispatching: (),
     #[webapi(slot = EVENT_TIMESTAMP_PRIVATE_SLOT)]
     timestamp_slot: f64,
-    #[webapi(slot = EVENT_COMPOSED_PATH_SLOT, init = "array")]
+    #[webapi(slot = EVENT_COMPOSED_PATH_SLOT, init = "undefined")]
     composed_path: (),
 }
 
@@ -99,7 +285,7 @@ pub fn event_is_dispatching<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event: v8::Local<'s, v8::Object>,
 ) -> bool {
-    event_internal_bool_flag(scope, event, EVENT_DISPATCHING_SLOT)
+    EventState::new(scope, event).flags(scope).dispatching()
 }
 
 pub fn set_event_dispatching(
@@ -107,15 +293,14 @@ pub fn set_event_dispatching(
     event: v8::Local<'_, v8::Object>,
     dispatching: bool,
 ) {
-    set_event_internal_flag(scope, event, EVENT_DISPATCHING_SLOT, dispatching);
+    EventState::new(scope, event).set_bits(scope, DISPATCHING, dispatching);
 }
 
 pub fn event_initialized<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event: v8::Local<'s, v8::Object>,
 ) -> Option<bool> {
-    let event = event_backing(scope, event);
-    get_private_value(scope, event, EVENT_INITIALIZED_SLOT).map(|value| value.boolean_value(scope))
+    EventState::new(scope, event).initialized(scope)
 }
 
 pub fn set_event_initialized(
@@ -124,12 +309,7 @@ pub fn set_event_initialized(
     initialized: bool,
 ) {
     let event = event_backing(scope, event);
-    set_private_value(
-        scope,
-        event,
-        EVENT_INITIALIZED_SLOT,
-        v8::Boolean::new(scope, initialized).into(),
-    );
+    Initialized::set(scope, event, v8::Boolean::new(scope, initialized).into());
 }
 
 pub fn set_event_dispatch_fields<'s>(
@@ -148,19 +328,10 @@ pub fn set_event_dispatch_fields_for_targets<'s>(
     current_target: v8::Local<'s, v8::Object>,
     event: v8::Local<'s, v8::Object>,
 ) {
-    let event = event_backing(scope, event);
-    set_event_target(scope, event, target.into());
-    let _ = event.set(
-        scope,
-        v8str(scope, "currentTarget").into(),
-        current_target.into(),
-    );
-    let _ = event.set(
-        scope,
-        v8str(scope, "eventPhase").into(),
-        v8::Integer::new_from_unsigned(scope, 2).into(),
-    );
-    set_event_dispatching(scope, event, true);
+    let state = EventState::new(scope, event);
+    state.begin(scope);
+    state.set_target(scope, target.into());
+    state.set_current_target(scope, current_target.into(), 2);
 }
 
 pub fn set_event_target(
@@ -168,11 +339,18 @@ pub fn set_event_target(
     event: v8::Local<'_, v8::Object>,
     target: v8::Local<'_, v8::Value>,
 ) {
-    let event = event_backing(scope, event);
+    EventState::new(scope, event).set_target(scope, target);
+}
+
+fn set_target_on_backing<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event: v8::Local<'s, v8::Object>,
+    target: v8::Local<'_, v8::Value>,
+) {
     let key = v8str(scope, "target");
     // Keep coordinates observed inside a shadow tree when dispatch clears its target.
     if target.is_object()
-        && get_private_value(scope, event, MOUSE_EVENT_RELATIVE_POSITION_SLOT).is_some()
+        && MouseRelativePosition::get(scope, event).is_some()
         && !event
             .get(scope, key.into())
             .is_some_and(|previous| previous.strict_equals(target))
@@ -187,30 +365,16 @@ fn clear_mouse_event_relative_position(
     scope: &mut v8::PinScope<'_, '_>,
     event: v8::Local<'_, v8::Object>,
 ) {
-    set_private_value(
-        scope,
-        event,
-        MOUSE_EVENT_RELATIVE_POSITION_SLOT,
-        v8::undefined(scope).into(),
-    );
+    MouseRelativePosition::set(scope, event, v8::undefined(scope).into());
 }
 
 pub fn clear_event_dispatch_fields(
     scope: &mut v8::PinScope<'_, '_>,
     event: v8::Local<'_, v8::Object>,
 ) {
-    let event = event_backing(scope, event);
-    let _ = event.set(
-        scope,
-        v8str(scope, "currentTarget").into(),
-        v8::null(scope).into(),
-    );
-    let _ = event.set(
-        scope,
-        v8str(scope, "eventPhase").into(),
-        v8::Integer::new_from_unsigned(scope, 0).into(),
-    );
-    set_event_dispatching(scope, event, false);
+    let state = EventState::new(scope, event);
+    state.set_current_target(scope, v8::null(scope).into(), 0);
+    state.set_bits(scope, DISPATCHING, false);
 }
 
 pub fn event_internal_bool_flag<'s>(
@@ -218,8 +382,7 @@ pub fn event_internal_bool_flag<'s>(
     event: v8::Local<'s, v8::Object>,
     key: &'static str,
 ) -> bool {
-    let event = event_backing(scope, event);
-    get_private_value(scope, event, key).is_some_and(|value| value.is_true())
+    event_private_value(scope, event, key).is_some_and(|value| value.is_true())
 }
 
 pub fn set_event_internal_flag(
@@ -228,8 +391,7 @@ pub fn set_event_internal_flag(
     key: &'static str,
     value: bool,
 ) {
-    let event = event_backing(scope, event);
-    set_private_value(scope, event, key, v8::Boolean::new(scope, value).into());
+    set_event_private_value(scope, event, key, v8::Boolean::new(scope, value).into());
 }
 
 pub fn set_event_composed_path<'s>(
@@ -238,15 +400,14 @@ pub fn set_event_composed_path<'s>(
     path: v8::Local<'s, v8::Array>,
 ) {
     let event = event_backing(scope, event);
-    set_private_value(scope, event, EVENT_COMPOSED_PATH_SLOT, path.into());
+    ComposedPath::set(scope, event, path.into());
 }
 
 pub fn clear_event_composed_path<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event: v8::Local<'s, v8::Object>,
 ) {
-    let path = v8::Array::new(scope, 0);
-    set_event_composed_path(scope, event, path);
+    EventState::new(scope, event).clear_path(scope);
 }
 
 fn event_is_trusted_getter_function<'s>(
@@ -267,7 +428,7 @@ pub fn event_trusted<'s>(
     event: v8::Local<'s, v8::Object>,
 ) -> bool {
     let event = event_backing(scope, event);
-    get_private_value(scope, event, EVENT_TRUSTED_PRIVATE_SLOT)
+    Trusted::get(scope, event)
         .map(|value| value.boolean_value(scope))
         .unwrap_or(false)
 }
@@ -281,13 +442,7 @@ pub fn set_event_trusted(
     event: v8::Local<'_, v8::Object>,
     trusted: bool,
 ) {
-    let event = event_backing(scope, event);
-    set_private_value(
-        scope,
-        event,
-        EVENT_TRUSTED_PRIVATE_SLOT,
-        v8::Boolean::new(scope, trusted).into(),
-    );
+    EventState::new(scope, event).set_trusted(scope, trusted);
 }
 
 pub fn event_time_stamp<'s>(
@@ -429,7 +584,8 @@ fn event_has_own_property(
 }
 
 pub fn new_event_state<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
-    moli_v8_util::new_null_prototype_object(scope)
+    let null = v8::null(scope);
+    moli_webapi_declare::web_api_object_with_prototype(scope, null.into())
 }
 
 /// Engine reads bypass public wrappers, including own shadows and getters.
@@ -473,15 +629,70 @@ pub fn set_event_private_value(
 /// Returns a value payload without projecting DOM targets or platform objects.
 pub fn event_value_attribute_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if event_initialized(scope, args.this()).is_none() {
+    if event_initialized(scope, instance.target()).is_none() {
         throw_type_error(scope, "Illegal invocation");
         return;
     }
-    let state = event_backing(scope, args.this());
+    let state = event_backing(scope, instance.target());
     if let Some(value) = state.get(scope, args.data()) {
         rv.set(value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatch_keys_follow_the_backing_event_and_observe_reentrant_changes() {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(v8::CreateParams::default());
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let backing = v8::Object::new(scope);
+        let wrapper = v8::Object::new(scope);
+        let target = v8::Object::new(scope);
+        set_private_value(scope, wrapper, EVENT_BACKING_SLOT, backing.into());
+        set_event_initialized(scope, backing, true);
+        let state = EventState::new(scope, wrapper);
+        assert_eq!(state.backing(), backing);
+        assert_eq!(state.initialized(scope), Some(true));
+        state.set_trusted(scope, true);
+        assert!(event_trusted(scope, backing));
+        assert!(!state.begin(scope));
+        assert!(event_is_dispatching(scope, backing));
+        state.set_passive(scope, true);
+        EventState::new(scope, backing).stop_immediate_propagation(scope);
+        let flags = state.flags(scope);
+        assert!(flags.dispatching() && flags.passive());
+        assert!(flags.propagation_stopped() && flags.immediate_propagation_stopped());
+        state.set_passive(scope, false);
+        assert!(state.flags(scope).propagation_stopped());
+        let path = v8::Array::new(scope, 0);
+        state.set_path(scope, path);
+        assert!(
+            get_private_value(scope, backing, EVENT_COMPOSED_PATH_SLOT)
+                .unwrap()
+                .strict_equals(path.into())
+        );
+        set_private_value(
+            scope,
+            backing,
+            MOUSE_EVENT_RELATIVE_POSITION_SLOT,
+            target.into(),
+        );
+        state.set_target(scope, target.into());
+        assert!(get_private_value(scope, backing, MOUSE_EVENT_RELATIVE_POSITION_SLOT).is_none());
+        state.finish(scope);
+        assert!(!event_is_dispatching(scope, backing));
+        assert_eq!(state.flags(scope).0, 0);
+        assert!(get_private_value(scope, backing, EVENT_COMPOSED_PATH_SLOT).is_none());
+        assert!(event_trusted(scope, backing));
     }
 }

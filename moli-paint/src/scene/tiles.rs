@@ -127,7 +127,7 @@ pub(super) fn paint_tiles(
     };
     // A damage band must choose the same resolution and sampler as the full
     // paint, even if another stream has evicted the period in the meantime.
-    let pattern_bounds = if svg.is_some() && resources.svg_images.is_some() {
+    let pattern_bounds = if svg.is_some() && resources.cache.is_some() {
         // Preserve the extra input requested by a surrounding filter.
         device_coverage.intersect(capture_bounds(snapshot.surface)?.union(input))
     } else {
@@ -140,7 +140,7 @@ pub(super) fn paint_tiles(
     // moves when the pattern scrolls. A spaced repeat includes transparent
     // pixels after the cropped content, even when only one gap is visible.
     if let Some((svg, viewport)) = svg
-        && resources.svg_images.is_some()
+        && resources.cache.is_some()
         && (grid.x.axis.count > 1 || grid.y.axis.count > 1)
         && svg.clips_viewport()
         && let [a, 0.0, 0.0, d, x, y] = transform.as_coeffs()

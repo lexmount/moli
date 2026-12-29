@@ -1,7 +1,7 @@
 //! Service Worker event values. Dispatch associations and waitUntil remain with the worker.
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{throw_type_error, v8_string_from_utf16_units};
-use moli_webapi_declare::WebApiObject;
+use moli_webapi_declare::{WebApiInstance, WebApiObject};
 use moli_webidl as webidl;
 use webidl::WebIdlDictionarySerialize;
 
@@ -25,9 +25,16 @@ impl ExtendableMessageEventSource {
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
     ) -> bool {
-        web_api_interfaces::Client::is_instance(scope, object)
-            || web_api_interfaces::ServiceWorker::is_instance(scope, object)
-            || web_api_interfaces::MessagePort::is_instance(scope, object)
+        WebApiInstance::resolve_any(
+            scope,
+            object,
+            &[
+                web_api_interfaces::Client::DESCRIPTOR,
+                web_api_interfaces::ServiceWorker::DESCRIPTOR,
+                web_api_interfaces::MessagePort::DESCRIPTOR,
+            ],
+        )
+        .is_some()
     }
 }
 

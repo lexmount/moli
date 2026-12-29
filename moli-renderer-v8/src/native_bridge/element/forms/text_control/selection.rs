@@ -228,16 +228,27 @@ fn replace_text_control_selection_with_events(
         return false;
     }
 
-    if matches!(events, TextControlEditEvents::BeforeInputAndInput)
-        && !dispatch_beforeinput(
+    if matches!(events, TextControlEditEvents::BeforeInputAndInput) {
+        let runtime = unsafe { &*runtime_ptr };
+        let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
+            return false;
+        };
+        if !dispatch_beforeinput(
             scope,
             runtime_ptr,
             handle,
             input_type,
             input_type.data(replacement_text),
-        )
-    {
-        return false;
+        ) {
+            return false;
+        }
+        // A listener can move the control into another live document.
+        let runtime = unsafe { &*runtime_ptr };
+        if !runtime.document_is_fully_active(document)
+            || runtime.dom_host().owner_document_handle(handle) != Some(document)
+        {
+            return false;
+        }
     }
 
     let runtime = unsafe { &*runtime_ptr };
@@ -322,7 +333,8 @@ fn replace_text_control_selection_with_events(
     );
 
     let runtime = unsafe { &mut *runtime_ptr };
-    let changed = runtime.set_input_value_from_user_edit(handle, &next_value);
+    let changed =
+        runtime.set_input_value_from_user_edit(handle, &next_value, start as u32..end as u32);
     if changed {
         runtime.mark_text_control_change_pending(handle, &value);
     }
@@ -697,7 +709,7 @@ pub(in crate::native_bridge) fn text_control_set_range_text_callback<'s>(
     }
 
     let runtime = unsafe { &mut *runtime_ptr };
-    let _ = runtime.set_input_value(handle, &next_value);
+    let _ = runtime.set_input_value_replacing(handle, &next_value, Some(start..end));
     let replacement_end = start + replacement_len;
     let (next_start, next_end) = match mode {
         "select" => (start, replacement_end),

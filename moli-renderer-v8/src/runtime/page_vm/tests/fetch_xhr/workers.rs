@@ -233,7 +233,7 @@ async fn worker_url_fetch_failure_dispatches_error_event() {
             .expect("worker script failure server should finish");
         assert_eq!(
             error_event,
-            r#"["error",true,true,false,false,false,true,false]"#
+            r#"["error",true,true,false,true,false,true,false]"#
         );
     })
     .await;
@@ -893,6 +893,10 @@ async fn blob_url_revocation_uses_window_and_worker_creator_storage_keys() {
                 globalThis.__revocationResult = 'pending';
                 (async () => {
                     const check = (value, message) => { if (!value) throw new Error(message); };
+                    const read = async url => {
+                        try { return await (await fetch(url)).text(); }
+                        catch (error) { return error.name; }
+                    };
                     const source = `onmessage = async event => {
                         const {action, url} = event.data;
                         if (action === 'create') postMessage(URL.createObjectURL(new Blob(['payload'])));
@@ -913,13 +917,14 @@ async fn blob_url_revocation_uses_window_and_worker_creator_storage_keys() {
                         for (let i = 0; i < workers.length; i++) {
                             const worker = workers[i];
                             const url = URL.createObjectURL(new Blob(['payload']));
+                            // A blob worker inherits the creator's storage key, a data worker has its own.
+                            const expected = i === 0 ? 'payload' : 'TypeError';
+                            check(await rpc(worker, 'read', url) === expected, 'worker reading parent URL');
                             await rpc(worker, 'revoke', url);
-                            let body;
-                            try { body = await (await fetch(url)).text(); }
-                            catch (error) { body = error.name; }
-                            check(body === (i === 0 ? 'TypeError' : 'payload'), 'worker revocation authority');
+                            check(await read(url) === (i === 0 ? 'TypeError' : 'payload'), 'worker revocation authority');
                             URL.revokeObjectURL(url);
                             const childUrl = await rpc(worker, 'create');
+                            check(await read(childUrl) === expected, 'parent reading worker URL');
                             URL.revokeObjectURL(childUrl);
                             check(await rpc(worker, 'read', childUrl) === (i === 0 ? 'TypeError' : 'payload'), 'parent revocation authority');
                             await rpc(worker, 'revoke', childUrl);
@@ -937,5 +942,90 @@ async fn blob_url_revocation_uses_window_and_worker_creator_storage_keys() {
         }).await.expect("blob revocation checks should run on owner lane");
         assert_eq!(result, "ok", "document_url={document_url}");
         }
+    }).await;
+}
+
+#[tokio::test]
+async fn cached_dynamic_import_completes_in_the_current_microtask_checkpoint() {
+    run_page_vm_async_test(async move {
+        let mut page_vm = test_page_vm_with_document_url(Url::parse("https://example.com/").unwrap());
+        let local_executor = page_vm.local_executor.clone();
+        let result = local_executor.run(async move {
+            page_vm.vm_mut().eval(r#"
+                async function probe() {
+                    // Workers cannot import blob URLs as module dependencies.
+                    const makeURL = js => typeof document === 'undefined'
+                        ? 'data:text/javascript,' + encodeURIComponent(js)
+                        : URL.createObjectURL(new Blob([js], {type:'text/javascript'}));
+                    async function timed(url) {
+                        let ticks = 0, stop = false;
+                        queueMicrotask(function tick() {
+                            if (!stop && ++ticks < 32) queueMicrotask(tick);
+                        });
+                        try { return [await import(url), ticks]; }
+                        finally { stop = true; }
+                    }
+
+                    const url = makeURL('export const value = {};');
+                    const [first, cold] = await timed(url);
+                    URL.revokeObjectURL(url);
+                    const [[again, warm], [sibling, parallel]] = await Promise.all([
+                        timed(url), timed(url)
+                    ]);
+
+                    let started, release;
+                    const ready = new Promise(r => started = r);
+                    globalThis.moduleStarted = started;
+                    globalThis.hold = new Promise(r => release = r);
+                    const asyncURL = makeURL('moduleStarted(); await hold; export const value = 42;');
+                    const pending = import(asyncURL);
+                    await ready;
+                    let premature = false;
+                    const concurrent = import(asyncURL).then(m => { premature = true; return m; });
+                    for (let i = 0; i < 8; ++i) await 0;
+                    const waited = !premature;
+                    release();
+                    const [a, b] = await Promise.all([pending, concurrent]);
+                    const [c, resumed] = await timed(asyncURL);
+                    URL.revokeObjectURL(asyncURL);
+                    return [cold, warm, parallel, first === again && first === sibling, waited, a === b && b === c, c.value, resumed];
+                }
+                async function runWorker(type) {
+                    const source = '(' + probe.toString() + ')().then(postMessage.bind(self), e => postMessage(String(e)))';
+                    const url = URL.createObjectURL(new Blob([source], {type:'text/javascript'}));
+                    const worker = new Worker(url, {type});
+                    try {
+                        return await new Promise((resolve, reject) => {
+                            worker.onmessage = event => resolve(event.data);
+                            worker.onerror = event => reject(event.message);
+                        });
+                    } finally {
+                        worker.terminate();
+                        URL.revokeObjectURL(url);
+                    }
+                }
+                async function runChild() {
+                    const frame = document.createElement('iframe');
+                    frame.srcdoc = '<body>ready';
+                    await new Promise(resolve => {
+                        frame.onload = resolve;
+                        (document.body || document.documentElement || document).appendChild(frame);
+                    });
+                    return frame.contentWindow.eval('(' + probe.toString() + ')()');
+                }
+                Promise.all([probe(), runChild(), runWorker('classic'), runWorker('module')]).then(
+                    results => globalThis.cachedImportResults = JSON.stringify(results),
+                    error => globalThis.cachedImportResults = String(error)
+                );
+            "#)?;
+            drive_websocket_until_done(
+                &mut page_vm,
+                "String(globalThis.cachedImportResults !== undefined)",
+                "cached imports in both windows and workers should settle",
+            ).await?;
+            page_vm.vm_mut().eval("globalThis.cachedImportResults")
+        }).await.expect("cached import results");
+        let expected = serde_json::json!([32, 3, 3, true, true, true, 42, 3]);
+        assert_eq!(result, serde_json::json!([expected, expected, expected, expected]).to_string());
     }).await;
 }

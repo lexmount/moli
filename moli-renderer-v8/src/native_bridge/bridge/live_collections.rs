@@ -14,48 +14,32 @@ impl NativeDomBridge {
     pub(in crate::native_bridge) fn live_collection_descriptor(
         &self,
         collection_id: u32,
-    ) -> Option<&LiveCollectionDescriptor> {
+    ) -> Option<&Rc<LiveCollectionDescriptor>> {
         self.identity.live_collection_descriptor(collection_id)
     }
 
     pub(in crate::native_bridge) fn cached_live_collection_wrapper<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
-        descriptor: &LiveCollectionDescriptor,
+        collection_id: u32,
     ) -> Option<v8::Local<'s, v8::Object>> {
         self.identity
-            .cached_live_collection_wrapper(scope, descriptor)
+            .cached_live_collection_wrapper(scope, collection_id)
     }
 
     pub(in crate::native_bridge) fn cache_live_collection_wrapper(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
-        descriptor: LiveCollectionDescriptor,
+        collection_id: u32,
         wrapper: v8::Local<'_, v8::Object>,
     ) {
         self.identity
-            .cache_live_collection_wrapper(scope, descriptor, wrapper);
+            .cache_live_collection_wrapper(scope, collection_id, wrapper);
     }
 
     pub(in crate::native_bridge) fn static_handle_collection_store(
         &self,
     ) -> Rc<RefCell<StaticHandleCollectionStore>> {
         self.identity.static_handle_collection_store()
-    }
-
-    pub(in crate::native_bridge) fn static_handle_collection_len(
-        &self,
-        collection_id: u32,
-    ) -> Option<usize> {
-        self.identity.static_handle_collection_len(collection_id)
-    }
-
-    pub(in crate::native_bridge) fn static_handle_collection_handle_at(
-        &self,
-        collection_id: u32,
-        index: usize,
-    ) -> Option<crate::document_runtime::DomHandle> {
-        self.identity
-            .static_handle_collection_handle_at(collection_id, index)
     }
 }

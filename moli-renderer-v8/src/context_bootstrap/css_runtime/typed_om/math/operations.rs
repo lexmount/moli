@@ -1,23 +1,19 @@
-use super::graph::Unit;
+use super::graph::{bind_unit, read_unit};
 use super::*;
+use style::typed_om::sum_value::{maximum, minimum};
 
 fn arguments<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
 ) -> Option<Vec<v8::Local<'s, v8::Object>>> {
     let realm = args.this().get_creation_context(scope)?;
-    (0..args.length())
-        .map(|i| {
-            numberish_in_realm(
-                scope,
-                args.get(i),
-                webidl::Context::argument("CSSNumericValue", i as usize + 1),
-                realm,
-            )
-            .map_err(|error| webidl::throw_error(scope, &error))
-            .ok()
-        })
-        .collect()
+    numberish_arguments(
+        scope,
+        args,
+        args.length() as usize,
+        "CSSNumericValue",
+        realm,
+    )
 }
 
 fn unary<'s>(
@@ -29,10 +25,10 @@ fn unary<'s>(
     if kind(scope, object) == Some(operation) {
         return operands(scope, object)?.first().copied();
     }
-    if let Some(mut value) = Unit::read(scope, object) {
+    if let Some(mut value) = read_unit(scope, object) {
         if operation == Kind::Negate {
             value.value = -value.value;
-            return Some(value.bind(scope, realm));
+            return Some(bind_unit(scope, realm, value));
         }
         if value.unit == "number" {
             if value.value == 0.0 {
@@ -40,29 +36,43 @@ fn unary<'s>(
                 return None;
             }
             value.value = 1.0 / value.value;
-            return Some(value.bind(scope, realm));
+            return Some(bind_unit(scope, realm, value));
         }
     }
     math_value(scope, operation, &[object], realm)
 }
 
-// Preserve NaN and signed zero instead of Rust's min/max NaN suppression.
-pub(super) fn minimum(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() {
-        f64::NAN
-    } else if a == b && a == 0.0 {
-        if a.is_sign_negative() || b.is_sign_negative() {
-            -0.0
-        } else {
-            0.0
+// Fold left to right. A product can have at most one dimensioned factor.
+// Keep its unit string, even when the first operand was a scalar.
+fn simplify_units<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    operation: Kind,
+    items: &[v8::Local<'s, v8::Object>],
+) -> Option<Unit> {
+    let (&first, rest) = items.split_first()?;
+    let mut result = read_unit(scope, first)?;
+    for &item in rest {
+        let next = read_unit(scope, item)?;
+        if operation == Kind::Product {
+            if result.unit == "number" {
+                result.unit = next.unit;
+            } else if next.unit != "number" {
+                return None;
+            }
+            result.value *= next.value;
+            continue;
         }
-    } else {
-        a.min(b)
+        if result.unit != next.unit {
+            return None;
+        }
+        result.value = match operation {
+            Kind::Sum => result.value + next.value,
+            Kind::Min => minimum(result.value, next.value),
+            Kind::Max => maximum(result.value, next.value),
+            _ => unreachable!(),
+        };
     }
-}
-
-pub(super) fn maximum(a: f64, b: f64) -> f64 {
-    -minimum(-a, -b)
+    Some(result)
 }
 
 fn arithmetic<'s>(
@@ -86,35 +96,8 @@ fn arithmetic<'s>(
         vec![args.this()]
     };
     all.extend(items);
-    let units = all
-        .iter()
-        .map(|&item| Unit::read(scope, item))
-        .collect::<Option<Vec<_>>>();
-    if let Some(units) = units {
-        let first = &units[0];
-        let mut result = first.clone();
-        let simplify = if operation == Kind::Product {
-            let mut dimension = units.iter().filter(|v| v.unit != "number");
-            result.unit = dimension
-                .next()
-                .map_or("number", |v| v.unit.as_str())
-                .to_owned();
-            dimension.next().is_none()
-        } else {
-            units.iter().all(|v| v.unit == first.unit)
-        };
-        if simplify {
-            for unit in &units[1..] {
-                result.value = match operation {
-                    Kind::Sum => result.value + unit.value,
-                    Kind::Product => result.value * unit.value,
-                    Kind::Min => minimum(result.value, unit.value),
-                    Kind::Max => maximum(result.value, unit.value),
-                    _ => unreachable!(),
-                };
-            }
-            return Some(result.bind(scope, realm));
-        }
+    if let Some(result) = simplify_units(scope, operation, &all) {
+        return Some(bind_unit(scope, realm, result));
     }
     math_value(scope, operation, &all, realm)
 }

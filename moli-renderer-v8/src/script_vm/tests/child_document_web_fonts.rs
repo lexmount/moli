@@ -10,14 +10,15 @@ use crate::{
 use moli_page_types::LayoutPolicy;
 
 fn font_resource() -> StylesheetLoadBlockingResource {
-    stylesheet_load_blocking_font_resources(
+    let sheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
         "@font-face{font-family:ChildDocumentSourceFont;src:url(font.woff2)}",
         &Url::parse("https://child-document-font.test/style.css").unwrap(),
-        OptionalResourceFetchMask::FONT,
-    )
-    .into_iter()
-    .next()
-    .unwrap()
+        style::context::QuirksMode::NoQuirks,
+    );
+    stylesheet_load_blocking_font_resources(&sheet, OptionalResourceFetchMask::FONT)
+        .into_iter()
+        .next()
+        .unwrap()
 }
 
 fn font_request(resource: &StylesheetSubresourceRequest) -> &BoundStylesheetWebFont {

@@ -1,7 +1,10 @@
 use super::*;
-use crate::host::HostTimerOwner;
-use crate::host::PublicEventDispatchResult;
+use crate::host::{DispatchStart, HostTimerOwner, PublicEventDispatchResult};
 use crate::script_provenance::CompiledStringProvenance;
+use moli_webapi::events::state::EventState;
+use smallvec::SmallVec;
+
+type DispatchTargets = SmallVec<[EventTargetHandle; 4]>;
 
 impl DocumentRuntime {
     /// A reused Window and retained nodes keep their existing EventTargets.
@@ -25,7 +28,7 @@ impl DocumentRuntime {
         let dom_host = &self.dom_host;
         self.events.clear_targets_matching(|target| match target {
             ListenerTarget::Window => clear_window,
-            ListenerTarget::ChildWindow(..) => false,
+            ListenerTarget::ChildWindow(..) | ListenerTarget::PopupWindow(_) => false,
             ListenerTarget::Node(handle) => {
                 handle == document_handle
                     || (dom_host.owner_document_handle(handle) == Some(document_handle)
@@ -348,20 +351,113 @@ impl DocumentRuntime {
         dispatch_target: EventTargetHandle,
         event: v8::Local<'s, v8::Object>,
     ) -> std::result::Result<PublicEventDispatchResult, String> {
-        let event_type = public_event_type(scope, event);
-        let composed = crate::context_bootstrap::event_backing(scope, event)
-            .get(scope, v8str(scope, "composed").into())
-            .is_some_and(|value| value.boolean_value(scope));
-        let mut path = if let Some(source_target) =
-            source_target_for_reference_event(scope, host_ptr, event)
+        let state = EventState::new(scope, event);
+        let event_type = state.event_type(scope);
+        self.dispatch_public_event_with_state(
+            scope,
+            host_ptr,
+            dispatch_target,
+            state,
+            event_type.as_deref(),
+        )
+    }
+
+    pub(crate) fn dispatch_public_event_with_state<'s, 'i>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, 'i>,
+        host_ptr: *mut PageScriptHost,
+        dispatch_target: EventTargetHandle,
+        state: EventState<'s>,
+        event_type: Option<&str>,
+    ) -> std::result::Result<PublicEventDispatchResult, String> {
+        let mut path = DispatchTargets::new();
+        let mut light_tree = None;
+        let mut check_window = true;
+        if let Some(source_target) =
+            source_target_for_reference_event(scope, host_ptr, state, event_type)
         {
-            self.build_source_scoped_propagation_path(dispatch_target, source_target)
+            path = DispatchTargets::from_vec(
+                self.build_source_scoped_propagation_path(dispatch_target, source_target),
+            );
+        } else if let EventTargetHandle::Node(handle) = dispatch_target
+            && state.has_private_backing()
+            && let Some(event_type) = event_type
+            && let Some((light, document)) =
+                self.collect_light_tree_path(handle, event_type, &mut path)
+        {
+            light_tree = Some(light);
+            check_window = document;
         } else {
-            self.build_propagation_path(dispatch_target, composed)
-        };
-        self.append_child_document_window_to_path(scope, host_ptr, &mut path);
-        trim_window_from_subresource_load_path(dispatch_target, event_type.as_deref(), &mut path);
-        dispatch_public_event(scope, host_ptr, dispatch_target, &path, event)
+            path = DispatchTargets::from_vec(
+                self.build_propagation_path(dispatch_target, state.boolean(scope, "composed")),
+            );
+        }
+        if check_window {
+            self.resolve_document_window_on_path(host_ptr, &mut path);
+            trim_window_from_subresource_load_path(dispatch_target, event_type, &mut path);
+            // Window handlers can come from the body or a popup wrapper.
+            // A child window may have gone stale. Check every phase.
+            if let Some(light) = &mut light_tree
+                && path.last().is_some_and(|entry| entry.is_window())
+            {
+                *light = DispatchStart::CaptureFrom(path.len() - 1);
+            }
+        }
+        EventPath {
+            dispatch_target,
+            original_target: dispatch_target,
+            targets: &path,
+            light_tree,
+        }
+        .dispatch(scope, host_ptr, state, event_type)
+    }
+
+    /// Snapshot an ordinary parent chain once. On crossing a shadow
+    /// boundary discard the partial path and use the full slotting,
+    /// retargeting and visibility rules.
+    fn collect_light_tree_path(
+        &self,
+        handle: DomHandle,
+        event_type: &str,
+        path: &mut DispatchTargets,
+    ) -> Option<(DispatchStart, bool)> {
+        let mut node = self.dom_host.node(handle)?;
+        let has_shadows = self.dom_host.has_shadow_roots();
+        // A listenerless nested form can still stop a bubbling submit or reset.
+        let mut start =
+            matches!(event_type, "submit" | "reset").then_some(DispatchStart::ForwardFrom(0));
+        loop {
+            let entry = EventTargetHandle::Node(node.id());
+            let index = path.len();
+            path.push(entry);
+            let listeners = self.events.entries(entry, event_type);
+            if index > 0 && listeners.iter().any(|listener| listener.capture) {
+                start = Some(DispatchStart::CaptureFrom(index));
+            } else if start.is_none()
+                && (!listeners.is_empty()
+                    || node
+                        .as_element()
+                        .is_some_and(|element| !element.attributes().is_empty()))
+            {
+                // Prebuilt and cloned nodes can have unregistered inline handlers.
+                start = Some(DispatchStart::ForwardFrom(index));
+            }
+            let Some(parent) = node.parent_node() else {
+                break;
+            };
+            if has_shadows && self.dom_host.shadow_root_handle(parent).is_some() {
+                return None;
+            }
+            node = self.dom_host.node(parent)?;
+        }
+        if has_shadows && self.dom_host.is_shadow_root(node.id()) {
+            return None;
+        }
+        let start = start.unwrap_or(DispatchStart::ForwardFrom(path.len()));
+        if node.is_connected() {
+            path.push(EventTargetHandle::Window);
+        }
+        Some((start, node.is_document() || node.is_connected()))
     }
 
     pub(crate) fn build_propagation_path(
@@ -416,18 +512,11 @@ impl DocumentRuntime {
         path
     }
 
-    fn append_child_document_window_to_path(
+    fn resolve_document_window_on_path(
         &self,
-        scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
-        path: &mut Vec<EventTargetHandle>,
+        path: &mut DispatchTargets,
     ) {
-        if path
-            .iter()
-            .any(|target| matches!(target, EventTargetHandle::ChildWindow(_)))
-        {
-            return;
-        }
         let trailing_main_window = path.last() == Some(&EventTargetHandle::Window);
         let document_target = if trailing_main_window {
             path.get(path.len().saturating_sub(2)).copied()
@@ -445,15 +534,22 @@ impl DocumentRuntime {
             return;
         }
         let host = unsafe { &*host_ptr };
-        if let Some(child_handle) =
-            host.child_browsing_context_handle_by_document_handle(scope, document_handle)
-            && let Some(target) = host.current_child_window_event_target(child_handle)
-        {
-            if trailing_main_window {
-                path.pop();
-            }
-            path.push(EventTargetHandle::ChildWindow(target));
+        use crate::native_bridge::OwnerDispatchScope;
+        let window = match host.owner_dispatch_scope_for_node(document_handle) {
+            Some(OwnerDispatchScope::Top) => return,
+            Some(OwnerDispatchScope::Child(child)) => host
+                .current_child_window_event_target(child)
+                .map(EventTargetHandle::ChildWindow),
+            Some(OwnerDispatchScope::LightweightPopup(id)) => host
+                .current_lightweight_popup_document_owner(id)
+                .map(EventTargetHandle::PopupWindow),
+            None => None,
+        };
+        // A detached document or a popup must never bubble into the opener.
+        if trailing_main_window {
+            path.pop();
         }
+        path.extend(window);
     }
 
     fn build_source_scoped_propagation_path(
@@ -475,9 +571,9 @@ impl DocumentRuntime {
         let mut filtered = Vec::new();
         for entry in full_path {
             let include = match entry {
-                EventTargetHandle::Window | EventTargetHandle::ChildWindow(_) => {
-                    source_root_is_document
-                }
+                EventTargetHandle::Window
+                | EventTargetHandle::ChildWindow(_)
+                | EventTargetHandle::PopupWindow(_) => source_root_is_document,
                 EventTargetHandle::Node(handle) => {
                     self.dom_host.root_node_handle(handle) == Some(source_root)
                         || self.flat_tree_contains_for_event_path(handle, target_handle)
@@ -529,19 +625,10 @@ impl DocumentRuntime {
     }
 }
 
-fn public_event_type(
-    scope: &mut v8::PinScope<'_, '_>,
-    event: v8::Local<'_, v8::Object>,
-) -> Option<String> {
-    crate::context_bootstrap::event_attribute(scope, event, "type")
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
-}
-
 fn trim_window_from_subresource_load_path(
     dispatch_target: EventTargetHandle,
     event_type: Option<&str>,
-    path: &mut Vec<EventTargetHandle>,
+    path: &mut DispatchTargets,
 ) {
     // Chromium keeps element/resource `load` events off Window even for capture
     // listeners. The document/window lifecycle load is dispatched with Window
@@ -554,17 +641,17 @@ fn trim_window_from_subresource_load_path(
     }
 }
 
-fn source_target_for_reference_event(
-    scope: &mut v8::PinScope<'_, '_>,
+fn source_target_for_reference_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut PageScriptHost,
-    event: v8::Local<'_, v8::Object>,
+    state: EventState<'s>,
+    event_type: Option<&str>,
 ) -> Option<EventTargetHandle> {
-    let event_type = public_event_type(scope, event)?;
-    let source = match event_type.as_str() {
+    let source = match event_type? {
         "beforetoggle" | "command" | "interest" | "loseinterest" | "toggle" => {
-            crate::context_bootstrap::event_attribute(scope, event, "source")?
+            state.get(scope, "source")?
         }
-        "submit" => crate::context_bootstrap::submit_event_submitter_value(scope, event)?,
+        "submit" => crate::context_bootstrap::submit_event_submitter_value(scope, state.event)?,
         _ => return None,
     };
     if source.is_null_or_undefined() || !source.is_object() {

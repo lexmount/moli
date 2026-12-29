@@ -1698,6 +1698,65 @@ async fn add_script_to_evaluate_on_new_document_handles_null_prototype_object_in
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn empty_preload_name_uses_main_world_and_anonymous_worlds_are_fresh_per_call() {
+    let mut ctx = TestContext::new();
+    load_bc_with_session(&mut ctx, "BID-1", "TID-1", "SID-1", "about:blank");
+    ensure_initial_document_for_session(&mut ctx, Some("SID-1")).await;
+    ctx.enable_page_events_for_test(Some("SID-1"));
+    world_command(
+        &mut ctx,
+        1,
+        "Page.addScriptToEvaluateOnNewDocument",
+        json!({"worldName":"", "source":"window.marker = 42"}),
+    )
+    .await;
+    world_command(
+        &mut ctx,
+        2,
+        "Page.navigate",
+        json!({"url":r#"data:text/html,<iframe srcdoc="<body>child</body>"></iframe>"#}),
+    )
+    .await;
+    let child = child_frame_id_for_single_iframe(&mut ctx, 3).await;
+    wait_until_frame_stopped_loading(&mut ctx, &child).await;
+    let main = world_command(
+        &mut ctx,
+        4,
+        "Runtime.evaluate",
+        json!({"expression":"marker + frames[0].marker"}),
+    )
+    .await;
+    assert_eq!(main["result"]["value"], 84, "{main}");
+
+    let create = "Page.createIsolatedWorld";
+    for frame in ["TID-1", child.as_str()] {
+        let first = world_command(&mut ctx, 5, create, json!({"frameId":frame})).await;
+        let result = world_command(&mut ctx, 6, "Runtime.evaluate",
+            json!({"contextId":first["executionContextId"],"expression":"typeof marker === 'undefined' && (window.marker = 1)"})).await;
+        assert_eq!(result["result"]["value"], 1, "{result}");
+        let second = world_command(&mut ctx, 7, create,
+            json!({"frameId":frame, "worldName":"", "contentSecurityPolicy":"require-trusted-types-for 'script'"})).await;
+        assert_ne!(first["executionContextId"], second["executionContextId"]);
+        let result = world_command(
+            &mut ctx,
+            8,
+            "Runtime.evaluate",
+            json!({"contextId":second["executionContextId"],"expression":"typeof marker"}),
+        )
+        .await;
+        assert_eq!(result["result"]["value"], "undefined");
+        assert_world_parse(&mut ctx, 9, first["executionContextId"].as_i64(), "ok").await;
+        assert_world_parse(
+            &mut ctx,
+            10,
+            second["executionContextId"].as_i64(),
+            "TypeError",
+        )
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn create_isolated_world_validates_params() {
     let mut ctx = TestContext::new();
     load_bc_with_session(&mut ctx, "BID-1", "TID-1", "SID-1", "about:blank");
@@ -1707,7 +1766,8 @@ async fn create_isolated_world_validates_params() {
         "method": "Page.createIsolatedWorld",
         "sessionId": "SID-1",
         "params": {
-            "frameId": "TID-1"
+            "frameId": "TID-1",
+            "worldName": 42
         }
     }))
     .await;

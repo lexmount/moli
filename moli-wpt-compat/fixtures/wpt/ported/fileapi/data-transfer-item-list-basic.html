@@ -28,7 +28,7 @@ test(function () {
   assert_array_equals(Array.from(transfer.types), ["text/plain", "text/html", "Files"], "initial types");
   assert_equals(transfer.items[0], text, "initial indexed string item");
   assert_equals(transfer.items[1], fileItem, "initial indexed file item");
-  assert_equals(transfer.items.item(2), html, "initial item() lookup");
+  assert_equals(transfer.items[2], html, "initial indexed HTML item");
 
   transfer.items.remove(1);
   assert_equals(transfer.items.length, 2, "remove updates item count");
@@ -36,7 +36,7 @@ test(function () {
   assert_array_equals(Array.from(transfer.types), ["text/plain", "text/html"], "remove updates types");
   assert_equals(transfer.items[0], text, "remove preserves earlier wrapper");
   assert_equals(transfer.items[1], html, "remove compacts later wrapper");
-  assert_equals(transfer.items.item(2), null, "removed tail no longer resolves");
+  assert_false(2 in transfer.items, "removed tail no longer has an index");
   assert_equals(transfer.items[2], undefined, "removed tail no longer exposes an indexed property");
 
   transfer.items.remove(99);
@@ -47,7 +47,7 @@ test(function () {
   assert_equals(transfer.items.length, 0, "clear empties the item list");
   assert_equals(transfer.files.length, 0, "clear empties FileList");
   assert_array_equals(Array.from(transfer.types), [], "clear empties types");
-  assert_equals(transfer.items.item(0), null, "clear removes indexed items");
+  assert_array_equals(Object.keys(transfer.items), [], "clear removes all enumerable indices");
   assert_equals(transfer.items[0], undefined, "clear removes indexed properties");
 }, "DataTransferItemList remove() and clear() synchronize DataTransfer surface state");
 
@@ -126,16 +126,20 @@ test(function () {
   const first = transfer.items.add("alpha", "text/plain");
   const second = transfer.items.add("beta", "text/html");
 
-  assert_equals(transfer.items.item(0), first, "item(0) returns first item");
-  assert_equals(transfer.items.item("1.9"), second, "item() converts index with unsigned long");
-  assert_equals(transfer.items.item(99), null, "item() returns null out of range");
-  assert_throws_name("TypeError", function () {
-    transfer.items.item();
-  }, "item() should require index");
-  assert_throws_name("TypeError", function () {
-    transfer.items.item(Symbol("index"));
-  }, "item() should reject Symbol index");
-}, "DataTransferItemList.item applies WebIDL unsigned long index conversion");
+  const items = transfer.items;
+  assert_false("item" in DataTransferItemList.prototype, "the indexed getter has no method name");
+  assert_array_equals(Object.keys(items), ["0", "1"], "enumerate only supported indices");
+  assert_equals(items[0], first, "numeric index");
+  assert_equals(items["1"], second, "canonical index string");
+  assert_equals(items["1.9"], undefined, "fractional property names are not indices");
+  assert_equals(items["01"], undefined, "leading zeros do not name an index");
+  assert_equals(items[99], undefined, "out of range");
+  const descriptor = Object.getOwnPropertyDescriptor(items, "0");
+  assert_equals(descriptor.value, first, "descriptor value matches the indexed result");
+  assert_false(descriptor.writable, "no indexed setter");
+  assert_true(descriptor.enumerable, "index is enumerable");
+  assert_true(descriptor.configurable, "index is configurable");
+}, "DataTransferItemList exposes an anonymous read-only indexed getter");
 
 test(function () {
   const transfer = new DataTransfer();

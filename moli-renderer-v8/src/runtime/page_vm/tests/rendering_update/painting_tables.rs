@@ -271,6 +271,85 @@ document.body.innerHTML = `
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn outlines_paint_below_the_positioned_layers_of_their_stacking_context() {
+    use moli_page_types::LayoutPolicy;
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+            let mut page = test_page_vm_with_loader_and_document_url(
+                &loader,
+                Vec::new(),
+                Url::parse("https://example.com/outline-order.html")?,
+            );
+            page.vm_mut().set_layout_policy(policy);
+            page.vm_mut().eval(
+                r#"
+document.head.innerHTML = `<style>
+body { margin:0; background:white }
+section { position:absolute; z-index:0; top:0; width:40px; height:40px }
+p { width:20px; height:20px; margin:8px 0 0 8px; outline:4px solid lime }
+div { width:40px; height:40px; background:blue }
+.over { position:absolute; left:0; top:0 }
+.flow { margin-top:-28px }
+#own { outline:4px solid lime; outline-offset:-8px }
+#added { top:42px }
+</style>`;
+document.body.innerHTML = `
+<section style="left:0"><p></p><div class=over></div></section>
+<section style="left:50px"><p></p><div class=over style="z-index:1"></div></section>
+<section style="left:100px"><p></p><div class=flow style="transform:translate(0)"></div></section>
+<section style="left:150px"><p></p><div class=flow></div></section>
+<section style="left:200px"><p></p><div class=over style="z-index:-1"></div></section>
+<section style="left:250px"><div class=over></div><p style="position:relative"></p></section>
+<section id=own style="left:300px"><div class=over></div></section>
+<main style="padding-top:50px"><p style="margin-top:0"></p></main>`;
+"#,
+            )?;
+            let capture = |page: &mut PageVm| {
+                let snapshot = page
+                    .vm_mut()
+                    .screenshot_layout_snapshot(moli_layout::PaintViewport::new(350, 90, 1.0))?
+                    .expect("outline order paint");
+                Ok::<_, anyhow::Error>(moli_paint::raster_snapshot(&snapshot)?)
+            };
+            let lime = [0, 255, 0, 255];
+            let blue = [0, 0, 255, 255];
+            let image = capture(&mut page)?;
+            for (case, left, expected) in [
+                ("a positioned box", 0, blue),
+                ("a box with a positive z-index", 50, blue),
+                ("a transformed box", 100, blue),
+                ("a box in the flow", 150, lime),
+                ("a box with a negative z-index", 200, lime),
+                ("a positioned box before a positioned outline", 250, lime),
+                ("a positioned child of the outlined context", 300, blue),
+            ] {
+                let offset = (18 * image.width as usize + left + 6) * 4;
+                assert_eq!(&image.rgba[offset..offset + 4], expected, "{policy:?} {case}");
+            }
+
+            // The realtime policy can insert the layer into the retained order.
+            for (change, expected) in [
+                ("''", lime),
+                (
+                    "document.body.insertAdjacentHTML('beforeend', '<div id=added class=over></div>')",
+                    blue,
+                ),
+                ("document.getElementById('added').remove()", lime),
+            ] {
+                page.vm_mut().eval(change)?;
+                let image = capture(&mut page)?;
+                let offset = (60 * image.width as usize + 6) * 4;
+                assert_eq!(&image.rgba[offset..offset + 4], expected, "{policy:?} {change}");
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("outlines should paint in CSS order");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn css_filter_functions_share_one_layer_and_execute_in_list_order() {
     use moli_layout::{PaintFilter, PaintFragment, PaintViewport};
     run_page_vm_async_test(async move {

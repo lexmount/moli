@@ -45,8 +45,10 @@ struct GamepadButtonPrototypeDeclaration {
 #[webapi(interface = web_api_interfaces::GamepadHapticActuator, enumerable)]
 struct GamepadHapticActuatorPrototypeDeclaration {
     #[webapi(accessor_property, getter = device_backend_unavailable)]
+    r#type: (),
+    #[webapi(accessor_property, getter = device_backend_unavailable)]
     effects: (),
-    #[webapi(method, returns_promise, length = 1, callback = device_backend_unavailable)]
+    #[webapi(method, returns_promise, length = 2, callback = device_backend_unavailable)]
     play_effect: (),
     #[webapi(method, returns_promise, length = 0, callback = device_backend_unavailable)]
     reset: (),

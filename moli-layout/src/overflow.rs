@@ -5,8 +5,8 @@ use std::{
 };
 
 use crate::{
-    LayoutBoxId, LayoutDisplay, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform2D,
-    LayoutViewport, LayoutWorld,
+    LayoutAnonymousReason, LayoutBoxId, LayoutDisplay, LayoutPoint, LayoutRect, LayoutSize,
+    LayoutTransform2D, LayoutViewport, LayoutWorld,
     inline::InlineLineFragment,
     style::{LayoutOverflowMode, ResolvedLayoutTransform},
 };
@@ -393,6 +393,30 @@ impl LayoutResults {
     {
         let (geometry, mut visual_overflow) = self.geometry_and_overflow(child);
         let child_box = &world.boxes[child];
+        // The editor is a single line in local coordinates. Count overflow
+        // on both ends (including negative text-indent), then add only the
+        // extra inline extent to the field's scrollport, which includes padding.
+        match child_box.anonymous_reason {
+            Some(LayoutAnonymousReason::TextFieldPlaceholder) => return None,
+            Some(LayoutAnonymousReason::TextFieldEditor) => {
+                let extra = visual_overflow.width - geometry.local_scrollport.width;
+                let mut rect = self.boxes[parent].geometry.local_scrollport;
+                let reversed = world.boxes[parent].style.reversed_scroll_axes();
+                if child_box.is_vertical_text_field_content() {
+                    rect.height += extra;
+                    if reversed.y {
+                        rect.y -= extra;
+                    }
+                } else {
+                    rect.width += extra;
+                    if reversed.x {
+                        rect.x -= extra;
+                    }
+                }
+                return Some(rect);
+            }
+            _ => {}
+        }
         if clips_overflow(world, child) {
             let modes = child_box.style.overflow_modes();
             // Clip/visible does not establish a scroll container. Clip just
@@ -448,7 +472,7 @@ impl LayoutResults {
                         width: Some(content_box.width),
                         height: relative_height_is_definite.then_some(content_box.height),
                     },
-                    parent_box.style.direction(),
+                    &parent_box.style,
                 )
             } else {
                 taffy::Point::ZERO
@@ -540,9 +564,18 @@ where
         layout.margin.bottom,
         layout.margin.left,
     );
-    let resolved_transform = layout_box
-        .style
-        .resolved_2d_transform(border_box.width, border_box.height);
+    let resolved_transform = if layout_box.is_vertical_text_field_content() {
+        // Project the editor, including selection and clipping, as one unit.
+        ResolvedLayoutTransform {
+            transform: LayoutTransform2D::new([0.0, 1.0, -1.0, 0.0, 0.0, 0.0]),
+            establishes_property_space: true,
+            ..ResolvedLayoutTransform::IDENTITY
+        }
+    } else {
+        layout_box
+            .style
+            .resolved_2d_transform(border_box.width, border_box.height)
+    };
     let local_scrollport = if is_root {
         LayoutRect::new(
             0.0,
@@ -550,6 +583,18 @@ where
             viewport.css_width as f32,
             viewport.css_height as f32,
         )
+    } else if layout_box.is_text_field_content()
+        && let Some(control) = layout_box.layout_parent
+    {
+        // Clip the line at the inline padding. In the block direction ink
+        // can extend beyond the line box up to the field's own clip.
+        let field = world.boxes[control].final_layout;
+        let (start, extent) = if layout_box.is_vertical_text_field_content() {
+            (layout.location.x - field.size.width, field.size.width)
+        } else {
+            (-layout.location.y, field.size.height)
+        };
+        LayoutRect::new(0.0, start, border_box.width, extent)
     } else {
         padding_box
     };
@@ -615,19 +660,21 @@ where
             .laid_out
             .as_ref()
             .is_some_and(|layout| layout.is_rtl());
+        let vertical = context.fragments.coordinates.is_vertical();
         for line in &context.fragments.lines {
-            local_overflow = local_overflow.union(inline_bounds(line.scrollable_rect(rtl)));
+            local_overflow =
+                local_overflow.union(inline_bounds(line.scrollable_rect(rtl, vertical)));
         }
-        for fragment in context.fragments.text.iter(&context.source_map) {
+        for fragment in context.fragments.text_fragments(&context.source_map) {
             let line = &context.fragments.lines[fragment.line_index];
-            let rect = inline_scrollable_rect(fragment.rect, line, rtl);
+            let rect = inline_scrollable_rect(fragment.rect, line, rtl, vertical);
             local_overflow = local_overflow.union(inline_bounds(rect));
         }
         // These are structural inline boxes. Atomic boxes and their descendants
         // contribute their own overflow through child_contribution instead.
         for fragment in &context.fragments.boxes {
             let line = &context.fragments.lines[fragment.line_index];
-            let rect = inline_scrollable_rect(fragment.rect, line, rtl);
+            let rect = inline_scrollable_rect(fragment.rect, line, rtl, vertical);
             local_overflow = local_overflow.union(inline_bounds(rect));
         }
     }
@@ -646,15 +693,19 @@ fn inline_scrollable_rect(
     mut rect: LayoutRect,
     line: &InlineLineFragment,
     rtl: bool,
+    vertical: bool,
 ) -> LayoutRect {
-    let scrollable = line.scrollable_rect(rtl);
-    if scrollable != line.rect {
-        let left = rect.x.max(scrollable.x);
-        let right = rect.right().min(scrollable.right());
-        rect.x = left.min(right);
-        rect.width = (right - left).max(0.0);
+    let scrollable = line.scrollable_rect(rtl, vertical);
+    if scrollable == line.rect {
+        return rect;
     }
-    rect
+    rect = rect.inline_axes(vertical);
+    let scrollable = scrollable.inline_axes(vertical);
+    let start = rect.x.max(scrollable.x);
+    let end = rect.right().min(scrollable.right());
+    rect.x = start.min(end);
+    rect.width = (end - start).max(0.0);
+    rect.inline_axes(vertical)
 }
 
 fn grid_track_overflow_axis(

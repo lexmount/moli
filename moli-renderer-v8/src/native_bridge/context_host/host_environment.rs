@@ -1,5 +1,7 @@
 use crate::SharedWebStorageStore;
-use crate::content_security_policy::ContentSecurityPolicy;
+use crate::native_bridge::{OwnerDispatchScope, WindowDocumentOwner};
+use crate::style_engine::media_list::{DocumentMedia, media_list_matches};
+use std::rc::Rc;
 
 #[cfg(feature = "devtools")]
 use std::collections::HashSet;
@@ -17,9 +19,9 @@ use crate::{
     network::context::DocumentResourceLoader,
     style_engine::{
         AdoptedStyleSheetInstallation, AncestorQueries, CssCustomPropertyRegistration,
-        FullStyleWorldSnapshot, OwnedStyleSourceDocumentContext, PreparedStyleWorldUpdate,
-        StyleMutationEffect, StyleObservationSnapshot, StyleViewport, StylesheetResourceSnapshot,
-        StyloStyleEnvironment, StyloStylesheetSource,
+        OwnedStyleSourceDocumentContext, PreparedStyleWorldUpdate, StyleMutationEffect,
+        StyleObservationSnapshot, StyleViewport, StylesheetResourceSnapshot, StyloStyleEnvironment,
+        StyloStylesheetSource,
     },
     {
         RendererWebStorageHandles,
@@ -85,21 +87,63 @@ impl PageScriptHost {
             .for_document(self.dom_host(), Some(document))
     }
 
+    pub(in crate::native_bridge) fn document_media(
+        &self,
+        document: DomHandle,
+    ) -> Rc<DocumentMedia> {
+        // A retained node may outlive its window. Never recreate a retired style world.
+        if self.page_context_resources_closed
+            || (document != self.document_handle()
+                && self
+                    .owner_dispatch_scope_for_node(document)
+                    .and_then(|owner| self.window_document_handle_for_dispatch_scope(owner))
+                    != Some(document))
+        {
+            return Rc::default();
+        }
+        self.style_engine.document_media(document)
+    }
+
+    pub(super) fn media_device_for_document(
+        &self,
+        document: DomHandle,
+    ) -> Option<Rc<style::device::Device>> {
+        let mode = self.dom_host().node(document)?.as_document()?.quirks_mode();
+        Some(self.document_media(document).device(
+            crate::native_bridge::element::style_viewport_for_document(self, document),
+            self.style_environment_for_document(document),
+            mode,
+        ))
+    }
+
     pub(crate) fn media_query_matches_for_document(
         &self,
         document: DomHandle,
         media: &str,
     ) -> bool {
-        let Some(document_node) = self.dom_host().node(document).and_then(Node::as_document) else {
+        let Some(node) = self.dom_host().node(document).and_then(Node::as_document) else {
             return false;
         };
-        crate::style_engine::media_list::evaluate_media_query_list_with_context(
-            media,
-            self.style_environment_for_document(document),
+        if media.is_empty() {
+            return true;
+        }
+        let state = self.document_media(document);
+        let device = state.device(
             crate::native_bridge::element::style_viewport_for_document(self, document),
-            document_node.base_url(),
-            document_node.quirks_mode(),
-        )
+            self.style_environment_for_document(document),
+            node.quirks_mode(),
+        );
+        let queries = state.media_attribute(media, node.base_url(), device.quirks_mode());
+        media_list_matches(&queries, &device)
+    }
+
+    pub(crate) fn parsed_media_matches_for_document(
+        &self,
+        document: DomHandle,
+        media: &style::media_queries::MediaList,
+    ) -> bool {
+        self.media_device_for_document(document)
+            .is_some_and(|device| media_list_matches(media, &device))
     }
 
     pub(in crate::native_bridge) fn has_animated_ancestor(
@@ -438,6 +482,16 @@ impl PageScriptHost {
             .set_blocked_url_patterns(&self.blocked_url_patterns);
     }
 
+    fn bind_document_object_url_access(
+        &mut self,
+        loader: &mut DocumentResourceLoader,
+        scope: OwnerDispatchScope,
+    ) {
+        if let Some(key) = crate::blob::ObjectUrlAccessKey::for_window(self, scope) {
+            loader.bind_object_url_access_key(key);
+        }
+    }
+
     /// Registers the exact resource authority of the initial committed main
     /// Document.
     pub(crate) fn register_main_document_resource_loader(
@@ -460,9 +514,23 @@ impl PageScriptHost {
             None,
         );
         self.document_resource_loaders.register(owner, loader);
+        // The origin of the Window is that of its registered loader.
+        self.refresh_main_document_object_url_access();
         let runtime = unsafe { &mut *self.document_runtime };
         runtime.bind_document_resource_loader(self.document_resource_loaders.clone(), owner);
         runtime.invalidate_document_cookie_cache();
+    }
+
+    /// Navigation can finalize the sandbox after creating the initial loader.
+    /// Only future requests should use the final Document's storage key and
+    /// opaque origin.
+    pub(crate) fn refresh_main_document_object_url_access(&mut self) {
+        let Some(mut loader) = self.current_main_document_resource_loader() else {
+            return;
+        };
+        self.bind_document_object_url_access(&mut loader, OwnerDispatchScope::Top);
+        self.document_resource_loaders
+            .replace_transport_view(loader.fetch_context().owner(), loader);
     }
 
     /// Replaces only the transport view of the already-registered main
@@ -582,7 +650,6 @@ impl PageScriptHost {
         &self,
         dispatch_scope: crate::native_bridge::OwnerDispatchScope,
     ) -> Option<url::Url> {
-        use crate::native_bridge::OwnerDispatchScope;
         let mut document = match dispatch_scope {
             OwnerDispatchScope::Top => self.document_handle(),
             OwnerDispatchScope::Child(handle) => {
@@ -609,7 +676,6 @@ impl PageScriptHost {
         loader: &DocumentResourceLoader,
         dispatch_scope: crate::native_bridge::OwnerDispatchScope,
     ) -> Option<crate::network::context::SubresourceRequestEnvironment> {
-        use crate::native_bridge::OwnerDispatchScope;
         let context = loader.fetch_context();
         let target = self.current_window_document_task_target_for_dispatch_scope(dispatch_scope)?;
         if target.owner() != context.owner() {
@@ -657,22 +723,29 @@ impl PageScriptHost {
         source: crate::network::context::DocumentResourceAuthoritySource,
     ) -> DocumentResourceLoader {
         let owner = context.owner();
-        let document_loader = DocumentResourceLoader::for_committed_document(context, source);
-        let frame_id = self
-            .child_browsing_contexts
-            .keys()
-            .copied()
-            .find_map(|handle| {
-                (self
-                    .current_child_document_task_owner(handle)
-                    .map(crate::native_bridge::WindowDocumentOwner::Frame)
-                    == Some(owner))
-                .then(|| {
-                    self.frame_owner_current_child_snapshot(handle)
-                        .map(|snapshot| snapshot.frame_id.0)
-                })
-                .flatten()
-            });
+        let mut document_loader = DocumentResourceLoader::for_committed_document(context, source);
+        let scope = match owner {
+            WindowDocumentOwner::LightweightPopup(popup) => self
+                .lightweight_popup_document_owner_is_current(popup)
+                .then_some(OwnerDispatchScope::LightweightPopup(popup.popup_id())),
+            WindowDocumentOwner::Frame(frame)
+                if self.current_main_document_task_owner() == Some(frame) =>
+            {
+                Some(OwnerDispatchScope::Top)
+            }
+            WindowDocumentOwner::Frame(frame) => self
+                .frame_owner_store
+                .current_child_document_task_target(frame.document_owner())
+                .filter(|(_, current)| *current == frame)
+                .map(|(handle, _)| OwnerDispatchScope::Child(handle)),
+        };
+        if let Some(scope) = scope {
+            self.bind_document_object_url_access(&mut document_loader, scope);
+        }
+        let frame_id = scope
+            .and_then(OwnerDispatchScope::child_window)
+            .and_then(|handle| self.frame_owner_frame_id_for_child_handle(handle))
+            .map(|id| id.0);
         document_loader.bind_resource_output(
             self.resource_network_output.clone(),
             self.native_interception_context(),
@@ -773,11 +846,10 @@ impl PageScriptHost {
             .expect("document.open() requires its exact source resource authority");
         let document_url = self.document_url().clone();
         let base_url = self.document_base_url_for_handle(self.document_handle());
-        let context = crate::network::context::DocumentFetchContext::new(
+        let context = current.fetch_context().for_document_open(
             crate::native_bridge::WindowDocumentOwner::Frame(transition.current_owner()),
-            document_url.clone(),
+            document_url,
             base_url,
-            moli_url::origin_ascii_serialization(&document_url),
         );
         self.replace_document_resource_loader_for_document_open(
             retired_owner,
@@ -829,10 +901,6 @@ impl PageScriptHost {
 
     pub(crate) fn extra_http_headers(&self) -> &moli_fetch::RequestHeaders {
         &self.extra_http_headers
-    }
-
-    pub(crate) fn document_content_security_policies(&self) -> &[ContentSecurityPolicy] {
-        unsafe { &*self.document_runtime }.document_content_security_policies()
     }
 
     pub(crate) fn set_permission_overrides(
@@ -1505,41 +1573,6 @@ impl PageScriptHost {
             .script_css_custom_property_registration_records_for_document(document)
     }
 
-    /// Runs a compatibility-only provenance probe against an isolated style
-    /// engine. The probe must never replace or flush the page's retained
-    /// Document style world.
-    pub(crate) fn computed_style_property_value_from_ephemeral_stylo(
-        &self,
-        handle: DomHandle,
-        property: &str,
-        inputs: &FullStyleWorldSnapshot,
-        read_document: DomHandle,
-        viewport: StyleViewport,
-    ) -> Option<String> {
-        #[cfg(test)]
-        self.stylo_computed_style_property_reads.set(
-            self.stylo_computed_style_property_reads
-                .get()
-                .saturating_add(1),
-        );
-        let document_context = self.style_source_document_context_for_read_document(read_document);
-        let inputs = inputs.independent_style_engine_projection();
-        crate::style_engine::MoliStyleEngine::new_with_author_styles_disabled(
-            self.style_engine.author_styles_disabled(),
-        )
-        .computed_style_property_value_with_document_context(
-            self.dom_host(),
-            &self.document_url_for_handle(read_document),
-            handle,
-            property,
-            None,
-            &inputs,
-            document_context.as_ref(),
-            read_document,
-            viewport,
-        )
-    }
-
     fn style_source_document_context(&self) -> OwnedStyleSourceDocumentContext {
         OwnedStyleSourceDocumentContext::new(self.document_handle()).with_child_documents(
             self.child_browsing_context_document_handles
@@ -1649,14 +1682,6 @@ impl PageScriptHost {
     ) -> Option<StylesheetResourceSnapshot> {
         self.style_engine
             .stylesheet_resource_snapshot_for_document(document)
-    }
-
-    pub(crate) fn retained_stylesheet_query_snapshot_for_document(
-        &self,
-        document: DomHandle,
-    ) -> Option<std::rc::Rc<FullStyleWorldSnapshot>> {
-        self.style_engine
-            .retained_stylesheet_query_snapshot_for_document(document)
     }
 
     #[cfg(test)]
@@ -1952,7 +1977,7 @@ impl PageScriptHost {
     pub(crate) fn computed_pseudo_style_snapshot_from_current_observation(
         &self,
         handle: DomHandle,
-        pseudo_element: &str,
+        pseudo_element: &style::selector_parser::PseudoElement,
         read_document: DomHandle,
     ) -> Option<crate::style_engine::StyloComputedStyleSnapshot> {
         let document_context = self.style_source_document_context_for_read_document(read_document);
@@ -1998,6 +2023,21 @@ impl PageScriptHost {
             .animation_device_for_root_style(document, root)
     }
 
+    fn sampled_container_sizes(
+        &self,
+        document: DomHandle,
+    ) -> Option<std::rc::Rc<moli_selector::QueryContainerSizes>> {
+        if self.layout_policy == moli_page_types::LayoutPolicy::Lazy
+            && !self.layout_pass_active.get()
+        {
+            self.document_layout_state
+                .borrow()
+                .frozen_container_sizes(document)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn project_animation_values(
         &self,
         document: DomHandle,
@@ -2006,14 +2046,7 @@ impl PageScriptHost {
         values: &[crate::animation_model::EffectSample],
         mut style_context: crate::style_engine::AnimationStyleContext<'_>,
     ) -> style::servo_arc::Arc<style::properties::ComputedValues> {
-        if self.layout_policy == moli_page_types::LayoutPolicy::Lazy
-            && !self.layout_pass_active.get()
-        {
-            style_context.container_sizes = self
-                .document_layout_state
-                .borrow()
-                .frozen_container_sizes(document);
-        }
+        style_context.container_sizes = self.sampled_container_sizes(document);
         self.style_engine.project_animation_values(
             self.dom_host(),
             document,
@@ -2022,11 +2055,6 @@ impl PageScriptHost {
             values,
             style_context,
         )
-    }
-
-    #[cfg(all(test, feature = "devtools"))]
-    pub(crate) fn stylo_computed_style_property_reads_for_test(&self) -> u64 {
-        self.stylo_computed_style_property_reads.get()
     }
 
     #[cfg(test)]
@@ -2425,11 +2453,21 @@ impl PageScriptHost {
     // Only user edits start a pending change. A script write during an
     // input handler must keep the original value for comparison on blur.
     pub(crate) fn set_input_value(&mut self, handle: DomHandle, value: &str) -> bool {
+        self.set_input_value_replacing(handle, value, None)
+    }
+
+    pub(crate) fn set_input_value_replacing(
+        &mut self,
+        handle: DomHandle,
+        value: &str,
+        replaced: Option<std::ops::Range<u32>>,
+    ) -> bool {
         let old_state = self.retained_current_element_state(handle);
         let container_old_states = self.retained_old_states_for_validity_container_change(handle);
         let changed =
             unsafe { DocumentRuntime::set_input_value(&mut *self.document_runtime, handle, value) };
         if changed {
+            self.reconcile_value_ranges(handle, replaced);
             self.note_input_value_state_style_activity(handle, old_state, &container_old_states);
         }
         changed
@@ -2452,6 +2490,7 @@ impl PageScriptHost {
             )
         };
         if changed {
+            self.reconcile_value_ranges(handle, None);
             self.note_input_value_state_style_activity(handle, old_state, &container_old_states);
         }
         changed
@@ -2461,6 +2500,7 @@ impl PageScriptHost {
         &mut self,
         handle: DomHandle,
         value: &str,
+        replaced: std::ops::Range<u32>,
     ) -> bool {
         let old_state = self.retained_current_element_state(handle);
         let container_old_states = self.retained_old_states_for_validity_container_change(handle);
@@ -2472,6 +2512,7 @@ impl PageScriptHost {
             )
         };
         if changed {
+            self.reconcile_value_ranges(handle, Some(replaced));
             self.note_input_value_state_style_activity(handle, old_state, &container_old_states);
         }
         changed
@@ -2640,26 +2681,56 @@ impl PageScriptHost {
             .collect()
     }
 
-    fn validity_containers_for_child_list_mutations(
+    fn form_state_targets_for_child_list_mutations(
         &self,
         effects: &[StyleMutationEffect],
-    ) -> Vec<DomHandle> {
-        let mut containers = Vec::new();
+    ) -> (Vec<DomHandle>, Vec<DomHandle>) {
+        let dom = self.dom_host();
+        let mut validity = Vec::new();
+        let mut disabled = Vec::new();
         for effect in effects {
-            let StyleMutationEffect::ChildList { parent, .. } = effect else {
+            let StyleMutationEffect::ChildList {
+                parent,
+                added_nodes,
+                removed_nodes,
+                ..
+            } = effect
+            else {
                 continue;
             };
             let mut current = Some(*parent);
             while let Some(handle) = current {
-                if self.dom_host().is_html_element_named(handle, "form")
-                    || self.dom_host().is_html_element_named(handle, "fieldset")
+                if dom.is_html_element_named(handle, "form")
+                    || dom.is_html_element_named(handle, "fieldset")
                 {
-                    push_unique_handle(&mut containers, handle);
+                    push_unique_handle(&mut validity, handle);
                 }
-                current = self.dom_host().parent_node(handle);
+                current = dom.parent_node(handle);
+            }
+            // The splice already restyles inserted subtrees. Only the first
+            // surviving legend can gain or lose an exemption without moving.
+            if dom
+                .node(*parent)
+                .and_then(Node::as_element)
+                .is_some_and(|element| {
+                    element.is_html_fieldset() && element.has_attribute("disabled")
+                })
+                && added_nodes
+                    .iter()
+                    .chain(removed_nodes)
+                    .any(|&node| dom.is_html_element_named(node, "legend"))
+                && let Some(legend) = dom.child_handles(*parent).find(|child| {
+                    dom.is_html_element_named(*child, "legend") && !added_nodes.contains(child)
+                })
+            {
+                disabled.extend(dom.collect_matching_elements(legend, false, |control| {
+                    dom.node(control)
+                        .and_then(Node::as_element)
+                        .is_some_and(|element| element.supports_disabled())
+                }));
             }
         }
-        containers
+        (validity, disabled)
     }
 
     pub(crate) fn note_style_mutation_effects(&mut self, effects: &[StyleMutationEffect]) {
@@ -2690,17 +2761,26 @@ impl PageScriptHost {
             });
             self.invalidate_mock_frame_viewports(changed_iframe_attributes);
         }
-        let validity_containers = self.validity_containers_for_child_list_mutations(effects);
+        let (validity_containers, disabled_controls) =
+            self.form_state_targets_for_child_list_mutations(effects);
         let dom_host = self.dom_host() as *const _;
         self.style_engine
             .invalidate_dom_mutations(unsafe { &*dom_host }, effects);
+        // Child-list effects arrive after the splice, when the old aggregate
+        // validity or disabled state is no longer available.
         for container in validity_containers {
-            // Child-list effects are produced after the tree splice, so the
-            // previous aggregate validity is unavailable. An absent old state
-            // deliberately selects the conservative state invalidation path.
             self.note_element_state_style_activity_with_old_state(
                 container,
                 StyloElementState::VALIDITY_STATES,
+                None,
+            );
+        }
+        for control in disabled_controls {
+            self.note_element_state_style_activity_with_old_state(
+                control,
+                StyloElementState::DISABLED
+                    | StyloElementState::ENABLED
+                    | StyloElementState::VALIDITY_STATES,
                 None,
             );
         }
@@ -2777,40 +2857,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn clear_element_inline_style_base_url(&mut self, handle: DomHandle) {
-        let dom_host = self.dom_host() as *const _;
-        self.style_engine
-            .clear_inline_style_base_url_with_host(unsafe { &*dom_host }, handle);
-    }
-
-    pub(crate) fn set_element_inline_style_csp_state(
-        &mut self,
-        handle: DomHandle,
-        state: crate::style_engine::InlineStyleCspState,
-    ) -> bool {
-        let dom_host = self.dom_host() as *const _;
-        let changed = self.style_engine.set_inline_style_csp_state_with_host(
-            unsafe { &*dom_host },
-            handle,
-            state,
-        );
-        if changed {
-            self.note_element_inline_style_subtree_activity(handle);
-        }
-        changed
-    }
-
-    pub(crate) fn element_inline_style_csp_state(
-        &self,
-        handle: DomHandle,
-    ) -> crate::style_engine::InlineStyleCspState {
-        if self
-            .element_cssom_style(handle)
-            .is_some_and(crate::css_style::CssomStyleAttribute::is_cssom_authored)
-        {
-            return crate::style_engine::InlineStyleCspState::Cssom;
-        }
-        self.style_engine
-            .inline_style_csp_state_with_host(self.dom_host(), handle)
+        self.style_engine.clear_inline_style_base_url(handle);
     }
 
     pub(crate) fn element_cssom_style(
@@ -2841,11 +2888,6 @@ impl PageScriptHost {
         parking_lot::MappedRwLockReadGuard<'_, crate::css_style::CssInlineStyleDeclarationState>,
     > {
         let source = self.element_cssom_style(handle)?;
-        if self.element_inline_style_csp_state(handle)
-            == crate::style_engine::InlineStyleCspState::BlockedAttribute
-        {
-            return None;
-        }
         let document = self.dom_host().owner_document_handle(handle)?;
         Some(
             source.read_in_document(document, self.inline_style_quirks_mode(document), || {

@@ -70,6 +70,13 @@ pub(super) struct HtmlBrElementPrototypeDeclaration {
 #[webapi(interface = web_api_interfaces::HTMLAnchorElement, enumerable)]
 pub(super) struct HtmlAnchorElementPrototypeDeclaration {
     #[webapi(
+        accessor_property = "windowFeatures",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::AnchorWindowFeatures
+    )]
+    window_features: (),
+    #[webapi(
         accessor_property = "referrerPolicy",
         getter = html_referrer_policy_getter_function,
         setter = dom_string_reflection_setter_function,
@@ -104,6 +111,13 @@ pub(super) struct HtmlAnchorElementPrototypeDeclaration {
         setter_data = DomStringReflection::AnchorDownload
     )]
     download: (),
+    #[webapi(
+        accessor_property = "hrefTranslate",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::AnchorHrefTranslate
+    )]
+    href_translate: (),
     #[webapi(
         accessor_property,
         getter = html_ping_getter_function,

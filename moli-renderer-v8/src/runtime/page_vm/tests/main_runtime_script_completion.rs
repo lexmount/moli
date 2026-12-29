@@ -429,7 +429,7 @@ queueMicrotask(() => { __spentRuntimeContinuation = "checkpointed"; });
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn runtime_data_module_becomes_document_script_work_without_continuation_loop() {
+async fn runtime_data_module_runs_on_its_module_continuation_without_a_generic_loop() {
     run_page_vm_async_test(async move {
         let loader =
             crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
@@ -468,20 +468,17 @@ async fn runtime_data_module_becomes_document_script_work_without_continuation_l
             outcome.action.runtime_script_continuation_body_effect(),
             Some(
                 crate::script_vm::RuntimeScriptContinuationBodyEffect::AdvancedRuntimeOwner(
-                    crate::script_vm::RuntimeScriptOwnerAdvance::PublishedDocumentScript,
+                    crate::script_vm::RuntimeScriptOwnerAdvance::StartedModuleGraph,
                 ),
             ),
         );
-        assert!(
-            page_vm
-                .claim_exact_selected_page_task_for_test(
-                    PageSelectedTaskTestSelector::MainDocumentRuntime(
-                        PageMainDocumentRuntimeActionKind::PostParseWork,
-                    ),
-                )
-                .is_some(),
-            "a data module must move into a concrete DocumentScript task"
-        );
+        let module = page_vm
+            .claim_exact_selected_page_task_for_test(
+                PageSelectedTaskTestSelector::MainDocumentRuntime(
+                    PageMainDocumentRuntimeActionKind::RuntimeOwnedModuleContinuation,
+                ),
+            )
+            .expect("a ready data module must publish its module continuation");
         assert!(
             page_vm
                 .claim_exact_selected_page_task_for_test(
@@ -491,6 +488,17 @@ async fn runtime_data_module_becomes_document_script_work_without_continuation_l
                 )
                 .is_none(),
             "materializing the data module must not requeue the same generic continuation"
+        );
+        page_vm
+            .run_claimed_selected_page_task_for_test(module, &loader)
+            .await?;
+        assert_eq!(
+            page_vm
+                .vm_mut()
+                .eval_without_microtask_checkpoint_for_test(
+                    "String(globalThis.__runtimeDataModuleRan)",
+                )?,
+            "true"
         );
         Ok::<_, anyhow::Error>(())
     })

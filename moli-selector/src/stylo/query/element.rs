@@ -594,15 +594,19 @@ impl SelectorsElement for QueryElement<'_> {
             NonTSPseudoClass::Active
             | NonTSPseudoClass::Fullscreen
             | NonTSPseudoClass::Open
+            | NonTSPseudoClass::SearchTextCurrent
             | NonTSPseudoClass::ServoNonZeroBorder
             | NonTSPseudoClass::MozMeterOptimum
             | NonTSPseudoClass::MozMeterSubOptimum
             | NonTSPseudoClass::MozMeterSubSubOptimum => false,
             NonTSPseudoClass::Autofill => self.element().autofilled(),
+            NonTSPseudoClass::HasSlotted => self.matches_has_slotted(),
             NonTSPseudoClass::Modal => self.matches_modal_pseudo(),
             NonTSPseudoClass::Muted => {
                 self.element().is_html_media() && self.element().media_muted()
             }
+            // Media volume is page-controlled on Moli's supported platforms.
+            NonTSPseudoClass::VolumeLocked => false,
             NonTSPseudoClass::Paused => {
                 self.element().is_html_media() && self.element().media_paused()
             }
@@ -683,10 +687,7 @@ impl SelectorsElement for QueryElement<'_> {
     ) -> bool {
         self.element()
             .id()
-            .is_some_and(|actual| match case_sensitivity {
-                CaseSensitivity::CaseSensitive => actual == &**id,
-                CaseSensitivity::AsciiCaseInsensitive => actual.eq_ignore_ascii_case(id),
-            })
+            .is_some_and(|actual| case_sensitivity.eq(actual.as_bytes(), id.as_bytes()))
     }
 
     fn has_class(
@@ -697,10 +698,7 @@ impl SelectorsElement for QueryElement<'_> {
         self.element().attribute("class").is_some_and(|classes| {
             classes
                 .split_ascii_whitespace()
-                .any(|class| match case_sensitivity {
-                    CaseSensitivity::CaseSensitive => class == &**name,
-                    CaseSensitivity::AsciiCaseInsensitive => class.eq_ignore_ascii_case(name),
-                })
+                .any(|class| case_sensitivity.eq(class.as_bytes(), name.as_bytes()))
         })
     }
 

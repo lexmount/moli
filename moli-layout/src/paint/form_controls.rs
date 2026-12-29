@@ -3,11 +3,7 @@
 
 use std::{fmt::Debug, hash::Hash};
 
-use style::{
-    computed_value_flags::ComputedValueFlags,
-    device::Device,
-    values::{computed::Appearance, generics::color::ColorOrAuto, specified::color::SystemColor},
-};
+use style::values::{computed::Appearance, generics::color::ColorOrAuto};
 
 use super::{composite_canvas_background, geometry::canonical_shape};
 use crate::{
@@ -47,11 +43,7 @@ pub(super) fn project_form_control_appearance<N>(
     let data = semantics.metadata.form_control.as_ref();
     let disabled = data.is_some_and(|control| control.disabled);
     let checked = data.is_some_and(|control| control.checked);
-    let dark = computed.is_some_and(|style| {
-        style
-            .flags
-            .contains(ComputedValueFlags::USES_DARK_COLOR_SCHEME)
-    });
+    let dark = super::uses_dark_scheme(&layout_box.style);
     let gray = |value: u8| {
         let v = f32::from(value) / 255.0;
         PaintColor::new(v, v, v, 1.0)
@@ -81,7 +73,6 @@ pub(super) fn project_form_control_appearance<N>(
         accent = absolute_paint_color(color.resolve_to_absolute(&style.clone_color()));
         // Use the CSS Canvas of this control's used scheme, even on colored pages.
         if accent.alpha < 1.0 {
-            let canvas = Device::system_color_for_scheme(SystemColor::Canvas, dark);
             // Chromium composites with 8-bit alpha before choosing the mark color.
             accent = composite_canvas_background(
                 PaintColor::new(
@@ -90,7 +81,7 @@ pub(super) fn project_form_control_appearance<N>(
                     accent.blue.clamp(0.0, 1.0),
                     (accent.alpha * 255.0).round() / 255.0,
                 ),
-                absolute_paint_color(canvas),
+                super::system_canvas_color(dark),
             );
         }
         // Blink switches schemes for the checkmark or the radio's inner ring

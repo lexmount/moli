@@ -327,14 +327,12 @@ fn apply_stylesheet_set_reconciliation(
     shared_lock: &SharedRwLock,
     reconciliation: &ActiveStylesheetReconciliation,
 ) -> bool {
-    let custom_media = CustomMediaMap::default();
     let guard = shared_lock.read();
     if reconciliation.stylesheet_set_changed() {
         let next_stylesheets = scope.active_stylesheets().cascade_stylesheets();
         update_shadow_stylesheet_set(
             scope.author_styles_mut(),
             stylist.device(),
-            &custom_media,
             reconciliation.previous_stylesheets(),
             &next_stylesheets,
             &guard,
@@ -343,7 +341,6 @@ fn apply_stylesheet_set_reconciliation(
     let full_cascade_fallback = notify_shadow_stylesheet_rule_changes(
         scope.author_styles_mut(),
         stylist.device(),
-        &custom_media,
         reconciliation,
         &guard,
     );
@@ -356,11 +353,13 @@ fn apply_stylesheet_set_reconciliation(
 fn update_shadow_stylesheet_set(
     author_styles: &mut AuthorStyles<DocumentStyleSheet>,
     device: &style::device::Device,
-    custom_media: &CustomMediaMap,
     previous: &[DocumentStyleSheet],
     next: &[DocumentStyleSheet],
     guard: &SharedRwLockReadGuard<'_>,
 ) {
+    // Invalidation evaluates conditional rules against the existing shadow
+    // cascade, including definitions from sheets that did not change.
+    let custom_media = author_styles.data.custom_media_map();
     for update in stylesheet_set_updates(previous, next) {
         match update {
             StylesheetSetUpdate::Remove(stylesheet) => author_styles.stylesheets.remove_stylesheet(
@@ -385,10 +384,10 @@ fn update_shadow_stylesheet_set(
 fn notify_shadow_stylesheet_rule_changes(
     author_styles: &mut AuthorStyles<DocumentStyleSheet>,
     device: &style::device::Device,
-    custom_media: &CustomMediaMap,
     reconciliation: &ActiveStylesheetReconciliation,
     guard: &SharedRwLockReadGuard<'_>,
 ) -> bool {
+    let custom_media = author_styles.data.custom_media_map();
     reconciliation.visit_in_place_rule_changes(|stylesheet, change, ancestors| {
         author_styles.stylesheets.rule_changed(
             Some(device),

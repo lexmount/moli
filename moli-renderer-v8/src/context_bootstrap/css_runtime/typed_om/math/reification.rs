@@ -1,77 +1,78 @@
 use super::*;
-use style::typed_om::{MathValue, NumericValue};
+use style::typed_om::NumericValue;
 
-enum Work<'a> {
-    Value(&'a NumericValue),
-    Bind(Kind, usize),
-}
-
-/// Project the style engine's computed calculation tree directly into native
-/// Typed OM objects. An explicit stack bounds work and avoids recursive V8
-/// allocation; no public constructors or serialized CSS participate.
-pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_native<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: &NumericValue,
-) -> Option<v8::Local<'s, v8::Object>> {
-    bind(scope, value, false)
-}
-
-/// CSSNumericValue.parse retains a root calc() even if it simplifies to one
-/// numeric leaf. Property values use the simplified leaf directly.
-pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_calculation<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: &NumericValue,
-) -> Option<v8::Local<'s, v8::Object>> {
-    bind(scope, value, true)
-}
-
-fn bind<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: &NumericValue,
-    retain_root_sum: bool,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let realm = scope.get_current_context();
-    let mut work = vec![Work::Value(value)];
-    let mut objects = Vec::new();
-    let mut budget = graph::Budget::new();
-    while let Some(next) = work.pop() {
-        match next {
-            Work::Value(NumericValue::Unit(unit)) => {
-                let name = unit.css_unit_name().to_owned();
-                objects.push(values::unit_value(scope, f64::from(unit.value), name));
-            }
-            Work::Value(NumericValue::Math(value)) => {
-                let (kind, children): (_, &[NumericValue]) = match value {
-                    MathValue::Sum(sum) => (Kind::Sum, &sum.values),
-                    MathValue::Product(children) => (Kind::Product, &children.values),
-                    MathValue::Min(children) => (Kind::Min, &children.values),
-                    MathValue::Max(children) => (Kind::Max, &children.values),
-                    MathValue::Clamp(children) => (Kind::Clamp, &children.values[..]),
-                    MathValue::Negate(child) => {
-                        (Kind::Negate, std::slice::from_ref(child.value.as_ref()))
-                    }
-                    MathValue::Invert(child) => {
-                        (Kind::Invert, std::slice::from_ref(child.value.as_ref()))
-                    }
-                };
-                budget.reserve(scope, children.len())?;
-                // The style engine wraps a scalar calculation in a unary sum.
-                // At computed-value time it is the scalar CSSUnitValue.
-                if kind == Kind::Sum && children.len() == 1 && !(retain_root_sum && work.is_empty())
-                {
-                    work.push(Work::Value(&children[0]));
-                    continue;
-                }
-                work.push(Work::Bind(kind, children.len()));
-                work.extend(children.iter().rev().map(Work::Value));
-            }
-            Work::Bind(kind, count) => {
-                let start = objects.len().checked_sub(count)?;
-                let object = math_value(scope, kind, &objects[start..], realm)?;
-                objects.truncate(start);
-                objects.push(object);
-            }
+impl<'s> values::StyleValueFactory<'s> {
+    /// CSSNumericValue.parse preserves a root calc() even when a property
+    /// would use the simplified leaf directly.
+    pub(in crate::context_bootstrap::css_runtime::typed_om) fn numeric(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        value: NumericValue,
+        retain_root_sum: bool,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        if let NumericValue::Unit(unit) = value {
+            return self.borrowed_unit(scope, f64::from(unit.value), unit.css_unit_name());
         }
+        let nodes = Node::from_value(&value)
+            .map_err(|e| conversion::throw(scope, e))
+            .ok()?;
+        self.expression(scope, &nodes, retain_root_sum)
     }
-    objects.pop()
+
+    /// Visit shared operands once per graph. Only immutable unit names and
+    /// binding handles can be reused between distinct nodes or expressions.
+    pub(in crate::context_bootstrap::css_runtime::typed_om) fn expression(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        nodes: &[Node],
+        retain_root_sum: bool,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        if let [Node::Unit(v)] = nodes {
+            return self.borrowed_unit(scope, v.value, &v.unit);
+        }
+        let order = Node::postorder(nodes)
+            .map_err(|e| conversion::throw(scope, e))
+            .ok()?;
+        let realm = scope.get_current_context();
+        let mut objects = vec![None; nodes.len()];
+        for index in order {
+            let object = match &nodes[index] {
+                Node::Unit(v) => self.borrowed_unit(scope, v.value, &v.unit)?,
+                Node::Math(Kind::Sum, children)
+                    if children.len() == 1 && !(index == 0 && retain_root_sum) =>
+                {
+                    objects[children[0]]?
+                }
+                Node::Math(kind, children) => {
+                    let args = children
+                        .iter()
+                        .map(|&id| objects[id])
+                        .collect::<Option<Vec<_>>>()?;
+                    math_value(scope, *kind, &args, realm)?
+                }
+            };
+            objects[index] = Some(object);
+        }
+        objects[0]
+    }
+
+    /// Wrap the source directly so exposing a color channel never copies
+    /// its expression tree just to append a conversion factor.
+    pub(in crate::context_bootstrap::css_runtime::typed_om) fn scaled_percentage(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        nodes: &[Node],
+        scale: f64,
+        divide: bool,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        // The channel snapshot can unwrap this projection on write-back.
+        // Keep even calc(<number>) distinct from a literal in that source.
+        let source = self.expression(scope, nodes, true)?;
+        let mut factor = self.unit(scope, scale, "percent")?;
+        let realm = scope.get_current_context();
+        if divide {
+            factor = math_value(scope, Kind::Invert, &[factor], realm)?;
+        }
+        math_value(scope, Kind::Product, &[source, factor], realm)
+    }
 }

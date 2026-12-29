@@ -1,5 +1,4 @@
 use super::subresource::{PreparedSubresourceFetch, SubresourceFetchOptions};
-use super::*;
 use crate::{
     css_resource_urls::{
         CompletedStylesheetWebFont, StylesheetSubresourceRequest, StylesheetSubresourceTarget,
@@ -47,7 +46,10 @@ pub(crate) fn start_stylesheet_subresource_fetch(
     };
     let resource_type = options.resource_type;
 
-    if let Some(response) = local_url_response(&request_url) {
+    if let Some(response) = resource_loader
+        .request_client()
+        .local_url_response(&request_url)?
+    {
         let mut response: crate::protocol_types::NavigationResponse = response.into();
         let terminal = match target {
             StylesheetSubresourceTarget::Image(identity) => {
@@ -57,8 +59,10 @@ pub(crate) fn start_stylesheet_subresource_fetch(
                     .parkable_image_manager(&runner)
                     .from_frozen_bytes(response.take_body_bytes());
                 if let Some(identity) = identity {
-                    let descriptor = crate::network_host::image_response_descriptor_from_parkable(
-                        &response, &encoded,
+                    let descriptor = super::image::local_image_response_descriptor(
+                        &request_url,
+                        &response,
+                        &encoded,
                     );
                     let _ = host.complete_stylesheet_css_image_response(
                         &identity,

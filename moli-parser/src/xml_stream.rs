@@ -32,7 +32,8 @@ use crate::{
     live_target::{
         ParserMutationEffectDelivery, ParserRuntimeDomSinks, ParserStreamHtmlTreeSinkTarget,
     },
-    stream::prepare_parser_script_handoff_for_static_document,
+    stream::prepare_xml_script_handoff,
+    xml::{without_xml_signature, xml_parse_opts},
     xml_tree_viewer::transform_parser_target_to_xml_tree_view,
 };
 
@@ -58,6 +59,7 @@ struct XmlParserInputStream {
 struct XmlParserSession {
     tokenizer: XmlTokenizer<EmbedderPausingXmlTreeBuilder>,
     input_buffer: BufferQueue,
+    at_start: bool,
 }
 
 struct EmbedderPausingXmlTreeBuilder {
@@ -71,7 +73,7 @@ struct XmlStreamDocumentSink {
 }
 
 struct XmlParserStreamTarget {
-    common: ParserStreamHtmlTreeSinkTarget,
+    common: ParserStreamHtmlTreeSinkTarget<'static>,
     presentation: XmlDocumentPresentation,
 }
 
@@ -146,7 +148,7 @@ impl XmlDocumentStream {
     }
 
     fn from_target(
-        common: ParserStreamHtmlTreeSinkTarget,
+        common: ParserStreamHtmlTreeSinkTarget<'static>,
         presentation: XmlDocumentPresentation,
     ) -> Self {
         let target = XmlParserStreamTarget {
@@ -154,7 +156,7 @@ impl XmlDocumentStream {
             presentation,
         };
         Self {
-            parser: XmlParserSession::new(target, XmlParseOpts::default()),
+            parser: XmlParserSession::new(target, xml_parse_opts()),
             input: XmlParserInputStream::default(),
             eof_declared: false,
         }
@@ -379,6 +381,7 @@ impl XmlParserSession {
         Self {
             tokenizer,
             input_buffer: BufferQueue::default(),
+            at_start: true,
         }
     }
 
@@ -423,6 +426,11 @@ impl XmlParserSession {
     }
 
     fn pump_parser_step(&mut self, chunk: &str) -> ParserPumpOutcome {
+        let chunk = if !chunk.is_empty() && std::mem::take(&mut self.at_start) {
+            without_xml_signature(chunk)
+        } else {
+            chunk
+        };
         if !chunk.is_empty() {
             self.input_buffer.push_back(StrTendril::from(chunk));
         }
@@ -452,17 +460,12 @@ impl XmlParserSession {
         let async_candidate_ids = target.common.drain_discovered_async_prefetch_candidates();
         let discovered_async_prefetch_scripts = async_candidate_ids
             .iter()
-            .filter_map(|node_id| {
-                match prepare_parser_script_handoff_for_static_document(
-                    &target.common,
-                    *node_id,
-                    0,
-                    0,
-                ) {
+            .filter_map(
+                |node_id| match prepare_xml_script_handoff(&target.common, *node_id) {
                     ParserScriptHandoff::AsyncPostParse { script, .. } => Some(script),
                     _ => None,
-                }
-            })
+                },
+            )
             .collect::<Vec<PreparedScript>>();
         let discovered_modulepreload_link_candidates = target
             .common
@@ -471,12 +474,7 @@ impl XmlParserSession {
 
         let result = match raw_step {
             RawXmlParserStep::Script(node_id) => {
-                let handoff = prepare_parser_script_handoff_for_static_document(
-                    &target.common,
-                    node_id,
-                    0,
-                    0,
-                );
+                let handoff = prepare_xml_script_handoff(&target.common, node_id);
                 ParserPumpStep::Yield(ParserYield::Script(Box::new(handoff)))
             }
             RawXmlParserStep::BlockingStylesheet(node_id) => {
@@ -497,10 +495,11 @@ impl XmlParserSession {
         }
     }
 
-    fn finish_owned(self) -> ParserStreamHtmlTreeSinkTarget {
+    fn finish_owned(self) -> ParserStreamHtmlTreeSinkTarget<'static> {
         let Self {
             tokenizer,
             input_buffer,
+            ..
         } = self;
         debug_assert!(input_buffer.is_empty());
         tokenizer.end();
@@ -511,6 +510,7 @@ impl XmlParserSession {
         let Self {
             tokenizer,
             input_buffer,
+            ..
         } = self;
         debug_assert!(input_buffer.is_empty());
         tokenizer.end();
@@ -931,6 +931,87 @@ mod tests {
                     == Some(id)
             })
             .map(Node::id)
+    }
+
+    #[test]
+    fn xhtml_scripts_keep_stylesheet_blockers_across_parser_pauses() {
+        let mut stream = XmlDocumentStream::new(test_url());
+        stream.append_to_end(
+            concat!(
+                "<html xmlns='http://www.w3.org/1999/xhtml'><head>",
+                "<link rel='stylesheet' href='head.css'/>",
+                "<link rel='stylesheet' media='not all' href='skip.css'/>",
+                "<script>first()</script></head><body>",
+                "<link rel='stylesheet' href='body.css'/>",
+                "<script defer='defer' src='deferred.js'></script>",
+                "</body></html>",
+            )
+            .to_owned(),
+        );
+        stream.declare_eof();
+
+        let first = stream.pump_next_parser_step(0);
+        let [head, ignored] = first.discovered_stylesheet_inputs.as_slice() else {
+            panic!("expected both head stylesheets");
+        };
+        assert!(head.blocks_scripts());
+        assert!(!ignored.blocks_scripts());
+        let ParserPumpStep::Yield(ParserYield::Script(handoff)) = first.result else {
+            panic!("expected the inline script");
+        };
+        let crate::ParserScriptHandoff::BlockingClassic {
+            blocking_signatures_before,
+            ..
+        } = *handoff
+        else {
+            panic!("expected a parser-blocking script");
+        };
+        assert_eq!(
+            blocking_signatures_before,
+            std::collections::HashSet::from([head.signature().clone()])
+        );
+
+        let pause = stream.pump_next_parser_step(0);
+        assert!(matches!(
+            pause.result,
+            ParserPumpStep::Yield(ParserYield::BlockingStylesheet(_))
+        ));
+        let [body] = pause.discovered_stylesheet_inputs.as_slice() else {
+            panic!("expected the body stylesheet");
+        };
+        let next = stream.pump_next_parser_step(0);
+        let ParserPumpStep::Yield(ParserYield::Script(handoff)) = next.result else {
+            panic!("expected the deferred script");
+        };
+        let crate::ParserScriptHandoff::NonAsyncPostParse {
+            blocking_signatures_before,
+            ..
+        } = *handoff
+        else {
+            panic!("expected a non-async post-parse script");
+        };
+        assert_eq!(
+            blocking_signatures_before,
+            std::collections::HashSet::from([head.signature().clone(), body.signature().clone()])
+        );
+    }
+
+    #[test]
+    fn incremental_xml_keeps_feff_after_signature_chunk_and_script_yield() {
+        let mut stream = XmlDocumentStream::new(test_url());
+        for part in [
+            "\u{feff}",
+            "<html xmlns='http://www.w3.org/1999/xhtml'><body id='text'>",
+            "\u{feff}one<script>0;</script>\u{feff}two</body></html>",
+        ] {
+            stream.append_to_end(part.to_owned());
+        }
+        let document = stream.finish();
+        let body = element_by_id(&document, "text").unwrap();
+        assert_eq!(
+            document.text_content(body).as_deref(),
+            Some("\u{feff}one0;\u{feff}two")
+        );
     }
 
     #[test]

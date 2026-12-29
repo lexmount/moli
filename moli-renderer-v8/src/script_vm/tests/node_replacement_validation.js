@@ -1,0 +1,164 @@
+(() => {
+  const check = (value, message) => { if (!value) throw new Error(message); };
+  const same = (actual, expected) => actual.length === expected.length &&
+    expected.every((node, index) => actual[index] === node);
+  const frame = globalThis.__observerCallbackFrame || document.querySelector("iframe");
+  const documents = [
+    ["main", document],
+    ["iframe", frame.contentDocument],
+    ["HTML", document.implementation.createHTMLDocument("")],
+    ["XML", document.implementation.createDocument(null, "root")],
+    ["parsed HTML", new DOMParser().parseFromString("<body></body>", "text/html")],
+    ["parsed XML", new DOMParser().parseFromString("<root/>", "application/xml")],
+  ];
+  const failures = [];
+  let cases = 0;
+  function run(label, callback) {
+    cases++;
+    try { callback(); } catch (error) { failures.push(label + ": " + error.message); }
+  }
+  const replace = (parent, borrowed, ...args) => borrowed ?
+    Node.prototype.replaceChild.call(parent, ...args) : parent.replaceChild(...args);
+  for (const [name, owner] of documents) {
+    for (const borrowed of [false, true]) {
+      run([name, borrowed, "validation precedes mutation"].join("/"), () => {
+        const parent = owner.createElement("parent"), old = parent.appendChild(owner.createElement("old"));
+        const source = document.implementation.createHTMLDocument("");
+        const input = source.body.appendChild(source.createElement("input"));
+        const observer = new MutationObserver(() => {});
+        observer.observe(parent, {childList: true, subtree: true});
+        observer.observe(source.body, {childList: true});
+        try {
+          for (const [target, args, expected] of [
+            [parent, [input, owner.createComment("missing")], "NotFoundError"],
+            [parent, [parent, old], "HierarchyRequestError"],
+            [old.firstChild || owner.createTextNode("leaf"), [input, old], "HierarchyRequestError"],
+            [parent, [input, null], "TypeError"],
+            [parent, [null, old], "TypeError"],
+            [parent, [input], "TypeError"],
+          ]) {
+            let error;
+            try { replace(target, borrowed, ...args); } catch (caught) { error = caught; }
+            check(error && error.name === expected, "validation error " + expected);
+            check(parent.firstChild === old && old.parentNode === parent, "target not mutated");
+            check(input.parentNode === source.body && input.ownerDocument === source, "input not removed or adopted");
+            check(observer.takeRecords().length === 0, "failed replacement queues no records");
+          }
+        } finally { observer.disconnect(); }
+      });
+      for (const kind of ["duck", "proxy", "inherited", "revoked"]) {
+        for (const parameter of ["new", "old"]) {
+          run([name, borrowed, "Node brand", kind, parameter].join("/"), () => {
+            const parent = owner.createElement("parent"), old = parent.appendChild(owner.createElement("old"));
+            const input = owner.createElement("select");
+            let reads = 0;
+            const revoked = Proxy.revocable(input, {}); revoked.revoke();
+            const invalid = kind === "duck" ? {get nodeType() { reads++; return 3; }, data: "fake"} :
+              kind === "proxy" ? new Proxy(input, {get(target, key, receiver) { reads++; return Reflect.get(target, key, receiver); }}) :
+              kind === "inherited" ? Object.create(input) : revoked.proxy;
+            const observer = new MutationObserver(() => {}); observer.observe(parent, {childList: true});
+            try {
+              let error;
+              try { replace(parent, borrowed, parameter === "new" ? invalid : input, parameter === "old" ? invalid : old); }
+              catch (caught) { error = caught; }
+              check(error && error.name === "TypeError", "unbranded Node argument rejected");
+              check(reads === 0, "argument conversion must not read author properties");
+              check(parent.firstChild === old && input.parentNode === null, "unbranded input cannot mutate the tree");
+              check(observer.takeRecords().length === 0, "unbranded input queues no records");
+            } finally { observer.disconnect(); }
+          });
+        }
+      }
+      run([name, borrowed, "genuine native select wrapper"].join("/"), () => {
+        // Windowless select elements use Moli's registered native Proxy.
+        const html = localName => owner.createElementNS("http://www.w3.org/1999/xhtml", localName);
+        const parent = owner.createElement("parent"), old = parent.appendChild(html("select"));
+        const input = html("select"); input.appendChild(html("option"));
+        check(replace(parent, borrowed, input, old) === old, "return native wrapper");
+        check(parent.firstChild === input && input.options.length === 1, "accept native brands");
+      });
+      run([name, borrowed, "IDL validation before hierarchy"].join("/"), () => {
+        const parent = owner.createElement("parent");
+        let error;
+        try { replace(parent, borrowed, parent, null); } catch (caught) { error = caught; }
+        check(error && error.name === "TypeError", "convert second argument before ancestor check");
+      });
+      if (name === "main" || name === "iframe") {
+        for (const method of ["appendChild", "insertBefore"]) {
+          run([name, borrowed, method, "shared argument validation"].join("/"), () => {
+            const parent = owner.createElement("parent"), child = parent.appendChild(owner.createComment("child"));
+            const input = owner.createElement("input");
+            const call = (target, args) => borrowed ? Node.prototype[method].call(target, ...args) : target[method](...args);
+            let reads = 0;
+            const revoked = Proxy.revocable(input, {}); revoked.revoke();
+            const invalid = [
+              {get nodeType() { reads++; return 3; }, data: "fake"},
+              Object.create(input), revoked.proxy,
+              new Proxy(input, {get() { reads++; throw new Error("proxy trap"); }}),
+            ];
+            const observer = new MutationObserver(() => {}); observer.observe(parent, {childList: true});
+            try {
+              const reject = (target, args, expected) => {
+                let error;
+                try { call(target, args); } catch (caught) { error = caught; }
+                check(error && error.name === expected, "expected " + expected + ", got " + error?.name);
+                check(reads === 0 && parent.firstChild === child && input.parentNode === null, "invalid input has no side effects");
+                check(observer.takeRecords().length === 0, "invalid insertion queues no records");
+              };
+              for (const value of invalid) {
+                reject(parent, [value, child], "TypeError");
+                if (method === "insertBefore") reject(parent, [input, value], "TypeError");
+              }
+              if (method === "insertBefore") {
+                const attribute = owner.createAttribute("x");
+                reject(parent, [attribute], "TypeError");
+                reject(parent, [attribute, null], "HierarchyRequestError");
+                reject(parent, [attribute, owner.createComment("missing")], "NotFoundError");
+                reject(parent, [attribute, owner.createAttribute("missing")], "NotFoundError");
+                reject(owner.createTextNode("leaf"), [attribute, owner.createAttribute("missing")], "HierarchyRequestError");
+                reject(owner.createTextNode("leaf"), [attribute, invalid[0]], "TypeError");
+              }
+            } finally { observer.disconnect(); }
+          });
+        }
+      }
+      for (const parentKind of ["element", "fragment", "document", "text"]) {
+        for (const oldKind of ["child", "missing", "attribute", "null", "proxy", "revoked"]) {
+          run([name, borrowed, "Attr validation", parentKind, oldKind].join("/"), () => {
+            const parent = parentKind === "document" ? owner : parentKind === "text" ? owner.createTextNode("leaf") :
+              parentKind === "fragment" ? owner.createDocumentFragment() : owner.createElement("parent");
+            const child = parentKind === "document" ? owner.documentElement : owner.createComment("child");
+            if (parentKind === "element" || parentKind === "fragment") parent.appendChild(child);
+            const inputOwner = document.implementation.createHTMLDocument("");
+            const inputElement = inputOwner.createElement("input");
+            inputElement.setAttribute("x", "retained");
+            const input = inputElement.getAttributeNode("x");
+            const revoked = Proxy.revocable(child, {}); revoked.revoke();
+            let reads = 0;
+            const old = oldKind === "child" ? child : oldKind === "missing" ? owner.createComment("missing") :
+              oldKind === "attribute" ? owner.createAttribute("old") : oldKind === "null" ? null :
+                oldKind === "revoked" ? revoked.proxy : new Proxy(child, {get() { reads++; throw new Error("proxy trap"); }});
+            const expected = ["null", "proxy", "revoked"].includes(oldKind) ? "TypeError" :
+              parentKind === "text" || oldKind === "child" ? "HierarchyRequestError" : "NotFoundError";
+            const children = [...parent.childNodes];
+            const observer = new MutationObserver(() => {});
+            observer.observe(parent, {childList: true});
+            observer.observe(inputElement, {attributes: true});
+            try {
+              let error;
+              try { replace(parent, borrowed, input, old); } catch (caught) { error = caught; }
+              check(error && error.name === expected, "expected " + expected + ", got " + error?.name);
+              check(reads === 0, "conversion does not inspect a Proxy argument");
+              check(same(parent.childNodes, children), "invalid replacement preserves children");
+              check(input.ownerElement === inputElement && input.ownerDocument === inputOwner && input.value === "retained", "Attr ownership preserved");
+              check(observer.takeRecords().length === 0, "invalid replacement has no mutation records");
+            } finally { observer.disconnect(); }
+          });
+        }
+      }
+    }
+  }
+  globalThis.__nodeReplacementResults = {cases, failures};
+  if (failures.length) throw new Error(failures.join("\n"));
+  return true;
+})()

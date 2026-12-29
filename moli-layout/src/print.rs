@@ -349,5 +349,8 @@ fn visit_adjoining_boxes<N: Copy + Debug + Eq + Hash>(
 }
 
 fn forces_page_break(value: BreakBetween) -> bool {
-    matches!(value, BreakBetween::Page | BreakBetween::Always)
+    matches!(
+        value,
+        BreakBetween::Page | BreakBetween::Always | BreakBetween::Recto | BreakBetween::Verso
+    )
 }

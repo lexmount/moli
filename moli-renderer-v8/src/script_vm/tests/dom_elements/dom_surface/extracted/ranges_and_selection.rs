@@ -1079,6 +1079,38 @@ fn selection_text_separates_visible_blocks_in_a_live_range() {
 }
 
 #[test]
+fn selection_text_observes_the_winning_user_select_and_preserved_spaces() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-cascade.test/",
+        r#"<!doctype html><style>
+            #a { user-select: text !important; white-space: pre }
+            #b { user-select: none !important }
+        </style><div id=fixture><span id=a style="user-select:none">a  b</span><span id=b style="user-select:text">x</span></div>"#,
+    );
+    vm.eval(
+        r#"
+        const fixture = document.getElementById('fixture');
+        const selection = getSelection();
+        function selectContentsOf(node) {
+            selection.removeAllRanges();
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            selection.addRange(range);
+            return String(selection);
+        }
+    "#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    assert_eq!(vm.eval("selectContentsOf(fixture)").unwrap(), "a  b");
+    assert_eq!(
+        vm.eval("selectContentsOf(fixture.querySelector('#a').firstChild)")
+            .unwrap(),
+        "a  b"
+    );
+}
+
+#[test]
 fn selection_to_string_uses_rendered_native_range_projection() {
     let mut vm = new_storage_test_vm("https://selection-rendered-string.test/");
 
@@ -2168,4 +2200,140 @@ fn keyboard_typing_past_a_link_preserves_only_the_linked_prefix() {
         .unwrap(),
         "true"
     );
+}
+
+#[test]
+fn editing_commands_do_not_target_another_documents_focused_control() {
+    let mut vm = new_parsed_test_vm(
+        "https://editing.test/",
+        "<!doctype html><iframe></iframe><iframe></iframe>",
+    );
+    let result = vm.eval(r#"
+        (() => {
+            const [a, b] = Array.from(document.querySelectorAll('iframe'), f => f.contentDocument);
+            const detached = document.implementation.createHTMLDocument();
+            for (const [source, other] of [[document, a], [a, document], [a, b], [document, detached]]) {
+                for (const tag of ['input', 'textarea', 'div']) {
+                    const node = source.body.appendChild(source.createElement(tag));
+                    const rich = tag === 'div';
+                    if (rich) {
+                        node.contentEditable = 'true';
+                        node.textContent = 'ABCD';
+                        node.focus();
+                        source.getSelection().setBaseAndExtent(node.firstChild, 1, node.firstChild, 3);
+                    } else {
+                        node.value = 'ABCD';
+                        node.focus();
+                        node.setSelectionRange(1, 3);
+                    }
+                    let events = 0;
+                    node.oninput = node.onbeforeinput = () => events++;
+                    if (source.activeElement !== node) return 'focus ' + tag;
+                    for (const cmd of ['insertText', 'insertHTML', 'delete', 'forwardDelete']) {
+                        if (other.queryCommandEnabled(cmd) || other.execCommand(cmd, false, 'X') ||
+                            Document.prototype.execCommand.call(other, cmd, false, 'X') ||
+                            (rich ? node.textContent : node.value) !== 'ABCD' || events)
+                            return tag + ' ' + cmd;
+                    }
+                    if (!Document.prototype.execCommand.call(source, 'delete') ||
+                        (rich ? node.textContent : node.value) !== 'AD' || events !== 1)
+                        return 'local delete ' + tag;
+                    node.remove();
+                    source.getSelection().removeAllRanges();
+                }
+            }
+            return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn insert_text_rechecks_the_command_document_after_script_callbacks() {
+    let mut vm = new_parsed_test_vm(
+        "https://editing.test/",
+        "<!doctype html><input><iframe></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        const field = document.querySelector('input');
+        const child = document.querySelector('iframe').contentDocument;
+        const other = child.body.appendChild(child.createElement('textarea'));
+        field.focus();
+        const moved = document.execCommand('insertText', false, {
+            toString() { other.focus(); return 'wrong'; }
+        });
+        field.focus();
+        field.onbeforeinput = () => child.body.appendChild(field);
+        const adopted = document.execCommand('insertText', false, 'wrong');
+        JSON.stringify([moved, adopted, field.ownerDocument === child, field.value, other.value])
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"[false,false,true,"",""]"#);
+}
+
+#[test]
+fn deletion_commands_require_an_editable_selection_but_selection_api_does_not() {
+    let mut vm = new_parsed_test_vm(
+        "https://editing.test/",
+        "<!doctype html><main>app</main><footer>tail</footer>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const s = getSelection(), body = document.body;
+            const original = body.innerHTML;
+            for (const cmd of ['delete', 'forwardDelete']) {
+                for (const select of [
+                    () => document.execCommand('selectAll'),
+                    () => s.selectAllChildren(body.firstChild),
+                    () => s.collapse(body, 0),
+                    () => s.collapse(body, 1),
+                ]) {
+                    select();
+                    if (document.queryCommandEnabled(cmd) || document.execCommand(cmd) ||
+                        body.innerHTML !== original) return cmd;
+                }
+            }
+            s.selectAllChildren(body.lastChild);
+            s.deleteFromDocument();
+            return body.innerHTML;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "<main>app</main><footer></footer>");
+}
+
+#[test]
+fn deletion_respects_editing_boundaries_and_document_design_mode() {
+    let mut vm = new_parsed_test_vm(
+        "https://editing.test/",
+        "<!doctype html><main contenteditable>abc<span contenteditable=false>fixed</span></main><p>xyz</p>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const host = document.querySelector('main'), end = document.querySelector('p');
+            host.focus();
+            const s = getSelection();
+            s.setBaseAndExtent(host.firstChild, 1, end.firstChild, 1);
+            if (document.execCommand('delete')) return 'cross-boundary';
+            for (const mode of ['off', 'on']) {
+                document.designMode = mode;
+                s.selectAllChildren(host.lastChild);
+                if (document.execCommand('delete')) return 'read-only descendant';
+            }
+            s.setBaseAndExtent(end.firstChild, 1, end.firstChild, 2);
+            if (!document.execCommand('delete')) return 'designMode';
+            return document.body.textContent;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "abcfixedxz");
 }

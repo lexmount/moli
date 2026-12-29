@@ -17,6 +17,10 @@
     }
     eq(CSS.number(2 ** 53).add(1, -(2 ** 53)).value, 0, 'addition is left to right');
     eq(CSS.number(1e-200).mul(1e-200, 1e200).value, 0, 'multiplication is left to right');
+    const product = CSS.number(2).mul(3, CSS.em(4), 5);
+    eq(product.unit, 'em', 'product uses the sole dimensional unit');
+    eq(product.value, 120, 'product includes leading and trailing scalars');
+    check(CSS.number(2).mul(CSS.px(1), CSS.px(1)) instanceof CSSMathProduct, 'multiple lengths stay a product');
     eq(CSS.px(16777217).add(CSS.px(2)).value, 16777219, 'no f32 rounding');
     eq(CSS.px(16777217).to('px').value, 16777217, 'conversion retains double precision');
     eq(String(CSS.number(Number.MAX_VALUE).mul(2)), 'infinity', 'positive infinity');

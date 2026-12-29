@@ -841,6 +841,52 @@ fn document_xpath_uses_attribute_contexts() {
 }
 
 #[test]
+fn document_xpath_id_uses_the_detached_attributes_owner_document() {
+    let mut vm = new_parsed_test_vm(
+        "https://xpath-detached-attribute.test/",
+        r#"<div id="target"></div><div id="target"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const attr = document.createAttributeNS("urn:test", "p:key");
+  attr.value = "target";
+  const first = document.getElementById("target");
+  const expression = document.createExpression("id(.) | . | .");
+  const snapshot = expression.evaluate(attr, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE);
+  const nodes = [snapshot.snapshotItem(0), snapshot.snapshotItem(1)];
+  if (snapshot.snapshotLength !== 2 || !nodes.includes(attr) || !nodes.includes(first))
+    return "union lost identity or duplicated an ID";
+  if (document.evaluate("count(/ | .. | following::* | preceding::*)", attr).numberValue !== 0)
+    return "attribute acquired a tree parent";
+
+  const iterator = expression.evaluate(attr, XPathResult.UNORDERED_NODE_ITERATOR_TYPE);
+  first.remove();
+  if (!iterator.invalidIteratorState ||
+      snapshot.snapshotItem(nodes.indexOf(first)) !== first)
+    return "iterator or snapshot invalidation";
+  const node = document.createExpression("id('target')");
+  if (node.evaluate(attr, XPathResult.FIRST_ORDERED_NODE_TYPE).singleNodeValue !==
+      document.getElementById("target"))
+    return "stale document ID";
+
+  const xml = new DOMParser().parseFromString("<root id='target' key='target'/>", "text/xml");
+  const key = xml.documentElement.getAttributeNode("key");
+  xml.documentElement.removeAttributeNode(key);
+  const xmlIterator = expression.evaluate(key, XPathResult.ORDERED_NODE_ITERATOR_TYPE);
+  const items = [xmlIterator.iterateNext(), xmlIterator.iterateNext()];
+  if (!items.includes(key) || !items.includes(xml.documentElement) || xmlIterator.iterateNext())
+    return "wrong node document";
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn document_xpath_lang_uses_namespaced_attribute_local_names() {
     let mut vm = new_parsed_test_vm(
         "https://document-xpath-lang.test/path/index.html",
@@ -1216,6 +1262,42 @@ fn document_xpath_resolver_uses_callback_relevant_realm() {
         result,
         r#"{"evaluationFailure":{"name":"NamespaceError","evaluatorRealm":true},"reported":{"relevantTypeError":true,"targetIsResolverWindow":true},"resolvedId":"target","callFacts":[true,true,"svg"]}"#
     );
+}
+
+#[test]
+fn dom_queries_validate_pseudo_elements_before_filtering_branches() {
+    let mut vm = new_parsed_test_vm(
+        "https://dom-pseudo-selector.test/",
+        r#"<!doctype html><div id="target"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  for (const doc of [document, document.implementation.createHTMLDocument("")]) {
+    if (doc !== document) doc.body.innerHTML = '<div id="target"></div>';
+    const target = doc.getElementById("target");
+    for (const selector of ["#target:marker", "#target::highlight(foo bar)", "[=]::before",
+                            "div:bad::after", "::part()", "#target, ::cue(div > b)"]) {
+      for (const query of [() => doc.querySelectorAll(selector), () => target.matches(selector)]) {
+        try { query(); return "accepted " + selector; }
+        catch (error) { if (error.name !== "SyntaxError") throw error; }
+      }
+    }
+    for (const pseudo of ["::cue", "::cue(b, .item)", "::target-text", "::before::marker",
+                          "::slotted(div)::before"]) {
+      const mixed = pseudo + ", #target";
+      const all = doc.querySelectorAll(mixed);
+      if (doc.querySelector(pseudo) !== null || all.length !== 1 ||
+          all[0] !== target || !target.matches(mixed)) return mixed;
+    }
+  }
+  return "ok";
+})()
+"##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]
