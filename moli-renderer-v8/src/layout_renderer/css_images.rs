@@ -1,7 +1,10 @@
 //! Finds CSS images from the computed styles, before a layout needs them.
 
 use indexmap::IndexMap;
-use moli_layout::{LayoutCssImageReference, computed_css_image_urls};
+use moli_layout::{
+    LayoutCssImageReference, LayoutNamespace, computed_css_image_urls,
+    html_display_contents_is_none,
+};
 use style::{properties::ComputedValues, values::computed::Content};
 
 use super::layout_style_read_scope;
@@ -38,7 +41,7 @@ pub(crate) fn rendered_css_images(
                 continue;
             };
             let (primary, before, after) = styles.into_element_computed_values();
-            if primary.clone_display().is_none() {
+            if suppresses_box(host.node(element), &primary) {
                 continue;
             }
 
@@ -87,6 +90,19 @@ pub(crate) fn rendered_css_images(
             },
         )
         .collect()
+}
+
+/// Whether the used `display` is `none`, which `contents` means for `img`,
+/// `select` and similar elements.
+fn suppresses_box(element: Option<&Node>, style: &ComputedValues) -> bool {
+    let display = style.clone_display();
+
+    display.is_none()
+        || (display.is_contents()
+            && element.and_then(Node::as_element).is_some_and(|element| {
+                element.namespace() == LayoutNamespace::HTML_URI
+                    && html_display_contents_is_none(element.local_name())
+            }))
 }
 
 fn is_rendered_pseudo(style: &ComputedValues) -> bool {

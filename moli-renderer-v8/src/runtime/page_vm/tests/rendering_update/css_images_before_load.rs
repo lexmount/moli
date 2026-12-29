@@ -110,6 +110,13 @@ fn images_of_rendered_elements_are_requested_before_load_and_hold_it() {
                 "<p></p>",
                 vec!["/a.png"],
             ),
+            // Chromium loads the images of an element without a box of its own,
+            // although it does not paint them.
+            (
+                "div { display: contents; background: url(/a.png) } p { background: url(/b.png) }",
+                "<div><p></p></div>",
+                vec!["/a.png", "/b.png"],
+            ),
         ];
 
         for (css, body, expected) in cases {
@@ -149,6 +156,15 @@ fn images_of_elements_without_a_box_do_not_hold_load() {
             (
                 "div { content-visibility: hidden } p { background: url(/a.png) }",
                 "<div><p></p></div>",
+            ),
+            // `display: contents` means `none` for these elements.
+            (
+                "img, select { display: contents; background: url(/a.png) }",
+                "<img alt=''><select></select>",
+            ),
+            (
+                "object { display: contents } p { background: url(/a.png) }",
+                "<object><p></p></object>",
             ),
         ];
 
