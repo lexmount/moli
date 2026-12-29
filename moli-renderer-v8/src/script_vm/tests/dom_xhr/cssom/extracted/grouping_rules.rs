@@ -1,232 +1,6 @@
 use super::*;
 
 #[test]
-fn named_supports_condition_rule_is_a_live_grouping_rule() {
-    let mut vm = new_storage_html_test_vm("https://supports-condition-rule.test/");
-    let result = vm
-        .eval(
-            r#"
-(() => {
-  const sheet = new CSSStyleSheet();
-  sheet.replaceSync(`
-    @supports-condition invalid-name {}
-    @supports-condition --Bad extra {}
-    @supports-condition --Feature { color: red; & { width: 10px } display: block }
-    @supports (display: block) {}
-  `);
-  const [rule, conditional] = sheet.cssRules;
-  const proto = CSSSupportsConditionRule.prototype;
-  const name = Object.getOwnPropertyDescriptor(proto, "name");
-  const check = (condition, label) => { if (!condition) throw new Error(label); };
-  check(CSS.supports("at-rule(@supports-condition)"), "at-rule support");
-  check(sheet.cssRules.length === 2, "invalid preludes");
-  check(rule.constructor === CSSSupportsConditionRule && Object.getPrototypeOf(rule) === proto,
-        "native rule");
-  check(rule instanceof CSSGroupingRule && !(rule instanceof CSSConditionRule), "inheritance");
-  check(rule.name === "--Feature" && rule.type === 0 && !name.set, "name and type");
-  check(rule.cssText.startsWith("@supports-condition --Feature {"), rule.cssText);
-  try { name.get.call(conditional); return "accepted CSSSupportsRule"; }
-  catch (error) { check(error instanceof TypeError, "name receiver"); }
-  try { new CSSSupportsConditionRule(); return "constructible"; }
-  catch (error) { check(error instanceof TypeError, "constructor"); }
-  const children = rule.cssRules;
-  check(children === rule.cssRules && children.length === 3, "ordered declarations");
-  const nested = children[1];
-  check(nested instanceof CSSStyleRule && nested.parentRule === rule, "parentRule");
-  check(nested.parentStyleSheet === sheet && nested.style.width === "10px", "nested style");
-  check(rule.insertRule("height: 5px;", 1) === 1, "declaration insertion");
-  check(children[2] === nested && children[1].style.height === "5px", "live children");
-  rule.deleteRule(1);
-  check(children[1] === nested && !rule.cssText.includes("height"), "delete");
-  sheet.deleteRule(0);
-  check(rule.parentStyleSheet === null && rule.name === "--Feature", "detached name");
-  rule.insertRule("& .item { color: green }", 0);
-  check(children[0].parentRule === rule && nested.parentRule === rule, "detached insert");
-  return "ok";
-})()
-"#,
-        )
-        .expect("named supports CSSOM access and edits");
-    assert_eq!(result, "ok");
-}
-
-#[test]
-fn registered_named_supports_rules_use_their_owning_stylesheet() {
-    let mut vm = new_storage_html_test_vm("https://named-supports.test/");
-    vm.eval(
-        r#"
-        const style = document.head.appendChild(document.createElement('style'));
-        style.textContent = '@supports-condition --feature { color: red } @supports (--feature) {}';
-        const [definition, query] = style.sheet.cssRules;
-        globalThis.wrappedDefinition = new Proxy(definition, {});
-        globalThis.wrappedQuery = new Proxy(query, {});
-    "#,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["wrappedDefinition", "wrappedQuery"]);
-    assert_eq!(
-        vm.eval("[wrappedDefinition.name, wrappedQuery.matches].join()")
-            .unwrap(),
-        "--feature,true"
-    );
-    assert_eq!(
-        vm.eval("style.sheet.deleteRule(0); wrappedQuery.matches")
-            .unwrap(),
-        "false"
-    );
-}
-
-#[test]
-fn named_supports_rule_mutations_stay_local_to_the_owning_tree() {
-    let mut vm = new_storage_html_test_vm("https://named-supports-shadow.test/");
-    let result = vm
-        .eval(
-            r#"
-        const outer = document.head.appendChild(document.createElement("style"));
-        outer.textContent = "@supports-condition --feature { color: red }";
-        const host = document.body.appendChild(document.createElement("div"));
-        const root = host.attachShadow({mode: "open"});
-        const style = root.appendChild(document.createElement("style"));
-        const target = root.appendChild(document.createElement("span"));
-        style.textContent = "@supports (--feature) { span { --hit: yes } }";
-        const sheet = style.sheet;
-        const query = sheet.cssRules[0];
-        const read = () => [
-            CSS.supports("(--feature)"), query.matches,
-            getComputedStyle(target).getPropertyValue("--hit")
-        ].join();
-        const before = read();
-        sheet.insertRule("@supports-condition --feature { display: block }", 0);
-        const definition = sheet.cssRules[0];
-        if (!(definition instanceof CSSSupportsConditionRule) || sheet.cssRules[1] !== query)
-            throw new Error("inserting a definition replaced the query");
-        const inserted = read();
-        sheet.deleteRule(0);
-        if (definition.parentStyleSheet !== null || definition.name !== "--feature" ||
-            sheet.cssRules[0] !== query)
-            throw new Error("deleting a definition lost rule identity");
-        [before, inserted, read()].join("|")
-    "#,
-        )
-        .unwrap();
-    assert_eq!(result, "true,false,|true,true,yes|true,false,");
-}
-
-#[test]
-fn named_supports_uses_the_last_effective_definition_after_the_query() {
-    let mut vm = new_storage_html_test_vm("https://named-supports-order.test/");
-    let result = vm
-        .eval(
-            r#"
-        const style = document.head.appendChild(document.createElement("style"));
-        const good = "@supports-condition --feature { color: red }";
-        const bad = "@supports-condition --feature { unknown-property: invalid }";
-        style.textContent = good + "@supports (--feature) { body { --hit: yes } }";
-        const sheet = style.sheet;
-        const query = sheet.cssRules[1];
-        const read = () => [
-            CSS.supports("(--feature)"), query.matches,
-            getComputedStyle(document.body).getPropertyValue("--hit")
-        ].join();
-        const initial = read();
-        sheet.insertRule(bad, 2);
-        const override = sheet.cssRules[2];
-        const invalid = read();
-        sheet.deleteRule(2);
-        if (override.parentStyleSheet !== null || query !== sheet.cssRules[1])
-            throw new Error("replacing the winner lost rule identity");
-        const restored = read();
-        const later = document.head.appendChild(document.createElement("style"));
-        later.textContent = bad + "@media not all { " + good + " }";
-        const otherSheet = read();
-        later.textContent = bad + good;
-        [initial, invalid, restored, otherSheet, read()].join("|")
-    "#,
-        )
-        .unwrap();
-    assert_eq!(
-        result,
-        "true,true,yes|false,false,|true,true,yes|false,false,|true,true,yes"
-    );
-}
-
-#[test]
-fn nested_named_supports_definitions_follow_the_winning_parent_condition() {
-    let mut vm = new_storage_html_test_vm("https://named-supports-parent.test/");
-    let result = vm
-        .eval(
-            r#"
-        const style = document.head.appendChild(document.createElement("style"));
-        const good = "@supports-condition --outer { color: red }";
-        const bad = "@supports-condition --outer { unknown-property: invalid }";
-        const nested = "@supports (--outer) { @supports-condition --inner { display: block } }";
-        const read = (first, last) => {
-            style.textContent = first + nested + last + "@supports (--inner) { body { --hit: yes } }";
-            return [
-                CSS.supports("(--inner)"), style.sheet.cssRules[3].matches,
-                getComputedStyle(document.body).getPropertyValue("--hit")
-            ].join();
-        };
-        [read(good, bad), read(bad, good)].join("|")
-    "#,
-        )
-        .unwrap();
-    assert_eq!(result, "false,false,|true,true,yes");
-}
-
-#[test]
-fn named_supports_conditions_gate_styles_without_applying_their_contents() {
-    let mut vm = new_storage_html_test_vm("https://named-supports.test/");
-    let result = vm
-        .eval(
-            r#"
-(() => {
-  const style = document.head.appendChild(document.createElement("style"));
-  style.textContent = `
-    @supports-condition --feature {
-      color: red;
-      #probe { --leaked: yes }
-    }
-    @supports-condition --broken { color: red; not-a-property: invalid }
-    @supports-condition --same { display: unknown-value }
-    @supports-condition --same { & {} }
-  `;
-  const target = document.body.appendChild(document.createElement("div"));
-  target.id = "probe";
-  const queries = document.head.appendChild(document.createElement("style"));
-  queries.textContent = `
-    @supports (--feature) and (display: block) { #probe { --good: yes } }
-    @supports (--Feature) or (--missing) { #probe { --case: no } }
-    @supports (--broken) { #probe { --invalid: no } }
-    @supports not (--broken) { #probe { --negative: yes } }
-    @supports (--same) { #probe { --latest: yes } }
-  `;
-  const computed = getComputedStyle(target);
-  const read = () => ["good", "case", "invalid", "negative", "latest", "leaked"]
-    .map(name => computed.getPropertyValue("--" + name).trim()).join(",");
-  const checkMatches = (feature, latest) => {
-    const [good, wrongCase, invalid, negative, same] = queries.sheet.cssRules;
-    if (CSS.supports("(--feature) and (display: block)") !== feature ||
-        CSS.supports("(--same)") !== latest || CSS.supports("(--broken)") ||
-        good.matches !== feature || wrongCase.matches || invalid.matches ||
-        !negative.matches || same.matches !== latest) throw new Error("named condition matches");
-  };
-  checkMatches(true, true);
-  const initial = read();
-  style.sheet.deleteRule(3);
-  checkMatches(true, false);
-  const changed = read();
-  style.remove();
-  checkMatches(false, false);
-  return [initial, changed, read()].join("|");
-})()
-"#,
-        )
-        .expect("named support queries");
-    assert_eq!(result, "yes,,,yes,yes,|yes,,,yes,,|,,,yes,,");
-}
-
-#[test]
 fn css_container_rule_getters_require_native_receivers_in_the_callee_realm() {
     let mut vm = new_storage_html_test_vm("https://css-container-rule-receivers.test/");
     let result = vm.eval(r#"
@@ -908,6 +682,29 @@ fn css_grouping_rule_insert_rule_rejects_invalid_or_disallowed_rules() {
 }
 
 #[test]
+fn unsupported_named_conditions_do_not_shadow_custom_property_queries() {
+    let mut vm = new_storage_html_test_vm("https://supports-unknown.test/");
+    let result = vm
+        .eval(
+            r#"
+        const style = document.head.appendChild(document.createElement("style"));
+        style.textContent = `
+            @supports-condition --flag { display: grid }
+            @supports (--flag) { body { --hit: named } }
+            @supports (--flag: yes) { body { --control: property } }
+        `;
+        const [unknown, property] = style.sheet.cssRules;
+        const computed = getComputedStyle(document.body);
+        ["CSSSupportsConditionRule" in window, CSS.supports("at-rule(@supports-condition)"),
+         CSS.supports("(--flag)"), unknown.matches, computed.getPropertyValue("--hit"),
+         CSS.supports("(--flag: yes)"), property.matches, computed.getPropertyValue("--control")].join()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "false,false,false,false,,true,true,property");
+}
+
+#[test]
 fn supports_matches_keeps_the_stylesheet_namespace_after_detachment() {
     let mut vm = new_storage_html_test_vm("https://supports-namespace.test/");
     let result = vm
@@ -930,62 +727,6 @@ fn supports_matches_keeps_the_stylesheet_namespace_after_detachment() {
         )
         .unwrap();
     assert_eq!(result, "false,true,yes,true,true,");
-}
-
-#[test]
-fn named_supports_matches_use_the_stylesheet_tree_scope() {
-    let mut vm = new_storage_html_test_vm("https://supports-shadow.test/");
-    let result = vm
-        .eval(
-            r#"
-        const outer = document.head.appendChild(document.createElement("style"));
-        const host = document.body.appendChild(document.createElement("div"));
-        const root = host.attachShadow({mode: "open"});
-        const inner = root.appendChild(document.createElement("style"));
-        const target = root.appendChild(document.createElement("span"));
-        const def = "@supports-condition --feature { color: red }";
-        const query = "@supports (--feature) { span { --hit: yes } }";
-        const read = rule => [
-            CSS.supports("(--feature)"), rule.matches,
-            getComputedStyle(target).getPropertyValue("--hit")
-        ].join();
-        inner.textContent = def + query;
-        const local = read(inner.sheet.cssRules[1]);
-        inner.textContent = query;
-        outer.textContent = def;
-        const isolated = read(inner.sheet.cssRules[0]);
-        [local, isolated].join("|")
-    "#,
-        )
-        .unwrap();
-    assert_eq!(result, "false,true,yes|true,false,");
-}
-
-#[test]
-fn named_supports_matches_follow_a_constructed_sheet_between_trees() {
-    let mut vm = new_storage_html_test_vm("https://supports-adoption.test/");
-    let result = vm
-        .eval(
-            r#"
-        const host = document.body.appendChild(document.createElement("div"));
-        const root = host.attachShadow({mode: "open"});
-        const style = root.appendChild(document.createElement("style"));
-        style.textContent = "@supports-condition --feature { color: red }";
-        const target = root.appendChild(document.createElement("span"));
-        const sheet = new CSSStyleSheet();
-        sheet.replaceSync("@supports (--feature) { span { --hit: yes } }");
-        const rule = sheet.cssRules[0];
-        const read = () => [rule.matches, getComputedStyle(target).getPropertyValue("--hit")].join();
-        const before = read();
-        root.adoptedStyleSheets = [sheet];
-        const adopted = read();
-        root.adoptedStyleSheets = [];
-        document.adoptedStyleSheets = [sheet];
-        [before, adopted, read()].join("|")
-    "#,
-        )
-        .unwrap();
-    assert_eq!(result, "false,|true,yes|false,");
 }
 
 #[test]

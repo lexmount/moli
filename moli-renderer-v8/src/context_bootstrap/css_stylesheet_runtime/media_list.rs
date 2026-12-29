@@ -219,37 +219,31 @@ pub(crate) fn css_media_rule_matches_getter_callback<'s>(
 
 fn stylesheet_owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-) -> Option<(*mut PageScriptHost, OwnerDispatchScope)> {
-    let (host_ptr, tree_scope) = stylesheet_tree_scope(scope, sheet)?;
-    let owner = unsafe { &*host_ptr }.owner_dispatch_scope_for_node(tree_scope)?;
-    Some((host_ptr, owner))
-}
-
-pub(super) fn stylesheet_tree_scope<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
     mut sheet: v8::Local<'s, v8::Object>,
-) -> Option<(*mut PageScriptHost, crate::document_runtime::DomHandle)> {
+) -> Option<(*mut PageScriptHost, OwnerDispatchScope)> {
     // Imported sheets inherit the association of their root stylesheet.
     while let Some(rule) = get_private_object(scope, sheet, CSS_STYLE_SHEET_OWNER_RULE_SLOT) {
         sheet = get_private_object(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)?;
     }
-    let (host_ptr, tree_scope) = if let Some(node) = css_style_sheet_owner_node(scope, sheet) {
+    let (host_ptr, document) = if let Some(node) = css_style_sheet_owner_node(scope, sheet) {
         let (host_ptr, node) =
             crate::native_bridge::node_runtime_and_handle_from_object(scope, node).ok()?;
         let dom = unsafe { &*host_ptr }.dom_host();
         if !dom.is_connected_to_document(node) {
             return None;
         }
-        (host_ptr, dom.root_node_handle(node)?)
+        (host_ptr, dom.owner_document_handle(node)?)
     } else {
-        let tree_scope = style_sheet::constructed_sheet_tree_scope(scope, sheet)?;
+        // A constructed stylesheet uses its constructor document before
+        // adoption as well. It can only be adopted by that same document.
+        let document = css_style_sheet_constructor_document_handle(scope, sheet)?;
         let host_ptr = sheet
             .get_creation_context(scope)
             .and_then(crate::util::context_host_ptr_from_context_slot)?;
-        (host_ptr, tree_scope)
+        (host_ptr, document)
     };
-    Some((host_ptr, tree_scope))
+    let owner = unsafe { &*host_ptr }.owner_dispatch_scope_for_node(document)?;
+    Some((host_ptr, owner))
 }
 
 pub(crate) fn media_list_media_text_getter_callback<'s>(

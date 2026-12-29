@@ -12,7 +12,7 @@ use style::{
         QuirksMode, SharedStyleContext, StyleContext, ThreadLocalStyleContext, TreeCountingCaches,
     },
     data::{ElementDataFlags, ElementStyles},
-    dom::{TElement, TNode, TShadowRoot},
+    dom::{TElement, TNode},
     invalidation::element::restyle_hints::RestyleHint,
     properties::{
         ComputedValues, FirstLineReparenting, Importance, PropertyDeclaration,
@@ -181,29 +181,6 @@ pub(super) fn with_style_resolution_pass_in_world<R>(
 impl<'dom> StyleResolutionPass<'_, 'dom> {
     pub(crate) const fn document(&self) -> DomHandle {
         self.context.world.document
-    }
-
-    pub(crate) fn named_supports_condition(
-        &self,
-        tree_scope: DomHandle,
-        name: &style::values::DashedIdent,
-    ) -> bool {
-        if tree_scope != self.document() {
-            return self
-                .context
-                .adapter
-                .node(self.host, tree_scope)
-                .and_then(|node| node.as_shadow_root())
-                .and_then(|root| root.style_data())
-                .is_some_and(|data| data.custom_media_map().supports(name));
-        }
-        self.context
-            .shared
-            .stylist
-            .cascade_data()
-            .borrow_for_origin(style::stylesheets::Origin::Author)
-            .custom_media_map()
-            .supports(name)
     }
 
     pub(crate) fn print_page_style(

@@ -190,21 +190,6 @@ fn css_style_sheet_adopted_owners<'s>(
         .ok()
 }
 
-pub(super) fn constructed_sheet_tree_scope<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-) -> Option<DomHandle> {
-    // A shared rule object has no unique adopter. Use the constructor
-    // document in that case, as for a sheet that has yet to be adopted.
-    if let Some(owners) = css_style_sheet_adopted_owners(scope, sheet)
-        && owners.size() == 1
-    {
-        let key = owners.as_array(scope).get_index(scope, 0)?;
-        return Some(DomHandle::new(key.uint32_value(scope)? as usize));
-    }
-    css_style_sheet_constructor_document_handle(scope, sheet)
-}
-
 pub(crate) fn sync_css_style_sheet_adopted_owner_tracking<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     array: v8::Local<'s, v8::Object>,
