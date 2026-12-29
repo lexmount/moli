@@ -8,7 +8,6 @@ description = "Read direct PDF and DOCX downloads as structured Markdown"
 [dependencies]
 anyhow = "1.0.100"
 brotlic = "0.8.2"
-glyph-names = "0.2.0"
 hayro-cmap = { version = "0.1.2", default-features = false }
 hayro-postscript = "0.2.0"
 kurbo = "0.13.1"
@@ -21,9 +20,12 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 
 [build-dependencies]
 brotlic = "0.8.2"
+glyph-names = "0.2.0"
 hayro-cmap = "0.1.2"
+livre-font-data = "0.1.0"
 
 [dev-dependencies]
+glyph-names = "0.2.0"
 hayro-cmap = "0.1.2"
 
 [lints]

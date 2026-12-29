@@ -195,7 +195,7 @@ impl<'a> Widths<'a> {
                 .chars()
                 .map(|c| {
                     let metric = standard
-                        .and_then(|font| font.width(&glyph_names::glyph_name(c.into())?))
+                        .and_then(|font| standard_width(font, c))
                         .map(f64::from)
                         .unwrap_or(if c.is_ascii() { 500. } else { 1000. });
                     width(metric) + if c == ' ' { spacing.word } else { 0. }
@@ -205,10 +205,31 @@ impl<'a> Widths<'a> {
     }
 }
 
+fn standard_width(font: StandardFont, c: char) -> Option<u16> {
+    static WIDTHS: &[(char, [u16; StandardFont::ALL.len()])] =
+        include!(concat!(env!("OUT_DIR"), "/standard_widths.rs"));
+    let i = WIDTHS
+        .binary_search_by_key(&c, |&(character, _)| character)
+        .ok()?;
+    let width = WIDTHS[i].1[font as usize];
+    (width != 0).then_some(width)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use lopdf::dictionary;
+
+    #[test]
+    fn standard_widths_match_glyph_name_lookup() {
+        for font in StandardFont::ALL {
+            let chars = glyph_names::GLYPH_NAME_PAIRS.iter().map(|&(c, _)| c);
+            for c in chars.chain(['\0', '中', '🦀']) {
+                let name = glyph_names::glyph_name(c.into()).unwrap();
+                assert_eq!(standard_width(font, c), font.width(&name), "{font:?} {c:?}");
+            }
+        }
+    }
 
     #[test]
     fn identity_width_arrays_ranges_and_defaults_are_in_cid_space() {
