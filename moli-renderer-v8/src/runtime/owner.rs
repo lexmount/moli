@@ -1870,18 +1870,15 @@ mod tests {
             panic!("the screenshot should wait");
         };
 
-        let mut parked_turns = VecDeque::new();
-        let mut pending_turns = RenderRuntimePendingTurnQueue::default();
-        owner.park_or_cancel_turn(
-            None,
-            *turn,
+        let mut parked_turns = VecDeque::from([RenderRuntimeParkedTurn {
+            reply_tx: None,
+            turn: *turn,
             wake_token,
-            Some(ready_at),
+            ready_at: Some(ready_at),
             condition,
-            None,
-            &mut parked_turns,
-            &mut pending_turns,
-        );
+            command_admission_output_predecessor: None,
+        }]);
+        let mut pending_turns = RenderRuntimePendingTurnQueue::default();
         assert_eq!(owner.next_parked_turn_deadline(&parked_turns), Some(now));
 
         // No Page activity comes, and the deadline of the screenshot is far away.
