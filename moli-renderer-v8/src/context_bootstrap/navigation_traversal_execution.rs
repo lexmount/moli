@@ -1,5 +1,7 @@
+use super::history_runtime::results::reject_pending_navigation_results;
 use super::history_runtime::route_history_traversal_task;
 use super::navigation_entry::history_entries;
+use super::navigation_result::navigation_dom_exception;
 use super::navigation_result::{
     navigation_pending_result, navigation_rejected_dom_exception_result,
 };
@@ -10,7 +12,7 @@ use super::navigation_window::{
 };
 use super::*;
 use crate::document_runtime::DomHandle;
-use crate::native_bridge::PendingHistoryTraversalAction;
+use crate::native_bridge::{PendingHistoryTraversalAction, PendingNavigationResult};
 use moli_history::HistoryEntryRef;
 
 pub(super) struct TraversalTarget<'s> {
@@ -261,4 +263,15 @@ fn child_browsing_context_handle_for_traversal<'s>(
     } else {
         child_browsing_context_handle_for_runtime_owner(scope, owner)
     }
+}
+
+pub(crate) fn reject_canceled_history_traversal_results(
+    scope: &mut v8::PinScope<'_, '_>,
+    results: &[PendingNavigationResult],
+) {
+    if results.is_empty() {
+        return;
+    }
+    let error = navigation_dom_exception(scope, "Navigation was canceled", "AbortError");
+    reject_pending_navigation_results(scope, results, error);
 }
