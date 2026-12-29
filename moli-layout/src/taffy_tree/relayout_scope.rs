@@ -341,23 +341,30 @@ fn has_simple_sizes(style: &impl CoreStyle) -> bool {
     })
 }
 
-pub(super) fn has_fixed_size(style: &impl CoreStyle) -> bool {
-    let size = style.size();
-    let min_size = style.min_size();
-    let max_size = style.max_size();
-    [size.width, size.height].into_iter().all(
-        |dimension| matches!(dimension.expand(), ExpandedDimension::Length(px) if px.is_finite()),
-    ) && [
-        min_size.width.into(),
-        min_size.height.into(),
-        max_size.width.into(),
-        max_size.height.into(),
-    ]
-    .into_iter()
-    .all(|dimension: taffy::Dimension| {
-        matches!(dimension.expand(), ExpandedDimension::Auto)
-            || matches!(dimension.expand(), ExpandedDimension::Length(px) if px.is_finite())
-    })
+pub(super) fn has_fixed_width(style: &impl CoreStyle) -> bool {
+    fixed_axis(
+        style.size().width,
+        style.min_size().width,
+        style.max_size().width,
+    )
+}
+
+fn has_fixed_size(style: &impl CoreStyle) -> bool {
+    has_fixed_width(style)
+        && fixed_axis(
+            style.size().height,
+            style.min_size().height,
+            style.max_size().height,
+        )
+}
+
+fn fixed_axis(
+    size: taffy::Dimension,
+    min: taffy::LengthPercentageAuto,
+    max: taffy::LengthPercentageAuto,
+) -> bool {
+    let fixed = |value: taffy::Dimension| matches!(value.expand(), ExpandedDimension::Length(px) if px.is_finite());
+    fixed(size) && (min.is_auto() || fixed(min.into())) && (max.is_auto() || fixed(max.into()))
 }
 
 pub(crate) fn validate_scope_member<N>(layout_box: &LayoutBox<N>) -> Result<(), RelayoutRejection> {

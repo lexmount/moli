@@ -1807,7 +1807,9 @@ fn block_ignores_parent_width<N: Copy + Debug + Eq + Hash>(
         return false;
     }
     let style = item.style.numeric();
-    relayout_scope::has_fixed_size(&style)
+    // Only the inline basis is redundant. The block's own height can
+    // depend on its contents or on the parent height, which stays in the key.
+    relayout_scope::has_fixed_width(&style)
         && [
             style.padding().map(Dimension::from),
             style.border().map(Dimension::from),
@@ -1853,7 +1855,6 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
         if block_context.is_some()
             && inputs.parent_writing_mode.is_horizontal()
             && inputs.known_dimensions.width.is_some()
-            && inputs.known_dimensions.height.is_some()
             && block_ignores_parent_width(self, LayoutBoxId::from_taffy(node_id))
         {
             cache_inputs.parent_size.width = None;
