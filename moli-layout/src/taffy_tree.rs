@@ -1754,6 +1754,13 @@ where
         self.get_core_container_style(node_id)
     }
 
+    fn uses_central_baseline(&self, node_id: NodeId) -> bool {
+        !self.is_viewport_taffy_node(node_id)
+            && self.boxes[LayoutBoxId::from_taffy(node_id)]
+                .style
+                .uses_central_baseline()
+    }
+
     fn get_grid_child_style(&self, child_node_id: NodeId) -> Self::GridItemStyle<'_> {
         self.get_core_container_style(child_node_id)
     }
