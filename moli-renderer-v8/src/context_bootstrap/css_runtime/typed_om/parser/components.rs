@@ -11,18 +11,18 @@ struct ValueArgs {
 
 // Keep source slices for unknown tokens and numeric precision. Split commas
 // only after nested blocks and functions have been consumed as single values.
-enum Component<'i> {
+pub(super) enum Component<'i> {
     Token(Token<'i>, &'i str),
     Block(&'static str, Vec<Self>),
     Function(cssparser::CowRcStr<'i>, Vec<Self>),
 }
 
-enum Error {
+pub(super) enum Error {
     Invalid,
     TooLarge,
 }
 
-fn consume<'i>(
+pub(super) fn consume<'i>(
     input: &mut Parser<'i>,
     remaining: &mut usize,
 ) -> Result<Vec<Component<'i>>, ParseError<Error>> {
@@ -97,7 +97,7 @@ impl Component<'_> {
     }
 }
 
-fn list<'s>(
+pub(super) fn list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     items: &[Component<'_>],
     frozen: bool,
@@ -137,7 +137,7 @@ fn parse<'s>(
     };
     let mut input = Parser::new(&css);
     input.set_nested_block_limit(MAX_DEPTH);
-    let mut remaining = 131_072;
+    let mut remaining = MAX_NODES;
     let result = input.parse_entirely(|p| consume(p, &mut remaining));
     match result {
         Ok(items) => match output {

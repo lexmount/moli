@@ -300,6 +300,13 @@ const CONSTRUCTOR_SPECS_BEFORE_TYPED_OM: &[ConstructorSpec] = &[
         kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::CSSParserRule::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    css_parser::AT_RULE,
+    css_parser::QUALIFIED_RULE,
+    css_parser::DECLARATION,
+    ConstructorSpec {
         interface: web_api_interfaces::CSSParserValue::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
     },

@@ -17,6 +17,16 @@ struct CssNamespaceObjectDeclaration {
         length = 1
     )]
     _escape: (),
+    #[webapi(method, enumerable, name = "parseStylesheet", callback = parser::parse_stylesheet, returns_promise, length = 1)]
+    _parse_stylesheet: (),
+    #[webapi(method, enumerable, name = "parseRuleList", callback = parser::parse_rule_list, returns_promise, length = 1)]
+    _parse_rule_list: (),
+    #[webapi(method, enumerable, name = "parseRule", callback = parser::parse_rule, returns_promise, length = 1)]
+    _parse_rule: (),
+    #[webapi(method, enumerable, name = "parseDeclarationList", callback = parser::parse_declaration_list, returns_promise, length = 1)]
+    _parse_declaration_list: (),
+    #[webapi(method, enumerable, name = "parseDeclaration", callback = parser::parse_declaration, length = 1)]
+    _parse_declaration: (),
     #[webapi(method, enumerable, name = "parseValue", callback = parser::parse_value, length = 1)]
     _parse_value: (),
     #[webapi(method, enumerable, name = "parseValueList", callback = parser::parse_value_list, length = 1)]
