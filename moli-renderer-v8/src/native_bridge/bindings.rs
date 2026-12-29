@@ -7,7 +7,8 @@ use super::super::context_bootstrap::bridge_descriptor::{
     BridgeDescriptor, WrapperKind, node_bridge_descriptors,
 };
 use super::{
-    BridgeHandle, PageScriptHost, ReflectorId, collections, document, element, traversal, window,
+    BridgeHandle, PageScriptHost, collections, document, element, identity::WrapperId, traversal,
+    window,
 };
 
 mod native_template;
@@ -140,7 +141,7 @@ pub(crate) fn prepare_node_instance_template<'s>(
                 .expect("one Node template per isolate");
         }
         let template = constructor.instance_template(scope);
-        // Keep the reflector in the last slot as for Window. Slot zero
+        // Keep the wrapper ID in the last slot as for Window. Slot zero
         // belongs to the native type on linked Node instances.
         assert!(template.set_internal_field_count(2));
         install_node_wrapper_template(scope, template, slot.descriptor);
@@ -184,7 +185,7 @@ impl NodeWrapperTemplate {
     fn instantiate<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
-        reflector_id: ReflectorId,
+        wrapper_id: WrapperId,
     ) -> v8::Local<'s, v8::Object> {
         let prototype_name = self.descriptor.interface.name();
         let factory = self.factory(scope);
@@ -197,11 +198,11 @@ impl NodeWrapperTemplate {
             .objects
             .new_instance(scope)
             .expect("native node wrapper should initialize");
-        set_reflector_id(
+        set_wrapper_id(
             scope,
             wrapper,
             usize::from(factory.interface.is_some()),
-            reflector_id,
+            wrapper_id,
         );
         if factory.interface.is_none() {
             set_named_constructor_prototype(scope, wrapper, prototype_name);
@@ -223,18 +224,15 @@ impl NodeWrapperTemplate {
 
 // The owning host is already installed in every live V8 context. Only
 // Window wrappers need a separate object-local host marker.
-fn set_reflector_id(
+fn set_wrapper_id(
     scope: &mut v8::PinScope<'_, '_>,
     wrapper: v8::Local<'_, v8::Object>,
     index: usize,
-    reflector_id: ReflectorId,
+    wrapper_id: WrapperId,
 ) {
     assert!(
-        wrapper.set_internal_field(
-            index,
-            v8::Number::new(scope, reflector_id.raw() as f64).into()
-        ),
-        "native wrapper must expose its reflector identity field"
+        wrapper.set_internal_field(index, v8::Number::new(scope, wrapper_id.to_number()).into()),
+        "native wrapper must expose its identity field"
     );
 }
 
@@ -387,7 +385,7 @@ impl NativeBridgeTemplates {
         scope: &mut v8::PinScope<'s, 'i>,
         host_ptr: *mut PageScriptHost,
         handle: BridgeHandle,
-        reflector_id: ReflectorId,
+        wrapper_id: WrapperId,
     ) -> v8::Local<'s, v8::Object> {
         let prototype_name = prototype_name_for_handle(host_ptr, &handle);
         let wrapper_kind = wrapper_kind_for_handle(&handle);
@@ -400,7 +398,7 @@ impl NativeBridgeTemplates {
                     .unwrap_or_else(|| {
                         panic!("missing native wrapper template for `{prototype_name}`")
                     });
-                let wrapper = template.instantiate(scope, reflector_id);
+                let wrapper = template.instantiate(scope, wrapper_id);
                 // The first reference may come from ownerDocument, without
                 // ever reading Window.document. Detached documents keep null.
                 if matches!(prototype_name, "HTMLDocument" | "Document" | "XMLDocument")
@@ -434,15 +432,9 @@ impl NativeBridgeTemplates {
                 wrapper.set_internal_field(0, host_external.into()),
                 "Window wrapper must expose its runtime field"
             );
-            assert!(
-                wrapper.set_internal_field(
-                    1,
-                    v8::Number::new(scope, reflector_id.raw() as f64).into(),
-                ),
-                "Window wrapper must expose its reflector identity field"
-            );
+            set_wrapper_id(scope, wrapper, 1, wrapper_id);
         } else {
-            set_reflector_id(scope, wrapper, 0, reflector_id);
+            set_wrapper_id(scope, wrapper, 0, wrapper_id);
         }
         web_api_interfaces::initialize(scope, wrapper, prototype_name)
             .expect("native wrapper identity should initialize");

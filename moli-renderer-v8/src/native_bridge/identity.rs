@@ -19,9 +19,11 @@ use super::element::{
 use super::{PageScriptHost, RuntimeObservableContextToken};
 use child_cursor::ChildCursor;
 use dense_reflector_map::DenseReflectorMap;
+use node_wrappers::NodeWrappers;
 
 mod child_cursor;
 mod dense_reflector_map;
+mod node_wrappers;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct ReflectorId(u64);
@@ -45,6 +47,34 @@ impl ReflectorId {
 
     pub(super) fn raw(self) -> u64 {
         self.0
+    }
+}
+
+/// Node and non-node wrappers share both V8 field layouts. A negative
+/// one-based node ID is disjoint from positive reflector IDs and the zero
+/// used for an unlinked Window shell. Both signs fit in the existing Number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WrapperId {
+    Node(DomHandle),
+    Reflector(ReflectorId),
+}
+
+impl WrapperId {
+    pub(super) fn to_number(self) -> f64 {
+        match self {
+            Self::Node(node) => -f64::from(node.encoded()),
+            Self::Reflector(id) => id.raw() as f64,
+        }
+    }
+
+    pub(super) fn from_number(number: f64) -> Option<Self> {
+        if number < 0.0 {
+            let encoded = -number as u32;
+            return (f64::from(encoded) == -number && encoded != 0)
+                .then(|| Self::Node(DomHandle::new((encoded - 1) as usize)));
+        }
+        (number > 0.0 && number.fract() == 0.0)
+            .then(|| Self::Reflector(ReflectorId::from_raw(number as u64)))
     }
 }
 
@@ -424,7 +454,8 @@ impl Hash for LiveCollectionKey {
 
 #[derive(Debug, Default)]
 struct BridgeContextWrapperCache {
-    wrappers: DenseReflectorMap<BridgeCachedWrapper>,
+    nodes: NodeWrappers<BridgeCachedWrapper>,
+    reflectors: DenseReflectorMap<BridgeCachedWrapper>,
     live_collection_wrappers: HashMap<LiveCollectionKey, BridgeCachedWrapper>,
 }
 
@@ -524,6 +555,39 @@ fn context_wrapper_cache(
     cache
 }
 
+pub(super) fn cached_node_wrapper<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: DomHandle,
+) -> Option<v8::Local<'s, v8::Object>> {
+    context_wrapper_cache(scope)
+        .borrow()
+        .nodes
+        .get(node)?
+        .wrapper
+        .to_local(scope)
+}
+
+pub(super) fn get_or_create_node_wrapper<'s, 'i>(
+    scope: &mut v8::PinScope<'s, 'i>,
+    node: DomHandle,
+    create: impl FnOnce(&mut v8::PinScope<'s, 'i>) -> v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::Object> {
+    let cache = context_wrapper_cache(scope);
+    if let Some(wrapper) = cache
+        .borrow()
+        .nodes
+        .get(node)
+        .and_then(|entry| entry.wrapper.to_local(scope))
+    {
+        return wrapper;
+    }
+    // Creating a wrapper can re-enter the bridge. Release the cache borrow first.
+    let wrapper = create(scope);
+    let entry = BridgeCachedWrapper::new(scope, wrapper);
+    cache.borrow_mut().nodes.insert(node, entry);
+    wrapper
+}
+
 #[cfg(test)]
 pub(crate) struct BridgeContextWrapperCacheRetainForTest {
     cache: Rc<RefCell<BridgeContextWrapperCache>>,
@@ -532,14 +596,16 @@ pub(crate) struct BridgeContextWrapperCacheRetainForTest {
 #[cfg(test)]
 impl BridgeContextWrapperCacheRetainForTest {
     pub(crate) fn wrapper_entry_count(&self) -> usize {
-        self.cache.borrow().wrappers.len()
+        let cache = self.cache.borrow();
+        cache.nodes.values().count() + cache.reflectors.len()
     }
 
     pub(crate) fn strong_wrapper_entry_count(&self) -> usize {
-        self.cache
-            .borrow()
-            .wrappers
+        let cache = self.cache.borrow();
+        cache
+            .nodes
             .values()
+            .chain(cache.reflectors.values())
             .filter(|entry| entry.wrapper.is_strong())
             .count()
     }
@@ -548,10 +614,11 @@ impl BridgeContextWrapperCacheRetainForTest {
         &self,
         realm_token: RuntimeObservableContextToken,
     ) -> usize {
-        self.cache
-            .borrow()
-            .wrappers
+        let cache = self.cache.borrow();
+        cache
+            .nodes
             .values()
+            .chain(cache.reflectors.values())
             .filter(|entry| {
                 entry.wrapper.is_strong()
                     && entry.creation_realm.map(NonZeroU64::get) == Some(realm_token.as_u64())
@@ -591,12 +658,16 @@ pub(crate) fn clear_context_wrapper_cache_for_teardown(
         .map(|token| token.as_u64());
     if let Some(cache) = context.get_slot::<RefCell<BridgeContextWrapperCache>>() {
         let mut entries = cache.borrow_mut();
-        for entry in entries.wrappers.values_mut() {
-            if all_entries || entry.creation_realm.map(NonZeroU64::get) == realm {
-                entry.wrapper.retain_in_realm(scope);
-            }
-        }
-        for entry in entries.live_collection_wrappers.values_mut() {
+        let BridgeContextWrapperCache {
+            nodes,
+            reflectors,
+            live_collection_wrappers,
+        } = &mut *entries;
+        for entry in nodes
+            .values_mut()
+            .chain(reflectors.values_mut())
+            .chain(live_collection_wrappers.values_mut())
+        {
             if all_entries || entry.creation_realm.map(NonZeroU64::get) == realm {
                 entry.wrapper.retain_in_realm(scope);
             }
@@ -679,14 +750,9 @@ impl BridgeIdentityStore {
     /// Return the stable ID and whether this handle is new to the entire bridge.
     /// Existing reflectors can still be uncached in the current world.
     pub(super) fn intern_reflector(&mut self, handle: &BridgeHandle) -> (ReflectorId, bool) {
+        debug_assert!(!matches!(handle, BridgeHandle::Node(_)));
         let (index, inserted) = self.reflector_handles.insert_full(handle.clone());
         (ReflectorId::from_index(index), inserted)
-    }
-
-    pub(super) fn existing_reflector_id(&self, handle: &BridgeHandle) -> Option<ReflectorId> {
-        self.reflector_handles
-            .get_index_of(handle)
-            .map(ReflectorId::from_index)
     }
 
     pub(super) fn bridge_handle(&self, reflector_id: ReflectorId) -> Option<BridgeHandle> {
@@ -705,7 +771,7 @@ impl BridgeIdentityStore {
         }
         context_wrapper_cache(scope)
             .borrow()
-            .wrappers
+            .reflectors
             .get(&reflector_id)
             .and_then(|entry| entry.wrapper.to_local(scope))
     }
@@ -714,7 +780,7 @@ impl BridgeIdentityStore {
     pub(super) fn cached_node_wrappers_in_worlds<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
-        reflector_id: ReflectorId,
+        node: DomHandle,
     ) -> Vec<v8::Local<'s, v8::Object>> {
         let isolated_caches = self
             .isolated_world_wrapper_caches
@@ -726,8 +792,8 @@ impl BridgeIdentityStore {
             .filter_map(|cache| {
                 cache
                     .borrow()
-                    .wrappers
-                    .get(&reflector_id)
+                    .nodes
+                    .get(node)
                     .and_then(|entry| entry.wrapper.to_local(scope))
             })
             .collect()
@@ -745,7 +811,7 @@ impl BridgeIdentityStore {
         }
         context_wrapper_cache(scope)
             .borrow_mut()
-            .wrappers
+            .reflectors
             .insert(reflector_id, BridgeCachedWrapper::new(scope, wrapper));
     }
 
@@ -796,14 +862,15 @@ impl BridgeIdentityStore {
         realm_token: RuntimeObservableContextToken,
     ) {
         let mut cache = self.default_world_wrapper_cache.borrow_mut();
-        cache.wrappers.retain(|_, entry| {
+        let keep = |entry: &BridgeCachedWrapper| {
             entry.creation_realm.map(NonZeroU64::get) != Some(realm_token.as_u64())
                 || !entry.wrapper.is_strong()
-        });
-        cache.live_collection_wrappers.retain(|_, entry| {
-            entry.creation_realm.map(NonZeroU64::get) != Some(realm_token.as_u64())
-                || !entry.wrapper.is_strong()
-        });
+        };
+        cache.nodes.retain(keep);
+        cache.reflectors.retain(|_, entry| keep(entry));
+        cache
+            .live_collection_wrappers
+            .retain(|_, entry| keep(entry));
     }
 
     pub(super) fn static_handle_collection_store(
@@ -906,6 +973,32 @@ mod tests {
     fn cached_wrapper_entry_bounds_the_handle_and_realm_metadata() {
         #[cfg(target_pointer_width = "64")]
         assert_eq!(size_of::<BridgeCachedWrapper>(), 32);
+    }
+
+    #[test]
+    fn wrapper_ids_distinguish_nodes_from_reflectors_and_window_shells() {
+        use super::{DomHandle, WrapperId};
+
+        for index in [0, 1, u32::MAX as usize - 1] {
+            let node = WrapperId::Node(DomHandle::new(index));
+            let other = WrapperId::Reflector(ReflectorId::from_index(index));
+            assert_eq!(node.to_number(), -other.to_number());
+            assert_eq!(WrapperId::from_number(node.to_number()), Some(node));
+            assert_eq!(WrapperId::from_number(other.to_number()), Some(other));
+        }
+        for invalid in [
+            0.,
+            -0.,
+            0.5,
+            -0.5,
+            -1.5,
+            -4294967296.,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            assert_eq!(WrapperId::from_number(invalid), None);
+        }
     }
 
     #[test]
