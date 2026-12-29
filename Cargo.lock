@@ -11086,7 +11086,7 @@ dependencies = [
 [[package]]
 name = "v8"
 version = "158.1.0"
-source = "git+https://github.com/lexmount/moli_v8?rev=60ad2337186b5c2a552f06bccac67c693f3409c8#60ad2337186b5c2a552f06bccac67c693f3409c8"
+source = "git+https://github.com/lexmount/moli_v8?rev=c37f17dc98f1f2af5fa845cc3ce3995fb3fca7b2#c37f17dc98f1f2af5fa845cc3ce3995fb3fca7b2"
 dependencies = [
  "bindgen 0.72.1",
  "bitflags",
