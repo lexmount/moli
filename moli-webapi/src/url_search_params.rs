@@ -1,4 +1,4 @@
-use super::url_api::{apply_url_update, callback_value_string, url_object_value};
+use super::url_api::{apply_url_update, url_object_value};
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{throw_type_error, v8_string};
 use moli_webapi_declare::WebApiFunctionTemplate;

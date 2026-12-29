@@ -1,29 +1,16 @@
 use super::storage::form_data_entries;
 use super::*;
 use crate::interfaces as web_api_interfaces;
-use crate::webidl_iterator::{pair_iterator_prototype, pair_iterator_result};
-use moli_v8_util::{get_private_object, get_private_value, set_private_value};
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
-
-const FORM_DATA_ITERATOR_TARGET_SLOT: &str = "__moliFormDataIteratorTarget";
-const FORM_DATA_ITERATOR_INDEX_SLOT: &str = "__moliFormDataIteratorIndex";
-const FORM_DATA_ITERATOR_KIND_SLOT: &str = "__moliFormDataIteratorKind";
-const FORM_DATA_ITERATOR_PROTOTYPE_SLOT: &str = "__moliFormDataIteratorPrototype";
-
-#[derive(WebApiObject)]
-#[webapi(prototype = "Object", interface = web_api_interfaces::FormDataIterator)]
-struct FormDataIteratorDeclaration<'scope> {
-    #[webapi(slot = FORM_DATA_ITERATOR_TARGET_SLOT)]
-    target: v8::Local<'scope, v8::Object>,
-    #[webapi(slot = FORM_DATA_ITERATOR_INDEX_SLOT)]
-    index: i32,
-    #[webapi(slot = FORM_DATA_ITERATOR_KIND_SLOT)]
-    kind: &'static str,
-}
+use crate::webidl_iterator::{
+    MaplikeWebIdlIteratorMethod as IteratorMethod, new_pair_iterator, pair_iterator_result,
+    pair_iterator_state, set_iterator_index,
+};
+use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::FormDataIterator,
+    signature,
     intrinsic_prototype_parent = v8::Intrinsic::IteratorPrototype,
     prototype_to_string_tag = "FormData Iterator",
     readonly_prototype,
@@ -34,32 +21,12 @@ struct FormDataIteratorPrototypeDeclaration {
     next: (),
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum FormDataIteratorKind {
-    Keys,
-    Values,
-    Entries,
-}
-
 pub(super) fn live_form_data_iterator<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
-    kind: FormDataIteratorKind,
+    kind: IteratorMethod,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    let context = target.get_creation_context(scope)?;
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let iterator = FormDataIteratorDeclaration::new(target, 0, iterator_kind_name(kind))
-        .bind(scope)
-        .ok()?;
-    let prototype = pair_iterator_prototype(
-        scope,
-        FORM_DATA_ITERATOR_PROTOTYPE_SLOT,
-        FormDataIteratorPrototypeDeclaration::build,
-    )?;
-    iterator
-        .set_prototype(scope, prototype.into())?
-        .then_some(())?;
-    Some(iterator.into())
+    new_pair_iterator::<FormDataIteratorPrototypeDeclaration>(scope, target, kind)
 }
 
 fn form_data_iterator_next_callback<'s>(
@@ -69,24 +36,10 @@ fn form_data_iterator_next_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let iterator = instance.target();
-    let Some(target) = get_private_object(scope, iterator, FORM_DATA_ITERATOR_TARGET_SLOT) else {
+    let Some((target, index, method)) = pair_iterator_state(scope, iterator) else {
         rv.set_null();
         return;
     };
-    let Some(kind_value) = get_private_value(scope, iterator, FORM_DATA_ITERATOR_KIND_SLOT) else {
-        rv.set_null();
-        return;
-    };
-    let Some(kind_name) = callback_value_string(scope, kind_value) else {
-        rv.set_null();
-        return;
-    };
-    let Some(index_value) = get_private_value(scope, iterator, FORM_DATA_ITERATOR_INDEX_SLOT)
-    else {
-        rv.set_null();
-        return;
-    };
-    let index = index_value.integer_value(scope).unwrap_or(0).max(0) as usize;
     let entries = form_data_entries(scope, target);
     if index >= entries.len() {
         let result = pair_iterator_result(scope, v8::undefined(scope).into(), true);
@@ -95,10 +48,10 @@ fn form_data_iterator_next_callback<'s>(
     }
 
     let (key, entry_value) = &entries[index];
-    let value: Option<v8::Local<'_, v8::Value>> = match kind_name.as_str() {
-        "keys" => v8_string(scope, key).map(Into::into),
-        "values" => Some(v8::Local::new(scope, entry_value)),
-        _ => {
+    let value: Option<v8::Local<'_, v8::Value>> = match method {
+        IteratorMethod::Keys => v8_string(scope, key).map(Into::into),
+        IteratorMethod::Values => Some(v8::Local::new(scope, entry_value)),
+        IteratorMethod::Entries => {
             let Some(key) = v8_string(scope, key) else {
                 rv.set_null();
                 return;
@@ -112,20 +65,11 @@ fn form_data_iterator_next_callback<'s>(
         return;
     };
 
-    set_private_value(
+    set_iterator_index(
         scope,
         iterator,
-        FORM_DATA_ITERATOR_INDEX_SLOT,
-        v8::Integer::new(scope, (index + 1) as i32).into(),
+        u32::try_from(index + 1).unwrap_or(u32::MAX),
     );
     let result = pair_iterator_result(scope, value, false);
     rv.set(result.into());
-}
-
-fn iterator_kind_name(kind: FormDataIteratorKind) -> &'static str {
-    match kind {
-        FormDataIteratorKind::Keys => "keys",
-        FormDataIteratorKind::Values => "values",
-        FormDataIteratorKind::Entries => "entries",
-    }
 }

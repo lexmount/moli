@@ -5,9 +5,8 @@ use super::storage::{
 };
 use super::*;
 use crate::callbacks::invoke_synchronous_webidl_callback_function;
-use moli_url::search_params::{
-    SearchParams, SearchParamsIteratorKind, serialize_search_params_pairs,
-};
+use crate::webidl_iterator::MaplikeWebIdlIteratorMethod as IteratorMethod;
+use moli_url::search_params::{SearchParams, serialize_search_params_pairs};
 use moli_webidl as webidl;
 
 #[derive(webidl::WebIdlArgs)]
@@ -197,9 +196,7 @@ pub(super) fn url_search_params_keys_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let object = instance.target();
-    if let Some(iter) =
-        live_url_search_params_iterator(scope, object, SearchParamsIteratorKind::Keys)
-    {
+    if let Some(iter) = live_url_search_params_iterator(scope, object, IteratorMethod::Keys) {
         rv.set(iter);
     } else {
         rv.set(v8::undefined(scope).into());
@@ -213,9 +210,7 @@ pub(super) fn url_search_params_values_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let object = instance.target();
-    if let Some(iter) =
-        live_url_search_params_iterator(scope, object, SearchParamsIteratorKind::Values)
-    {
+    if let Some(iter) = live_url_search_params_iterator(scope, object, IteratorMethod::Values) {
         rv.set(iter);
     } else {
         rv.set(v8::undefined(scope).into());
@@ -229,9 +224,7 @@ pub(super) fn url_search_params_entries_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let object = instance.target();
-    if let Some(iter) =
-        live_url_search_params_iterator(scope, object, SearchParamsIteratorKind::Entries)
-    {
+    if let Some(iter) = live_url_search_params_iterator(scope, object, IteratorMethod::Entries) {
         rv.set(iter);
     } else {
         rv.set(v8::undefined(scope).into());
