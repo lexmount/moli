@@ -485,7 +485,7 @@ impl BrowserContext {
         Self::new_with_storage_partition(
             id,
             BrowserContextStoragePartitionHandles::with_initial_cookies(initial_cookies),
-            None,
+            &moli_fetch::FetchConfig::default(),
             false,
         )
     }
@@ -495,10 +495,8 @@ impl BrowserContext {
         initial_partition: &StoragePartitionState,
         mut fetch: moli_fetch::FetchConfig,
         debugger_enabled: bool,
-    ) -> Result<Self, String> {
-        let owner = initial_partition
-            .new_ephemeral_partition()
-            .map_err(|error| format!("{error:#}"))?;
+    ) -> anyhow::Result<Self> {
+        let owner = initial_partition.new_ephemeral_partition()?;
         let partition = BrowserContextStoragePartitionHandles::from_storage_partition(
             &std::sync::Arc::new(owner),
         );
@@ -508,7 +506,7 @@ impl BrowserContext {
             id,
             partition,
             identity,
-            fetch.http_cache_store().cloned(),
+            &fetch,
             debugger_enabled,
         ))
     }
@@ -516,14 +514,14 @@ impl BrowserContext {
     pub(crate) fn new_with_storage_partition(
         id: String,
         partition: BrowserContextStoragePartitionHandles,
-        http_cache: Option<moli_fetch::HttpCacheStore>,
+        fetch: &moli_fetch::FetchConfig,
         debugger_enabled: bool,
     ) -> Self {
         Self::new_with_storage_partition_identity(
             id,
             partition,
             BrowserContextStoragePartitionIdentity::profile_backed_default(),
-            http_cache,
+            fetch,
             debugger_enabled,
         )
     }
@@ -532,12 +530,14 @@ impl BrowserContext {
         id: String,
         partition: BrowserContextStoragePartitionHandles,
         identity: BrowserContextStoragePartitionIdentity,
-        http_cache: Option<moli_fetch::HttpCacheStore>,
+        fetch: &moli_fetch::FetchConfig,
         debugger_enabled: bool,
     ) -> Self {
+        // Use the partition's cookie store and cache from the start. Otherwise
+        // the first navigation has to open a second transport before retiring this one.
         let resources = moli_core::network::BrowserResourceRuntimeOwner::with_disk_pool(
-            &moli_fetch::FetchConfig::default(),
-            moli_cookie_jar::new_shared_browser_cookie_store(),
+            fetch,
+            partition.cookie_store.clone(),
             partition.owner.disk_pool(),
         );
         let renderer_runtime_owner =
@@ -550,7 +550,7 @@ impl BrowserContext {
             id,
             partition,
             identity,
-            http_cache,
+            fetch.http_cache_store().cloned(),
             RendererOwner::Standalone(renderer_runtime_owner),
         )
     }
