@@ -8,10 +8,7 @@ use crate::{
     LayoutBox, LayoutBoxId, LayoutPoint, LayoutRect, LayoutTransform2D, PaintBrush, PaintColor,
     PaintFragment, PaintGlyph, PaintGlyphRun, PaintShape, PaintSnapshot, PaintTextDecoration,
     PaintTextShadow,
-    inline::{
-        InlineCoordinates, InlineFormattingContext, InlinePaintBounds, InlineSelection,
-        glyph_cluster_ranges,
-    },
+    inline::{InlineFormattingContext, InlinePaintBounds, InlineSelection, glyph_cluster_ranges},
     stylo_to_parley::TextBrush,
 };
 
@@ -114,7 +111,7 @@ fn project_text_phase<N>(
         && phase == TextPaintPhase::Foreground)
         .then(|| std::sync::Arc::from(context.text.as_str()));
     let paint = TextRunPaint {
-        coordinates: context.fragments.coordinates,
+        context,
         origin_x,
         origin_y,
         transform,
@@ -190,7 +187,7 @@ fn project_text_phase<N>(
                 context.clamp_marker(text_layout, &context.line_placements)
             && let Some(line) = marker.get(0)
         {
-            let offset = paint.coordinates.physical_vector(position);
+            let offset = context.fragments.coordinates.physical_vector(position);
             let marker_paint = TextRunPaint {
                 origin_x: origin_x + offset.x,
                 origin_y: origin_y + offset.y,
@@ -207,8 +204,8 @@ fn project_text_phase<N>(
     }
 }
 
-struct TextRunPaint {
-    coordinates: InlineCoordinates,
+struct TextRunPaint<'a> {
+    context: &'a InlineFormattingContext,
     origin_x: f32,
     origin_y: f32,
     transform: LayoutTransform2D,
@@ -216,7 +213,7 @@ struct TextRunPaint {
     text: Option<std::sync::Arc<str>>,
 }
 
-impl TextRunPaint {
+impl TextRunPaint<'_> {
     fn project_run(
         &self,
         glyph_run: &parley::GlyphRun<'_, crate::stylo_to_parley::TextBrush>,
@@ -225,19 +222,19 @@ impl TextRunPaint {
         clusters: Vec<std::ops::Range<usize>>,
         snapshot: &mut PaintSnapshot,
     ) {
-        let (origin_x, origin_y, line_transform) = if self.coordinates.is_vertical() {
-            let transform = self
-                .coordinates
-                .line_transform(LayoutPoint::new(self.origin_x, self.origin_y));
+        let coordinates = self.context.fragments.coordinates;
+        let (origin_x, origin_y, line_transform) = if coordinates.is_vertical() {
+            let transform =
+                coordinates.line_transform(LayoutPoint::new(self.origin_x, self.origin_y));
             (0.0, 0.0, self.transform.concatenate(transform))
         } else {
             (self.origin_x, self.origin_y, self.transform)
         };
         let run = glyph_run.run();
         let metrics = run.font_metrics();
-        // Horizontal glyphs use the alphabetic baseline. Vertical columns
-        // share a central baseline across both upright and sideways runs.
-        let alphabetic = if self.coordinates.is_vertical() {
+        // Mixed columns align sideways runs to the central baseline.
+        // Sideways-only columns already use the alphabetic baseline.
+        let alphabetic = if self.context.central_baseline {
             (metrics.ascent - metrics.descent) * 0.5
         } else {
             0.0
@@ -249,7 +246,7 @@ impl TextRunPaint {
             .positioned_glyphs()
             .map(|glyph| {
                 let (x, y) = if upright {
-                    let point = self.coordinates.point(glyph.x, glyph.y + vertical_offset);
+                    let point = coordinates.point(glyph.x, glyph.y + vertical_offset);
                     (self.origin_x + point.x, self.origin_y + point.y)
                 } else {
                     (
@@ -312,7 +309,7 @@ impl TextRunPaint {
                     offset: if upright {
                         shadow.offset
                     } else {
-                        self.coordinates.line_vector(shadow.offset)
+                        coordinates.line_vector(shadow.offset)
                     },
                     blur_radius: shadow.blur_radius,
                 }));
@@ -475,7 +472,7 @@ impl<'a> InlineTextPaint<'a> {
             project_selection(layout_box, transform, local_cull, snapshot, Some(&range));
         }
         let paint = TextRunPaint {
-            coordinates: context.fragments.coordinates,
+            context,
             origin_x,
             origin_y,
             transform,

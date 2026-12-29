@@ -35,12 +35,7 @@ impl GridLayoutOutput {
                 .then(|| project_resolved_grid_tracks(style, detailed))
                 .flatten()
                 .map(Arc::new),
-            track_bounds: Rect {
-                left: columns.start,
-                right: columns.end,
-                top: rows.start,
-                bottom: rows.end,
-            },
+            track_bounds: detailed.physical_area(columns, rows),
         }
     }
 }

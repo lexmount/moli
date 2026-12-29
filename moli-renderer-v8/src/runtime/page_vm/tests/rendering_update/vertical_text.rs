@@ -322,6 +322,99 @@ async fn vertical_baselines_follow_placed_items_before_relative_positioning() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn vertical_grid_places_flow_and_absolute_items_in_the_same_area() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/vertical-grid")?,
+        );
+        let vm = page.vm_mut();
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        let data = vm.eval(
+            r#"(() => {
+            document.body.innerHTML = `
+                <div id="grid" style="display:grid; position:relative; width:160px; height:200px;
+                                      grid-template:20px 30px/40px 80px; gap:8px 6px">
+                  <div style="grid-area:2/2/3/3"></div>
+                  <div style="grid-area:2/2/3/3; position:absolute; inset:0"></div>
+                </div>`;
+            const grid = document.querySelector('#grid');
+            const results = [];
+            for (const mode of ['vertical-rl', 'vertical-lr']) {
+                grid.style.writingMode = mode;
+                for (const dir of ['ltr', 'rtl']) {
+                    grid.dir = dir;
+                    const origin = grid.getBoundingClientRect();
+                    results.push(Array.from(grid.children, child => {
+                        const r = child.getBoundingClientRect();
+                        return [r.left - origin.left, r.top - origin.top, r.width, r.height];
+                    }));
+                }
+            }
+            return JSON.stringify(results);
+        })()"#,
+        )?;
+        let areas: [[[f32; 4]; 2]; 4] = serde_json::from_str(&data)?;
+        // Row two starts 28px from block-start, column two 46px from inline-start.
+        let positions = [(102., 46.), (102., 74.), (28., 46.), (28., 74.)];
+        assert_eq!(areas, positions.map(|(x, y)| [[x, y, 30., 80.]; 2]));
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("vertical grid areas must follow both flow directions");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn vertical_inline_block_aligns_to_its_last_line_in_block_order() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        loader.set_optional_resource_fetch_mask(crate::protocol_types::OptionalResourceFetchMask::FONT);
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/vertical-inline-block")?,
+        );
+        let vm = page.vm_mut();
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        let font = base64::engine::general_purpose::STANDARD.encode(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"), "/../moli-layout/tests/fixtures/moli-ahem.ttf"
+        )));
+        vm.eval(&format!(r#"
+            document.head.innerHTML = `<style>
+                @font-face {{ font-family: Fixture; src: url(data:font/ttf;base64,{font}) }}
+                #row {{ font:60px/1 Fixture; inline-size:230px }}
+                #row > div {{ display:inline-block; padding-left:60px; font-size:120px }}
+                #row > span {{ font-size:30px }}
+            </style>`;
+            document.body.innerHTML = '<div id="row">A<div><div>B</div><div>C</div></div><span>O</span></div>';
+        "#))?;
+        vm.prime_document_lifecycle_and_publish_stylesheets();
+        let data = vm.eval(r#"(() => {
+            const row = document.querySelector('#row');
+            const [block, small] = row.children;
+            return JSON.stringify(['vertical-rl', 'vertical-lr'].map(mode => {
+                row.style.writingMode = mode;
+                return ['mixed', 'sideways', 'mixed'].map(orientation => {
+                    row.style.textOrientation = orientation;
+                    const origin = row.getBoundingClientRect().left;
+                    const left = el => el.getBoundingClientRect().left - origin;
+                    return [block.getBoundingClientRect().width,
+                            left(block.firstChild), left(block.lastChild), left(small)];
+                });
+            }));
+        })()"#)?;
+        let rows: [[[f32; 4]; 3]; 2] = serde_json::from_str(&data)?;
+        // The last line's midpoint is 60px from its left edge. Its alphabetic
+        // baseline is 24px from that edge, versus 6px for the smaller text.
+        for (samples, (first, last)) in rows.into_iter().zip([(180., 60.), (60., 180.)]) {
+            let expected = [45., 18., 45.].map(|offset| [300., first, last, last + offset]);
+            assert_eq!(samples, expected);
+        }
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("vertical blocks must share the line's dominant baseline");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn vertical_mixed_text_reshapes_only_the_upright_runs() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;

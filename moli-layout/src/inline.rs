@@ -209,6 +209,8 @@ pub(crate) struct InlineFormattingContext {
     pub(crate) root_style: LayoutBoxId,
     /// The same axes drive shaping, line breaking and physical projection.
     pub(crate) text_mode: taffy::WritingMode,
+    /// Sideways-only lines use alphabetic metrics on the same vertical axes.
+    pub(crate) central_baseline: bool,
     /// Reusable Parley layout for intrinsic and final-width probes. Line
     /// breaking replaces only Parley's line output while retaining the shaped
     /// runs, clusters, glyphs, and their allocations, so probes must not clone
@@ -788,7 +790,7 @@ impl InlineFormattingContext {
             // Blink's InlineBoxState::text_top/text_height contract.
             let (ascent, descent) = match self.style_strut(style_index) {
                 Some(strut) => (strut.text_ascent, strut.text_descent),
-                None if coordinates.is_vertical() => {
+                None if self.central_baseline => {
                     let half = (run_metrics.ascent + run_metrics.descent) * 0.5;
                     (half, half)
                 }
@@ -1816,7 +1818,7 @@ fn resolve_inline_lines(
                         run_metrics,
                         run.line_height(),
                         context.box_includes_used_font_metrics(structural_parent),
-                        !context.text_mode.is_horizontal(),
+                        context.central_baseline,
                     );
                     InlineItemVerticalGeometry {
                         bounds,
@@ -1873,9 +1875,12 @@ fn resolve_inline_lines(
                             first_in_flow_item_index = Some(item_index);
                         }
                     }
-                    let baseline_ascent = internal_baseline_ascent
-                        .or_else(|| is_atomic.then_some(positioned.height))
-                        .unwrap_or_default();
+                    let baseline_ascent =
+                        internal_baseline_ascent.unwrap_or(if context.central_baseline {
+                            positioned.height * 0.5
+                        } else {
+                            positioned.height
+                        });
                     InlineItemVerticalGeometry {
                         bounds: if is_atomic {
                             InlineVerticalBounds {
@@ -2334,7 +2339,7 @@ fn line_break_metrics(
             run.font_metrics(),
             run.line_height(),
             context.box_includes_used_font_metrics(structural_parent),
-            !context.text_mode.is_horizontal(),
+            context.central_baseline,
         );
         Some((structural_parent, bounds))
     })
@@ -3170,6 +3175,9 @@ impl InlineBuildInput {
             root.style.writing_mode()
         };
         let vertical = !text_mode.is_horizontal();
+        let central_baseline = vertical
+            && root.style.text_orientation()
+                != style::computed_values::text_orientation::T::Sideways;
         let mut style_table = InlineStyleTable::default();
         let mut resolved_runs = Vec::<(Range<usize>, usize)>::new();
         // Source mapping and selection still use individual character offsets.
@@ -3293,11 +3301,11 @@ impl InlineBuildInput {
             .map(|(style, sample)| {
                 parley
                     .inline_font_metrics(style, sample)
-                    .map(|metrics| inline_strut_metrics(metrics, quantize, vertical))
+                    .map(|metrics| inline_strut_metrics(metrics, quantize, central_baseline))
             })
             .collect();
         let parent_strut =
-            measure_inline_strut(parley, root_text_style.clone(), quantize, vertical);
+            measure_inline_strut(parley, root_text_style.clone(), quantize, central_baseline);
         let mut structural_boxes = HashMap::new();
         for (_, object, _) in &self.objects {
             if object.role != InlineObjectRole::StartEdge {
@@ -3311,7 +3319,7 @@ impl InlineBuildInput {
                     order,
                     parent: object.ancestors.last().copied().unwrap_or(self.root_style),
                     vertical_align: object.vertical_align,
-                    strut: measure_inline_strut(parley, style, quantize, vertical),
+                    strut: measure_inline_strut(parley, style, quantize, central_baseline),
                     include_used_font_metrics: world.boxes[object.box_id]
                         .style
                         .includes_used_font_metrics(),
@@ -3337,6 +3345,7 @@ impl InlineBuildInput {
             text: self.text,
             root_style: self.root_style,
             text_mode,
+            central_baseline,
             measurement_layout: Some(layout),
             laid_out: None,
             relative_height_is_definite: false,
@@ -4662,6 +4671,7 @@ mod tests {
             text: "".into(),
             root_style: root,
             text_mode: taffy::WritingMode::HorizontalTb,
+            central_baseline: false,
             measurement_layout: Some(layout.clone()),
             laid_out: None,
             relative_height_is_definite: false,
@@ -4783,6 +4793,7 @@ mod tests {
                     text: text.to_owned(),
                     root_style: root,
                     text_mode: taffy::WritingMode::HorizontalTb,
+                    central_baseline: false,
                     measurement_layout: None,
                     laid_out: None,
                     relative_height_is_definite: false,
