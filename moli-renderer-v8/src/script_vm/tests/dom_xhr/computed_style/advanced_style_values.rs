@@ -37,6 +37,36 @@ fn part_names_and_forwarding_changes_invalidate_elements_and_pseudos() {
 }
 
 #[test]
+fn sibling_count_computed_styles_stay_local_to_their_parent() {
+    let mut vm = new_parsed_test_vm(
+        "https://sibling-count-cache.test/",
+        r#"<!doctype html>
+        <style>.probe { z-index: sibling-count(); }</style>
+        <section><div class="probe"></div></section>
+        <section><div class="probe"></div><aside></aside></section>
+        <section><div class="probe"></div><aside></aside><aside></aside></section>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    // Resolve the document together so the elements share Stylo's rule cache.
+    vm.publish_layout().expect("resolve document styles");
+
+    let result = vm
+        .eval(
+            r#"(() => {
+              const probes = [...document.querySelectorAll('.probe')];
+              const read = () => probes.map(element => getComputedStyle(element).zIndex);
+              const initial = read();
+              probes[0].parentNode.append(document.createElement('aside'));
+              probes[2].parentNode.lastElementChild.remove();
+              return JSON.stringify([initial, read()]);
+            })()"#,
+        )
+        .expect("sibling-count computed styles should be readable");
+
+    assert_eq!(result, r#"[["1","2","3"],["2","2","2"]]"#);
+}
+
+#[test]
 fn computed_style_blockifies_legacy_webkit_box_items_until_clamped() {
     let mut vm = new_parsed_test_vm(
         "https://webkit-box-blockification.test/",
