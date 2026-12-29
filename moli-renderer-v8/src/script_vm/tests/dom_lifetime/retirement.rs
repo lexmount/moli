@@ -981,6 +981,27 @@ fn oilpan_first_chain_moves_preserve_observer_records_and_adoption() {
 fn oilpan_unpublished_chains_are_absent_after_weak_clearing_before_reap() {
     use moli_dom::native::ParserFragment;
     let mut vm = detached_vm();
+    vm.eval(
+        r#"globalThis.held = [
+            document.createElement("iframe"),
+            document.createElementNS("http://www.w3.org/2000/svg", "frame")
+        ]; void 0"#,
+    )
+    .unwrap();
+    let check_counts = |vm: &ScriptVm, trees: usize| {
+        let host = vm._context_host.borrow();
+        let before = host.oilpan_number_counts_for_test();
+        let dom = host.dom_host().dom();
+        assert_eq!(dom.count_html_elements(&["iframe", "frame"]), 1);
+        let ordinary = dom.count_html_elements(&["pre"]);
+        // A mixed query also sees unnumbered spans, without issuing IDs.
+        assert_eq!(
+            dom.count_html_elements(&["iframe", "frame", "pre", "span"]),
+            1 + ordinary + 12 * trees
+        );
+        assert_eq!(host.oilpan_number_counts_for_test(), before);
+        ordinary
+    };
     collect_at_boundary(&mut vm);
     let baseline = vm.moli_memory_counters().dom;
     vm.with_default_context_scope_and_checkpoint_for_test(|_, host| {
@@ -988,6 +1009,9 @@ fn oilpan_unpublished_chains_are_absent_after_weak_clearing_before_reap() {
         let host = unsafe { &mut *host };
         let document = host.document_handle();
         for _ in 0..48 {
+            // Unlike frame owners, pre is both registered and eligible
+            // for weak clearing when detached.
+            host.dom_host_mut().create_element("pre");
             let root = host.dom_host_mut().create_document_fragment();
             host.fragment_nodes(document).parse(|| {
                 assert!(ParserFragment::build(
@@ -1011,6 +1035,7 @@ fn oilpan_unpublished_chains_are_absent_after_weak_clearing_before_reap() {
     })
     .unwrap();
     // A native callback scope alone does not publish construction pins.
+    assert_eq!(check_counts(&vm, 48), 48);
     vm.eval("void 0").unwrap();
     let (high, _, late) = vm._context_host.borrow().oilpan_number_counts_for_test();
     vm.renderer_document_isolate
@@ -1034,6 +1059,8 @@ fn oilpan_unpublished_chains_are_absent_after_weak_clearing_before_reap() {
         let current = crate::script_vm::moli_dom_memory_counters(&host);
         let surviving_trees = current.text_node_count - baseline.text_node_count;
         assert!(surviving_trees < 48);
+        let surviving_pre = check_counts(&vm, surviving_trees);
+        assert!(surviving_pre < 48);
         assert_eq!(current.node_count, live);
         assert_eq!(
             current.text_bytes,
@@ -1044,6 +1071,7 @@ fn oilpan_unpublished_chains_are_absent_after_weak_clearing_before_reap() {
         let snapshot = dom.clone();
         assert_eq!(snapshot.len(), high + 12 * surviving_trees);
         assert_eq!(snapshot.nodes().len(), live);
+        assert_eq!(snapshot.count_html_elements(&["pre"]), surviving_pre);
         assert_eq!(
             host.oilpan_number_counts_for_test().2,
             late + 12 * surviving_trees

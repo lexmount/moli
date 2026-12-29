@@ -541,7 +541,18 @@ impl NativeDom {
 
     pub fn count_html_elements(&self, names: &[&str]) -> usize {
         let mut count = 0;
-        self.inspect_element_entries(oilpan::ElementInspection::Count, |_, e| {
+        // Only the prevalidated fragment builder can leave elements
+        // unnumbered. Other names (including frame and iframe) can be
+        // counted from registered nodes without walking pending subtrees.
+        let selection = if names
+            .iter()
+            .any(|name| ParserFragmentContent::for_tag(name).is_some())
+        {
+            oilpan::ElementInspection::Count
+        } else {
+            oilpan::ElementInspection::Registered
+        };
+        self.inspect_element_entries(selection, |_, e| {
             if names.iter().any(|name| e.is_html_element(name)) {
                 count += 1;
             }
