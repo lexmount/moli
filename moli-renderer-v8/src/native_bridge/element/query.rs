@@ -15,30 +15,9 @@ use crate::webidl;
 pub(super) fn map_areas_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
-        return;
-    };
-    let Some(context) = args.this().get_creation_context(scope) else {
-        return;
-    };
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let areas = collections::build_live_collection_for_node(
-        scope,
-        runtime_ptr,
-        handle,
-        CollectionKind::HtmlCollection,
-        LiveCollectionQueryKind::TagNameNs,
-        Some(encode_tag_name_ns_query(
-            Some("http://www.w3.org/1999/xhtml"),
-            "area",
-        )),
-        false,
-    );
-    rv.set(areas.into());
+    set_html_descendant_collection(scope, args.this(), "area", rv);
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -357,6 +336,36 @@ pub(in crate::native_bridge) fn node_get_elements_by_tag_name_callback<'s>(
         LiveCollectionQueryKind::TagName,
         Some(parsed.qualified_name),
         include_root,
+    );
+    rv.set(collection.into());
+}
+
+pub(super) fn set_html_descendant_collection<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    local_name: &str,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Ok((runtime_ptr, handle)) =
+        node_runtime_and_handle_from_object_or_detached(scope, receiver)
+    else {
+        rv.set_null();
+        return;
+    };
+    let Some(context) = receiver.get_creation_context(scope) else {
+        rv.set_null();
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let query = encode_tag_name_ns_query(Some(super::super::document::XHTML_NS), local_name);
+    let collection = collections::build_live_collection_for_node(
+        scope,
+        runtime_ptr,
+        handle,
+        CollectionKind::HtmlCollection,
+        LiveCollectionQueryKind::TagNameNs,
+        Some(query),
+        false,
     );
     rv.set(collection.into());
 }

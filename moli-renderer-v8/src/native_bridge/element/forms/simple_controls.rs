@@ -117,29 +117,9 @@ fn progress_getter_receiver<'s>(
 pub(in crate::native_bridge) fn datalist_options_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
-        rv.set_null();
-        return;
-    };
-    let Some(context) = args.this().get_creation_context(scope) else {
-        rv.set_null();
-        return;
-    };
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let collection = collections::build_live_collection_for_node(
-        scope,
-        runtime_ptr,
-        handle,
-        CollectionKind::HtmlCollection,
-        LiveCollectionQueryKind::TagName,
-        Some("option".to_owned()),
-        false,
-    );
-    rv.set(collection.into());
+    super::super::query::set_html_descendant_collection(scope, args.this(), "option", rv);
 }
 
 pub(in crate::native_bridge) fn legend_form_getter_function<'s>(

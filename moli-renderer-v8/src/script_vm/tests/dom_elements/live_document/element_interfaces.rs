@@ -1,6 +1,59 @@
 use super::*;
 
 #[test]
+fn map_areas_and_datalist_options_are_live_in_the_receiver_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://descendants.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.querySelector('iframe').contentWindow;
+  const doc = child.document;
+  for (const [iface, tag, key, item] of [
+    [HTMLMapElement, 'map', 'areas', 'area'],
+    [HTMLDataListElement, 'datalist', 'options', 'option']
+  ]) {
+    const {get, set, enumerable, configurable} =
+      Object.getOwnPropertyDescriptor(iface.prototype, key);
+    if (!enumerable || !configurable || set) return key + ' descriptor';
+    try {
+      get.call(Object.create(iface.prototype));
+      return key + ' accepted a fake';
+    } catch (e) {
+      if (!(e instanceof TypeError)) return key + ' wrong exception';
+    }
+    const root = doc.createElement(tag);
+    const items = get.call(root);
+    if (!(items instanceof child.HTMLCollection) || items !== root[key] || items.length)
+      return key + ' identity';
+    const box = doc.createElement('div');
+    const first = doc.createElement(item);
+    first.id = 'one';
+    box.appendChild(first);
+    const second = doc.createElement(item);
+    root.append(box, doc.createElementNS('urn:other', item), second);
+    if (items.length !== 2 || items.one !== first || items[1] !== second)
+      return key + ' descendants';
+    doc.body.appendChild(root);
+    root.insertBefore(second, box);
+    if (items[0] !== second || items[1] !== first) return key + ' order';
+    root.remove();
+    box.remove();
+    if (items !== root[key] || items.length !== 1 || items.namedItem('one') !== null)
+      return key + ' detached';
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("read HTML descendant collections through a borrowed getter");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn usv_reflection_replaces_lone_surrogates_at_the_setter_boundary() {
     let mut vm = new_parsed_test_vm(
         "https://usv-reflection-replaces-lone-surrogates-at.test/",
