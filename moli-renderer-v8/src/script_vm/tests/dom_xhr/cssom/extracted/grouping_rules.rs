@@ -113,6 +113,68 @@ fn named_supports_rule_mutations_stay_local_to_the_owning_tree() {
 }
 
 #[test]
+fn named_supports_uses_the_last_effective_definition_after_the_query() {
+    let mut vm = new_storage_html_test_vm("https://named-supports-order.test/");
+    let result = vm
+        .eval(
+            r#"
+        const style = document.head.appendChild(document.createElement("style"));
+        const good = "@supports-condition --feature { color: red }";
+        const bad = "@supports-condition --feature { unknown-property: invalid }";
+        style.textContent = good + "@supports (--feature) { body { --hit: yes } }";
+        const sheet = style.sheet;
+        const query = sheet.cssRules[1];
+        const read = () => [
+            CSS.supports("(--feature)"), query.matches,
+            getComputedStyle(document.body).getPropertyValue("--hit")
+        ].join();
+        const initial = read();
+        sheet.insertRule(bad, 2);
+        const override = sheet.cssRules[2];
+        const invalid = read();
+        sheet.deleteRule(2);
+        if (override.parentStyleSheet !== null || query !== sheet.cssRules[1])
+            throw new Error("replacing the winner lost rule identity");
+        const restored = read();
+        const later = document.head.appendChild(document.createElement("style"));
+        later.textContent = bad + "@media not all { " + good + " }";
+        const otherSheet = read();
+        later.textContent = bad + good;
+        [initial, invalid, restored, otherSheet, read()].join("|")
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "true,true,yes|false,false,|true,true,yes|false,false,|true,true,yes"
+    );
+}
+
+#[test]
+fn nested_named_supports_definitions_follow_the_winning_parent_condition() {
+    let mut vm = new_storage_html_test_vm("https://named-supports-parent.test/");
+    let result = vm
+        .eval(
+            r#"
+        const style = document.head.appendChild(document.createElement("style"));
+        const good = "@supports-condition --outer { color: red }";
+        const bad = "@supports-condition --outer { unknown-property: invalid }";
+        const nested = "@supports (--outer) { @supports-condition --inner { display: block } }";
+        const read = (first, last) => {
+            style.textContent = first + nested + last + "@supports (--inner) { body { --hit: yes } }";
+            return [
+                CSS.supports("(--inner)"), style.sheet.cssRules[3].matches,
+                getComputedStyle(document.body).getPropertyValue("--hit")
+            ].join();
+        };
+        [read(good, bad), read(bad, good)].join("|")
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "false,false,|true,true,yes");
+}
+
+#[test]
 fn named_supports_conditions_gate_styles_without_applying_their_contents() {
     let mut vm = new_storage_html_test_vm("https://named-supports.test/");
     let result = vm
