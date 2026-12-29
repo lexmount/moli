@@ -1700,6 +1700,11 @@ impl ResolvedLayoutStyle {
             && self.parley_text_style() == next.parley_text_style()
     }
 
+    pub(crate) fn uses_central_baseline(&self) -> bool {
+        !self.uses_horizontal_writing_mode()
+            && self.text_orientation() != style::computed_values::text_orientation::T::Sideways
+    }
+
     pub(crate) fn text_orientation(&self) -> style::computed_values::text_orientation::T {
         self.stylo_computed_values().map_or(
             style::computed_values::text_orientation::T::Mixed,

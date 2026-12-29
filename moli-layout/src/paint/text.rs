@@ -3,7 +3,7 @@ use parley::{
     editing::{Cursor, Selection},
 };
 
-use super::{PaintProjectionMetrics, cull::rects_intersect};
+use super::{PaintProjectionMetrics, PaintSpace, cull::rects_intersect};
 use crate::{
     LayoutBox, LayoutBoxId, LayoutPoint, LayoutRect, LayoutTransform2D, PaintBrush, PaintColor,
     PaintFragment, PaintGlyph, PaintGlyphRun, PaintShape, PaintSnapshot, PaintTextDecoration,
@@ -43,14 +43,14 @@ pub(super) enum TextClipMaskScope {
 /// resulting rectangles cross the owned snapshot boundary.
 pub(super) fn project_text<N>(
     layout_box: &LayoutBox<N>,
-    transform: LayoutTransform2D,
+    space: PaintSpace,
     local_cull: Option<LayoutRect>,
     metrics: &mut PaintProjectionMetrics,
     snapshot: &mut PaintSnapshot,
 ) {
     project_text_phase(
         layout_box,
-        transform,
+        space,
         local_cull,
         metrics,
         snapshot,
@@ -67,7 +67,7 @@ pub(super) fn project_text<N>(
 /// is consumed by a `DestIn` layer, so only alpha is observable.
 pub(super) fn project_text_clip_mask<N>(
     layout_box: &LayoutBox<N>,
-    transform: LayoutTransform2D,
+    space: PaintSpace,
     local_cull: Option<LayoutRect>,
     metrics: &mut PaintProjectionMetrics,
     snapshot: &mut PaintSnapshot,
@@ -75,7 +75,7 @@ pub(super) fn project_text_clip_mask<N>(
 ) {
     project_text_phase(
         layout_box,
-        transform,
+        space,
         local_cull,
         metrics,
         snapshot,
@@ -86,7 +86,7 @@ pub(super) fn project_text_clip_mask<N>(
 
 fn project_text_phase<N>(
     layout_box: &LayoutBox<N>,
-    transform: LayoutTransform2D,
+    space: PaintSpace,
     local_cull: Option<LayoutRect>,
     metrics: &mut PaintProjectionMetrics,
     snapshot: &mut PaintSnapshot,
@@ -103,6 +103,7 @@ fn project_text_phase<N>(
     let origin_x = layout.border.left + layout.padding.left;
     let origin_y = layout.border.top + layout.padding.top;
 
+    let transform = space.local_transform();
     if phase == TextPaintPhase::Foreground {
         project_selection(layout_box, transform, local_cull, snapshot, None);
     }
@@ -115,6 +116,7 @@ fn project_text_phase<N>(
         origin_x,
         origin_y,
         transform,
+        paint_offset_x: space.paint_offset.x,
         phase,
         text,
     };
@@ -209,6 +211,7 @@ struct TextRunPaint<'a> {
     origin_x: f32,
     origin_y: f32,
     transform: LayoutTransform2D,
+    paint_offset_x: f32,
     phase: TextPaintPhase,
     text: Option<std::sync::Arc<str>>,
 }
@@ -224,9 +227,9 @@ impl TextRunPaint<'_> {
     ) {
         let coordinates = self.context.fragments.coordinates;
         let (origin_x, origin_y, line_transform) = if coordinates.is_vertical() {
-            let transform =
+            let rotation =
                 coordinates.line_transform(LayoutPoint::new(self.origin_x, self.origin_y));
-            (0.0, 0.0, self.transform.concatenate(transform))
+            (0.0, 0.0, self.transform.concatenate(rotation))
         } else {
             (self.origin_x, self.origin_y, self.transform)
         };
@@ -259,6 +262,13 @@ impl TextRunPaint<'_> {
             .collect::<Vec<_>>();
         let transform = if upright {
             self.transform
+        } else if coordinates.is_vertical() && !snapshot.retain_text_semantics {
+            // The raster backend snaps horizontal baselines, but skips rotated
+            // runs. Snap the column baseline once, before CSS transforms.
+            let x = f64::from(self.paint_offset_x + self.origin_x + coordinates.baseline(baseline));
+            let (snapped, _) = snapshot.pixel_grid().snap_axis_allowing_zero(x, 0.0);
+            // The rotated line's positive Y points to physical left.
+            line_transform.concatenate(LayoutTransform2D::translation(0.0, (x - snapped) as f32))
         } else {
             line_transform
         };
@@ -394,7 +404,7 @@ impl<'a> InlineTextPaint<'a> {
         layout_box: &LayoutBox<N>,
         line_index: usize,
         item_index: usize,
-        transform: LayoutTransform2D,
+        space: PaintSpace,
         local_cull: Option<LayoutRect>,
         metrics: &mut PaintProjectionMetrics,
         snapshot: &mut PaintSnapshot,
@@ -463,6 +473,7 @@ impl<'a> InlineTextPaint<'a> {
             return;
         }
         let clusters = std::mem::take(&mut line.clusters[item_index]);
+        let transform = space.local_transform();
         if matches!(context.selection, Some(InlineSelection::Range(_)))
             && let Some(range) = clusters
                 .iter()
@@ -476,6 +487,7 @@ impl<'a> InlineTextPaint<'a> {
             origin_x,
             origin_y,
             transform,
+            paint_offset_x: space.paint_offset.x,
             phase: TextPaintPhase::Foreground,
             text: self.text.clone(),
         };

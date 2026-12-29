@@ -3175,9 +3175,7 @@ impl InlineBuildInput {
             root.style.writing_mode()
         };
         let vertical = !text_mode.is_horizontal();
-        let central_baseline = vertical
-            && root.style.text_orientation()
-                != style::computed_values::text_orientation::T::Sideways;
+        let central_baseline = vertical && root.style.uses_central_baseline();
         let mut style_table = InlineStyleTable::default();
         let mut resolved_runs = Vec::<(Range<usize>, usize)>::new();
         // Source mapping and selection still use individual character offsets.

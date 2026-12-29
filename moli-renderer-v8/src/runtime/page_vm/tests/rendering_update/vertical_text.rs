@@ -110,6 +110,56 @@ async fn vertical_mixed_orientation_keeps_upright_glyphs_between_sideways_runs()
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn sideways_ink_snaps_before_css_transforms_without_rounding_layout() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/sideways-snap")?,
+        );
+        let vm = page.vm_mut();
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        vm.eval(
+            r#"
+            document.body.innerHTML = `<div id="label" style="position:absolute; left:10.5px; top:0;
+                transform:translateX(0.25px); writing-mode:vertical-rl; text-orientation:sideways;
+                font:20px/24px sans-serif">A</div>`;
+        "#,
+        )?;
+        for scale in [1., 2.] {
+            let snapshot = vm
+                .screenshot_layout_snapshot(moli_layout::PaintViewport::new(160, 240, scale))?
+                .expect("sideways label should paint");
+            let baseline = snapshot
+                .fragments
+                .iter()
+                .find_map(|fragment| {
+                    let moli_layout::PaintFragment::GlyphRun(run) = fragment else {
+                        return None;
+                    };
+                    let glyph = run.glyphs.first()?;
+                    Some(
+                        run.transform
+                            .map_point(moli_layout::LayoutPoint::new(glyph.x, glyph.y))
+                            .x,
+                    )
+                })
+                .expect("the label should produce ink");
+            let device_x = (baseline - 0.25) * scale;
+            assert!(
+                (device_x - device_x.round()).abs() < 0.001,
+                "baseline {baseline} at {scale}x"
+            );
+            assert_eq!(vm.eval("label.getBoundingClientRect().left")?, "10.75");
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("only the raster baseline should move to the device pixel grid");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn vertical_block_auto_width_and_inline_edges_follow_the_columns() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
@@ -364,6 +414,61 @@ async fn vertical_grid_places_flow_and_absolute_items_in_the_same_area() {
     })
     .await
     .expect("vertical grid areas must follow both flow directions");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn grid_baselines_follow_the_alignment_axis_and_the_containers_text_orientation() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/grid-baselines")?,
+        );
+        let vm = page.vm_mut();
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        let data = vm.eval(
+            r#"(() => {
+            document.body.innerHTML = `
+              <style>
+                section { position:relative; display:grid; font-size:0 }
+                #columns { width:0; grid-template:50px 50px / minmax(auto,75px); justify-items:baseline }
+                #columns div::before { content:""; display:inline-block; width:25px; height:25px; vertical-align:top }
+                #columns div + div::before { vertical-align:bottom }
+                #row { width:120px; height:60px; grid-template:120px / 30px 30px; align-items:baseline }
+                #row div { writing-mode:horizontal-tb; height:10px }
+              </style>
+              <section id="columns"><div style="padding-left:25px"></div><div style="padding-right:25px"></div></section>
+              <section id="row"><div style="width:20px"></div><div style="width:60px"></div></section>`;
+            const [columns, row] = document.querySelectorAll("section");
+            const positions = grid => Array.from(grid.children, item => item.offsetLeft);
+            const results = [];
+            for (const mode of ["vertical-lr", "vertical-rl"]) {
+                for (const child of columns.children) child.style.writingMode = mode;
+                results.push([getComputedStyle(columns).gridTemplateColumns, ...positions(columns)]);
+                row.style.writingMode = mode;
+                for (const orientation of ["mixed", "sideways"]) {
+                    row.style.textOrientation = orientation;
+                    results.push(positions(row));
+                }
+            }
+            row.style.cssText = "grid-template:30px 30px / 120px; justify-items:baseline";
+            results.push(positions(row));
+            return JSON.stringify(results);
+        })()"#,
+        )?;
+        // The column baseline offset participates in the 75px track limit.
+        // Empty boxes synthesize a central or alphabetic baseline in the row.
+        let results: serde_json::Value = serde_json::from_str(&data)?;
+        assert_eq!(results, serde_json::json!([
+            ["75px", 0, 50], [20, 0], [0, 0],
+            ["75px", -25, 25], [80, 60], [60, 60],
+            [0, 0]
+        ]));
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("grid items must share the baseline appropriate to their track");
 }
 
 #[tokio::test(flavor = "current_thread")]
