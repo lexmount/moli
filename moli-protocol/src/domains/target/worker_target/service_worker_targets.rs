@@ -896,7 +896,13 @@ pub(super) fn emit_service_worker_fetch_diagnostic_events(
             &document_url,
             &request_url,
             &diagnostic.method,
-            diagnostic.request_body.as_deref(),
+            diagnostic
+                .request_body
+                .as_ref()
+                .map(|body| NetworkRequestBody {
+                    text: String::from_utf8_lossy(body).into_owned(),
+                    bytes: Some(body.clone()),
+                }),
             &diagnostic.request_headers,
             resource_type,
             None,

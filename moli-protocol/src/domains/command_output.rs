@@ -9,9 +9,10 @@ use crate::automation::{
     DevToolsRealmId, DevToolsRemoteValue, DevToolsRequestId, DevToolsScriptException,
     DevToolsScriptResult, DevToolsStackTrace, DevToolsTargetId, DevToolsTargetInfo,
     NavigationFrameEvent, NavigationFrameEventKind, NetworkAuthChallengeEvent,
-    NetworkRedirectResponseEvent, NetworkRequestEvent, PageFileChooserOpenedEvent,
-    PageJavaScriptDialogOpeningEvent, PageLifecycleEvent, RuntimeConsoleEvent,
-    RuntimeExecutionContextEvent, SameDocumentNavigationEvent, ScriptExceptionEvent,
+    NetworkRedirectResponseEvent, NetworkRequestBody, NetworkRequestEvent,
+    PageFileChooserOpenedEvent, PageJavaScriptDialogOpeningEvent, PageLifecycleEvent,
+    RuntimeConsoleEvent, RuntimeExecutionContextEvent, SameDocumentNavigationEvent,
+    ScriptExceptionEvent,
 };
 use moli_cookie_jar::{
     CookiePriority, StoredCookie, StoredCookieAccess, StoredCookieAccessSemantics,
@@ -1079,10 +1080,10 @@ fn network_request_event_from_cdp_params(params: &Value, request_id: &str) -> Ne
             .and_then(Value::as_str)
             .map(str::to_owned),
         request_headers: cdp_header_pairs_from_object(params.pointer("/request/headers")),
-        request_body: params
-            .pointer("/request/postData")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        request_body: NetworkRequestBody::from_parts(
+            params.pointer("/request/postData").and_then(Value::as_str),
+            None,
+        ),
         request_initiator_type: params
             .pointer("/initiator/type")
             .and_then(Value::as_str)
@@ -3292,7 +3293,7 @@ mod tests {
                     && event.loader_id.as_ref().is_some_and(|id| id.as_str() == "LOADER-1")
                     && event.url == "https://example.test/api"
                     && event.method.as_deref() == Some("POST")
-                    && event.request_body.as_deref() == Some("{\"ok\":true}")
+                    && event.request_body.as_ref().is_some_and(|body| body.text == "{\"ok\":true}")
                     && event.request_headers.iter().any(|(name, value)| {
                         name == "Content-Type" && value == "application/json"
                     })

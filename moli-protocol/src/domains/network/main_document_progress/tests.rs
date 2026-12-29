@@ -219,7 +219,7 @@ fn redirect_progress_tracks_each_hop_without_reapplying_announced_redirects() {
             };
             assert_eq!(actual_method, method);
             assert_eq!(
-                request_body.as_deref(),
+                request_body.map(|body| body.text).as_deref(),
                 (method == "POST").then_some("body")
             );
             assert_eq!(
@@ -1018,10 +1018,13 @@ fn completed_multipart_redirect_keeps_protocol_text_separate_from_upload_bytes()
         else {
             panic!("expected the streaming redirect request");
         };
-        assert_eq!(request_body.as_deref(), Some(expected_text));
+        let request_body = request_body.as_ref().expect("redirected upload");
+        assert_eq!(request_body.text, expected_text);
+        assert_eq!(request_body.bytes.as_ref(), Some(&expected_bytes));
         let mut context = completed_progress_context();
         context.request_method = "POST".to_owned();
-        context.request_body = Some(text.to_owned());
+        context.request_body =
+            crate::automation::NetworkRequestBody::from_parts(Some(text), Some(&upload));
         let mut events = completed_events();
         events.redirect_chain = vec![redirect];
         let batches = context.event_batches(&events, &request.url, 0);
@@ -1036,6 +1039,12 @@ fn completed_multipart_redirect_keeps_protocol_text_separate_from_upload_bytes()
             .collect::<Vec<_>>();
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[0]["params"]["request"]["postData"], json!(text));
+        assert!(
+            requests[0]["params"]["request"]
+                .get("postDataEntries")
+                .is_none(),
+            "entries must not show the file contents that postData omits"
+        );
         for event in &requests[1..] {
             assert_eq!(
                 event["params"]["request"]["postData"],

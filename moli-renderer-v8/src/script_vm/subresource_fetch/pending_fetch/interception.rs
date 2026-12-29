@@ -511,7 +511,7 @@ impl ScriptVm {
                 method: request_method.clone(),
                 headers: request_headers.clone(),
                 body: request_body.clone(),
-                body_bytes: None,
+                body_bytes: pending.info.request_body_bytes.clone(),
                 load_metadata: pending
                     .info
                     .load_metadata_after_redirects(&response.redirect_chain),

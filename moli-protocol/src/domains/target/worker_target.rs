@@ -24,7 +24,9 @@ use moli_shared_worker::SharedWorkerInstanceId;
 use serde_json::json;
 use url::Url;
 
-use crate::automation::{DevToolsNetworkResourceType, RuntimeExecutionContextsClearedEvent};
+use crate::automation::{
+    DevToolsNetworkResourceType, NetworkRequestBody, RuntimeExecutionContextsClearedEvent,
+};
 #[cfg(test)]
 use crate::automation::{DevToolsTargetInfo, DevToolsTargetKind, RuntimeExecutionContextEvent};
 use crate::{

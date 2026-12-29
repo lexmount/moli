@@ -1248,6 +1248,11 @@ async fn intercepted_form_post_navigation_body_is_available_by_network_request_i
         json!("username=alice&pw=s3cret"),
         "the paused form POST must carry its original body"
     );
+    assert_eq!(
+        paused["params"]["request"]["postDataEntries"],
+        json!([{ "bytes": BASE64_STANDARD.encode("username=alice&pw=s3cret") }])
+    );
+    network_request_announced_before_fetch_pause(&ctx, &paused, Some("Document"));
     let fetch_request_id = paused["params"]["requestId"]
         .as_str()
         .expect("fetch request id")

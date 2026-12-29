@@ -1,7 +1,7 @@
 use crate::automation::{
     AutomationEvent, DevToolsFetchRequestId, DevToolsFrameId, DevToolsLoaderId,
     DevToolsNetworkInterceptId, DevToolsNetworkResourceType, DevToolsRequestId, DevToolsTargetId,
-    NetworkRedirectResponseEvent, NetworkRequestEvent,
+    NetworkRedirectResponseEvent, NetworkRequestBody, NetworkRequestEvent,
 };
 use moli_cookie_jar::StoredCookieSetReport;
 use moli_core::page::{
@@ -268,7 +268,7 @@ pub(crate) fn emit_request_will_be_sent(
     document_url: &Url,
     request_url: &Url,
     method: &str,
-    request_body: Option<&str>,
+    request_body: Option<NetworkRequestBody>,
     request_headers: &[(String, String)],
     resource_type: DevToolsNetworkResourceType,
     load_metadata: Option<RequestLoadMetadata>,
@@ -300,7 +300,7 @@ pub(crate) fn emit_request_will_be_sent(
             document_url: Some(document_url.as_str().to_owned()),
             method: Some(method.to_owned()),
             request_headers: request_headers.to_vec(),
-            request_body: request_body.map(str::to_owned),
+            request_body,
             request_initiator_type: Some(request_initiator_type.as_cdp_initiator_type().to_owned()),
             bidi_request_initiator_type: bidi_request_initiator_type_override(
                 request_initiator_type,
@@ -385,7 +385,10 @@ pub(crate) fn fetch_subresource_initial_request_network_events(
         document_url: Some(output.document_url().as_str().to_owned()),
         method: Some(request.method.clone()),
         request_headers: request.headers.to_byte_strings(),
-        request_body: request.body.clone(),
+        request_body: NetworkRequestBody::from_parts(
+            request.body.as_deref(),
+            request.body_bytes.as_ref(),
+        ),
         request_initiator_type: Some(
             output
                 .request_initiator_type()
@@ -1066,11 +1069,21 @@ pub(super) fn emit_network_before_request_sent(
         &network_event.url,
         network_event.method.as_deref().unwrap_or_default(),
         &network_event.request_headers,
-        network_event.request_body.as_deref(),
+        network_event
+            .request_body
+            .as_ref()
+            .map(|body| body.text.as_str()),
         cookie_header_report,
         resource_type,
         network_event.load_metadata,
     );
+    // Chromium reports an empty upload of a subresource as one empty entry,
+    // and that of a navigation without entries.
+    if let Some(body) = network_event.request_body.as_ref()
+        && (!body.text.is_empty() || resource_type != DevToolsNetworkResourceType::Document)
+    {
+        insert_post_data_entries(&mut params["request"], body);
+    }
     if let Some(frame_id) = network_event.frame_id.as_ref() {
         params["frameId"] = json!(frame_id.as_str());
     }
@@ -1097,28 +1110,31 @@ pub(super) fn emit_network_before_request_sent(
 }
 
 pub fn fetch_auth_required_params(network_event: &NetworkRequestEvent) -> Value {
-    json!({
+    let mut params = json!({
         "requestId": network_event.request_id.as_str(),
         "frameId": network_event.frame_id.as_ref().map(|id| id.as_str()).unwrap_or(""),
-        "request": fetch_request_payload(network_event),
+        "request": null,
         "resourceType": network_event
             .resource_type
             .unwrap_or(DevToolsNetworkResourceType::Other)
             .as_cdp_type(),
         "authChallenge": fetch_auth_challenge_payload(network_event),
-    })
+    });
+    params["request"] = fetch_request_payload(network_event);
+    params
 }
 
 pub fn fetch_request_paused_params(network_event: &NetworkRequestEvent) -> Value {
     let mut params = json!({
         "requestId": network_event.request_id.as_str(),
         "frameId": network_event.frame_id.as_ref().map(|id| id.as_str()).unwrap_or(""),
-        "request": fetch_request_payload(network_event),
+        "request": null,
         "resourceType": network_event
             .resource_type
             .unwrap_or(DevToolsNetworkResourceType::Other)
             .as_cdp_type(),
     });
+    params["request"] = fetch_request_payload(network_event);
     if let Some(network_id) = network_event.network_id.as_ref() {
         params["networkId"] = json!(network_id.as_str());
     }
@@ -1148,17 +1164,45 @@ pub fn fetch_request_paused_params(network_event: &NetworkRequestEvent) -> Value
 }
 
 fn fetch_request_payload(network_event: &NetworkRequestEvent) -> Value {
-    cdp_request_payload(
+    let mut request = cdp_request_payload(
         &network_event.url,
         network_event.method.as_deref().unwrap_or_default(),
         &network_event.request_headers,
-        network_event.request_body.as_deref(),
+        network_event
+            .request_body
+            .as_ref()
+            .map(|body| body.text.as_str()),
         network_event.request_cookie_report.as_ref(),
         network_event
             .resource_type
             .unwrap_or(DevToolsNetworkResourceType::Other),
         network_event.load_metadata,
-    )
+    );
+    // Chromium's network service drops empty uploads before Fetch sees them.
+    if let Some(body) = network_event.request_body.as_ref()
+        && !body.text.is_empty()
+    {
+        insert_post_data_entries(&mut request, body);
+    }
+
+    request
+}
+
+fn insert_post_data_entries(request: &mut Value, body: &NetworkRequestBody) {
+    let Some(bytes) = body.bytes.as_ref() else {
+        return;
+    };
+    // The text of a form with files omits their contents. Entries made from
+    // the upload would show them.
+    if String::from_utf8_lossy(bytes) != body.text {
+        return;
+    }
+
+    let entry = [(
+        "bytes".to_owned(),
+        Value::String(moli_base64::encode(bytes)),
+    )];
+    request["postDataEntries"] = Value::Array(vec![Value::Object(entry.into_iter().collect())]);
 }
 
 pub(crate) fn cdp_request_payload(
@@ -1544,7 +1588,8 @@ mod tests {
 
     use crate::automation::{
         AutomationEvent, DevToolsFrameId, DevToolsLoaderId, DevToolsNetworkInterceptId,
-        DevToolsNetworkResourceType, DevToolsRequestId, DevToolsTargetId, NetworkRequestEvent,
+        DevToolsNetworkResourceType, DevToolsRequestId, DevToolsTargetId, NetworkRequestBody,
+        NetworkRequestEvent,
     };
     use crate::domains::network::TargetSubresourceFetchPauseNetworkOutput;
 
@@ -1576,6 +1621,81 @@ mod tests {
         assert_eq!(empty_body["headers"], json!({ "X-Token": "123" }));
         assert_eq!(empty_body["hasPostData"], true);
         assert_eq!(empty_body["postData"], "");
+    }
+
+    #[test]
+    fn request_events_carry_the_upload_as_post_data_entries() {
+        let binary = b"\0\xff\xc3(\x80A";
+        let one_entry = |bytes: &str| json!([{ "bytes": bytes }]);
+        for (name, text, bytes, network, fetch) in [
+            ("no body", None, None, None, None),
+            (
+                "text",
+                Some("body"),
+                Some(&b"body"[..]),
+                Some(one_entry("Ym9keQ==")),
+                Some(one_entry("Ym9keQ==")),
+            ),
+            (
+                "not UTF-8",
+                Some("\0\u{fffd}\u{fffd}(\u{fffd}A"),
+                Some(&binary[..]),
+                Some(one_entry("AP/DKIBB")),
+                Some(one_entry("AP/DKIBB")),
+            ),
+            ("empty", Some(""), Some(&b""[..]), Some(one_entry("")), None),
+            (
+                "text without the file contents",
+                Some("file=[]"),
+                Some(&b"file=[secret]"[..]),
+                None,
+                None,
+            ),
+        ] {
+            let url = Url::parse("https://example.test/submit").unwrap();
+            let bytes = bytes.map(bytes::Bytes::from_static);
+            let mut events = Vec::new();
+            emit_request_will_be_sent(
+                &mut events,
+                Some("SID-1"),
+                "REQ-1",
+                "FRAME-1",
+                "LOADER-1",
+                1.0,
+                &url,
+                &url,
+                "POST",
+                NetworkRequestBody::from_parts(text, bytes.as_ref()),
+                &[],
+                DevToolsNetworkResourceType::Fetch,
+                None,
+                SubresourceRequestInitiatorType::Script,
+                None,
+                false,
+                None,
+                true,
+                &[],
+            );
+            let (message, sidecar) = events.remove(0).into_parts();
+            let Some(AutomationEvent::NetworkBeforeRequestSent(event)) = sidecar else {
+                panic!("{name}: expected the request event");
+            };
+            assert_eq!(
+                message["params"]["request"].get("postDataEntries"),
+                network.as_ref(),
+                "Network, {name}"
+            );
+            for params in [
+                super::fetch_request_paused_params(&event),
+                super::fetch_auth_required_params(&event),
+            ] {
+                assert_eq!(
+                    params["request"].get("postDataEntries"),
+                    fetch.as_ref(),
+                    "Fetch, {name}"
+                );
+            }
+        }
     }
 
     fn protocol_messages_from_background_events(
@@ -1720,6 +1840,10 @@ mod tests {
         );
         assert_eq!(out[0]["params"]["request"]["method"], json!("POST"));
         assert_eq!(out[0]["params"]["request"]["postData"], json!("body"));
+        assert_eq!(
+            out[0]["params"]["request"]["postDataEntries"],
+            json!([{ "bytes": "Ym9keQ==" }])
+        );
         assert_eq!(out[0]["params"]["request"]["initialPriority"], "High");
         assert_eq!(
             out[0]["params"]["request"]["referrerPolicy"],
@@ -1731,7 +1855,7 @@ mod tests {
             Some(AutomationEvent::NetworkBeforeRequestSent(event))
                 if event.request_id.as_str() == "REQ-42"
                     && event.method.as_deref() == Some("POST")
-                    && event.request_body.as_deref() == Some("body")
+                    && event.request_body.as_ref().is_some_and(|body| body.text == "body")
                     && event.resource_type == Some(DevToolsNetworkResourceType::Fetch)
                     && event.fetch_request_id.is_none()
         ));

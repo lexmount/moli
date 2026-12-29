@@ -133,6 +133,13 @@ async fn binary_request_round_trip(
         assert_eq!(sessions.len(), if chained { 2 } else { 1 });
     }
     let mut network_id = Value::Null;
+    let post_data_entries = |body: &[u8]| {
+        if body.is_empty() {
+            Value::Null
+        } else {
+            json!([{ "bytes": BASE64_STANDARD.encode(body) }])
+        }
+    };
     for (index, session) in sessions.iter().enumerate() {
         let paused = runtime_fetch::wait_for_request_paused_on_session(
             &mut ctx,
@@ -143,6 +150,11 @@ async fn binary_request_round_trip(
         )
         .await;
         network_id = paused["params"]["networkId"].clone();
+        let paused_body = replacement.filter(|_| index > 0).unwrap_or(BODY);
+        assert_eq!(
+            paused["params"]["request"]["postDataEntries"],
+            post_data_entries(paused_body)
+        );
         assert!(
             received.try_recv().is_err(),
             "paused request must not reach the server"
@@ -215,17 +227,23 @@ async fn binary_request_round_trip(
     } else {
         ctx.worker_network_session_for_request(&network_id)
     };
+    let announced = ctx
+        .sent
+        .iter()
+        .filter(|message| {
+            message["method"] == "Network.requestWillBeSent"
+                && message["params"]["requestId"] == network_id
+                && message["sessionId"] == network_session
+        })
+        .collect::<Vec<_>>();
     assert_eq!(
-        ctx.sent
-            .iter()
-            .filter(|message| {
-                message["method"] == "Network.requestWillBeSent"
-                    && message["params"]["requestId"] == network_id
-                    && message["sessionId"] == network_session
-            })
-            .count(),
+        announced.len(),
         1,
         "updating an intercepted upload must not announce the request again"
+    );
+    assert_eq!(
+        announced[0]["params"]["request"]["postDataEntries"],
+        post_data_entries(BODY)
     );
     ctx.process_async(
         json!({"id":id,"method":"Network.getRequestPostData","sessionId":network_session,

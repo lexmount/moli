@@ -1,6 +1,7 @@
 use crate::automation::{
     AutomationEvent, DevToolsFrameId, DevToolsLoaderId, DevToolsNetworkResourceType,
-    DevToolsRequestId, DevToolsTargetId, NetworkRedirectResponseEvent, NetworkRequestEvent,
+    DevToolsRequestId, DevToolsTargetId, NetworkRedirectResponseEvent, NetworkRequestBody,
+    NetworkRequestEvent,
 };
 use moli_cookie_jar::{StoredCookieQueryReport, StoredCookieSetReport};
 use moli_core::page::{
@@ -150,7 +151,7 @@ pub(super) fn emit_main_document_request_will_be_sent(
     timestamp: f64,
     url: &Url,
     method: &str,
-    request_body: Option<&str>,
+    request_body: Option<NetworkRequestBody>,
     request_headers: &[(String, String)],
     load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     request_initiator_type: SubresourceRequestInitiatorType,
@@ -176,7 +177,7 @@ pub(super) fn emit_main_document_request_will_be_sent(
         document_url: Some(url.as_str().to_owned()),
         method: Some(method.to_owned()),
         request_headers: request_headers.to_vec(),
-        request_body: request_body.map(str::to_owned),
+        request_body,
         request_initiator_type: Some(request_initiator_type.as_cdp_initiator_type().to_owned()),
         bidi_request_initiator_type: match request_initiator_type.as_bidi_request_initiator_type() {
             Some("css") => Some("css".to_owned()),

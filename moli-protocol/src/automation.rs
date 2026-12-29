@@ -2656,6 +2656,24 @@ mod network_resource_type_tests {
     }
 }
 
+/// A request body as protocol events show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkRequestBody {
+    /// Text projection. It leaves out the files of a multipart form.
+    pub text: String,
+    /// Original upload bytes when available.
+    pub bytes: Option<bytes::Bytes>,
+}
+
+impl NetworkRequestBody {
+    pub(crate) fn from_parts(text: Option<&str>, bytes: Option<&bytes::Bytes>) -> Option<Self> {
+        text.map(|text| Self {
+            text: text.to_owned(),
+            bytes: bytes.cloned(),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct NetworkRequestEvent {
     pub target_id: DevToolsTargetId,
@@ -2667,7 +2685,7 @@ pub struct NetworkRequestEvent {
     pub document_url: Option<String>,
     pub method: Option<String>,
     pub request_headers: Vec<(String, String)>,
-    pub request_body: Option<String>,
+    pub request_body: Option<NetworkRequestBody>,
     pub load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     pub request_initiator_type: Option<String>,
     pub bidi_request_initiator_type: Option<String>,

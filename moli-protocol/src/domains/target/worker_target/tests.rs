@@ -3122,7 +3122,7 @@ fn service_worker_fetch_diagnostics_bind_the_exact_run_and_enabled_sessions() {
         request_url: "https://example.test/api".to_owned(),
         method: "POST".to_owned(),
         request_headers: vec![("content-type".to_owned(), "text/plain".to_owned())],
-        request_body: Some("hello".to_owned()),
+        request_body: Some("hello".into()),
         destination: "".to_owned(),
         result: RendererServiceWorkerFetchDiagnosticResult::Response {
             final_url: "https://example.test/api".to_owned(),
@@ -3205,7 +3205,7 @@ fn service_worker_fetch_diagnostics_emit_network_event_shape() {
             request_url: "https://example.test/api".to_owned(),
             method: "POST".to_owned(),
             request_headers: vec![("content-type".to_owned(), "text/plain".to_owned())],
-            request_body: Some("hello".to_owned()),
+            request_body: Some("hello".into()),
             destination: "".to_owned(),
             result: RendererServiceWorkerFetchDiagnosticResult::Response {
                 final_url: "https://example.test/api".to_owned(),
@@ -3275,6 +3275,10 @@ fn service_worker_fetch_diagnostics_emit_network_event_shape() {
     );
     assert_eq!(out[0]["params"]["request"]["method"], json!("POST"));
     assert_eq!(out[0]["params"]["request"]["postData"], json!("hello"));
+    assert_eq!(
+        out[0]["params"]["request"]["postDataEntries"],
+        json!([{ "bytes": "aGVsbG8=" }])
+    );
     assert_eq!(out[0]["params"]["type"], json!("Fetch"));
     assert_eq!(out[1]["params"]["response"]["status"], json!(201));
     assert_eq!(

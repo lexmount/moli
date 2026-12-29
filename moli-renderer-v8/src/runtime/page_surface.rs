@@ -874,7 +874,7 @@ pub struct RendererServiceWorkerFetchDiagnostic {
     pub request_url: String,
     pub method: String,
     pub request_headers: Vec<(String, String)>,
-    pub request_body: Option<String>,
+    pub request_body: Option<bytes::Bytes>,
     pub destination: String,
     pub result: RendererServiceWorkerFetchDiagnosticResult,
 }
