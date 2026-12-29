@@ -678,9 +678,9 @@ where
     pub(crate) top_layer: Vec<LayoutBoxId>,
     /// Numeric links can survive a change to stacking context or z-order.
     pub(crate) changed_paint_order: bool,
-    /// The last document preparation saw only in-flow, source-backed
-    /// blocks. A general construction or a scoped edit consumes this proof.
-    pub(crate) ordinary_blocks: bool,
+    /// All boxes have stable, in-flow source ownership. A style refresh
+    /// must still check each edited path. Full and scoped edits reset this.
+    pub(crate) can_refresh_block_paths: bool,
     pub(crate) image_box_changes: crate::ImageBoxChanges<N>,
     /// Password shadows share their mask offsets between selection and projection.
     pub(crate) password_offsets: HashMap<N, crate::form::PasswordOffsetMap>,
@@ -1133,7 +1133,7 @@ where
             source_mapping: HashMap::new(),
             top_layer: Vec::new(),
             changed_paint_order: false,
-            ordinary_blocks: false,
+            can_refresh_block_paths: false,
             image_box_changes: crate::ImageBoxChanges::new(true),
             password_offsets: HashMap::new(),
             display_contents_mapping: HashMap::new(),
@@ -1298,7 +1298,7 @@ where
                 .as_ref()
                 .is_some_and(|layouts| !layouts.is_empty());
         let retain_published_paint = retain_published_paint && paint_inputs_survive;
-        if self.ordinary_blocks {
+        if self.can_refresh_block_paths {
             // No inline contexts, table caches or pass-local images.
             return paint_inputs_survive;
         }

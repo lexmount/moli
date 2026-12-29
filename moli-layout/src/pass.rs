@@ -881,7 +881,7 @@ where
                 )
             });
         if let Some(edits) = edits {
-            retained.world.ordinary_blocks = false;
+            retained.world.can_refresh_block_paths = false;
             let selection_us = selection_started.map(|t| t.elapsed().as_micros());
             let mut output =
                 retained.take_scoped_output(edits.iter().filter_map(|edit| edit.previous_root()));
@@ -951,7 +951,7 @@ where
             let updated = if let Some(stats) = refreshed {
                 Some(stats)
             } else {
-                world.ordinary_blocks = false;
+                world.can_refresh_block_paths = false;
                 crate::builder::update_layout_world(source, styles, &mut world, updates)?
             };
             updated.map(|(count, pruned, mut mode)| {
@@ -999,7 +999,7 @@ where
     );
     let phase_started = Instant::now();
     let prepare_special =
-        !world.ordinary_blocks && matches!(numeric_plan, NumericLayoutPlan::Document(_));
+        !world.can_refresh_block_paths && matches!(numeric_plan, NumericLayoutPlan::Document(_));
     if prepare_special && prepare_list_markers(&mut world)? {
         numeric_plan = NumericLayoutPlan::Document(DocumentLayoutMode::Fresh);
     }
@@ -1086,7 +1086,7 @@ where
     }
     // A settled block edit cannot change source ownership or any parent
     // link. Both the construction and numeric trees were validated earlier.
-    if (matches!(plan, NumericLayoutPlan::Document(_)) && !world.ordinary_blocks)
+    if (matches!(plan, NumericLayoutPlan::Document(_)) && !world.can_refresh_block_paths)
         || world.numeric_tree.is_none()
     {
         world.validate_invariants()?;
@@ -1273,7 +1273,7 @@ where
     let scoped = inline_scope.is_some();
     let mut scoped_output = prepared.document_output.take();
     let mut stable_order =
-        reuse_numeric_layout && (invalidated.is_empty() || world.ordinary_blocks);
+        reuse_numeric_layout && (invalidated.is_empty() || world.can_refresh_block_paths);
     if let Some((scope, output)) = inline_scope {
         crate::taffy_tree::reconnect_scope(world, scope.root, &scope.members)?;
         scoped_output = output;
@@ -1492,7 +1492,7 @@ fn prepare_numeric_styles<N>(
 ) where
     N: Copy + std::fmt::Debug + Eq + std::hash::Hash,
 {
-    if reuse_numeric_layout && world.ordinary_blocks {
+    if reuse_numeric_layout && world.can_refresh_block_paths {
         // The block refresh already cleared the edited boxes and their
         // numeric paths. Only replacement styles lost the used overflow.
         // Neither the root nor the defining body can be a replacement.
@@ -1507,7 +1507,7 @@ fn prepare_numeric_styles<N>(
     }
     // Establish eligibility during the existing preparation, after anonymous
     // boxes, controls, and generated content have all been constructed.
-    world.ordinary_blocks = world.source_mapping.len() == world.len()
+    world.can_refresh_block_paths = world.source_mapping.len() == world.len()
         && world.display_contents_mapping.is_empty()
         && world.css_image_references.is_empty();
     let root_id = world.root;
@@ -1541,7 +1541,8 @@ fn prepare_numeric_styles<N>(
         }
     }
     for (id, layout_box) in world.boxes.keyed_mut() {
-        world.ordinary_blocks = world.ordinary_blocks && crate::builder::ordinary_block(layout_box);
+        world.can_refresh_block_paths =
+            world.can_refresh_block_paths && crate::builder::supports_block_refresh(layout_box);
         if id == root_id {
             layout_box.style.prepare_viewport_root_layout();
         } else if defining_body == Some(id) {
