@@ -1,4 +1,4 @@
-use super::super::{Document, DocumentReadyState};
+use super::super::{Document, DocumentReadyState, Text};
 use super::*;
 
 pub(super) type ShadowTreeSlotSnapshot = (DomHandle, DomHandle, String, Vec<DomHandle>);
@@ -1787,7 +1787,7 @@ impl DomHost {
     pub fn create_text_node_for_document(
         &mut self,
         document_handle: DomHandle,
-        data: impl Into<String>,
+        data: impl Into<Text>,
     ) -> DomHandle {
         self.dom
             .create_text_node_for_document(document_handle, data)

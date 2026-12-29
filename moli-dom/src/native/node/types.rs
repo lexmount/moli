@@ -13,6 +13,18 @@ impl From<&str> for Text {
     }
 }
 
+impl From<&String> for Text {
+    fn from(data: &String) -> Self {
+        Self::from(data.as_str())
+    }
+}
+
+impl From<String> for Text {
+    fn from(data: String) -> Self {
+        Self::new(data)
+    }
+}
+
 impl Text {
     pub fn new(data: String) -> Self {
         // An owned character token already paid for its allocation. Keep
@@ -108,6 +120,24 @@ impl ProcessingInstruction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::native::{DomHost, NativeDom};
+
+    #[test]
+    fn creating_text_in_another_document_keeps_short_borrows_inline() {
+        let mut host = DomHost::from_dom(NativeDom::new_html("about:blank".parse().unwrap()));
+        let owner = host.create_detached_html_document();
+        let data = String::from("a\0字");
+        for handle in [
+            host.create_text_node_for_document(owner, data.as_str()),
+            host.create_text_node_for_document(owner, &data),
+        ] {
+            let node = host.node(handle).unwrap();
+            assert_eq!(node.owner_document(), Some(owner));
+            let text = node.as_text().unwrap();
+            assert_eq!(text.data(), data);
+            assert!(!text.data.is_heap_allocated());
+        }
+    }
 
     #[test]
     fn text_preserves_utf8_across_inline_and_growable_storage() {
