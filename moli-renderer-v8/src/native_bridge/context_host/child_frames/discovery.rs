@@ -84,6 +84,8 @@ impl PageScriptHost {
             ChildFrameOwnerElementKind::Iframe | ChildFrameOwnerElementKind::Frame => {
                 self.child_browsing_contexts.contains_key(&handle)
                     && (common_identity
+                        || (matches!(kind, ChildFrameOwnerElementKind::Iframe)
+                            && attribute_name.eq_ignore_ascii_case("loading"))
                         || ["src", "srcdoc", "credentialless"]
                             .into_iter()
                             .any(|name| attribute_name.eq_ignore_ascii_case(name)))

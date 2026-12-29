@@ -487,6 +487,18 @@ fn navigate_location_object_with_options<'s>(
     if !matches!(kind, LocationNavigationKind::Reload)
         && is_same_document_fragment_navigation(current_url.as_ref(), &resolved)
     {
+        let child_handle = if runtime_window_is_global(scope, owner) {
+            None
+        } else {
+            child_browsing_context_handle_for_runtime_owner(scope, owner)
+        };
+        // Fragment navigations never install a new child Document, but
+        // navigating still cancels a deferred iframe attribute navigation.
+        if let Some(handle) = child_handle
+            && let Some(host_ptr) = context_host_ptr_for_navigation_owner(scope, owner)
+        {
+            unsafe { &mut *host_ptr }.cancel_deferred_iframe_navigation(handle);
+        }
         let opaque_origin = navigation_document_has_opaque_origin(scope, owner);
         if !opaque_origin
             && !runtime_window_is_global(scope, owner)
@@ -503,11 +515,6 @@ fn navigate_location_object_with_options<'s>(
             None
         } else {
             super::navigation_window::window_navigation_for_holder(scope, owner)
-        };
-        let child_handle = if runtime_window_is_global(scope, owner) {
-            None
-        } else {
-            child_browsing_context_handle_for_runtime_owner(scope, owner)
         };
         let replaces_initial_about_blank =
             super::navigation_window::navigation_document_is_initial_empty(scope, owner)
