@@ -899,7 +899,7 @@ impl CdpInitialStoragePartition {
         BrowserContext::new_with_storage_partition(
             id,
             self.handles.clone(),
-            fetch.http_cache_store().cloned(),
+            fetch,
             debugger_enabled,
         )
     }
@@ -3183,10 +3183,10 @@ impl CdpConnection {
     }
 
     pub(crate) fn new_browser_context(&self, id: String) -> BrowserContext {
-        let fetch = self.standalone_navigation_engine.fetch_config();
+        let fetch = self.fetch_config_for_new_context(None, None, None);
         let mut browser_context = self.initial_storage_partition.new_default_browser_context(
             id,
-            fetch,
+            &fetch,
             self.standalone_navigation_engine
                 .runtime_config()
                 .debugger_enabled(),
@@ -3227,19 +3227,51 @@ impl CdpConnection {
         browser_context.global_geolocation_override = self.global_geolocation_override.clone();
     }
 
-    pub(crate) fn new_ephemeral_browser_context(
+    fn fetch_config_for_new_context(
+        &self,
+        proxy: Option<String>,
+        no_proxy: Option<String>,
+        tls_verify_host: Option<bool>,
+    ) -> FetchConfig {
+        // The fallback engine can still carry a previous context's overrides.
+        // Match the settings the new context's first page will actually use.
+        let mut fetch = self.standalone_navigation_engine.fetch_config().clone();
+        fetch.set_browser_identity(
+            self.global_browser_identity_override
+                .clone()
+                .unwrap_or_else(|| self.base_browser_identity.clone()),
+        );
+        fetch.set_http_proxy(proxy.or_else(|| self.base_http_proxy.clone()));
+        fetch.set_http_no_proxy(no_proxy.or_else(|| self.base_http_no_proxy.clone()));
+        fetch.set_tls_verify_host(tls_verify_host.unwrap_or(self.base_tls_verify_host));
+        fetch
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_ephemeral_browser_context(&self, id: String) -> Result<BrowserContext> {
+        self.new_ephemeral_browser_context_with_overrides(id, None, None, None)
+    }
+
+    pub(crate) fn new_ephemeral_browser_context_with_overrides(
         &self,
         id: String,
-    ) -> Result<BrowserContext, String> {
-        let fetch = self.standalone_navigation_engine.fetch_config();
+        proxy: Option<String>,
+        no_proxy: Option<String>,
+        tls_verify_host: Option<bool>,
+    ) -> Result<BrowserContext> {
+        let fetch =
+            self.fetch_config_for_new_context(proxy.clone(), no_proxy.clone(), tls_verify_host);
         let mut browser_context = BrowserContext::new_ephemeral(
             id,
             self.initial_storage_partition.handles.owner(),
-            fetch.clone(),
+            fetch,
             self.standalone_navigation_engine
                 .runtime_config()
                 .debugger_enabled(),
         )?;
+        browser_context.default_http_proxy_override = proxy;
+        browser_context.default_http_no_proxy_override = no_proxy;
+        browser_context.default_tls_verify_host_override = tls_verify_host;
         self.initialize_browser_context_state(&mut browser_context);
         Ok(browser_context)
     }

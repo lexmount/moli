@@ -273,13 +273,13 @@ pub(super) fn execute_devtools_create_browser_context_command(
     }
 
     let mut browser_context = conn
-        .new_ephemeral_browser_context(id.clone())
+        .new_ephemeral_browser_context_with_overrides(
+            id.clone(),
+            command.proxy_server,
+            normalize_proxy_bypass_list_for_loader(command.proxy_bypass_list.as_deref()),
+            command.accept_insecure_certs.map(|accept| !accept),
+        )
         .map_err(|error| DevToolsError::new(DevToolsErrorKind::Internal, error))?;
-    browser_context.default_tls_verify_host_override =
-        command.accept_insecure_certs.map(|accept| !accept);
-    browser_context.default_http_proxy_override = command.proxy_server;
-    browser_context.default_http_no_proxy_override =
-        normalize_proxy_bypass_list_for_loader(command.proxy_bypass_list.as_deref());
     browser_context.proxy_autoconfig_url = command.proxy_autoconfig_url;
     browser_context.proxy_socks_version = command.proxy_socks_version;
     conn.insert_browser_context(browser_context);
@@ -455,7 +455,7 @@ pub(super) fn get_browser_contexts(conn: &mut CdpConnection) -> CommandOutputPla
     }))
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CreateBrowserContextParams {
     proxy_server: Option<String>,
@@ -465,32 +465,33 @@ struct CreateBrowserContextParams {
 
 pub(super) fn create_browser_context(conn: &mut CdpConnection, cmd: &Cmd<'_>) -> CommandOutputPlan {
     let params = match cmd.get_params::<CreateBrowserContextParams>() {
-        Ok(Some(params)) => params,
-        Ok(None) => CreateBrowserContextParams {
-            proxy_server: None,
-            proxy_bypass_list: None,
-            persistent_partition_id: None,
-        },
+        Ok(params) => params.unwrap_or_default(),
         Err(_) => {
             return CommandOutputPlan::error_without_session(-32602, "InvalidParams");
         }
     };
-    if let Some(partition_id) = params.persistent_partition_id.as_deref() {
-        let message = validate_persistent_partition_id(partition_id)
-            .err()
-            .unwrap_or("PersistentBrowserContextNotSupported");
-        return CommandOutputPlan::error_without_session(-32602, message);
-    }
-    let id = conn.gen_bc_id();
-    let mut browser_context = match conn.new_ephemeral_browser_context(id.clone()) {
-        Ok(context) => context,
-        Err(error) => return CommandOutputPlan::error_without_session(-32000, &error),
+    let command = DevToolsCreateBrowserContextCommand {
+        context: cmd.automation_context(None::<&str>, None::<&str>),
+        browser_context_id: None,
+        accept_insecure_certs: None,
+        proxy_server: params.proxy_server,
+        proxy_bypass_list: params.proxy_bypass_list,
+        proxy_autoconfig_url: None,
+        proxy_socks_version: None,
+        persistent_partition_id: params.persistent_partition_id,
     };
-    browser_context.default_http_proxy_override = params.proxy_server;
-    browser_context.default_http_no_proxy_override =
-        normalize_proxy_bypass_list_for_loader(params.proxy_bypass_list.as_deref());
-    conn.insert_browser_context(browser_context);
-    CommandOutputPlan::result(json!({ "browserContextId": id }))
+    match execute_devtools_create_browser_context_command(conn, command) {
+        Ok(result) => CommandOutputPlan::result(json!({
+            "browserContextId": result.browser_context_id.as_str()
+        })),
+        Err(error) => {
+            let code = match error.kind {
+                DevToolsErrorKind::InvalidArgument => -32602,
+                _ => -32000,
+            };
+            CommandOutputPlan::error_without_session(code, error.message)
+        }
+    }
 }
 
 fn validate_persistent_partition_id(partition_id: &str) -> Result<(), &'static str> {
