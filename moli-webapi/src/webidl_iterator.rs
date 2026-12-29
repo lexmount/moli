@@ -384,8 +384,9 @@ pub fn new_snapshot_webidl_iterator<'s>(
     values: v8::Local<'s, v8::Array>,
     kind: SnapshotWebIdlIteratorKind,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let iterator = SnapshotWebIdlIteratorDeclaration::new(values, 0)
-        .bind(scope)
+    let iterator = moli_webapi_declare::web_api_object(scope);
+    SnapshotWebIdlIteratorDeclaration::new(values, 0)
+        .bind_into(scope, iterator)
         .ok()?;
     web_api_interfaces::initialize(scope, iterator, kind.interface()).ok()?;
     let prototype = snapshot_webidl_iterator_prototype(scope, kind)?;
@@ -399,8 +400,9 @@ pub fn new_setlike_webidl_iterator<'s>(
     method: SetlikeWebIdlIteratorMethod,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let (native_iterator, next) = new_native_set_iterator(scope, set, method)?;
-    let iterator = NativeCollectionWebIdlIteratorDeclaration::new(native_iterator, next)
-        .bind(scope)
+    let iterator = moli_webapi_declare::web_api_object(scope);
+    NativeCollectionWebIdlIteratorDeclaration::new(native_iterator, next)
+        .bind_into(scope, iterator)
         .ok()?;
     web_api_interfaces::initialize(scope, iterator, kind.interface()).ok()?;
     let prototype = setlike_webidl_iterator_prototype(scope, kind)?;

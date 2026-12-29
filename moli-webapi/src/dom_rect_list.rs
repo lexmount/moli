@@ -50,7 +50,7 @@ pub fn build_dom_rect_list_object<'s>(
         .to_v8_value(scope)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
         .unwrap_or_else(|| v8::Array::new(scope, 0));
-    let template = v8::ObjectTemplate::new(scope);
+    let template = moli_webapi_declare::web_api_object_template(scope, 1);
     template.set_indexed_property_handler(
         readonly_index_handler()
             .query(dom_rect_list_indexed_query)

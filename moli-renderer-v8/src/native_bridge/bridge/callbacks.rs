@@ -123,8 +123,24 @@ pub(crate) fn runtime_ptr_from_object(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
 ) -> std::result::Result<*mut PageScriptHost, String> {
+    // Internal command bridges are not platform objects.
+    host_at(scope, object, 0)
+}
+
+pub(crate) fn wrapper_runtime_ptr(
+    scope: &mut v8::PinScope<'_, '_>,
+    object: v8::Local<'_, v8::Object>,
+) -> std::result::Result<*mut PageScriptHost, String> {
+    host_at(scope, object, crate::native_bridge::WRAPPER_HOST_FIELD)
+}
+
+fn host_at(
+    scope: &mut v8::PinScope<'_, '_>,
+    object: v8::Local<'_, v8::Object>,
+    field: usize,
+) -> std::result::Result<*mut PageScriptHost, String> {
     let value = object
-        .get_internal_field(scope, 0)
+        .get_internal_field(scope, field)
         .ok_or_else(|| "native bridge object missing runtime field".to_owned())?;
     let external = v8::Local::<v8::External>::try_from(value)
         .map_err(|_| "native bridge runtime field was not an External".to_owned())?;

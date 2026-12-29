@@ -469,7 +469,7 @@ fn install(scope: &mut v8::PinScope<'_, '_>, now: f64) {
         let template = v8::FunctionTemplate::new(scope, illegal_constructor);
         finish_template(scope, interface, template);
         let prototype = global_constructor_prototype(scope, interface.name()).unwrap();
-        let object = v8::Object::new(scope);
+        let object = moli_webapi_declare::web_api_object(scope);
         assert_eq!(object.set_prototype(scope, prototype.into()), Some(true));
         interfaces::initialize(scope, object, interface.name()).unwrap();
         publish(scope, name, object);
@@ -1211,7 +1211,7 @@ fn standalone_navigation_and_worker_events_preserve_native_references_and_promis
     ] {
         let template = v8::FunctionTemplate::new(scope, illegal_constructor);
         finish_template(scope, interface, template);
-        let object = v8::Object::new(scope);
+        let object = moli_webapi_declare::web_api_object(scope);
         interface.initialize(scope, object).unwrap();
         publish(scope, name, object);
     }

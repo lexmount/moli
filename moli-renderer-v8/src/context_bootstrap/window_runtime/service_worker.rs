@@ -269,7 +269,7 @@ where
     match declaration.bind(scope) {
         Ok(object) => object,
         Err(_) => {
-            let object = v8::Object::new(scope);
+            let object = moli_webapi_declare::web_api_object(scope);
             let _ = declaration.initialize(scope, object);
             object
         }
@@ -2779,7 +2779,7 @@ fn dispatch_service_worker_simple_event<'s>(
     } else {
         ServiceWorkerInternalEventCallbackDispatchEffect::CallbackBodyDispatched
     };
-    let event = v8::Object::new(scope);
+    let event = moli_webapi_declare::web_api_object(scope);
     let _ = PlainEventDeclaration::new(v8str(scope, event_type)).initialize(scope, event);
     dispatch_simple_event_target_event(scope, target, event_type, event);
     callback_effect

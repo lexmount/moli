@@ -492,19 +492,19 @@ pub(in crate::native_bridge::document) fn build_detached_element_object<'s>(
         element_interface_prototype(scope, owner_document, prototype_name, html_interface_like)
     {
         let declaration = DetachedElementObjectDeclaration::new(proto, to_string_tag);
-        if html_interface_like && local_name == "form" {
+        let object = if html_interface_like && local_name == "form" {
             // Reuse the native interface template, including its property handlers.
             // The detached identity is attached below; the reflector slot stays empty.
             let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
-            let object = unsafe { &mut *runtime_ptr }
+            unsafe { &mut *runtime_ptr }
                 .native_bridge_mut()
                 .node_wrapper_template(scope, "HTMLFormElement")?
-                .new_instance(scope)?;
-            declaration.bind_into(scope, object).ok()?;
-            object
+                .new_instance(scope)?
         } else {
-            declaration.bind(scope).ok()?
-        }
+            moli_webapi_declare::web_api_object(scope)
+        };
+        declaration.bind_into(scope, object).ok()?;
+        object
     } else {
         new_detached_object_with_prototype(scope, DetachedPrototype::Element, to_string_tag)?
     };
