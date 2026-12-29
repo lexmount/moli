@@ -35,6 +35,7 @@ pub(crate) struct WindowObjects {
 
 pub(super) struct Registration {
     pub(super) storage_key: String,
+    pub(super) payment: RefCell<super::payment::Settings>,
     pub(super) attributes: RefCell<RegistrationAttributes>,
     pub(super) views: Views,
 }
@@ -175,6 +176,7 @@ impl WindowObjects {
             .or_insert_with(|| {
                 Rc::new(Registration {
                     storage_key: info.snapshot.storage_key().to_owned(),
+                    payment: RefCell::default(),
                     attributes: RefCell::new(self.registration_attributes(info)),
                     views: Views::default(),
                 })

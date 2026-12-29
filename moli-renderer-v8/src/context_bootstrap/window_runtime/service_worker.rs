@@ -1,5 +1,6 @@
 use super::*;
 mod objects;
+pub(in crate::context_bootstrap) mod payment;
 use crate::context_bootstrap::navigator_runtime::{
     SERVICE_WORKER_OWNER_TOKEN_SLOT, service_worker_container_for_client,
     service_worker_owner_token_value,
@@ -112,6 +113,9 @@ struct ServiceWorkerRegistrationObjectDeclaration<'scope> {
 
     #[webapi(data_property = "pushManager", readonly)]
     push_manager: Option<v8::Local<'scope, v8::Object>>,
+
+    #[webapi(accessor_property = "paymentManager", getter = crate::context_bootstrap::payment_manager::payment_manager)]
+    payment_manager: (),
 
     #[webapi(data_property = "navigationPreload", readonly)]
     navigation_preload: Option<v8::Local<'scope, v8::Object>>,

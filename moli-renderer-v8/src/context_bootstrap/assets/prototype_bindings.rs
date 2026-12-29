@@ -491,6 +491,11 @@ pub(super) fn install_constructor_template_bindings<'s>(
     if spec.interface.name() == "CloseWatcher" {
         install_close_watcher_template_bindings(scope, template);
     }
+    if spec.interface.name() == "PaymentManager" {
+        crate::context_bootstrap::window_runtime::service_worker::payment::Prototype::initialize_prototype_template(
+            scope,template.prototype_template(scope),
+        );
+    }
     if spec.interface.name() == "PaymentRequest" {
         install_payment_request_template_bindings(scope, template);
     }

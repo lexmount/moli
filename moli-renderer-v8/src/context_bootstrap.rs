@@ -22,6 +22,7 @@ pub(crate) use canvas::{native_webgl_enabled, taint_canvas_for_capture_test};
 pub(crate) use owner_promise::OwnerPromiseResult;
 mod chrome_runtime;
 mod close_watchers;
+pub(crate) mod payment_manager;
 mod payment_request;
 #[cfg(feature = "devtools")]
 pub(crate) use close_watchers::process_close_watchers;
