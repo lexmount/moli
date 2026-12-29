@@ -1925,10 +1925,13 @@ impl MetaCspProcessing {
         if node.owner_document() != Some(document) || !element.is_meta_csp_candidate() {
             return;
         }
-        // A meta outside a head can still deliver its policy if moved into one.
-        let in_head = std::iter::successors(dom.parent_node(handle), |&node| dom.parent_node(node))
-            .any(|node| dom.is_html_element_named(node, "head"));
-        if !in_head {
+        // A detached head also has an owner document. Wait until it enters
+        // that document's tree before consuming the meta's delivery.
+        let head_root =
+            std::iter::successors(node.parent_node(), |&parent| dom.parent_node(parent))
+                .find(|&parent| dom.is_html_element_named(parent, "head"))
+                .and_then(|head| dom.root_node_handle(head));
+        if head_root != Some(document) {
             return;
         }
 
