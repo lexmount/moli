@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
-    ops::{ControlFlow, Deref, DerefMut},
+    ops::ControlFlow,
     rc::Rc,
 };
 
@@ -11,13 +11,32 @@ use xml5ever::{
     driver::{XmlParseOpts, parse_document as parse_xml_document},
     interface::{ElementFlags as XmlElementFlags, QuirksMode as XmlQuirksMode},
     tendril::{StrTendril as XmlStrTendril, TendrilSink as XmlTendrilSink},
+    tokenizer::XmlTokenizerOpts,
     tree_builder::{NodeOrText as XmlNodeOrText, TreeSink as XmlTreeSinkBase, XmlTreeSink},
 };
 
-use super::{html_chunks, xml_tree_viewer::transform_document_to_xml_tree_view};
+use super::{
+    dom_host::ParserDomHost, html_chunks, xml_tree_viewer::transform_document_to_xml_tree_view,
+};
 use moli_dom::native::{
     Attribute as NativeAttribute, DomHost, NativeDom, NativeNodeId, Node, ParserConstruction,
 };
+
+// xml5ever tests discard_bom on every feed, even after a script pause.
+// Strip at most one initial XML signature before the first feed instead.
+pub(super) fn xml_parse_opts() -> XmlParseOpts {
+    XmlParseOpts {
+        tokenizer: XmlTokenizerOpts {
+            discard_bom: false,
+            ..XmlTokenizerOpts::default()
+        },
+        ..XmlParseOpts::default()
+    }
+}
+
+pub(super) fn without_xml_signature(input: &str) -> &str {
+    input.strip_prefix('\u{feff}').unwrap_or(input)
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct XmlParser;
@@ -33,68 +52,65 @@ struct XmlDocumentSink<'a> {
     quirks_mode: Cell<XmlQuirksMode>,
 }
 
-enum XmlDomHost<'a> {
-    Owned(Box<DomHost>),
-    Borrowed(&'a mut DomHost),
-}
-
-impl Deref for XmlDomHost<'_> {
-    type Target = DomHost;
-
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Owned(dom_host) => dom_host.as_ref(),
-            Self::Borrowed(dom_host) => dom_host,
-        }
-    }
-}
-
-impl DerefMut for XmlDomHost<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        match self {
-            Self::Owned(dom_host) => dom_host.as_mut(),
-            Self::Borrowed(dom_host) => dom_host,
-        }
-    }
-}
-
 struct XmlLiveTreeSinkTarget<'a> {
     construction: ParserConstruction,
-    dom_host: XmlDomHost<'a>,
+    dom_host: ParserDomHost<'a>,
     document_handle: NativeNodeId,
 }
 
 impl XmlParser {
     pub fn parse(&self, final_url: Url, xml: String) -> NativeDom {
-        self.parse_with_presentation(final_url, xml, false)
+        self.parse_dom_host(final_url, &xml).into_dom()
     }
 
     /// Parses a top-level XML navigation and applies Chromium's source-tree
     /// presentation when the document has no associated style information.
     /// DOMParser and child-document callers must use the raw parser entry point.
     pub fn parse_top_level_document(&self, final_url: Url, xml: String) -> NativeDom {
-        self.parse_with_presentation(final_url, xml, true)
+        let (host, lexical_error) = self.parse_document(final_url, &xml);
+        let document = host.into_dom();
+        if lexical_error {
+            document
+        } else {
+            transform_document_to_xml_tree_view(document)
+        }
     }
 
-    fn parse_with_presentation(
+    /// Returns the owned, unstyled document. The source is only borrowed
+    /// during tokenization, including the lexical error check.
+    pub fn parse_dom_host(&self, final_url: Url, xml: &str) -> DomHost {
+        self.parse_document(final_url, xml).0
+    }
+
+    fn parse_document(&self, final_url: Url, xml: &str) -> (DomHost, bool) {
+        let (target, lexical_error) =
+            Self::parse_raw(XmlLiveTreeSinkTarget::new_owned(final_url), xml);
+        (target.dom_host.into_owned(), lexical_error)
+    }
+
+    /// Use the same recovery and doctype handling as parse_dom_host. The SVG
+    /// resource entry point additionally expands internal DTD entities.
+    pub fn parse_raw_into_document(
         &self,
-        final_url: Url,
-        xml: String,
-        present_unstyled_xml: bool,
-    ) -> NativeDom {
-        let sink = XmlDocumentSink::new(XmlLiveTreeSinkTarget::new_owned(final_url));
-        if sink.note_lexical_errors(&xml).is_break() {
-            return sink.finish().finish_document();
+        host: &mut DomHost,
+        document: NativeNodeId,
+        xml: &str,
+    ) -> Option<()> {
+        let mut target = XmlLiveTreeSinkTarget::new_borrowed(host, document)?;
+        target.construction = ParserConstruction::inert();
+        Self::parse_raw(target, xml);
+        Some(())
+    }
+
+    fn parse_raw<'host>(
+        target: XmlLiveTreeSinkTarget<'host>,
+        xml: &str,
+    ) -> (XmlLiveTreeSinkTarget<'host>, bool) {
+        let sink = XmlDocumentSink::new(target);
+        if sink.note_lexical_errors(xml).is_break() {
+            return (sink.finish(), true);
         }
-        let mut parser = parse_xml_document(sink, XmlParseOpts::default());
-        for chunk in html_chunks(&xml) {
-            parser.process(XmlStrTendril::from(chunk));
-        }
-        let mut document = parser.finish().finish_document();
-        if present_unstyled_xml {
-            document = transform_document_to_xml_tree_view(document);
-        }
-        document
+        (sink.parse_tokens(xml), false)
     }
 
     /// Parses an inert XML tree directly into an empty XML Document that
@@ -112,7 +128,7 @@ impl XmlParser {
         let target = XmlLiveTreeSinkTarget::new_borrowed(dom_host, document_handle)?;
         let sink = XmlDocumentSink::new(target);
         if sink.note_lexical_errors(xml).is_break() {
-            sink.finish().finish_live_tree();
+            sink.finish();
             return Some(());
         }
         // The streaming XML tokenizer does not expand internal DTD entities.
@@ -128,14 +144,10 @@ impl XmlParser {
             })
         {
             sink.parse_internal_subset(xml, name.as_str(), external_id);
-            sink.finish().finish_live_tree();
+            sink.finish();
             return Some(());
         }
-        let mut parser = parse_xml_document(sink, XmlParseOpts::default());
-        for chunk in html_chunks(xml) {
-            parser.process(XmlStrTendril::from(chunk));
-        }
-        parser.finish().finish_live_tree();
+        sink.parse_tokens(xml);
         Some(())
     }
 }
@@ -158,6 +170,14 @@ impl PartialEq for XmlParseHandle {
 impl Eq for XmlParseHandle {}
 
 impl<'a> XmlDocumentSink<'a> {
+    fn parse_tokens(self, xml: &str) -> XmlLiveTreeSinkTarget<'a> {
+        let mut parser = parse_xml_document(self, xml_parse_opts());
+        for chunk in html_chunks(without_xml_signature(xml)) {
+            parser.process(XmlStrTendril::from(chunk));
+        }
+        parser.finish()
+    }
+
     fn parse_internal_subset(
         &self,
         source: &str,
@@ -285,16 +305,9 @@ impl XmlLiveTreeSinkTarget<'static> {
         let document_handle = dom_host.document_handle();
         Self {
             construction: ParserConstruction::default(),
-            dom_host: XmlDomHost::Owned(Box::new(dom_host)),
+            dom_host: ParserDomHost::Owned(Box::new(dom_host)),
             document_handle,
         }
-    }
-
-    fn finish_document(self) -> NativeDom {
-        let XmlDomHost::Owned(dom_host) = self.dom_host else {
-            unreachable!("owned XML parsing must finish with an owned DOM host")
-        };
-        dom_host.snapshot_document()
     }
 }
 
@@ -310,12 +323,10 @@ impl<'a> XmlLiveTreeSinkTarget<'a> {
         }
         Some(Self {
             construction: ParserConstruction::default(),
-            dom_host: XmlDomHost::Borrowed(dom_host),
+            dom_host: ParserDomHost::Borrowed(dom_host),
             document_handle,
         })
     }
-
-    fn finish_live_tree(self) {}
 
     fn document_handle(&self) -> XmlParseHandle {
         XmlParseHandle::new(self.document_handle, None)
@@ -736,6 +747,29 @@ mod tests {
     use super::XmlParser;
     use moli_dom::native::{DomHost, NativeDom, NativeNodeId, Node, NodeType};
     use url::Url;
+
+    #[test]
+    fn xml_parser_consumes_one_signature_and_keeps_feff_at_input_boundaries() {
+        let url = Url::parse("https://example.test/decoded.xml").unwrap();
+        let prefix = "<r title=\"";
+        let fill = "a".repeat(crate::STREAM_CHUNK_BYTES - prefix.len());
+        let xml = format!("\u{feff}{prefix}{fill}\u{feff}b\">\u{feff}ok</r>");
+        let host = XmlParser.parse_dom_host(url.clone(), &xml);
+        let mut borrowed = DomHost::from_dom(NativeDom::new_xml(url));
+        let document = borrowed.document_handle();
+        XmlParser
+            .parse_inert_tree_into_document(&mut borrowed, document, &xml)
+            .unwrap();
+        for host in [&host, &borrowed] {
+            assert!(host.dom().parse_errors().is_empty());
+            let root = host.dom().document_element_handle().unwrap();
+            assert_eq!(
+                host.get_attribute(root, "title"),
+                Some(format!("{fill}\u{feff}b"))
+            );
+            assert_eq!(host.text_content(root).as_deref(), Some("\u{feff}ok"));
+        }
+    }
 
     #[test]
     fn xml_parser_discards_recovered_tree_after_doctype_error() {

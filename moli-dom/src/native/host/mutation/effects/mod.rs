@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
 use super::super::DomHandle;
+use super::DomToolFormChange;
+use thin_vec::ThinVec;
 
 mod observer;
 mod script;
@@ -25,6 +27,7 @@ pub use tree::DomTreeMutationEffects;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DomMutationEffects {
     changed: bool,
+    pub(super) tool_forms: ThinVec<DomToolFormChange>,
     tree: DomTreeMutationEffects,
     scripts: DomScriptMutationEffects,
     slots: DomSlotMutationEffects,
@@ -73,6 +76,10 @@ impl DomMutationEffects {
 
     pub fn did_change(&self) -> bool {
         self.changed
+    }
+
+    pub fn tool_form_changes(&self) -> &[DomToolFormChange] {
+        &self.tool_forms
     }
 
     pub fn tree(&self) -> &DomTreeMutationEffects {
@@ -188,6 +195,9 @@ impl DomMutationEffects {
 
     pub fn merge(&mut self, other: Self) {
         self.changed |= other.changed;
+        if !other.tool_forms.is_empty() {
+            self.tool_forms.extend(other.tool_forms);
+        }
         self.tree.merge(other.tree);
         self.scripts.merge(other.scripts);
         self.slots.merge(other.slots);

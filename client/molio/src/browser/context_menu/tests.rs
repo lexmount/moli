@@ -1170,6 +1170,8 @@ fn page_menu_saves_the_live_document_as_markdown_and_pdf() -> Result<()> {
 fn save_link_downloads_without_navigating_the_page() -> Result<()> {
     use std::io::{BufRead, BufReader, Write};
     let dir = tempfile::tempdir()?;
+    let original = dir.path().join("report.csv");
+    std::fs::write(&original, b"original")?;
     let server = std::net::TcpListener::bind("127.0.0.1:0")?;
     let link = format!("http://{}/sample.txt", server.local_addr()?);
     let html = format!(
@@ -1192,12 +1194,13 @@ fn save_link_downloads_without_navigating_the_page() -> Result<()> {
     });
     let save = cx.debug_bounds("context-item-2").unwrap().center();
     cx.simulate_click(save, Default::default());
-    let path = dir.path().join("report.csv");
+    let path = dir.path().join("report (1).csv");
     wait_for_browser(&browser, &mut cx, "download did not finish", |_| {
         path.exists()
     })?;
     serving.join().unwrap()?;
     assert_eq!(std::fs::read(path)?, b"hello");
+    assert_eq!(std::fs::read(original)?, b"original");
     browser.update(&mut cx, |view, _, _| {
         assert_eq!(view.current().unwrap().title(), "Ready")
     })?;

@@ -152,6 +152,8 @@ impl DocumentRuntime {
         let scope = &mut v8::ContextScope::new(scope, default_context);
         let run_result = {
             let _parser_script_nesting = self.enter_parser_script_nesting();
+            let _ignore_writes = (script.source_kind == crate::ScriptSourceKind::External)
+                .then(|| self.ignore_destructive_writes(self.document_handle()));
             // A written script is an independent script execution. Report its
             // exception to its Window, then continue the caller's write and
             // parser completion, including load for a fetched classic script.

@@ -108,7 +108,7 @@ fn css_event_animation_members_preserve_native_identity_and_reject_forged_brands
                 crate::web_api_interfaces::CSSTransition::DESCRIPTOR,
             ),
         ] {
-            let native = v8::Object::new(scope);
+            let native = moli_webapi_declare::web_api_object(scope);
             descriptor.initialize(scope, native).unwrap();
             let key = crate::util::v8str(scope, name);
             assert_eq!(global.set(scope, key.into(), native.into()), Some(true));

@@ -355,7 +355,8 @@ fn imports_a_netscape_cookie_jar() -> Result<()> {
     }
     fs::write(
         &jar,
-        "# Netscape HTTP Cookie File\nexample.com\tFALSE\t/\tFALSE\t0\tsession\tvalue\n",
+        "# Netscape HTTP Cookie File\nexample.com\tFALSE\t/\tFALSE\t0\tsession\tvalue\n\
+         .example.com\tTRUE\t/\tFALSE\t0\tsession\tshared\n",
     )?;
 
     let summary = import_session_state(&ImportRequest {
@@ -377,10 +378,20 @@ fn imports_a_netscape_cookie_jar() -> Result<()> {
     let cookies = cookies.lock().unwrap().cookies();
     owner.close()?;
     runtime.shutdown()?;
-    assert_eq!(summary.cookies, 1);
+    assert_eq!(summary.cookies, 2);
     assert_eq!(summary.cookies_rejected, 0);
-    assert_eq!(cookies.len(), 1);
-    assert_eq!(cookies[0].name, "session");
+    assert_eq!(cookies.len(), 2);
+    assert!(cookies.iter().all(|cookie| cookie.name == "session"));
+    assert!(
+        cookies
+            .iter()
+            .any(|cookie| cookie.host_only && cookie.value == "value")
+    );
+    assert!(
+        cookies
+            .iter()
+            .any(|cookie| !cookie.host_only && cookie.value == "shared")
+    );
     for name in ["cookies.json", "localstorage.json"] {
         assert_eq!(
             fs::read(paths.partition_root.join(name))?,

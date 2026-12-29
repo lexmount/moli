@@ -6,10 +6,12 @@ use super::result::{
     XPathIteratorMutationState, build_xpath_nodes_result, build_xpath_scalar_result,
 };
 use super::snapshot::{XPathSnapshot, build_xpath_snapshot, xpath_context_node_id};
+use crate::dom::native::Attribute as DomAttribute;
 use crate::native_bridge::document::{
     AttrReference, detached_node_type, detached_tree_query_version, detached_tree_root_object,
     live_get_attribute_node_ns_object,
 };
+use crate::native_bridge::node::node_runtime_and_handle_from_object_or_detached;
 use crate::native_bridge::wrapped_handle_value;
 use moli_xpath::{SnapshotNodeId, SnapshotValue, evaluate_parsed_snapshot_xpath};
 
@@ -20,7 +22,8 @@ pub(super) fn evaluate_xpath_over_live_dom<'s, 'i>(
     scope: &mut v8::PinScope<'s, 'i>,
     runtime_ptr: *mut PageScriptHost,
     expression: &moli_xpath::Expression,
-    context: LiveXPathNodeKind,
+    context: LiveXPathNodeKind<'_>,
+    context_object: v8::Local<'s, v8::Object>,
     requested_result_type: u32,
 ) -> Result<Option<v8::Local<'s, v8::Object>>, XPathEvaluationError> {
     let (value, baseline_query_version) = {
@@ -38,7 +41,9 @@ pub(super) fn evaluate_xpath_over_live_dom<'s, 'i>(
         LiveXPathValue::Nodes(handles) => {
             let mut resolved = Vec::with_capacity(handles.len());
             for node in handles {
-                let Some(node) = live_xpath_result_node_object(scope, runtime_ptr, node) else {
+                let Some(node) =
+                    live_xpath_result_node_object(scope, runtime_ptr, node, context_object)
+                else {
                     continue;
                 };
                 resolved.push(node);
@@ -65,8 +70,10 @@ fn live_xpath_result_node_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
     node: LiveXPathResultNode,
+    context_object: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     match node {
+        LiveXPathResultNode::DetachedAttribute => Some(context_object),
         LiveXPathResultNode::Node(handle) => {
             v8::Local::<v8::Object>::try_from(wrapped_handle_value(scope, runtime_ptr, handle)?)
                 .ok()
@@ -120,9 +127,36 @@ pub(super) fn evaluate_xpath_over_attribute<'s>(
                     owner: owner.handle,
                     index,
                 },
+                attr.object,
                 requested_result_type,
             );
         }
+    }
+
+    // The attribute is its own tree root, but id() still uses its node document.
+    if let Some(document) = attr.owner_document(scope)
+        && let Ok((runtime_ptr, document)) =
+            node_runtime_and_handle_from_object_or_detached(scope, document)
+    {
+        let prefix = attr.prefix(scope);
+        let value = attr.value(scope);
+        let data = DomAttribute::new(
+            attr.local_name,
+            attr.namespace.unwrap_or_default(),
+            prefix,
+            value.as_str_lossy().to_owned(),
+        );
+        return evaluate_xpath_over_live_dom(
+            scope,
+            runtime_ptr,
+            expression,
+            LiveXPathNodeKind::DetachedAttribute {
+                document,
+                data: &data,
+            },
+            attr.object,
+            requested_result_type,
+        );
     }
 
     let snapshot = XPathSnapshot::from_detached_attribute(scope, attr);

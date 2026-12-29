@@ -808,6 +808,38 @@ fn constructed_data_transfer_defaults_to_none_effects() {
 }
 
 #[test]
+fn data_transfer_set_data_disables_the_replaced_item_and_appends_a_new_one() {
+    let mut vm = new_storage_test_vm("https://data-transfer-replacement.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const dt = new DataTransfer();
+  const items = dt.items;
+  const old = items.add("old", "text/plain");
+  const html = items.add("<b>text</b>", "text/html");
+  const file = new File(["file"], "a.txt", {type: "text/plain"});
+  const fileItem = items.add(file);
+  const before = dt.types;
+  dt.setData("Text", "new");
+  return JSON.stringify([
+    [old.kind, old.type, items[2] !== old],
+    [items === dt.items, items.length, items[0] === html, items[1] === fileItem, dt.files[0] === file],
+    [items[2].kind, items[2].type, dt.getData("text/plain")],
+    before, dt.types
+  ]);
+})()
+"#,
+        )
+        .expect("setData should replace only the matching string item");
+
+    assert_eq!(
+        result,
+        r#"[["","",true],[true,3,true,true,true],["string","text/plain","new"],["text/plain","text/html","Files"],["text/html","text/plain","Files"]]"#
+    );
+}
+
+#[test]
 fn data_transfer_item_removals_disable_existing_wrappers() {
     let mut vm = new_storage_test_vm("https://data-transfer-item-disabled-mode.test/");
 
@@ -892,6 +924,40 @@ fn blob_slices_use_the_combined_byte_extents_of_offset_views() {
 }
 
 #[test]
+fn data_transfer_item_list_exposes_read_only_live_indices() {
+    let mut vm = new_storage_test_vm("https://data-transfer-indexed.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const list = new DataTransfer().items;
+  const first = list.add("a", "text/plain");
+  const second = list.add("b", "text/html");
+  const descriptor = Object.getOwnPropertyDescriptor(list, "0");
+  const before = [
+    "item" in list, descriptor.value === first, descriptor.writable,
+    descriptor.enumerable, descriptor.configurable, Object.keys(list)
+  ];
+  Reflect.set(list, 0, second);
+  Reflect.deleteProperty(list, 1);
+  Reflect.defineProperty(list, 0, {value: second});
+  Reflect.set(list, 8, first);
+  const afterWrites = [list[0] === first, list[1] === second, !Object.hasOwn(list, 8)];
+  list.remove(0);
+  const after = [list[0] === second, list[1] === undefined, Object.keys(list)];
+  list.clear();
+  return JSON.stringify([before, afterWrites, after, list[0] === undefined, Object.keys(list)]);
+})()
+"#,
+        )
+        .expect("DataTransferItemList indices should follow the current item views");
+    assert_eq!(
+        result,
+        r#"[[false,true,false,true,true,["0","1"]],[true,true,true],[true,true,["0"]],true,[]]"#
+    );
+}
+
+#[test]
 fn data_transfer_item_and_list_use_stable_interface_wrappers() {
     let mut vm = new_storage_test_vm("https://data-transfer-item-wrapper.test/");
 
@@ -903,12 +969,12 @@ fn data_transfer_item_and_list_use_stable_interface_wrappers() {
   const file = new File(['hi'], 'note.txt', { type: 'text/plain', lastModified: 7 });
   const item = dt.items.add(file);
   const indexed = dt.items[0];
-  const fromItem = dt.items.item(0);
+  const descriptor = Object.getOwnPropertyDescriptor(dt.items, "0");
   return [
     item instanceof DataTransferItem,
     dt.items instanceof DataTransferItemList,
     indexed === item,
-    fromItem === item,
+    descriptor.value === item,
     indexed && indexed.getAsFile && indexed.getAsFile().name,
     dt.items.length
   ].join('|');
@@ -1387,6 +1453,36 @@ fn data_transfer_types_lazily_publishes_first_snapshot_after_mutation() {
 }
 
 #[test]
+fn borrowed_data_transfer_types_freezes_replacements_in_the_owner_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://datatransfer-types-owner.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  for (const [owner, caller] of [[w, window], [window, w]]) {
+    const transfer = new owner.DataTransfer();
+    transfer.setData('text/plain', 'first');
+    const read = Object.getOwnPropertyDescriptor(caller.DataTransfer.prototype, 'types').get;
+    const first = read.call(transfer);
+    if (!(first instanceof owner.Array) || first !== transfer.types || !Object.isFrozen(first)) return 'snapshot';
+    transfer.setData('text/html', '<b>second</b>');
+    const next = read.call(transfer);
+    if (next === first || next !== transfer.types || !Object.isFrozen(next) || !(next instanceof owner.Array)) return 'next';
+    if (first.join() !== 'text/plain' || next.join() !== 'text/plain,text/html') return 'contents';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("freeze DataTransfer types in the owner realm");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn data_transfer_types_snapshot_tracks_file_and_failed_item_mutations() {
     let mut vm = new_storage_test_vm("https://data-transfer-file-types-cache.test/");
 
@@ -1544,6 +1640,37 @@ fn mouse_dragstart_bubbles_to_window_once() {
         )
         .expect("dragstart log should evaluate");
     assert_eq!(result, "1|dragstart:true:true");
+}
+
+#[test]
+fn file_last_modified_date_uses_native_millis_and_returns_independent_dates() {
+    let mut vm = new_parsed_test_vm(
+        "https://file-last-modified-date.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const file = new File([], 'test.txt', {lastModified: -12345});
+  const date = file.lastModifiedDate;
+  if (!(date instanceof Date) || date.valueOf() !== -12345) return 'timestamp';
+  date.setTime(0);
+  Object.defineProperty(file, 'lastModified', {get(){ throw Error('shadow'); }});
+  if (file.lastModifiedDate === date || file.lastModifiedDate.valueOf() !== -12345) return 'alias';
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const get = Object.getOwnPropertyDescriptor(w.File.prototype, 'lastModifiedDate').get;
+  if (!(get.call(file) instanceof Date)) return 'borrowed';
+  const foreign = new w.File([], 'foreign', {lastModified: 0});
+  const local = Object.getOwnPropertyDescriptor(File.prototype, 'lastModifiedDate').get;
+  if (!(local.call(foreign) instanceof w.Date) || local.call(foreign).getTime() !== 0) return 'realm';
+  try { get.call(new Blob()); return 'brand'; }
+  catch (e) { return e instanceof w.TypeError ? 'ok' : 'exception'; }
+})()
+"##,
+        )
+        .expect("expose a fresh lastModifiedDate from native file metadata");
+    assert_eq!(result, "ok");
 }
 
 #[test]

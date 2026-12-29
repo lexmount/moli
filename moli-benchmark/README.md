@@ -45,6 +45,58 @@ uv run moli-benchmark synthetic \
   --runs 5
 ```
 
+### blood-bench
+
+Run the [pinned Field workload](blood-bench/NOTICE.md) against Moli and
+Chromium on Linux. Install Node.js 22 or newer, Xvfb, xauth and
+`dbus-run-session`. From `moli-benchmark/`, install the two locked Node
+dependencies once. The five catalog pages and their expected results live in
+[`blood-bench/fixtures/`](blood-bench/fixtures/). The workload then runs entirely
+on loopback and records a SHA-256 digest for each input file.
+
+```bash
+npm ci --prefix blood-bench
+uv run moli-benchmark blood-bench --runs 2
+```
+
+The default targets are `moli` and `chrome`. Use `--target moli` to run only
+Moli or `--target chrome` to run only Chromium. `run --suite blood-bench`
+also works alongside other suites. Moli uses `serve --layout --resource`
+over CDP. Chromium uses Playwright with the selected executable.
+
+For a longer paired run, choose CPUs available to the current process and
+provide the same browser binaries when comparing results across machines.
+
+```bash
+uv run moli-benchmark blood-bench --runs 16 \
+  --moli-bin ../target/release/moli --chrome-bin /path/to/chromium \
+  --blood-bench-cpus 2,4,6,8,10,12,14 --blood-bench-quiet \
+  --blood-bench-variant baseline=/path/to/another/moli
+```
+
+- Each run starts a fresh process per target. The order reverses on every
+  second run, then the first target rotates. Use even run counts for balanced
+  pairs. The optional CPU list applies to the driver and its children.
+- `--blood-bench-quiet` waits up to 30 seconds for 92% host CPU idle before
+  launch and requires 91% during the run. It retries a busy sample up to twice
+  and records every attempt. Leave it off on small machines.
+- Repeat `--blood-bench-variant NAME=PATH` to compare more Moli builds.
+  Moli inherits `MOLI_PA_THREAD_CACHE` and `MOLI_PA_RENDERER_34` when set.
+  For different settings on the same binary, supply separate launcher scripts.
+  The recorded hash identifies the file passed to the runner.
+- Each process runs five cycles with 16 waves each. Every wave fetches four
+  400-row lists concurrently. Throughput is 320 validated jobs divided by
+  total wave seconds. Wave P95 is the 76th fastest of 80 waves. Catalog,
+  12,000-row DOM, API, click, capture and WebGL times are outside this score.
+- A launch must pass 100 task checks, request counts and four dashboard frames.
+  WebGL is reported independently. A failed launch makes the command fail.
+  The report shows per-engine medians and median percentage changes from
+  matching valid runs only.
+
+Open `index.html` in the printed output directory. Its `blood-bench/`
+subdirectory contains input hashes, raw events and frames, `runs.csv`,
+`waves.csv`, `paired.csv` and `summary.json`. Use a fresh directory for each run.
+
 ### Realtime layout cost against Chromium
 
 On Linux, the standalone probe runs identical geometry and input-state tasks
@@ -188,6 +240,11 @@ popups and navigation free to make progress. Moli layout testharness cases
 start with the profile's 800x600 viewport. Chrome uses the upstream Chrome
 product and requires ChromeDriver on `PATH` or supplied with `--chromedriver-bin`.
 
+On Linux the runner adds the checkout's `fonts/Ahem.ttf` to a temporary
+Fontconfig configuration for both browsers. Synchronous measurements can use
+Ahem while the web font is loading. The runner includes the existing font
+configuration and removes the temporary files when the suite exits.
+
 Generate `MANIFEST.json` with `./wpt manifest` in the WPT checkout and prepare a
 Python environment with its runner requirements (`tools/wptrunner/requirements.txt`).
 By default the benchmark uses the checkout's `_venv3` or `.venv-moli` Python
@@ -301,6 +358,37 @@ uv run moli-benchmark --help
 uv run moli-benchmark top-sites --help
 ```
 
+### Tabs sharing a persistent profile
+
+Run one `moli serve --profile-dir DIR` and create multiple page targets in the
+default browser context. The directory has one writer. A second process needs
+a different directory, even when each client uses its own CDP connection.
+Do not remove `moli-profile.lock` to get more concurrency.
+
+The default six HTTP connections per host are shared by tabs using the same
+network runtime. They can limit simultaneous HTTP/1.1 requests to one origin.
+HTTP/2 can multiplex several requests on a connection. Neither the connection
+limit nor the separate `--http-max-host-open` scheduler setting limits the
+number of tabs. Choose concurrency using measured latency and memory for your
+pages. Start with one tab, then increase the count while watching both.
+
+From `moli-benchmark/`, compare the default with `--http-max-host-connections 32`
+using a local HTTP/1.1 fixture and a fresh profile for each run.
+
+```bash
+uv run python scripts/probe-profile-tabs.py --moli ../target/release/moli --tabs 1
+uv run python scripts/probe-profile-tabs.py --moli ../target/release/moli --tabs 8
+uv run python scripts/probe-profile-tabs.py --moli ../target/release/moli --tabs 8 --delay-ms 0 --script-ms 150
+```
+
+Each wave navigates all tabs concurrently and reads back a distinct title from
+each document. The first wave warms up the connections. `load_ms_p50` measures
+from issuing navigation to observing the session's load event. `wave_ms_p50`
+includes the last tab's title check, so it captures a second wave of requests
+even when most tabs load quickly. `peak_requests` counts overlapping waits on
+the server. The default 200 ms delay isolates the effect of connection limits.
+The final command replaces that delay with synchronous inline JavaScript.
+
 ## Long-running navigation stress reports
 
 `moli-stress` repeatedly navigates one long-lived CDP target, retains the
@@ -340,6 +428,7 @@ network connection or a local web server.
 | Suite | What it measures |
 | --- | --- |
 | `startup` | Binary/package size, startup latency, readiness, optional first/warm CDP pages, and idle resource use |
+| `blood-bench` | Verified local Field throughput, wave P95 and paired Moli/Chromium comparisons |
 | `synthetic` | Correctness and performance on deterministic local HTML, JavaScript, DOM, storage, and event fixtures |
 | `synthetic-matrix` | Stability across repeated concurrency levels |
 | `synthetic-compare` | The same fetch-style fixture workload across multiple engines |

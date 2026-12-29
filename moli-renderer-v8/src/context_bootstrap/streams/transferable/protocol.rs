@@ -68,12 +68,11 @@ pub(super) fn post_to_port<'s>(
         let mut scope = try_catch.init();
         // Stream chunks cross a MessagePort and need its origin and
         // agent-cluster metadata, including for WebAssembly.Module values.
-        match crate::context_bootstrap::structured_serialize_value_for_post_message_with_source_port(
+        match crate::context_bootstrap::structured_serialize_value_for_post_message(
             &mut scope,
             envelope.into(),
             None,
             "MessagePort",
-            Some(port_id),
         ) {
             Some(payload) => payload,
             None if scope.has_terminated()

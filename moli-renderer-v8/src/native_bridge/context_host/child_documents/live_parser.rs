@@ -221,18 +221,7 @@ impl ParserMutationEffectConsumer for ChildFrameLiveParserOwner<'_, '_, '_> {
             let host_ptr = self.host as *mut PageScriptHost;
             let runtime = unsafe { &mut *self.host.document_runtime };
             runtime.note_parser_meta_refresh_mutation(self.scope, host_ptr, &effects);
-            runtime
-                .process_connected_meta_content_security_policies(effects.tree().connected_roots());
-            let mut checked_inline_styles = Vec::new();
-            for change in effects.stylesheet_owners().changes() {
-                let owner = change.owner();
-                if runtime.dom_host().is_inline_style_sheet_owner(owner)
-                    && !checked_inline_styles.contains(&owner)
-                {
-                    checked_inline_styles.push(owner);
-                    runtime.apply_inline_style_element_csp_check(self.scope, host_ptr, owner);
-                }
-            }
+            runtime.apply_parser_style_policy(host_ptr, &effects);
 
             // Admit the resource while this parser element is inserted/finished,
             // before a later meta can become policy for an earlier request.
@@ -1054,11 +1043,7 @@ impl PageScriptHost {
         if script.kind != ScriptKind::Module {
             return ScriptDisposition::Continue;
         }
-        if !self.queue_child_parser_module_root_for_current_document(
-            child_handle,
-            script_handle,
-            script,
-        ) {
+        if !self.queue_child_module_root_for_current_document(child_handle, script_handle, script) {
             return ScriptDisposition::AdmissionFailed { script_handle };
         }
         let _ = self
@@ -1112,7 +1097,7 @@ impl PageScriptHost {
         owner: FrameDocumentOwner,
         document_handle: DomHandle,
         mut parser: DocumentParserSession,
-    ) -> Option<crate::frame_owner_model::FrameDocumentInteractiveLifecycleAction> {
+    ) -> Option<FrameDocumentInteractiveLifecycleAction> {
         parser.request_finish();
         let _ = parser.admit_delayed_finish_at_local_owner_boundary();
         let finish_signals = {
@@ -1141,25 +1126,6 @@ impl PageScriptHost {
         );
         self.frame_owner_store
             .finish_current_child_document_parsing(child_handle, owner)
-    }
-
-    fn finish_and_queue_live_child_document_parser(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        child_handle: DomHandle,
-        owner: FrameDocumentOwner,
-        document_handle: DomHandle,
-        parser: DocumentParserSession,
-    ) {
-        if let Some(action) = self.finish_live_child_document_parser(
-            scope,
-            child_handle,
-            owner,
-            document_handle,
-            parser,
-        ) {
-            self.queue_child_document_interactive_lifecycle_action(action);
-        }
     }
 
     fn queue_live_child_parser_discovery_signals(
@@ -1425,23 +1391,20 @@ impl PageScriptHost {
                         let Some(entry) = self.child_document_parsers.take(owner) else {
                             return true;
                         };
-                        if entry.lifetime() == DocumentParserLifetime::Closing {
-                            self.finish_child_document_write_parser_on_current_stack(
-                                scope,
-                                script_context,
-                                child_handle,
-                                owner,
-                                document_handle,
-                                entry,
-                            );
+                        let closing = entry.lifetime() == DocumentParserLifetime::Closing;
+                        let Some(action) = self.finish_live_child_document_parser(
+                            scope,
+                            child_handle,
+                            owner,
+                            document_handle,
+                            entry,
+                        ) else {
+                            return true;
+                        };
+                        if closing {
+                            self.finish_child_document_close(scope, script_context, action);
                         } else {
-                            self.finish_and_queue_live_child_document_parser(
-                                scope,
-                                child_handle,
-                                owner,
-                                document_handle,
-                                entry,
-                            );
+                            self.queue_child_document_interactive_lifecycle_action(action);
                         }
                     }
                     return true;
@@ -1503,62 +1466,12 @@ impl PageScriptHost {
         }
     }
 
-    fn finish_child_document_write_parser_on_current_stack(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        script_context: v8::Local<'_, v8::Context>,
-        child_handle: DomHandle,
-        owner: FrameDocumentOwner,
-        document_handle: DomHandle,
-        parser: DocumentParserSession,
-    ) {
-        let Some(interactive) = self.finish_live_child_document_parser(
-            scope,
-            child_handle,
-            owner,
-            document_handle,
-            parser,
-        ) else {
-            return;
-        };
-        let ready_work = self
-            .apply_child_document_interactive_for_script_created_parser_close(scope, interactive);
-        // Blink runs the eligible defer head during parser close, then posts a
-        // separate script task for the next item instead of draining the queue.
-        if let Some(work) = ready_work
-            && let Some(next_work) = self
-                .run_child_document_write_deferred_classic_on_current_stack(
-                    scope,
-                    script_context,
-                    work,
-                )
-        {
-            self.push_child_document_script_ready_input(next_work);
-        }
-        // Document.close() makes a synchronously stopped script-created parser
-        // complete before returning. DOMContentLoaded/load keep their queued
-        // delivery, and must not repeat this readiness transition.
-        if self
-            .frame_owner_store
-            .current_child_document_owner(child_handle)
-            == Some(owner)
-            && let Some(document) =
-                self.child_browsing_context_document_wrapper(scope, child_handle)
-        {
-            super::lifecycle::dispatch_child_document_readiness_event(
-                scope,
-                document,
-                crate::dom::native::DocumentReadyState::Complete,
-            );
-        }
-    }
-
-    fn run_child_document_write_deferred_classic_on_current_stack(
+    pub(super) fn run_child_deferred_classic_on_close(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         script_context: v8::Local<'_, v8::Context>,
         work: FrameDocumentClassicScriptSchedulerWork,
-    ) -> Option<FrameDocumentClassicScriptSchedulerWork> {
+    ) {
         let completion = match work {
             FrameDocumentClassicScriptSchedulerWork::Ready(ready) => {
                 let start = self
@@ -1598,8 +1511,13 @@ impl PageScriptHost {
                 self.report_child_classic_script_source_failure(failed)
                     .into_completion()
             }
-        }?;
-        self.apply_child_document_write_classic_completion(scope, completion)
+        };
+        let Some(completion) = completion else { return };
+        let action = FrameDocumentClassicCompletionFinishAction::from_completion(completion);
+        if let Some(event_action) = action.script_element_event_action() {
+            self.dispatch_child_script_element_event(scope, event_action.event());
+        }
+        self.release_child_deferred_classic_script(action.target());
     }
 
     pub(in crate::native_bridge::context_host) fn execute_child_frame_script_job_on_current_stack(
@@ -1626,6 +1544,7 @@ impl PageScriptHost {
             }
             return Ok(());
         }
+        let _ignore_writes = self.ignore_destructive_writes_for_frame_script(&job);
         let current_script = self.push_frame_script_job_current_script(&job);
         let FrameScriptJob {
             source,
@@ -1661,19 +1580,6 @@ impl PageScriptHost {
             self.sync_child_browsing_context_subtree(scope, document_handle);
         }
         result
-    }
-
-    fn apply_child_document_write_classic_completion(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        completion: crate::frame_owner_model::FrameDocumentClassicScriptCompletionAction,
-    ) -> Option<FrameDocumentClassicScriptSchedulerWork> {
-        let action = FrameDocumentClassicCompletionFinishAction::from_completion(completion);
-        if let Some(event_action) = action.script_element_event_action() {
-            let _ = self.dispatch_child_script_element_event(scope, event_action.event());
-        }
-        self.complete_child_deferred_classic_script(action.target())
-            .into_scheduler_work()
     }
 
     fn try_execute_child_document_write_inline_classic_handoff(
@@ -1939,13 +1845,15 @@ impl PageScriptHost {
             self.drive_live_child_document_parser(scope, child_handle, document_handle, &mut entry);
         match outcome {
             ParserProgress::ReadyToFinish => {
-                self.finish_and_queue_live_child_document_parser(
+                if let Some(action) = self.finish_live_child_document_parser(
                     scope,
                     child_handle,
                     owner,
                     document_handle,
                     entry,
-                );
+                ) {
+                    self.queue_child_document_interactive_lifecycle_action(action);
+                }
                 FrameDocumentClassicParserResumeApplication::resumed(None)
             }
             ParserProgress::WaitingForInput => {

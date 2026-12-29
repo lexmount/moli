@@ -246,7 +246,10 @@ fn cdp_routes(app_state: &AppState) -> Router<SharedAppState> {
         .protocol_route("/json/protocol", get(cdp::json_protocol))
         .protocol_route("/json/new", put(cdp::json_new_target))
         .protocol_route("/json/activate/{target_id}", get(cdp::json_activate_target))
-        .protocol_route("/json/close/{target_id}", get(cdp::json_close_target))
+        .protocol_route(
+            "/json/close/{target_id}",
+            get(cdp::json_close_target).put(cdp::json_close_target),
+        )
         .protocol_route(&browser_ws_path, get(cdp::ws_browser_upgrade_handler))
         .protocol_route(
             "/devtools/page/{target_id}",

@@ -768,6 +768,20 @@ impl NativeDocumentModulator {
         self.core.entry(entry_id)
     }
 
+    pub(crate) fn evaluated_target(
+        &self,
+        key: &ModuleMapKey,
+    ) -> Option<DynamicModuleEvaluationTarget> {
+        let entry = self.entry_id(key)?;
+        // V8 can report Evaluated while top-level await is still pending.
+        // The module map records success only after the owner sees fulfillment.
+        if self.entry(entry).state() != super::ModuleMapEntryState::Evaluated {
+            return None;
+        }
+        let module = self.compiled_record(entry)?.compiled_module().clone();
+        Some(DynamicModuleEvaluationTarget::new(entry, module))
+    }
+
     pub(crate) fn compiled_record(&self, entry_id: ModuleEntryId) -> Option<&ModuleRecordEntry> {
         self.records.record_for_entry(self.entry(entry_id))
     }

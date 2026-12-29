@@ -5,7 +5,7 @@ async fn no_content_navigation_retains_document_and_reports_abort() {
     tokio::task::LocalSet::new()
         .run_until(async {
             for background in [false, true] {
-                for status in [204, 205] {
+                for (status, mime) in [(204, "text/plain"), (205, "text/plain"), (204, "application/octet-stream")] {
                     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let address = listener.local_addr().unwrap();
                     let server = tokio::spawn(async move {
@@ -16,7 +16,7 @@ async fn no_content_navigation_retains_document_and_reports_abort() {
                                 axum::routing::get(move || async move {
                                     (
                                         axum::http::StatusCode::from_u16(status).unwrap(),
-                                        [("content-type", "text/plain")],
+                                        [("content-type", mime)],
                                         "",
                                     )
                                 }),
@@ -412,6 +412,58 @@ async fn navigate_targets_inactive_owner_without_activation() {
         assert!(inactive.has_loaded_page());
         assert_eq!(inactive.visible_url(), inactive_url);
     });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn binary_navigation_downloads_without_replacing_the_document() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let mut app = axum::Router::new();
+        for (path, mime) in [
+            ("/file", "application/octet-stream"),
+            ("/pdf", "application/pdf"),
+        ] {
+            app = app.route(
+                path,
+                axum::routing::get(move || async move {
+                    (
+                        [
+                            ("content-type", mime),
+                            ("x-content-type-options", "nosniff"),
+                        ],
+                        "<title>binary payload</title>",
+                    )
+                }),
+            );
+        }
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let mut ctx = TestContext::new();
+    load_bc_with_session(&mut ctx, "BID-1", "TID-1", "SID-1", "about:blank");
+    ensure_initial_document_for_session(&mut ctx, Some("SID-1")).await;
+    ctx.process_async(json!({
+        "id": 1, "method": "Browser.setDownloadBehavior", "params": {"behavior": "deny"}
+    }))
+    .await;
+    ctx.expect_result(1, json!({}), None);
+    for (id, path) in [(2, "file"), (3, "pdf")] {
+        ctx.process_and_wait_for_response_async(json!({
+            "id": id, "method": "Page.navigate", "sessionId": "SID-1",
+            "params": {"url": format!("http://{addr}/{path}")}
+        }))
+        .await;
+        let reply = take_response_by_id(&mut ctx, id);
+        assert_eq!(reply["result"]["isDownload"], true, "{path}: {reply}");
+        ctx.with_fixture(|conn| {
+            assert_eq!(
+                conn.browser_context.as_ref().unwrap().visible_url(),
+                "about:blank"
+            );
+        });
+    }
+    server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -988,6 +1040,46 @@ async fn navigate_after_target_discovery_emits_target_info_changed() {
         changed["params"]["targetInfo"]["title"],
         json!("Target Info Title")
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn navigate_unsafe_port_reports_the_network_failure() {
+    let mut ctx = TestContext::new();
+    load_bc_with_session(&mut ctx, "BID-1", "TID-1", "SID-1", "about:blank");
+    ctx.enable_page_events_for_test(Some("SID-1"));
+    ctx.process_async(json!({
+        "id": 1, "sessionId": "SID-1", "method": "Network.enable", "params": {}
+    }))
+    .await;
+    let url = "http://127.0.0.1:7/";
+    ctx.process_async(json!({
+        "id": 2, "sessionId": "SID-1", "method": "Page.navigate", "params": {"url": url}
+    }))
+    .await;
+    wait_until_message(
+        &mut ctx,
+        Some("SID-1"),
+        "error page stopped loading",
+        |message| message["method"] == "Page.frameStoppedLoading",
+    )
+    .await;
+
+    let response = ctx.sent.iter().find(|message| message["id"] == 2).unwrap();
+    assert_eq!(response["result"]["errorText"], "net::ERR_UNSAFE_PORT");
+    let failure = ctx
+        .sent
+        .iter()
+        .find(|message| message["method"] == "Network.loadingFailed")
+        .unwrap();
+    assert_eq!(failure["params"]["errorText"], "net::ERR_UNSAFE_PORT");
+    let navigated = ctx
+        .sent
+        .iter()
+        .find(|message| message["method"] == "Page.frameNavigated")
+        .unwrap();
+    let frame = &navigated["params"]["frame"];
+    assert_eq!(frame["unreachableUrl"], url);
+    assert_eq!(frame["loaderId"], response["result"]["loaderId"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

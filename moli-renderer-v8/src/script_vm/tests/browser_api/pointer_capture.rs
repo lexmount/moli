@@ -116,3 +116,75 @@ document.addEventListener('dragstart', event => {
         assert_eq!(vm.eval("dragSources.join(',')").unwrap(), expected_source);
     }
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn cancelled_pointerdown_suppresses_compatibility_mouse_events_until_last_release() {
+    let mut vm = new_rendered_test_vm(
+        "https://pointer-buttons.test/",
+        r#"<div id="first" style="position:fixed;inset:0"></div>"#,
+    );
+    vm.eval(
+        r#"
+        globalThis.__compatibilityMouseEvents = [];
+        const first = document.getElementById('first');
+        first.addEventListener('pointerdown', event => event.preventDefault());
+        for (const type of ['mousedown', 'mouseup', 'mousemove']) {
+            first.addEventListener(type, event => __compatibilityMouseEvents.push(`${type}:${event.buttons}`));
+        }
+        'ready'
+        "#,
+    )
+    .unwrap();
+    for (event, button, buttons) in [
+        ("mousedown", 0, 1),
+        ("mousedown", 2, 3),
+        ("mouseup", 2, 1),
+        ("mousemove", -1, 1),
+        ("mouseup", 0, 0),
+        ("mousemove", -1, 0),
+    ] {
+        vm.dispatch_mouse_event_at_point(80.0, 80.0, event, button, Some(buttons), 0.0, 0.0)
+            .unwrap();
+    }
+    assert_eq!(
+        vm.eval("__compatibilityMouseEvents.join('|')").unwrap(),
+        "mousemove:0"
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn chorded_button_changes_dispatch_moves_and_retain_pointer_capture() {
+    let mut vm = new_rendered_test_vm(
+        "https://pointer-buttons.test/",
+        r#"<div id="first" style="position:fixed;inset:0"></div>"#,
+    );
+    vm.eval(
+        r#"
+        const target = document.getElementById("first");
+        globalThis.chord = [];
+        for (const type of ["pointerdown","pointermove","pointerup","lostpointercapture"]) {
+            target.addEventListener(type, event => {
+                if (type === "pointerdown") target.setPointerCapture(event.pointerId);
+                chord.push(type + ":" + event.buttons);
+            });
+        }
+        true
+    "#,
+    )
+    .unwrap();
+    for (event, button, buttons) in [
+        ("mousedown", 0, 1),
+        ("mousedown", 2, 3),
+        ("mouseup", 0, 2),
+        ("mouseup", 2, 0),
+    ] {
+        vm.dispatch_mouse_event_at_point(80.0, 80.0, event, button, Some(buttons), 0.0, 0.0)
+            .unwrap();
+    }
+    assert_eq!(
+        vm.eval("chord.join('|')").unwrap(),
+        "pointerdown:1|pointermove:3|pointermove:2|pointerup:0|lostpointercapture:0"
+    );
+}

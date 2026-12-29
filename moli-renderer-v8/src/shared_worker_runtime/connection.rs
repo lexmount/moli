@@ -143,10 +143,13 @@ impl SharedWorkerRuntimeService {
             SharedWorkerScriptLoadKind::Ready(script) => {
                 host.enqueue_loading_completion(params, Ok(script))
             }
-            SharedWorkerScriptLoadKind::Blob { script_url } => host.enqueue_loading_completion(
-                params,
-                load_shared_worker_blob_script_source(&script_url),
-            ),
+            SharedWorkerScriptLoadKind::Blob { script_url } => {
+                let script = load_shared_worker_blob_script_source(
+                    &script_url,
+                    &params.launch_context.request_client,
+                );
+                host.enqueue_loading_completion(params, script);
+            }
             SharedWorkerScriptLoadKind::Failure { message } => {
                 host.enqueue_loading_completion(params, Err(message))
             }

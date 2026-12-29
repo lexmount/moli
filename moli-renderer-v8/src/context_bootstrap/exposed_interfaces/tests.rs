@@ -4,6 +4,7 @@ use std::pin::pin;
 
 use crate::context_bootstrap::specs::{ConstructorKind, ConstructorSpec};
 use crate::util::v8str;
+use moli_v8_util::{WebApiIntrinsicKind, WebApiIntrinsicLookup};
 
 mod finalization;
 mod url_exposure;
@@ -362,10 +363,35 @@ fn intrinsic_dom_string_map_materializes_without_reading_the_public_binding() {
     );
     reset_lazy_getter_calls();
 
+    for _ in 0..2 {
+        let moli_v8_util::WebApiIntrinsicLookup::Managed(Some(instance)) =
+            moli_v8_util::lookup_web_api_intrinsic(
+                scope,
+                "DOMStringMap",
+                moli_v8_util::WebApiIntrinsicKind::Instance,
+            )
+        else {
+            panic!("expected a native dataset instance");
+        };
+        assert!(
+            instance
+                .get_prototype(scope)
+                .unwrap()
+                .strict_equals(prototype.into())
+        );
+    }
+    assert_eq!(registry.materialization_count(id), 1);
+
     let intrinsic = crate::util::global_constructor_prototype(scope, "DOMStringMap")
         .expect("the shared helper must materialize the trusted dataset prototype");
 
     assert!(intrinsic.strict_equals(prototype.into()));
+    assert!(
+        crate::util::global_constructor_object(scope, "DOMStringMap")
+            .expect("the shared helper must return the trusted constructor")
+            .strict_equals(constructor.into())
+    );
+    assert_eq!(registry.materialization_count(id), 1);
     assert!(matches!(
         &*realm.entry(id).unwrap(),
         super::realm_registry::RealmInterfaceEntry::Ready
@@ -417,6 +443,16 @@ fn materialization_cycle_keeps_intrinsic_objects_unpublished() {
         .expect_err("a reentrant lookup must report a cycle");
 
     assert!(error.to_string().contains("materialization cycle"));
+    assert!(matches!(
+        super::materialize::resolve_web_api_intrinsic(
+            scope,
+            "Crypto",
+            WebApiIntrinsicKind::Instance
+        ),
+        WebApiIntrinsicLookup::Managed(None)
+    ));
+    assert!(super::ensure_intrinsic_interface_prototype(scope, "Crypto").is_err());
+    assert!(super::ensure_intrinsic_interface_constructor(scope, "Crypto").is_err());
     assert!(realm.constructor(scope, id).is_none());
     assert!(realm.prototype(scope, id).is_none());
     assert!(realm.public_interface(scope, id).is_none());
@@ -596,6 +632,14 @@ fn failed_intrinsic_finalization_does_not_expose_registered_objects() {
     assert!(realm.prototype(scope, id).is_none());
     assert!(realm.public_interface(scope, id).is_none());
     assert!(super::ensure_intrinsic_interface_constructor(scope, "Crypto").is_err());
+    assert!(matches!(
+        super::materialize::resolve_web_api_intrinsic(
+            scope,
+            "Crypto",
+            WebApiIntrinsicKind::Instance
+        ),
+        WebApiIntrinsicLookup::Managed(None)
+    ));
     assert!(super::ensure_intrinsic_interface_prototype(scope, "Crypto").is_err());
     assert!(
         super::materialize::materialized_intrinsic_interface_prototype(scope, "Crypto").is_none()
@@ -740,6 +784,55 @@ fn worker_realm_lazy_properties_follow_chromium_exposure_sets() {
             &own_properties(realm, false)[8..],
             &[false, true, false, false, false]
         );
+    }
+}
+
+#[test]
+fn worker_css_namespace_exposes_only_typed_om_factories() {
+    crate::ensure_v8_for_test();
+    for (realm, secure) in [
+        (super::RealmKind::DedicatedWorker, false),
+        (super::RealmKind::SharedWorker, true),
+        (super::RealmKind::ServiceWorker, true),
+    ] {
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let global = context.global(scope);
+        crate::context_bootstrap::install_worker_lazy_exposed_interfaces(
+            scope, global, realm, secure,
+        )
+        .expect("worker interfaces");
+        super::initialize_realm_interface_registry(scope, realm).expect("worker intrinsics");
+
+        let source = v8str(
+            scope,
+            r#"(() => {
+              const desc = Object.getOwnPropertyDescriptor(globalThis, 'CSS');
+              if (!desc || desc.enumerable || !desc.writable || !desc.configurable ||
+                  desc.value !== CSS || Object.prototype.toString.call(CSS) !== '[object CSS]')
+                return 'namespace';
+              for (const name of ['escape', 'supports', 'registerProperty', 'highlights'])
+                if (name in CSS) return name;
+              if ('parse' in CSSNumericValue || 'parseAll' in CSSStyleValue)
+                return 'Window parsing';
+              if (typeof StylePropertyMapReadOnly !== 'function' ||
+                  typeof StylePropertyMapReadOnly.prototype.getAll !== 'function' ||
+                  'StylePropertyMap' in globalThis)
+                return 'property maps';
+              const {px, kHz} = CSS;
+              if (!(px(3) instanceof CSSUnitValue) || px(3) === px(3) ||
+                  px(3).add(px(4)).value !== 7 || kHz(2).to('Hz').value !== 2000)
+                return 'numeric factories';
+              return 'ok';
+            })()"#,
+        );
+        let script = v8::Script::compile(scope, source, None).expect("worker CSS script");
+        let result = crate::script_execution::execute_compiled_script(scope, script)
+            .expect("worker CSS evaluation");
+        assert_eq!(result.to_rust_string_lossy(scope), "ok", "{realm:?}");
     }
 }
 

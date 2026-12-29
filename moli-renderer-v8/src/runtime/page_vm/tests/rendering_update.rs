@@ -107,4 +107,5 @@ mod text_control_interaction;
 mod text_stroke;
 mod text_styles;
 mod update_lifecycle;
+mod vertical_text;
 mod visual_output;

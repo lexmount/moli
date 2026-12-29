@@ -1,4 +1,5 @@
 use super::PageScriptHost;
+use crate::document_runtime::DomHandle;
 use crate::dom::native::{
     HtmlEmbeddedDocument, HtmlEmbeddedDocumentProvider, HtmlSerializationError,
     HtmlSerializationPolicy,
@@ -6,7 +7,7 @@ use crate::dom::native::{
 use std::borrow::Cow;
 
 impl HtmlEmbeddedDocumentProvider for PageScriptHost {
-    fn sole_owner(&self) -> Option<crate::document_runtime::DomHandle> {
+    fn sole_owner(&self) -> Option<DomHandle> {
         if self.child_browsing_context_document_handles.len() != 1 {
             return None;
         }
@@ -16,10 +17,7 @@ impl HtmlEmbeddedDocumentProvider for PageScriptHost {
             .copied()
     }
 
-    fn embedded_document(
-        &self,
-        owner: crate::document_runtime::DomHandle,
-    ) -> Option<HtmlEmbeddedDocument<'_>> {
+    fn embedded_document(&self, owner: DomHandle) -> Option<HtmlEmbeddedDocument<'_>> {
         if !self.is_child_browsing_context_host_handle(owner) {
             return None;
         }
@@ -44,9 +42,20 @@ impl HtmlEmbeddedDocumentProvider for PageScriptHost {
 }
 
 impl PageScriptHost {
+    /// Multi-pass exports can validate the registered owners once, before
+    /// traversing the DOM. Keep the same live-document check as the HTML writer.
+    pub(crate) fn embedded_document_handles_for_export(
+        &self,
+    ) -> std::collections::HashMap<DomHandle, DomHandle> {
+        self.child_browsing_context_document_handles
+            .keys()
+            .filter_map(|&owner| Some((owner, self.embedded_document(owner)?.document)))
+            .collect()
+    }
+
     pub(crate) fn document_markup_for_export(
         &self,
-        document: crate::document_runtime::DomHandle,
+        document: DomHandle,
         policy: Option<&dyn HtmlSerializationPolicy>,
         with_frames: bool,
         max_bytes: Option<usize>,

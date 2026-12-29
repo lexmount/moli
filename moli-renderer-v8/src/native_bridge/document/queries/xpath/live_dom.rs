@@ -3,7 +3,6 @@ use super::types::XPATH_ANY_TYPE;
 use super::types::{XPATH_BOOLEAN_TYPE, XPATH_NUMBER_TYPE, XPATH_STRING_TYPE};
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
-use std::ptr::NonNull;
 
 use markup5ever::{LocalName, Namespace, Prefix, ns};
 use moli_xpath::{
@@ -20,49 +19,52 @@ use crate::dom::native::{Attribute as DomAttribute, DomHost, Node as DomNode, No
 
 use super::XPathEvaluationError;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub(super) enum LiveXPathNodeKind {
+#[derive(Clone, Copy, Debug)]
+pub(super) enum LiveXPathNodeKind<'dom> {
     Node(DomHandle),
-    Attribute { owner: DomHandle, index: usize },
+    Attribute {
+        owner: DomHandle,
+        index: usize,
+    },
+    DetachedAttribute {
+        document: DomHandle,
+        data: &'dom DomAttribute,
+    },
 }
 
 #[derive(Clone, Copy)]
-struct LiveXPathNode {
-    dom: NonNull<DomHost>,
-    kind: LiveXPathNodeKind,
+struct LiveXPathNode<'dom> {
+    dom: &'dom DomHost,
+    kind: LiveXPathNodeKind<'dom>,
 }
 
 #[derive(Clone, Copy)]
-struct LiveXPathDocument {
-    dom: NonNull<DomHost>,
+struct LiveXPathDocument<'dom> {
+    dom: &'dom DomHost,
     handle: DomHandle,
 }
 
 #[derive(Clone, Copy)]
-struct LiveXPathElement {
-    node: LiveXPathNode,
+struct LiveXPathElement<'dom> {
+    node: LiveXPathNode<'dom>,
 }
 
 #[derive(Clone, Copy)]
-struct LiveXPathAttribute {
-    node: LiveXPathNode,
+struct LiveXPathAttribute<'dom> {
+    node: LiveXPathNode<'dom>,
 }
 
 #[derive(Clone, Copy)]
-struct LiveXPathProcessingInstruction {
-    node: LiveXPathNode,
+struct LiveXPathProcessingInstruction<'dom> {
+    node: LiveXPathNode<'dom>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Hash)]
-enum LiveXPathOpaque {
-    Node(DomHandle),
-    Attribute { owner: DomHandle, index: usize },
-}
-
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(super) enum LiveXPathResultNode {
     Node(DomHandle),
     Attribute { owner: DomHandle, index: usize },
+    // Only the context node can be a detached attribute in a single evaluation.
+    DetachedAttribute,
 }
 
 #[derive(Clone, Debug)]
@@ -73,8 +75,6 @@ pub(super) enum LiveXPathValue {
 
 #[derive(Clone, Debug)]
 struct NullNamespaceResolver;
-
-struct LiveXPathDom;
 
 #[cfg(feature = "devtools")]
 pub(super) fn evaluate_live_xpath(
@@ -103,14 +103,11 @@ pub(super) fn evaluate_live_xpath(
 pub(super) fn evaluate_live_parsed_xpath(
     dom: &DomHost,
     expression: &moli_xpath::Expression,
-    context: LiveXPathNodeKind,
+    context: LiveXPathNodeKind<'_>,
     requested_result_type: u32,
 ) -> Result<LiveXPathValue, XPathEvaluationError> {
-    let context = LiveXPathNode {
-        dom: NonNull::from(dom),
-        kind: context,
-    };
-    let value = evaluate_parsed_xpath::<LiveXPathDom>(expression, context)
+    let context = LiveXPathNode { dom, kind: context };
+    let value = evaluate_parsed_xpath::<LiveXPathDocument<'_>>(expression, context)
         .map_err(|_| XPathEvaluationError::InvalidExpression)?;
     let value = match requested_result_type {
         XPATH_NUMBER_TYPE => Value::Number(value.convert_to_number()),
@@ -142,89 +139,82 @@ pub(crate) fn evaluate_live_xpath_search_node_handles(
     };
     nodes
         .into_iter()
-        .map(|node| match node {
-            LiveXPathResultNode::Node(handle) => handle,
-            LiveXPathResultNode::Attribute { owner, .. } => owner,
+        .filter_map(|node| match node {
+            LiveXPathResultNode::Node(handle) => Some(handle),
+            LiveXPathResultNode::Attribute { owner, .. } => Some(owner),
+            LiveXPathResultNode::DetachedAttribute => None,
         })
         .collect()
 }
 
-fn live_xpath_value(value: Value<LiveXPathNode>) -> LiveXPathValue {
+fn live_xpath_value(value: Value<LiveXPathNode<'_>>) -> LiveXPathValue {
     match value {
         Value::Boolean(value) => LiveXPathValue::Scalar(SnapshotValue::Boolean(value)),
         Value::Number(value) => LiveXPathValue::Scalar(SnapshotValue::Number(value)),
         Value::String(value) => LiveXPathValue::Scalar(SnapshotValue::String(value)),
-        Value::NodeSet(nodes) => LiveXPathValue::Nodes(
-            nodes
-                .into_iter()
-                .map(|node| match node.kind {
-                    LiveXPathNodeKind::Node(handle) => LiveXPathResultNode::Node(handle),
-                    LiveXPathNodeKind::Attribute { owner, index } => {
-                        LiveXPathResultNode::Attribute { owner, index }
-                    }
-                })
-                .collect(),
-        ),
+        Value::NodeSet(nodes) => {
+            LiveXPathValue::Nodes(nodes.into_iter().map(|node| node.to_opaque()).collect())
+        }
     }
 }
 
-impl LiveXPathNode {
-    fn attribute(dom: NonNull<DomHost>, owner: DomHandle, index: usize) -> Self {
+impl<'dom> LiveXPathNode<'dom> {
+    fn attribute(dom: &'dom DomHost, owner: DomHandle, index: usize) -> Self {
         Self {
             dom,
             kind: LiveXPathNodeKind::Attribute { owner, index },
         }
     }
 
-    fn dom(&self) -> &DomHost {
-        // XPath evaluation does not outlive the callback stack that created this wrapper.
-        unsafe { self.dom.as_ref() }
-    }
-
     fn real_node(&self) -> Option<&DomNode> {
         match self.kind {
-            LiveXPathNodeKind::Node(handle) => self.dom().node(handle),
-            LiveXPathNodeKind::Attribute { .. } => None,
+            LiveXPathNodeKind::Node(handle) => self.dom.node(handle),
+            LiveXPathNodeKind::Attribute { .. } | LiveXPathNodeKind::DetachedAttribute { .. } => {
+                None
+            }
         }
     }
 
     fn attribute_data(&self) -> Option<&DomAttribute> {
-        let LiveXPathNodeKind::Attribute { owner, index } = self.kind else {
-            return None;
-        };
-        self.dom()
-            .node(owner)?
-            .as_element()?
-            .attributes()
-            .get(index)
+        match self.kind {
+            LiveXPathNodeKind::Node(_) => None,
+            LiveXPathNodeKind::Attribute { owner, index } => {
+                self.dom.node(owner)?.as_element()?.attributes().get(index)
+            }
+            LiveXPathNodeKind::DetachedAttribute { data, .. } => Some(data),
+        }
     }
 
     fn handle(&self) -> Option<DomHandle> {
         match self.kind {
             LiveXPathNodeKind::Node(handle) => Some(handle),
-            LiveXPathNodeKind::Attribute { .. } => None,
+            LiveXPathNodeKind::Attribute { .. } | LiveXPathNodeKind::DetachedAttribute { .. } => {
+                None
+            }
         }
     }
 
     fn parent_handle(&self) -> Option<DomHandle> {
         match self.kind {
-            LiveXPathNodeKind::Node(handle) => self.dom().node(handle)?.parent_node(),
+            LiveXPathNodeKind::Node(handle) => self.dom.node(handle)?.parent_node(),
             LiveXPathNodeKind::Attribute { owner, .. } => Some(owner),
+            LiveXPathNodeKind::DetachedAttribute { .. } => None,
         }
     }
 
     fn owner_document_handle(&self) -> DomHandle {
         match self.kind {
             LiveXPathNodeKind::Node(handle) => self
-                .dom()
+                .dom
                 .node(handle)
                 .and_then(DomNode::owner_document)
                 .unwrap_or(handle),
+            LiveXPathNodeKind::DetachedAttribute { document, .. } => document,
             LiveXPathNodeKind::Attribute { owner, .. } => self
-                .dom()
+                .dom
                 .node(owner)
                 .and_then(DomNode::owner_document)
-                .unwrap_or_else(|| self.dom().document_handle()),
+                .unwrap_or_else(|| self.dom.document_handle()),
         }
     }
 
@@ -239,19 +229,21 @@ impl LiveXPathNode {
     fn child_nodes(&self) -> Vec<Self> {
         match self.kind {
             LiveXPathNodeKind::Node(handle) => self
-                .dom()
+                .dom
                 .child_ids(handle)
                 .map(|child| Self {
                     dom: self.dom,
                     kind: LiveXPathNodeKind::Node(child),
                 })
                 .collect(),
-            LiveXPathNodeKind::Attribute { .. } => Vec::new(),
+            LiveXPathNodeKind::Attribute { .. } | LiveXPathNodeKind::DetachedAttribute { .. } => {
+                Vec::new()
+            }
         }
     }
 
     fn is_attribute(&self) -> bool {
-        matches!(self.kind, LiveXPathNodeKind::Attribute { .. })
+        !matches!(self.kind, LiveXPathNodeKind::Node(_))
     }
 
     fn all_nodes_in_order(&self) -> Vec<Self> {
@@ -272,7 +264,7 @@ impl LiveXPathNode {
     }
 }
 
-impl std::fmt::Debug for LiveXPathNode {
+impl std::fmt::Debug for LiveXPathNode<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("LiveXPathNode")
@@ -281,23 +273,23 @@ impl std::fmt::Debug for LiveXPathNode {
     }
 }
 
-impl PartialEq for LiveXPathNode {
+impl PartialEq for LiveXPathNode<'_> {
     fn eq(&self, other: &Self) -> bool {
-        self.dom == other.dom && self.kind == other.kind
+        std::ptr::eq(self.dom, other.dom) && self.to_opaque() == other.to_opaque()
     }
 }
 
-impl Eq for LiveXPathNode {}
+impl Eq for LiveXPathNode<'_> {}
 
-impl Hash for LiveXPathNode {
+impl Hash for LiveXPathNode<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.dom.hash(state);
-        self.kind.hash(state);
+        std::ptr::hash(self.dom, state);
+        self.to_opaque().hash(state);
     }
 }
 
-impl XPathDom for LiveXPathDom {
-    type Node = LiveXPathNode;
+impl<'dom> XPathDom for LiveXPathDocument<'dom> {
+    type Node = LiveXPathNode<'dom>;
     type NamespaceResolver = NullNamespaceResolver;
 }
 
@@ -307,12 +299,12 @@ impl NamespaceResolver for NullNamespaceResolver {
     }
 }
 
-impl XPathNode for LiveXPathNode {
-    type ProcessingInstruction = LiveXPathProcessingInstruction;
-    type Document = LiveXPathDocument;
-    type Attribute = LiveXPathAttribute;
-    type Element = LiveXPathElement;
-    type Opaque = LiveXPathOpaque;
+impl<'dom> XPathNode for LiveXPathNode<'dom> {
+    type ProcessingInstruction = LiveXPathProcessingInstruction<'dom>;
+    type Document = LiveXPathDocument<'dom>;
+    type Attribute = LiveXPathAttribute<'dom>;
+    type Element = LiveXPathElement<'dom>;
+    type Opaque = LiveXPathResultNode;
 
     fn is_comment(&self) -> bool {
         self.real_node()
@@ -329,7 +321,7 @@ impl XPathNode for LiveXPathNode {
             return attribute.value().to_owned();
         }
         self.real_node()
-            .map(|node| node.text_content(self.dom().dom()))
+            .map(|node| node.text_content(self.dom.dom()))
             .unwrap_or_default()
     }
 
@@ -363,16 +355,27 @@ impl XPathNode for LiveXPathNode {
     }
 
     fn compare_tree_order(&self, other: &Self) -> Ordering {
-        if self.dom != other.dom {
+        if !std::ptr::eq(self.dom, other.dom) {
             return Ordering::Equal;
+        }
+        // A detached context has no position in the document's traversal.
+        // Give it a consistent order with respect to every connected result.
+        match (self.kind, other.kind) {
+            (
+                LiveXPathNodeKind::DetachedAttribute { .. },
+                LiveXPathNodeKind::DetachedAttribute { .. },
+            ) => return Ordering::Equal,
+            (LiveXPathNodeKind::DetachedAttribute { .. }, _) => return Ordering::Greater,
+            (_, LiveXPathNodeKind::DetachedAttribute { .. }) => return Ordering::Less,
+            _ => {}
         }
         if let (LiveXPathNodeKind::Node(left), LiveXPathNodeKind::Node(right)) =
             (self.kind, other.kind)
         {
-            let Some(left_node) = self.dom().node(left) else {
+            let Some(left_node) = self.dom.node(left) else {
                 return Ordering::Equal;
             };
-            let position = left_node.compare_document_position(self.dom().dom(), right);
+            let position = left_node.compare_document_position(self.dom.dom(), right);
             if position & DomNode::DOCUMENT_POSITION_FOLLOWING != 0 {
                 return Ordering::Less;
             }
@@ -472,10 +475,11 @@ impl XPathNode for LiveXPathNode {
 
     fn to_opaque(&self) -> Self::Opaque {
         match self.kind {
-            LiveXPathNodeKind::Node(handle) => LiveXPathOpaque::Node(handle),
+            LiveXPathNodeKind::Node(handle) => LiveXPathResultNode::Node(handle),
             LiveXPathNodeKind::Attribute { owner, index } => {
-                LiveXPathOpaque::Attribute { owner, index }
+                LiveXPathResultNode::Attribute { owner, index }
             }
+            LiveXPathNodeKind::DetachedAttribute { .. } => LiveXPathResultNode::DetachedAttribute,
         }
     }
 
@@ -502,14 +506,14 @@ impl XPathNode for LiveXPathNode {
     }
 }
 
-fn collect_preorder(node: LiveXPathNode, out: &mut Vec<LiveXPathNode>) {
+fn collect_preorder<'dom>(node: LiveXPathNode<'dom>, out: &mut Vec<LiveXPathNode<'dom>>) {
     out.push(node);
     for child in node.child_nodes() {
         collect_preorder(child, out);
     }
 }
 
-fn collect_xpath_order(node: LiveXPathNode, out: &mut Vec<LiveXPathNode>) {
+fn collect_xpath_order<'dom>(node: LiveXPathNode<'dom>, out: &mut Vec<LiveXPathNode<'dom>>) {
     out.push(node);
     if let Some(element) = node.as_element() {
         out.extend(element.attributes().map(|attribute| attribute.as_node()));
@@ -519,7 +523,7 @@ fn collect_xpath_order(node: LiveXPathNode, out: &mut Vec<LiveXPathNode>) {
     }
 }
 
-impl XPathProcessingInstruction for LiveXPathProcessingInstruction {
+impl XPathProcessingInstruction for LiveXPathProcessingInstruction<'_> {
     fn target(&self) -> String {
         self.node
             .real_node()
@@ -529,37 +533,29 @@ impl XPathProcessingInstruction for LiveXPathProcessingInstruction {
     }
 }
 
-impl XPathDocument for LiveXPathDocument {
-    type Node = LiveXPathNode;
+impl<'dom> XPathDocument for LiveXPathDocument<'dom> {
+    type Node = LiveXPathNode<'dom>;
 
     fn get_elements_with_id(
         &self,
         id: &str,
     ) -> impl Iterator<Item = <Self::Node as XPathNode>::Element> {
-        let root = LiveXPathNode {
-            dom: self.dom,
-            kind: LiveXPathNodeKind::Node(self.handle),
-        };
-        let out = root
-            .traverse_preorder()
-            .filter_map(|node| {
-                let element = node.as_element()?;
-                let matches_id = element.attributes().any(|attribute| {
-                    attribute
-                        .node
-                        .attribute_data()
-                        .is_some_and(|data| data.local_name() == "id" && data.value() == id)
-                });
-                matches_id.then_some(element)
+        // XPath id() uses the first match in document order for each token.
+        self.dom
+            .element_handle_by_id_in_tree_scope(self.handle, id)
+            .map(|handle| LiveXPathElement {
+                node: LiveXPathNode {
+                    dom: self.dom,
+                    kind: LiveXPathNodeKind::Node(handle),
+                },
             })
-            .collect::<Vec<_>>();
-        out.into_iter()
+            .into_iter()
     }
 }
 
-impl XPathElement for LiveXPathElement {
-    type Node = LiveXPathNode;
-    type Attribute = LiveXPathAttribute;
+impl<'dom> XPathElement for LiveXPathElement<'dom> {
+    type Node = LiveXPathNode<'dom>;
+    type Attribute = LiveXPathAttribute<'dom>;
 
     fn as_node(&self) -> Self::Node {
         self.node
@@ -600,7 +596,7 @@ impl XPathElement for LiveXPathElement {
         let Some((owner, element)) = self
             .node
             .handle()
-            .and_then(|handle| self.node.dom().node(handle).map(|node| (handle, node)))
+            .and_then(|handle| self.node.dom.node(handle).map(|node| (handle, node)))
             .and_then(|(handle, node)| node.as_element().map(|element| (handle, element)))
         else {
             return Vec::new().into_iter();
@@ -616,7 +612,7 @@ impl XPathElement for LiveXPathElement {
     fn is_html_element_in_html_document(&self) -> bool {
         let is_html_document = self
             .node
-            .dom()
+            .dom
             .node(self.node.owner_document_handle())
             .and_then(DomNode::as_document)
             .is_some_and(|document| document.is_html_document());
@@ -629,8 +625,8 @@ impl XPathElement for LiveXPathElement {
     }
 }
 
-impl XPathAttribute for LiveXPathAttribute {
-    type Node = LiveXPathNode;
+impl<'dom> XPathAttribute for LiveXPathAttribute<'dom> {
+    type Node = LiveXPathNode<'dom>;
 
     fn as_node(&self) -> Self::Node {
         self.node

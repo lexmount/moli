@@ -74,12 +74,12 @@ pub(super) fn dispatch_worker_trusted_types_sink_violation_event_for_state<'s>(
             return;
         };
         content_security_policy_trusted_types_sink_violation_with_disposition_and_reporting_endpoints(
-                &state_ref.content_security_policies,
+                &state_ref.script_csp.enforce,
                 protected_url,
                 sink,
                 sample,
                 ContentSecurityPolicyDisposition::Enforce,
-                &state_ref.content_security_reporting_endpoints,
+                &state_ref.script_csp.endpoints,
         )
     };
     if let Some(violation) = violation {
@@ -96,6 +96,48 @@ fn create_worker_content_security_policy_violation_event<'s>(
         scope, &fields,
     );
     create_security_policy_violation_event(scope, &fields)
+}
+
+impl super::NestedWorkerContext {
+    pub(crate) fn check_script_csp(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        script_url: &Url,
+    ) -> Result<(), String> {
+        let state = get_worker_state(scope).expect("nested worker has a creator");
+        let allowed =
+            self.creator_csp
+                .allows_worker_script(&self.base_url, script_url, |violation| {
+                    queue_worker_csp_violation(scope, &state, violation, true);
+                });
+        if !allowed {
+            return Err("Failed to load worker script: blocked by the parent worker's Content Security Policy.".into());
+        }
+        Ok(())
+    }
+}
+
+fn queue_worker_csp_violation(
+    scope: &mut v8::PinScope<'_, '_>,
+    state: &Rc<RefCell<WorkerGlobalState>>,
+    mut violation: ContentSecurityPolicyUrlViolation,
+    include_location: bool,
+) {
+    if include_location
+        && let Some((source, line, column)) =
+            crate::content_security_policy::current_script_violation_location(scope)
+    {
+        violation.source_file = source;
+        violation.line_number = line;
+        violation.column_number = column;
+    }
+    // Submit keepalive reports before a queued listener can close the worker.
+    send_worker_content_security_policy_reports_for_state(state, &violation);
+    let _ = state.borrow().worker_wake_tx.send(
+        crate::worker::handle::WorkerMessage::DispatchContentSecurityPolicyViolation(Box::new(
+            violation,
+        )),
+    );
 }
 
 fn send_worker_content_security_policy_reports_for_state(
@@ -210,13 +252,13 @@ pub(super) fn worker_content_security_policy_violation_with_redirect_status(
     redirect_status: ContentSecurityPolicyRedirectStatus,
 ) -> Option<ContentSecurityPolicyUrlViolation> {
     content_security_policy_url_violation_with_redirect_status_disposition_and_reporting_endpoints(
-        &state.content_security_policies,
+        &state.script_csp.enforce,
         protected_url,
         request_url,
         kind,
         redirect_status,
         ContentSecurityPolicyDisposition::Enforce,
-        &state.content_security_reporting_endpoints,
+        &state.script_csp.endpoints,
     )
 }
 
@@ -243,13 +285,13 @@ pub(super) fn worker_content_security_policy_report_only_violation_with_redirect
     redirect_status: ContentSecurityPolicyRedirectStatus,
 ) -> Option<ContentSecurityPolicyUrlViolation> {
     content_security_policy_url_violation_with_redirect_status_disposition_and_reporting_endpoints(
-        &state.content_security_report_only_policies,
+        &state.script_csp.report_only,
         protected_url,
         request_url,
         kind,
         redirect_status,
         ContentSecurityPolicyDisposition::Report,
-        &state.content_security_reporting_endpoints,
+        &state.script_csp.endpoints,
     )
 }
 
@@ -319,7 +361,7 @@ pub(crate) fn worker_allows_trusted_type_policy_name(
 ) -> Option<bool> {
     Some(
         crate::content_security_policy::content_security_policy_allows_trusted_type_policy_name(
-            &get_worker_state(scope)?.borrow().content_security_policies,
+            &get_worker_state(scope)?.borrow().script_csp.enforce,
             name,
         ),
     )
@@ -333,10 +375,10 @@ pub(crate) fn worker_trusted_types_for_script_requirements(
     Some(
         crate::content_security_policy::TrustedTypesForScriptRequirements::new(
             crate::content_security_policy::content_security_policy_requires_trusted_types_for_script(
-                &state.content_security_policies,
+                &state.script_csp.enforce,
             ),
             crate::content_security_policy::content_security_policy_requires_trusted_types_for_script(
-                &state.content_security_report_only_policies,
+                &state.script_csp.report_only,
             ),
         ),
     )
@@ -345,7 +387,7 @@ pub(crate) fn worker_trusted_types_for_script_requirements(
 pub(crate) fn worker_allows_trusted_types_eval(scope: &mut v8::PinScope<'_, '_>) -> Option<bool> {
     Some(
         crate::content_security_policy::content_security_policy_allows_trusted_types_eval(
-            &get_worker_state(scope)?.borrow().content_security_policies,
+            &get_worker_state(scope)?.borrow().script_csp.enforce,
         ),
     )
 }
@@ -369,8 +411,8 @@ pub(super) fn worker_compilation_content_security_policy_violations(
     disposition: ContentSecurityPolicyDisposition,
 ) -> Vec<ContentSecurityPolicyUrlViolation> {
     let policies = match disposition {
-        ContentSecurityPolicyDisposition::Enforce => &state.content_security_policies,
-        ContentSecurityPolicyDisposition::Report => &state.content_security_report_only_policies,
+        ContentSecurityPolicyDisposition::Enforce => &state.script_csp.enforce,
+        ContentSecurityPolicyDisposition::Report => &state.script_csp.report_only,
     };
     policies
         .iter()
@@ -381,7 +423,7 @@ pub(super) fn worker_compilation_content_security_policy_violations(
                 kind,
                 source,
                 disposition,
-                &state.content_security_reporting_endpoints,
+                &state.script_csp.endpoints,
             )
         })
         .collect()
@@ -407,13 +449,12 @@ fn worker_allows_compilation_by_csp(
     source: Option<&str>,
 ) -> Option<bool> {
     let state = get_worker_state(scope)?;
-    let (wake_tx, mut report_only_violations, mut enforce_violations) = {
+    let (report_only_violations, enforce_violations) = {
         let state = state.borrow();
         let Some(protected_url) = state.current_script_url.as_ref() else {
             return Some(true);
         };
         (
-            state.worker_wake_tx.clone(),
             worker_compilation_content_security_policy_violations(
                 &state,
                 protected_url,
@@ -430,30 +471,11 @@ fn worker_allows_compilation_by_csp(
             ),
         )
     };
-    if kind != crate::content_security_policy::ContentSecurityPolicyNonUrlKind::WasmEval
-        && (!report_only_violations.is_empty() || !enforce_violations.is_empty())
-        && let Some((source_file, line_number, column_number)) =
-            crate::content_security_policy::current_script_violation_location(scope)
-    {
-        for violation in [&mut report_only_violations, &mut enforce_violations]
-            .into_iter()
-            .flatten()
-        {
-            violation.source_file.clone_from(&source_file);
-            violation.line_number = line_number;
-            violation.column_number = column_number;
-        }
-    }
+    let include_location =
+        kind != crate::content_security_policy::ContentSecurityPolicyNonUrlKind::WasmEval;
     let allowed = enforce_violations.is_empty();
     for violation in report_only_violations.into_iter().chain(enforce_violations) {
-        // A violation event can close the worker before later event tasks run.
-        // Submit each keepalive report while the compilation's worker is live.
-        send_worker_content_security_policy_reports_for_state(&state, &violation);
-        let _ = wake_tx.send(
-            crate::worker::handle::WorkerMessage::DispatchContentSecurityPolicyViolation(Box::new(
-                violation,
-            )),
-        );
+        queue_worker_csp_violation(scope, &state, violation, include_location);
     }
     Some(allowed)
 }

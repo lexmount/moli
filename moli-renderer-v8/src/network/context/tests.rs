@@ -167,6 +167,28 @@ async fn admitted_load_can_start_after_its_document_authority_was_transferred_an
 }
 
 #[test]
+fn sandboxed_fetch_context_keeps_urls_but_uses_an_opaque_origin() {
+    let url = "https://example.test/document";
+    let context = context(1, url).with_sandboxed_origin(true);
+    assert_eq!(context.document_url().as_str(), url);
+    assert_eq!(context.base_url().as_str(), url);
+    assert_eq!(context.origin(), "null");
+    assert!(context.request_origin().is_opaque());
+    let environment = context.subresource_environment(context.base_url().clone(), None);
+    assert!(
+        !environment
+            .request_origin
+            .same_origin_url(context.document_url())
+    );
+    let replacement = context.for_document_open(
+        WindowDocumentOwner::Frame(owner(2)),
+        environment.document_url,
+        environment.base_url,
+    );
+    assert!(replacement.request_origin().is_opaque());
+}
+
+#[test]
 fn synthetic_document_context_preserves_its_inherited_origin() {
     let document_url = Url::parse("about:blank").expect("about:blank URL");
     let base_url = Url::parse("https://creator.test/base/").expect("creator base URL");
@@ -360,7 +382,17 @@ async fn registry_replaces_future_transport_without_rebinding_existing_loads() {
         &vec![("x-request-policy".to_owned(), "original".to_owned())].into(),
     );
     let original_runtime = original.browser_resource_runtime();
-    let authority = document_loader(original.handle(), 1, "https://example.test/one");
+    let mut authority = document_loader(original.handle(), 1, "https://example.test/one");
+    let runtime = crate::runtime::RendererBrowserContextRuntime::new();
+    let key = crate::blob::ObjectUrlAccessKey::new(
+        runtime.handle().storage_partition_identity(),
+        moli_storage_key::MoliStorageKey::first_party_from_url(
+            authority.fetch_context().document_url(),
+            None,
+        ),
+        None,
+    );
+    authority.bind_object_url_access_key(key);
     let existing_load = authority
         .register_load(
             ResourceLoadKind::Fetch,
@@ -400,6 +432,12 @@ async fn registry_replaces_future_transport_without_rebinding_existing_loads() {
             None,
         )
         .expect("active replacement transport view");
+    let key = authority.request_client().object_url_access_key().unwrap();
+    for load in [&existing_load, &replacement_load] {
+        assert_eq!(load.request_client().object_url_access_key(), Some(key));
+    }
+    let next = installed.fork_for_document(context(2, "https://example.test/two"));
+    assert!(next.request_client().object_url_access_key().is_none());
     assert!(
         existing_load
             .request_client()

@@ -7,11 +7,20 @@
 
 use super::{history_runtime::native, media_queries};
 use crate::context_bootstrap::navigation_entry::wrappers as entry_wrappers;
-use crate::util::{get_private_object, get_private_value, set_private_value, v8str};
+use crate::util::{get_private_value, set_private_value, v8str};
+use moli_v8_util::CachedPrivateSlot;
 
-const OWNER: &str = "__moliSharedEventTargetOwner";
+struct ListenerOwner;
+impl CachedPrivateSlot for ListenerOwner {
+    const NAME: &'static str = "__moliSharedEventTargetOwner";
+}
+
+struct DispatchTarget;
+impl CachedPrivateSlot for DispatchTarget {
+    const NAME: &'static str = "__moliEventTargetDispatchTarget";
+}
+
 const WRAPPERS: &str = "__moliSharedEventTargetWrappers";
-const DISPATCH_TARGET: &str = "__moliEventTargetDispatchTarget";
 const HANDLERS: [(&str, &str); 5] = [
     ("onnavigate", "navigate"),
     ("onnavigatesuccess", "navigatesuccess"),
@@ -47,12 +56,11 @@ pub(crate) fn resolve_event_target<'s>(
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<ResolvedEventTarget<'s>> {
     let handler_owner = native_target(scope, receiver)?;
-    let owner = get_private_object(scope, handler_owner, OWNER);
+    let owner = ListenerOwner::get_object(scope, handler_owner);
     Some(ResolvedEventTarget {
         listener_owner: owner.unwrap_or(handler_owner),
         handler_owner,
-        dispatch_target: get_private_object(scope, handler_owner, DISPATCH_TARGET)
-            .unwrap_or(receiver),
+        dispatch_target: DispatchTarget::get_object(scope, handler_owner).unwrap_or(receiver),
         shared: owner.is_some(),
     })
 }
@@ -66,7 +74,7 @@ pub(crate) fn bind_dispatch_target<'s>(
     dispatch_target: v8::Local<'s, v8::Object>,
 ) {
     let target = native_target(scope, target).expect("native event target binding");
-    set_private_value(scope, target, DISPATCH_TARGET, dispatch_target.into());
+    DispatchTarget::set(scope, target, dispatch_target.into());
 }
 
 pub(super) fn is_shared_target<'s>(
@@ -93,10 +101,17 @@ pub(crate) fn bind_shared_target<'s>(
     owner: v8::Local<'s, v8::Object>,
 ) {
     let owner = shared_target_owner(scope, owner);
-    set_private_value(scope, wrapper, OWNER, owner.into());
+    ListenerOwner::set(scope, wrapper, owner.into());
     if native::entry(scope, wrapper).is_none()
-        && !crate::web_api_interfaces::AbortSignal::is_instance(scope, wrapper)
-        && !crate::web_api_interfaces::Animation::is_instance(scope, wrapper)
+        && moli_webapi_declare::WebApiInstance::resolve_any(
+            scope,
+            wrapper,
+            &[
+                crate::web_api_interfaces::AbortSignal::DESCRIPTOR,
+                crate::web_api_interfaces::Animation::DESCRIPTOR,
+            ],
+        )
+        .is_none()
     {
         let context = wrapper
             .get_creation_context(scope)

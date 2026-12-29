@@ -1,8 +1,6 @@
 use super::{
     context_bootstrap::CHILD_BROWSING_CONTEXT_HANDLE_SLOT as WINDOW_CHILD_CONTEXT_HANDLE_SLOT,
     context_bootstrap::ResolvedSimpleEventTarget,
-    context_bootstrap::event_initialized,
-    context_bootstrap::event_is_dispatching,
     context_bootstrap::event_is_mouse_event,
     context_bootstrap::increment_performance_event_count,
     context_bootstrap::mark_event_trusted,
@@ -11,13 +9,12 @@ use super::{
     context_bootstrap::window_scroll_position,
     document_runtime::{DocumentContentSecurityPolicyViolation, DomHandle, EventTargetHandle},
     native_bridge::{
-        ComputedStyleDescriptor, ComputedStylePseudoKey, ComputedStyleTargetKey, PageScriptHost,
-        PendingWindowMessage, PendingWindowMessageEndpoint, PendingWindowMessageSource,
-        RuntimeObservableContextToken, WindowExecutionContextOwner, WindowTaskTarget,
-        active_child_window_handle, active_lightweight_popup_id,
+        ComputedStyleDescriptor, ComputedStyleTargetKey, PageScriptHost, PendingWindowMessage,
+        PendingWindowMessageEndpoint, PendingWindowMessageSource, RuntimeObservableContextToken,
+        WindowExecutionContextOwner, WindowTaskTarget, active_child_window_handle,
+        active_lightweight_popup_id,
         element::{
-            ComputedStyleTargetContext, STYLE_DECLARATION_FORCED_EMPTY_COMPUTED_SLOT,
-            STYLE_DECLARATION_PSEUDO_ELEMENT_SLOT, STYLE_DECLARATION_READ_DOCUMENT_SLOT,
+            ComputedStyleTargetContext, STYLE_DECLARATION_READ_DOCUMENT_SLOT,
             cache_computed_style_target, clamp_scroll_position, computed_style_target_context,
             dispatched_click_activation_target, finish_legacy_activation_for_dispatched_click,
             observable_event_relative_position, perform_click_default_action_for_dispatched_event,
@@ -43,9 +40,13 @@ use crate::event_listener_args::{
 use crate::native_bridge::OwnerDispatchScope;
 use crate::native_bridge::animation::css::queue_animation_start_for_listener_target;
 use crate::web_api_interfaces;
+use moli_selector::GetComputedStylePseudoElement;
 use moli_webapi::events::{
-    construct_native_event, init::EventInit, kind::EventSubclassKind,
-    state::MOUSE_EVENT_RELATIVE_POSITION_SLOT, subclasses::event_subclass_kind,
+    construct_native_event,
+    init::EventInit,
+    kind::EventSubclassKind,
+    state::{EventState, MOUSE_EVENT_RELATIVE_POSITION_SLOT},
+    subclasses::event_subclass_kind,
 };
 pub(crate) use moli_webapi::idle_deadline::install_idle_deadline_template_bindings;
 use moli_webapi::window_values::options::{IdleRequestOptions, WindowPostMessageOptionsArgs};
@@ -245,7 +246,9 @@ fn default_passive_value(
         return false;
     }
     match target {
-        EventTargetHandle::Window | EventTargetHandle::ChildWindow(_) => true,
+        EventTargetHandle::Window
+        | EventTargetHandle::ChildWindow(_)
+        | EventTargetHandle::PopupWindow(_) => true,
         EventTargetHandle::Node(handle) => {
             let dom_host = host.dom_host();
             if dom_host
@@ -372,9 +375,9 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         return;
     };
 
-    let event = v8::Global::new(scope, event);
-    let event = v8::Local::new(scope, &event);
-    match event_initialized(scope, event) {
+    // The callback handle scope already keeps the wrapper and backing live.
+    let state = EventState::new(scope, event);
+    match state.initialized(scope) {
         Some(true) => {}
         Some(false) => {
             throw_dom_exception(
@@ -393,7 +396,7 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
             return;
         }
     }
-    if event_is_dispatching(scope, event) {
+    if state.flags(scope).dispatching() {
         throw_dom_exception(
             scope,
             "InvalidStateError",
@@ -403,15 +406,12 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         return;
     }
 
-    let event_type = event_type_string(scope, event);
+    let event_type = state.event_type(scope);
     if let Some(handle) = child_window_target {
+        state.set_trusted(scope, false);
         let event_type = event_type.as_deref().unwrap_or_default();
         host.dispatch_child_window_event(scope, handle, event_type, event);
-        rv.set_bool(!crate::context_bootstrap::event_bool_attribute(
-            scope,
-            event,
-            "defaultPrevented",
-        ));
+        rv.set_bool(!state.boolean(scope, "defaultPrevented"));
         return;
     }
     let Some(target) = target else {
@@ -426,6 +426,8 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         rv.set_bool(false);
         return;
     }
+    // Public redispatch never inherits the original native event's trust.
+    state.set_trusted(scope, false);
     let click_activation_target = if event_type.as_deref() == Some("click")
         && event_is_mouse_event(scope, event)
         && let EventTargetHandle::Node(handle) = target
@@ -433,15 +435,21 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         dispatched_click_activation_target(
             host,
             handle,
-            crate::context_bootstrap::event_bool_attribute(scope, event, "bubbles"),
-            crate::context_bootstrap::event_bool_attribute(scope, event, "composed"),
+            state.boolean(scope, "bubbles"),
+            state.boolean(scope, "composed"),
         )
     } else {
         None
     };
     let legacy_click_activation = click_activation_target
         .and_then(|handle| prepare_legacy_activation_for_dispatched_click(scope, host_ptr, handle));
-    match host.dispatch_public_event(scope, host_ptr, target, event) {
+    match host.dispatch_public_event_with_state(
+        scope,
+        host_ptr,
+        target,
+        state,
+        event_type.as_deref(),
+    ) {
         Ok(dispatch) => {
             let return_value = dispatch.dispatch_event_return_value();
             if let Some(event_type) = event_type.as_deref() {
@@ -1009,8 +1017,7 @@ pub(super) fn window_scroll_to_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    scroll_window_from_script(scope, &args, false);
-    rv.set_undefined();
+    scroll_window_from_script(scope, &args, &mut rv, false);
 }
 
 pub(super) fn window_scroll_by_callback<'s>(
@@ -1018,47 +1025,70 @@ pub(super) fn window_scroll_by_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    scroll_window_from_script(scope, &args, true);
-    rv.set_undefined();
+    scroll_window_from_script(scope, &args, &mut rv, true);
 }
 
 fn scroll_window_from_script<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
+    rv: &mut v8::ReturnValue<'_, v8::Value>,
     relative: bool,
 ) {
+    // Convert arguments in the function's realm. A getter can remove the
+    // frame or replace its Window before there is a viewport to scroll.
+    let receiver_context = args.this().get_creation_context(scope);
     let Some(coordinates) = crate::scroll_options::coordinates(scope, args) else {
         return;
     };
+    let Some(receiver_context) = receiver_context.filter(|&context| {
+        !crate::util::page_context_is_detached_document(context)
+            && args.this().get_creation_context(scope) == Some(context)
+    }) else {
+        return crate::scroll_options::set_completed_scroll_promise(scope, rv);
+    };
+    // Resolve offsets, bounds, scroll events and completion in the same Window.
+    let scope = &mut v8::ContextScope::new(scope, receiver_context);
+    match apply_script_scroll(scope, coordinates, relative) {
+        Ok(()) => crate::scroll_options::set_completed_scroll_promise(scope, rv),
+        Err(error) => {
+            let operation = if relative { "scrollBy" } else { "scrollTo" };
+            throw_scroll_layout_error(scope, operation, error);
+        }
+    }
+}
+
+fn apply_script_scroll(
+    scope: &mut v8::PinScope<'_, '_>,
+    coordinates: crate::scroll_options::ScrollCoordinates,
+    relative: bool,
+) -> Result<(), moli_layout::LayoutError> {
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        return;
+        return Ok(());
     };
     let runtime = unsafe { &*host_ptr };
     let (document, root) = window_scroll_target(scope, runtime);
     let global = scope.get_current_context().global(scope);
-    let resolve = || {
+    let mut resolve = || {
         let (left, top) = window_scroll_position(scope, global);
         coordinates.resolve(left, top, relative)
     };
     // Compare and publish the applied position so a request past an edge
     // can't schedule another scroll event at the same offset.
     let (x, y) = if runtime.layout_policy().uses_real_layout() {
-        let Some(root) = root else { return };
-        match clamp_scroll_position(runtime, root, resolve) {
-            Ok(Some(position)) => position,
-            Ok(None) => return,
-            Err(error) => {
-                let operation = if relative { "scrollBy" } else { "scrollTo" };
-                throw_scroll_layout_error(scope, operation, error);
-                return;
-            }
-        }
+        let Some(root) = root else {
+            return Ok(());
+        };
+        let Some(position) = clamp_scroll_position(runtime, root, resolve)? else {
+            return Ok(());
+        };
+        position
     } else {
         // Mock has no measured scroll range and stores synthetic offsets.
         let (x, y) = resolve();
         (x.max(0.0), y.max(0.0))
     };
     apply_window_scroll(scope, host_ptr, document, root, x, y);
+    Ok(())
 }
 
 fn window_scroll_target(
@@ -1121,11 +1151,11 @@ pub(crate) struct GetComputedStyleArgs<'s> {
 }
 
 impl GetComputedStyleArgs<'_> {
-    pub(crate) fn pseudo_argument(&self) -> ComputedStylePseudoArgument {
-        computed_style_pseudo_argument(self.pseudo_element.as_deref().map_or(
-            moli_selector::GetComputedStylePseudoElement::OriginatingElement,
+    pub(crate) fn pseudo_argument(&self) -> GetComputedStylePseudoElement {
+        self.pseudo_element.as_deref().map_or(
+            GetComputedStylePseudoElement::OriginatingElement,
             moli_selector::get_computed_style_pseudo_element,
-        ))
+        )
     }
 }
 
@@ -1178,7 +1208,7 @@ pub(crate) fn build_computed_style_object<'s>(
     host_ptr: *mut PageScriptHost,
     handle: DomHandle,
     child_window_handle: Option<DomHandle>,
-    pseudo_argument: ComputedStylePseudoArgument,
+    pseudo_argument: GetComputedStylePseudoElement,
 ) -> Option<v8::Local<'s, v8::Object>> {
     if let Some(child_window_handle) = child_window_handle {
         let _ = unsafe { &mut *host_ptr }
@@ -1196,16 +1226,16 @@ pub(crate) fn build_computed_style_object<'s>(
         ComputedStyleTargetContext::PopupDocument { document_handle } => Some(document_handle),
         _ => None,
     };
-    let ComputedStylePseudoArgument {
-        forced_empty,
-        pseudo_element,
-        pseudo_key,
-    } = pseudo_argument;
-    let forced_empty = forced_empty
-        || matches!(pseudo_key, ComputedStylePseudoKey::DetailsContent)
-            && !host_ref.dom_host().is_html_element_named(handle, "details");
+    let pseudo = match pseudo_argument {
+        GetComputedStylePseudoElement::PseudoElement(
+            style::selector_parser::PseudoElement::DetailsContent,
+        ) if !host_ref.dom_host().is_html_element_named(handle, "details") => {
+            GetComputedStylePseudoElement::EmptyStyle
+        }
+        pseudo => pseudo,
+    };
     let descriptor =
-        ComputedStyleDescriptor::new(pseudo_key, computed_style_target_key(target_context));
+        ComputedStyleDescriptor::new(pseudo, computed_style_target_key(target_context));
     let host = unsafe { &mut *host_ptr };
     if let Some(shadow_root) = host.dom_host().containing_shadow_root(handle)
         && let Some(root) = host
@@ -1222,17 +1252,6 @@ pub(crate) fn build_computed_style_object<'s>(
     let style = host
         .native_bridge_mut()
         .create_computed_style(scope, host_ptr, handle, descriptor)?;
-    // Each declaration is a fresh wrapper. Missing optional slots already
-    // represent the originating element, the default document and no override.
-    if forced_empty {
-        let empty = v8::Boolean::new(scope, true);
-        set_private_value(
-            scope,
-            style,
-            STYLE_DECLARATION_FORCED_EMPTY_COMPUTED_SLOT,
-            empty.into(),
-        );
-    }
     cache_computed_style_target(
         scope,
         host,
@@ -1250,17 +1269,6 @@ pub(crate) fn build_computed_style_object<'s>(
             document.into(),
         );
     }
-    if let Some(pseudo) = pseudo_element
-        .as_deref()
-        .and_then(|name| v8_string(scope, name))
-    {
-        set_private_value(
-            scope,
-            style,
-            STYLE_DECLARATION_PSEUDO_ELEMENT_SLOT,
-            pseudo.into(),
-        );
-    }
     Some(style)
 }
 
@@ -1275,62 +1283,6 @@ fn computed_style_target_key(target_context: ComputedStyleTargetContext) -> Comp
         ComputedStyleTargetContext::ActiveDocument
         | ComputedStyleTargetContext::EmptyForDetached => ComputedStyleTargetKey::Dynamic,
     }
-}
-
-pub(crate) struct ComputedStylePseudoArgument {
-    pub(crate) forced_empty: bool,
-    pub(crate) pseudo_element: Option<String>,
-    pub(crate) pseudo_key: ComputedStylePseudoKey,
-}
-
-impl ComputedStylePseudoArgument {
-    pub(crate) fn originating_element() -> Self {
-        Self {
-            forced_empty: false,
-            pseudo_element: None,
-            pseudo_key: ComputedStylePseudoKey::Originating,
-        }
-    }
-}
-
-fn computed_style_pseudo_argument(
-    pseudo_element: moli_selector::GetComputedStylePseudoElement,
-) -> ComputedStylePseudoArgument {
-    match pseudo_element {
-        moli_selector::GetComputedStylePseudoElement::OriginatingElement => {
-            ComputedStylePseudoArgument {
-                forced_empty: false,
-                pseudo_element: None,
-                pseudo_key: ComputedStylePseudoKey::Originating,
-            }
-        }
-        moli_selector::GetComputedStylePseudoElement::EmptyStyle => ComputedStylePseudoArgument {
-            forced_empty: true,
-            pseudo_element: None,
-            pseudo_key: ComputedStylePseudoKey::ForcedEmpty,
-        },
-        moli_selector::GetComputedStylePseudoElement::PseudoElement(pseudo_element)
-            if computed_style_pseudo_element_supported_by_stylo(&pseudo_element) =>
-        {
-            ComputedStylePseudoArgument {
-                forced_empty: false,
-                pseudo_key: ComputedStylePseudoKey::from_stylo_pseudo(&pseudo_element)
-                    .unwrap_or(ComputedStylePseudoKey::ForcedEmpty),
-                pseudo_element: Some(pseudo_element),
-            }
-        }
-        moli_selector::GetComputedStylePseudoElement::PseudoElement(_) => {
-            ComputedStylePseudoArgument {
-                forced_empty: true,
-                pseudo_element: None,
-                pseudo_key: ComputedStylePseudoKey::ForcedEmpty,
-            }
-        }
-    }
-}
-
-fn computed_style_pseudo_element_supported_by_stylo(pseudo_element: &str) -> bool {
-    ComputedStylePseudoKey::from_stylo_pseudo(pseudo_element).is_some()
 }
 
 #[derive(Clone, Copy)]

@@ -9,6 +9,7 @@ mod subgrid;
 mod svg_contents;
 #[cfg(feature = "devtools")]
 mod svg_queries;
+mod text_fields;
 mod viewport_reuse;
 
 fn realtime_vm(markup: &str) -> StandaloneScriptVmHarness {
@@ -882,6 +883,43 @@ fn realtime_hit_testing_follows_pointer_events_and_visibility_changes() {
         assert_eq!(vm.eval(hit).unwrap(), "false", "{declaration}");
         vm.eval("target.removeAttribute('style')").unwrap();
         assert_eq!(vm.eval(hit).unwrap(), "true", "{declaration}");
+    }
+}
+
+#[test]
+fn z_index_orders_only_the_boxes_it_applies_to() {
+    for (case, container, first, second, expected) in [
+        ("no z-index", "", "", "", "second"),
+        ("static box above", "", "z-index: 1", "", "second"),
+        ("static box below", "", "", "z-index: -1", "second"),
+        (
+            "positioned box",
+            "",
+            "z-index: 1; position: relative",
+            "",
+            "first",
+        ),
+        ("flex item", "display: flex", "z-index: 1", "", "first"),
+        ("grid item", "display: grid", "z-index: 1", "", "first"),
+    ] {
+        let mut vm = realtime_vm(&format!(
+            r#"<!doctype html><style>
+                 body {{ margin: 0 }}
+                 #container {{ flex-direction: column; {container} }}
+                 #container > div {{ height: 50px; opacity: 0.9 }}
+                 #second {{ margin-top: -50px }}
+               </style>
+               <div id="container">
+                 <div id="first" style="{first}"></div>
+                 <div id="second" style="{second}"></div>
+               </div>"#
+        ));
+
+        assert_eq!(
+            vm.eval("document.elementFromPoint(20, 20).id").unwrap(),
+            expected,
+            "{case}"
+        );
     }
 }
 

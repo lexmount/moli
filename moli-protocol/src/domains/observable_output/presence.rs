@@ -4,7 +4,6 @@ use moli_core::page::{RendererPageDiagnosticsSnapshot, RendererRuntimeObservable
 
 #[cfg(test)]
 use super::ObservableOutputProjectionStep;
-use super::ObservableSourceIdentity;
 use super::output_queue::{
     ObservablePreparedOutputs, ObservableSessionAuditsPreparedRange, TargetObservableOutputQueue,
 };
@@ -87,15 +86,14 @@ pub(in crate::domains) fn runtime_console_message_prepared_outputs(
     owner: &CommandOwnerScope,
 ) -> ObservablePreparedOutputs {
     let mut prepared = ObservablePreparedOutputs::default();
-    let Some(source) = runtime_console_source_tail_for_owner(conn, message, owner) else {
+    if !admit_runtime_console_message(conn, message, owner) {
         return prepared;
-    };
+    }
+
     push_runtime_observable_tail_prepared_outputs(
         &mut prepared,
         conn,
-        &source,
         owner,
-        true,
         RuntimeObservableAudience::SourceSession,
     );
     prepared
@@ -108,17 +106,14 @@ pub(in crate::domains) fn runtime_lifecycle_error_prepared_outputs(
     owner: &CommandOwnerScope,
 ) -> ObservablePreparedOutputs {
     let mut prepared = ObservablePreparedOutputs::default();
-    let Some(source) =
-        runtime_lifecycle_error_source_tail_for_owner(conn, text, execution_context_id, owner)
-    else {
+    if !admit_runtime_lifecycle_error(conn, text, execution_context_id, owner) {
         return prepared;
-    };
+    }
+
     push_runtime_observable_tail_prepared_outputs(
         &mut prepared,
         conn,
-        &source,
         owner,
-        true,
         RuntimeObservableAudience::EnabledTargetAttachments,
     );
     prepared
@@ -207,16 +202,14 @@ fn push_runtime_observable_source_prepared_outputs(
     session_id: Option<&str>,
 ) {
     let owner = CommandOwnerScope::capture(conn, session_id);
-    let Some(source) = runtime_observable_source_tail_for_session_owner(conn, source, session_id)
-    else {
+    if !sync_runtime_observable_source_for_session_owner(conn, source, session_id) {
         return;
-    };
+    }
+
     push_runtime_observable_tail_prepared_outputs(
         prepared,
         conn,
-        &source,
         &owner,
-        false,
         RuntimeObservableAudience::SourceSession,
     );
 }
@@ -224,26 +217,40 @@ fn push_runtime_observable_source_prepared_outputs(
 fn push_runtime_observable_tail_prepared_outputs(
     prepared: &mut ObservablePreparedOutputs,
     conn: &CdpConnection,
-    source: &super::TargetRuntimeObservableSourceOutput,
     owner: &CommandOwnerScope,
-    deliver_log_to_enabled_sessions: bool,
     runtime_audience: RuntimeObservableAudience,
 ) {
     let Some(target) = conn.target_host_for_owner(owner) else {
         return;
     };
+    let Some(slot) = conn.runtime_session_owner_slot_for_owner(owner) else {
+        return;
+    };
     let document = &target.document;
-    let include_console_api_messages = !renderer_agent_owns_page_console_api_events(conn, owner);
-
-    push_console_log_source_prepared_outputs(
-        prepared,
-        conn,
-        source,
-        owner,
-        document,
-        include_console_api_messages,
-        deliver_log_to_enabled_sessions,
-    );
+    let Some(queue) = TargetObservableOutputQueue::from_runtime_slot(slot) else {
+        return;
+    };
+    let Some(source) = queue.source else {
+        return;
+    };
+    if conn
+        .target_devtools_session_state_for_owner(owner)
+        .is_some_and(|state| state.console_output_session_state.console_enabled)
+        && let Some(range) = queue.console_range(
+            document,
+            !renderer_agent_owns_page_console_api_events(conn, owner),
+        )
+    {
+        prepared.push_console(range);
+    }
+    // The Log agent receives lifecycle errors and network failures. Console
+    // API messages are delivered by the inspector and never wake Log agents.
+    if matches!(
+        runtime_audience,
+        RuntimeObservableAudience::EnabledTargetAttachments
+    ) {
+        push_log_prepared_outputs_for_enabled_sessions(prepared, conn, &queue, document, owner);
+    }
 
     let attachments = match runtime_audience {
         RuntimeObservableAudience::SourceSession => conn
@@ -274,51 +281,6 @@ fn push_runtime_observable_tail_prepared_outputs(
             prepared.push_runtime_observable_items(attachment, items);
         }
     }
-}
-
-fn push_console_log_source_prepared_outputs(
-    prepared: &mut ObservablePreparedOutputs,
-    conn: &CdpConnection,
-    source: &super::TargetRuntimeObservableSourceOutput,
-    owner: &CommandOwnerScope,
-    document: &crate::conn::TargetDocumentState,
-    include_console_api_messages: bool,
-    deliver_log_to_enabled_sessions: bool,
-) {
-    let queue = TargetObservableOutputQueue::from_runtime_source_output_ref(Some(source));
-    if let Some(devtools_session_state) = conn.target_devtools_session_state_for_owner(owner) {
-        prepared.extend(
-            queue.console_log_backlog_ranges(
-                source.url(),
-                source.identity(),
-                devtools_session_state
-                    .console_output_session_state
-                    .console_enabled,
-                false,
-                include_console_api_messages,
-                document,
-                &devtools_session_state.console_output_session_state,
-                owner.session_id(),
-            ),
-        );
-    }
-
-    // The cfg(test) snapshot synchronizer above may update replay storage, but
-    // it is deliberately not a second live-event producer. Only the concrete
-    // renderer record which introduced the fact may fan it out to Log agents.
-    if !deliver_log_to_enabled_sessions {
-        return;
-    }
-
-    push_log_prepared_outputs_for_enabled_sessions(
-        prepared,
-        conn,
-        &queue,
-        source.url(),
-        source.identity(),
-        document,
-        owner,
-    );
 }
 
 fn renderer_agent_owns_page_console_api_events(
@@ -370,42 +332,58 @@ fn renderer_runtime_agent_owns_page_console_api_events(
 }
 
 #[cfg(test)]
-fn runtime_observable_source_tail_for_session_owner(
+fn sync_runtime_observable_source_for_session_owner(
     conn: &mut CdpConnection,
     source: &RendererRuntimeObservableSourceSummary,
     session_id: Option<&str>,
-) -> Option<super::TargetRuntimeObservableSourceOutput> {
+) -> bool {
     let owner = CommandOwnerScope::capture(conn, session_id);
-    let url = conn
-        .runtime_session_owner_document_url_for_owner(&owner)?
-        .to_owned();
-    let runtime_slot = conn.runtime_session_owner_slot_mut(session_id)?;
-    runtime_slot.sync_observable_output_source_from_renderer_runtime_source(url, source)
+    let Some(url) = conn
+        .runtime_session_owner_document_url_for_owner(&owner)
+        .map(str::to_owned)
+    else {
+        return false;
+    };
+    conn.runtime_session_owner_slot_mut(session_id)
+        .and_then(|slot| {
+            slot.sync_observable_output_source_from_renderer_runtime_source(url, source)
+        })
+        .is_some()
 }
 
-fn runtime_console_source_tail_for_owner(
+fn admit_runtime_console_message(
     conn: &mut CdpConnection,
     message: RuntimeConsoleMessageSnapshot,
     owner: &CommandOwnerScope,
-) -> Option<super::TargetRuntimeObservableSourceOutput> {
-    let url = conn
-        .runtime_session_owner_document_url_for_owner(owner)?
-        .to_owned();
-    let runtime_slot = conn.runtime_session_owner_slot_mut_for_owner(owner)?;
-    runtime_slot.append_renderer_runtime_console_message(url, message)
+) -> bool {
+    let Some(url) = conn
+        .runtime_session_owner_document_url_for_owner(owner)
+        .map(str::to_owned)
+    else {
+        return false;
+    };
+    conn.runtime_session_owner_slot_mut_for_owner(owner)
+        .and_then(|slot| slot.append_renderer_runtime_console_message(url, message))
+        .is_some()
 }
 
-fn runtime_lifecycle_error_source_tail_for_owner(
+fn admit_runtime_lifecycle_error(
     conn: &mut CdpConnection,
     text: String,
     execution_context_id: Option<i64>,
     owner: &CommandOwnerScope,
-) -> Option<super::TargetRuntimeObservableSourceOutput> {
-    let url = conn
-        .runtime_session_owner_document_url_for_owner(owner)?
-        .to_owned();
-    let runtime_slot = conn.runtime_session_owner_slot_mut_for_owner(owner)?;
-    runtime_slot.append_renderer_runtime_lifecycle_error(url, text, execution_context_id)
+) -> bool {
+    let Some(url) = conn
+        .runtime_session_owner_document_url_for_owner(owner)
+        .map(str::to_owned)
+    else {
+        return false;
+    };
+    conn.runtime_session_owner_slot_mut_for_owner(owner)
+        .and_then(|slot| {
+            slot.append_renderer_runtime_lifecycle_error(url, text, execution_context_id)
+        })
+        .is_some()
 }
 
 #[cfg(test)]
@@ -428,8 +406,8 @@ pub(in crate::domains) fn observable_backlog_prepared_outputs_for_session_owner(
 }
 
 /// Freezes the Log-domain fan-out caused by the renderer Network fact that was
-/// just ingested. Late `Log.enable` replay uses `TargetLogReplaySnapshot`
-/// instead and never calls this live projection entry point.
+/// just ingested. Late `Log.enable` replay only prepares the
+/// range for the newly enabled session.
 pub(in crate::domains) fn live_log_prepared_outputs_for_renderer_network_fact(
     conn: &CdpConnection,
     owner: &CommandOwnerScope,
@@ -441,25 +419,11 @@ pub(in crate::domains) fn live_log_prepared_outputs_for_renderer_network_fact(
     let Some(runtime_slot) = conn.runtime_session_owner_slot_for_owner(owner) else {
         return ObservablePreparedOutputs::default();
     };
-    let Some(url) = conn.runtime_session_owner_document_url_for_owner(owner) else {
-        return ObservablePreparedOutputs::default();
-    };
-    let Some(queue) = TargetObservableOutputQueue::from_log_storage(runtime_slot) else {
-        return ObservablePreparedOutputs::default();
-    };
-    let Some(source) = runtime_slot.observable_source_identity() else {
+    let Some(queue) = TargetObservableOutputQueue::from_runtime_slot(runtime_slot) else {
         return ObservablePreparedOutputs::default();
     };
     let mut prepared = ObservablePreparedOutputs::default();
-    push_log_prepared_outputs_for_enabled_sessions(
-        &mut prepared,
-        conn,
-        &queue,
-        url,
-        source,
-        document,
-        owner,
-    );
+    push_log_prepared_outputs_for_enabled_sessions(&mut prepared, conn, &queue, document, owner);
     prepared
 }
 
@@ -474,55 +438,42 @@ fn observable_console_log_prepared_outputs_for_session_owner(
     let runtime_slot = conn.runtime_session_owner_slot(session_id)?;
     let owner = CommandOwnerScope::capture(conn, session_id);
     let url = conn.runtime_session_owner_document_url_for_owner(&owner)?;
-    let queue = super::output_queue::TargetObservableOutputQueue::from_runtime_slot(runtime_slot)?;
-    let source = runtime_slot.observable_source_identity()?;
-    let include_console_api_messages = !renderer_agent_owns_page_console_api_events(
-        conn,
-        &CommandOwnerScope::capture(conn, session_id),
+    let source = super::TargetRuntimeObservableSourceOutput::for_test(
+        runtime_slot.observable_source_identity()?,
+        url,
+        runtime_slot
+            .observable_output_queue_snapshot()?
+            .observable_output_items,
     );
+    let queue = TargetObservableOutputQueue::for_test(&source);
     let mut prepared = ObservablePreparedOutputs::default();
-
     if console_allowed
-        && let Some(devtools_session_state) =
-            conn.target_devtools_session_state_for_session(session_id)
+        && conn
+            .target_devtools_session_state_for_session(session_id)
+            .is_some_and(|state| state.console_output_session_state.console_enabled)
+        && let Some(range) = queue.console_range(
+            document,
+            !renderer_agent_owns_page_console_api_events(conn, &owner),
+        )
     {
-        prepared.extend(
-            queue.console_log_backlog_ranges(
-                url,
-                source,
-                devtools_session_state
-                    .console_output_session_state
-                    .console_enabled,
-                false,
-                include_console_api_messages,
-                document,
-                &devtools_session_state.console_output_session_state,
-                session_id,
-            ),
-        );
+        prepared.push_console(range);
     }
-
     if log_allowed {
         push_log_prepared_outputs_for_enabled_sessions(
             &mut prepared,
             conn,
             &queue,
-            url,
-            source,
             document,
             &owner,
         );
     }
-
     Some(prepared)
 }
 
 fn push_log_prepared_outputs_for_enabled_sessions(
     prepared: &mut ObservablePreparedOutputs,
     conn: &CdpConnection,
-    queue: &TargetObservableOutputQueue,
-    url: &str,
-    source: ObservableSourceIdentity,
+    queue: &TargetObservableOutputQueue<'_>,
     document: &crate::conn::TargetDocumentState,
     owner: &CommandOwnerScope,
 ) {
@@ -540,19 +491,14 @@ fn push_log_prepared_outputs_for_enabled_sessions(
         else {
             continue;
         };
-        if !devtools_session_state.page_session_state.log_enabled {
-            continue;
+        if devtools_session_state.page_session_state.log_enabled
+            && let Some(range) = queue.log_range(
+                document,
+                &devtools_session_state.console_output_session_state,
+            )
+        {
+            prepared.push_log(event_session_id, range);
         }
-        prepared.extend(queue.console_log_backlog_ranges(
-            url,
-            source,
-            false,
-            true,
-            true,
-            document,
-            &devtools_session_state.console_output_session_state,
-            event_session_id,
-        ));
     }
 }
 
@@ -564,7 +510,6 @@ mod tests {
     };
 
     use crate::conn::{BrowserContext, CommandOwnerScope};
-    use crate::domains::observable_output::output_queue::TargetObservableOutputQueue;
     use crate::testing::TestContext;
 
     use super::{
@@ -793,20 +738,12 @@ mod tests {
             "console-only backlog should not carry a prepared Log drain range"
         );
 
-        let (console_message_count, lifecycle_error_count) = {
-            let queue = ctx.with_fixture(|conn| {
-                let runtime_slot = {
-                    conn.browser_context
-                        .as_ref()
-                        .map(|bc| &bc.active_page_target().runtime_slot)
-                        .expect("browser context should be loaded")
-                };
-
-                TargetObservableOutputQueue::from_runtime_slot(runtime_slot)
-                    .expect("queue should load")
-            });
-            (queue.console_message_count(), queue.lifecycle_error_count())
-        };
+        let (console_message_count, lifecycle_error_count) = ctx.with_fixture(|conn| {
+            conn.runtime_session_owner_slot(None)
+                .unwrap()
+                .observable_output_cursor_end()
+                .unwrap()
+        });
         assert_eq!(
             console_message_count, 1,
             "observable backlog queue should capture the renderer console output count"

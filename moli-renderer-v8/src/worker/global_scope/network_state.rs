@@ -131,6 +131,7 @@ pub(super) fn merge_worker_request_headers(
 pub(in crate::worker) struct WorkerWebSocketState {
     pub(in crate::worker) wrapper: v8::Global<v8::Object>,
     pub(in crate::worker) connection: WebSocketConnectionHandle,
+    pub(in crate::worker) cookie_context: moli_cookie_jar::NetworkCookieRequestContext,
     pub(in crate::worker) document_url: Url,
     pub(in crate::worker) url: Url,
     pub(in crate::worker) load: Option<ResourceLoadLease>,

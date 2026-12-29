@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    animation_model::{Easing, KeyframeDeclarations, KeyframeTrackBuilder},
+    animation_model::{Easing, KeyframeDeclarations, KeyframeProperty, KeyframeTrackBuilder},
     webidl,
 };
 
@@ -34,7 +34,9 @@ pub(super) fn keyframes<'s>(
             let (runtime, node) = node_runtime_and_handle_from_object(scope, target).ok()?;
             let runtime = unsafe { &*runtime };
             let document = runtime.dom_host().owner_document_handle(node)?;
-            Some(runtime.document_base_url_for_handle(document))
+            Some(style::stylesheets::UrlExtraData::from(
+                runtime.document_base_url_for_handle(document),
+            ))
         });
     let mut result = KeyframeTrackBuilder::default();
     if let Ok(array) = v8::Local::<v8::Array>::try_from(object) {
@@ -85,7 +87,7 @@ pub(super) fn keyframes<'s>(
                 if matches!(property.as_str(), "offset" | "easing" | "composite") {
                     continue;
                 }
-                let property = moli_css_parse::canonical_style_property_identifier(&property);
+                let property = KeyframeProperty::from(property.as_str());
                 let text = frame
                     .get(scope, key)?
                     .to_string(scope)?
@@ -167,7 +169,7 @@ pub(super) fn keyframes<'s>(
             if matches!(property.as_str(), "offset" | "easing" | "composite") {
                 continue;
             }
-            let property = moli_css_parse::canonical_style_property_identifier(&property);
+            let property = KeyframeProperty::from(property.as_str());
             let values = object.get(scope, key)?;
             if let Ok(values) = v8::Local::<v8::Array>::try_from(values) {
                 let count = values.length();

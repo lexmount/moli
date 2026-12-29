@@ -1285,7 +1285,7 @@ impl TargetRuntimeSlot {
 
     pub(crate) fn observable_output_latest_source_tail(
         &self,
-    ) -> Option<TargetRuntimeObservableSourceOutput> {
+    ) -> Option<&TargetRuntimeObservableSourceOutput> {
         self.observable_queue
             .source_tail_for_identity(self.observable_source_identity()?)
     }
@@ -1338,10 +1338,12 @@ impl TargetRuntimeSlot {
         &mut self,
         url: String,
         message: moli_core::page::RuntimeConsoleMessageSnapshot,
-    ) -> Option<TargetRuntimeObservableSourceOutput> {
+    ) -> Option<&TargetRuntimeObservableSourceOutput> {
         let identity = self.observable_source_identity()?;
-        self.observable_queue
-            .append_renderer_console_message(url, identity, message)
+        Some(
+            self.observable_queue
+                .append_renderer_console_message(url, identity, message),
+        )
     }
 
     pub(crate) fn append_renderer_runtime_lifecycle_error(
@@ -1349,30 +1351,24 @@ impl TargetRuntimeSlot {
         url: String,
         text: String,
         execution_context_id: Option<i64>,
-    ) -> Option<TargetRuntimeObservableSourceOutput> {
+    ) -> Option<&TargetRuntimeObservableSourceOutput> {
         let identity = self.observable_source_identity()?;
-        self.observable_queue.append_renderer_lifecycle_error(
+        Some(self.observable_queue.append_renderer_lifecycle_error(
             url,
             identity,
             text,
             execution_context_id,
-        )
+        ))
     }
 
     pub(crate) fn ingest_owner_page_observable_output_updates(&mut self) -> bool {
-        let Some(page) = self.page_slot.loaded_page_mut() else {
+        let Some(page) = self.page_slot.loaded_page() else {
             self.observable_queue.reset_output_queue();
             return false;
         };
-        Self::ingest_page_observable_output_update(&mut self.observable_queue, page);
+        self.observable_queue
+            .ingest_page_report(page.script_execution());
         true
-    }
-
-    fn ingest_page_observable_output_update(
-        observable_queue: &mut TargetRuntimeObservableQueueState,
-        page: &mut Page,
-    ) {
-        observable_queue.ingest_page_output_update(page.take_observable_output_update());
     }
 
     pub(crate) fn primary_network_events_enabled(&self) -> bool {

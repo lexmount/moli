@@ -1,4 +1,5 @@
 use super::*;
+use crate::context_bootstrap::indexed_db::SchemaHandleId;
 
 mod database;
 mod index;

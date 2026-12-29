@@ -79,8 +79,9 @@ pub(in crate::native_bridge::document) fn new_detached_object_with_prototype<'s>
     to_string_tag: Option<&'static str>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let prototype = prototype.get(scope)?;
-    let object = DetachedObjectWithPrototypeDeclaration::new(prototype, to_string_tag)
-        .bind(scope)
+    let object = moli_webapi_declare::web_api_object(scope);
+    DetachedObjectWithPrototypeDeclaration::new(prototype, to_string_tag)
+        .bind_into(scope, object)
         .ok()?;
     if let Some(interface) = to_string_tag {
         web_api_interfaces::initialize(scope, object, interface).ok()?;
@@ -93,8 +94,9 @@ pub(in crate::native_bridge::document) fn new_detached_node_object<'s>(
     interface: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let prototype = global_constructor_prototype(scope, interface)?;
-    let object = DetachedBridgePrototypeDeclaration::new(prototype)
-        .bind(scope)
+    let object = moli_webapi_declare::web_api_object(scope);
+    DetachedBridgePrototypeDeclaration::new(prototype)
+        .bind_into(scope, object)
         .ok()?;
     web_api_interfaces::initialize(scope, object, interface).ok()?;
     Some(object)

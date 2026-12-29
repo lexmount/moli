@@ -1,13 +1,13 @@
-use std::{cmp::Ordering, sync::LazyLock};
+use std::{borrow::Cow, cmp::Ordering, sync::LazyLock};
 
-use style::properties::{LonghandId, OwnedPropertyDeclarationId, PropertyId, ShorthandId};
+use style::properties::{
+    LonghandId, NonCustomPropertyId, OwnedPropertyDeclarationId, PropertyId, ShorthandId,
+};
 use style::stylesheets::{CssRuleType, CssRuleTypes};
 use style::values::computed::TransitionProperty;
 
-use crate::css_style::mask_compat_property_name;
-
 struct ComputedLonghandMetadata {
-    longhands: Box<[&'static str]>,
+    longhands: Box<[(&'static str, NonCustomPropertyId)]>,
     first_vendor_index: usize,
 }
 
@@ -18,13 +18,11 @@ impl ComputedLonghandMetadata {
         } else {
             0..self.first_vendor_index
         };
-        self.longhands[range].binary_search(&name).is_ok()
+        self.longhands[range]
+            .binary_search_by(|(key, _)| key.cmp(&name))
+            .is_ok()
     }
 }
-
-// Computed getPropertyValue() also accepts implemented compatibility
-// shorthands and aliases that are deliberately absent from indexed names.
-const COMPAT_COMPUTED_QUERY_PROPERTIES: &[&str] = &["animation-range", "mask"];
 
 static COMPUTED_LONGHAND_METADATA: LazyLock<ComputedLonghandMetadata> = LazyLock::new(|| {
     super::ensure_stylo_browser_compat_prefs();
@@ -34,24 +32,18 @@ static COMPUTED_LONGHAND_METADATA: LazyLock<ComputedLonghandMetadata> = LazyLock
     // longhand except direction and unicode-bidi.
     let mut longhands = ShorthandId::All
         .longhands()
+        .chain([LonghandId::Direction, LonghandId::UnicodeBidi])
         .map(LonghandId::cssom_name)
-        .filter(|name| stylo_property_is_enabled_for_style_rule(name))
+        // CSS Masking exposes mask-position as a longhand. Stylo stores a
+        // shorthand ID for it, so keep the ID of the public spelling.
+        .chain(["mask-position"])
+        .filter_map(|name| style_rule_property_id(name).map(|id| (name, id)))
         .collect::<Vec<_>>();
-    for id in [LonghandId::Direction, LonghandId::UnicodeBidi] {
-        if stylo_property_is_enabled_for_style_rule(id.name()) {
-            longhands.push(id.name());
-        }
-    }
-    // CSS Masking exposes mask-position as a longhand, while Stylo represents
-    // it as a shorthand over the prefixed position axes.
-    if stylo_property_is_enabled_for_style_rule("mask-position") {
-        longhands.push("mask-position");
-    }
-    longhands.sort_unstable_by(|left, right| canonical_property_order(left, right));
-    longhands.dedup();
+    longhands.sort_unstable_by(|left, right| canonical_property_order(left.0, right.0));
+    longhands.dedup_by_key(|property| property.0);
     let first_vendor_index = longhands
         .iter()
-        .position(|property| property.starts_with('-'))
+        .position(|(property, _)| property.starts_with('-'))
         .unwrap_or(longhands.len());
     ComputedLonghandMetadata {
         longhands: longhands.into_boxed_slice(),
@@ -67,30 +59,57 @@ fn canonical_property_order(left: &str, right: &str) -> Ordering {
     }
 }
 
+pub(crate) fn computed_longhands() -> &'static [(&'static str, NonCustomPropertyId)] {
+    &COMPUTED_LONGHAND_METADATA.longhands
+}
+
 pub(crate) fn computed_longhand_count() -> usize {
-    COMPUTED_LONGHAND_METADATA.longhands.len()
+    computed_longhands().len()
 }
 
 pub(crate) fn computed_longhand_name_at(index: usize) -> Option<&'static str> {
-    COMPUTED_LONGHAND_METADATA.longhands.get(index).copied()
+    computed_longhands().get(index).map(|&(name, _)| name)
 }
 
-pub(crate) fn is_enumerated_longhand(name: &str) -> bool {
-    COMPUTED_LONGHAND_METADATA.contains_name(name)
+/// A validated public spelling and the property resolved at the CSSOM or Typed OM boundary.
+pub(crate) struct StyleMapProperty {
+    pub name: Cow<'static, str>,
+    pub id: PropertyId,
 }
 
-pub(crate) fn computed_property_is_queryable(name: &str) -> bool {
-    is_enumerated_longhand(name)
-        || stylo_property_is_enabled_for_style_rule(name)
-        || mask_compat_property_name(name)
-        || COMPAT_COMPUTED_QUERY_PROPERTIES.contains(&name)
+impl StyleMapProperty {
+    pub(crate) fn computed(property: &str) -> Option<Self> {
+        super::ensure_stylo_browser_compat_prefs();
+        let (name, id) = moli_css_parse::parse_computed_style_property(property)?;
+        Self::for_style_rule(Cow::Owned(name), id)
+    }
+
+    pub(crate) fn typed(property: &str) -> Option<Self> {
+        super::ensure_stylo_browser_compat_prefs();
+        let (name, id) = moli_css_parse::resolve_style_map_property(property)?;
+        Self::for_style_rule(name, id)
+    }
+
+    fn for_style_rule(name: Cow<'static, str>, id: PropertyId) -> Option<Self> {
+        id.non_custom_id()
+            .is_none_or(allowed_in_style_rule)
+            .then_some(Self { name, id })
+    }
 }
 
-fn stylo_property_is_enabled_for_style_rule(name: &str) -> bool {
-    let Ok(PropertyId::NonCustom(id)) = PropertyId::parse_enabled_for_all_content(name) else {
-        return false;
-    };
+fn allowed_in_style_rule(id: NonCustomPropertyId) -> bool {
     id.allowed_in_rule(CssRuleTypes::from(CssRuleType::Style))
+}
+
+fn computed_property_is_queryable(name: &str) -> bool {
+    COMPUTED_LONGHAND_METADATA.contains_name(name) || style_rule_property_id(name).is_some()
+}
+
+fn style_rule_property_id(name: &str) -> Option<NonCustomPropertyId> {
+    let id = PropertyId::parse_enabled_for_all_content(name)
+        .ok()?
+        .non_custom_id()?;
+    allowed_in_style_rule(id).then_some(id)
 }
 
 static TRANSITION_ALL_LONGHANDS: LazyLock<Box<[LonghandId]>> = LazyLock::new(|| {
@@ -357,20 +376,27 @@ mod tests {
             "object-fit",
             "overflow-wrap",
             "white-space-collapse",
-            "zoom",
-        ] {
-            assert!(PropertyId::parse_enabled_for_all_content(name).is_ok());
-            assert!(computed_property_is_queryable(name));
-        }
-        for name in [
+            "mask",
             "-webkit-mask",
+            "-webkit-mask-box-image",
+            "-webkit-mask-box-image-source",
             "-webkit-mask-image",
+            "-webkit-mask-box-image-outset",
+            "-webkit-mask-box-image-slice",
+            "-webkit-mask-box-image-repeat",
+            "-webkit-mask-box-image-width",
+            "-webkit-mask-size",
+            "-webkit-mask-clip",
+            "-webkit-mask-origin",
+            "-webkit-mask-composite",
+            "-webkit-mask-position",
+            "-webkit-mask-repeat",
             "animation-range",
             "zoom",
         ] {
-            assert!(computed_property_is_queryable(name));
+            assert!(super::StyleMapProperty::computed(name).is_some(), "{name}");
         }
-        assert!(!computed_property_is_queryable("size"));
-        assert!(!computed_property_is_queryable("moli-not-a-property"));
+        assert!(super::StyleMapProperty::computed("size").is_none());
+        assert!(super::StyleMapProperty::computed("moli-not-a-property").is_none());
     }
 }

@@ -25,6 +25,137 @@ fn check_name(vm: &ScriptVm, id: &str, expected: &str) {
 }
 
 #[test]
+fn labelledby_follows_live_shadow_reference_targets() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.test/label-reference-target.html",
+        r#"<!doctype html>
+        <span id=first>First</span><div id=relay></div><span id=last>Last</span>
+        <button id=attribute aria-labelledby="first relay last">own</button>
+        <button id=explicit aria-labelledby=relay aria-label="Fallback">own</button>"#,
+    );
+    vm.eval(
+        r#"
+            (() => {
+              const relay = document.getElementById('relay');
+              const outer = relay.attachShadow({mode: 'closed', referenceTarget: 'inner'});
+              outer.innerHTML = '<span>Outside</span><div id="inner"></div>';
+              window.labelRoot = outer.getElementById('inner').attachShadow({
+                mode: 'open', referenceTarget: 'label'
+              });
+              labelRoot.innerHTML = '<span id="label">Name</span><span id="empty"></span>';
+            })()
+            "#,
+    )
+    .unwrap();
+    check_name(&vm, "attribute", "First Name Last");
+    check_name(&vm, "explicit", "Name");
+
+    vm.eval("labelRoot.referenceTarget = 'empty'").unwrap();
+    check_name(&vm, "explicit", "");
+    vm.eval("labelRoot.getElementById('empty').remove()")
+        .unwrap();
+    check_name(&vm, "attribute", "First Last");
+    check_name(&vm, "explicit", "Fallback");
+    vm.eval("labelRoot.referenceTarget = null").unwrap();
+    check_name(&vm, "explicit", "Name");
+}
+
+#[test]
+fn native_labels_follow_shadow_targets_in_shadow_including_tree_order() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.test/shadow-control-labels.html",
+        r#"<!doctype html>
+        <label id=first for=outer>A</label>
+        <div id=outer></div>
+        <label for=outer>F</label>
+        <label for=field>Outside</label>"#,
+    );
+    let reflected = vm
+        .eval(
+            r#"
+            (() => {
+              const host = document.getElementById('outer');
+              const root = host.attachShadow({mode: 'closed', referenceTarget: 'inner'});
+              root.innerHTML = '<label for="inner">B</label><div id="inner"></div><label for="inner">E</label>';
+              window.controls = root.getElementById('inner').attachShadow({
+                mode: 'open', referenceTarget: 'field'
+              });
+              controls.innerHTML = '<label for="field">C</label><input id="field"><label for="field">D</label><input id="other">';
+              window.fieldLabels = controls.getElementById('field').labels;
+              return [document.getElementById('first').control === host,
+                      Array.from(fieldLabels, label => label.textContent).join('')].join('|');
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(reflected, "true|ABCDEF");
+    check_name(&vm, "field", "A B C D E F");
+    check_name(&vm, "other", "");
+
+    vm.eval("controls.referenceTarget = 'other'").unwrap();
+    assert_eq!(vm.eval("fieldLabels.length").unwrap(), "2");
+    check_name(&vm, "field", "C D");
+    check_name(&vm, "other", "A B E F");
+    vm.eval("controls.referenceTarget = 'missing'").unwrap();
+    check_name(&vm, "other", "");
+}
+
+#[test]
+fn implicit_labels_follow_light_dom_children_of_shadow_hosts() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.test/implicit-slotted-label.html",
+        r#"<!doctype html>
+        <label id=caption>Choose<x-control id=host><input id=field></x-control><input id=next></label>"#,
+    );
+    vm.eval(
+        r#"
+        const root = document.getElementById('host').attachShadow({mode: 'open'});
+        root.innerHTML = '<input id="inner"><slot></slot>';
+        const label = document.getElementById('caption');
+        const field = document.getElementById('field');
+        const labels = field.labels;
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("label.control === field && labels[0] === label")
+            .unwrap(),
+        "true"
+    );
+    check_name(&vm, "inner", "");
+    check_name(&vm, "field", "Choose");
+    check_name(&vm, "next", "");
+
+    vm.eval("field.remove()").unwrap();
+    assert_eq!(vm.eval("labels.length").unwrap(), "0");
+    check_name(&vm, "next", "Choose");
+}
+
+#[test]
+fn implicit_labels_use_the_first_labelable_shadow_target() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.test/implicit-shadow-label.html",
+        r#"<!doctype html>
+        <label>Choose<input type=hidden><span><x-control id=host></x-control></span><input id=next></label>"#,
+    );
+    vm.eval(
+        r#"
+        window.controlRoot = document.getElementById('host').attachShadow({
+          mode: 'open', referenceTarget: 'choice'
+        });
+        controlRoot.innerHTML = '<input id="choice">';
+        "#,
+    )
+    .unwrap();
+    check_name(&vm, "choice", "Choose");
+    check_name(&vm, "next", "");
+
+    vm.eval("controlRoot.referenceTarget = null").unwrap();
+    check_name(&vm, "choice", "");
+    check_name(&vm, "next", "Choose");
+}
+
+#[test]
 fn generated_text_wraps_contents_without_implicit_spaces_or_overriding_labels() {
     let vm = new_parsed_test_vm(
         "https://example.test/ax-pseudo.html",

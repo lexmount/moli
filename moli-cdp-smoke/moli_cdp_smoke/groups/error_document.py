@@ -88,6 +88,12 @@ def _error_document_contracts() -> tuple[ErrorDocumentContract, ...]:
             _direct_failure_identity_and_order,
         ),
         ErrorDocumentContract(
+            "error_document_unsafe_port",
+            "A blocked port reports ERR_UNSAFE_PORT on Page.navigate and Network.loadingFailed and commits the requested URL as unreachable.",
+            identity_commands,
+            _unsafe_port,
+        ),
+        ErrorDocumentContract(
             "error_document_replaces_existing_realm",
             "A transport failure after a successful document retires the old loader, realm, and globals instead of exposing the old DOM or leaving Runtime without a document.",
             identity_commands,
@@ -176,6 +182,14 @@ async def _direct_failure_identity_and_order(state: SmokeState) -> dict[str, Any
             raise SmokeError("error Document reused the initial empty Document realm")
         if failure["loaderId"] == probe.initial_loader_id:
             raise SmokeError("error Document reused the initial empty Document loader")
+        return _compact_failure(failure)
+
+
+async def _unsafe_port(state: SmokeState) -> dict[str, Any]:
+    async with _new_probe(state) as probe:
+        failure = await _commit_error_document(
+            probe, "http://127.0.0.1:7/", expected_error="net::ERR_UNSAFE_PORT",
+        )
         return _compact_failure(failure)
 
 
@@ -308,6 +322,7 @@ async def _commit_error_document(
     probe: ErrorDocumentProbe,
     requested_url: str,
     *,
+    expected_error: str = "net::ERR_CONNECTION_RESET",
     expected_unreachable_url: str | None = None,
     expected_request_urls: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -318,11 +333,7 @@ async def _commit_error_document(
     error_text = navigation.get("errorText")
     if not isinstance(error_text, str) or not error_text:
         raise SmokeError(f"failed navigation did not return errorText: {navigation}")
-    assert_equal(
-        error_text,
-        "net::ERR_CONNECTION_RESET",
-        "failed navigation browser error text",
-    )
+    assert_equal(error_text, expected_error, "failed navigation browser error text")
     assert_equal(navigation.get("isDownload"), False, "failed navigation isDownload")
     loader_id = _required_string(navigation, "loaderId", "failed navigation loaderId")
     frame_id = _required_string(navigation, "frameId", "failed navigation frameId")
@@ -467,6 +478,7 @@ async def _commit_error_document(
     context = contexts[-1]
     return {
         "requestedUrl": requested_url,
+        "errorText": error_text,
         "unreachableUrl": expected_unreachable_url,
         "loaderId": loader_id,
         "contextId": context["id"],
@@ -681,6 +693,7 @@ def _reset_url(state: SmokeState, name: str) -> str:
 def _compact_failure(failure: dict[str, Any]) -> dict[str, Any]:
     return {
         "requestedUrl": failure["requestedUrl"],
+        "errorText": failure["errorText"],
         "unreachableUrl": failure["unreachableUrl"],
         "loaderId": failure["loaderId"],
         "contextId": failure["contextId"],

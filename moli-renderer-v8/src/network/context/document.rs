@@ -160,6 +160,10 @@ impl DocumentResourceLoader {
         }
     }
 
+    pub(crate) fn bind_object_url_access_key(&mut self, key: crate::blob::ObjectUrlAccessKey) {
+        self.request_client.bind_object_url_access_key(key);
+    }
+
     pub(crate) fn bind_resource_output(
         &self,
         mut network_output: crate::network::ResourceNetworkOutput,
@@ -305,18 +309,11 @@ impl DocumentResourceLoader {
     }
 
     pub(crate) fn with_replacement_transport(&self, transport: ResourceRequestClient) -> Self {
-        let mut request_client =
-            ResourceRequestClient::from_browser_resource_runtime_with_page_network_policy(
-                transport.browser_resource_runtime(),
-                self.request_client.page_network_policy(),
-            );
-        if let Some(browser_site_context) = self.request_client.shared_browser_site_context() {
-            request_client = request_client.with_shared_browser_site_context(browser_site_context);
-        }
-        Self {
-            request_client: request_client.with_document_authority(&self.authority),
-            authority: Arc::clone(&self.authority),
-        }
+        let mut loader = self.clone();
+        loader
+            .request_client
+            .replace_browser_resource_runtime(transport.browser_resource_runtime());
+        loader
     }
 
     pub(crate) fn begin_detach(&self) -> bool {

@@ -1,12 +1,112 @@
 use super::*;
 
 #[test]
+fn image_rendering_keywords_survive_typed_om_and_inheritance() {
+    let mut vm = new_parsed_test_vm(
+        "https://image-rendering.test/",
+        "<!doctype html><div><img></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const property = 'image-rendering';
+                const parent = document.querySelector('div');
+                const image = document.querySelector('img');
+                const declared = parent.attributeStyleMap;
+                const inherited = image.computedStyleMap();
+                for (const keyword of ['smooth', 'high-quality']) {
+                    if (!CSS.supports(property, keyword)) return 'unsupported ' + keyword;
+                    declared.set(property, new CSSKeywordValue(keyword));
+                    for (const value of [CSSStyleValue.parse(property, keyword),
+                                         declared.get(property), inherited.get(property)]) {
+                        if (!(value instanceof CSSKeywordValue) || value.value !== keyword)
+                            return 'keyword ' + keyword;
+                    }
+                    parent.style.imageRendering = keyword + ' crisp-edges';
+                    if (parent.style.imageRendering !== keyword ||
+                        getComputedStyle(image).imageRendering !== keyword)
+                        return 'serialization ' + keyword;
+                }
+                return 'ok';
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn css_style_property_maps_reify_builtin_font_palettes() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-font-palette.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm.eval(include_str!("css_typed_font_palette.js")).unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["cases"].as_array().map(Vec::len), Some(225));
+}
+
+#[test]
 fn css_style_declarations_commit_before_custom_element_reactions() {
     let mut vm = new_parsed_test_vm("https://css-style-reactions.test/", "<!doctype html><body>");
     assert_eq!(
         vm.eval(include_str!("css_style_reactions.js")).unwrap(),
         "true"
     );
+}
+
+#[test]
+fn css_style_property_maps_reify_single_grid_line_identifiers() {
+    let mut vm = new_parsed_test_vm("https://typed-grid-lines.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const keyword = (value, name) => value instanceof CSSKeywordValue && value.value === name;
+  const el = document.createElement("div");
+  document.body.append(el);
+  const inline = el.attributeStyleMap;
+  const computed = el.computedStyleMap();
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(".test {}");
+  const rule = sheet.cssRules[0].styleMap;
+  for (const property of ["grid-row-start", "grid-row-end", "grid-column-start", "grid-column-end"]) {
+    if (!keyword(computed.get(property), "auto")) return property + " initial";
+    for (const [source, name] of [["AUTO", "auto"], ["a\\75 to", "auto"],
+                                   ["TrackName", "TrackName"], ["My\\ line", "My line"]]) {
+      const parsed = CSSStyleValue.parseAll(property, source);
+      if (parsed.length !== 1 || !keyword(parsed[0], name))
+        return property + " parse " + source;
+      rule.set(property, new CSSKeywordValue(name));
+      if (!keyword(rule.get(property), name)) return property + " rule " + source;
+      inline.set(property, rule.get(property));
+      if (!keyword(inline.get(property), name) || !keyword(computed.get(property), name))
+        return property + " read " + source;
+    }
+    for (const css of ["2", "span 2", "3 TrackName", "span TrackName"]) {
+      const value = CSSStyleValue.parse(property, css);
+      inline.set(property, value);
+      if (value.constructor !== CSSStyleValue || inline.get(property).constructor !== CSSStyleValue ||
+          computed.get(property).constructor !== CSSStyleValue)
+        return property + " compound " + css;
+    }
+    const before = el.style.cssText;
+    let error;
+    try { inline.set(property, new CSSKeywordValue("span")); } catch (e) { error = e; }
+    if (!(error instanceof TypeError) || el.style.cssText !== before) return property + " invalid";
+    inline.set(property, "var(--line, auto)");
+    if (!(inline.get(property) instanceof CSSUnparsedValue) ||
+        !keyword(computed.get(property), "auto"))
+      return property + " var";
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("grid lines should expose auto and standalone names as identifiers");
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -38,6 +138,130 @@ fn css_style_property_maps_defer_percentage_ranges_until_computed_values() {
 }
 
 #[test]
+fn css_style_property_maps_use_destination_numeric_grammars() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-numeric-grammar.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.createElement("div");
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync("div {}");
+  const rule = sheet.cssRules[0];
+  const length = new CSSMathSum(CSS.px(7), CSS.percent(2));
+  const angle = new CSSMathSum(CSS.deg(5), CSS.turn(0.25));
+  const count = new CSSMathSum(1, 2);
+  const delay = new CSSMathSum(CSS.ms(5), CSS.s(1));
+  for (const [map, style] of [[el.attributeStyleMap, el.style], [rule.styleMap, rule.style]]) {
+    for (const [value, names] of [
+      [length, ["width", "stroke-width", "word-spacing", "background-size", "grid-template-columns"]],
+      [count, ["column-count", "line-height"]],
+      [angle, ["offset-rotate"]],
+      [delay, ["transition-duration"]],
+    ]) {
+      for (const name of names) {
+        map.set(name, value);
+        if (!map.get(name).equals(value)) throw new Error(name + " lost its operands");
+        const before = style.cssText;
+        let error;
+        try { map.set(name, value === delay ? length : delay); } catch (e) { error = e; }
+        if (!(error instanceof TypeError) || style.cssText !== before) throw new Error(name + " invalid write");
+      }
+    }
+    for (const [name, v] of [
+      ["font-weight", 0.99999999], ["font-weight", 1000.00001],
+      ["initial-letter", 0.99999999], ["animation-iteration-count", -2.5],
+    ]) {
+      map.set(name, new CSSMathSum(CSS.number(v)));
+      const result = map.get(name);
+      if (!(result instanceof CSSMathSum) || result.values[0].value !== v)
+        throw new Error(name + " collapsed an out-of-range sum to a literal");
+    }
+    const exact = 1.23456789123;
+    for (const [name, unit] of [
+      ["font-weight", CSS.number(500)], ["initial-letter", CSS.number(exact)],
+      ["animation-iteration-count", CSS.number(exact)],
+      ["-webkit-animation-iteration-count", CSS.number(exact)],
+      ["letter-spacing", CSS.px(exact)],
+    ]) {
+      map.set(name, new CSSMathSum(unit));
+      const result = map.get(name);
+      if (!(result instanceof CSSUnitValue) || result.unit !== unit.unit || result.value !== unit.value)
+        throw new Error(name + " lost the unit or precision of a single-term sum");
+    }
+    for (const n of [0, -0, 0]) {
+      map.set("grid-template-columns", CSS.fr(n));
+      if (!Object.is(map.get("grid-template-columns").value, n)) throw new Error("signed zero fraction");
+    }
+    const before = style.cssText;
+    for (const fraction of [CSS.fr(-1e-40), CSS.fr(-Number.MIN_VALUE), "-1e-46fr"]) {
+      let error;
+      try { map.set("grid-template-columns", fraction); } catch (e) { error = e; }
+      if (!(error instanceof TypeError) || style.cssText !== before) throw new Error("negative fraction");
+    }
+    map.set("transform", new CSSTransformValue([new CSSTranslate(length, CSS.px(0)), new CSSRotate(angle)]));
+    const transform = map.get("transform");
+    if (!transform[0].x.equals(length) || !transform[1].angle.equals(angle))
+      throw new Error("transform lost its operands");
+    if (CSS.supports("width", "calc()")) throw new Error("invalid text became valid");
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("numeric operands should preserve their structure across writes");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn css_style_property_maps_reject_math_for_opaque_values() {
+    let mut vm = new_parsed_test_vm("https://typed-math-writes.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.createElement("div");
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(".test {}");
+  const rule = sheet.cssRules[0];
+  const number = new CSSMathSum(2, 3);
+  const length = new CSSMathSum(CSS.px(2), CSS.em(1));
+  for (const [map, style] of [[el.attributeStyleMap, el.style], [rule.styleMap, rule.style]]) {
+    style.cssText = "color: red";
+    for (const [property, input] of [
+      ["grid-row-start", number], ["grid-row-end", number],
+      ["grid-column-start", number], ["grid-column-end", number],
+      ["aspect-ratio", number], ["object-position", length],
+    ]) {
+      map.set(property, String(input));
+      const opaque = map.get(property);
+      if (opaque.constructor !== CSSStyleValue)
+        return "expected opaque " + property;
+      map.set(property, opaque);
+      style.setProperty(property, "inherit", "important");
+      const before = style.cssText;
+      let error;
+      try { map.set(property, input); } catch (e) { error = e; }
+      if (!(error instanceof TypeError) || style.cssText !== before)
+        return JSON.stringify([property, "invalid write", before, style.cssText]);
+    }
+    map.set("width", length);
+    map.set("column-count", number);
+    if (!map.get("width").equals(length) || !map.get("column-count").equals(number))
+      return "numeric expression changed";
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("typed writes should require a numeric value for the whole property");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_style_property_maps_share_declarations_and_validate_native_types() {
     let mut vm = new_parsed_test_vm(
         "https://css-style-map.test/",
@@ -47,6 +271,20 @@ fn css_style_property_maps_share_declarations_and_validate_native_types() {
         vm.eval(include_str!("css_style_property_map.js")).unwrap(),
         "true"
     );
+}
+
+#[test]
+fn css_style_property_maps_reify_text_size_adjust_percentages() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-text-size-adjust.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm
+        .eval(include_str!("css_typed_text_size_adjust.js"))
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["cases"].as_array().map(Vec::len), Some(325));
 }
 
 #[test]
@@ -78,6 +316,18 @@ fn css_style_property_map_uses_the_backup_reaction_queue() {
 }
 
 #[test]
+fn css_style_property_maps_reify_numeric_column_count_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-column-count.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm.eval(include_str!("css_typed_column_count.js")).unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["cases"].as_array().map(Vec::len), Some(325));
+}
+
+#[test]
 fn css_style_property_maps_retain_precise_unit_inputs_until_replacement() {
     let mut vm = new_parsed_test_vm(
         "https://declared-units.test/",
@@ -87,4 +337,172 @@ fn css_style_property_maps_retain_precise_unit_inputs_until_replacement() {
         vm.eval(include_str!("css_declared_units.js")).unwrap(),
         "true"
     );
+}
+
+#[test]
+fn css_style_property_maps_reify_scoped_names_without_splitting_lists() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-scoped-names.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm.eval(include_str!("css_typed_scoped_names.js")).unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["cases"].as_array().map(Vec::len), Some(600));
+}
+
+#[test]
+fn typed_default_keywords_and_compound_values_retain_their_category() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-typed-default-keywords.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm
+        .eval(include_str!("css_typed_default_keywords.js"))
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]));
+    assert_eq!(result["checks"], 3788);
+}
+
+#[test]
+fn step_easings_distinguish_specified_keywords_from_computed_functions() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-typed-easings.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm.eval(include_str!("css_typed_easings.js")).unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]));
+    assert_eq!(result["checks"], 1047);
+}
+
+#[test]
+fn css_style_property_maps_reject_numeric_shorthand_writes_atomically() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-typed-shorthand-writes.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm
+        .eval(include_str!("css_typed_shorthand_writes.js"))
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]));
+    assert_eq!(result["checks"], 689);
+}
+
+#[test]
+fn font_variant_caps_round_trips_through_typed_and_computed_styles() {
+    let mut vm = new_parsed_test_vm(
+        "https://font-variant-caps.test/",
+        "<!doctype html><div><span></span></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const element = document.querySelector('div');
+                const property = 'font-variant-caps';
+                for (const value of ['normal', 'small-caps', 'all-small-caps', 'petite-caps',
+                                     'all-petite-caps', 'unicase', 'titling-caps']) {
+                    element.attributeStyleMap.set(property, new CSSKeywordValue(value));
+                    for (const map of [element.attributeStyleMap, element.computedStyleMap()]) {
+                        const keyword = map.get(property);
+                        if (!(keyword instanceof CSSKeywordValue) || keyword.value !== value)
+                            return 'typed value: ' + value;
+                    }
+                    if (getComputedStyle(element.firstElementChild).fontVariantCaps !== value)
+                        return 'inherited value: ' + value;
+                    element.style.cssText = '';
+                    element.style.fontVariant = value;
+                    if (element.style.fontVariantCaps !== value) return 'font-variant: ' + value;
+                    const validInFont = value === 'normal' || value === 'small-caps';
+                    if (CSS.supports('font', value + ' 16px serif') !== validInFont)
+                        return 'font: ' + value;
+                }
+                element.style.fontVariantCaps = 'normal unicase';
+                return element.style.fontVariantCaps;
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "titling-caps");
+}
+
+#[test]
+fn text_indent_preserves_keywords_when_copying_typed_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://text-indent.test/",
+        "<!doctype html><div></div><div style='font-size: 20px'></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const [source, target] = document.querySelectorAll('div');
+                const prop = 'text-indent';
+                for (const [input, specified, computed] of [
+                    ['each-line 2em', '2em each-line', '40px each-line'],
+                    ['hanging -15%', '-15% hanging', '-15% hanging'],
+                    ['each-line 1em HANGING', '1em hanging each-line', '20px hanging each-line'],
+                ]) {
+                    source.style.textIndent = input;
+                    const value = source.attributeStyleMap.get(prop);
+                    if (value?.constructor !== CSSStyleValue || String(value) !== specified)
+                        return input + ' read as ' + value;
+                    target.attributeStyleMap.set(prop, value);
+                    if (target.style.textIndent !== specified)
+                        return input + ' copied as ' + target.style.textIndent;
+                    const resolved = getComputedStyle(target).textIndent;
+                    if (resolved !== computed) return input + ' computed as ' + resolved;
+                }
+                for (const invalid of ['hanging', 'each-line 1px each-line', '1px hanging 2px']) {
+                    if (CSS.supports(prop, invalid)) return 'accepted ' + invalid;
+                }
+                target.attributeStyleMap.set(prop, CSS.px(3));
+                const simple = target.attributeStyleMap.get(prop);
+                return simple instanceof CSSUnitValue && simple.value === 3 && simple.unit === 'px'
+                    ? 'ok' : 'lost simple length';
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn css_style_property_maps_round_trip_grid_auto_flow_with_repeated_tracks() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-grid-shorthand.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const element = document.createElement("div");
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(".grid {}");
+  const rule = sheet.cssRules[0];
+  for (const [css, track, value] of [
+    ["repeat(3, 80px) / auto-flow", "grid-template-rows", "repeat(3, 80px)"],
+    ["auto-flow dense 10px / repeat(auto-fill, 2em)", "grid-template-columns", "repeat(auto-fill, 2em)"]
+  ]) {
+    element.style.grid = css;
+    const parsed = CSSStyleValue.parse("grid", css);
+    const entries = element.attributeStyleMap.getAll("grid");
+    if (parsed.constructor !== CSSStyleValue || String(parsed) !== css ||
+        entries.length !== 1 || entries[0].constructor !== CSSStyleValue || String(entries[0]) !== css)
+      return "read " + css;
+    rule.styleMap.set("grid", entries[0]);
+    if (rule.style.grid !== css || rule.style.getPropertyValue(track) !== value ||
+        String(rule.styleMap.get("grid")) !== css)
+      return "copy " + css;
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("grid should keep repeated tracks across inline and rule style maps");
+    assert_eq!(result, "ok");
 }

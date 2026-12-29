@@ -36,37 +36,19 @@ fn new_detached_document_object<'s>(
     let declaration = DetachedDocumentObjectDeclaration::new(prototype, to_string_tag);
     let document = if kind == "html" {
         let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
-        let document = unsafe { &mut *runtime_ptr }
+        unsafe { &mut *runtime_ptr }
             .native_bridge_mut()
             .node_wrapper_template(scope, "HTMLDocument")?
-            .new_instance(scope)?;
-        declaration.bind_into(scope, document).ok()?;
-        document
+            .new_instance(scope)?
     } else {
-        declaration.bind(scope).ok()?
+        moli_webapi_declare::web_api_object(scope)
     };
+    declaration.bind_into(scope, document).ok()?;
     web_api_interfaces::initialize(scope, document, detached_document_constructor_name(kind))
         .ok()?;
     crate::context_bootstrap::install_constructed_document_location_runtime_state(scope, document)
         .ok()?;
     Some(document)
-}
-
-fn create_native_detached_document_handle_with_url(
-    scope: &mut v8::PinScope<'_, '_>,
-    kind: &str,
-    url: Url,
-) -> Option<DomHandle> {
-    let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
-    let runtime = unsafe { &mut *runtime_ptr };
-    let source = runtime.current_realm_document_execution_context(scope);
-    let handle = if kind == "html" {
-        runtime.create_detached_html_document_with_url(url)
-    } else {
-        runtime.create_detached_xml_document_with_url(url)
-    };
-    runtime.set_inert_document_execution_context(handle, source);
-    Some(handle)
 }
 
 fn detached_document_url(parsed: &DomHost) -> Url {
@@ -83,6 +65,22 @@ fn new_detached_document_shell<'s>(
     content_type: &str,
     url: Url,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
+    let runtime = unsafe { &mut *runtime_ptr };
+    let handle = if kind == "html" {
+        runtime.create_detached_html_document_with_url(url)
+    } else {
+        runtime.create_detached_xml_document_with_url(url)
+    };
+    wrap_detached_document(scope, kind, content_type, handle)
+}
+
+fn wrap_detached_document<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    kind: &str,
+    content_type: &str,
+    handle: DomHandle,
+) -> Option<v8::Local<'s, v8::Object>> {
     let to_string_tag = if kind == "html" {
         Some("HTMLDocument")
     } else if kind == "plain" {
@@ -98,7 +96,10 @@ fn new_detached_document_shell<'s>(
         v8_string(scope, kind)?.into(),
     );
     define_detached_state(scope, document, state);
-    let handle = create_native_detached_document_handle_with_url(scope, kind, url)?;
+    let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
+    let runtime = unsafe { &mut *runtime_ptr };
+    let source = runtime.current_realm_document_execution_context(scope);
+    runtime.set_inert_document_execution_context(handle, source);
     define_detached_native_handle(scope, document, handle);
     set_detached_document_content_type(scope, document, content_type)?;
     install_detached_document_instance_properties(scope, document, kind);
@@ -146,53 +147,35 @@ pub(in crate::native_bridge::document) fn build_detached_document_clone_shell<'s
     Some(cloned)
 }
 
+const EAGER_DOCUMENT_WRAPPER_LIMIT: usize = 1_000;
+
 fn import_detached_document_children_from_host<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     document: v8::Local<'s, v8::Object>,
     parsed: &DomHost,
-) -> Option<()> {
-    import_detached_document_children_from_host_with_reaction_policy(scope, document, parsed, false)
-}
-
-fn import_detached_document_children_from_host_with_reaction_policy<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    document: v8::Local<'s, v8::Object>,
-    parsed: &DomHost,
-    append_to_current_reaction_queue: bool,
 ) -> Option<()> {
     let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
     let document_handle = detached_native_handle(scope, document)?;
     let children = parsed
         .child_handles(parsed.document_handle())
         .collect::<Vec<_>>();
-    let lazy_native_import = parsed.dom().len() > 1_000;
+    let lazy_native_import = parsed.dom().len() > EAGER_DOCUMENT_WRAPPER_LIMIT;
     for child in children {
         let imported = unsafe { &mut *runtime_ptr }
             .dom_host_mut()
             .import_foreign_node_with_shadow_roots(document_handle, parsed, child, true)?;
-        crate::native_bridge::element::queue_parser_details_toggle_events_in_subtree(
+        crate::native_bridge::element::queue_parser_details_toggle_events_in_subtrees(
             scope,
             runtime_ptr,
-            imported,
+            &[imported],
         );
-        let inserted = if append_to_current_reaction_queue {
-            unsafe { &mut *runtime_ptr }
-                .insert_detached_native_child_appending_to_current_reaction_queue(
-                    scope,
-                    runtime_ptr,
-                    document_handle,
-                    imported,
-                    None,
-                )
-        } else {
-            unsafe { &mut *runtime_ptr }.insert_detached_native_child(
-                scope,
-                runtime_ptr,
-                document_handle,
-                imported,
-                None,
-            )
-        };
+        let inserted = unsafe { &mut *runtime_ptr }.insert_detached_native_child(
+            scope,
+            runtime_ptr,
+            document_handle,
+            imported,
+            None,
+        );
         if !inserted {
             return None;
         }
@@ -205,12 +188,35 @@ fn import_detached_document_children_from_host_with_reaction_policy<'s>(
     Some(())
 }
 
-pub(crate) fn build_detached_document_object_from_dom_host<'s>(
+/// The parser owns construction until EOF. Only publish the document and
+/// initialize its wrappers and styles once all children have been closed.
+pub(crate) fn build_inert_document<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     kind: &str,
-    parsed: DomHost,
+    url: Url,
+    content_type: &str,
+    parse: impl FnOnce(&mut DomHost, DomHandle) -> Option<()>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    build_detached_document_object_from_dom_host_with_content_type(scope, kind, parsed, None, None)
+    let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
+    let metadata = if kind == "html" {
+        moli_dom::native::Document::new_html(url)
+    } else {
+        moli_dom::native::Document::new_xml(url)
+    };
+    let host = unsafe { &mut *runtime_ptr }.dom_host_mut();
+    let handle = host.parse_inert_document(metadata, parse)?;
+    let lazy = host.dom().len() - handle.index() > EAGER_DOCUMENT_WRAPPER_LIMIT;
+    let roots = host.child_handles(handle).collect::<Vec<_>>();
+    let document = wrap_detached_document(scope, kind, content_type, handle)?;
+    unsafe { &mut *runtime_ptr }.finish_inert_document_parse(scope, runtime_ptr, handle, &roots);
+    if !lazy {
+        for root in roots {
+            let object = detached_native_object_for_handle(scope, runtime_ptr, root)?;
+            adopt_attached_imported_node_as_detached(scope, document, object, document)?;
+        }
+    }
+    unsafe { &mut *runtime_ptr }.initialize_style_element_sources_for_document(handle);
+    Some(document)
 }
 
 pub(crate) fn build_detached_document_object_from_dom_host_with_content_type<'s>(

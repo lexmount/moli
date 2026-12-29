@@ -1,6 +1,35 @@
 use super::*;
 
 #[tokio::test(flavor = "current_thread")]
+async fn body_completion_keeps_private_bytes_until_the_networking_task() {
+    let loader = static_http_loader(std::iter::empty::<String>());
+    let mut vm =
+        new_page_task_executor_test_vm_with_loader("https://body-completion.test/", &loader);
+    vm.eval(r#"
+        globalThis.bodyResult = 'pending';
+        const message = '水'.repeat(32768);
+        const input = new TextEncoder().encode('\uFEFF' + JSON.stringify({ message }));
+        const text = new Response(input).text();
+        const json = new Response(input).json();
+        const empty = new Response(new Uint8Array()).text();
+        input.fill(0);
+        Promise.all([text, json, empty]).then(([value, parsed, blank]) => {
+            bodyResult = [value === JSON.stringify({ message }), parsed.message === message, blank === ''].join();
+        });
+    "#).unwrap();
+    assert_eq!(vm.eval("bodyResult").unwrap(), "pending");
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "bodyResult",
+        "true,true,true",
+        "queued Body byte snapshot",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn body_completion_uses_fetch_tasks_in_window() {
     run_body_completion_probe(None).await;
 }

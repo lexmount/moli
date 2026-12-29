@@ -243,6 +243,10 @@ def _artifact_paths_by_suite(summaries: list[dict[str, Any]]) -> dict[str, tuple
             "startup/cgroup/",
             "startup/image-size/",
         ),
+        "blood-bench": (
+            "blood-bench/summary.json", "blood-bench/inputs.json", "blood-bench/runs.csv",
+            "blood-bench/waves.csv", "blood-bench/paired.csv", "blood-bench/raw/",
+        ),
         "synthetic": ("synthetic/summary.json", "synthetic/runs.csv"),
         "synthetic-matrix": ("synthetic-matrix/summary.json", "synthetic-matrix/matrix.csv"),
         "synthetic-compare": ("synthetic-compare/summary.json", "synthetic-compare/runs.csv"),
@@ -466,12 +470,15 @@ def _json_script(payload: dict[str, Any]) -> str:
 
 def _chartjs_document(payload: dict[str, Any]) -> str:
     data = _json_script(payload)
+    chart_script = '<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.9/dist/chart.umd.min.js"></script>'
+    if [suite.get("suite") for suite in payload["summaries"]] == ["blood-bench"]:
+        chart_script = ""
     document = """<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Moli Benchmark Report</title>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.9/dist/chart.umd.min.js"></script>
+__CHART_SCRIPT__
 <style>
 :root {
   color-scheme: light;
@@ -707,6 +714,7 @@ h3 {
 }
 .target-meta {
   display: grid;
+  overflow-wrap: anywhere;
   gap: 6px;
   color: var(--muted);
   font-size: 12px;
@@ -728,6 +736,13 @@ canvas {
 .table-wrap {
   width: 100%;
   overflow-x: auto;
+}
+#bloodBenchResults table {
+  min-width: 940px;
+}
+#bloodBenchPairs table {
+  margin-top: 12px;
+  min-width: 480px;
 }
 table {
   width: 100%;
@@ -874,6 +889,14 @@ a:hover {
     <div id="publishBadge"></div>
   </section>
   <section class="grid kpis" id="kpis"></section>
+  <section id="blood-bench" class="panel" hidden>
+    <h2>blood-bench throughput</h2>
+    <p class="muted">Each process runs 80 waves of 4 jobs. Higher jobs/s is better.
+      Times are process medians in ms. WebGL runs after capture and does not affect throughput.</p>
+    <div class="table-wrap" id="bloodBenchResults"></div>
+    <div class="table-wrap" id="bloodBenchPairs"></div>
+    <p class="muted" id="bloodBenchNote"></p>
+  </section>
   <section id="findings" class="takeaway-grid">
     <div class="panel compact">
       <h2>Executive Summary</h2>
@@ -1155,6 +1178,44 @@ function renderKpis() {
   `).join('');
   document.getElementById('publishBadge').innerHTML = badge(readiness.status || 'investigation');
   document.getElementById('outputDir').textContent = report.output_dir || '';
+}
+function renderBloodBench() {
+  const bench = suiteMap().get('blood-bench');
+  if (!bench) return;
+  document.getElementById('blood-bench').hidden = false;
+  const format = value => value == null ? '—' : number(value);
+  const metrics = ['jobs_s', 'wave_p95_ms', 'books_ms', 'dom_ms', 'api_ms', 'click_ms', 'cycle_ms', 'capture_ms'];
+  const rows = Object.entries(bench.engines).map(([name, engine]) => `<tr>
+    <th>${htmlEscape(name)}</th><td>${engine.valid_runs} / ${bench.runs}</td>
+    ${metrics.map(key => `<td>${format(engine[key])}</td>`).join('')}
+    <td>${htmlEscape(engine.graphics.join(', '))}</td></tr>`);
+  document.getElementById('bloodBenchResults').innerHTML = table(
+    ['target', 'valid runs', 'jobs/s', 'wave P95', 'catalog', '12K DOM', 'API', 'click', 'cycle', 'capture', 'WebGL'], rows);
+  if (bench.comparisons.length) {
+    const pairs = bench.comparisons.map(p => `<tr>
+      <th>${htmlEscape(p.target)}</th><td>${htmlEscape(p.reference)}</td>
+      <td>${p.wins} / ${p.pairs}</td><td>${p.gain_pct == null ? '—' : number(p.gain_pct) + '%'}</td></tr>`);
+    document.getElementById('bloodBenchPairs').innerHTML = table(
+      ['target', 'reference', 'wins / valid pairs', 'median paired change'], pairs);
+  }
+  document.getElementById('bloodBenchNote').textContent =
+    `${bench.total_failures} failed launches and ${bench.excluded} load exclusions. See blood-bench/runs.csv for individual results.`;
+  if (report.summaries.length === 1) {
+    document.querySelector('h1').textContent = 'blood-bench';
+    document.querySelector('#overview p').textContent = 'Median throughput across fresh browser processes';
+    document.querySelector('a[href="#web-pages"]').hidden = true;
+    document.getElementById('kpis').innerHTML = Object.entries(bench.engines).map(([name, engine]) =>
+      `<div class="stat"><div class="stat-label">${htmlEscape(name)}</div>
+       <div class="stat-value">${format(engine.jobs_s)} jobs/s</div>
+       <div class="stat-note">${engine.valid_runs} / ${bench.runs} valid runs</div></div>`).join('');
+  }
+  if (!firstHorizontalSummary()) {
+    for (const id of ['findings', 'comparison', 'failureChart', 'comparisonTable']) {
+      document.getElementById(id).closest('section').style.display = 'none';
+    }
+    document.querySelector('a[href="#findings"]').hidden = true;
+    document.querySelector('a[href="#comparison"]').href = '#blood-bench';
+  }
 }
 function renderExecutive() {
   const readiness = report.publish_readiness || {};
@@ -1538,6 +1599,7 @@ function renderWebPageCharts() {
   });
 }
 renderKpis();
+renderBloodBench();
 renderExecutive();
 renderTargets();
 renderReadiness();
@@ -1552,7 +1614,7 @@ renderWebPageCharts();
 </body>
 </html>
 """
-    return document.replace("__REPORT_DATA__", data)
+    return document.replace("__CHART_SCRIPT__", chart_script).replace("__REPORT_DATA__", data)
 
 
 def _publish_readiness(readiness: dict[str, Any] | None) -> str:

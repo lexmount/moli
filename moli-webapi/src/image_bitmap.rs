@@ -6,6 +6,7 @@ use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 const IMAGE_BITMAP_WIDTH_SLOT: &str = "__moliImageBitmapWidth";
 const IMAGE_BITMAP_HEIGHT_SLOT: &str = "__moliImageBitmapHeight";
 const IMAGE_BITMAP_RGBA_SLOT: &str = "__moliImageBitmapRGBA";
+const IMAGE_BITMAP_ORIGIN_CLEAN_SLOT: &str = "__moliImageBitmapOriginClean";
 
 const IMAGE_BITMAP_DIMENSION_SLOTS: &[&str] = &[IMAGE_BITMAP_WIDTH_SLOT, IMAGE_BITMAP_HEIGHT_SLOT];
 
@@ -16,6 +17,8 @@ struct ImageBitmapObjectDeclaration {
     width: f64,
     #[webapi(slot = IMAGE_BITMAP_HEIGHT_SLOT)]
     height: f64,
+    #[webapi(slot = IMAGE_BITMAP_ORIGIN_CLEAN_SLOT)]
+    origin_clean: bool,
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
@@ -52,7 +55,7 @@ pub fn build_image_bitmap_object<'s>(
     width: u32,
     height: u32,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    ImageBitmapObjectDeclaration::new(width as f64, height as f64)
+    ImageBitmapObjectDeclaration::new(width as f64, height as f64, true)
         .bind(scope)
         .ok()
 }
@@ -64,13 +67,16 @@ pub fn build_image_bitmap_from_rgba<'s>(
     width: u32,
     height: u32,
     rgba: v8::Local<'s, v8::ArrayBuffer>,
+    origin_clean: bool,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let bitmap = build_image_bitmap_object(scope, width, height)?;
+    let bitmap = ImageBitmapObjectDeclaration::new(width as f64, height as f64, origin_clean)
+        .bind(scope)
+        .ok()?;
     set_private_value(scope, bitmap, IMAGE_BITMAP_RGBA_SLOT, rgba.into());
     Some(bitmap)
 }
 
-/// Clone the dimensions and immutable backing store of an open bitmap.
+/// Clone the dimensions, origin-clean flag and immutable backing store of an open bitmap.
 pub fn snapshot_image_bitmap<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: v8::Local<'s, v8::Object>,
@@ -84,7 +90,10 @@ pub fn snapshot_image_bitmap<'s>(
     match get_private_value(scope, source, IMAGE_BITMAP_RGBA_SLOT)
         .and_then(|value| value.try_cast::<v8::ArrayBuffer>().ok())
     {
-        Some(rgba) => build_image_bitmap_from_rgba(scope, width, height, rgba),
+        Some(rgba) => {
+            let clean = get_private_value(scope, source, IMAGE_BITMAP_ORIGIN_CLEAN_SLOT)?.is_true();
+            build_image_bitmap_from_rgba(scope, width, height, rgba, clean)
+        }
         None => build_image_bitmap_object(scope, width, height),
     }
 }
@@ -92,7 +101,7 @@ pub fn snapshot_image_bitmap<'s>(
 pub fn image_bitmap_pixels_copy<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     bitmap: v8::Local<'s, v8::Object>,
-) -> Option<(Vec<u8>, u32, u32)> {
+) -> Option<(Vec<u8>, u32, u32, bool)> {
     let bitmap = web_api_interfaces::ImageBitmap::DESCRIPTOR
         .resolve_instance(scope, bitmap)?
         .target();
@@ -101,12 +110,13 @@ pub fn image_bitmap_pixels_copy<'s>(
         .ok()?;
     let width = get_private_value(scope, bitmap, IMAGE_BITMAP_WIDTH_SLOT)?.uint32_value(scope)?;
     let height = get_private_value(scope, bitmap, IMAGE_BITMAP_HEIGHT_SLOT)?.uint32_value(scope)?;
+    let origin_clean = get_private_value(scope, bitmap, IMAGE_BITMAP_ORIGIN_CLEAN_SLOT)?.is_true();
     let rgba = rgba
         .get_backing_store()
         .iter()
         .map(std::cell::Cell::get)
         .collect();
-    Some((rgba, width, height))
+    Some((rgba, width, height, origin_clean))
 }
 
 fn image_bitmap_dimension_getter<'s>(

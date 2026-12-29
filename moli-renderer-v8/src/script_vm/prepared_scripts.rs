@@ -585,6 +585,10 @@ impl ScriptVm {
     ) -> std::result::Result<LoadedScriptExecutionOutcome, PreparedScriptExecutionError> {
         match kind {
             ScriptKind::Classic => {
+                let _ignore_writes = (source_kind == ScriptSourceKind::External).then(|| {
+                    self.document_runtime
+                        .ignore_destructive_writes(self.document_runtime.document_handle())
+                });
                 let provenance =
                     CompiledStringProvenance::new(script_url.clone(), script_base_url.clone());
                 let result = self.exec_in_enclosing_script_turn_with_provenance(

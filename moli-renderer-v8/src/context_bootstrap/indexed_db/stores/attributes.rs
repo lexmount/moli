@@ -16,8 +16,8 @@ pub(in crate::context_bootstrap::indexed_db) const SCHEMA_UNIQUE_SLOT: &str =
 pub(in crate::context_bootstrap::indexed_db) const SCHEMA_MULTI_ENTRY_SLOT: &str =
     "moli.IndexedDb.schemaMultiEntry";
 
-// Initial values are traced by their handle, including a handle whose
-// schema creation failed. Cached keyPath arrays never replace native key paths.
+// Live names come from native schema metadata. Only unregistered handles
+// returned during a failed creation need a private name fallback.
 pub(in crate::context_bootstrap::indexed_db) fn idb_schema_attribute_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,

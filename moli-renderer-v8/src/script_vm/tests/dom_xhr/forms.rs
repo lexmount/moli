@@ -102,6 +102,49 @@ fn form_data_recomputes_the_first_legend_exception_after_reordering() {
 }
 
 #[test]
+fn changing_the_first_legend_refreshes_styles_in_the_other_legend() {
+    let mut vm = new_parsed_test_vm(
+        "https://legend-style.test/",
+        r#"<!doctype html><style>
+        input:enabled + span { --state: enabled }
+        input:disabled + span { --state: disabled }
+        </style><body>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const group = document.createElement('fieldset');
+  group.disabled = true;
+  group.innerHTML = '<legend><input><span></span></legend>'.repeat(2);
+  document.body.append(group);
+  const [first, second] = group.children;
+  const states = [];
+  function record() {
+    for (const legend of [first, second])
+      states.push(getComputedStyle(legend.lastElementChild).getPropertyValue('--state').trim());
+  }
+  record();
+  const empty = document.createElement('legend');
+  group.prepend(empty);
+  record();
+  empty.remove();
+  record();
+  group.moveBefore(second, first);
+  record();
+  group.remove();
+  return states.join('|');
+})()
+"#,
+        )
+        .expect("both legends should reflect the updated exemption");
+    assert_eq!(
+        result,
+        "enabled|disabled|disabled|disabled|enabled|disabled|disabled|enabled",
+    );
+}
+
+#[test]
 fn disabled_fieldset_clicks_follow_the_first_legend_after_reordering() {
     let mut vm = new_storage_html_test_vm("https://disabled-fieldset-legend.test/");
     let result = vm.eval(r##"
@@ -941,6 +984,36 @@ fn live_input_pattern_preserves_non_ascii_whitespace_in_email_values() {
 }
 
 #[test]
+fn input_incremental_follows_presence_and_survives_type_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://input-incremental-reflection.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const input = document.createElement('input');
+  if (input.incremental !== false || 'incremental' in document.createElement('textarea')) return 'default';
+  input.setAttribute('incremental', 'false');
+  input.type = 'search';
+  if (!input.incremental || !input.cloneNode().incremental) return 'presence';
+  input.incremental = 0;
+  if (input.hasAttribute('incremental')) return 'remove';
+  input.incremental = 'false';
+  if (input.getAttribute('incremental') !== '') return 'reflect';
+  input.removeAttribute('incremental');
+  const {get} = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'incremental');
+  try { get.call(document.body); return 'receiver'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+  return get.call(input) === false ? 'ok' : 'removed';
+})()
+"##,
+        )
+        .expect("reflect incremental across input type changes");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn pattern_applicability_tracks_input_type_and_multiple_email_values_across_documents() {
     let mut vm = new_storage_page_task_executor_test_vm("https://pattern-pattyp.test/");
     let result = vm
@@ -1431,6 +1504,38 @@ fn option_click_default_action_respects_disabled_optgroup_and_select() {
         result,
         "c|false,false,true|d|true,false|single:input:c,single:change:c"
     );
+}
+
+#[test]
+fn borrowed_form_data_collections_keep_foreign_file_identity_and_owner_arrays() {
+    let mut vm = new_parsed_test_vm(
+        "https://formdata-borrowed-collections.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const data = new w.FormData();
+  const file = new File(['demo'], 'note.txt');
+  data.append('item', 'one');
+  data.append('item', file);
+  const p = FormData.prototype;
+  const snapshot = p.getAll.call(data, 'item');
+  if (!(snapshot instanceof w.Array) || snapshot.length !== 2 || snapshot[1] !== file) return 'snapshot';
+  const pairs = p.entries.call(data);
+  if (Object.getPrototypeOf(pairs) !== Object.getPrototypeOf(data.entries())) return 'prototype';
+  const first = pairs.next().value;
+  if (!(first instanceof w.Array) || first.join() !== 'item,one') return 'entry';
+  data.append('item', 'late');
+  if (pairs.next().value[1] !== file || pairs.next().value[1] !== 'late') return 'cursor';
+  return snapshot.length === 2 && pairs.next().done ? 'ok' : 'mutation';
+})()
+"##,
+        )
+        .expect("keep FormData snapshots and iterators in the form data realm");
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -3773,6 +3878,30 @@ fn live_form_request_submit_dispatches_submit_event_with_submitter() {
     assert_eq!(result, "true:true:submit:true:true:true|true:true:true");
 }
 #[test]
+fn unclosed_form_control_at_eof_preserves_validation_and_direct_submission() {
+    for (method, expected) in [("requestSubmit", "invalid"), ("submit", "formdata")] {
+        let mut vm = new_parsed_test_vm(
+            "https://form-control-at-eof.test/",
+            "<!doctype html><body><form><input required><select>",
+        );
+        let result = vm
+            .eval(&format!(
+                r#"(() => {{
+                    const form = document.forms[0];
+                    const events = [];
+                    for (const type of ['invalid', 'submit', 'error', 'formdata']) {{
+                        form.addEventListener(type, event => events.push(event.type), true);
+                    }}
+                    form.{method}();
+                    return events.join('|');
+                }})()"#
+            ))
+            .unwrap();
+        assert_eq!(result, expected, "{method}");
+    }
+}
+
+#[test]
 fn request_submit_checks_validation_flags_on_the_actual_submitter() {
     let mut vm = new_parsed_test_vm("https://elements.test/", "<!doctype html><body>");
     let result = vm
@@ -4503,7 +4632,7 @@ fn anchor_click_queues_pending_top_level_location_navigation() {
 }
 
 #[test]
-fn taking_protocol_handoff_location_navigation_restores_source_location() {
+fn taking_protocol_handoff_location_navigation_keeps_source_location() {
     let mut vm = new_storage_test_vm("https://anchor-click-navigation.test/path/index.html");
 
     let assigned_path = vm
@@ -4516,7 +4645,7 @@ fn taking_protocol_handoff_location_navigation_restores_source_location() {
 "#,
         )
         .expect("location assignment should evaluate");
-    assert_eq!(assigned_path, "/download");
+    assert_eq!(assigned_path, "/path/index.html");
 
     let pending_url = vm
         .take_pending_document_location_navigation()
@@ -4527,10 +4656,10 @@ fn taking_protocol_handoff_location_navigation_restores_source_location() {
         "https://anchor-click-navigation.test/download"
     );
 
-    let restored_path = vm
+    let source_path = vm
         .eval("location.pathname")
-        .expect("restored location should evaluate");
-    assert_eq!(restored_path, "/path/index.html");
+        .expect("source location should evaluate");
+    assert_eq!(source_path, "/path/index.html");
 }
 
 #[test]
@@ -5994,7 +6123,7 @@ document.getElementById('query').focus();
 
 #[cfg(feature = "devtools")]
 #[test]
-fn enter_on_checkboxes_radios_and_ranges_only_activates_a_default_button() {
+fn non_text_inputs_can_activate_the_default_button_without_blocking_implicit_submission() {
     let mut vm = new_parsed_test_vm(
         "https://implicit-input-types.test/",
         r#"<!doctype html><form><input id="query"><input id="other"><button id="go">Go</button></form>"#,
@@ -6023,7 +6152,16 @@ fn enter_on_checkboxes_radios_and_ranges_only_activates_a_default_button() {
     )
     .unwrap();
 
-    for kind in ["checkbox", "radio", "range"] {
+    for kind in [
+        "date",
+        "month",
+        "week",
+        "time",
+        "datetime-local",
+        "checkbox",
+        "radio",
+        "range",
+    ] {
         for (target, button, expected) in [
             ("query", false, "beforeinput:query,submit:none"),
             ("other", false, ""),
@@ -6040,6 +6178,12 @@ fn enter_on_checkboxes_radios_and_ranges_only_activates_a_default_button() {
             );
         }
     }
+
+    vm.eval("prepare('text', query, true); query.onbeforeinput = () => { query.type = 'date' }")
+        .unwrap();
+    vm.dispatch_key_event("keydown", "Enter", "Enter", "\r", 0, false, true)
+        .unwrap();
+    assert_eq!(vm.eval("events.join()").unwrap(), "beforeinput:query");
 }
 
 #[cfg(feature = "devtools")]
@@ -7873,4 +8017,70 @@ fn registered_submit_events_retain_the_button_after_it_leaves_the_form() {
         return 'ok';
     })()"###).unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn picking_an_option_dirties_only_the_pick_even_on_reselection() {
+    let mut vm = new_parsed_test_vm(
+        "https://option-pick.test/",
+        "<!doctype html><form><select size=3><option>one</option><option selected>two</option><option>three</option></select></form>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        const select = document.querySelector('select');
+        const [first, second, third] = select.options;
+        const events = [];
+        select.oninput = select.onchange = e => events.push(e.type);
+        second.click();
+        second.defaultSelected = false;
+        const picked = select.value;
+        select.form.reset();
+        const reset = select.selectedIndex;
+        first.defaultSelected = true;
+        second.click();
+        third.defaultSelected = true;
+        const untouched = select.value;
+        first.defaultSelected = false;
+        first.defaultSelected = true;
+        JSON.stringify([picked, reset, untouched, select.value, events])
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["two",-1,"three","one",["input","change"]]"#);
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn arrow_down_dirties_only_the_newly_selected_option() {
+    let mut vm = new_parsed_test_vm(
+        "https://option-keyboard.test/",
+        "<!doctype html><select size=3><option selected>one</option><option>two</option><option>three</option></select>",
+    );
+    vm.eval(
+        r#"
+        const select = document.querySelector('select');
+        const [first, second, third] = select.options;
+        select.focus();
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "ArrowDown", "ArrowDown", "", 0, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("select.value").unwrap(), "two");
+    assert_eq!(
+        vm.eval("second.defaultSelected = true; second.defaultSelected = false; select.value")
+            .unwrap(),
+        "two"
+    );
+    assert_eq!(
+        vm.eval("first.defaultSelected = false; first.defaultSelected = true; select.value")
+            .unwrap(),
+        "one"
+    );
+    assert_eq!(
+        vm.eval("third.defaultSelected = true; select.value")
+            .unwrap(),
+        "three"
+    );
 }

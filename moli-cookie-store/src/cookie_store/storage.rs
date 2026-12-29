@@ -234,10 +234,10 @@ impl CookieStore {
             CookiePriority::Medium,
             CookiePriority::High,
         ] {
-            if let Some((name, domain, path, partition_key)) =
+            if let Some(key) =
                 self.oldest_accessed_cookie_key(domain, partition_key, false, priority)
             {
-                self.remove_with_partition_key(&domain, &path, &name, partition_key.as_ref());
+                self.remove_key(key);
                 return true;
             }
         }
@@ -251,10 +251,10 @@ impl CookieStore {
             CookiePriority::Medium,
             CookiePriority::High,
         ] {
-            if let Some((name, domain, path, partition_key)) =
+            if let Some(key) =
                 self.oldest_accessed_cookie_key(domain, partition_key, true, priority)
             {
-                self.remove_with_partition_key(&domain, &path, &name, partition_key.as_ref());
+                self.remove_key(key);
                 return true;
             }
         }
@@ -268,7 +268,7 @@ impl CookieStore {
         partition_key: Option<&CookiePartitionKey>,
         secure: bool,
         priority: CookiePriority,
-    ) -> Option<(String, String, String, Option<crate::CookiePartitionKey>)> {
+    ) -> Option<CookieStoreKey> {
         self.iter_unexpired()
             .filter(|cookie| {
                 cookie.partition_key() == partition_key
@@ -281,13 +281,6 @@ impl CookieStore {
                     .cmp(&right.last_access_index())
                     .then_with(|| left.creation_index().cmp(&right.creation_index()))
             })
-            .map(|cookie| {
-                (
-                    cookie.name().to_owned(),
-                    canonical_cookie_domain(cookie),
-                    String::from(&cookie.path),
-                    cookie.partition_key().cloned(),
-                )
-            })
+            .map(CookieStoreKey::for_cookie)
     }
 }

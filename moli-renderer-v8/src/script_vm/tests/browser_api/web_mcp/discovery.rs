@@ -104,6 +104,85 @@ fn web_mcp_unrelated_dom_mutations_do_not_rebuild_form_schemas() {
 }
 
 #[test]
+fn web_mcp_external_controls_only_refresh_their_old_and_new_forms() {
+    use crate::native_bridge::element::take_form_lookup_work_for_test;
+
+    let mut vm = new_storage_page_task_executor_test_vm("https://tools.test/");
+    vm.eval(r#"
+        document.body.innerHTML = '<form id=a toolname=a tooldescription=A></form><form id=b toolname=b tooldescription=B></form><form id=c toolname=c tooldescription=C></form><label for=q>Query</label><div><input id=q form=a name=query></div>';
+        globalThis.input = document.querySelector('input');
+        globalThis.label = document.querySelector('label');
+        globalThis.wrapper = input.parentNode;
+        globalThis.probe = 'pending';
+    "#).unwrap();
+    vm.eval_after_selected_page_tasks("undefined").unwrap();
+    take_form_lookup_work_for_test();
+    for (mutation, expected) in [
+        (
+            "document.body.appendChild(document.createElement('div')).id='unrelated'",
+            0,
+        ),
+        ("label.firstChild.data='Search'", 1),
+        (
+            "globalThis.mask=document.createElement('div'); mask.id='a'; document.body.prepend(mask)",
+            1,
+        ),
+        ("mask.remove()", 1),
+        ("input.setAttribute('form','b')", 2),
+        ("wrapper.remove()", 1),
+        ("document.body.appendChild(wrapper)", 1),
+        ("input.removeAttribute('form')", 1),
+    ] {
+        vm.eval(mutation).unwrap();
+        vm.eval_after_selected_page_tasks("undefined").unwrap();
+        assert_eq!(
+            take_form_lookup_work_for_test().traversals,
+            expected,
+            "{mutation}"
+        );
+    }
+    vm.eval("document.modelContext.getTools().then(tools=>probe=tools.map(t=>t.name+':'+Object.keys(t.inputSchema.properties)).sort().join('|'))").unwrap();
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("probe").unwrap(),
+        "a:|b:|c:"
+    );
+}
+
+#[test]
+fn web_mcp_implicit_label_moves_between_external_controls() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://tools.test/");
+    vm.eval(r#"
+        document.body.innerHTML = '<form id=a toolname=a tooldescription=A></form><form id=b toolname=b tooldescription=B></form><label>Query<input form=a name=q></label>';
+        globalThis.label = document.querySelector('label');
+        globalThis.first = document.createElement('input');
+        first.setAttribute('form', 'b');
+        first.name = 'q';
+        globalThis.capture = () => document.modelContext.getTools().then(tools => {
+            globalThis.probe = tools.filter(t => t.inputSchema.properties.q?.description === 'Query').map(t=>t.name).join(',');
+        });
+    "#).unwrap();
+    for (mutation, expected) in [
+        ("undefined", "a"),
+        ("label.prepend(first)", "b"),
+        ("first.remove()", "a"),
+        // Same schema, new label identity. The next change must still
+        // invalidate the previous owner even if no control replaces it.
+        ("label.replaceWith(label = label.cloneNode(true))", "a"),
+        ("label.prepend(document.createElement('input'))", ""),
+        ("label.firstChild.remove()", "a"),
+    ] {
+        vm.eval(mutation).unwrap();
+        vm.eval_after_selected_page_tasks("undefined").unwrap();
+        vm.eval("capture()").unwrap();
+        assert_eq!(
+            vm.eval_after_selected_page_tasks("probe").unwrap(),
+            expected,
+            "{mutation}"
+        );
+    }
+}
+
+#[test]
 fn web_mcp_incremental_schemas_track_external_controls_labels_and_disabled_fieldsets() {
     for mode in ["light", "open", "closed"] {
         let mut vm = new_storage_page_task_executor_test_vm("https://tools.test/");
@@ -367,5 +446,124 @@ fn web_mcp_declarative_discovery_after_unrelated_dom_growth_requires_no_api_acce
     assert_eq!(
         vm.eval_after_selected_page_tasks("probe").unwrap(),
         "filled"
+    );
+}
+
+fn check_tool_parameter_changes(setup: &str, steps: &[(&str, &str)]) {
+    let mut vm = new_storage_page_task_executor_test_vm("https://tools.test/");
+    vm.eval(r#"
+        document.body.innerHTML = '<form id=search toolname=lookup tooldescription=Lookup><input name=q><div></div></form>';
+        globalThis.form = document.querySelector('form');
+        globalThis.input = form.querySelector('input');
+        globalThis.container = form.querySelector('div');
+        globalThis.capture = () => document.modelContext.getTools().then(([tool]) => {
+            const q = tool.inputSchema.properties.q;
+            globalThis.probe = q ? 'q:' + (q.description || '') : 'missing';
+        });
+    "#).unwrap();
+    vm.eval(setup).unwrap();
+    for &(mutation, expected) in steps {
+        vm.eval(mutation).unwrap();
+        vm.eval_after_selected_page_tasks("undefined").unwrap();
+        vm.eval("capture()").unwrap();
+        assert_eq!(
+            vm.eval_after_selected_page_tasks("probe").unwrap(),
+            expected,
+            "{mutation}"
+        );
+    }
+}
+
+#[test]
+fn web_mcp_fieldset_can_conflict_with_a_parameter_of_its_own_owner() {
+    check_tool_parameter_changes(
+        "container.innerHTML = '<fieldset disabled name=q></fieldset>'",
+        &[
+            ("undefined", "q:"),
+            ("container.firstChild.disabled = false", "missing"),
+            ("container.firstChild.disabled = true", "q:"),
+        ],
+    );
+}
+
+#[test]
+fn web_mcp_form_associated_custom_elements_refresh_without_author_callbacks() {
+    check_tool_parameter_changes(
+        r#"
+        customElements.define('x-control', class extends HTMLElement {
+            static get formAssociated() { return true; }
+        });
+        globalThis.control = document.createElement('x-control');
+        control.setAttribute('name', 'other');
+        container.appendChild(control);
+    "#,
+        &[
+            ("undefined", "q:"),
+            ("control.setAttribute('name', 'q')", "missing"),
+            ("document.body.appendChild(control)", "q:"),
+            ("control.setAttribute('form', 'search')", "missing"),
+            ("control.removeAttribute('form')", "q:"),
+            ("container.appendChild(control)", "missing"),
+            ("control.remove()", "q:"),
+        ],
+    );
+}
+
+#[test]
+fn web_mcp_claiming_a_declarative_shadow_root_retires_its_tools() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://tools.test/");
+    vm.eval(r#"
+        document.body.setHTMLUnsafe('<section><template shadowrootmode="open"><form toolname="lookup" tooldescription="Old"><input name="source"></form></template></section>');
+        globalThis.host = document.querySelector('section');
+        globalThis.capture = () => document.modelContext.getTools().then(tools => {
+            globalThis.probe = tools.map(t => t.description + ':' + Object.keys(t.inputSchema.properties)).join('|');
+        });
+    "#).unwrap();
+    for (mutation, expected) in [
+        ("undefined", "Old:source"),
+        ("globalThis.root = host.attachShadow({mode:'open'})", ""),
+        (
+            "root.innerHTML = '<form toolname=lookup tooldescription=New><input name=destination></form>'",
+            "New:destination",
+        ),
+    ] {
+        vm.eval(mutation).unwrap();
+        vm.eval_after_selected_page_tasks("undefined").unwrap();
+        vm.eval("capture()").unwrap();
+        assert_eq!(
+            vm.eval_after_selected_page_tasks("probe").unwrap(),
+            expected,
+            "{mutation}"
+        );
+    }
+}
+
+#[test]
+fn web_mcp_implicit_label_follows_shadow_reference_target_changes() {
+    check_tool_parameter_changes(
+        r#"
+        const label = document.createElement('label');
+        label.innerHTML = 'Search<span></span>';
+        label.appendChild(input);
+        container.appendChild(label);
+        globalThis.root = label.firstElementChild.attachShadow({mode:'closed', referenceTarget:'forward'});
+        globalThis.inner = document.createElement('input');
+        inner.id = 'forward';
+    "#,
+        &[
+            ("undefined", "q:Search"),
+            ("root.appendChild(inner)", "q:"),
+            ("inner.id = 'other'", "q:Search"),
+            ("inner.id = 'forward'", "q:"),
+            ("root.referenceTarget = 'other'", "q:Search"),
+            ("root.referenceTarget = 'forward'", "q:"),
+            (
+                "const own = document.createElement('label'); own.append('Primary', inner); root.appendChild(own)",
+                "q:",
+            ),
+            ("inner.type = 'hidden'", "q:Search"),
+            ("inner.type = 'text'", "q:"),
+            ("inner.remove()", "q:Search"),
+        ],
     );
 }

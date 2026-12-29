@@ -55,6 +55,10 @@ pub fn headers_get_set_cookie_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let this = instance.target();
+    let Some(context) = this.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let values = headers_list(scope, this)
         .into_iter()
         .filter_map(|(name, value)| name.eq_ignore_ascii_case("set-cookie").then_some(value))

@@ -1,5 +1,4 @@
 use crate::{
-    detached_css_style::css_style_declaration_exposes_property_name,
     native_bridge,
     util::{get_private_object, get_private_value, set_private_value, throw_type_error, v8_string},
     webidl, window_host,
@@ -42,6 +41,9 @@ macro_rules! class_templates {
                 _ => {}
             }
         }
+    };
+    (stored $family:ident, $( $spec:ident: $kind:ident, $interface:ident, $declaration:ident, $prototype:ident, $length:expr );+ $(;)?) => {
+        class_templates!($family, $($spec: $kind, $interface, $declaration, $prototype, $length);+);
 
         fn kind<'s>(scope: &mut v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) -> Option<Kind> {
             let value = get_private_value(scope, object, KIND_SLOT)?.uint32_value(scope)?;
@@ -50,6 +52,7 @@ macro_rules! class_templates {
     };
 }
 
+pub(in crate::context_bootstrap) mod colors;
 pub(in crate::context_bootstrap) mod math;
 mod parse;
 pub(in crate::context_bootstrap) mod transforms;
@@ -77,6 +80,7 @@ pub(in crate::context_bootstrap) fn install_css_typed_om_template_bindings<'s>(
     }
     unparsed::install_template_bindings(scope, template, interface_name);
     transforms::install(scope, template, interface_name);
+    colors::install(scope, template, interface_name);
     math::install(scope, template, interface_name);
     map::install_computed_style_map_template_bindings(scope, template, interface_name);
     values::install_typed_value_template_bindings(scope, template, interface_name);

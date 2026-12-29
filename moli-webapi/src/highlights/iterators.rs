@@ -101,8 +101,11 @@ pub(super) fn highlight_iterator_factory_callback<'s>(
         throw_type_error(scope, "Invalid Highlight iterator mapper");
         return;
     };
-    let Ok(iterator) = HighlightIteratorObjectDeclaration::new(records, mapper, 0).bind(scope)
-    else {
+    let iterator = moli_webapi_declare::web_api_object(scope);
+    if HighlightIteratorObjectDeclaration::new(records, mapper, 0)
+        .bind_into(scope, iterator)
+        .is_err()
+    {
         throw_type_error(scope, "Failed to create Highlight iterator");
         return;
     };

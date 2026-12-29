@@ -77,7 +77,7 @@ fn standalone_highlights_keep_live_iterators_and_captured_callback_intrinsics() 
             Some(true)
         );
         for name in ["range1", "range2", "range3"] {
-            let range = v8::Object::new(scope);
+            let range = moli_webapi_declare::web_api_object(scope);
             interfaces::Range::DESCRIPTOR
                 .initialize(scope, range)
                 .unwrap();

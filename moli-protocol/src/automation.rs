@@ -2134,6 +2134,12 @@ impl DevToolsError {
     }
 }
 
+impl From<anyhow::Error> for DevToolsError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::new(DevToolsErrorKind::Internal, error)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum AutomationEvent {
     TargetCreated(TargetLifecycleEvent),

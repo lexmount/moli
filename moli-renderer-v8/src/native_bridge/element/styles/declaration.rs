@@ -10,23 +10,16 @@ pub(crate) use identity::StyleMode;
 pub(super) use identity::style_runtime_and_handle_from_object;
 pub(super) use observation::StyleComputationContext;
 pub(crate) use observation::{ComputedStyleRead, StyleObservation};
-use parse::style_entries;
 pub(super) use parse::{
     replace_inline_style_block, set_inline_style_css_text, set_inline_style_property,
 };
-pub(super) use properties::{
-    all_shorthand_applies_to, css_wide_keyword, font_variant_longhands, style_property_exists,
-    transition_shorthand_longhands,
-};
+pub(super) use properties::style_property_exists;
 pub(in crate::native_bridge::element) use style_world::style_base_url;
 #[cfg(any(feature = "devtools", test))]
 pub(super) use values::SnapshotProperties;
 pub(super) use values::{
     computed_style_applies, style_css_text_for_computed, style_property_count_with_context,
     style_property_index_exists_with_context, style_property_name_at_with_context,
-    style_property_names_with_context, style_property_priority,
-    style_property_value_for_pseudo_with_context, style_property_value_with_context,
+    style_property_priority, style_property_value_for_pseudo_with_context,
 };
-pub(crate) use values::{
-    css_animation_effect_keyframes, raw_inline_style_property_value, style_property_value,
-};
+pub(crate) use values::{css_animation_effect_keyframes, with_inline_longhand};

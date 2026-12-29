@@ -793,7 +793,6 @@ pub(in crate::runtime) struct PageVmFollowedNavigationMetadata {
     pub(super) service_worker_client_navigate:
         Option<crate::types::ServiceWorkerClientNavigateContinuation>,
     pub(super) abort_reserved_service_worker_client_id: Option<ServiceWorkerClientId>,
-    pub(super) abort_navigation_initiator_url: Option<Url>,
 }
 
 impl PageVmFollowedNavigationMetadata {
@@ -811,21 +810,9 @@ impl PageVmFollowedNavigationMetadata {
         }
     }
 
-    fn reject(
-        &mut self,
-        live_page_vm: Option<&mut PageVm>,
-        browser_context_runtime: &RendererBrowserContextRuntime,
-        message: String,
-    ) {
+    fn reject(&mut self, browser_context_runtime: &RendererBrowserContextRuntime, message: String) {
         if let Some(client_id) = self.abort_reserved_service_worker_client_id.take() {
             browser_context_runtime.unregister_service_worker_client(client_id);
-        }
-        if let Some(page_vm) = live_page_vm
-            && let Some(url) = self.abort_navigation_initiator_url.as_ref()
-        {
-            page_vm
-                .vm_mut()
-                .restore_top_level_location_runtime_state(url);
         }
         if let Some(continuation) = self.service_worker_client_navigate.take() {
             browser_context_runtime

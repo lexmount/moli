@@ -313,6 +313,20 @@ pub(super) fn class_list_supports_callback<'s>(
             throw_type_error(scope, "DOMTokenList has no supported tokens.");
             return;
         }
+        DomTokenListKind::Controls => {
+            let supported = [
+                "nodownload",
+                "nofullscreen",
+                "noplaybackrate",
+                "noremoteplayback",
+            ];
+            rv.set_bool(
+                supported
+                    .iter()
+                    .any(|token| token_matches_ascii_case_insensitively(&parsed.token, token)),
+            );
+            return;
+        }
         DomTokenListKind::Rel => {}
     }
     rv.set_bool(rel_list_supports_token(

@@ -88,9 +88,11 @@ async fn shared_worker_terminal_error_forgets_page_client_wrapper_tracking() {
                         );
                         globalThis.__sharedWorkerTerminalErrorProbe = worker;
                         worker.onerror = (event) => {
+                            event.preventDefault();
                             globalThis.__sharedWorkerTerminalErrorRecord = {
                                 type: event.type,
                                 cancelable: event.cancelable,
+                                defaultPrevented: event.defaultPrevented,
                                 hasMessage: typeof event.message === "string" && event.message.length > 0
                             };
                             globalThis.__sharedWorkerTerminalErrorDone = true;
@@ -114,7 +116,7 @@ async fn shared_worker_terminal_error_forgets_page_client_wrapper_tracking() {
                     page_vm
                         .vm_mut()
                         .eval("JSON.stringify(globalThis.__sharedWorkerTerminalErrorRecord)")?,
-                    r#"{"type":"error","cancelable":false,"hasMessage":false}"#
+                    r#"{"type":"error","cancelable":true,"defaultPrevented":true,"hasMessage":false}"#
                 );
                 wait_for_shared_worker_client_count(
                     &mut page_vm,

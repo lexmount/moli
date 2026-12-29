@@ -14,6 +14,22 @@ fn request_url(raw: &str) -> Url {
 }
 
 #[test]
+fn inherited_meta_policy_keeps_worker_src_without_report_uri() {
+    let policy = ContentSecurityPolicy::from_meta("worker-src 'none'; report-uri /ignored".into())
+        .with_self_origin(&protected_url());
+    let violation = content_security_policy_url_violation_with_redirect_status(
+        &[policy],
+        &protected_url(),
+        &request_url("https://app.test/child.js"),
+        ContentSecurityPolicyResourceKind::WorkerConstructor,
+        ContentSecurityPolicyRedirectStatus::NoRedirect,
+    )
+    .unwrap();
+    assert_eq!(violation.effective_directive, "worker-src");
+    assert!(violation.report_uri_endpoints.is_empty());
+}
+
+#[test]
 fn inherited_policy_self_origin_is_independent_of_document_url() {
     let policy =
         ContentSecurityPolicy::from("connect-src 'self'").with_self_origin(&protected_url());
@@ -2358,6 +2374,25 @@ fn non_url_inline_script_uses_script_src_elem_fallbacks() {
         violation.disposition,
         ContentSecurityPolicyDisposition::Report
     );
+}
+
+#[test]
+fn non_url_inline_script_checks_the_source_as_a_parser_inserted_script_without_a_nonce() {
+    let check = |policy: &str, source: Option<&str>| {
+        content_security_policy_non_url_violation_with_source(
+            &ContentSecurityPolicy::from(policy),
+            &protected_url(),
+            ContentSecurityPolicyNonUrlKind::DocumentInlineScript,
+            source,
+            ContentSecurityPolicyDisposition::Enforce,
+            &ContentSecurityPolicyReportingEndpoints::default(),
+        )
+    };
+    assert!(check("script-src 'unsafe-inline' 'nonce-good'", None).is_some());
+    assert!(check("script-src 'unsafe-inline' 'strict-dynamic'", None).is_some());
+    let policy = "script-src 'unsafe-inline' 'sha256-BAF+pD4OL3OpwYDBVElncnexa2ZpNAjS3yn9BmiJEto='";
+    assert!(check(policy, None).is_some());
+    assert!(check(policy, Some("globalThis.inlineScriptRan = true;")).is_none());
 }
 
 #[test]

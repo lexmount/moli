@@ -17,6 +17,7 @@ mod cross_origin_navigation;
 mod current_pass_css_fonts;
 mod document_encodings;
 mod document_location_activity;
+mod dom_rect_factory_descriptors;
 #[cfg(feature = "devtools")]
 mod drag_drop_outcomes;
 mod idb_transaction_gc;
@@ -527,7 +528,7 @@ fn register_pending_window_fetch_with_connect_policy_for_test(
         v8::Global::new(scope, resolver),
         crate::context_bootstrap::FetchResourceTiming::capture(scope, &(&document_url).into()),
         keepalive,
-        crate::document_runtime::DocumentConnectPolicySnapshot::from_policy_container(&policy),
+        crate::document_runtime::DocumentConnectPolicySnapshot::from_policy_container(&policy, []),
         csp_report_context,
         Some(cancel_handle.clone()),
         moli_fetch::RequestCredentialsMode::SameOrigin,
@@ -2290,6 +2291,7 @@ mod cache_interfaces;
 
 mod dom_token_list_native_receivers;
 
+mod canvas_2d_operations;
 mod canvas_arguments;
 mod canvas_fill_rect;
 mod canvas_paths;
@@ -2303,6 +2305,7 @@ mod input_value_native_receivers;
 mod canvas_webgl;
 mod child_dynamic_inline_scripts;
 mod close_watchers;
+mod color_schemes;
 mod convolver_interfaces;
 mod credential_interface_exposure_interfaces;
 mod credential_interfaces;
@@ -2323,13 +2326,25 @@ mod document_location_materialization;
 mod document_svg_root;
 mod reporting_observer;
 
+mod svg_hyperlinks;
 mod svg_length_native_receivers;
 
 mod gamepad_interfaces;
 
 mod document_create_event;
+mod dom_conformance;
 mod dom_elements;
 mod dom_exception_proxy_identity;
+mod dom_lifetime;
+mod dom_token_list_values;
+mod encrypted_media_handlers;
+mod input_value_modes;
+mod media_constructor_prototypes;
+mod option_select_values;
+mod svg_href_reflection;
+mod svg_marker_orient;
+mod svg_text_value_lists;
+mod window_handler_ownership;
 
 mod exception_utf16_arguments;
 
@@ -2391,6 +2406,7 @@ mod import_meta;
 mod indexed_db;
 mod indexed_db_gc;
 mod inspector_unwrap;
+mod joint_history;
 mod lazy_storage;
 
 mod svg_matrix_native_receivers;
@@ -2409,6 +2425,7 @@ mod svg_animated_value_native_receivers;
 mod native_exception_stack_capture;
 mod native_input_validation;
 mod native_node_event_outcomes;
+mod navigation_timing_inheritance;
 mod no_cors_header_fill;
 mod node_event_worlds;
 
@@ -2426,6 +2443,7 @@ mod offline_audio_float;
 mod periodic_wave_interfaces;
 mod post_parse;
 
+mod popup_root_window;
 mod promise_jobs;
 mod queue_microtask;
 
@@ -2488,6 +2506,7 @@ mod webidl_function_shape;
 mod idb_object_store_native_receivers;
 
 mod exception_constructor_strings;
+mod history_replace_forward;
 mod webidl_receivers;
 mod webidl_trusted_types;
 mod websocket;
@@ -2504,6 +2523,8 @@ mod window_scheduling_receivers;
 
 mod window_immutable_prototype_chain;
 
+mod extracted;
+mod payment_response_interfaces;
 mod window_getter_consolidation;
 mod window_node_events;
 #[cfg(feature = "devtools")]
@@ -2513,12 +2534,6 @@ mod worklet_interfaces;
 
 mod resource_initiator;
 mod string_timers;
-
-mod history_replace_forward;
-
-mod extracted;
-mod navigation_timing_inheritance;
-mod payment_response_interfaces;
 
 mod body_mime_consolidation;
 
@@ -2531,8 +2546,6 @@ mod observer_element_arguments;
 mod report_body_interface_exposure;
 
 mod media_device_interfaces;
-
-mod dom_rect_factory_descriptors;
 
 mod document_range_factory_realm;
 
@@ -2558,6 +2571,8 @@ mod streams_sync_protocol;
 mod performance_user_timing;
 
 mod rtc_encoded_frames;
+mod serialization_and_mutation;
+mod wpt_api;
 mod xml_serializer_receivers;
 
 mod hyperlink_audit_owner;
@@ -2567,9 +2582,13 @@ mod sqlite_web_storage;
 
 mod dynamic_inline_scripts;
 mod native_request_url_provenance;
+mod window_promise_method_receivers;
+mod window_sync_method_receivers;
 
 mod svg_legacy_rectangle_contracts;
 
 mod indexed_db_prototype_handlers;
 
 mod beacon_receiver_owner;
+
+mod child_history_committed_url;

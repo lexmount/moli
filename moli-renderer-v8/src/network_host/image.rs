@@ -1,7 +1,8 @@
 use super::cross_origin_request_modes as image_cross_origin_request_modes;
 use super::*;
 use crate::native_bridge::{
-    ImageLoadEventId, OwnerDispatchScope, PageScriptHost, PendingImageLoadEventOwner,
+    CanvasReadback, ImageLoadEventId, OwnerDispatchScope, PageScriptHost,
+    PendingImageLoadEventOwner,
 };
 use crate::service_worker_runtime::{
     ServiceWorkerFetchDispatch, ServiceWorkerRequestDestination,
@@ -202,10 +203,11 @@ pub(crate) fn start_image_element_resource_fetch(
             return Err("image request owner is stale".to_owned());
         }
     };
-    let resource_loader = host.document_resource_loader_for_dispatch_scope(owner);
-    let environment = resource_loader
-        .as_ref()
-        .and_then(|loader| host.subresource_request_environment(loader, owner))
+    let resource_loader = host
+        .document_resource_loader_for_dispatch_scope(owner)
+        .ok_or_else(|| "image resource loader is unavailable".to_owned())?;
+    let environment = host
+        .subresource_request_environment(&resource_loader, owner)
         .ok_or_else(|| "image Document request environment is unavailable".to_owned())?;
     let crate::network::context::SubresourceRequestEnvironment {
         document_url,
@@ -213,11 +215,8 @@ pub(crate) fn start_image_element_resource_fetch(
         frame_id,
         ..
     } = environment;
-    let network_enabled = resource_loader.as_ref().is_some_and(|loader| {
-        loader
-            .request_client()
-            .optional_resource_fetch_enabled(SubresourceResourceType::Image)
-    });
+    let loader = resource_loader.request_client();
+    let network_enabled = loader.optional_resource_fetch_enabled(SubresourceResourceType::Image);
     if !matches!(request_url.scheme(), "blob" | "data") && !network_enabled {
         return Ok(ImageElementResourceFetchStart::PolicySkipped);
     }
@@ -231,17 +230,14 @@ pub(crate) fn start_image_element_resource_fetch(
     let (request_mode, credentials_mode) = image_cross_origin_request_modes(element);
     let fetch_priority = FetchPriorityHint::from_attribute(element.attribute("fetchpriority"));
 
-    if let Some(response) = local_url_response(&request_url) {
+    if let Some(response) = loader
+        .local_url_response(&request_url)
+        .map_err(|error| error.to_string())?
+    {
         let mut response: crate::protocol_types::NavigationResponse = response.into();
-        let manager = resource_loader.as_ref().map_or_else(
-            moli_parkable_image::ParkableImageManager::default,
-            |loader| {
-                let runner = loader.task_runner();
-                loader.request_client().parkable_image_manager(&runner)
-            },
-        );
+        let manager = loader.parkable_image_manager(&resource_loader.task_runner());
         let encoded = manager.from_frozen_bytes(response.take_body_bytes());
-        let descriptor = image_response_descriptor_from_parkable(&response, &encoded);
+        let descriptor = local_image_response_descriptor(&request_url, &response, &encoded);
         let result = Ok(response);
         host.record_get_subresource_network_result_with_body_and_initiator(
             frame_id,
@@ -258,9 +254,7 @@ pub(crate) fn start_image_element_resource_fetch(
         });
     }
 
-    let resource_loader =
-        resource_loader.ok_or_else(|| "image resource loader is unavailable".to_owned())?;
-    let loader = resource_loader.request_client().clone();
+    let loader = loader.clone();
 
     let in_document_image_priority_boost =
         owner == OwnerDispatchScope::Top && host.claim_main_image_priority_boost(image_handle);
@@ -451,13 +445,31 @@ pub(crate) fn start_image_element_resource_fetch(
     Ok(ImageElementResourceFetchStart::Pending)
 }
 
-pub(crate) fn image_response_descriptor_from_parkable(
+/// Describes the image of a `blob:` or `data:` URL. The elements and stylesheets of
+/// a Document share its decoded images, so both loaders have to record that a blob
+/// is readable. The request client only resolves it for the origin of its creator.
+pub(super) fn local_image_response_descriptor(
+    request_url: &url::Url,
     response: &crate::protocol_types::NavigationResponse,
     encoded: &moli_parkable_image::ParkableImage,
 ) -> Option<crate::native_bridge::ImageResponseDescriptor> {
+    let readback = match request_url.scheme() {
+        "data" => CanvasReadback::Clean,
+        "blob" => CanvasReadback::SameOrigin,
+        _ => CanvasReadback::Tainted,
+    };
+    image_response_descriptor_from_parkable(response, encoded, readback)
+}
+
+pub(crate) fn image_response_descriptor_from_parkable(
+    response: &crate::protocol_types::NavigationResponse,
+    encoded: &moli_parkable_image::ParkableImage,
+    readback: CanvasReadback,
+) -> Option<crate::native_bridge::ImageResponseDescriptor> {
     let snapshot = encoded.snapshot().ok()?;
-    let descriptor = image_response_descriptor_from_bytes(&response.headers, &snapshot)?
+    let mut descriptor = image_response_descriptor_from_bytes(&response.headers, &snapshot)?
         .with_response_url(&response.final_url);
+    descriptor.readback = readback;
     #[cfg(feature = "molio")]
     let descriptor = descriptor.with_download(&response.final_url, &response.headers, encoded);
     Some(descriptor)
@@ -513,10 +525,14 @@ mod tests {
                         headers.clone(),
                         String::new(),
                     );
-                    let descriptor = image_response_descriptor_from_parkable(&response, &encoded)
-                        .unwrap_or_else(|| {
-                            panic!("{mime} image rejected at HTTP {status}, nosniff={nosniff}")
-                        });
+                    let descriptor = image_response_descriptor_from_parkable(
+                        &response,
+                        &encoded,
+                        CanvasReadback::Tainted,
+                    )
+                    .unwrap_or_else(|| {
+                        panic!("{mime} image rejected at HTTP {status}, nosniff={nosniff}")
+                    });
                     assert_eq!((descriptor.width, descriptor.height), (2, 1));
                 }
             }
@@ -556,7 +572,12 @@ mod tests {
                     String::new(),
                 );
                 assert!(
-                    image_response_descriptor_from_parkable(&response, &encoded).is_none(),
+                    image_response_descriptor_from_parkable(
+                        &response,
+                        &encoded,
+                        CanvasReadback::Tainted
+                    )
+                    .is_none(),
                     "invalid {mime} image accepted at HTTP {status}"
                 );
             }

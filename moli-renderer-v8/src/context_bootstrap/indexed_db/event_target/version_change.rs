@@ -33,5 +33,5 @@ pub(in crate::context_bootstrap::indexed_db) fn dispatch_version_change_event_wi
         };
     };
     events::mark_event_trusted(scope, event);
-    dispatch_idb_event_object_with_result(scope, target, event)
+    dispatch_idb_event_object_with_result(scope, target, event_type, event)
 }

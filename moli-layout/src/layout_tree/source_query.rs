@@ -8,7 +8,8 @@ use super::{
     model::{
         LayoutBoxGeometry, LayoutBoxModel, LayoutCoordinateSpaceId, LayoutFragmentBoxModel,
         LayoutFragmentId, LayoutFragmentKind, LayoutOutputBoxId, LayoutPoint, LayoutQuad,
-        LayoutRect, LayoutResolvedGridTracks, LayoutSize, LayoutTransform2D, LayoutUsedSize,
+        LayoutRect, LayoutResolvedGridTracks, LayoutSize, LayoutTransform2D, LayoutUsedInsets,
+        LayoutUsedSize,
     },
     query::{
         EventRelativePosition, LayoutElementMetrics, LayoutNodeOutput, LayoutResizeObserverMetrics,
@@ -230,6 +231,43 @@ where
         layout_box.used_size()
     }
 
+    /// Published absolute/fixed offsets, with both automatic and specified
+    /// edges from the same layout. Never consult viewport-space client rects.
+    pub fn used_insets_for_source(&self, source: N) -> Option<LayoutUsedInsets> {
+        let (_, item) = self.principal_box_for_source(source)?;
+        item.positioned_insets
+    }
+
+    /// Percentage basis for in-flow offsets. Relative positioning uses the
+    /// formatting parent's content box; sticky uses its nearest scroll container.
+    pub fn in_flow_inset_basis_for_source(&self, source: N) -> Option<LayoutSize> {
+        let (tree, item) = self.principal_box_for_source(source)?;
+        let containing = match item.position {
+            LayoutPosition::Relative => {
+                // A non-replaced inline has no sizing box for relative offsets.
+                // Sticky percentages depend on the scroller even for inlines.
+                item.css_sizing?;
+                item.layout_parent
+            }
+            LayoutPosition::Sticky => {
+                std::iter::successors(item.parent, |id| tree.boxes[id.index()].parent)
+                    .find(|id| tree.boxes[id.index()].scroll_extent.is_scroll_container)
+                    .filter(|&id| id != tree.root_box)
+            }
+            _ => return None,
+        };
+        let size = if let Some(id) = containing {
+            let content = tree.boxes[id.index()].content_box;
+            LayoutSize::new(content.width, content.height)
+        } else {
+            LayoutSize::new(
+                tree.viewport.css_width as f32,
+                tree.viewport.css_height as f32,
+            )
+        };
+        Some(CssomAbsoluteZoom::new(item.effective_zoom).size(size))
+    }
+
     /// Physical margins from the same untransformed layout as the used size.
     /// An over-contracted margin box loses its right edge when clamped to zero.
     pub fn used_horizontal_margins_for_source(&self, source: N) -> Option<(f32, f32)> {
@@ -243,6 +281,36 @@ where
             unzoom.scalar(item.border_box.x - item.margin_box.x),
             unzoom.scalar(item.margin_box.right() - item.border_box.right()),
         ))
+    }
+
+    /// A clamped margin box cannot supply its trailing margin.
+    pub fn used_vertical_margins_for_source(&self, source: N) -> Option<(f32, f32)> {
+        let (_, item) = self.principal_box_for_source(source)?;
+        item.css_sizing?;
+        if item.margin_box.height == 0.0 {
+            return None;
+        }
+        let unzoom = CssomAbsoluteZoom::new(item.effective_zoom);
+        Some((
+            unzoom.scalar(item.border_box.y - item.margin_box.y),
+            unzoom.scalar(item.margin_box.bottom() - item.border_box.bottom()),
+        ))
+    }
+
+    /// Percentages on grid items use the inline size of their grid area.
+    /// The layout already resolved this basis, including any implicit tracks.
+    pub fn used_padding_for_source(&self, source: N) -> Option<LayoutUsedInsets> {
+        let (_, item) = self.principal_box_for_source(source)?;
+        item.css_sizing?;
+        let unzoom = CssomAbsoluteZoom::new(item.effective_zoom);
+        let outer = item.padding_box;
+        let inner = item.content_box;
+        Some(LayoutUsedInsets {
+            left: unzoom.scalar(inner.x - outer.x),
+            right: unzoom.scalar(outer.right() - inner.right()),
+            top: unzoom.scalar(inner.y - outer.y),
+            bottom: unzoom.scalar(outer.bottom() - inner.bottom()),
+        })
     }
 
     /// Derives all applicable sizing boxes in one pass. A batch consumer may
@@ -658,6 +726,7 @@ where
             box_id: LayoutOutputBoxId,
             line_index: usize,
             rtl: bool,
+            vertical: bool,
             coordinate_space: LayoutCoordinateSpaceId,
             rect: LayoutRect,
         }
@@ -672,6 +741,7 @@ where
                     line_index,
                     source_utf16_range,
                     rtl,
+                    vertical,
                     ..
                 } = &fragment.kind
                 else {
@@ -706,16 +776,20 @@ where
                 let start_ratio = selected_start as f32 / denominator;
                 let end_ratio = selected_end as f32 / denominator;
                 let visual_start_ratio = if *rtl { 1.0 - end_ratio } else { start_ratio };
+                // Slice and coalesce in inline order, then map the resulting
+                // interval back to physical coordinates before CSS transforms.
+                let rect = fragment.rect.inline_axes(*vertical);
                 let rect = LayoutRect::new(
-                    fragment.rect.x + fragment.rect.width * visual_start_ratio,
-                    fragment.rect.y,
-                    fragment.rect.width * (end_ratio - start_ratio),
-                    fragment.rect.height,
+                    rect.x + rect.width * visual_start_ratio,
+                    rect.y,
+                    rect.width * (end_ratio - start_ratio),
+                    rect.height,
                 );
                 Some(SelectedTextRect {
                     box_id: *box_id,
                     line_index: *line_index,
                     rtl: *rtl,
+                    vertical: *vertical,
                     coordinate_space: fragment.coordinate_space,
                     rect,
                 })
@@ -763,13 +837,19 @@ where
             }
         }
 
+        // Line indices already preserve column order, including vertical-rl.
+        let vertical = merged.first().is_some_and(|fragment| fragment.vertical);
         let mut quads = merged
             .into_iter()
             .filter_map(|fragment| {
+                let rect = fragment.rect.inline_axes(fragment.vertical);
                 self.coordinate_space(fragment.coordinate_space)
-                    .map(|space| space.local_to_viewport.map_rect(fragment.rect))
+                    .map(|space| space.local_to_viewport.map_rect(rect))
             })
             .collect::<Vec<_>>();
+        if vertical {
+            return quads;
+        }
         quads.sort_by(|left, right| {
             let left = left.bounding_rect();
             let right = right.bounding_rect();
@@ -1188,6 +1268,7 @@ mod tests {
                 hit_source: Some(1),
                 pseudo: None,
                 css_sizing: None,
+                positioned_insets: None,
                 is_event_layer: false,
                 svg_layout: None,
                 resolved_grid_tracks: None,

@@ -506,7 +506,7 @@ pub fn content_security_policy_inline_script_element_violation_with_disposition_
             directive_source_list(policy, directive)
                 .map(|sources| (kind.effective_directive(), sources))
         })?;
-    if inline_script_element_source_list_allows(source_list.clone(), source, request) {
+    if inline_script_element_source_list_allows(&source_list, Some(source), request) {
         return None;
     }
     let document_uri = protected_url.to_string();
@@ -815,11 +815,10 @@ fn source_list_allows_resource_request(
 }
 
 fn inline_script_element_source_list_allows(
-    sources: Vec<&str>,
-    source: &str,
+    sources: &[&str],
+    source: Option<&str>,
     request: ContentSecurityPolicyScriptElementRequest<'_>,
 ) -> bool {
-    let sources = normalized_source_list(sources);
     if let Some(nonce) = request
         .nonce
         .map(str::trim)
@@ -830,10 +829,11 @@ fn inline_script_element_source_list_allows(
     {
         return true;
     }
-    if sources
-        .iter()
-        .filter_map(|source| csp_hash_source_value(source))
-        .any(|hash_source| inline_source_matches_hash(source, hash_source))
+    if let Some(source) = source
+        && sources
+            .iter()
+            .filter_map(|source| csp_hash_source_value(source))
+            .any(|hash_source| inline_source_matches_hash(source, hash_source))
     {
         return true;
     }
@@ -1451,9 +1451,11 @@ impl ContentSecurityPolicyNonUrlKind {
             | Self::DocumentInlineStyleAttribute => {
                 inline_event_handler_source_list_allows(source_list, source.unwrap_or_default())
             }
-            Self::DocumentInlineScript => source_list
-                .iter()
-                .any(|source| csp_keyword_eq(source, "unsafe-inline")),
+            Self::DocumentInlineScript => inline_script_element_source_list_allows(
+                source_list,
+                source,
+                ContentSecurityPolicyScriptElementRequest::default(),
+            ),
             Self::DocumentInlineStyleElement => source_list
                 .iter()
                 .any(|source| csp_keyword_eq(source, "unsafe-inline")),

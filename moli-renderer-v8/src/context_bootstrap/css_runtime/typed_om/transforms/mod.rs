@@ -9,7 +9,7 @@ mod matrix;
 mod reification;
 mod serialization;
 
-pub(super) use reification::{from_native, from_specified, snapshot};
+pub(super) use reification::{from_native, from_native_component, from_specified, snapshot};
 pub(super) use serialization::serialize;
 
 const OPERANDS_SLOT: &str = "__moliCssTransformOperands";
@@ -32,7 +32,7 @@ macro_rules! components {
         #[derive(Clone, Copy, PartialEq, Eq)]
         pub(in crate::context_bootstrap) enum Kind { $($kind,)+ }
 
-        class_templates!(CssTransform, $($spec: $kind, $interface, $object, $prototype, $length);+);
+        class_templates!(stored CssTransform, $($spec: $kind, $interface, $object, $prototype, $length);+);
         $(
             #[derive(WebApiObject)]
             #[webapi(interface = web_api_interfaces::$interface)]
