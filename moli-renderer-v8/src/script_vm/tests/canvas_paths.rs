@@ -1155,3 +1155,137 @@ fn canvas_saved_styles_keep_pattern_identity_and_clear_on_resize() {
         r##"[true,"#ff0000","hanging","16px serif",[2,4],0.5,"#000000",1]"##
     );
 }
+
+#[test]
+fn canvas_stroke_batches_match_immediate_compositing_in_order() {
+    let mut vm = new_storage_html_test_vm("https://batch.test/");
+    let result = vm.eval(r#"
+        (() => {
+            for (const offscreen of [false, true]) {
+                function render(width) {
+                    const c = offscreen ? new OffscreenCanvas(width, 256) : document.createElement('canvas');
+                    c.width = width;
+                    c.height = 256;
+                    const ctx = c.getContext('2d');
+                    ctx.lineCap = 'round';
+                    ctx.translate(20, 20);
+                    for (let i = 0; i < 660; i++) {
+                        const x = i % 23, y = (i * 5) % 43;
+                        ctx.strokeStyle = ['red', 'green', 'blue'][i % 3];
+                        ctx.globalAlpha = 0.1 + (i % 8) / 10;
+                        ctx.lineWidth = 1.5 + (i % 3);
+                        ctx.beginPath();
+                        ctx.moveTo(x, y);
+                        ctx.quadraticCurveTo(x+17, y+12, x+25, y-7);
+                        ctx.stroke();
+                    }
+                    return ctx.getImageData(0,0,96,96).data;
+                }
+                // The smaller bitmap draws immediately. Both crops contain
+                // the entire path and must have exactly the same edge pixels.
+                const expected = render(255), actual = render(256);
+                if (!actual.some(v => v) || !actual.every((v,i) => v === expected[i])) return 'mismatch';
+            }
+            return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn canvas_stroke_batches_flush_for_consumers_and_discard_on_reset() {
+    let mut vm = new_storage_html_test_vm("https://batch.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const out = document.createElement('canvas');
+            out.width = out.height = 256;
+            const dst = out.getContext('2d');
+            const src = new OffscreenCanvas(256, 256);
+            const ctx = src.getContext('2d');
+            const sample = (c,x) => [...c.getImageData(x,15,1,1).data];
+            function draw(c,color) {
+                c.strokeStyle = color;
+                c.lineWidth = 6;
+                c.beginPath();
+                c.moveTo(10,15);
+                c.lineTo(40,15);
+                c.stroke();
+            }
+            draw(ctx,'red');
+            dst.drawImage(src,0,0);
+            const results = [sample(dst,20)];
+            draw(dst,'blue');
+            dst.drawImage(out,50,0);
+            results.push(sample(dst,70));
+            draw(ctx,'blue');
+            ctx.clearRect(10,10,20,20);
+            results.push(sample(ctx,20));
+            draw(ctx,'red');
+            dst.fillStyle = dst.createPattern(src,'repeat');
+            dst.fillRect(0,0,40,30);
+            results.push(sample(dst,20));
+            draw(ctx,'blue');
+            const bitmap = src.transferToImageBitmap();
+            if (bitmap.width !== 256 || bitmap.height !== 256) return 'bad size';
+            results.push(sample(ctx,20));
+            draw(ctx,'blue');
+            ctx.reset();
+            results.push(sample(ctx,20));
+            draw(dst,'red');
+            out.width = 256;
+            results.push(sample(dst,20));
+            draw(dst,'red');
+            dst.globalCompositeOperation = 'destination-out';
+            draw(dst,'red');
+            results.push(sample(dst,20));
+            return JSON.stringify(results);
+        })()
+    "#,
+        )
+        .unwrap();
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    let clear = [0; 4];
+    assert_eq!(
+        result,
+        serde_json::to_string(&[red, blue, clear, red, clear, clear, clear, clear]).unwrap()
+    );
+}
+
+#[test]
+fn canvas_stroke_batches_preserve_edges_and_dense_rows_in_the_same_group() {
+    let mut vm = new_storage_html_test_vm("https://batch.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            function draw(height) {
+                const ctx = new OffscreenCanvas(257, height).getContext('2d');
+                ctx.fillStyle = 'rgba(70,10,120,0.6)';
+                ctx.fillRect(0,0,257,200);
+                ctx.lineCap = 'round';
+                ctx.lineWidth = 1.5;
+                for (let i = 0; i < 400; ++i) {
+                    const y = 5 + (i * 7) % 160;
+                    ctx.strokeStyle = i % 2 ? 'red' : 'rgba(24,70,100,0.5)';
+                    ctx.beginPath();
+                    ctx.moveTo(-4, y);
+                    ctx.quadraticCurveTo(3.25, y + 9, 14.75, y + 5);
+                    ctx.moveTo(253, y);
+                    ctx.quadraticCurveTo(260.25, y + 9, 271.75, y + 5);
+                    if (i % 3 === 1) ctx.lineTo(32, y + 3);
+                    ctx.stroke();
+                }
+                return ctx.getImageData(0,0,257,200).data;
+            }
+            // 257 × 255 is one pixel below the batching threshold.
+            const expected = draw(255), actual = draw(256);
+            return actual.every((v,i) => v === expected[i]);
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
