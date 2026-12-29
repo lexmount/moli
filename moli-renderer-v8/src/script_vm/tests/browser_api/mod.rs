@@ -53,6 +53,7 @@ mod joint_history_child_pushes;
 mod legacy_event_init;
 mod media;
 mod media_devices;
+mod media_metadata;
 mod media_player_init;
 mod media_query_list_events;
 mod message_channel;

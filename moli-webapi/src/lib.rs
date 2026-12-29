@@ -68,6 +68,7 @@ pub mod media_capabilities;
 pub mod media_cue_values;
 pub mod media_device_info;
 pub mod media_error;
+pub mod media_metadata;
 pub mod media_query_list;
 pub mod media_source;
 pub mod message_channel;

@@ -214,6 +214,13 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::ClipboardChangeEvent => {
             build_event_subclass_template(scope, EventSubclassKind::ClipboardChangeEvent)
         }
+        ConstructorKind::MediaMetadata => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::MediaMetadata,
+                super::super::navigator_runtime::media_session::metadata_constructor
+            ))
+            .build(scope)
+        }
         ConstructorKind::ClipboardItem => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::ClipboardItem,

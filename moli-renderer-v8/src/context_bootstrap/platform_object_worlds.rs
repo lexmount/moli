@@ -36,6 +36,8 @@ pub(super) fn in_realm<'s>(
         shared_event_targets::bind_shared_target(scope, object, object);
         shared_event_targets::bind_shared_target(scope, wrapper, object);
         wrapper
+    } else if instance.implements(scope, web_api_interfaces::MediaMetadata::DESCRIPTOR) {
+        moli_webapi::media_metadata::world_wrapper(scope, object)?
     } else if instance.implements(scope, web_api_interfaces::FormData::DESCRIPTOR) {
         form_data_runtime::new_world_wrapper(scope)?
     } else if instance.implements(scope, web_api_interfaces::Node::DESCRIPTOR) {
