@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::{fmt::Debug, hash::Hash, time::Instant};
 
 use taffy::{
-    CoreStyle, ExpandedDimension, Layout, LayoutInput, LayoutOutput, LayoutPartialTree,
+    AlignItemsKeyword, BlockContainerStyle, BlockFormattingContext, BlockItemStyle, CoreStyle,
+    ExpandedDimension, Layout, LayoutBlockContainer, LayoutInput, LayoutOutput, LayoutPartialTree,
     OofCandidate, OofPositioningArea, Point, RoundTree, SizingMode, SizingPurpose,
     round_layout_with_origin,
 };
@@ -147,6 +148,7 @@ pub(crate) enum RelayoutRejection {
     OpenDependencies,
     UnsupportedMember,
     TableDependency,
+    ScopeTooLarge,
     IncompatibleStructure,
     OuterLayoutChanged,
 }
@@ -186,6 +188,7 @@ pub(crate) struct RelayoutScope<N> {
     pub(crate) root: LayoutBoxId,
     pub(crate) members: HashSet<LayoutBoxId>,
     snapshot: BoundarySnapshot<N>,
+    flow_trial: bool,
     parent: Option<LayoutBoxId>,
     containing_block: Option<LayoutBoxId>,
     previous_static_sources: std::sync::Arc<HashMap<LayoutBoxId, PositionedStaticSource>>,
@@ -219,14 +222,29 @@ fn boundary_candidate<N>(item: &LayoutBox<N>) -> Option<BoundaryKind> {
     }
 }
 
+/// A normal block can propagate margins and overflow. Its previously
+/// measured constraints allow a trial, not an unconditional stopping point.
+pub(crate) fn is_flow_trial<N>(item: &LayoutBox<N>) -> bool {
+    item.kind == LayoutBoxKind::PrincipalBlock
+        && !item.children.is_empty()
+        && !item.inline_formatting_context
+        && !item.style.is_out_of_flow()
+        && item
+            .style
+            .overflow_modes()
+            .into_iter()
+            .all(|mode| matches!(mode, LayoutOverflowMode::Visible | LayoutOverflowMode::Clip))
+}
+
 fn boundary_kind<N: Copy + Debug + Eq + Hash>(
     world: &LayoutWorld<N>,
     id: LayoutBoxId,
 ) -> Option<BoundaryKind> {
     let item = &world.boxes[id];
     let kind = boundary_candidate(item).or_else(|| {
-        (item.kind == LayoutBoxKind::PrincipalBlock && item.inline_formatting_context)
-            .then_some(BoundaryKind::InFlow)
+        ((item.kind == LayoutBoxKind::PrincipalBlock && item.inline_formatting_context)
+            || is_flow_trial(item))
+        .then_some(BoundaryKind::InFlow)
     })?;
     kind.accepts_box(world, id).then_some(kind)
 }
@@ -311,13 +329,27 @@ fn has_stable_block_chain<N: Copy + Debug + Eq + Hash>(
 ) -> bool {
     std::iter::successors(parent, |&id| world.boxes[id].layout_parent).all(|id| {
         let item = &world.boxes[id];
+        // A non-stretch alignment can turn an auto width into fit-content.
+        // Justify-items supplies the default even when justify-self is absent.
+        let style = item.style.numeric();
+        let alignment = style.justify_self().or_else(|| {
+            item.layout_parent
+                .map(|owner| world.boxes[owner].style.numeric().justify_items())
+        });
         is_block_owner(item)
             && !item.style.is_out_of_flow()
             && !item.style.is_floated()
             && item.style.uses_horizontal_writing_mode()
             && !item.style.has_deferred_intrinsic_sizing()
             && item.inline_context_owner.is_none()
-            && has_simple_sizes(&item.style.numeric())
+            && has_simple_sizes(&style)
+            && (matches!(style.size().width.expand(), ExpandedDimension::Length(_))
+                || alignment.is_none_or(|a| {
+                    matches!(
+                        a.keyword,
+                        AlignItemsKeyword::Normal | AlignItemsKeyword::Stretch
+                    )
+                }))
     })
 }
 
@@ -391,14 +423,27 @@ pub(crate) fn scope_members<N: Copy + Debug + Eq + Hash>(
     world: &LayoutWorld<N>,
     root: LayoutBoxId,
 ) -> HashSet<LayoutBoxId> {
+    collect_members(world, root, usize::MAX).expect("unbounded member collection")
+}
+
+pub(crate) fn collect_members<N: Copy + Debug + Eq + Hash>(
+    world: &LayoutWorld<N>,
+    root: LayoutBoxId,
+    limit: usize,
+) -> Result<HashSet<LayoutBoxId>, RelayoutRejection> {
     let mut members = HashSet::new();
     let mut pending = vec![root];
     while let Some(id) = pending.pop() {
         if members.insert(id) {
-            pending.extend(world.boxes[id].children.iter().copied());
+            let children = &world.boxes[id].children;
+            // Check fanout before copying a potentially document-sized list.
+            if members.len() + pending.len() + children.len() > limit {
+                return Err(RelayoutRejection::ScopeTooLarge);
+            }
+            pending.extend(children.iter().copied());
         }
     }
-    members
+    Ok(members)
 }
 
 fn validate_numeric_dependencies<N: Copy + Debug + Eq + Hash>(
@@ -406,8 +451,17 @@ fn validate_numeric_dependencies<N: Copy + Debug + Eq + Hash>(
     root: LayoutBoxId,
     members: &HashSet<LayoutBoxId>,
 ) -> Result<(), RelayoutRejection> {
+    let flow_trial = is_flow_trial(&world.boxes[root]);
     for &id in members {
         let item = &world.boxes[id];
+        if flow_trial
+            && (item.kind != LayoutBoxKind::PrincipalBlock
+                || item.inline_formatting_context
+                || item.style.is_out_of_flow()
+                || item.is_replaced())
+        {
+            return Err(RelayoutRejection::OpenDependencies);
+        }
         if item
             .layout_children
             .iter()
@@ -539,7 +593,14 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
                     && (!matches!(inputs.available_space.width, taffy::AvailableSpace::Definite(x) if x.is_finite())
                         || output.size != item.unrounded_layout.size
                         || !has_simple_sizes(&item.style.numeric())
-                        || !has_stable_block_chain(world, item.layout_parent))
+                        || !has_stable_block_chain(
+                            world,
+                            if is_flow_trial(item) {
+                                Some(root)
+                            } else {
+                                item.layout_parent
+                            },
+                        ))
                 {
                     return Err(RelayoutRejection::ExternalInputsChanged);
                 }
@@ -560,6 +621,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             root,
             members,
             snapshot: snapshot.clone(),
+            flow_trial: is_flow_trial(item),
             parent: world.boxes[root].layout_parent,
             containing_block: world.boxes[root].positioned_containing_block,
             previous_static_sources: tree.static_sources.clone(),
@@ -671,6 +733,22 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         world.viewport_layout.cache.clear();
     }
 
+    // The current used size can be stable even when a future min-content
+    // query would produce a different result. Keep the accepted placement
+    // and drop only caches that may contain such a measurement. Intermediate
+    // blocks can pass a measurement through without caching it themselves.
+    fn invalidate_intrinsic_ancestors(world: &mut LayoutWorld<N>, mut id: LayoutBoxId) {
+        while !has_fixed_size(&world.boxes[id].style.numeric()) {
+            let Some(parent) = world.boxes[id].layout_parent else {
+                break;
+            };
+            if world.boxes[parent].has_intrinsic_measurement {
+                world.clear_measurement_caches(parent);
+            }
+            id = parent;
+        }
+    }
+
     pub(crate) fn capture_static_placeholders_if_topology_changed(
         &mut self,
         world: &LayoutWorld<N>,
@@ -747,6 +825,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         let root = &world.boxes[self.root];
         if root.layout_parent != self.parent
             || root.positioned_containing_block != self.containing_block
+            || self.flow_trial != is_flow_trial(root)
             || boundary_kind(world, self.root) != Some(self.snapshot.kind())
             || (self.snapshot.permits_root_style_change()
                 && (self.probe_style.is_some() != root.style.has_auto_inset_axis()
@@ -773,7 +852,21 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         let mut baseline_changed = false;
         let compatible = match &self.snapshot.inputs {
             BoundaryInputs::InFlow { inputs, output } => {
-                let updated = world.compute_child_layout(self.root.to_taffy(), *inputs);
+                let updated = if self.flow_trial {
+                    // No floats can reach this block (checked at admission).
+                    // Keep it a child of a BFC: replaying as a root would
+                    // suppress collapse through an empty block.
+                    let mut context = BlockFormattingContext::new();
+                    let mut outer = context.root_block_context();
+                    let mut child = outer.sub_context(0., [0.; 2]);
+                    world.compute_block_child_layout(
+                        self.root.to_taffy(),
+                        *inputs,
+                        Some(&mut child),
+                    )
+                } else {
+                    world.compute_child_layout(self.root.to_taffy(), *inputs)
+                };
                 world.boxes[self.root]
                     .unrounded_layout
                     .scrollable_overflow_rect = updated.scrollable_overflow_rect;
@@ -820,11 +913,14 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             // A future ancestor solve must see the new last baseline or
             // positioned overflow even if today's placements are unchanged.
             Self::invalidate_ancestors(world, self.parent);
+        } else if self.flow_trial {
+            Self::invalidate_intrinsic_ancestors(world, self.root);
         }
         round_subtree(world, self.root);
         if profile {
             tracing::info!(target: "moli_cpu_profile", stage = "layout_subtree_numeric",
-                root = ?self.root, kind = ?self.snapshot.kind(), root_count = 1, member_count = members.len(),
+                root = ?self.root, kind = ?self.snapshot.kind(), flow_trial = self.flow_trial,
+                root_count = 1, member_count = members.len(),
                 numeric_touch_count = touched.len(), graph_build_count = usize::from(graph_rebuilt), graph_us, solve_us);
         }
         if self.snapshot.permits_root_style_change()
@@ -1049,7 +1145,10 @@ pub(super) fn observe_boundary_layout<N: Copy + Debug + Eq + Hash>(
                     })
             })
     };
-    if boundary_candidate(item) == Some(BoundaryKind::InFlow) || styled_paragraph() {
+    if boundary_candidate(item) == Some(BoundaryKind::InFlow)
+        || styled_paragraph()
+        || is_flow_trial(item)
+    {
         record_in_flow_layout(world, id, *inputs, output);
     }
 }

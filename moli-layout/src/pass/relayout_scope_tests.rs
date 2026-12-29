@@ -942,8 +942,10 @@ fn check_fixed_size_in_flow_edits(display: LayoutDisplay) {
     }
 }
 
+mod ordinary_flow;
+
 #[test]
-fn ordinary_block_requires_an_independent_formatting_context() {
+fn ordinary_block_stops_damage_when_its_parent_inputs_stay_equal() {
     let request = request(false);
     let mut services = DocumentLayoutServices::default();
     for overflow in [Overflow::Visible, Overflow::Clip] {
@@ -962,7 +964,7 @@ fn ordinary_block_requires_an_independent_formatting_context() {
             &[LayoutSourceChange::ElementStyle(4)],
             request,
             &mut services,
-            ExpectedLayout::Document,
+            ExpectedLayout::Subtree(3),
         );
     }
 }
