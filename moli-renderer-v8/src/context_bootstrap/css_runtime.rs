@@ -17,7 +17,7 @@ pub(in crate::context_bootstrap) use typed_om::{
     colors, css_keyword_value_constructor_callback, css_transform_value_constructor_callback,
     css_unit_value_constructor_callback, css_unparsed_value_constructor_callback,
     css_variable_reference_value_constructor_callback, install_css_typed_om_template_bindings,
-    math, transforms,
+    math, parser, transforms,
 };
 
 #[cfg(test)]

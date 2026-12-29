@@ -17,6 +17,12 @@ struct CssNamespaceObjectDeclaration {
         length = 1
     )]
     _escape: (),
+    #[webapi(method, enumerable, name = "parseValue", callback = parser::parse_value, length = 1)]
+    _parse_value: (),
+    #[webapi(method, enumerable, name = "parseValueList", callback = parser::parse_value_list, length = 1)]
+    _parse_value_list: (),
+    #[webapi(method, enumerable, name = "parseCommaValueList", callback = parser::parse_comma_value_list, length = 1)]
+    _parse_comma_value_list: (),
     #[webapi(
         method,
         enumerable,
