@@ -2285,7 +2285,7 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
     let relevant_context = canvas_context_relevant_context(scope, instance.target())
         .unwrap_or_else(|| scope.get_current_context());
     let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
-    let Ok(metrics) = declaration.bind(target_scope) else {
+    let Ok(metrics) = declaration.bind_for_canvas(target_scope) else {
         return;
     };
     rv.set(metrics.into());

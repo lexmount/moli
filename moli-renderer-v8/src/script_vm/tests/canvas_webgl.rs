@@ -1338,6 +1338,9 @@ fn canvas_text_metrics_uses_the_context_realm() {
               const getter = Object.getOwnPropertyDescriptor(TextMetrics.prototype, 'width').get;
               const childGetter = Object.getOwnPropertyDescriptor(child.TextMetrics.prototype, 'width').get;
               const width = foreign.width;
+              const vertical = ['actualBoundingBoxAscent', 'actualBoundingBoxDescent'].map(name => [
+                Object.getOwnPropertyDescriptor(TextMetrics.prototype, name).get, foreign[name]
+              ]);
               const checks = [
                 Object.getPrototypeOf(local) === TextMetrics.prototype,
                 Object.getPrototypeOf(foreign) === child.TextMetrics.prototype,
@@ -1355,6 +1358,9 @@ fn canvas_text_metrics_uses_the_context_realm() {
               Object.setPrototypeOf(foreign, null);
               frame.remove();
               checks.push(getter.call(foreign) === width, childGetter.call(foreign) === width);
+              for (const [read, value] of vertical) {
+                checks.push(Number.isFinite(value), read.call(foreign) === value);
+              }
               return checks.every(Boolean) ? 'ok' : checks.join('|');
             })()
             "#,

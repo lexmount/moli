@@ -1,15 +1,16 @@
 use crate::interfaces as web_api_interfaces;
-use moli_v8_util::{CachedPrivateSlot, get_private_value, throw_type_error};
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_v8_util::{get_private_value, throw_type_error};
+use moli_webapi_declare::{BindError, WebApiFunctionTemplate, WebApiObject};
+
 const TEXT_METRICS_WIDTH_SLOT: &str = "__moliTextMetricsWidth";
 const TEXT_METRICS_ASCENT_SLOT: &str = "__moliTextMetricsActualBoundingBoxAscent";
 const TEXT_METRICS_DESCENT_SLOT: &str = "__moliTextMetricsActualBoundingBoxDescent";
 
-struct Width;
-
-impl CachedPrivateSlot for Width {
-    const NAME: &'static str = TEXT_METRICS_WIDTH_SLOT;
-}
+// The interface ID occupies field zero. Each measurement owns its snapshot.
+const WIDTH: usize = 1;
+const ASCENT: usize = 2;
+const DESCENT: usize = 3;
+const FIELD_COUNT: usize = DESCENT + 1;
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::TextMetrics)]
@@ -22,14 +23,39 @@ pub struct CanvasTextMetricsDeclaration {
     pub actual_bounding_box_descent: f64,
 }
 
+impl CanvasTextMetricsDeclaration {
+    /// Allocate the snapshot in the canvas's realm. Standalone hosts can
+    /// continue to use the derived private-slot bindings without this template.
+    pub fn bind_for_canvas<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Result<v8::Local<'s, v8::Object>, BindError> {
+        let interface = web_api_interfaces::TextMetrics::DESCRIPTOR;
+        let (object, _) = interface.allocate(scope, true)?;
+        if object.internal_field_count() == FIELD_COUNT {
+            for (index, value) in [
+                (WIDTH, self.width),
+                (ASCENT, self.actual_bounding_box_ascent),
+                (DESCENT, self.actual_bounding_box_descent),
+            ] {
+                object.set_internal_field(index, v8::Number::new(scope, value).into());
+            }
+            interface.initialize(scope, object)?;
+        } else {
+            self.initialize(scope, object)?;
+        }
+        Ok(object)
+    }
+}
+
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::TextMetrics, enumerable, signature)]
 struct TextMetricsPrototypeDeclaration {
     #[webapi(accessor_property, signature_getter = text_metrics_width_getter)]
     width: (),
-    #[webapi(accessor_property = "actualBoundingBoxAscent", resolved_getter = text_metrics_ascent_getter)]
+    #[webapi(accessor_property = "actualBoundingBoxAscent", signature_getter = text_metrics_ascent_getter)]
     actual_bounding_box_ascent: (),
-    #[webapi(accessor_property = "actualBoundingBoxDescent", resolved_getter = text_metrics_descent_getter)]
+    #[webapi(accessor_property = "actualBoundingBoxDescent", signature_getter = text_metrics_descent_getter)]
     actual_bounding_box_descent: (),
 }
 
@@ -37,6 +63,11 @@ pub fn install_text_metrics_template_bindings<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::FunctionTemplate>,
 ) {
+    assert!(
+        template
+            .instance_template(scope)
+            .set_internal_field_count(FIELD_COUNT)
+    );
     TextMetricsPrototypeDeclaration::initialize_prototype_template(
         scope,
         template.prototype_template(scope),
@@ -49,37 +80,56 @@ fn text_metrics_width_getter<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = Width::get(scope, target);
-    return_metric(scope, rv, "width", value);
+    return_metric(scope, target, rv, WIDTH, TEXT_METRICS_WIDTH_SLOT, "width");
 }
 
 fn text_metrics_ascent_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    target: v8::Local<'s, v8::Object>,
     _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = get_private_value(scope, instance.target(), TEXT_METRICS_ASCENT_SLOT);
-    return_metric(scope, rv, "actualBoundingBoxAscent", value);
+    return_metric(
+        scope,
+        target,
+        rv,
+        ASCENT,
+        TEXT_METRICS_ASCENT_SLOT,
+        "actualBoundingBoxAscent",
+    );
 }
 
 fn text_metrics_descent_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    target: v8::Local<'s, v8::Object>,
     _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = get_private_value(scope, instance.target(), TEXT_METRICS_DESCENT_SLOT);
-    return_metric(scope, rv, "actualBoundingBoxDescent", value);
+    return_metric(
+        scope,
+        target,
+        rv,
+        DESCENT,
+        TEXT_METRICS_DESCENT_SLOT,
+        "actualBoundingBoxDescent",
+    );
 }
 
+#[inline]
 fn return_metric<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
+    field: usize,
+    slot: &str,
     name: &str,
-    value: Option<v8::Local<'s, v8::Value>>,
 ) {
-    if let Some(value) = value {
+    if let Some(value) = target
+        .get_internal_field(scope, field)
+        .and_then(|data| v8::Local::<v8::Value>::try_from(data).ok())
+        .filter(|value| !value.is_undefined())
+        .or_else(|| get_private_value(scope, target, slot))
+    {
         rv.set(value);
     } else {
         throw_type_error(
