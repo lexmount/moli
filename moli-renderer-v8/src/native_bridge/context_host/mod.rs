@@ -181,6 +181,7 @@ pub(crate) use mouse_click::common_flat_tree_ancestor;
 pub(crate) use mouse_click::{HoverSample, MouseReleaseFollowUp};
 mod navigation;
 mod navigator_overrides;
+mod page_swap;
 mod permissions;
 mod pointer_capture;
 mod popups;
@@ -1204,6 +1205,7 @@ pub(crate) struct PageScriptHost {
     /// accessors are invalid, so callbacks use this scope to avoid probing them.
     active_inspector_dispatch: bool,
     pending_top_level_navigation: Option<PendingTopLevelNavigation>,
+    deferred_page_swaps: HashMap<WindowExecutionContextOwner, page_swap::DeferredPageSwap>,
     ordinary_page_turn_navigation_handoff_active: bool,
     pub(super) next_navigation_attempt_id: u64,
     pub(super) active_navigation_attempts: HashMap<u64, &'static str>,
