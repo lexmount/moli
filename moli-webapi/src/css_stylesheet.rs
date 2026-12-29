@@ -171,8 +171,6 @@ pub const CSS_RULE_SUPPORTS_RULE_TYPE: u32 = 12;
 
 pub const CSS_RULE_FONT_FEATURE_VALUES_RULE_TYPE: u32 = 14;
 
-pub const CSS_RULE_CONTAINER_RULE_TYPE: u32 = 17;
-
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSRule)]
 pub struct CssRuleConstantsDeclaration {
@@ -229,7 +227,4 @@ pub struct CssRuleConstantsDeclaration {
 
     #[webapi(constant = "REGION_STYLE_RULE", value = 16u32)]
     pub region_style_rule: (),
-
-    #[webapi(constant = "CONTAINER_RULE", value = CSS_RULE_CONTAINER_RULE_TYPE)]
-    pub container_rule: (),
 }
