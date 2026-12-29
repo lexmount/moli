@@ -629,6 +629,15 @@ impl PageScriptHost {
             self.run_child_deferred_classic_on_close(scope, script_context, work);
         }
         self.queue_next_child_parser_deferred_script_if_ready(child_handle, owner);
+        // Reactions to document.parsed run at the next microtask checkpoint.
+        // Give them a turn before DOMContentLoaded, without running unrelated
+        // microtasks reentrantly inside close().
+        if let Some(document) = self.child_browsing_context_document_handle(child_handle)
+            && self.document_has_parsed_reactions(scope, document)
+        {
+            self.queue_child_document_domcontentloaded_if_ready(child_handle, owner);
+            return;
+        }
         if let Some(action) = self
             .frame_owner_store
             .prepare_current_child_document_domcontentloaded_transition(child_handle, owner)
@@ -706,6 +715,8 @@ impl PageScriptHost {
             .get(&child_handle)
             .copied()
         {
+            self.note_dom_content_loaded_for_document(document);
+            self.sync_document_readiness_promises(scope, document);
             crate::context_bootstrap::web_mcp::complete_navigation(
                 self,
                 document,
@@ -939,8 +950,11 @@ fn set_child_document_ready_state<'s>(
             crate::native_bridge::node::node_runtime_and_handle_from_object(scope, document)
         && object_host_ptr == host_ptr
     {
-        return unsafe { &mut *host_ptr }
-            .set_dom_document_ready_state_for_handle(document_handle, ready_state);
+        let host = unsafe { &mut *host_ptr };
+        if host.set_dom_document_ready_state_for_handle(document_handle, ready_state) {
+            host.sync_document_readiness_promises(scope, document_handle);
+            return true;
+        }
     }
     false
 }

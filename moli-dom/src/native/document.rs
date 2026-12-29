@@ -70,6 +70,7 @@ struct DocumentMetadata {
     content_type: Box<str>,
     character_set: Box<str>,
     ready_state: DocumentReadyState,
+    dom_content_loaded_dispatched: bool,
     quirks_mode: QuirksMode,
     kind: DocumentKind,
     interface: DocumentInterface,
@@ -132,6 +133,7 @@ impl Document {
                 content_type: content_type.into(),
                 character_set: "UTF-8".into(),
                 ready_state: DocumentReadyState::Complete,
+                dom_content_loaded_dispatched: false,
                 quirks_mode: QuirksMode::NoQuirks,
                 kind,
                 interface,
@@ -215,6 +217,14 @@ impl Document {
 
     pub fn ready_state(&self) -> DocumentReadyState {
         self.metadata.ready_state
+    }
+
+    pub fn dom_content_loaded_dispatched(&self) -> bool {
+        self.metadata.dom_content_loaded_dispatched
+    }
+
+    pub fn note_dom_content_loaded_dispatched(&mut self) {
+        self.metadata.dom_content_loaded_dispatched = true;
     }
 
     pub fn meta_referrer_policy(&self) -> Option<&str> {
@@ -322,6 +332,9 @@ impl Document {
 
     pub fn set_ready_state(&mut self, ready_state: DocumentReadyState) {
         self.metadata.ready_state = ready_state;
+        if ready_state == DocumentReadyState::Loading {
+            self.metadata.dom_content_loaded_dispatched = false;
+        }
     }
 
     pub fn set_default_language(&mut self, language: Option<String>) {

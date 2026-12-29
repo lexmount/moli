@@ -66,7 +66,9 @@ impl PageVm {
         );
         vm.install_page_task_capabilities(capabilities);
         vm.set_root_document_lifecycle(lifecycle.clone());
-        vm.set_document_ready_state(crate::dom::native::DocumentReadyState::Complete)?;
+        // The opener still owns the isolate. No script has seen this Document
+        // yet, so its first promise getters will observe the completed state.
+        vm.set_native_document_ready_state(crate::dom::native::DocumentReadyState::Complete);
         for milestone in [
             RendererDocumentLifecycleMilestone::DomContentLoaded,
             RendererDocumentLifecycleMilestone::Load,

@@ -142,6 +142,11 @@ impl ScriptVm {
             self.record_main_document_lifecycle_timing(
                 DocumentLifecycleTiming::DomContentLoadedStart,
             )?;
+            self.with_current_main_world_scope(|scope, host_ptr| {
+                let host = unsafe { &*host_ptr };
+                host.sync_document_readiness_promises(scope, host.document_handle());
+                Ok(())
+            })?;
         }
         let target = EventTargetHandle::Node(self.document_runtime.document_handle());
         let Some(event) = self.prepare_main_document_event(target, target, event_type) else {
