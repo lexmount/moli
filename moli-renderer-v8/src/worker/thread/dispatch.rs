@@ -1388,7 +1388,7 @@ fn new_service_worker_extendable_message_event_with_parts<'s>(
     )
     .bind(scope)
     .ok()?;
-    constructor.new_instance(scope, &[event_type.into(), init.into()])
+    moli_v8_util::js::pending::construct(scope, constructor, &[event_type.into(), init.into()])
 }
 
 fn install_service_worker_message_dispatch_methods<'s>(
@@ -1903,7 +1903,7 @@ fn promise_resolve_then2<'s>(
     on_rejected: v8::Local<'s, v8::Function>,
 ) -> Option<v8::Local<'s, v8::Promise>> {
     let promise = promise_resolve_value(scope, value)?;
-    promise.then2(scope, on_fulfilled, on_rejected)
+    moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected)
 }
 
 fn promise_then2_after_wait_until_microtask<'s>(
@@ -1922,12 +1922,12 @@ fn promise_then2_after_wait_until_microtask<'s>(
     else {
         return false;
     };
-    let Some(wait_until_promise) = promise.then2(scope, extra_fulfilled, extra_rejected) else {
+    let Some(wait_until_promise) =
+        moli_v8_util::js::pending::then2(scope, promise, extra_fulfilled, extra_rejected)
+    else {
         return false;
     };
-    wait_until_promise
-        .then2(scope, on_fulfilled, on_rejected)
-        .is_some()
+    moli_v8_util::js::pending::then2(scope, wait_until_promise, on_fulfilled, on_rejected).is_some()
 }
 
 fn promise_resolve_value<'s>(
@@ -2271,9 +2271,13 @@ pub(in crate::worker) fn service_worker_respond_with_callback<'s>(
         service_worker_respond_with_lifetime_settled_for_event(scope, event_id);
         return;
     };
-    if settlement_promise
-        .then2(scope, on_lifetime_fulfilled, on_lifetime_rejected)
-        .is_none()
+    if moli_v8_util::js::pending::then2(
+        scope,
+        settlement_promise,
+        on_lifetime_fulfilled,
+        on_lifetime_rejected,
+    )
+    .is_none()
     {
         service_worker_respond_with_lifetime_settled_for_event(scope, event_id);
     }
@@ -2684,7 +2688,7 @@ fn service_worker_respond_with_pending_body<'s>(
         };
         pending.pending_respond_with_response = Some(head);
     }
-    if promise.then2(scope, on_fulfilled, on_rejected).is_some() {
+    if moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected).is_some() {
         return true;
     }
     if let Some(state) = get_worker_state(scope)

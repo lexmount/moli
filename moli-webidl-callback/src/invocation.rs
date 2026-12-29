@@ -1,3 +1,4 @@
+use moli_v8_util::js::{self, JsFailure};
 use std::pin::pin;
 
 use crate::PreparedWebIdlCallbackFunction;
@@ -148,16 +149,19 @@ pub fn invoke_webidl_callback<'s, 'a, R, E>(
         &mut v8::PinScope<'s, '_>,
         WebIdlCallbackResolutionFailure<'s, 'a>,
     ) -> E,
-) -> Result<R, E> {
+) -> Result<R, JsFailure<E>> {
+    if js::is_stopping(scope) {
+        return Err(JsFailure::Terminated);
+    }
     let (callback, receiver) = if invocation.callable_at_conversion {
         if !invocation.callback.is_callable() {
-            return Err(capture_not_callable(
+            return Err(JsFailure::Exception(capture_not_callable(
                 scope,
                 invocation.callback,
                 invocation.arguments,
                 "The provided callback is not callable.",
                 &mut capture_resolution_failure,
-            ));
+            )));
         }
         // Web IDL's callable branch includes callable proxies. A revoked proxy
         // still passes the conversion-time `IsCallable` fact and then throws
@@ -175,7 +179,11 @@ pub fn invoke_webidl_callback<'s, 'a, R, E>(
         (v8::Local::new(scope, &callback), invocation.callback.into())
     };
 
-    invoke_function(scope, callback, receiver, invocation.arguments)
+    let result = invoke_function(scope, callback, receiver, invocation.arguments);
+    if js::is_stopping(scope) {
+        return Err(JsFailure::Terminated);
+    }
+    result.map_err(JsFailure::Exception)
 }
 
 fn resolve_callback_operation<'s, 'a, E>(
@@ -187,12 +195,15 @@ fn resolve_callback_operation<'s, 'a, E>(
         &mut v8::PinScope<'s, '_>,
         WebIdlCallbackResolutionFailure<'s, 'a>,
     ) -> E,
-) -> Result<v8::Global<v8::Function>, E> {
+) -> Result<v8::Global<v8::Function>, JsFailure<E>> {
     let try_catch = pin!(v8::TryCatch::new(scope));
     let mut scope = try_catch.init();
     let operation_key = v8::String::new(&scope, operation_name)
         .expect("short callback operation name should allocate");
-    let operation = callback_object.get(&scope, operation_key.into());
+    let operation = js::pending::get(&scope, callback_object, operation_key.into());
+    if js::propagate_termination(&mut scope) {
+        return Err(JsFailure::Terminated);
+    }
     let callable = operation
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
         .filter(|operation| operation.is_callable())
@@ -218,7 +229,7 @@ fn resolve_callback_operation<'s, 'a, E>(
         message: scope.message(),
         stack_trace: scope.stack_trace(),
     };
-    Err(capture_failure(&mut scope, failure))
+    Err(JsFailure::Exception(capture_failure(&mut scope, failure)))
 }
 
 fn capture_not_callable<'s, 'a, E>(

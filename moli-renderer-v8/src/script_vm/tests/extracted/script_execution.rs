@@ -130,6 +130,33 @@ fn script_turn_watchdog_terminates_runaway_script_and_recovers_isolate() {
     );
 }
 #[test]
+fn page_close_during_callback_lookup_skips_event_reporting_and_recovers_isolate() {
+    let mut vm = new_parsed_test_vm("https://example.test/", "<!doctype html><body></body>");
+    let target = vm.devtools_target();
+    let closer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert!(target.close("test closes a page inside an event listener getter"));
+    });
+    let started = Instant::now();
+    vm.exec(
+        r#"
+        globalThis.effects = [];
+        window.onerror = () => effects.push("reported");
+        const target = new EventTarget();
+        target.addEventListener("test", { get handleEvent() { for (;;) {} } });
+        target.addEventListener("test", () => effects.push("next listener"));
+        target.dispatchEvent(new Event("test"));
+        effects.push("continued");
+    "#,
+        None,
+    )
+    .expect("page close must not become a callback error");
+    closer.join().unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+    assert_eq!(vm.eval("JSON.stringify(effects)").unwrap(), "[]");
+}
+
+#[test]
 fn microtask_checkpoint_watchdog_terminates_runaway_queue_and_recovers_isolate() {
     let _watchdog_timeout =
         crate::v8_execution_watchdog::V8ExecutionWatchdog::override_timeout_for_test(
@@ -165,8 +192,8 @@ const RUNAWAY_STREAM_LOOPS: [&str; 2] = [
        const reader = new ReadableStream({ pull(c) { c.enqueue(1); return Promise.resolve(); } }).getReader();
        (async function () { for (;;) await reader.read(); })();
      })();",
-    // The stop interrupts the page's pull algorithm: its stream is errored and
-    // only a fresh stream keeps the loop alive.
+    // Exercise pull, construction and promise adoption on successive streams.
+    // A catchable error would incorrectly let this loop keep going.
     "(async function () {
        for (;;) {
          try {

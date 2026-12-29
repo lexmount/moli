@@ -349,8 +349,13 @@ fn queue_pending_traversal_intercept_settlement<'s>(
     else {
         return false;
     };
-    then.call(scope, result, &[on_fulfilled.into(), on_rejected.into()])
-        .is_some()
+    moli_v8_util::js::pending::call(
+        scope,
+        then,
+        result,
+        &[on_fulfilled.into(), on_rejected.into()],
+    )
+    .is_some()
 }
 
 fn set_active_traversal_intercept_settlement<'s>(

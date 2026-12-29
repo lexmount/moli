@@ -50,7 +50,7 @@ fn promise_in_current_realm<'s>(
     let rejected = v8::Function::builder(reject_promise)
         .data(resolver.into())
         .build(scope)?;
-    let reaction = promise.then2(scope, fulfilled, rejected)?;
+    let reaction = moli_v8_util::js::pending::then2(scope, promise, fulfilled, rejected)?;
     super::navigation_result::suppress_unhandled_rejection(scope, reaction);
     super::navigation_result::suppress_unhandled_rejection(scope, result);
     Some(result)

@@ -147,6 +147,7 @@ fn process<'s>(
         if let Err(error) = enqueue_chunk(scope, readable, value.into()) {
             state.borrow_mut().take();
             match error {
+                EnqueueChunkError::Terminated => return,
                 EnqueueChunkError::ClosedOrErrored => {
                     throw_type_error(scope, "Compression stream is closed or errored")
                 }

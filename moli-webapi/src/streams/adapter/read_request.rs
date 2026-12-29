@@ -7,7 +7,6 @@
 //! `{ value, done }` result and make stream internals observable to author
 //! modifications of `Object.prototype.then`.
 
-use super::utils::require_internal_stream_value;
 use super::*;
 use moli_webapi_declare::WebApiObject;
 
@@ -57,11 +56,14 @@ pub(super) fn fulfill_read_request<'s>(
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
     {
         let undefined = v8::undefined(scope);
-        require_internal_stream_value(
-            step.call(scope, undefined.into(), &[value]),
+        let result = js::call(scope, step, undefined.into(), &[value]);
+        super::utils::publish_required_stream_result(
+            scope,
+            result,
             "read-request step invocation",
             if done { "close steps" } else { "chunk steps" },
-        );
+        )
+        .finish_at_owner_boundary();
         return;
     }
 
@@ -80,11 +82,14 @@ pub(super) fn error_read_request<'s>(
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
     {
         let undefined = v8::undefined(scope);
-        require_internal_stream_value(
-            step.call(scope, undefined.into(), &[reason]),
+        let result = js::call(scope, step, undefined.into(), &[reason]);
+        super::utils::publish_required_stream_result(
+            scope,
+            result,
             "read-request step invocation",
             "error steps",
-        );
+        )
+        .finish_at_owner_boundary();
         return;
     }
 

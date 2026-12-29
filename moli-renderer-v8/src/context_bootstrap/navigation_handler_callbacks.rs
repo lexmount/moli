@@ -198,7 +198,7 @@ fn invoke_navigation_handler<'s>(
         |scope, callback, receiver, arguments| {
             let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
             let mut scope = try_catch.init();
-            match callback.call(&scope, receiver, arguments) {
+            match moli_v8_util::js::pending::call(&scope, callback, receiver, arguments) {
                 Some(result) => {
                     let current_context = scope.get_current_context();
                     if let Ok(promise) = v8::Local::<v8::Promise>::try_from(result)
@@ -298,7 +298,7 @@ fn combined_navigation_handler_result<'s>(
     let all = promise
         .get(scope, v8str(scope, "all").into())
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-    all.call(scope, promise.into(), &[array.into()])
+    moli_v8_util::js::pending::call(scope, all, promise.into(), &[array.into()])
 }
 
 fn navigation_handler_host_error<'s>(

@@ -717,7 +717,7 @@ fn create_text_javascript_blob<'s>(
     let options = AudioWorkletBlobOptionsDeclaration::new("text/javascript")
         .bind(scope)
         .expect("AudioWorklet Blob options declaration should bind");
-    blob_constructor.new_instance(scope, &[parts.into(), options.into()])
+    moli_v8_util::js::pending::construct(scope, blob_constructor, &[parts.into(), options.into()])
 }
 
 fn create_object_url<'s>(
@@ -753,7 +753,7 @@ fn construct_module_worker<'s>(
     let options = AudioWorkletWorkerOptionsDeclaration::new("module", credentials)
         .bind(scope)
         .expect("AudioWorklet Worker options declaration should bind");
-    worker_constructor.new_instance(scope, &[script_url, options.into()])
+    moli_v8_util::js::pending::construct(scope, worker_constructor, &[script_url, options.into()])
 }
 
 fn audio_worklet_worker_bootstrap_source(module_url: &str) -> String {
@@ -842,7 +842,7 @@ fn new_message_channel_ports<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<(v8::Local<'s, v8::Object>, v8::Local<'s, v8::Object>)> {
     let constructor = ensure_intrinsic_interface_constructor(scope, "MessageChannel").ok()?;
-    let channel = constructor.new_instance(scope, &[])?;
+    let channel = moli_v8_util::js::pending::construct(scope, constructor, &[])?;
     let port1 = object_property_as_object(scope, channel, "port1")?;
     let port2 = object_property_as_object(scope, channel, "port2")?;
     Some((port1, port2))

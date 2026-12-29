@@ -819,21 +819,17 @@ fn invoke_callback_with_report_inner<'s>(
         {
             returned_value = Some(v8::Global::new(&scope, returned));
         } else {
-            if scope.is_execution_terminating() {
-                let _ = scope.rethrow();
-                captured_report = Some(V8ExceptionReport {
+            if moli_v8_util::js::propagate_termination(&mut scope) {
+                return Err(Box::new(V8ExceptionReport {
                     summary: format!("{callback_kind} `{callback_name}` was terminated"),
                     source: None,
                     line: None,
                     column: None,
                     source_line: None,
                     stack: None,
-                    callback_context: Some(build_callback_context(&mut scope, receiver, args)),
+                    callback_context: None,
                     exception: None,
-                });
-                return returned_value.ok_or_else(|| {
-                    Box::new(captured_report.expect("termination report should be present"))
-                });
+                }));
             }
             let exception = scope.exception();
             let message = scope.message();

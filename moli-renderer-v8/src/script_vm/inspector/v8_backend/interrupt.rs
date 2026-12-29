@@ -108,7 +108,7 @@ struct InspectorPageCloseTermination(RendererInspectorSessionExecutorRouteId);
 
 /// Retain the forced stop across native exception handlers until the outer
 /// entry unwinds. The earlier graceful close request still permits callbacks.
-pub(crate) fn page_close_termination_active(scope: &mut v8::PinScope<'_, '_>) -> bool {
+pub(crate) fn page_close_termination_active(scope: &v8::PinScope<'_, '_>) -> bool {
     let Some(&InspectorPageCloseTermination(route)) = scope.get_slot() else {
         return false;
     };

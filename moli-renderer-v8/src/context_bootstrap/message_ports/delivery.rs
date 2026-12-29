@@ -344,5 +344,5 @@ fn new_simple_event<'s>(
         .get(scope, v8str(scope, "Event").into())
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
     let event_type = v8_string(scope, event_type)?;
-    event_ctor.new_instance(scope, &[event_type.into()])
+    moli_v8_util::js::pending::construct(scope, event_ctor, &[event_type.into()])
 }

@@ -145,7 +145,7 @@ pub(super) fn view_transition_wait_until_callback<'s>(
         decrement_wait_count(scope, transition);
         return;
     };
-    if promise.then2(scope, on_fulfilled, on_rejected).is_none() {
+    if moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected).is_none() {
         decrement_wait_count(scope, transition);
     }
     rv.set_undefined();
@@ -263,13 +263,14 @@ pub(crate) fn run_view_transition_update_callback<'s>(
             |scope, callback, receiver, arguments| {
                 let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
                 let mut scope = try_catch.init();
-                let result = callback.call(&scope, receiver, arguments).ok_or_else(|| {
-                    ViewTransitionUpdateInvocationFailure::CallbackThrew(
-                        scope
-                            .exception()
-                            .map(|error| v8::Global::new(&scope, error)),
-                    )
-                })?;
+                let result = moli_v8_util::js::pending::call(&scope, callback, receiver, arguments)
+                    .ok_or_else(|| {
+                        ViewTransitionUpdateInvocationFailure::CallbackThrew(
+                            scope
+                                .exception()
+                                .map(|error| v8::Global::new(&scope, error)),
+                        )
+                    })?;
                 install_view_transition_update_reactions(&mut scope, transition, result)
                     .then_some(())
                     .ok_or(ViewTransitionUpdateInvocationFailure::PromiseNormalizationFailed)
@@ -334,7 +335,7 @@ fn install_view_transition_update_reactions<'s>(
     else {
         return false;
     };
-    promise.then2(scope, on_fulfilled, on_rejected).is_some()
+    moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected).is_some()
 }
 
 fn view_transition_callback_failure<'s>(

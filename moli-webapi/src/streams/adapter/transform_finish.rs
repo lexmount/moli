@@ -13,6 +13,7 @@ use moli_streams::transform::{
     TransformCancelAlgorithm, TransformFlushAlgorithm,
 };
 use moli_streams::writable::WritableState;
+use moli_v8_util::js::{JsFailure, JsResult};
 
 use super::readable_state::{
     close_stream, error_stream, readable_stream_error, readable_stream_snapshot,
@@ -98,7 +99,7 @@ fn invoke_transform_stream_cancel_algorithm<'s>(
     writable: v8::Local<'s, v8::Object>,
     reason: v8::Local<'s, v8::Value>,
     algorithm: TransformCancelAlgorithm,
-) -> Result<Option<v8::Local<'s, v8::Value>>, v8::Local<'s, v8::Value>> {
+) -> JsResult<'s, Option<v8::Local<'s, v8::Value>>> {
     if matches!(algorithm, TransformCancelAlgorithm::None) {
         return Ok(None);
     }
@@ -140,13 +141,14 @@ fn clear_transform_stream_terminal_algorithms<'s>(
 
 fn transform_algorithm_result_promise<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    result: Result<Option<v8::Local<'s, v8::Value>>, v8::Local<'s, v8::Value>>,
-) -> Option<v8::Local<'s, v8::Promise>> {
-    match result {
+    result: JsResult<'s, Option<v8::Local<'s, v8::Value>>>,
+) -> JsResult<'s, Option<v8::Local<'s, v8::Promise>>> {
+    Ok(match result {
         Ok(result) => normalize_stream_algorithm_result(scope, result),
-        Err(error) => rejected_promise_value(scope, error)
+        Err(JsFailure::Terminated) => return Err(JsFailure::Terminated),
+        Err(JsFailure::Exception(error)) => rejected_promise_value(scope, error)
             .and_then(|promise| v8::Local::<v8::Promise>::try_from(promise).ok()),
-    }
+    })
 }
 
 fn apply_transform_finish_setup_failure<'s>(
@@ -213,7 +215,10 @@ pub(super) fn transform_stream_readable_cancel_callback<'s>(
     let cancel_result =
         invoke_transform_stream_cancel_algorithm(scope, writable, reason, algorithm);
     clear_transform_stream_terminal_algorithms(scope, writable);
-    let Some(cancel_promise) = transform_algorithm_result_promise(scope, cancel_result) else {
+    let Ok(promise) = transform_algorithm_result_promise(scope, cancel_result) else {
+        return;
+    };
+    let Some(cancel_promise) = promise else {
         apply_transform_finish_setup_failure(
             scope,
             writable,
@@ -348,7 +353,10 @@ fn transform_stream_sink_abort_algorithm_in_relevant_realm<'s>(
     let cancel_result =
         invoke_transform_stream_cancel_algorithm(scope, writable, reason, algorithm);
     clear_transform_stream_terminal_algorithms(scope, writable);
-    let Some(cancel_promise) = transform_algorithm_result_promise(scope, cancel_result) else {
+    let Ok(promise) = transform_algorithm_result_promise(scope, cancel_result) else {
+        return Some(finish_promise.into());
+    };
+    let Some(cancel_promise) = promise else {
         apply_transform_finish_setup_failure(
             scope,
             writable,
@@ -380,7 +388,7 @@ fn transform_stream_sink_abort_algorithm_in_relevant_realm<'s>(
             "transform sink abort rejection",
             "transform sink abort",
         ),
-        StreamOwnerPublication::OwnerTerminating
+        StreamOwnerPublication::OwnerTerminating | StreamOwnerPublication::ExceptionPending
     ) {
         return Some(finish_promise.into());
     }
@@ -482,7 +490,10 @@ fn perform_transform_stream_close_in_relevant_realm<'s>(
         TransformFlushAlgorithm::None => Ok(None),
     };
     clear_transform_stream_terminal_algorithms(scope, stream);
-    let Some(flush_promise) = transform_algorithm_result_promise(scope, flush_result) else {
+    let Ok(promise) = transform_algorithm_result_promise(scope, flush_result) else {
+        return None;
+    };
+    let Some(flush_promise) = promise else {
         let reason = v8::undefined(scope).into();
         apply_transform_finish_setup_failure(
             scope,

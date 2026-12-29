@@ -363,7 +363,11 @@ pub(crate) fn build_notification_object_from_snapshot<'s>(
         init.set_string_property(scope, "tag", tag.into());
     }
     apply_notification_metadata_init(scope, &init, &snapshot.metadata);
-    let notification = constructor.new_instance(scope, &[title.into(), init.into_value()])?;
+    let notification = moli_v8_util::js::pending::construct(
+        scope,
+        constructor,
+        &[title.into(), init.into_value()],
+    )?;
     set_notification_actions_slot(scope, notification, &snapshot.actions);
     set_notification_record_slots(scope, notification, snapshot.registration_id, snapshot.id);
     Some(notification)

@@ -1,3 +1,4 @@
+use crate::helpers::convert_js_result;
 use crate::{
     Boolean, BufferSource, ByteString, ClampedUnsignedShort, Context, Dictionary, DomString,
     DomString16, Double, EnforceRangeLong, EnforceRangeLongLong, EnforceRangeUnsignedLong,
@@ -6,6 +7,7 @@ use crate::{
     WebIdlConverter, WebIdlDictionary, WebIdlEnum, WebIdlError, WebIdlErrorKind, dictionary_value,
     is_nullish, property_result, symbol_property_result, throw_error, throw_type_error,
 };
+use moli_v8_util::js;
 
 /// DOMString conversion for consumers that still need a JavaScript string.
 /// Perform ToString here so later argument conversions keep their Web IDL order.
@@ -1251,19 +1253,9 @@ fn string_value<'s>(
             WebIdlErrorKind::CannotConvert(kind),
         ));
     }
-    let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-    let mut scope = try_catch.init();
-    match value.to_string(&scope) {
-        Some(text) => Ok(text),
-        None if scope.has_caught() => {
-            let _ = scope.rethrow();
-            Err(WebIdlError::pending_exception(context))
-        }
-        None => Err(WebIdlError::new(
-            context,
-            WebIdlErrorKind::CannotConvert(kind),
-        )),
-    }
+    let result = js::capture(scope, |scope| value.to_string(scope));
+    convert_js_result(scope, context, result)?
+        .ok_or_else(|| WebIdlError::new(context, WebIdlErrorKind::CannotConvert(kind)))
 }
 
 fn number_value<'s>(
@@ -1272,19 +1264,9 @@ fn number_value<'s>(
     context: Context,
     kind: &'static str,
 ) -> Result<f64, WebIdlError> {
-    let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-    let mut scope = try_catch.init();
-    match value.number_value(&scope) {
-        Some(value) => Ok(value),
-        None if scope.has_caught() => {
-            let _ = scope.rethrow();
-            Err(WebIdlError::pending_exception(context))
-        }
-        None => Err(WebIdlError::new(
-            context,
-            WebIdlErrorKind::CannotConvert(kind),
-        )),
-    }
+    let result = js::capture(scope, |scope| value.number_value(scope));
+    convert_js_result(scope, context, result)?
+        .ok_or_else(|| WebIdlError::new(context, WebIdlErrorKind::CannotConvert(kind)))
 }
 
 fn sequence_iterator_from_method<'s>(
@@ -1332,19 +1314,10 @@ fn call_sequence_function<'s>(
     args: &[v8::Local<'s, v8::Value>],
     context: Context,
 ) -> Result<Option<v8::Local<'s, v8::Value>>, WebIdlError> {
-    let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-    let mut scope = try_catch.init();
-    match function.call(&scope, receiver, args) {
-        Some(value) => Ok(Some(value)),
-        None if scope.has_caught() => {
-            let _ = scope.rethrow();
-            Err(WebIdlError::pending_exception(context))
-        }
-        None => Err(WebIdlError::new(
-            context,
-            WebIdlErrorKind::CannotConvert("sequence"),
-        )),
-    }
+    let result = js::call(scope, function, receiver, args);
+    convert_js_result(scope, context, result)?
+        .ok_or_else(|| WebIdlError::new(context, WebIdlErrorKind::CannotConvert("sequence")))
+        .map(Some)
 }
 
 fn record_own_keys<'s>(
@@ -1352,8 +1325,6 @@ fn record_own_keys<'s>(
     object: v8::Local<'s, v8::Object>,
     context: Context,
 ) -> Result<v8::Local<'s, v8::Array>, WebIdlError> {
-    let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-    let mut scope = try_catch.init();
     // WebIDL record conversion starts with [[OwnPropertyKeys]]. Enumerability is
     // checked later, one key at a time, so Proxy descriptor traps stay interleaved
     // with key and value conversion.
@@ -1361,17 +1332,11 @@ fn record_own_keys<'s>(
         .property_filter(v8::PropertyFilter::ALL_PROPERTIES)
         .key_conversion(v8::KeyConversionMode::ConvertToString)
         .build();
-    match object.get_own_property_names(&scope, property_names_args) {
-        Some(properties) => Ok(properties),
-        None if scope.has_caught() => {
-            let _ = scope.rethrow();
-            Err(WebIdlError::pending_exception(context))
-        }
-        None => Err(WebIdlError::new(
-            context,
-            WebIdlErrorKind::CannotConvert("record"),
-        )),
-    }
+    let result = js::capture(scope, |scope| {
+        object.get_own_property_names(scope, property_names_args)
+    });
+    convert_js_result(scope, context, result)?
+        .ok_or_else(|| WebIdlError::new(context, WebIdlErrorKind::CannotConvert("record")))
 }
 
 fn record_property_is_enumerable<'s>(
@@ -1382,39 +1347,22 @@ fn record_property_is_enumerable<'s>(
 ) -> Result<bool, WebIdlError> {
     let key = v8::Local::<v8::Name>::try_from(key)
         .map_err(|_| WebIdlError::new(context, WebIdlErrorKind::CannotConvert("record")))?;
-    let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-    let mut scope = try_catch.init();
-    let descriptor = match object.get_own_property_descriptor(&scope, key) {
-        Some(descriptor) => descriptor,
-        None if scope.has_caught() => {
-            let _ = scope.rethrow();
-            return Err(WebIdlError::pending_exception(context));
-        }
-        None => {
-            return Err(WebIdlError::new(
-                context,
-                WebIdlErrorKind::CannotConvert("record"),
-            ));
-        }
-    };
+    let result = js::capture(scope, |scope| {
+        object.get_own_property_descriptor(scope, key)
+    });
+    let descriptor = convert_js_result(scope, context, result)?
+        .ok_or_else(|| WebIdlError::new(context, WebIdlErrorKind::CannotConvert("record")))?;
     if descriptor.is_undefined() {
         return Ok(false);
     }
     let descriptor = v8::Local::<v8::Object>::try_from(descriptor)
         .map_err(|_| WebIdlError::new(context, WebIdlErrorKind::CannotConvert("record")))?;
-    let enumerable_key = v8::String::new(&scope, "enumerable")
+    let enumerable_key = v8::String::new(scope, "enumerable")
         .ok_or_else(|| WebIdlError::new(context, WebIdlErrorKind::CannotConvert("record")))?;
-    match descriptor.get(&scope, enumerable_key.into()) {
-        Some(enumerable) => Ok(enumerable.boolean_value(&scope)),
-        None if scope.has_caught() => {
-            let _ = scope.rethrow();
-            Err(WebIdlError::pending_exception(context))
-        }
-        None => Err(WebIdlError::new(
-            context,
-            WebIdlErrorKind::CannotConvert("record"),
-        )),
-    }
+    let result = js::get(scope, descriptor, enumerable_key.into());
+    convert_js_result(scope, context, result)?
+        .map(|enumerable| enumerable.boolean_value(scope))
+        .ok_or_else(|| WebIdlError::new(context, WebIdlErrorKind::CannotConvert("record")))
 }
 
 fn record_property_value<'s>(
@@ -1423,19 +1371,9 @@ fn record_property_value<'s>(
     key: v8::Local<'s, v8::Value>,
     context: Context,
 ) -> Result<v8::Local<'s, v8::Value>, WebIdlError> {
-    let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-    let mut scope = try_catch.init();
-    match object.get(&scope, key) {
-        Some(value) => Ok(value),
-        None if scope.has_caught() => {
-            let _ = scope.rethrow();
-            Err(WebIdlError::pending_exception(context))
-        }
-        None => Err(WebIdlError::new(
-            context,
-            WebIdlErrorKind::CannotConvert("record"),
-        )),
-    }
+    let result = js::get(scope, object, key);
+    convert_js_result(scope, context, result)?
+        .ok_or_else(|| WebIdlError::new(context, WebIdlErrorKind::CannotConvert("record")))
 }
 
 fn unsigned_long(value: f64) -> u32 {
@@ -1562,7 +1500,7 @@ mod tests {
     fn eval<'s>(scope: &mut v8::PinScope<'s, '_>, source: &str) -> v8::Local<'s, v8::Value> {
         let source = v8::String::new(scope, source).expect("test source");
         let script = v8::Script::compile(scope, source, None).expect("compile test source");
-        script.run(scope).expect("run test source")
+        moli_v8_util::js::pending::run(scope, script).expect("run test source")
     }
 
     #[test]

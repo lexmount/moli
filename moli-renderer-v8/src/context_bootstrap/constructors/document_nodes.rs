@@ -154,5 +154,5 @@ fn call_current_document_method<'s>(
     let method_key = v8_string(&scope, method_name)?;
     let method = document.get(&scope, method_key.into())?;
     let method = v8::Local::<v8::Function>::try_from(method).ok()?;
-    method.call(&scope, document.into(), args)
+    moli_v8_util::js::pending::call(&scope, method, document.into(), args)
 }

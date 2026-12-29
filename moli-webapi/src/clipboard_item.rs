@@ -173,7 +173,7 @@ fn initialize_clipboard_item<'s>(
         else {
             return false;
         };
-        let Some(normalized) = promise.then(scope, converter) else {
+        let Some(normalized) = moli_v8_util::js::pending::then(scope, promise, converter) else {
             return false;
         };
         if raw_data.create_data_property(scope, key.into(), promise.into()) != Some(true)

@@ -164,7 +164,7 @@ pub use utils::{
     publish_required_stream_promise_reactions,
 };
 pub(in crate::streams) use utils::{
-    call_function_result, call_named_method, call_named_method_result, iter_result,
+    call_named_method, call_named_method_result, iter_result, require_stream_operation_promise,
 };
 pub use utils::{new_pending_read_promise, resolve_pending_promise};
 pub(in crate::streams::adapter) use utils::{

@@ -719,18 +719,14 @@ fn apply_default_tee_chunk_actions<'s>(
             .get_index(scope, STREAM_TEE_CLONE_BRANCH2_INDEX)
             .is_some_and(|value| value.boolean_value(scope));
     let second_value = if clone_branch2 {
-        let cloned = {
-            let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-            let mut scope = try_catch.init();
-            structured_clone_value(&mut scope, value).ok_or_else(|| {
-                scope
-                    .exception()
-                    .unwrap_or_else(|| v8::undefined(&scope).into())
-            })
-        };
-        match cloned {
-            Ok(cloned) => cloned,
-            Err(error) => {
+        match js::capture(scope, |scope| structured_clone_value(scope, value)) {
+            Ok(Some(cloned)) => cloned,
+            Err(JsFailure::Terminated) => return false,
+            Ok(None) => {
+                error_default_tee_clone(scope, tee_state, v8::undefined(scope).into());
+                return false;
+            }
+            Err(JsFailure::Exception(error)) => {
                 error_default_tee_clone(scope, tee_state, error);
                 return false;
             }
@@ -753,6 +749,7 @@ fn apply_default_tee_chunk_actions<'s>(
         match enqueue_chunk(scope, stream, chunk) {
             Ok(()) => maybe_pull_stream(scope, stream),
             Err(EnqueueChunkError::ClosedOrErrored) => {}
+            Err(EnqueueChunkError::Terminated) => return false,
             Err(EnqueueChunkError::Strategy(error)) => {
                 error_default_readable_stream_tee(scope, tee_state, error);
                 return false;
@@ -1029,6 +1026,7 @@ fn apply_byte_tee_chunk_actions<'s>(
                 match enqueue_byte_chunk(scope, stream, original_view) {
                     Ok(()) => maybe_pull_stream(scope, stream),
                     Err(EnqueueChunkError::ClosedOrErrored) => {}
+                    Err(EnqueueChunkError::Terminated) => return false,
                     Err(EnqueueChunkError::Strategy(error)) => {
                         error_readable_byte_stream_tee(scope, tee_state, error);
                         return false;
@@ -1044,6 +1042,7 @@ fn apply_byte_tee_chunk_actions<'s>(
                 match enqueue_byte_chunk(scope, stream, chunk.into()) {
                     Ok(()) => maybe_pull_stream(scope, stream),
                     Err(EnqueueChunkError::ClosedOrErrored) => {}
+                    Err(EnqueueChunkError::Terminated) => return false,
                     Err(EnqueueChunkError::Strategy(error)) => {
                         error_readable_byte_stream_tee(scope, tee_state, error);
                         return false;

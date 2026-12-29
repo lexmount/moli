@@ -21,8 +21,7 @@ pub fn invoke_synchronous_webidl_callback_function<'s>(
         receiver,
         arguments,
         |scope, callback, receiver, arguments| {
-            callback
-                .call(scope, receiver, arguments)
+            moli_v8_util::js::pending::call(scope, callback, receiver, arguments)
                 .map(|value| v8::Global::new(scope, value))
                 .ok_or(())
         },

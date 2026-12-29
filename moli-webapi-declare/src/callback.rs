@@ -17,15 +17,18 @@ pub fn invoke_web_api_constructor<'s>(
     interface: crate::WebApiInterfaceDescriptor,
     callback: MemberCallback,
 ) {
+    if moli_v8_util::js::is_stopping(scope) {
+        return;
+    }
     let receiver = args.this();
     let construct = args.is_construct_call();
     v8::tc_scope!(let scope, scope);
     callback(scope, args, rv);
-    if scope.has_caught() {
-        scope.rethrow();
+    if moli_v8_util::js::propagate_termination(scope) {
         return;
     }
-    if !scope.can_continue() {
+    if scope.has_caught() {
+        scope.rethrow();
         return;
     }
     let result = rv.get(scope);
@@ -58,10 +61,13 @@ pub fn invoke_promise_callback<'s>(
     mut rv: v8::ReturnValue<'s>,
     callback: MemberCallback,
 ) {
+    if moli_v8_util::js::is_stopping(scope) {
+        return;
+    }
     v8::tc_scope!(let scope, scope);
     callback(scope, args, rv);
     // Termination is not a catchable WebIDL exception. Leave it to V8.
-    if !scope.can_continue() {
+    if moli_v8_util::js::propagate_termination(scope) {
         return;
     }
     let Some(exception) = scope.exception() else {
@@ -73,7 +79,7 @@ pub fn invoke_promise_callback<'s>(
     let Some(resolver) = v8::PromiseResolver::new(scope) else {
         return;
     };
-    if resolver.reject(scope, exception).is_some() {
+    if moli_v8_util::js::pending::reject(scope, resolver, exception).is_some() {
         rv.set(resolver.get_promise(scope).into());
     }
 }

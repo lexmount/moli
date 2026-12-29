@@ -374,13 +374,13 @@ pub(super) fn cancel_active_cross_document_navigation<'s>(
         get_private_value(scope, data, CROSS_DOCUMENT_PENDING_COMMITTED_REJECT_SLOT)
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
     {
-        let _ = reject.call(scope, receiver, &[error]);
+        let _ = moli_v8_util::js::pending::call(scope, reject, receiver, &[error]);
     }
     if let Some(reject) =
         get_private_value(scope, data, CROSS_DOCUMENT_PENDING_FINISHED_REJECT_SLOT)
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
     {
-        let _ = reject.call(scope, receiver, &[error]);
+        let _ = moli_v8_util::js::pending::call(scope, reject, receiver, &[error]);
     }
     true
 }
@@ -526,8 +526,7 @@ fn captured_promise<'s>(
     let promise_ctor = global
         .get(scope, v8str(scope, "Promise").into())
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-    let promise = promise_ctor
-        .new_instance(scope, &[executor.into()])
+    let promise = moli_v8_util::js::pending::construct(scope, promise_ctor, &[executor.into()])
         .and_then(|value| v8::Local::<v8::Promise>::try_from(value).ok())?;
     let resolve = captured
         .get(scope, v8str(scope, "resolve").into())
@@ -726,7 +725,7 @@ pub(super) fn suppress_unhandled_rejection(
     else {
         return;
     };
-    let _ = catch.call(scope, promise.into(), &[noop.into()]);
+    let _ = moli_v8_util::js::pending::call(scope, catch, promise.into(), &[noop.into()]);
 }
 
 fn noop_rejection_handler<'s>(

@@ -1104,7 +1104,9 @@ fn script_error_value<'s>(
                 ORIGINAL_WEBASSEMBLY_COMPILE_ERROR_CONSTRUCTOR_SLOT,
             )
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-            .and_then(|constructor| constructor.new_instance(scope, &[message.into()]))
+            .and_then(|constructor| {
+                moli_v8_util::js::pending::construct(scope, constructor, &[message.into()])
+            })
             .map(v8::Local::<v8::Value>::from)
         }
         ScriptErrorConstructorKind::WebAssemblyLinkError => captured_webassembly_error_constructor(
@@ -1112,7 +1114,9 @@ fn script_error_value<'s>(
             ORIGINAL_WEBASSEMBLY_LINK_ERROR_CONSTRUCTOR_SLOT,
         )
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-        .and_then(|constructor| constructor.new_instance(scope, &[message.into()]))
+        .and_then(|constructor| {
+            moli_v8_util::js::pending::construct(scope, constructor, &[message.into()])
+        })
         .map(v8::Local::<v8::Value>::from),
     }
 }
@@ -1132,7 +1136,7 @@ fn script_error_prototype<'s>(
                 ORIGINAL_WEBASSEMBLY_COMPILE_ERROR_CONSTRUCTOR_SLOT,
             )
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-            constructor.new_instance(scope, &[])?.into()
+            moli_v8_util::js::pending::construct(scope, constructor, &[])?.into()
         }
         ScriptErrorConstructorKind::WebAssemblyLinkError => {
             let constructor = captured_webassembly_error_constructor(
@@ -1140,7 +1144,7 @@ fn script_error_prototype<'s>(
                 ORIGINAL_WEBASSEMBLY_LINK_ERROR_CONSTRUCTOR_SLOT,
             )
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-            constructor.new_instance(scope, &[])?.into()
+            moli_v8_util::js::pending::construct(scope, constructor, &[])?.into()
         }
     };
     v8::Local::<v8::Object>::try_from(error)

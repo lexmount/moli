@@ -211,12 +211,15 @@ pub fn maybe_pull_stream<'s>(scope: &mut v8::PinScope<'s, '_>, stream: v8::Local
     match invocation {
         Ok(result) => {
             if let Some(result) = result {
-                attach_readable_stream_pull_reaction_handlers(scope, stream, result);
+                if !attach_readable_stream_pull_reaction_handlers(scope, stream, result) {
+                    return;
+                }
             } else {
                 readable_stream_pull_fulfilled(scope, stream, false);
             }
         }
-        Err(error) => {
+        Err(JsFailure::Terminated) => return,
+        Err(JsFailure::Exception(error)) => {
             super::pipe::clear_pipe_drain_pull_barrier(scope, stream);
             let settlement = readable_stream_pull_state(scope, stream).pull_rejected();
             apply_readable_stream_pull_state(scope, stream, settlement.next());
@@ -274,21 +277,23 @@ fn attach_readable_stream_pull_reaction_handlers<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
     pull_result: v8::Local<'s, v8::Value>,
-) {
+) -> bool {
     let Ok(promise) = v8::Local::<v8::Promise>::try_from(pull_result) else {
         readable_stream_pull_fulfilled(scope, stream, false);
-        return;
+        return true;
     };
-    publish_required_stream_promise_reactions(
-        scope,
-        promise,
-        v8::Function::builder(readable_stream_pull_fulfilled_callback).data(stream.into()),
-        "readable pull fulfillment",
-        v8::Function::builder(readable_stream_pull_rejected_callback).data(stream.into()),
-        "readable pull rejection",
-        "readable pull",
+    matches!(
+        publish_required_stream_promise_reactions(
+            scope,
+            promise,
+            v8::Function::builder(readable_stream_pull_fulfilled_callback).data(stream.into()),
+            "readable pull fulfillment",
+            v8::Function::builder(readable_stream_pull_rejected_callback).data(stream.into()),
+            "readable pull rejection",
+            "readable pull",
+        ),
+        StreamOwnerPublication::Published(_)
     )
-    .finish_at_owner_boundary();
 }
 
 fn readable_stream_pull_fulfilled_callback<'s>(
@@ -435,13 +440,14 @@ pub fn cancel_readable_stream<'s>(
         };
         let result = match invocation {
             Ok(result) => result.unwrap_or_else(|| v8::undefined(scope).into()),
-            Err(error) => return rejected_promise_value(scope, error),
+            Err(JsFailure::Terminated) => return None,
+            Err(JsFailure::Exception(error)) => return rejected_promise_value(scope, error),
         };
         if let Ok(promise) = v8::Local::<v8::Promise>::try_from(result) {
             let on_fulfilled =
                 v8::Function::builder(super::utils::promise_return_undefined_callback)
                     .build(scope)?;
-            return promise.then(scope, on_fulfilled).map(Into::into);
+            return moli_v8_util::js::pending::then(scope, promise, on_fulfilled).map(Into::into);
         }
     }
     resolved_promise_value(scope, v8::undefined(scope).into())

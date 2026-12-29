@@ -3,6 +3,7 @@ use super::*;
 #[derive(Debug)]
 pub enum EnqueueChunkError<'s> {
     ClosedOrErrored,
+    Terminated,
     Strategy(v8::Local<'s, v8::Value>),
 }
 
@@ -68,42 +69,17 @@ fn readable_stream_enqueue_size<'s>(
     stream: v8::Local<'s, v8::Object>,
     value: v8::Local<'s, v8::Value>,
 ) -> Result<f64, EnqueueChunkError<'s>> {
-    let size = match readable_stream_chunk_size(scope, stream, value) {
-        Ok(size) => size,
-        Err(error) => {
+    let size = readable_stream_chunk_size(scope, stream, value)
+        .and_then(|size| super::utils::validate_stream_chunk_size(scope, size));
+    match size {
+        Ok(size) => Ok(size),
+        Err(JsFailure::Terminated) => Err(EnqueueChunkError::Terminated),
+        Err(JsFailure::Exception(error)) => {
             let stream_error = readable_stream_error(scope, stream).unwrap_or(error);
             error_stream(scope, stream, stream_error);
-            return Err(EnqueueChunkError::Strategy(error));
+            Err(EnqueueChunkError::Strategy(error))
         }
-    };
-    let size = match size.to_number(scope) {
-        Some(size) => size.value(),
-        None => {
-            let fallback_error = v8::Exception::type_error(
-                scope,
-                v8str(
-                    scope,
-                    "The return value of a queuing strategy's size function could not be converted to a number",
-                ),
-            );
-            let stream_error = readable_stream_error(scope, stream).unwrap_or(fallback_error);
-            error_stream(scope, stream, stream_error);
-            return Err(EnqueueChunkError::Strategy(fallback_error));
-        }
-    };
-    if moli_streams::numeric::validate_queue_size(size).is_err() {
-        let fallback_error = v8::Exception::range_error(
-            scope,
-            v8str(
-                scope,
-                "The return value of a queuing strategy's size function must be a finite, non-NaN, non-negative number",
-            ),
-        );
-        let stream_error = readable_stream_error(scope, stream).unwrap_or(fallback_error);
-        error_stream(scope, stream, stream_error);
-        return Err(EnqueueChunkError::Strategy(fallback_error));
-    };
-    Ok(size)
+    }
 }
 
 pub fn close_stream<'s>(
@@ -463,7 +439,7 @@ fn readable_stream_chunk_size<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
     chunk: v8::Local<'s, v8::Value>,
-) -> Result<v8::Local<'s, v8::Value>, v8::Local<'s, v8::Value>> {
+) -> JsResult<'s, v8::Local<'s, v8::Value>> {
     let Some(size_algorithm) = readable_stream_controller_algorithm_value(
         scope,
         stream,

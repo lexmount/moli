@@ -330,8 +330,7 @@ pub fn install_webidl_collection_iterator_intrinsics<'s>(
 
     let values = native_collection_intrinsic(scope, NATIVE_SET_VALUES_INTRINSIC_SLOT)
         .ok_or_else(|| anyhow!("missing captured intrinsic Set.prototype.values"))?;
-    let iterator = values
-        .call(scope, set.into(), &[])
+    let iterator = moli_v8_util::js::pending::call(scope, values, set.into(), &[])
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
         .ok_or_else(|| anyhow!("failed to create intrinsic Set iterator"))?;
     let iterator_prototype = iterator
@@ -527,8 +526,7 @@ fn new_native_set_iterator<'s>(
     method: SetlikeWebIdlIteratorMethod,
 ) -> Option<(v8::Local<'s, v8::Object>, v8::Local<'s, v8::Function>)> {
     let intrinsic = native_collection_intrinsic(scope, method.intrinsic_slot())?;
-    let iterator = intrinsic
-        .call(scope, set.into(), &[])
+    let iterator = moli_v8_util::js::pending::call(scope, intrinsic, set.into(), &[])
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
     let next = native_collection_intrinsic(scope, NATIVE_SET_ITERATOR_NEXT_INTRINSIC_SLOT)?;
     Some((iterator, next))
@@ -544,8 +542,7 @@ fn advance_native_collection_iterator<'s>(
     iterator: v8::Local<'s, v8::Object>,
     next: v8::Local<'s, v8::Function>,
 ) -> Option<NativeCollectionIteratorStep<'s>> {
-    let result = next
-        .call(scope, iterator.into(), &[])
+    let result = moli_v8_util::js::pending::call(scope, next, iterator.into(), &[])
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
     if result
         .get(scope, v8str(scope, "done").into())
@@ -660,7 +657,7 @@ fn native_collection_webidl_iterator_next_callback<'s>(
         throw_type_error(scope, "WebIDL collection iterator state is unavailable.");
         return;
     };
-    if let Some(result) = next.call(scope, iterator.into(), &[]) {
+    if let Some(result) = moli_v8_util::js::pending::call(scope, next, iterator.into(), &[]) {
         rv.set(result);
     }
 }
