@@ -1733,20 +1733,21 @@ impl DomHost {
     pub(super) fn record_inserted_subtree_candidates_in_subtrees(
         &mut self,
         roots: &[DomHandle],
+        effects: &mut DomMutationEffects,
     ) -> Vec<DomHandle> {
         let record_names = self.id_index.borrow().is_some() || self.name_index.borrow().is_some();
         let mut shadow_hosts = Vec::new();
-        let mut stack = roots
-            .iter()
-            .rev()
-            .map(|&root| (root, true))
-            .collect::<Vec<_>>();
-        while let Some((handle, record_candidates)) = stack.pop() {
+        let mut roots = roots.iter().map(|&root| (root, true));
+        let mut stack = Vec::new();
+        while let Some((handle, record_candidates)) = stack.pop().or_else(|| roots.next()) {
             if record_candidates && record_names {
                 self.record_named_index_candidate(handle);
             }
             if record_candidates && let Some(element) = self.node(handle).and_then(Node::as_element)
             {
+                if element.is_html_element("meta") {
+                    effects.record_inserted_meta(handle);
+                }
                 self.record_child_browsing_context_host_candidate_if_needed(
                     handle,
                     element.local_name(),

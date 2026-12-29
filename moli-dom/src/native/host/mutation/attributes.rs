@@ -472,6 +472,9 @@ impl DomHost {
         let selected =
             self.selected_option_before_select_attribute_change(handle, namespace, local_name);
         let effects = if apply(&mut self.dom) {
+            if content_name == Some("http-equiv") {
+                self.dom.note_meta_csp_candidate(handle);
+            }
             // Changing the effective popover mode can implicitly close it.
             if open_popover && !self.is_in_top_layer(handle) {
                 self.dom

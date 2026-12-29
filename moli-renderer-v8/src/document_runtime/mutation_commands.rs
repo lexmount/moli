@@ -5,6 +5,7 @@ use tracing::debug;
 
 use crate::style_engine;
 use moli_dom::native::{DomStringValue, Element, Node, NodeType};
+use smallvec::SmallVec;
 
 use super::*;
 
@@ -2006,7 +2007,8 @@ pub(crate) struct RuntimeMutationApplyResult {
     changed_slots: Vec<DomHandle>,
     stylesheet_owner_changes: Vec<crate::dom::native::DomStylesheetOwnerChange>,
     inline_style_attribute_csp_mutations: Vec<DomHandle>,
-    connected_style_csp_roots: Vec<DomHandle>,
+    inserted_meta_elements: SmallVec<[DomHandle; 1]>,
+    connected_style_csp_roots: SmallVec<[DomHandle; 1]>,
 }
 
 /// Consumes runtime/V8 followups only after the low-level mutation function
@@ -2028,6 +2030,7 @@ pub(super) fn finish_runtime_mutation_effects(
         changed_slots,
         stylesheet_owner_changes,
         inline_style_attribute_csp_mutations,
+        inserted_meta_elements,
         connected_style_csp_roots,
     } = result;
 
@@ -2049,6 +2052,7 @@ pub(super) fn finish_runtime_mutation_effects(
         runtime.apply_style_csp_mutation_followups(
             host_ptr,
             inline_style_attribute_csp_mutations.into_iter(),
+            &inserted_meta_elements,
             &connected_style_csp_roots,
             &stylesheet_owner_changes,
         );
@@ -2343,6 +2347,7 @@ impl DocumentRuntime {
             self.apply_style_csp_mutation_followups(
                 host_ptr,
                 inline_style_attribute_targets(effects),
+                effects.tree().inserted_meta_elements(),
                 effects.tree().connected_roots(),
                 effects.stylesheet_owners().changes(),
             );
@@ -2365,8 +2370,6 @@ pub(super) fn prepare_runtime_mutation_effects(
                 .is_some_and(moli_dom::native::Attribute::style_needs_admission)
         })
         .collect();
-    // Script scan roots are already included in the tree connection roots.
-    let connected_style_csp_roots = effects.tree().connected_roots().to_vec();
     let devtools_dom_mutations =
         super::devtools_mutations::capture_devtools_dom_mutation_facts(dom_host, effects);
     RuntimeMutationApplyResult {
@@ -2384,7 +2387,8 @@ pub(super) fn prepare_runtime_mutation_effects(
         changed_slots: effects.slots().changed_slots().to_vec(),
         stylesheet_owner_changes,
         inline_style_attribute_csp_mutations,
-        connected_style_csp_roots,
+        inserted_meta_elements: SmallVec::from_slice(effects.tree().inserted_meta_elements()),
+        connected_style_csp_roots: SmallVec::from_slice(effects.tree().connected_roots()),
     }
 }
 
