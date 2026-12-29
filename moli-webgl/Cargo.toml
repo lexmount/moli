@@ -5,6 +5,7 @@ license.workspace = true
 edition = "2024"
 
 [dependencies]
+moli-canvas = { path = "../moli-canvas" }
 moli-angle = { path = "../moli-angle" }
 
 [build-dependencies]

@@ -453,24 +453,61 @@ impl Device {
         let image = matches!(c.source, Source::Image { .. });
         let mut ty = u(format + 1);
         let mut unpack = Vec::new();
+        let mut transfer = None;
         if let Source::Image {
             width,
             height,
             is_bitmap,
         } = c.source
         {
-            (c.bytes, ty) = match self.image_bytes(
-                c.bytes,
-                [width as usize, height as usize],
-                [w as usize, h as usize, depth as usize],
-                u(format),
-                ty,
-                is_3d,
-                is_bitmap,
-            ) {
-                Ok(data) => data,
-                Err(code) => return self.fail(code),
-            };
+            if let Some(layer) = c.canvas {
+                if (width, height) != (w as u32, h as u32)
+                    || c.bytes.len() != layer.tails().len() * 4
+                {
+                    return self.fail(INVALID_VALUE);
+                }
+                if !is_3d
+                    && !is_bitmap
+                    && self.cfg.version == 2
+                    && u(format) == gl::RGBA
+                    && ty == gl::UNSIGNED_BYTE
+                    && self.integer(gl::UNPACK_SKIP_PIXELS) == 0
+                    && self.integer(gl::UNPACK_SKIP_ROWS) == 0
+                {
+                    transfer = self.bind_canvas(
+                        w,
+                        h,
+                        canvas::Layer {
+                            base: &c.bytes,
+                            tails: layer.tails(),
+                            samples: layer.samples(),
+                        },
+                    );
+                    if self.lost {
+                        return Value::Null;
+                    }
+                }
+                if transfer.is_none() {
+                    layer.composite(&mut c.bytes);
+                }
+            }
+            if transfer.is_some() {
+                c.source = Source::Offset(0);
+                c.bytes.clear();
+            } else {
+                (c.bytes, ty) = match self.image_bytes(
+                    c.bytes,
+                    [width as usize, height as usize],
+                    [w as usize, h as usize, depth as usize],
+                    u(format),
+                    ty,
+                    is_3d,
+                    is_bitmap,
+                ) {
+                    Ok(data) => data,
+                    Err(code) => return self.fail(code),
+                };
+            }
         } else if c.source == Source::Data && (self.flip_y || self.premultiply) {
             if depth != 1 || u(format) != gl::RGBA || u(format + 1) != gl::UNSIGNED_BYTE {
                 return self.fail(INVALID_OPERATION);
@@ -569,6 +606,10 @@ impl Device {
                     ptr,
                 ),
                 _ => unreachable!(),
+            }
+            if let Some(buffer) = transfer {
+                self.surface.gl.BindBuffer(gl::PIXEL_UNPACK_BUFFER, 0);
+                self.surface.gl.DeleteBuffers(1, &buffer);
             }
             for (p, v) in unpack {
                 self.surface.gl.PixelStorei(p, v)

@@ -6556,6 +6556,7 @@ version = "0.1.0"
 dependencies = [
  "khronos_api",
  "moli-angle",
+ "moli-canvas",
 ]
 
 [[package]]

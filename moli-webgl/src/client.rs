@@ -107,6 +107,10 @@ impl Client {
                 let mut last = Value::Void;
                 for call in calls {
                     last = device.execute(call);
+                    if device.lost {
+                        *entry = None;
+                        return;
+                    }
                 }
                 if let Some(value) = finish(device, last)
                     && reply.send(value).is_ok()
@@ -133,7 +137,9 @@ impl Client {
                 call.op,
                 Op::ReadPixels | Op::GetBufferSubData | Op::Finish | Op::Flush
             );
-        let bytes = call.bytes.len() + call.strings.iter().map(String::len).sum::<usize>();
+        let bytes = call.bytes.len()
+            + call.canvas.as_ref().map_or(0, |image| image.size_bytes())
+            + call.strings.iter().map(String::len).sum::<usize>();
         if bytes > MAX_TRANSFER {
             self.lose();
             return Value::Null;
