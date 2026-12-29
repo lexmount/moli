@@ -1235,14 +1235,14 @@ impl RendererPageHandle {
         let Some(token) = self.token else {
             return Ok(());
         };
-        let requested_execution_interrupt = self
+        let close_requested = self
             .devtools_target
             .close("Inspector target closed with its Page handle");
         self.javascript_dialog_broker.dismiss_pending();
         cancel.cancel(RendererPageContextCancelReason::PageClosed);
         tracing::debug!(
             page_id = token.page_id.as_u64(),
-            requested_execution_interrupt,
+            close_requested,
             "closing renderer page handle"
         );
 

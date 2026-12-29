@@ -3,8 +3,7 @@
 //! JavaScript execution can hold the renderer owner thread indefinitely, so a
 //! timeout cannot depend on that owner, its Tokio runtime, or a V8 foreground
 //! task being polled. The service below owns one process-lifetime thread and
-//! accepts short-lived, exact-isolate registrations from script, timer, and
-//! lifecycle task bodies.
+//! accepts deadlines from script, timer, lifecycle and Page-close owners.
 //!
 //! A registration is removed when its guard is disarmed or dropped. Expiry and
 //! disarm serialize on the registration itself, which guarantees that a
@@ -23,6 +22,10 @@ use parking_lot::{Condvar, Mutex};
 // first font scan can exceed a shorter test-only deadline. Runaway-script
 // tests select a short timeout explicitly with override_timeout_for_test.
 pub(crate) const SCRIPT_TURN_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(8);
+
+// A native TryCatch may consume a termination before the outer V8 entry
+// returns. Keep the owner responsible for stopping that entry until it exits.
+pub(crate) const TERMINATION_RETRY_DELAY: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum V8ExecutionWatchdogKind {
@@ -67,11 +70,10 @@ struct V8ExecutionWatchdogRegistrationKey {
     sequence: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum V8ExecutionWatchdogRegistrationState {
     Armed,
     Completed,
-    TimedOut,
+    TimedOut { _retry: Option<V8WatchdogDeadline> },
 }
 
 struct V8ExecutionWatchdogRegistration {
@@ -82,12 +84,15 @@ struct V8ExecutionWatchdogRegistration {
 
 impl V8ExecutionWatchdogRegistration {
     fn has_timed_out(&self) -> bool {
-        *self.state.lock() == V8ExecutionWatchdogRegistrationState::TimedOut
+        matches!(
+            *self.state.lock(),
+            V8ExecutionWatchdogRegistrationState::TimedOut { .. }
+        )
     }
 
-    fn expire_if_armed(&self) {
+    fn expire_if_armed(self: &Arc<Self>) {
         let mut state = self.state.lock();
-        if *state != V8ExecutionWatchdogRegistrationState::Armed {
+        if matches!(*state, V8ExecutionWatchdogRegistrationState::Completed) {
             return;
         }
 
@@ -96,23 +101,24 @@ impl V8ExecutionWatchdogRegistration {
         // it unreachable, or observes TimedOut only after termination has
         // already been delivered and can safely cancel it.
         let target_was_live = self.isolate.terminate_execution();
-        *state = V8ExecutionWatchdogRegistrationState::TimedOut;
-        tracing::warn!(
-            target: "moli_v8_watchdog",
-            kind = ?self.kind,
-            target_was_live,
-            "V8 execution watchdog deadline elapsed"
-        );
+        if matches!(*state, V8ExecutionWatchdogRegistrationState::Armed) {
+            tracing::warn!(
+                target: "moli_v8_watchdog",
+                kind = ?self.kind,
+                target_was_live,
+                "V8 execution watchdog deadline elapsed"
+            );
+        }
+        *state = V8ExecutionWatchdogRegistrationState::TimedOut {
+            _retry: target_was_live
+                .then(|| V8WatchdogDeadline::schedule(TERMINATION_RETRY_DELAY, self.clone())),
+        };
     }
 
     fn disarm(&self) -> V8ExecutionWatchdogOutcome {
         let mut state = self.state.lock();
-        match *state {
-            V8ExecutionWatchdogRegistrationState::Armed => {
-                *state = V8ExecutionWatchdogRegistrationState::Completed;
-                V8ExecutionWatchdogOutcome::Completed
-            }
-            V8ExecutionWatchdogRegistrationState::TimedOut => {
+        match std::mem::replace(&mut *state, V8ExecutionWatchdogRegistrationState::Completed) {
+            V8ExecutionWatchdogRegistrationState::TimedOut { .. } => {
                 // `expire_if_armed()` holds this same lock until its
                 // termination request has completed. Cancellation therefore
                 // cannot be followed by a late termination from this
@@ -120,18 +126,44 @@ impl V8ExecutionWatchdogRegistration {
                 let _ = self.isolate.cancel_terminate_execution();
                 V8ExecutionWatchdogOutcome::TimedOut
             }
-            V8ExecutionWatchdogRegistrationState::Completed => {
+            V8ExecutionWatchdogRegistrationState::Armed
+            | V8ExecutionWatchdogRegistrationState::Completed => {
                 V8ExecutionWatchdogOutcome::Completed
             }
         }
     }
 }
 
+/// Runs on the process watchdog thread without the service lock. A deadline
+/// can already be in flight at cancellation, so recheck the owner's state.
+pub(crate) trait V8WatchdogTask: Send + Sync {
+    fn fire(self: Arc<Self>);
+}
+
+impl V8WatchdogTask for V8ExecutionWatchdogRegistration {
+    fn fire(self: Arc<Self>) {
+        self.expire_if_armed();
+    }
+}
+
+pub(crate) struct V8WatchdogDeadline(V8ExecutionWatchdogRegistrationKey);
+
+impl V8WatchdogDeadline {
+    pub(crate) fn schedule(delay: Duration, task: Arc<dyn V8WatchdogTask>) -> Self {
+        Self(V8ExecutionWatchdogService::global().register(delay, task))
+    }
+}
+
+impl Drop for V8WatchdogDeadline {
+    fn drop(&mut self) {
+        V8ExecutionWatchdogService::global().remove(self.0);
+    }
+}
+
 #[derive(Default)]
 struct V8ExecutionWatchdogServiceState {
     next_sequence: u64,
-    registrations:
-        BTreeMap<V8ExecutionWatchdogRegistrationKey, Arc<V8ExecutionWatchdogRegistration>>,
+    registrations: BTreeMap<V8ExecutionWatchdogRegistrationKey, Arc<dyn V8WatchdogTask>>,
 }
 
 #[derive(Default)]
@@ -165,21 +197,12 @@ impl V8ExecutionWatchdogService {
 
     fn register(
         &self,
-        kind: V8ExecutionWatchdogKind,
-        isolate: v8::IsolateHandle,
         timeout: Duration,
-    ) -> (
-        V8ExecutionWatchdogRegistrationKey,
-        Arc<V8ExecutionWatchdogRegistration>,
-    ) {
+        task: Arc<dyn V8WatchdogTask>,
+    ) -> V8ExecutionWatchdogRegistrationKey {
         let deadline = Instant::now()
             .checked_add(timeout)
             .expect("a V8 execution watchdog deadline must fit in Instant");
-        let registration = Arc::new(V8ExecutionWatchdogRegistration {
-            kind,
-            isolate,
-            state: Mutex::new(V8ExecutionWatchdogRegistrationState::Armed),
-        });
         let key = {
             let mut state = self.shared.state.lock();
             let sequence = state.next_sequence;
@@ -188,7 +211,7 @@ impl V8ExecutionWatchdogService {
                 .checked_add(1)
                 .expect("V8 execution watchdog registration sequence exhausted");
             let key = V8ExecutionWatchdogRegistrationKey { deadline, sequence };
-            let previous = state.registrations.insert(key, Arc::clone(&registration));
+            let previous = state.registrations.insert(key, task);
             assert!(
                 previous.is_none(),
                 "a V8 execution watchdog registration key must be unique"
@@ -196,7 +219,7 @@ impl V8ExecutionWatchdogService {
             key
         };
         self.shared.changed.notify_one();
-        (key, registration)
+        key
     }
 
     fn remove(&self, key: V8ExecutionWatchdogRegistrationKey) {
@@ -228,13 +251,13 @@ fn run_v8_execution_watchdog_service(shared: Arc<V8ExecutionWatchdogServiceShare
         };
 
         if let Some(registration) = registration {
-            registration.expire_if_armed();
+            registration.fire();
         }
     }
 }
 
 pub(crate) struct V8ExecutionWatchdog {
-    key: V8ExecutionWatchdogRegistrationKey,
+    _deadline: V8WatchdogDeadline,
     registration: Option<Arc<V8ExecutionWatchdogRegistration>>,
     timeout: Duration,
 }
@@ -257,10 +280,13 @@ impl V8ExecutionWatchdog {
     ) -> Self {
         #[cfg(test)]
         let timeout = v8_execution_watchdog_timeout(kind, timeout);
-        let (key, registration) =
-            V8ExecutionWatchdogService::global().register(kind, isolate, timeout);
+        let registration = Arc::new(V8ExecutionWatchdogRegistration {
+            kind,
+            isolate,
+            state: Mutex::new(V8ExecutionWatchdogRegistrationState::Armed),
+        });
         Self {
-            key,
+            _deadline: V8WatchdogDeadline::schedule(timeout, registration.clone()),
             registration: Some(registration),
             timeout,
         }
@@ -361,7 +387,6 @@ impl V8ExecutionWatchdog {
         let Some(registration) = self.registration.take() else {
             return V8ExecutionWatchdogOutcome::Completed;
         };
-        V8ExecutionWatchdogService::global().remove(self.key);
         registration.disarm()
     }
 }
@@ -491,6 +516,34 @@ mod tests {
                 .unwrap()
                 .int32_value(scope),
             Some(42)
+        );
+    }
+
+    #[test]
+    fn watchdog_retries_a_swallowed_termination_until_disarmed() {
+        crate::ensure_v8_for_test();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let watchdog = V8ExecutionWatchdog::arm(
+            V8ExecutionWatchdogKind::ScriptTurn,
+            isolate.thread_safe_handle(),
+            Duration::from_secs(30),
+        );
+        let registration = watchdog.registration.as_ref().unwrap().clone();
+        registration.expire_if_armed();
+        isolate.cancel_terminate_execution();
+        assert!(
+            evaluate_script(
+                &mut isolate,
+                "const end = Date.now() + 3000; while (Date.now() < end) {} 42"
+            )
+            .is_none()
+        );
+        assert_eq!(watchdog.disarm(), V8ExecutionWatchdogOutcome::TimedOut);
+        // Even a retry already removed from the service queue is now stale.
+        registration.expire_if_armed();
+        assert_eq!(
+            evaluate_script(&mut isolate, "6 * 7").as_deref(),
+            Some("42")
         );
     }
 

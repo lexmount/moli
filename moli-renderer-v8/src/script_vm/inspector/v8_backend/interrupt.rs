@@ -3,16 +3,11 @@ use std::{
     collections::HashMap,
     pin::pin,
     rc::{Rc, Weak},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use super::RendererInspectorSessionExecutorLocal;
-use crate::devtools::ingress::io::{
-    RendererInspectorInterruptTarget, RendererInspectorIoOwnerWake,
-};
+use crate::devtools::ingress::io::RendererInspectorIoOwnerWake;
 #[cfg(feature = "devtools")]
 use crate::devtools::ingress::main::{
     RendererInspectorMainOwnerDispatch, RendererInspectorMainOwnerWake,
@@ -84,17 +79,16 @@ pub(super) unsafe extern "C" fn dispatch_inspector_interrupt(
     isolate: v8::UnsafeRawIsolatePtr,
     data: *mut std::ffi::c_void,
 ) {
-    // SAFETY: every accepted request passes one `Arc::into_raw` reference to
-    // V8, and V8 invokes its interrupt callback at most once for that request.
-    // Reconstructing it here consumes exactly that callback-owned reference.
-    let callback_target = unsafe { Arc::from_raw(data.cast::<RendererInspectorInterruptTarget>()) };
-    let Some(session_executor) = session_executor(callback_target.route_id()) else {
+    // Route IDs are process-unique. An interrupt left over from a retired
+    // Page cannot acquire a replacement executor, even on the same isolate.
+    let route = RendererInspectorSessionExecutorRouteId::new(data.addr());
+    let Some(session_executor) = session_executor(route) else {
         return;
     };
     let mut isolate_ptr = isolate;
     let isolate = unsafe { v8::Isolate::ref_from_raw_isolate_ptr_mut(&mut isolate_ptr) };
-    if callback_target.take_close_request()
-        && terminate_entered_page_for_close(isolate, callback_target.route_id())
+    if session_executor.target.claim_page_close_interrupt()
+        && terminate_entered_page_for_close(isolate, route)
     {
         return;
     }
@@ -110,7 +104,19 @@ pub(super) unsafe extern "C" fn dispatch_inspector_interrupt(
         .acknowledge_environment_wake(true);
 }
 
-struct InspectorPageCloseTermination;
+struct InspectorPageCloseTermination(RendererInspectorSessionExecutorRouteId);
+
+/// Retain the forced stop across native exception handlers until the outer
+/// entry unwinds. The earlier graceful close request still permits callbacks.
+pub(crate) fn page_close_termination_active(scope: &mut v8::PinScope<'_, '_>) -> bool {
+    let Some(&InspectorPageCloseTermination(route)) = scope.get_slot() else {
+        return false;
+    };
+    scope
+        .get_current_context()
+        .get_slot::<RendererInspectorSessionExecutorRouteId>()
+        .is_some_and(|current| *current == route)
+}
 
 fn terminate_entered_page_for_close(
     isolate: &mut v8::Isolate,
@@ -127,7 +133,7 @@ fn terminate_entered_page_for_close(
             .is_some_and(|entered| *entered == route)
     };
     if owns_entry {
-        isolate.set_slot(InspectorPageCloseTermination);
+        isolate.set_slot(InspectorPageCloseTermination(route));
         isolate.terminate_execution();
     }
     owns_entry
@@ -150,10 +156,12 @@ pub(crate) fn finish_page_close_termination(isolate: &mut v8::Isolate) {
             .is_some()
     };
     if !still_entered
-        && isolate
-            .remove_slot::<InspectorPageCloseTermination>()
-            .is_some()
+        && let Some(InspectorPageCloseTermination(route)) =
+            isolate.remove_slot::<InspectorPageCloseTermination>()
     {
+        if let Some(executor) = session_executor(route) {
+            executor.target.finish_page_close();
+        }
         isolate.cancel_terminate_execution();
     }
 }

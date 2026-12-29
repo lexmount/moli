@@ -106,7 +106,14 @@ fn evaluate(
     result.map(|value| value.to_rust_string_lossy(scope))
 }
 
-fn run_close_during_script(close_running_page: bool) {
+#[derive(Clone, Copy, PartialEq)]
+enum CloseDuringScript {
+    Peer,
+    Responsive,
+    Runaway,
+}
+
+fn run_close_during_script(case: CloseDuringScript) {
     crate::ensure_v8_for_test();
     let mut isolate = v8::Isolate::new(Default::default());
     let backend = RendererInspectorIsolateBackend::new(&mut isolate);
@@ -126,7 +133,7 @@ fn run_close_during_script(close_running_page: bool) {
             processed: processed.clone(),
         }),
     );
-    let closing_target = if close_running_page {
+    let closing_target = if case != CloseDuringScript::Peer {
         second.devtools_target()
     } else {
         first.devtools_target()
@@ -135,6 +142,11 @@ fn run_close_during_script(close_running_page: bool) {
     let closer = std::thread::spawn(move || {
         started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(closing_target.close("test closes one Page"));
+        if case == CloseDuringScript::Peer {
+            // Exercise the actual forced interrupt in the peer before our
+            // acknowledgement lets its script return.
+            assert!(closing_target.force_close("test forces a Page close"));
+        }
         let data = Arc::into_raw(processed);
         if !isolate_handle.request_interrupt(acknowledge_close, data.cast_mut().cast()) {
             unsafe {
@@ -146,14 +158,14 @@ fn run_close_during_script(close_running_page: bool) {
     let result = evaluate(
         &mut isolate,
         &second_context,
-        if close_running_page {
+        if case == CloseDuringScript::Runaway {
             "started(); const deadline = Date.now() + 4000; while (Date.now() < deadline) {} 'survived'"
         } else {
             "started(); const deadline = Date.now() + 4000; while (!closeProcessed() && Date.now() < deadline) {} for (let i = 0; i < 10000; ++i) {} closeProcessed() ? 'survived' : 'timed-out'"
         },
     );
     closer.join().unwrap();
-    if close_running_page {
+    if case == CloseDuringScript::Runaway {
         assert_eq!(
             result, None,
             "closing the entered Page must interrupt its script"
@@ -162,11 +174,11 @@ fn run_close_during_script(close_running_page: bool) {
         assert_eq!(
             result.as_deref(),
             Some("survived"),
-            "an unrelated Page close must preserve this script"
+            "a responsive task must finish on both the closing Page and its peer"
         );
     }
     finish_page_close_termination(&mut isolate);
-    let survivor = if close_running_page {
+    let survivor = if case != CloseDuringScript::Peer {
         &first_context
     } else {
         &second_context
@@ -185,12 +197,91 @@ fn run_close_during_script(close_running_page: bool) {
 
 #[test]
 fn closing_related_page_preserves_running_peer() {
-    run_close_during_script(false);
+    run_close_during_script(CloseDuringScript::Peer);
+}
+
+#[test]
+fn closing_responsive_page_allows_the_current_task_to_finish() {
+    run_close_during_script(CloseDuringScript::Responsive);
 }
 
 #[test]
 fn closing_running_page_leaves_peer_isolate_usable() {
-    run_close_during_script(true);
+    run_close_during_script(CloseDuringScript::Runaway);
+}
+
+#[test]
+fn page_close_survives_a_peer_interrupt_and_a_swallowed_termination() {
+    crate::ensure_v8_for_test();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let backend = RendererInspectorIsolateBackend::new(&mut isolate);
+    let page = super::super::DocumentInspectorBinding::new(
+        backend.handle().new_page_handle(&mut isolate).unwrap(),
+    );
+    let peer = super::super::DocumentInspectorBinding::new(
+        backend.handle().new_page_handle(&mut isolate).unwrap(),
+    );
+    let context = context_for_page(&mut isolate, &backend, &page, None);
+    let peer_context = context_for_page(&mut isolate, &backend, &peer, None);
+    let target = page.devtools_target();
+    assert!(target.close("close while a nested context is entered"));
+    assert!(target.force_close("test forces a Page close"));
+    assert_eq!(
+        evaluate(&mut isolate, &peer_context, "1 + 1").as_deref(),
+        Some("2")
+    );
+
+    // Model a native algorithm that clears the first termination and then
+    // re-enters JS without ever yielding the outer task to the owner.
+    let busy = "(() => { const end = Date.now() + 3000; while (Date.now() < end) {} })()";
+    {
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let entered = v8::Local::new(scope, &context);
+        let scope = &mut v8::ContextScope::new(scope, entered);
+        assert_eq!(evaluate(scope, &context, busy), None);
+        scope.cancel_terminate_execution();
+        finish_page_close_termination(scope);
+        assert!(page_close_termination_active(scope));
+        {
+            let peer = v8::Local::new(scope, &peer_context);
+            let scope = &mut v8::ContextScope::new(scope, peer);
+            assert!(!page_close_termination_active(scope));
+        }
+        assert_eq!(evaluate(scope, &context, busy), None);
+    }
+    finish_page_close_termination(&mut isolate);
+    assert!(!target.force_close("test forces a Page close"));
+    assert_eq!(
+        evaluate(&mut isolate, &peer_context, "6 * 7").as_deref(),
+        Some("42")
+    );
+    let scope = pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    backend.context_destroyed(v8::Local::new(scope, &context));
+    backend.context_destroyed(v8::Local::new(scope, &peer_context));
+}
+
+#[test]
+fn page_close_acknowledgement_invalidates_an_already_queued_interrupt() {
+    crate::ensure_v8_for_test();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let backend = RendererInspectorIsolateBackend::new(&mut isolate);
+    let page = super::super::DocumentInspectorBinding::new(
+        backend.handle().new_page_handle(&mut isolate).unwrap(),
+    );
+    let context = context_for_page(&mut isolate, &backend, &page, None);
+    let target = page.devtools_target();
+    assert!(target.force_close("test forces a Page close"));
+    target.finish_page_close();
+    // Enter even the same context directly to expose a stale V8 interrupt.
+    assert_eq!(
+        evaluate(&mut isolate, &context, "6 * 7").as_deref(),
+        Some("42")
+    );
+    let scope = pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    backend.context_destroyed(v8::Local::new(scope, &context));
 }
 
 #[cfg(feature = "devtools")]

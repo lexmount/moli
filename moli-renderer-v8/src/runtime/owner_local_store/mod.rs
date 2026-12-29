@@ -1560,6 +1560,27 @@ impl RendererOwnerLocalStore {
             .and_then(LivePageEntry::uncommitted_page_vm_creation_id)
     }
 
+    // RemovePage can be queued behind a running turn or other Page work.
+    // Observe the same terminal request on both sides of checkout, so a
+    // retiring Page never starts a second turn while waiting for that command.
+    fn retire_if_close_requested(&mut self, token: RendererPageToken) -> bool {
+        let requested = self
+            .page_hosts
+            .get(&token.local_host_id)
+            .and_then(|host| host.pages.get(&token.page_id))
+            .is_some_and(|slot| {
+                !slot.turn_scheduler.is_retiring()
+                    && slot
+                        .script_environment_pin
+                        .environment
+                        .page_close_requested()
+            });
+        if requested {
+            self.remove_page(token);
+        }
+        requested
+    }
+
     fn checkout_entry_for_owner_turn(&mut self, token: RendererPageToken) -> LivePageEntryCheckout {
         #[cfg(debug_assertions)]
         assert_eq!(
@@ -1567,6 +1588,9 @@ impl RendererOwnerLocalStore {
             std::thread::current().id(),
             "renderer page entry checkout must run on its owner thread"
         );
+        if self.retire_if_close_requested(token) {
+            return Err(LivePageEntryCheckoutError::Retired);
+        }
         let checkout = match self
             .page_hosts
             .get_mut(&token.local_host_id)
@@ -1664,6 +1688,9 @@ impl RendererOwnerLocalStore {
             std::thread::current().id(),
             "renderer page turn must run on its owner thread"
         );
+        if self.retire_if_close_requested(token) {
+            return Err(RendererPageTurnCheckoutError::Retired);
+        }
         let checkout = match self
             .page_hosts
             .get_mut(&token.local_host_id)
@@ -3109,6 +3136,7 @@ impl RendererOwnerLocalStore {
         // operation itself did not need mutable access to lifecycle state.
         entry.retire_stale_document_lifecycle_turn();
         entry.retire_stale_location_navigation();
+        self.retire_if_close_requested(token);
         let mut restored = false;
         let should_remove_host = if let Some(host) = self.page_hosts.get_mut(&token.local_host_id) {
             let retiring = host

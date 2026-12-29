@@ -159,6 +159,94 @@ fn microtask_checkpoint_watchdog_terminates_runaway_queue_and_recovers_isolate()
         "4"
     );
 }
+const RUNAWAY_STREAM_LOOPS: [&str; 2] = [
+    // The stop interrupts the native attachment of the pull reaction.
+    "(function () {
+       const reader = new ReadableStream({ pull(c) { c.enqueue(1); return Promise.resolve(); } }).getReader();
+       (async function () { for (;;) await reader.read(); })();
+     })();",
+    // The stop interrupts the page's pull algorithm: its stream is errored and
+    // only a fresh stream keeps the loop alive.
+    "(async function () {
+       for (;;) {
+         try {
+           const reader = new ReadableStream({ pull(c) { c.enqueue(1); return Promise.resolve(); } }).getReader();
+           for (let i = 0; i < 100; i++) await reader.read();
+         } catch (error) {}
+       }
+     })();",
+];
+
+fn assert_stream_loop_terminated(
+    vm: &mut StandaloneScriptVmHarness,
+    source: &str,
+    expected_error: &str,
+    stop: &str,
+) {
+    let started = Instant::now();
+    let error = vm
+        .exec(source, None)
+        .expect_err("a stopped turn must not complete");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(4),
+        "{stop} should terminate the stream loop promptly"
+    );
+    assert!(
+        error.to_string().contains(expected_error),
+        "unexpected {stop} error: {error}"
+    );
+}
+#[test]
+fn microtask_checkpoint_watchdog_terminates_runaway_stream_loops_and_recovers_isolate() {
+    let _watchdog_timeout =
+        crate::v8_execution_watchdog::V8ExecutionWatchdog::override_timeout_for_test(
+            crate::v8_execution_watchdog::V8ExecutionWatchdogKind::ScriptTurn,
+            std::time::Duration::from_millis(200),
+        );
+    let mut vm = new_parsed_test_vm("https://example.test/", "<!doctype html><body></body>");
+    // Repeating lets each expiry interrupt a different point of the native
+    // Streams algorithms that back the loops.
+    for _ in 0..4 {
+        for source in RUNAWAY_STREAM_LOOPS {
+            assert_stream_loop_terminated(
+                &mut vm,
+                source,
+                "microtask checkpoint exceeded",
+                "microtask watchdog",
+            );
+        }
+    }
+    assert_eq!(
+        vm.eval("String(2 + 2)")
+            .expect("isolate should remain usable after terminated stream loops"),
+        "4"
+    );
+}
+#[test]
+fn page_close_terminates_runaway_stream_loops_and_leaves_isolate_usable() {
+    for (index, source) in RUNAWAY_STREAM_LOOPS.into_iter().enumerate() {
+        let mut vm = new_parsed_test_vm("https://example.test/", "<!doctype html><body></body>");
+        let target = vm.devtools_target();
+        let closer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(20 + 10 * index as u64));
+            assert!(target.close("test closes a Page that is busy with Streams"));
+        });
+        // A terminated turn is not a script error, so `exec` reports success.
+        let started = Instant::now();
+        vm.exec(source, None)
+            .expect("closing the Page must end its stream loop without a script error");
+        closer.join().unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(4),
+            "page close should terminate the stream loop promptly"
+        );
+        assert_eq!(
+            vm.eval("String(6 * 7)")
+                .expect("the isolate must remain usable after the closed turn"),
+            "42"
+        );
+    }
+}
 #[cfg(feature = "devtools")]
 #[test]
 fn runtime_await_promise_sync_result_survives_queued_allocation_gc() {

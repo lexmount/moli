@@ -200,22 +200,28 @@ impl CommonRuntimeBinding {
     }
 
     /// Recheck the exact Context and owner immediately before author code.
-    /// Worker termination is checked in the same pass as owner resolution;
-    /// `close()` remains the task owner's separate delivery policy.
+    /// A graceful close may finish the current task. Once the owner forces
+    /// termination, a native catch must not admit another author callback.
     pub(crate) fn callback_execution_context(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
     ) -> Option<RuntimeExecutionContext> {
         let context = self.execution_context(scope)?;
-        if let RuntimeOwner::Worker {
-            termination_requested,
-            ..
-        } = &self.owner
-            && termination_requested.load(Ordering::Acquire)
-        {
-            return None;
-        }
-        Some(context)
+        let terminating = match &self.owner {
+            RuntimeOwner::Window { .. } => crate::script_vm::page_close_termination_active(scope),
+            RuntimeOwner::Worker {
+                termination_requested,
+                ..
+            } => termination_requested.load(Ordering::Acquire),
+        };
+        (!terminating).then_some(context)
+    }
+
+    pub(crate) fn owner_terminating(scope: &mut v8::PinScope<'_, '_>) -> bool {
+        scope
+            .get_current_context()
+            .get_slot::<Self>()
+            .is_some_and(|binding| binding.callback_execution_context(scope).is_none())
     }
 
     pub(crate) fn window_host_ptr(&self) -> Option<*mut PageScriptHost> {
@@ -285,6 +291,7 @@ mod tests {
                 &common
             ));
             assert!(binding.callback_execution_context(scope).is_some());
+            assert!(!CommonRuntimeBinding::owner_terminating(scope));
             binding
         };
         {
@@ -309,6 +316,7 @@ mod tests {
             assert!(CommonRuntimeState::from_context(other).is_none());
             // A previously resolved owner is not a cached execution permit.
             assert!(binding.callback_execution_context(scope).is_none());
+            assert!(CommonRuntimeBinding::owner_terminating(scope));
         }
         drop(common);
         let scope = &mut v8::ContextScope::new(scope, first);

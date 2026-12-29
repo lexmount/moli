@@ -41,7 +41,6 @@ use crate::runtime::{
     RendererDevToolsIoCommandKind, RendererDevToolsIoCommandPayload,
     RendererDevToolsMainNestedDispatch,
 };
-pub(crate) use interrupt::dispatch_inspector_io_owner_wake;
 #[cfg(feature = "devtools")]
 pub(crate) use interrupt::dispatch_inspector_main_owner_wake;
 pub(in crate::script_vm) use interrupt::finish_page_close_termination;
@@ -49,6 +48,7 @@ use interrupt::{
     allocate_session_executor_route_id, dispatch_inspector_interrupt, register_session_executor,
     unregister_session_executor,
 };
+pub(crate) use interrupt::{dispatch_inspector_io_owner_wake, page_close_termination_active};
 #[cfg(feature = "devtools")]
 use moli_page_types::V8InspectorSessionState;
 #[cfg(feature = "devtools")]
@@ -115,6 +115,7 @@ enum RendererInspectorNestedCommand {
 
 impl Drop for RendererInspectorSessionExecutorLocal {
     fn drop(&mut self) {
+        self.target.finish_page_close();
         if let Some(environment) = &self.isolate_environment_ingress {
             environment.unregister_page_pause_wake(self.route_id);
         }
@@ -1217,6 +1218,10 @@ impl RendererInspectorIsolateBackend {
 }
 
 impl RendererInspectorIsolateBackendHandle {
+    pub(crate) fn page_close_requested(&self) -> bool {
+        self.endpoint.target.page_close_requested()
+    }
+
     pub(super) fn create_context_on_entered_isolate<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
