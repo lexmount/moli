@@ -3,6 +3,7 @@
 //! This crate owns document construction, parser streaming, and parse-time
 //! discovery outputs without depending on the renderer implementation.
 
+mod dom_host;
 mod html;
 mod html_input;
 mod input_prefix;
@@ -108,21 +109,35 @@ impl Default for HtmlTreeSinkState {
     }
 }
 
-pub(crate) fn html_chunks(html: &str) -> impl Iterator<Item = &str> {
-    let mut chunks = Vec::new();
-    let mut start = 0;
+/// Streams cap input by byte length. Keep the slices borrowed and split
+/// lazily, so a parser that stops early never has to visit later chunks.
+pub(crate) fn html_chunks(mut html: &str) -> impl Iterator<Item = &str> {
+    const { assert!(STREAM_CHUNK_BYTES >= 4) }
+    std::iter::from_fn(move || {
+        if html.is_empty() {
+            return None;
+        }
+        let (chunk, rest) = html.split_at(html.floor_char_boundary(STREAM_CHUNK_BYTES));
+        html = rest;
+        Some(chunk)
+    })
+}
 
-    while start < html.len() {
-        let mut end = (start + STREAM_CHUNK_BYTES).min(html.len());
-        while end > start && !html.is_char_boundary(end) {
-            end -= 1;
+#[test]
+fn input_chunks_preserve_unicode_at_every_byte_boundary() {
+    assert_eq!(html_chunks("").next(), None);
+    for (ch, width) in [('é', 2), ('界', 3), ('🦀', 4)] {
+        for gap in 0..width {
+            let prefix = "x".repeat(STREAM_CHUNK_BYTES - gap);
+            let text = format!("{prefix}{ch}{}", "y".repeat(STREAM_CHUNK_BYTES));
+            let chunks: Vec<_> = html_chunks(&text).collect();
+            assert_eq!(chunks[0], prefix);
+            assert!(
+                chunks
+                    .iter()
+                    .all(|chunk| !chunk.is_empty() && chunk.len() <= STREAM_CHUNK_BYTES)
+            );
+            assert_eq!(chunks.concat(), text);
         }
-        if end == start {
-            end = html.len();
-        }
-        chunks.push(&html[start..end]);
-        start = end;
     }
-
-    chunks.into_iter()
 }

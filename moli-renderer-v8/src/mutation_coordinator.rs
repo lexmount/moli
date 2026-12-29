@@ -46,7 +46,6 @@ pub(crate) struct RuntimeMutationOptions {
     pub(crate) hide_nonce_content_attributes: bool,
     pub(crate) state_preserving_move: bool,
     pub(crate) parser_created: bool,
-    pub(crate) check_inline_style_csp: bool,
 }
 
 impl RuntimeMutationOptions {
@@ -57,7 +56,6 @@ impl RuntimeMutationOptions {
             hide_nonce_content_attributes: true,
             state_preserving_move: false,
             parser_created: false,
-            check_inline_style_csp: true,
         }
     }
 
@@ -68,7 +66,6 @@ impl RuntimeMutationOptions {
             hide_nonce_content_attributes: false,
             state_preserving_move: false,
             parser_created: true,
-            check_inline_style_csp: true,
         }
     }
 
@@ -87,11 +84,6 @@ impl RuntimeMutationOptions {
 
     pub(crate) const fn with_state_preserving_move(mut self, preserve: bool) -> Self {
         self.state_preserving_move = preserve;
-        self
-    }
-
-    pub(crate) const fn with_inline_style_csp_check(mut self, check: bool) -> Self {
-        self.check_inline_style_csp = check;
         self
     }
 

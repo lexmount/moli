@@ -715,6 +715,28 @@ fn indexed_db_runtime_owner_ignores_object_prototype_pollution() {
 }
 
 #[test]
+fn indexed_db_dispatch_event_preserves_utf16_event_names() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://indexeddb-event-type.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const request = indexedDB.open("app");
+            const calls = [];
+            for (const name of ["\ud800", "\ud801", "\ufffd"]) {
+                request.addEventListener(name, () => calls.push(name.charCodeAt(0)));
+            }
+            request.dispatchEvent(new Event("\ud800"));
+            request.dispatchEvent(new Event("\ud801"));
+            return calls.join();
+        })()
+    "#,
+        )
+        .expect("dispatch IDB events with unpaired surrogates");
+    assert_eq!(result, "55296,55297");
+}
+
+#[test]
 fn indexed_db_dispatch_event_rejects_fake_receiver_without_host_panic() {
     let mut vm =
         new_storage_page_task_executor_test_vm("https://indexeddb-dispatch-fake-receiver.test/");

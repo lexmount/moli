@@ -42,6 +42,21 @@ impl DocumentFetchContext {
         self
     }
 
+    /// document.open() replaces the Document, retaining the Window's origin.
+    pub(crate) fn for_document_open(
+        self,
+        owner: WindowDocumentOwner,
+        document_url: Url,
+        base_url: Url,
+    ) -> Self {
+        Self {
+            owner,
+            document_url,
+            base_url,
+            ..self
+        }
+    }
+
     pub(super) fn has_sandboxed_origin(&self) -> bool {
         self.sandboxed_origin
     }
@@ -59,11 +74,15 @@ impl DocumentFetchContext {
     }
 
     pub(crate) fn origin(&self) -> &str {
-        &self.origin
+        if self.sandboxed_origin {
+            "null"
+        } else {
+            &self.origin
+        }
     }
 
     pub(crate) fn request_origin(&self) -> moli_url::WebOrigin {
-        moli_url::WebOrigin::from_serialized(&self.origin)
+        moli_url::WebOrigin::from_serialized(self.origin())
     }
 
     pub(crate) fn subresource_environment(

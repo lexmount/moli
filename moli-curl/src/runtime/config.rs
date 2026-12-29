@@ -54,8 +54,8 @@ impl CurlMultiRuntimeConfig {
     }
 }
 
-pub(super) fn make_runtime_multi(config: &CurlMultiRuntimeConfig) -> Multi {
-    let mut multi = Multi::new();
+pub(super) fn make_runtime_multi(config: &CurlMultiRuntimeConfig) -> Result<Multi> {
+    let mut multi = Multi::try_new().context("failed to initialize the curl multi handle")?;
     if let Some(max_host_connections) = config.max_host_connections
         && let Err(error) = multi.set_max_host_connections(max_host_connections.get())
     {
@@ -81,7 +81,7 @@ pub(super) fn make_runtime_multi(config: &CurlMultiRuntimeConfig) -> Multi {
     {
         debug!("failed to enable curl multi multiplexing: {error}");
     }
-    multi
+    Ok(multi)
 }
 
 pub(super) fn runtime_wait_timeout(multi: &Multi, poll_interval: Duration) -> Result<Duration> {

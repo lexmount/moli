@@ -118,11 +118,32 @@ impl Attribute {
         }
     }
 
+    /// CSSOM and the cascade use the admitted source. Attribute serialization
+    /// and MutationObserver still see the latest written text.
     pub fn cssom_style(&self) -> Option<&CssomStyleAttribute> {
         match &self.value {
-            AttributeValue::Style(value) => Some(value),
+            AttributeValue::Style(value) => value.effective(),
             AttributeValue::Text(_) => None,
         }
+    }
+
+    pub fn style_needs_admission(&self) -> bool {
+        matches!(&self.value, AttributeValue::Style(style) if style.needs_admission())
+    }
+
+    pub fn style_is_cssom_authored(&self) -> bool {
+        matches!(&self.value, AttributeValue::Style(style) if style.is_cssom_authored())
+    }
+
+    pub fn style_is_blocked(&self) -> bool {
+        matches!(&self.value, AttributeValue::Style(style) if style.is_blocked())
+    }
+
+    pub(in crate::native) fn finish_style_admission(&mut self, allowed: bool) -> bool {
+        let AttributeValue::Style(source) = &mut self.value else {
+            return false;
+        };
+        source.finish_admission(allowed)
     }
 
     pub(in crate::native) fn edit_cssom_style(
@@ -159,10 +180,12 @@ impl Attribute {
     }
 
     pub(super) fn set_value(&mut self, value: String) {
-        self.value = AttributeValue::new(
-            value,
-            self.namespace().is_empty() && self.name_matches("style"),
-        );
+        self.value = match &self.value {
+            AttributeValue::Style(style) => {
+                AttributeValue::Style(Arc::new(style.replacement(value)))
+            }
+            AttributeValue::Text(_) => AttributeValue::Text(value.into_boxed_str()),
+        };
     }
 }
 

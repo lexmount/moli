@@ -27,6 +27,20 @@ impl CdpConnection {
         })
     }
 
+    pub(crate) fn try_insert_browser_context(
+        &mut self,
+        browser_context: BrowserContext,
+    ) -> anyhow::Result<()> {
+        // Activating a targetless context applies its overrides to the fallback
+        // engine, even if a live default page is active at insertion time.
+        // Start the engine before publishing the context so failure is atomic.
+        if !browser_context.has_active_target() {
+            self.standalone_navigation_engine.try_ensure()?;
+        }
+        self.insert_browser_context(browser_context);
+        Ok(())
+    }
+
     pub fn insert_browser_context(&mut self, mut browser_context: BrowserContext) {
         browser_context
             .renderer_runtime()

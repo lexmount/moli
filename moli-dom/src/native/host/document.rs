@@ -1,4 +1,4 @@
-use super::super::{Document, DocumentReadyState};
+use super::super::{Document, DocumentReadyState, Text};
 use super::*;
 
 pub(super) type ShadowTreeSlotSnapshot = (DomHandle, DomHandle, String, Vec<DomHandle>);
@@ -22,12 +22,7 @@ impl DomHost {
     }
 
     pub fn create_detached_html_document_with_url(&mut self, url: Url) -> DomHandle {
-        self.dom.create_node(
-            NodeData::Document(Box::new(Document::new_html(url))),
-            None,
-            false,
-            false,
-        )
+        self.create_detached_document(Document::new_html(url))
     }
 
     pub fn create_detached_xml_document(&mut self) -> DomHandle {
@@ -40,12 +35,12 @@ impl DomHost {
     }
 
     pub fn create_detached_xml_document_with_url(&mut self, url: Url) -> DomHandle {
-        self.dom.create_node(
-            NodeData::Document(Box::new(Document::new_xml(url))),
-            None,
-            false,
-            false,
-        )
+        self.create_detached_document(Document::new_xml(url))
+    }
+
+    pub(super) fn create_detached_document(&mut self, document: Document) -> DomHandle {
+        self.dom
+            .create_node(NodeData::Document(Box::new(document)), None, false, false)
     }
 
     pub fn from_dom(dom: NativeDom) -> Self {
@@ -420,6 +415,19 @@ impl DomHost {
 
     /// Releases an unexposed subtree's live indexes before retiring its arena
     /// records. COW snapshots retain their own view of the old records.
+    pub(super) fn retire_private_document(&mut self, document: DomHandle, allocations_end: usize) {
+        let range = document.index()..allocations_end;
+        self.dom.retire_stylesheet_candidate_tree_scope(document);
+        self.document_layout_versions.borrow_mut().remove(&document);
+        self.document_tree_scope_versions
+            .borrow_mut()
+            .remove(&document);
+        self.child_browsing_context_host_candidates
+            .borrow_mut()
+            .retain(|handle| !range.contains(&handle.index()));
+        self.retire_private_nodes(&range.map(DomHandle::new).collect::<Vec<_>>());
+    }
+
     pub(super) fn retire_private_nodes(&mut self, retired: &[DomHandle]) {
         {
             let mut ids = self.id_index.borrow_mut();
@@ -1733,20 +1741,21 @@ impl DomHost {
     pub(super) fn record_inserted_subtree_candidates_in_subtrees(
         &mut self,
         roots: &[DomHandle],
+        effects: &mut DomMutationEffects,
     ) -> Vec<DomHandle> {
         let record_names = self.id_index.borrow().is_some() || self.name_index.borrow().is_some();
         let mut shadow_hosts = Vec::new();
-        let mut stack = roots
-            .iter()
-            .rev()
-            .map(|&root| (root, true))
-            .collect::<Vec<_>>();
-        while let Some((handle, record_candidates)) = stack.pop() {
+        let mut roots = roots.iter().map(|&root| (root, true));
+        let mut stack = Vec::new();
+        while let Some((handle, record_candidates)) = stack.pop().or_else(|| roots.next()) {
             if record_candidates && record_names {
                 self.record_named_index_candidate(handle);
             }
             if record_candidates && let Some(element) = self.node(handle).and_then(Node::as_element)
             {
+                if element.is_html_element("meta") {
+                    effects.record_inserted_meta(handle);
+                }
                 self.record_child_browsing_context_host_candidate_if_needed(
                     handle,
                     element.local_name(),
@@ -1787,7 +1796,7 @@ impl DomHost {
     pub fn create_text_node_for_document(
         &mut self,
         document_handle: DomHandle,
-        data: impl Into<String>,
+        data: impl Into<Text>,
     ) -> DomHandle {
         self.dom
             .create_text_node_for_document(document_handle, data)

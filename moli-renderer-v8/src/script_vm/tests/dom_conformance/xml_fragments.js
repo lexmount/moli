@@ -72,6 +72,26 @@
       });
     }
   }
+  for (const [ownerName, owner] of realms) {
+    const control = makeDocument(owner, 'impl').documentElement;
+    check(ownerName + '/setHTMLUnsafe uses HTML parser in XML documents', 'control', () => {
+      control.setHTMLUnsafe('<MixedCase>');
+      return control.firstChild.localName === 'mixedcase';
+    });
+  }
+  for (const [ownerName, owner] of realms) for (const flavor of ['impl', 'xml', 'xhtml']) {
+    const doc = makeDocument(owner, flavor);
+    for (const [calleeName, callee] of realms) {
+      const host = doc.createElementNS(H, 'div');
+      const shadow = host.attachShadow({mode: 'open'});
+      shadow.appendChild(doc.createTextNode('tail'));
+      const setter = Object.getOwnPropertyDescriptor(callee.ShadowRoot.prototype, 'innerHTML').set;
+      check(calleeName + '/' + ownerName + '/' + flavor + '/ShadowRoot legacy null clears', 'control', () => {
+        setter.call(shadow, null);
+        return shadow.childNodes.length === 0;
+      });
+    }
+  }
   const failure = rows.find(row => !row.passed);
   if (failure) throw new Error(JSON.stringify(failure));
   return rows.length;

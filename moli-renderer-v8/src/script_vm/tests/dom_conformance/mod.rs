@@ -29,7 +29,7 @@ fn option_values() {
 
 #[test]
 fn xml_fragments() {
-    check_cases(include_str!("xml_fragments.js"), 252);
+    check_cases(include_str!("xml_fragments.js"), 266);
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn svg_transform_lists() {
 
 #[test]
 fn svg_href_reflection() {
-    check_cases(include_str!("svg_href_reflection.js"), 2508);
+    check_cases(include_str!("svg_href_reflection.js"), 2574);
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn token_list_receivers() {
 
 #[test]
 fn attribute_mutation_snapshots() {
-    check_cases(include_str!("attribute_mutation_snapshots.js"), 1020);
+    check_cases(include_str!("attribute_mutation_snapshots.js"), 1022);
 }
 
 #[test]
@@ -109,7 +109,7 @@ fn canvas_patterns() {
 
 #[test]
 fn canvas_gradients() {
-    check_cases(include_str!("canvas_gradients.js"), 192);
+    check_cases(include_str!("canvas_gradients.js"), 232);
 }
 
 #[test]
@@ -210,4 +210,62 @@ fn script_insertion_owners() {
 #[test]
 fn media_handler_accessors() {
     check_cases(include_str!("media_handler_accessors.js"), 120);
+}
+
+#[test]
+fn canvas_shadow_pixels() {
+    check_cases(include_str!("canvas_shadow_pixels.js"), 32);
+}
+
+#[test]
+fn svg_rotation_items() {
+    check_cases(include_str!("svg_rotation_items.js"), 12);
+}
+
+#[test]
+fn canvas_attribute_receivers() {
+    check_cases(include_str!("canvas_attribute_receivers.js"), 16);
+}
+
+#[test]
+fn attribute_observer_delivery_drains_the_old_value_queue() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://dom-cases.test/");
+    vm.eval(
+        r#"
+        document.body.innerHTML = '<iframe id=child></iframe>';
+        const values = ['', 'plain', '\0', '\ufffd', '😀'];
+        const observed = [window, document.getElementById('child').contentWindow].map(w => {
+          const delivered = [], target = w.document.createElement('div');
+          const observer = new w.MutationObserver(records => delivered.push(...records));
+          observer.observe(target, {attributes: true, attributeOldValue: true});
+          for (const value of values) target.setAttribute('data-value', value);
+          target.removeAttribute('data-value');
+          return {delivered, observer};
+        });
+    "#,
+    )
+    .unwrap();
+    let result = vm
+        .eval(
+            r#"
+        observed.every(({delivered, observer}) => {
+          const records = observer.takeRecords();
+          observer.disconnect();
+          return records.length === 0 &&
+            JSON.stringify(delivered.map(r => r.oldValue)) === JSON.stringify([null, ...values]);
+        })
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn active_frame_target_dispatch() {
+    check_cases(include_str!("active_frame_target_dispatch.js"), 22);
+}
+
+#[test]
+fn popup_window_handler_ownership() {
+    check_cases(include_str!("popup_window_handler_ownership.js"), 128);
 }

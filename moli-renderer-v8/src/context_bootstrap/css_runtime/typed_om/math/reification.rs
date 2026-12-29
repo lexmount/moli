@@ -65,7 +65,9 @@ impl<'s> values::StyleValueFactory<'s> {
         scale: f64,
         divide: bool,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        let source = self.expression(scope, nodes, false)?;
+        // The channel snapshot can unwrap this projection on write-back.
+        // Keep even calc(<number>) distinct from a literal in that source.
+        let source = self.expression(scope, nodes, true)?;
         let mut factor = self.unit(scope, scale, "percent")?;
         let realm = scope.get_current_context();
         if divide {

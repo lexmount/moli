@@ -97,7 +97,7 @@
 //! - `#[webapi(interface = interfaces::Event)]` binds a native instance.
 //!   `bind` uses the realm's original instance template without calling the
 //!   public constructor. An unmanaged interface can use a standalone prototype.
-//!   An explicit `prototype` selects an ordinary object with the requested shape.
+//!   An explicit `prototype` selects a native holder with the requested shape.
 //!   `bind`, `bind_into` and `initialize` all commit the native identity only
 //!   after the declared fields initialize successfully.
 //! - `#[webapi(plain)]` describes an ordinary unbranded object, defaulting to
@@ -129,6 +129,20 @@
 //! when public constructors are absent. Do not repeat `parent` on object state
 //! declarations. A template's optional `name` is only its display name and must
 //! not be used to infer the identity of a shared implementation fragment.
+//!
+//! # Native type field
+//!
+//! Every platform instance stores its isolate-local interface number in V8
+//! internal field zero. Payload fields start at one. The receiver check also
+//! verifies the native template, since another embedder can store the same
+//! number in an unrelated object. Ordinary JS dictionaries have no type field.
+//!
+//! Generated constructors and platform object declarations reserve the field.
+//! For a hand-written constructor, call [`register_web_api_constructor`] before
+//! creating its first instance. For a custom holder use [`web_api_object`] or
+//! [`web_api_object_template`]. When a constructor returns a replacement object,
+//! that object must also reserve the field. Attempting to brand an ordinary
+//! object fails and leaves its identity unchanged.
 //!
 //! Identity is independent of realm exposure and mutable JavaScript prototypes.
 //! Use `web_api_object_type` for the primary interface. Native factories can use
@@ -172,8 +186,8 @@
 //! association when eliminating private-state copies. In particular, resolving
 //! a native receiver or argument must not replace the JavaScript argument that
 //! an API is required to return, or publish the backing as a new wrapper.
-//! Factories can initialize ordinary backing objects before branding, but
-//! author and revoked Proxies must never become a fallback state source.
+//! Factories can initialize a native holder before branding it. Author-created
+//! and revoked Proxies cannot supply a backing object.
 //!
 //! Identity alone grants neither serialization nor transfer capability.
 //! Structured-clone serializers route every identified object through their
@@ -351,8 +365,9 @@ macro_rules! web_api_constructor {
 
 pub use brand::{
     WebApiInstance, WebApiObjectTemplate, WebApiType, implements_interface,
-    initialize_web_api_object, register_web_api_interfaces, register_web_api_proxy,
-    register_web_api_type_field, web_api_object_target, web_api_object_type,
+    initialize_web_api_object, register_web_api_constructor, register_web_api_interfaces,
+    register_web_api_proxy, register_web_api_type_field, web_api_object, web_api_object_target,
+    web_api_object_template, web_api_object_type, web_api_object_with_prototype,
 };
 
 pub use cross_origin::{

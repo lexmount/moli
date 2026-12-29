@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
@@ -238,6 +239,13 @@ def _raw_semantic_contracts() -> tuple[RawSemanticContract, ...]:
             _screencast_visibility_follows_foreground,
         ),
         RawSemanticContract(
+            "raw_cdp_contract_put_close_target",
+            "PUT closes only the selected page. A second close after it leaves discovery returns 404.",
+            "Chromium DevTools HTTP discovery",
+            ["PUT /json/new", "GET /json/list", "PUT /json/close/{targetId}", "GET /json/list"],
+            _put_close_target,
+        ),
+        RawSemanticContract(
             "raw_cdp_contract_closed_default_target_stays_closed",
             "The default Page returned by remote-debugging discovery is a real target: closing it removes it from subsequent discovery instead of recreating a fabricated descriptor.",
             "Chromium DevToolsAgentHost discovery and /json/close lifecycle",
@@ -306,9 +314,13 @@ async def _discovered_targets(endpoint: str) -> list[dict[str, Any]]:
     )
 
 
-def _read_text_url(url: str) -> str:
-    with urllib.request.urlopen(url, timeout=2) as response:
-        return response.read().decode("utf-8")
+def _discovery_request(url: str, method: str) -> tuple[int, str]:
+    try:
+        response = urllib.request.urlopen(urllib.request.Request(url, method=method), timeout=2)
+    except urllib.error.HTTPError as error:
+        response = error
+    with response:
+        return response.status, response.read().decode("utf-8")
 
 
 async def _raw_wait_for_event(
@@ -923,6 +935,37 @@ async def _screencast_visibility_follows_foreground(
         await client.websocket.close()
 
 
+async def _put_close_target(endpoint: str, _fixture: str) -> dict[str, Any]:
+    async def page_ids() -> set[str]:
+        return {item["id"] for item in await _discovered_targets(endpoint) if item["type"] == "page"}
+
+    original = await page_ids()
+    _require(bool(original), "missing control page before PUT close")
+    base = endpoint.rstrip("/")
+    status, body = await asyncio.to_thread(_discovery_request, f"{base}/json/new?about:blank", "PUT")
+    assert_equal(status, 200, "PUT /json/new status")
+    target_id = json.loads(body)["id"]
+    _require(target_id not in original, "PUT /json/new reused an existing page")
+    url = f"{base}/json/close/{quote(target_id, safe='')}"
+
+    async def closed_target_is_absent() -> bool:
+        return target_id not in await page_ids()
+
+    try:
+        assert_equal(await page_ids(), original | {target_id}, "discovery before PUT close")
+        closed = await asyncio.to_thread(_discovery_request, url, "PUT")
+        assert_equal(closed, (200, "Target is closing"), "PUT close response")
+        await wait_until(closed_target_is_absent, "PUT-closed target absent from discovery")
+    except Exception:
+        # Leave the original page alone for the independent GET close contract.
+        await asyncio.to_thread(_discovery_request, url, "GET")
+        raise
+    retry, _ = await asyncio.to_thread(_discovery_request, url, "PUT")
+    assert_equal(retry, 404, "PUT close on retired target")
+    assert_equal(await page_ids(), original, "PUT close preserved other pages")
+    return {"status": closed[0], "body": closed[1], "repeatStatus": retry}
+
+
 async def _closed_default_target_stays_closed(
     endpoint: str,
     _fixture: str,
@@ -937,10 +980,12 @@ async def _closed_default_target_stays_closed(
             raise SmokeError(f"default Page target had no id: {page_targets[0]!r}")
 
         stage = "close default target through remote-debugging HTTP"
-        close_text = await asyncio.to_thread(
-            _read_text_url,
+        status, close_text = await asyncio.to_thread(
+            _discovery_request,
             f"{endpoint.rstrip('/')}/json/close/{quote(target_id, safe='')}",
+            "GET",
         )
+        assert_equal(status, 200, "GET close status")
 
         remaining: list[dict[str, Any]] = []
 

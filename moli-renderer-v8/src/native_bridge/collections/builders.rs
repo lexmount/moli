@@ -9,10 +9,10 @@ pub(in crate::native_bridge) const STATIC_COLLECTION_LENGTH_SLOT: &str =
     "__lmStaticCollectionLength";
 // Only live collections set this field. Snapshots leave it undefined.
 pub(super) const LIVE_COLLECTION_ID_INTERNAL_FIELD: usize = 1;
-const STATIC_COLLECTION_LENGTH_INTERNAL_FIELD: usize = 2;
+const STATIC_COLLECTION_LENGTH_INTERNAL_FIELD: usize = 3;
 // Only the indexed static template has this field. Its immutable length
 // distinguishes no payload, one node index, and a registered slice ID.
-pub(super) const STATIC_NODE_LIST_PAYLOAD_FIELD: usize = 3;
+pub(super) const STATIC_NODE_LIST_PAYLOAD_FIELD: usize = 4;
 const STATIC_HANDLE_NODE_LIST_EAGER_LIMIT: usize = 1_000;
 
 #[derive(WebApiFunctionTemplate)]
@@ -282,7 +282,10 @@ fn build_static_collection<'s>(
         .expect("failed to instantiate static collection wrapper");
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
     assert!(
-        wrapper.set_internal_field(0, runtime_external.into()),
+        wrapper.set_internal_field(
+            crate::native_bridge::WRAPPER_HOST_FIELD,
+            runtime_external.into()
+        ),
         "static collection wrapper must expose its runtime field"
     );
     set_collection_prototype(scope, wrapper, kind);
@@ -343,7 +346,10 @@ pub(crate) fn build_static_handle_node_list_wrapper<'s>(
         }
     };
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
-    assert!(wrapper.set_internal_field(0, runtime_external.into()));
+    assert!(wrapper.set_internal_field(
+        crate::native_bridge::WRAPPER_HOST_FIELD,
+        runtime_external.into()
+    ));
     assert!(wrapper.set_internal_field(
         STATIC_COLLECTION_LENGTH_INTERNAL_FIELD,
         v8::Number::new(scope, length as f64).into(),
@@ -427,7 +433,10 @@ fn instantiate_live_collection_wrapper<'s>(
     .expect("failed to instantiate live collection wrapper");
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
     assert!(
-        wrapper.set_internal_field(0, runtime_external.into()),
+        wrapper.set_internal_field(
+            crate::native_bridge::WRAPPER_HOST_FIELD,
+            runtime_external.into()
+        ),
         "live collection wrapper must expose its runtime field"
     );
     assert!(

@@ -19,6 +19,8 @@ mod stylesheet_imports;
 mod stylo_prefs;
 mod stylo_stylesheet;
 mod transform;
+#[cfg(test)]
+mod typed_om_tests;
 mod util;
 
 pub use color::{
@@ -69,10 +71,9 @@ pub use stylo_stylesheet::{
 pub use transform::parse_dom_transform_matrix;
 pub use util::{
     camel_case_style_property_name, camel_to_kebab, canonical_style_property_identifier,
-    canonical_style_property_name, cssom_property_name_for_stylo, decapitalize_ascii_head,
-    parse_computed_style_property, parse_style_map_property, parse_style_property_identifier,
-    resolve_style_map_property, style_map_property_name, style_sheet_text_end_position,
-    unquote_css_string,
+    canonical_style_property_name, decapitalize_ascii_head, parse_computed_style_property,
+    parse_style_map_property, parse_style_property_identifier, resolve_style_map_property,
+    style_map_property_name, style_sheet_text_end_position, unquote_css_string,
 };
 
 pub type CssNativeStylesheet = style::servo_arc::Arc<style::stylesheets::Stylesheet>;

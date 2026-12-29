@@ -1,8 +1,6 @@
 use super::{
     context_bootstrap::CHILD_BROWSING_CONTEXT_HANDLE_SLOT as WINDOW_CHILD_CONTEXT_HANDLE_SLOT,
     context_bootstrap::ResolvedSimpleEventTarget,
-    context_bootstrap::event_initialized,
-    context_bootstrap::event_is_dispatching,
     context_bootstrap::event_is_mouse_event,
     context_bootstrap::increment_performance_event_count,
     context_bootstrap::mark_event_trusted,
@@ -44,8 +42,11 @@ use crate::native_bridge::animation::css::queue_animation_start_for_listener_tar
 use crate::web_api_interfaces;
 use moli_selector::GetComputedStylePseudoElement;
 use moli_webapi::events::{
-    construct_native_event, init::EventInit, kind::EventSubclassKind,
-    state::MOUSE_EVENT_RELATIVE_POSITION_SLOT, subclasses::event_subclass_kind,
+    construct_native_event,
+    init::EventInit,
+    kind::EventSubclassKind,
+    state::{EventState, MOUSE_EVENT_RELATIVE_POSITION_SLOT},
+    subclasses::event_subclass_kind,
 };
 pub(crate) use moli_webapi::idle_deadline::install_idle_deadline_template_bindings;
 use moli_webapi::window_values::options::{IdleRequestOptions, WindowPostMessageOptionsArgs};
@@ -245,7 +246,9 @@ fn default_passive_value(
         return false;
     }
     match target {
-        EventTargetHandle::Window | EventTargetHandle::ChildWindow(_) => true,
+        EventTargetHandle::Window
+        | EventTargetHandle::ChildWindow(_)
+        | EventTargetHandle::PopupWindow(_) => true,
         EventTargetHandle::Node(handle) => {
             let dom_host = host.dom_host();
             if dom_host
@@ -372,9 +375,9 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         return;
     };
 
-    let event = v8::Global::new(scope, event);
-    let event = v8::Local::new(scope, &event);
-    match event_initialized(scope, event) {
+    // The callback handle scope already keeps the wrapper and backing live.
+    let state = EventState::new(scope, event);
+    match state.initialized(scope) {
         Some(true) => {}
         Some(false) => {
             throw_dom_exception(
@@ -393,7 +396,7 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
             return;
         }
     }
-    if event_is_dispatching(scope, event) {
+    if state.flags(scope).dispatching() {
         throw_dom_exception(
             scope,
             "InvalidStateError",
@@ -403,15 +406,12 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         return;
     }
 
-    let event_type = event_type_string(scope, event);
+    let event_type = state.event_type(scope);
     if let Some(handle) = child_window_target {
+        state.set_trusted(scope, false);
         let event_type = event_type.as_deref().unwrap_or_default();
         host.dispatch_child_window_event(scope, handle, event_type, event);
-        rv.set_bool(!crate::context_bootstrap::event_bool_attribute(
-            scope,
-            event,
-            "defaultPrevented",
-        ));
+        rv.set_bool(!state.boolean(scope, "defaultPrevented"));
         return;
     }
     let Some(target) = target else {
@@ -426,6 +426,8 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         rv.set_bool(false);
         return;
     }
+    // Public redispatch never inherits the original native event's trust.
+    state.set_trusted(scope, false);
     let click_activation_target = if event_type.as_deref() == Some("click")
         && event_is_mouse_event(scope, event)
         && let EventTargetHandle::Node(handle) = target
@@ -433,15 +435,21 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         dispatched_click_activation_target(
             host,
             handle,
-            crate::context_bootstrap::event_bool_attribute(scope, event, "bubbles"),
-            crate::context_bootstrap::event_bool_attribute(scope, event, "composed"),
+            state.boolean(scope, "bubbles"),
+            state.boolean(scope, "composed"),
         )
     } else {
         None
     };
     let legacy_click_activation = click_activation_target
         .and_then(|handle| prepare_legacy_activation_for_dispatched_click(scope, host_ptr, handle));
-    match host.dispatch_public_event(scope, host_ptr, target, event) {
+    match host.dispatch_public_event_with_state(
+        scope,
+        host_ptr,
+        target,
+        state,
+        event_type.as_deref(),
+    ) {
         Ok(dispatch) => {
             let return_value = dispatch.dispatch_event_return_value();
             if let Some(event_type) = event_type.as_deref() {

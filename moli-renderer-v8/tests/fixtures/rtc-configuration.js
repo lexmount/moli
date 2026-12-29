@@ -49,7 +49,46 @@
     check('conversion getters read once in lexical order', () => {
       const seen = [];
       const value = new Proxy({}, {get(target, key) { seen.push(key); return undefined; }});
-      withPc(value, () => equal(seen,['bundlePolicy','certificates','iceCandidatePoolSize','iceServers','iceTransportPolicy','rtcpMuxPolicy']));
+      withPc(value, () => equal(seen,['bundlePolicy','certificates','iceCandidatePoolSize','iceServers','iceTransportPolicy','peerIdentity','rtcpMuxPolicy']));
+    });
+    check('peerIdentity conversion propagates the original exception', () => withPc({}, pc => {
+      const sentinel = new Error('conversion failed');
+      const config = {
+        peerIdentity: {toString() { throw sentinel; }},
+        get rtcpMuxPolicy() { throw new Error('read past peerIdentity'); }
+      };
+      for (const convert of [() => new C(config), () => pc.setConfiguration(config)]) {
+        let caught;
+        try { convert(); } catch (error) { caught = error; }
+        assert(caught === sentinel);
+      }
+      assert(!Object.hasOwn(pc.getConfiguration(), 'peerIdentity'));
+    }));
+    check('omitting peerIdentity replaces the snapshot but retains the target', () => {
+      const identity = 'peer\ud800';
+      let conversions = 0;
+      withPc({peerIdentity: {toString() { ++conversions; return identity; }}}, pc => {
+        const config = pc.getConfiguration();
+        equal(config.peerIdentity, identity);
+        config.peerIdentity = 'other';
+        pc.setConfiguration({iceTransportPolicy:'relay'});
+        assert(!Object.hasOwn(pc.getConfiguration(), 'peerIdentity'));
+        throws('InvalidModificationError', () => pc.setConfiguration({peerIdentity:'other'}));
+        equal(pc.getConfiguration().iceTransportPolicy, 'relay');
+        pc.setConfiguration({peerIdentity:identity});
+        equal(pc.getConfiguration().peerIdentity, identity);
+        equal(conversions, 1);
+      });
+    });
+    check('peerIdentity cannot be added or changed by setConfiguration', () => {
+      for (const config of [{}, {peerIdentity:''}, {peerIdentity:null}]) {
+        withPc(config, pc => {
+          const before = pc.getConfiguration();
+          if (Object.hasOwn(config, 'peerIdentity')) equal(before.peerIdentity, String(config.peerIdentity));
+          throws('InvalidModificationError', () => pc.setConfiguration({peerIdentity:'other', iceTransportPolicy:'relay'}));
+          equal(pc.getConfiguration(), before);
+        });
+      }
     });
     check('nested dictionary lexical order and iterator single read', () => {
       const seen = [];

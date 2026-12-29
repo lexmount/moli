@@ -299,6 +299,10 @@
   equal(node.style.borderTopColor, 'rgb(1, 2, 3)', 'color snapshot survives a foreground change');
   equal(declared.get('transition-property').constructor, CSSStyleValue, 'specified transition');
   equal(computed.get('transition-property').value, 'width', 'computed transition');
+  const ruleWidth = declared.get('column-rule-width');
+  equal(ruleWidth.constructor, CSSStyleValue, 'shorthand column rule width');
+  equal(String(ruleWidth), '2px', 'shorthand column rule text');
+  declared.set('column-rule-width', CSS.px(2));
   equal(declared.get('column-rule-width').value, 2, 'specified column rule');
   equal(computed.get('column-rule-width').constructor, CSSStyleValue, 'computed column rule');
   declared.set('shape-image-threshold', CSS.number(0.25));
@@ -367,6 +371,25 @@
     equal(text.includes('filters.svg#fx') && text.endsWith(' blur(2px)'), true, name + ' list');
     equal(CSS.supports(name, 'url(a), blur(2px)'), false, name + ' separator');
   }
+
+  node.style.zoom = '50%';
+  const zoom = computed.get('zoom');
+  equal(zoom.constructor, CSSStyleValue, 'computed zoom is a property snapshot');
+  declared.delete('zoom');
+  dest.set('zoom', zoom);
+  equal(target.style.zoom, '0.5', 'computed zoom writeback');
+  raises(() => dest.set('zoom', CSS.number(1)));
+
+  equal(CSS.supports('grid-auto-rows', '-0fr'), true, 'signed zero flexible track');
+  equal(CSS.supports('grid-auto-rows', '-1e-46fr'), false, 'negative flexible track underflow');
+
+  const term = CSS.px(5);
+  declared.set('width', new CSSMathSum(term, CSS.percent(10)));
+  term.value = 42;
+  const snapshotSum = declared.get('width');
+  equal(snapshotSum.values[0].value, 5, 'math input is a snapshot');
+  snapshotSum.values[0].value = 17;
+  equal(declared.get('width').values[0].value, 5, 'fresh math operands on each read');
 
   node.style.textIndent = 'each-line 5em hanging';
   const indent = declared.get('text-indent');

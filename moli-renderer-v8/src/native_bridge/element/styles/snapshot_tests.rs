@@ -357,9 +357,8 @@ fn computed_map_without_a_style_snapshot_has_no_entries_or_keys() {
     for name in ["width", "margin", "--x"] {
         let property = crate::style_engine::StyleMapProperty::computed(name).unwrap();
         assert!(!read.typed_om_has(&property));
-        for selection in [MapValueSelection::First, MapValueSelection::All] {
-            assert!(read.typed_om_values(&property, selection).is_empty());
-        }
+        assert!(read.typed_om_values::<Option<_>>(&property).is_none());
+        assert!(read.typed_om_values::<Vec<_>>(&property).is_empty());
     }
     assert!(read.typed_om_entries().is_empty());
     let context = StyleComputationContext::new(host.style_viewport());

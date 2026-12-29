@@ -215,7 +215,7 @@ fn svg_solver_builds_each_shared_resource_once_per_scene() {
         [clip, mask, marker, pattern].map(|parent| source.element(Some(parent), "polygon", points));
     let url = |id: &str| {
         let url = CssUrl::new_for_testing(&format!("https://example.test/#{id}"));
-        ComputedUrl::Valid(url.url().unwrap().clone())
+        ComputedUrl::Valid(url)
     };
     for _ in 0..16 {
         let shape = source.element(Some(root), "polygon", points);
@@ -270,7 +270,7 @@ fn object_box_resources_share_content_and_clip_each_target_separately() {
     source.element(Some(mask), "polygon", &[("points", "0,.5 1,.5 1,1 0,1")]);
     let url = |id: &str| {
         let url = CssUrl::new_for_testing(&format!("https://example.test/#{id}"));
-        ComputedUrl::Valid(url.url().unwrap().clone())
+        ComputedUrl::Valid(url)
     };
     let [small, large] = ["2,2 10,2 10,6 2,6", "12,4 28,4 28,12 12,12"].map(|points| {
         let node = source.element(Some(root), "polygon", &[("points", points)]);

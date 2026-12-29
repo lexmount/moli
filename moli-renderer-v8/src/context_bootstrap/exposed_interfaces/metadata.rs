@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use anyhow::{Result, anyhow};
 
 use crate::context_bootstrap::specs::{
-    ConstructorKind, ConstructorPrototypeProperty, ConstructorSpec,
+    ConstructorKind, ConstructorPrototypeProperty, ConstructorSpec, SHARED_TYPED_OM_SPECS,
 };
 
 pub(in crate::context_bootstrap) const STORAGE_INTERFACE_NAMES: &[&str] = &[
@@ -71,41 +71,6 @@ pub(in crate::context_bootstrap) const WORKER_SHARED_INTERFACE_NAMES: &[&str] = 
     "FontFaceSetLoadEvent",
     "TextEncoder",
     "TextDecoder",
-    "CSSStyleValue",
-    "CSSVariableReferenceValue",
-    "CSSUnparsedValue",
-    "CSSColorValue",
-    "CSSRGB",
-    "CSSHSL",
-    "CSSHWB",
-    "CSSLab",
-    "CSSLCH",
-    "CSSOKLab",
-    "CSSOKLCH",
-    "CSSColor",
-    "CSSNumericValue",
-    "CSSUnitValue",
-    "CSSKeywordValue",
-    "CSSMathValue",
-    "CSSNumericArray",
-    "CSSMathSum",
-    "CSSMathProduct",
-    "CSSMathMin",
-    "CSSMathMax",
-    "CSSMathClamp",
-    "CSSMathNegate",
-    "CSSMathInvert",
-    "CSSImageValue",
-    "CSSTransformComponent",
-    "CSSTransformValue",
-    "CSSTranslate",
-    "CSSRotate",
-    "CSSScale",
-    "CSSSkew",
-    "CSSSkewX",
-    "CSSSkewY",
-    "CSSPerspective",
-    "CSSMatrixComponent",
     "Crypto",
     "SubtleCrypto",
     "CryptoKey",
@@ -267,12 +232,20 @@ pub(in crate::context_bootstrap) const INDEXED_DB_INTERFACE_NAMES: &[&str] = &[
     "IDBVersionChangeEvent",
 ];
 
+fn shared_worker_interface_names() -> impl Iterator<Item = &'static str> {
+    WORKER_SHARED_INTERFACE_NAMES.iter().copied().chain(
+        SHARED_TYPED_OM_SPECS
+            .iter()
+            .map(|spec| spec.interface.name()),
+    )
+}
+
 #[cfg(test)]
 pub(crate) fn dedicated_worker_lazy_interface_names_for_test() -> Vec<&'static str> {
     STORAGE_INTERFACE_NAMES
         .iter()
         .copied()
-        .chain(WORKER_SHARED_INTERFACE_NAMES.iter().copied())
+        .chain(shared_worker_interface_names())
         .chain(crate::context_bootstrap::streams::stream_interface_names())
         .chain(INDEXED_DB_INTERFACE_NAMES.iter().copied())
         .filter(|name| exposure_for_name(name).contains(RealmKind::DedicatedWorker))
@@ -352,7 +325,7 @@ impl TemplateBuildProfile {
             Self::Window => true,
             Self::DedicatedWorker | Self::SharedWorker | Self::ServiceWorker => {
                 STORAGE_INTERFACE_NAMES.contains(&name)
-                    || WORKER_SHARED_INTERFACE_NAMES.contains(&name)
+                    || shared_worker_interface_names().any(|candidate| candidate == name)
                     || crate::context_bootstrap::streams::is_worker_exposed_stream_interface(name)
                     || INDEXED_DB_INTERFACE_NAMES.contains(&name)
             }
@@ -560,7 +533,7 @@ fn exposure_for_name(name: &str) -> ExposureSet {
         "VideoDecoder" | "VideoEncoder" => ExposureSet::WINDOW_AND_DEDICATED_WORKER,
         _ if WORKER_ONLY_INTERFACE_NAMES.contains(&name) => ExposureSet::WORKERS,
         _ if STORAGE_INTERFACE_NAMES.contains(&name)
-            || WORKER_SHARED_INTERFACE_NAMES.contains(&name)
+            || shared_worker_interface_names().any(|candidate| candidate == name)
             || crate::context_bootstrap::streams::is_worker_exposed_stream_interface(name)
             || INDEXED_DB_INTERFACE_NAMES.contains(&name) =>
         {

@@ -678,7 +678,9 @@ impl NativeDom {
             if matches!(
                 traversal.registry_mutation,
                 StylesheetCandidateRegistryMutation::Register
-            ) {
+            ) && self.is_html_element_named(handle, "meta")
+            {
+                self.note_meta_csp_candidate(handle);
                 self.process_meta_referrer(handle);
             }
             stack.extend(self.child_ids_reversed(handle).map(|child| {

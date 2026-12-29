@@ -594,15 +594,19 @@ impl SelectorsElement for QueryElement<'_> {
             NonTSPseudoClass::Active
             | NonTSPseudoClass::Fullscreen
             | NonTSPseudoClass::Open
+            | NonTSPseudoClass::SearchTextCurrent
             | NonTSPseudoClass::ServoNonZeroBorder
             | NonTSPseudoClass::MozMeterOptimum
             | NonTSPseudoClass::MozMeterSubOptimum
             | NonTSPseudoClass::MozMeterSubSubOptimum => false,
             NonTSPseudoClass::Autofill => self.element().autofilled(),
+            NonTSPseudoClass::HasSlotted => self.matches_has_slotted(),
             NonTSPseudoClass::Modal => self.matches_modal_pseudo(),
             NonTSPseudoClass::Muted => {
                 self.element().is_html_media() && self.element().media_muted()
             }
+            // Media volume is page-controlled on Moli's supported platforms.
+            NonTSPseudoClass::VolumeLocked => false,
             NonTSPseudoClass::Paused => {
                 self.element().is_html_media() && self.element().media_paused()
             }

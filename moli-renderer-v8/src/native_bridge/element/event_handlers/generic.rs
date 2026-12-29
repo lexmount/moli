@@ -461,6 +461,8 @@ impl PageScriptHost {
         let document = match target {
             EventTargetHandle::Node(node) => return Some(node),
             EventTargetHandle::Window => self.document_handle(),
+            // Popup Window handlers live in the Window's own listener registry.
+            EventTargetHandle::PopupWindow(_) => return None,
             EventTargetHandle::ChildWindow(child) => {
                 self.child_browsing_context_document_handle(child.child_handle())?
             }

@@ -8,8 +8,7 @@ fn new_wrapper<'s>(
     kind: WebApiIntrinsicKind,
 ) -> WebApiIntrinsicLookup<'s> {
     assert!(matches!(kind, WebApiIntrinsicKind::Instance));
-    let template = v8::ObjectTemplate::new(scope);
-    template.set_internal_field_count(2);
+    let template = moli_webapi_declare::web_api_object_template(scope, 2);
     WebApiIntrinsicLookup::Managed(template.new_instance(scope))
 }
 

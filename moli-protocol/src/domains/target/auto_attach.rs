@@ -466,8 +466,10 @@ pub(super) fn start_set_auto_attach_command(
             "Filter should not simultaneously allow \"tab\" and \"page\", page targets are attached via tab targets",
         );
     }
-    if params.auto_attach {
-        conn.install_default_browser_target_for_auto_attach_if_enabled();
+    if params.auto_attach
+        && let Err(error) = conn.install_default_browser_target_for_auto_attach_if_enabled()
+    {
+        return super::target_command_error(-32000, error);
     }
     let pause_service_workers_on_start = params.auto_attach
         && params.wait_for_debugger_on_start

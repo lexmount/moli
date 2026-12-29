@@ -5,6 +5,7 @@ use style::moli_declaration_block::ChannelProjection as Projection;
 // be unwrapped. An author-created product of the same shape is ordinary math.
 fn projection_slot(projection: Projection) -> &'static str {
     match projection {
+        Projection::Fraction => "__moliCssFraction",
         Projection::Hundred => "__moliCssPercent100",
         Projection::Lab => "__moliCssLabAxis",
         Projection::OkLab => "__moliCssOkLabAxis",
@@ -81,7 +82,7 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn snapshot<'s>(
         }
         let mut read = |index| {
             let value = array_item(scope, channels, index)?;
-            snapshot_channel(scope, value)
+            read_channel(scope, value, Some(Projection::Fraction))
         };
         let (x, y, z) = (read(0)?, read(1)?, read(2)?);
         let (name, alpha) = predefined::space_and_alpha(scope, color)?;
@@ -91,7 +92,12 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn snapshot<'s>(
         };
         return Some(Arc::new(TypedColor::Color(
             space,
-            [x, y, z, snapshot_channel(scope, alpha)?],
+            [
+                x,
+                y,
+                z,
+                read_channel(scope, alpha, Some(Projection::Fraction))?,
+            ],
         )));
     };
     // Even a non-leading component can be edited before the first write.
@@ -100,28 +106,11 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn snapshot<'s>(
     }
     let mut read = |index| {
         let value = component(scope, instance, index)?;
-        if let Some(range) = Projection::for_channel(function.space(), index)
-            && let Some(marker) = get_private_value(scope, value, projection_slot(range))
-        {
-            if marker.is_true() {
-                let (factor, divide) = range.scale();
-                let args = math::children(scope, value)?;
-                let mut operand = array_item(scope, args, 1)?;
-                if divide {
-                    let inverse = math::children(scope, operand)?;
-                    operand = array_item(scope, inverse, 0)?;
-                }
-                if values::css_unit_value_number(scope, operand)? == factor {
-                    let source = array_item(scope, args, 0)?;
-                    return snapshot_channel(scope, source);
-                }
-            } else if marker.is_number() {
-                let (source, view) = range.scalar(marker.number_value(scope)?);
-                let current = snapshot_channel(scope, value)?;
-                return Some(if current == view { source } else { current });
-            }
-        }
-        snapshot_channel(scope, value)
+        let projection = Projection::for_channel(function.space(), index).or_else(|| {
+            matches!(function.component_types()[index], ComponentType::Percent)
+                .then_some(Projection::Fraction)
+        });
+        read_channel(scope, value, projection)
     };
     Some(Arc::new(function.input([
         read(0)?,
@@ -129,6 +118,35 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn snapshot<'s>(
         read(2)?,
         read(3)?,
     ])))
+}
+
+fn read_channel<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Object>,
+    projection: Option<Projection>,
+) -> Option<ColorChannel> {
+    if let Some(range) = projection
+        && let Some(marker) = get_private_value(scope, value, projection_slot(range))
+    {
+        if marker.is_true() {
+            let (factor, divide) = range.scale();
+            let args = math::children(scope, value)?;
+            let mut operand = array_item(scope, args, 1)?;
+            if divide {
+                let inverse = math::children(scope, operand)?;
+                operand = array_item(scope, inverse, 0)?;
+            }
+            if values::css_unit_value_number(scope, operand)? == factor {
+                let source = array_item(scope, args, 0)?;
+                return snapshot_channel(scope, source);
+            }
+        } else if marker.is_number() {
+            let (source, view) = range.scalar(marker.number_value(scope)?);
+            let current = snapshot_channel(scope, value)?;
+            return Some(if current == view { source } else { current });
+        }
+    }
+    snapshot_channel(scope, value)
 }
 
 fn snapshot_channel<'s>(

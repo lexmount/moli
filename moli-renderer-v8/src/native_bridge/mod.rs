@@ -16,9 +16,8 @@ pub(crate) use context_host::{
 pub(crate) use context_host::{
     CanvasImageSize, ChildDocumentFetch, CssImagePaintSnapshot, LayoutPublicationRequest,
     PageScriptHost, PageScriptHostTaskCapabilities, PendingScrollObservableEffects,
-    PostParseAutofocusAdmission, RenderingEventPhase, ServiceWorkerWindowOwner,
-    ServiceWorkerWindowRequestContext, SharedResourceTimingBufferRegistry,
-    WindowDocumentTaskTarget, caller_can_access_window,
+    PostParseAutofocusAdmission, RenderingEventPhase, ServiceWorkerWindowRequestContext,
+    SharedResourceTimingBufferRegistry, WindowDocumentTaskTarget, caller_can_access_window,
     contexts_can_script_access as window_contexts_allow_access, inspector_window_context_id,
 };
 #[cfg(feature = "devtools")]
@@ -96,6 +95,10 @@ pub(crate) const ENTERED_CHILD_WINDOW_HANDLE_SLOT: &str = "__moliEnteredChildWin
 
 pub(crate) use bridge::wrapped_handle_value;
 pub(super) use bridge::*;
+
+// Native wrappers with an explicit host reserve field zero for Web IDL
+// and field one for the reflector or collection descriptor.
+pub(crate) const WRAPPER_HOST_FIELD: usize = 2;
 pub(super) use context_host::*;
 pub(crate) use document::install_document_template_bindings;
 pub(crate) use element::{

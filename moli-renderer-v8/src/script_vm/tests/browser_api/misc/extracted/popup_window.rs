@@ -3380,3 +3380,36 @@ __basePopup.onload = () => __popupParseBase.push('load');
     .await;
     vm.eval("__basePopup.close()").unwrap();
 }
+
+#[test]
+fn window_open_named_reuse_before_first_commit_pushes_history() {
+    let mut vm = new_storage_test_vm("https://example.com/base/page.html");
+
+    assert_eq!(
+        vm.eval(
+            r#"
+(() => {
+  const firstUrl = URL.createObjectURL(
+    new Blob(['<!doctype html><p>first</p>'], { type: 'text/html' })
+  );
+  const secondUrl = URL.createObjectURL(
+    new Blob(['<!doctype html><p>second</p>'], { type: 'text/html' })
+  );
+  const popup = open(firstUrl, 'pendingNamedPopup');
+  const reopened = open(secondUrl, 'pendingNamedPopup');
+  const result = [
+    popup === reopened,
+    reopened.location.href === secondUrl,
+    reopened.history.length,
+  ].join('|');
+  popup.close();
+  URL.revokeObjectURL(firstUrl);
+  URL.revokeObjectURL(secondUrl);
+  return result;
+})()
+"#,
+        )
+        .expect("pending named popup reuse should evaluate"),
+        "true|true|2"
+    );
+}

@@ -38,7 +38,7 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_native<'s>(
             None => {
                 let (_, values, variable) = frames.pop().expect("completed unparsed frame");
                 let segments = v8::Array::new_with_elements(scope, &values);
-                let template = v8::ObjectTemplate::new(scope);
+                let template = moli_webapi_declare::web_api_object_template(scope, 1);
                 indexed::install(template);
                 let object = template
                     .new_instance(scope)

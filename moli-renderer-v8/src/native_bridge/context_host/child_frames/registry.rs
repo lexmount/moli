@@ -339,8 +339,8 @@ impl PageScriptHost {
                         .unwrap_or_else(ChildPerformanceTimeOrigin::now)
                 };
                 let cached_snapshot = existing.as_ref().and_then(|entry| entry.cached_snapshot());
-                let initial_empty_policy_container = is_new
-                    .then(|| self.initial_child_about_blank_policy_container_from_parent(handle));
+                let initial_empty_policy_container =
+                    is_new.then(|| self.inherited_child_policy_container(handle));
                 let existing_document_policy = existing
                     .as_ref()
                     .map(|entry| entry.document_policy_container_snapshot());
@@ -431,97 +431,56 @@ impl PageScriptHost {
                     self.note_child_frame_load_started_for_parent(handle);
                 }
                 let creator_document_url = self.document_url_for_child_context(handle);
-                let refresh_policy_source = if is_new {
-                    initial_empty_policy_container.as_ref()
+                let mut document_policy_container = if is_new {
+                    initial_empty_policy_container
                 } else if attribute_bootstrap_changed {
                     cached_snapshot
                         .as_ref()
-                        .map(|snapshot| &snapshot.policy_container)
+                        .map(|snapshot| snapshot.policy_container.clone())
                 } else {
-                    existing_document_policy.as_ref()
-                };
+                    existing_document_policy
+                }
+                .unwrap_or_else(|| ChildDocumentPolicyContainer {
+                    document_referrer: creator_document_url.to_string(),
+                    sandbox: sandbox_policy_from_owner,
+                    ..Default::default()
+                });
                 // The internal initial empty Document starts with the creator
                 // URL. A later explicit about:blank navigation must run that
                 // URL through Referrer Policy even though it sends no request.
-                let document_referrer = if !is_new
+                if !is_new
                     && attribute_bootstrap_changed
                     && let ChildBrowsingContextBootstrap::Url(target) = &attribute_bootstrap
                     && target.as_str() == "about:blank"
                 {
-                    let creator_policy =
-                        self.initial_child_about_blank_policy_container_from_parent(handle);
-                    moli_fetch::referrer_value(
+                    let creator_policy = self.inherited_child_policy_container(handle);
+                    document_policy_container.document_referrer = moli_fetch::referrer_value(
                         &creator_document_url,
                         target,
                         None,
                         creator_policy.referrer_policy.as_deref(),
                     )
-                    .unwrap_or_default()
+                    .unwrap_or_default();
                 } else if attribute_bootstrap_changed || is_new {
-                    creator_document_url.to_string()
-                } else {
-                    refresh_policy_source
-                        .map(|policy| policy.document_referrer.clone())
-                        .unwrap_or_else(|| creator_document_url.to_string())
-                };
-                let document_policy_container = ChildDocumentPolicyContainer {
-                    document_referrer,
-                    referrer_policy: refresh_policy_source
-                        .and_then(|policy| policy.referrer_policy.clone()),
-                    cross_origin_embedder_policy: refresh_policy_source
-                        .map(|policy| policy.cross_origin_embedder_policy)
-                        .unwrap_or_default(),
-                    document_isolation_policy: refresh_policy_source
-                        .map(|policy| policy.document_isolation_policy)
-                        .unwrap_or_default(),
-                    cross_origin_isolated: refresh_policy_source
-                        .is_some_and(|policy| policy.cross_origin_isolated),
-                    document_content_security_policies: refresh_policy_source
-                        .map(|policy| policy.document_content_security_policies.clone())
-                        .unwrap_or_default(),
-                    credentialless: document_credentialless,
-                    credentialless_storage_nonce,
-                    sandbox: if attribute_bootstrap_changed || is_new {
-                        refresh_policy_source
-                            .map(|policy| {
-                                policy.sandbox.with_response_content_security_policy(
-                                    sandbox_policy_from_owner,
-                                )
-                            })
-                            .unwrap_or(sandbox_policy_from_owner)
-                    } else {
-                        refresh_policy_source
-                            .map(|policy| policy.sandbox)
-                            .unwrap_or(sandbox_policy_from_owner)
-                    },
-                    response_content_security_policies: refresh_policy_source
-                        .map(|policy| policy.response_content_security_policies.clone())
-                        .unwrap_or_default(),
-                    response_content_security_report_only_policies: refresh_policy_source
-                        .map(|policy| {
-                            policy
-                                .response_content_security_report_only_policies
-                                .clone()
-                        })
-                        .unwrap_or_default(),
-                    content_security_reporting_endpoints: refresh_policy_source
-                        .map(|policy| policy.content_security_reporting_endpoints.clone())
-                        .unwrap_or_default(),
-                    permissions_policy: if is_new {
-                        // The synchronous initial about:blank Document is
-                        // already subject to the iframe's container policy.
-                        // Use its live inherited origin, not a pending target
-                        // navigation's origin, when applying the allowlist.
-                        self.child_browsing_context_permissions_policy_for_navigation(
+                    document_policy_container.document_referrer = creator_document_url.to_string();
+                }
+                document_policy_container.credentialless = document_credentialless;
+                document_policy_container.credentialless_storage_nonce =
+                    credentialless_storage_nonce;
+                if attribute_bootstrap_changed || is_new {
+                    document_policy_container.sandbox = document_policy_container
+                        .sandbox
+                        .with_response_content_security_policy(sandbox_policy_from_owner);
+                }
+                if is_new {
+                    // The synchronous initial about:blank uses its inherited origin
+                    // when applying the iframe allowlist, even during navigation.
+                    document_policy_container.permissions_policy = self
+                        .child_browsing_context_permissions_policy_for_navigation(
                             handle,
                             &live_bootstrap,
-                        )
-                    } else {
-                        refresh_policy_source
-                            .map(|policy| policy.permissions_policy.clone())
-                            .unwrap_or_default()
-                    },
-                };
+                        );
+                }
                 let initial_empty_document_init: Option<ChildInitialEmptyDocumentInit> = is_new
                     .then(|| {
                         self.capture_child_initial_empty_document_init(

@@ -1,7 +1,8 @@
 use super::cross_origin_request_modes as image_cross_origin_request_modes;
 use super::*;
 use crate::native_bridge::{
-    ImageLoadEventId, OwnerDispatchScope, PageScriptHost, PendingImageLoadEventOwner,
+    CanvasReadback, ImageLoadEventId, OwnerDispatchScope, PageScriptHost,
+    PendingImageLoadEventOwner,
 };
 use crate::service_worker_runtime::{
     ServiceWorkerFetchDispatch, ServiceWorkerRequestDestination,
@@ -236,7 +237,7 @@ pub(crate) fn start_image_element_resource_fetch(
         let mut response: crate::protocol_types::NavigationResponse = response.into();
         let manager = loader.parkable_image_manager(&resource_loader.task_runner());
         let encoded = manager.from_frozen_bytes(response.take_body_bytes());
-        let descriptor = image_response_descriptor_from_parkable(&response, &encoded);
+        let descriptor = local_image_response_descriptor(&request_url, &response, &encoded);
         let result = Ok(response);
         host.record_get_subresource_network_result_with_body_and_initiator(
             frame_id,
@@ -444,13 +445,31 @@ pub(crate) fn start_image_element_resource_fetch(
     Ok(ImageElementResourceFetchStart::Pending)
 }
 
-pub(crate) fn image_response_descriptor_from_parkable(
+/// Describes the image of a `blob:` or `data:` URL. The elements and stylesheets of
+/// a Document share its decoded images, so both loaders have to record that a blob
+/// is readable. The request client only resolves it for the origin of its creator.
+pub(super) fn local_image_response_descriptor(
+    request_url: &url::Url,
     response: &crate::protocol_types::NavigationResponse,
     encoded: &moli_parkable_image::ParkableImage,
 ) -> Option<crate::native_bridge::ImageResponseDescriptor> {
+    let readback = match request_url.scheme() {
+        "data" => CanvasReadback::Clean,
+        "blob" => CanvasReadback::SameOrigin,
+        _ => CanvasReadback::Tainted,
+    };
+    image_response_descriptor_from_parkable(response, encoded, readback)
+}
+
+pub(crate) fn image_response_descriptor_from_parkable(
+    response: &crate::protocol_types::NavigationResponse,
+    encoded: &moli_parkable_image::ParkableImage,
+    readback: CanvasReadback,
+) -> Option<crate::native_bridge::ImageResponseDescriptor> {
     let snapshot = encoded.snapshot().ok()?;
-    let descriptor = image_response_descriptor_from_bytes(&response.headers, &snapshot)?
+    let mut descriptor = image_response_descriptor_from_bytes(&response.headers, &snapshot)?
         .with_response_url(&response.final_url);
+    descriptor.readback = readback;
     #[cfg(feature = "molio")]
     let descriptor = descriptor.with_download(&response.final_url, &response.headers, encoded);
     Some(descriptor)
@@ -506,10 +525,14 @@ mod tests {
                         headers.clone(),
                         String::new(),
                     );
-                    let descriptor = image_response_descriptor_from_parkable(&response, &encoded)
-                        .unwrap_or_else(|| {
-                            panic!("{mime} image rejected at HTTP {status}, nosniff={nosniff}")
-                        });
+                    let descriptor = image_response_descriptor_from_parkable(
+                        &response,
+                        &encoded,
+                        CanvasReadback::Tainted,
+                    )
+                    .unwrap_or_else(|| {
+                        panic!("{mime} image rejected at HTTP {status}, nosniff={nosniff}")
+                    });
                     assert_eq!((descriptor.width, descriptor.height), (2, 1));
                 }
             }
@@ -549,7 +572,12 @@ mod tests {
                     String::new(),
                 );
                 assert!(
-                    image_response_descriptor_from_parkable(&response, &encoded).is_none(),
+                    image_response_descriptor_from_parkable(
+                        &response,
+                        &encoded,
+                        CanvasReadback::Tainted
+                    )
+                    .is_none(),
                     "invalid {mime} image accepted at HTTP {status}"
                 );
             }

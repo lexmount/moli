@@ -601,58 +601,16 @@ impl MoliStyleEngine {
             .base_url(handle)
     }
 
-    pub(crate) fn clear_inline_style_base_url_with_host(&self, host: &DomHost, handle: DomHandle) {
-        let indexed_document = self
+    pub(crate) fn clear_inline_style_base_url(&self, handle: DomHandle) {
+        if let Some(document) = self
             .inline_style_metadata_documents
-            .borrow()
-            .get(&handle)
-            .copied();
-        if let Some(document) = indexed_document {
-            let world = self.world_for_document(document);
-            world.inline_style_metadata.clear_base_url(handle);
-            self.remove_inline_style_metadata_document_if_empty(document, handle);
+            .borrow_mut()
+            .remove(&handle)
+        {
+            self.world_for_document(document)
+                .inline_style_metadata
+                .take(handle);
         }
-        if let Some(world) = self.owner_document_world(host, handle) {
-            world.inline_style_metadata.clear_base_url(handle);
-            self.remove_inline_style_metadata_document_if_empty(world.document, handle);
-        }
-    }
-
-    pub(crate) fn set_inline_style_csp_state_with_host(
-        &self,
-        host: &DomHost,
-        handle: DomHandle,
-        state: super::InlineStyleCspState,
-    ) -> bool {
-        let Some(document) = owner_document_for_source_owner(host, handle) else {
-            return false;
-        };
-        self.move_inline_style_metadata_to_document(handle, document);
-        let changed = self
-            .world_for_document(document)
-            .inline_style_metadata
-            .set_csp_state(handle, state);
-        if state == super::InlineStyleCspState::Unchecked {
-            self.remove_inline_style_metadata_document_if_empty(document, handle);
-        } else {
-            self.inline_style_metadata_documents
-                .borrow_mut()
-                .insert(handle, document);
-        }
-        changed
-    }
-
-    pub(crate) fn inline_style_csp_state_with_host(
-        &self,
-        host: &DomHost,
-        handle: DomHandle,
-    ) -> super::InlineStyleCspState {
-        // This is a metadata lookup performed while resolving CSSOM property
-        // names. In particular, a held declaration from a retired iframe may
-        // reach it; a read must not recreate that Document's heavyweight world.
-        self.active_owner_document_world(host, handle)
-            .map(|world| world.inline_style_metadata.csp_state(handle))
-            .unwrap_or_default()
     }
 
     pub(crate) fn migrate_inline_style_metadata_subtree_with_host(
@@ -965,7 +923,7 @@ impl MoliStyleEngine {
             if let Some(metadata) = metadata {
                 self.world_for_document(document)
                     .inline_style_metadata
-                    .merge_missing(handle, metadata);
+                    .ensure_base_url(handle, metadata);
                 self.inline_style_metadata_documents
                     .borrow_mut()
                     .insert(handle, document);
@@ -974,30 +932,6 @@ impl MoliStyleEngine {
                     .borrow_mut()
                     .remove(&handle);
             }
-        }
-    }
-
-    fn remove_inline_style_metadata_document_if_empty(
-        &self,
-        document: DomHandle,
-        handle: DomHandle,
-    ) {
-        if self
-            .world_for_document(document)
-            .inline_style_metadata
-            .has_metadata(handle)
-        {
-            return;
-        }
-        let indexed_document = self
-            .inline_style_metadata_documents
-            .borrow()
-            .get(&handle)
-            .copied();
-        if indexed_document == Some(document) {
-            self.inline_style_metadata_documents
-                .borrow_mut()
-                .remove(&handle);
         }
     }
 

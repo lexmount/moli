@@ -116,7 +116,9 @@ fn do_attach(
             flattened_protocol,
         ));
     }
-    conn.ensure_default_target_live(target_id);
+    if let Err(error) = conn.ensure_default_target_live(target_id) {
+        return target_command_error_without_session(-32000, error);
+    }
     if conn.page_target_is_closing(target_id) {
         return target_command_error_without_session(
             -32000,

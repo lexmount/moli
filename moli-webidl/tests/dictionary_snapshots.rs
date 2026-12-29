@@ -61,7 +61,7 @@ fn snapshots_follow_dictionary_metadata_and_copy_only_containers() {
     let context = v8::Context::new(scope, Default::default());
     let scope = &mut v8::ContextScope::new(scope, context);
     let global = context.global(scope);
-    let certificate = v8::Object::new(scope);
+    let certificate = moli_webapi_declare::web_api_object(scope);
     interfaces::Certificate::DESCRIPTOR
         .initialize(scope, certificate)
         .unwrap();
@@ -169,7 +169,7 @@ fn private_snapshots_trace_interfaces_without_rooting_unreachable_cycles() {
         let scope = &mut scope.init();
         let context = v8::Context::new(scope, Default::default());
         let scope = &mut v8::ContextScope::new(scope, context);
-        let certificate = v8::Object::new(scope);
+        let certificate = moli_webapi_declare::web_api_object(scope);
         interfaces::Certificate::DESCRIPTOR
             .initialize(scope, certificate)
             .unwrap();

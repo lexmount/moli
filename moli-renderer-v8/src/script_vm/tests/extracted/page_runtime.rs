@@ -511,17 +511,15 @@ async fn child_csp_report_keeps_exact_violation_document_without_v8_after_naviga
         "accepted report must survive replacement with its original Document identity"
     );
 
-    let fields =
-        crate::content_security_policy::ContentSecurityPolicyViolationEventFields::from(&violation);
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, host_ptr| {
         crate::network_host::send_content_security_policy_reports_for_window(
             scope,
             unsafe { &mut *host_ptr },
-            document_owner,
-            Some(child_handle),
-            &fields,
-            &violation.report_uri_endpoints,
-            &violation.report_to_endpoints,
+            crate::native_bridge::WindowDocumentTaskTarget::new(
+                crate::native_bridge::WindowDocumentOwner::Frame(document_owner),
+                crate::native_bridge::OwnerDispatchScope::Child(child_handle),
+            ),
+            &violation,
         );
         Ok(())
     })

@@ -1,12 +1,13 @@
 use super::PageScriptHost;
 use crate::{
-    context_bootstrap::event_target_dispatch::{begin_at_target_dispatch, finish_dispatch},
+    context_bootstrap::event_target_dispatch::begin_at_target,
     document_runtime::{DomHandle, EventTargetHandle},
     frame_owner_model::FrameDocumentTaskOwner,
     host::{ChildWindowEventTarget, ListenerDispatch, ListenerTarget, create_host_event},
     native_bridge::ACTIVE_CHILD_WINDOW_HANDLE_SLOT,
     util::{get_private_value, set_private_value},
 };
+use moli_webapi::events::state::EventState;
 
 impl PageScriptHost {
     pub(crate) fn current_child_window_event_target(
@@ -125,16 +126,17 @@ impl PageScriptHost {
         } else {
             window
         };
-        if begin_at_target_dispatch(scope, target, window, event) {
+        let state = EventState::new(scope, event);
+        if begin_at_target(scope, target, window, state) {
             ListenerDispatch::new(scope, self).invoke_at_target(
                 scope,
                 dispatch_target,
                 false,
                 event_type,
-                event,
+                state,
             );
         }
-        finish_dispatch(scope, event);
+        state.finish(scope);
     }
 
     pub(crate) fn with_child_window_event_dispatch<'s, 'i, R>(

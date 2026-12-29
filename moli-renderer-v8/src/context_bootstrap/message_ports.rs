@@ -32,7 +32,6 @@ pub(in crate::context_bootstrap) use state::{
     close_message_port_object, set_internal_message_port_handlers,
 };
 pub(in crate::context_bootstrap::message_ports) use state::{
-    message_port_is_closed, message_port_is_started, new_detached_message_port_object,
-    new_message_port_object, retire_message_port_if_owner_is_stale, set_message_port_peer,
-    start_message_port,
+    message_port_is_started, new_detached_message_port_object, new_message_port_object,
+    retire_message_port_if_owner_is_stale, set_message_port_peer, start_message_port,
 };

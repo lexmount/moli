@@ -477,11 +477,10 @@ impl NativeDom {
         prefix: Option<&str>,
         local_name: &str,
     ) -> NativeNodeId {
-        let element = Element::new(
-            local_name.to_owned(),
-            namespace.unwrap_or_default().to_owned(),
-            prefix.map(str::to_owned),
-            Vec::new(),
+        let element = Element::from_name(
+            local_name.into(),
+            namespace.unwrap_or_default().into(),
+            prefix.map(Into::into),
         );
         self.allocate_element_for_document(self.document_node_id, element, false)
     }
@@ -517,10 +516,10 @@ impl NativeDom {
     pub fn create_text_node_for_document(
         &mut self,
         owner_document: NativeNodeId,
-        data: impl Into<String>,
+        data: impl Into<Text>,
     ) -> NativeNodeId {
         self.create_node(
-            NodeData::Text(Text::new(data.into())),
+            NodeData::Text(data.into()),
             Some(owner_document),
             false,
             false,
@@ -1205,17 +1204,17 @@ mod tests {
         );
         assert!(size_of::<InlineStyleAttribute>() <= 48);
         assert!(
-            size_of::<Element>() <= 40,
+            size_of::<Element>() <= 32,
             "Element common record grew to {} bytes",
             size_of::<Element>()
         );
         assert!(
-            size_of::<NodeData>() <= 56,
+            size_of::<NodeData>() <= 40,
             "NodeData grew to {} bytes",
             size_of::<NodeData>()
         );
         assert!(
-            size_of::<Node>() <= 88,
+            size_of::<Node>() <= 80,
             "Node grew to {} bytes",
             size_of::<Node>()
         );

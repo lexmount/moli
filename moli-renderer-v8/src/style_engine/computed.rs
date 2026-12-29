@@ -1215,13 +1215,6 @@ fn populate_inline_style_attribute_for_resolution(
         engine.dom_adapter.clear_inline_style_attribute(node);
         return;
     };
-    if !attribute.is_cssom_authored()
-        && world.inline_style_metadata.csp_state(node)
-            == super::InlineStyleCspState::BlockedAttribute
-    {
-        engine.dom_adapter.clear_inline_style_attribute(node);
-        return;
-    }
     let base_url = world
         .inline_style_metadata
         .base_url(node)

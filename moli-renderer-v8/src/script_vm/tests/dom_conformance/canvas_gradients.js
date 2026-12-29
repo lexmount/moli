@@ -44,6 +44,48 @@
         methods.createConicGradient.length === 3 &&
         callee.CanvasGradient.prototype.addColorStop.length === 2,
     );
+    const pixel = () => Array.from(ctx.getImageData(0, 0, 1, 1).data);
+    const near = expected => pixel().every((v, i) => Math.abs(v - expected[i]) <= 2);
+    const paint = style => {
+      ctx.fillStyle = style;
+      ctx.fillRect(0, 0, 4, 4);
+    };
+    check('empty gradients paint transparent black', () => {
+      ctx.reset();
+      paint('lime');
+      paint(linear(0, 0, 4, 0));
+      return near([0, 255, 0, 255]);
+    });
+    check('degenerate linear gradients paint nothing', () => {
+      ctx.reset();
+      paint('lime');
+      const g = linear(1, 1, 1, 1);
+      stop(g, 0, 'red');
+      paint(g);
+      return near([0, 255, 0, 255]);
+    });
+    check('radial degenerate cone paints nothing', () => {
+      ctx.reset();
+      paint('lime');
+      const g = radial(0, 0, 2, 0, 0, 2);
+      stop(g, 0, 'red');
+      paint(g);
+      return near([0, 255, 0, 255]);
+    });
+    check('paint union falls back to DOMString for ordinary objects', () => {
+      ctx.reset();
+      let count = 0;
+      paint({toString() { count++; return 'blue'; }});
+      return count === 1 && near([0, 0, 255, 255]);
+    });
+    check('gradient color parsing is canvas-neutral', () => {
+      ctx.reset();
+      if (canvas.style) canvas.style.color = 'red';
+      const g = linear(0, 0, 4, 0);
+      stop(g, 0, 'currentColor');
+      paint(g);
+      return near([0, 0, 0, 255]);
+    });
     check('invalid color uses SyntaxError', () =>
       throws(() => stop(linear(0, 0, 4, 0), 0, 'definitely-not-a-color'), 'SyntaxError'),
     );

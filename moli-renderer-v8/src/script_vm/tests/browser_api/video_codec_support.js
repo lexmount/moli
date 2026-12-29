@@ -29,6 +29,15 @@
         {...config, [encoder ? 'displayWidth' : 'displayAspectWidth']: 0}];
       if (encoder) invalids.push({...config, width: 0}, {...config, alpha: 'opaque'}, {...config, framerate: NaN}, {...config, bitrate: 2n});
       else invalids.push({...config, codedWidth: 12}, {...config, codedWidth: 0, codedHeight: 12}, {...config, colorSpace: {primaries: 'invalid'}}, {...config, description: {}}, {...config, rotation: Infinity});
+      if (encoder) invalids.push(
+        {...config, height: 0}, {...config, displayHeight: 0}, {...config, width: Infinity},
+        {...config, framerate: Infinity}
+      );
+      else invalids.push(
+        {...config, displayAspectHeight: 4},
+        {...config, displayAspectWidth: 0, displayAspectHeight: 4}
+      );
+      if (!encoder) invalids.push({...config, description: new Proxy(new ArrayBuffer(1), {})});
       for (const invalid of invalids) {
         let rejected;
         let result;
@@ -51,6 +60,9 @@
       assert(unsupported.supported === false, name + ' unknown codec is unsupported, not invalid');
       const lone = await query({...config, codec: '\ud800'});
       assert(lone.config.codec.charCodeAt(0) === 0xd800, name + ' lossless DOMString');
+      const text = 'unsupported-\ud800-\udfff';
+      const snapshot = await query({...config, codec: text});
+      assert(snapshot.config.codec === text && !snapshot.supported, name + ' lossless codec snapshot');
     }
     const bytes = new Uint8Array([9,1,2,8]);
     const promise = realm.VideoDecoder.isConfigSupported({codec:'vp8', description: new DataView(bytes.buffer, 1, 2),

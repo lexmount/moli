@@ -4118,14 +4118,15 @@ async fn http_cdp_target_management_uses_live_agent_host_directory() {
         "Target activated"
     );
 
-    let (close_status, close_body) =
-        fetch_server_response(addr, "GET", &format!("/json/close/{target_id}")).await;
+    let close_path = format!("/json/close/{target_id}");
+    let (close_status, close_body) = fetch_server_response(addr, "PUT", &close_path).await;
     assert_eq!(close_status, 200);
     assert_eq!(
         std::str::from_utf8(&close_body).expect("close response"),
         "Target is closing"
     );
     wait_for_cdp_eof(&mut page, "HTTP-closed target page").await;
+    assert_eq!(fetch_server_response(addr, "PUT", &close_path).await.0, 404);
 
     let listed = fetch_server_json(addr, "/json/list").await;
     assert!(

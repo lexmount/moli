@@ -42,7 +42,13 @@ pub struct WindowOpenGeometry {
     pub height: Option<i32>,
 }
 
-/// Parsed `window.open()` features consumed by the browser runtime.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FeatureSource {
+    WindowOpen,
+    Element,
+}
+
+/// Parsed window features consumed by the browser runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowOpenFeatures {
     geometry: WindowOpenGeometry,
@@ -52,6 +58,7 @@ pub struct WindowOpenFeatures {
     scrollbars: bool,
     resizable: bool,
     is_popup: bool,
+    split: bool,
     noopener: bool,
     noreferrer: bool,
     background: bool,
@@ -68,6 +75,7 @@ impl Default for WindowOpenFeatures {
             scrollbars: true,
             resizable: true,
             is_popup: false,
+            split: false,
             noopener: false,
             noreferrer: false,
             background: false,
@@ -79,6 +87,16 @@ impl Default for WindowOpenFeatures {
 impl WindowOpenFeatures {
     /// Parses the HTML `window.open()` features argument.
     pub fn parse(feature_string: &str) -> Self {
+        Self::parse_from(feature_string, FeatureSource::WindowOpen)
+    }
+
+    /// Declarative windowfeatures accepts presentation hints only. The
+    /// element's rel attribute controls the relationship with the opener.
+    pub fn parse_attribute(feature_string: &str) -> Self {
+        Self::parse_from(feature_string, FeatureSource::Element)
+    }
+
+    fn parse_from(feature_string: &str, source: FeatureSource) -> Self {
         let tokenized = tokenize_window_features(feature_string);
         let mut features = Self::default();
         if tokenized.is_empty() {
@@ -90,7 +108,8 @@ impl WindowOpenFeatures {
         for (name, value) in tokenized.iter() {
             let numeric = || parse_integer(value.chars()).unwrap_or(0);
             let enabled = || parse_boolean_feature_value(value);
-            if !ui_features_were_disabled
+            if source == FeatureSource::WindowOpen
+                && !ui_features_were_disabled
                 && !matches!(name, "noopener" | "noreferrer" | "attributionsrc")
             {
                 ui_features_were_disabled = true;
@@ -106,6 +125,8 @@ impl WindowOpenFeatures {
                 "width" => features.geometry.width = Some(numeric()),
                 "height" => features.geometry.height = Some(numeric()),
                 "popup" => explicit_popup = Some(enabled()),
+                "split" => features.split = enabled(),
+                _ if source == FeatureSource::Element => {}
                 "menubar" => features.menu_bar = enabled(),
                 "toolbar" | "location" => features.tool_bar |= enabled(),
                 "status" => features.status_bar = enabled(),
@@ -122,13 +143,14 @@ impl WindowOpenFeatures {
         if features.noreferrer {
             features.noopener = true;
         }
-        features.is_popup = explicit_popup.unwrap_or(
-            !features.tool_bar
-                || !features.menu_bar
-                || !features.scrollbars
-                || !features.status_bar
-                || !features.resizable,
-        );
+        // A split request falls back to a tab unless popup is explicit.
+        // Position and size hints alone still use the legacy heuristic.
+        let legacy_popup = !features.tool_bar
+            || !features.menu_bar
+            || !features.scrollbars
+            || !features.status_bar
+            || !features.resizable;
+        features.is_popup = explicit_popup.unwrap_or(legacy_popup && !features.split);
         features
     }
 
@@ -140,6 +162,11 @@ impl WindowOpenFeatures {
     /// Returns whether these features request a popup browsing context.
     pub fn is_popup(&self) -> bool {
         self.is_popup
+    }
+
+    /// Whether the attribute implies target=_blank in the absence of a target.
+    pub fn implies_blank_target(&self) -> bool {
+        self.split || self.is_popup
     }
 
     /// Returns whether the parsed features suppress the opener relationship.
@@ -316,6 +343,58 @@ mod tests {
             ["left=0", "top=-5", "width=0", "height=240"],
         );
         assert!(features.is_popup());
+    }
+
+    #[test]
+    fn split_requests_use_the_explicit_popup_fallback() {
+        for (input, popup) in [
+            ("split", false),
+            ("split=no,SpLiT=YES,width=400,resizable=no", false),
+            ("split,split=0", true),
+            ("splitposition=left,splitsize=30", true),
+            ("popup,split", true),
+            ("split,popup=0", false),
+            ("split,popup,location,menubar,scrollbars,status", true),
+        ] {
+            assert_eq!(
+                WindowOpenFeatures::parse(input).is_popup(),
+                popup,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn declarative_features_only_request_presentation() {
+        let features = WindowOpenFeatures::parse_attribute(
+            "width=400,height=300,toolbar=0,noopener,noreferrer,background,persistent",
+        );
+        assert!(!features.implies_blank_target());
+        assert!(!features.suppresses_opener());
+        assert!(!features.suppresses_referrer());
+        assert_eq!(
+            features.enabled_feature_strings(),
+            [
+                "width=400",
+                "height=300",
+                "menubar",
+                "toolbar",
+                "status",
+                "scrollbars",
+                "resizable"
+            ]
+        );
+        for (text, blank, popup) in [
+            ("split, popup=0", true, false),
+            ("split, popup", true, true),
+            ("popup", true, true),
+            ("split, split=0, popup=no", false, false),
+            ("splitposition=right,splitsize=40", false, false),
+        ] {
+            let parsed = WindowOpenFeatures::parse_attribute(text);
+            assert_eq!(parsed.implies_blank_target(), blank, "{text}");
+            assert_eq!(parsed.is_popup(), popup, "{text}");
+        }
     }
 
     #[test]

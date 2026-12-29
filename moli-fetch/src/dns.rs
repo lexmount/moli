@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::Result;
 use moli_curl::ConnectionResolution;
 use moli_url_policy::ensure_http_network_transport_url;
 use url::Url;
@@ -16,7 +16,7 @@ pub(crate) struct HttpConnection {
 pub(crate) fn resolve_http_connection(config: &FetchConfig, url: &Url) -> Result<HttpConnection> {
     ensure_http_network_transport_url(url)?;
     if crate::should_request_be_blocked_due_to_bad_port(url) {
-        bail!("blocked bad port for `{url}`");
+        return Err(crate::error::UnsafePort(url.clone()).into());
     }
     let route = resolve_http_proxy_route(config, url)?;
     let endpoint = connection_resolution(config, url, &route)?;

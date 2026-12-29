@@ -1387,9 +1387,9 @@ where
         self.boxes[id].inline_layout = None;
     }
 
-    pub(crate) fn numeric_cache(&mut self, id: LayoutBoxId) -> Option<&mut Cache> {
+    pub(crate) fn numeric_cache_index(&self, id: LayoutBoxId) -> Option<usize> {
         let slot = self.boxes.get(id)?.cache_slot?;
-        self.box_caches.get_mut((slot.get() - 1) as usize)
+        Some((slot.get() - 1) as usize)
     }
 
     pub(crate) fn numeric_cache_mut(&mut self, id: LayoutBoxId) -> &mut Cache {

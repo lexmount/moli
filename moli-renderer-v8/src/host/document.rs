@@ -1,10 +1,6 @@
 use super::*;
 
 pub(crate) const WINDOW_EVENT_SLOT: &str = "__moliWindowEvent";
-pub(crate) use crate::context_bootstrap::EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT as EVENT_STOP_IMMEDIATE_SLOT;
-pub(crate) use crate::context_bootstrap::{
-    EVENT_DISPATCHING_SLOT, EVENT_PASSIVE_SLOT, EVENT_STOP_PROPAGATION_SLOT,
-};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ChildWindowEventTarget {
@@ -36,13 +32,34 @@ impl ChildWindowEventTarget {
 pub(crate) enum EventTargetHandle {
     Window,
     ChildWindow(ChildWindowEventTarget),
+    PopupWindow(crate::native_bridge::LightweightPopupDocumentOwner),
     Node(NativeNodeId),
 }
 
 impl EventTargetHandle {
     pub(crate) fn is_window(self) -> bool {
-        matches!(self, Self::Window | Self::ChildWindow(_))
+        matches!(
+            self,
+            Self::Window | Self::ChildWindow(_) | Self::PopupWindow(_)
+        )
     }
+}
+
+pub(crate) struct EventPath<'a> {
+    pub(crate) dispatch_target: EventTargetHandle,
+    pub(crate) original_target: EventTargetHandle,
+    pub(crate) targets: &'a [EventTargetHandle],
+    pub(crate) light_tree: Option<DispatchStart>,
+}
+
+/// Only the prefix before the first callback can be skipped. Later phases
+/// must observe listeners added during dispatch. Index zero is the target.
+#[derive(Clone, Copy)]
+pub(crate) enum DispatchStart {
+    /// Descend from this ancestor, then visit the target and bubble normally.
+    CaptureFrom(usize),
+    /// No ancestor captures. Start at the target or a possible bubble listener.
+    ForwardFrom(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

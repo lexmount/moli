@@ -685,23 +685,19 @@ impl ImageResourceStore {
         let ImageResourceState::Ready(resource) = &slot.state else {
             return None;
         };
-        let url = url::Url::parse(slot.identity.request_key.url()).ok()?;
-        let local_data = url.scheme() == "data";
-        let readable = local_data || resource.descriptor.readable_from_request_origin;
-        if !local_data && url.scheme() != "file" && (!readable || !origin.same_origin_url(&url)) {
-            return None;
-        }
+        let url = slot.identity.request_key.url();
+        let source = if url.starts_with("data:") {
+            resource.decode_source()?
+        } else {
+            resource.render_source()?
+        };
         let density = slot.density;
         let density = if density > 0.0 { density } else { 1.0 };
         Some(CanvasImageSource {
-            source: match &resource.source {
-                ReadySource::Renderable(source) => source.clone(),
-                ReadySource::DecodeOnly(source) if local_data => source.clone(),
-                _ => return None,
-            },
+            source: source.clone(),
             metadata: resource.descriptor.decode_metadata,
             density,
-            readable,
+            readable: resource.descriptor.readback.allows(url, origin),
         })
     }
 

@@ -15,11 +15,11 @@ fn rtc_configuration_converts_dictionaries_and_keeps_atomic_independent_snapshot
                 .unwrap()
         );
     }
-    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "184");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "190");
     assert_eq!(
         vm.eval("new Set(__uiEventResults.checks.map(row=>row.name)).size")
             .unwrap(),
-        "184"
+        "190"
     );
 }
 
@@ -68,7 +68,7 @@ fn rtc_configuration_snapshots_preserve_certificate_identity_and_immutability() 
     let mut vm = new_storage_page_task_executor_test_vm("https://rtc-configuration.test/");
     let context_ptr = &vm.current_main_world().unwrap().context as *const _;
     vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let certificate = v8::Object::new(scope);
+        let certificate = moli_webapi_declare::web_api_object(scope);
         crate::web_api_interfaces::RTCCertificate::DESCRIPTOR
             .initialize(scope, certificate)
             .unwrap();
