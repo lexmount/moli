@@ -2475,6 +2475,13 @@ pub(super) struct HtmlAreaElementReferrerPolicyPrototypeDeclaration {
 #[webapi(interface = web_api_interfaces::HTMLAreaElement, enumerable)]
 pub(super) struct HtmlAreaElementPrototypeDeclaration {
     #[webapi(
+        accessor_property = "windowFeatures",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::AreaWindowFeatures
+    )]
+    window_features: (),
+    #[webapi(
         accessor_property,
         getter = html_alt_getter_function,
         setter = dom_string_reflection_setter_function,

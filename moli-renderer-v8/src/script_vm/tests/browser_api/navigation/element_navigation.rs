@@ -1407,3 +1407,24 @@ async fn navigation_event_constructors_convert_webidl_dictionaries_before_initia
         assert_eq!(server.finish_targets().await.len(), 1);
     }
 }
+
+#[test]
+fn element_window_features_reflect_the_content_attribute() {
+    for (tag, features) in [("a", "split"), ("area", "popup"), ("form", "split, popup")] {
+        let mut vm = new_storage_test_vm("https://target-features.test/source");
+        vm.eval(&format!(
+            r#"
+            const html = document.createElement('html');
+            const head = document.createElement('head'), body = document.createElement('body');
+            html.append(head, body); document.append(html);
+            const el = document.createElement({tag:?});
+            if (el.windowFeatures !== '') throw new Error('missing reflection');
+            el.setAttribute('windowfeatures', 'popup');
+            if (el.windowFeatures !== 'popup') throw new Error('stale getter');
+            el.windowFeatures = {features:?};
+            if (el.getAttribute('windowfeatures') !== {features:?}) throw new Error('stale setter');
+            "#,
+        ))
+        .unwrap();
+    }
+}
