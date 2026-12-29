@@ -58,6 +58,8 @@ pub struct RasterImageMetadata {
     pub format: RasterImageFormat,
     pub width: u32,
     pub height: u32,
+    /// Transform from encoded coordinates to the reported dimensions.
+    pub orientation: crate::RasterOrientation,
     /// Presentation size from EXIF before applying the selected source density.
     pub preferred_density_corrected_dimensions: Option<(u32, u32)>,
 }
@@ -71,11 +73,15 @@ impl RasterImageMetadata {
         let preferred_density_corrected_dimensions = exif.and_then(|exif| {
             crate::exif::preferred_density_corrected_dimensions(exif, width, height)
         });
+        let orientation = crate::orientation::from_exif(exif);
+        let (width, height) = crate::orientation::dimensions((width, height), orientation);
         Self {
             format,
             width,
             height,
-            preferred_density_corrected_dimensions,
+            orientation,
+            preferred_density_corrected_dimensions: preferred_density_corrected_dimensions
+                .map(|size| crate::orientation::dimensions(size, orientation)),
         }
     }
 
@@ -332,6 +338,7 @@ mod tests {
                 format: RasterImageFormat::Png,
                 width: 2,
                 height: 2,
+                orientation: crate::RasterOrientation::NoTransforms,
                 preferred_density_corrected_dimensions: None,
             }
         );
@@ -423,6 +430,7 @@ mod tests {
                 format: RasterImageFormat::Bmp,
                 width: 2,
                 height: 2,
+                orientation: crate::RasterOrientation::NoTransforms,
                 preferred_density_corrected_dimensions: None,
             }
         );
@@ -498,6 +506,7 @@ mod tests {
                 format: RasterImageFormat::Jpeg,
                 width: 2,
                 height: 2,
+                orientation: crate::RasterOrientation::NoTransforms,
                 preferred_density_corrected_dimensions: None,
             }
         );
@@ -514,6 +523,7 @@ mod tests {
                 format: RasterImageFormat::Gif,
                 width: 1,
                 height: 1,
+                orientation: crate::RasterOrientation::NoTransforms,
                 preferred_density_corrected_dimensions: None,
             }
         );
@@ -527,6 +537,7 @@ mod tests {
                 format: RasterImageFormat::WebP,
                 width: 2,
                 height: 2,
+                orientation: crate::RasterOrientation::NoTransforms,
                 preferred_density_corrected_dimensions: None,
             }
         );

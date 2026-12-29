@@ -117,12 +117,14 @@ pub(super) fn decode(
     crate::raster::check_encoded_budget(bytes)?;
     let demux = Demux::new(bytes)?;
     let canvas = demux.dimensions();
-    if canvas != (source.width, source.height) {
+    let orientation = crate::orientation::from_exif(demux.exif());
+    let displayed = crate::orientation::dimensions(canvas, orientation);
+    if displayed != (source.width, source.height) {
         return Err(RasterDecodeError::MetadataMismatch {
             expected_width: source.width,
             expected_height: source.height,
-            actual_width: canvas.0,
-            actual_height: canvas.1,
+            actual_width: displayed.0,
+            actual_height: displayed.1,
         });
     }
     checked_rgba_len(canvas.0, canvas.1)?;
@@ -134,6 +136,7 @@ pub(super) fn decode(
         return Err(RasterDecodeError::WebP("frame outside canvas"));
     }
 
+    let output = crate::orientation::dimensions(output, orientation);
     // VP8L scales premultiplied pixels. Lossy VP8 scales YUV and alpha
     // separately, so filter those images after decoding like partial frames.
     let scale =
@@ -170,7 +173,8 @@ pub(super) fn decode(
     if status != webp::VP8StatusCode::VP8_STATUS_OK {
         return Err(RasterDecodeError::WebP("invalid frame data"));
     }
-    Ok(Some(RgbaImage::try_new(width, height, rgba)?))
+    let image = RgbaImage::try_new(width, height, rgba)?;
+    Ok(Some(crate::orientation::apply(image, orientation)))
 }
 
 #[cfg(test)]

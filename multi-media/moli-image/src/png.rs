@@ -123,6 +123,10 @@ pub(super) fn read_png(bytes: &[u8]) -> Result<png::Reader<Cursor<&[u8]>>, PngDe
 }
 
 pub fn decode_png(bytes: &[u8]) -> Result<RgbaImage, PngDecodeError> {
+    decode_frame(bytes, true)
+}
+
+pub(super) fn decode_frame(bytes: &[u8], orient: bool) -> Result<RgbaImage, PngDecodeError> {
     let mut reader = read_png(bytes)?;
     let (width, height) = (reader.info().width, reader.info().height);
     let output_buffer_size = reader
@@ -156,7 +160,12 @@ pub fn decode_png(bytes: &[u8]) -> Result<RgbaImage, PngDecodeError> {
             });
         }
     };
-    RgbaImage::try_new(output.width, output.height, rgba).map_err(Into::into)
+    let image = RgbaImage::try_new(output.width, output.height, rgba)?;
+    if !orient {
+        return Ok(image);
+    }
+    let orientation = crate::orientation::from_exif(reader.info().exif_metadata.as_deref());
+    Ok(crate::orientation::apply(image, orientation))
 }
 
 pub(crate) fn png_metadata(bytes: &[u8]) -> Result<crate::RasterImageMetadata, PngDecodeError> {
