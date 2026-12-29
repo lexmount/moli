@@ -268,7 +268,7 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
             crate::taffy_tree::NumericTree::invalidate(&mut world.numeric_tree);
         }
         let mut sources = std::mem::take(&mut world.source_mapping);
-        let rebuilt_sources = sources.len();
+        let rebuilt_sources;
         if let Some(edit) = scope {
             let replaced_sources = edit.sources;
             for node in replaced_sources {
@@ -282,6 +282,18 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
             {
                 return Ok(None);
             }
+            let changed = edit.old != edit.new || world.boxes.len() != self.original_count;
+            if changed {
+                // Construction registers text before normalization discards
+                // ignorable whitespace. Only publish handles that survive the
+                // edit, including those contributed through display: contents.
+                sources.retain(|_, id| edit.new.contains(id));
+                world.display_contents_mapping.retain(|_, ids| {
+                    ids.retain(|id| edit.new.contains(id));
+                    !ids.is_empty()
+                });
+            }
+            rebuilt_sources = sources.len();
             let pruned = self.sources.len();
             self.sources.extend(sources);
             sources = self.sources;
@@ -291,7 +303,6 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
                 .css_image_references
                 .retain(|image| !replaced_sources.contains(&image.source));
             world.css_image_references.append(&mut images);
-            let changed = edit.old != edit.new || world.boxes.len() != self.original_count;
             let can_relink = world
                 .numeric_tree
                 .as_mut()
@@ -367,6 +378,7 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
             }
             world.numeric_tree = None;
         } else {
+            rebuilt_sources = sources.len();
             world.css_image_references = images;
         }
 
