@@ -4,12 +4,22 @@ use style::{
     stylesheets::supports_rule::parse_condition_or_declaration,
 };
 
+#[cfg(test)]
 pub(super) fn css_supports_condition_text(input: &str) -> bool {
+    css_supports_condition_text_in_document(input, || None)
+}
+
+pub(super) fn css_supports_condition_text_in_document(
+    input: &str,
+    owner: impl FnOnce() -> Option<(*mut super::PageScriptHost, super::DomHandle)>,
+) -> bool {
     crate::style_engine::ensure_stylo_browser_compat_prefs();
     let Ok(condition) = Parser::new(input).parse_entirely(parse_condition_or_declaration) else {
         return false;
     };
-    with_detached_style_context(|context| condition.eval(context))
+    super::with_supports_lookup(condition.references_name(), owner, |lookup| {
+        with_detached_style_context(|context| condition.eval_with_names(context, &lookup))
+    })
 }
 
 #[cfg(test)]

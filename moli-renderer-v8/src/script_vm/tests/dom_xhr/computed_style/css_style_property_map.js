@@ -299,6 +299,10 @@
   equal(node.style.borderTopColor, 'rgb(1, 2, 3)', 'color snapshot survives a foreground change');
   equal(declared.get('transition-property').constructor, CSSStyleValue, 'specified transition');
   equal(computed.get('transition-property').value, 'width', 'computed transition');
+  const ruleWidth = declared.get('column-rule-width');
+  equal(ruleWidth.constructor, CSSStyleValue, 'shorthand column rule width');
+  equal(String(ruleWidth), '2px', 'shorthand column rule text');
+  declared.set('column-rule-width', CSS.px(2));
   equal(declared.get('column-rule-width').value, 2, 'specified column rule');
   equal(computed.get('column-rule-width').constructor, CSSStyleValue, 'computed column rule');
   declared.set('shape-image-threshold', CSS.number(0.25));

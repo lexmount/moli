@@ -9,7 +9,7 @@ use style::{
     stylesheets::{
         AllowImportRules, CssRule, Origin, Stylesheet, StylesheetContents, StylesheetInDocument,
         StylesheetLoader, UrlExtraData,
-        import_rule::{ImportLayer, ImportRule, ImportSheet, ImportSupportsCondition},
+        import_rule::{ImportModifiers, ImportRule, ImportSheet},
     },
     values::CssUrl,
 };
@@ -28,9 +28,13 @@ impl StylesheetLoader for StylesheetImportPlaceholderLoader {
         location: SourceLocation,
         lock: &SharedRwLock,
         media: Arc<Locked<MediaList>>,
-        supports: Option<ImportSupportsCondition>,
-        layer: ImportLayer,
+        modifiers: ImportModifiers,
     ) -> Arc<Locked<ImportRule>> {
+        let ImportModifiers {
+            layer,
+            scope,
+            supports,
+        } = modifiers;
         let stylesheet = match url.url() {
             Some(base) if supports.as_ref().is_none_or(|condition| condition.enabled) => {
                 let contents = StylesheetContents::from_str(
@@ -58,6 +62,7 @@ impl StylesheetLoader for StylesheetImportPlaceholderLoader {
             stylesheet,
             supports,
             layer,
+            scope,
             source_location: location,
         }))
     }
@@ -113,6 +118,7 @@ pub fn clone_detached_stylesheet_contents_with_stylo(
                         stylesheet: ImportSheet::new(Arc::new(child)),
                         supports: rule.supports.clone(),
                         layer: rule.layer.clone(),
+                        scope: rule.scope.clone(),
                         source_location: rule.source_location,
                     }))),
                 ))
@@ -137,13 +143,19 @@ pub struct StylesheetImports {
     pub urls: Vec<Url>,
 }
 
-/// Stylo keeps imports in the initial rule sequence, alongside layer statements.
+/// Layer statements and named support conditions may precede imports.
+/// Retain the original indices when walking this prelude for lock migration.
 pub fn native_stylesheet_import_rules(
     rules: &[CssRule],
 ) -> impl Iterator<Item = (usize, &Arc<Locked<ImportRule>>)> {
     rules
         .iter()
-        .take_while(|rule| matches!(rule, CssRule::Import(_) | CssRule::LayerStatement(_)))
+        .take_while(|rule| {
+            matches!(
+                rule,
+                CssRule::Import(_) | CssRule::LayerStatement(_) | CssRule::SupportsCondition(_)
+            )
+        })
         .enumerate()
         .filter_map(|(index, rule)| match rule {
             CssRule::Import(rule) => Some((index, rule)),
@@ -261,6 +273,67 @@ mod tests {
                 r#"@import url("basic.css") layer;"#,
                 r#"@import url("screen.css") layer(theme.colors) supports((display: block)) screen;"#,
                 r#"@import url("print.css") print;"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn named_supports_conditions_keep_import_discovery_open() {
+        let base = Url::parse("https://example.test/").unwrap();
+        let stylesheet = parse_detached_author_stylesheet_with_stylo(
+            r#"@supports-condition --good { color: red; & { font-weight: bold; } }
+               @supports-condition --bad { unknown-thing: invalid; }
+               @import "good.css" supports(--good);
+               @import "bad.css" supports(--bad);
+               @import "plain.css";"#,
+            &base,
+            QuirksMode::NoQuirks,
+        );
+        assert_eq!(
+            stylesheet_imports_from_native_with_stylo(&stylesheet).urls,
+            [
+                base.join("good.css").unwrap(),
+                base.join("plain.css").unwrap()
+            ]
+        );
+        let lock = SharedRwLock::new();
+        let copy = clone_detached_stylesheet_contents_with_stylo(&stylesheet, &lock);
+        let guard = lock.read();
+        let imports: Vec<_> = native_stylesheet_import_rules(copy.rules(&guard))
+            .map(|(index, rule)| {
+                (
+                    index,
+                    rule.read_with(&guard).stylesheet.as_sheet().is_some(),
+                )
+            })
+            .collect();
+        assert_eq!(imports, [(2, true), (3, false), (4, true)]);
+    }
+
+    #[test]
+    fn detached_stylesheet_clone_preserves_import_modifiers() {
+        let base = Url::parse("https://example.test/").unwrap();
+        let stylesheet = parse_detached_author_stylesheet_with_stylo(
+            r#"@import "implicit.css" scope;
+               @import "root.css" scope(.card);
+               @import "bounded.css" supports((display: block)) scope((.card) to (.stop)) layer(theme) screen;"#,
+            &base,
+            QuirksMode::NoQuirks,
+        );
+        let lock = SharedRwLock::new();
+        let copy = clone_detached_stylesheet_contents_with_stylo(&stylesheet, &lock);
+        let guard = lock.read();
+        let serialized: Vec<_> = copy
+            .rules(&guard)
+            .iter()
+            .map(|rule| rule.to_css_string(&guard))
+            .collect();
+        assert_eq!(
+            serialized,
+            [
+                r#"@import url("implicit.css") scope;"#,
+                r#"@import url("root.css") scope((.card));"#,
+                r#"@import url("bounded.css") layer(theme) scope((.card) to (.stop)) supports((display: block)) screen;"#,
             ]
         );
     }

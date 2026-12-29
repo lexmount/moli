@@ -147,10 +147,23 @@ pub(crate) fn css_supports_rule_matches_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let matches = with_css_rule_native_binding(scope, instance.target(), |binding| {
-        binding.supports_rule_matches()
-    })
-    .unwrap_or(false);
+    let matches =
+        with_css_rule_native_binding(scope, instance.target(), |binding| binding.supports_rule())
+            .flatten()
+            .is_some_and(|rule| {
+                with_supports_lookup(
+                    rule.condition.references_name(),
+                    || {
+                        let sheet = get_private_object(
+                            scope,
+                            instance.target(),
+                            CSS_RULE_PARENT_STYLE_SHEET_SLOT,
+                        )?;
+                        media_list::stylesheet_document(scope, sheet)
+                    },
+                    |lookup| rule.matches(&lookup),
+                )
+            });
     rv.set_bool(matches);
 }
 

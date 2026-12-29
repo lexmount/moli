@@ -9,7 +9,6 @@ use crate::{
     util::{throw_type_error, v8_string},
     webidl,
 };
-use moli_css_parse::cssom_property_name_for_stylo;
 use style::properties::PropertyId;
 
 use super::declaration::{
@@ -49,7 +48,7 @@ pub(crate) fn style_set_property_callback<'s>(
         scope,
         runtime_ptr,
         handle,
-        cssom_property_name_for_stylo(&parsed.property),
+        &parsed.property,
         &parsed.value,
         parsed.priority.eq_ignore_ascii_case("important"),
     );
@@ -121,7 +120,7 @@ pub(crate) fn style_get_property_value_callback<'s>(
         handle,
         mode,
         pseudo.as_ref(),
-        cssom_property_name_for_stylo(&parsed.property),
+        &parsed.property,
     ) else {
         return;
     };
@@ -253,7 +252,7 @@ pub(crate) fn style_remove_property_callback<'s>(
         );
         return;
     }
-    let Some(property) = inline_property_id(cssom_property_name_for_stylo(&parsed.property)) else {
+    let Some(property) = inline_property_id(&parsed.property) else {
         rv.set_empty_string();
         return;
     };
@@ -287,11 +286,7 @@ pub(crate) fn style_get_property_priority_callback<'s>(
         rv.set(v8::String::empty(scope).into());
         return;
     }
-    let priority = style_property_priority(
-        unsafe { &*runtime_ptr },
-        handle,
-        cssom_property_name_for_stylo(&parsed.property),
-    );
+    let priority = style_property_priority(unsafe { &*runtime_ptr }, handle, &parsed.property);
     if let Some(priority) = v8_string(scope, &priority) {
         rv.set(priority.into());
     } else {

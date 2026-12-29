@@ -998,7 +998,7 @@ fn computed_style_resolves_shared_css_numeric_math_for_style_properties() {
 fn computed_style_resolves_valid_typed_css_math_and_rejects_invalid_unit_algebra() {
     let mut vm = new_parsed_test_vm(
         "https://css-typed-product-math.test/",
-        r#"<html style="font-size:30px"><head></head><body style="font-size:16px; line-height:1.25; width:520px; margin:20px"><div id="target"></div><div id="letter" style="font-size:20px"></div></body></html>"#,
+        r#"<!doctype html><html style="font-size:30px"><head></head><body style="font-size:16px; line-height:1.25; width:520px; margin:20px"><div id="target"></div><div id="letter" style="font-size:20px"></div></body></html>"#,
     );
 
     let result = vm
@@ -1013,7 +1013,13 @@ fn computed_style_resolves_valid_typed_css_math_and_rejects_invalid_unit_algebra
     'calc(4px * 4)',
     'calc(400px / 4)',
     'calc((20% + 1em) * 0.5)',
-    'calc(100px / 1 / 1)'
+    'calc(100px / 1 / 1)',
+    'calc(5px * 10lh / 1px)',
+    'calc(20% * 0.5em / 1px)',
+    'calc(400px / 4lh * 1px)',
+    'calc(20% / 0.5em * 1px)',
+    'calc(52px * 1px / 10%)',
+    'calc(100px * 1px / 1px / 1)'
   ];
   const values = validWidthValues.map((value) => {
     target.style.width = 'initial';
@@ -1025,17 +1031,13 @@ fn computed_style_resolves_valid_typed_css_math_and_rejects_invalid_unit_algebra
   values.push(getComputedStyle(letter).letterSpacing);
   letter.style.letterSpacing = 'calc(2 * 1em)';
   values.push(getComputedStyle(letter).letterSpacing);
-  letter.style.letterSpacing = '7px';
-  letter.style.letterSpacing = 'calc(1em / 1rem * 1px)';
-  values.push(letter.style.letterSpacing);
+  letter.style.letterSpacing = 'calc(1em / 1rem * 3px)';
+  values.push(getComputedStyle(letter).letterSpacing);
 
   const invalidWidthValues = [
-    'calc(5px * 10lh / 1px)',
-    'calc(20% * 0.5em / 1px)',
-    'calc(400px / 4lh * 1px)',
-    'calc(20% / 0.5em * 1px)',
-    'calc(52px * 1px / 10%)',
-    'calc(100px * 1px / 1px / 1)'
+    'calc(5px / 1px)',
+    'calc(5px * 1px / 1s)',
+    'calc(1px + 1s)'
   ];
   const invalidValues = invalidWidthValues.map((value) => {
     target.style.width = '13px';
@@ -1051,7 +1053,7 @@ fn computed_style_resolves_valid_typed_css_math_and_rejects_invalid_unit_algebra
 
     assert_eq!(
         result,
-        "50px|52px|16px|100px|60px|100px|5px|40px|7px::13px|13px|13px|13px|13px|13px"
+        "50px|52px|16px|100px|60px|100px|1000px|832px|5px|13px|1px|100px|5px|40px|2px::13px|13px|13px"
     );
 }
 
@@ -1362,15 +1364,15 @@ fn computed_mask_serializes_from_computed_longhands() {
         result,
         concat!(
             "true|none|",
-            "url(\"https://svg-mask-computed-shorthand.test/path/page.html#stylesheet-mask\")|",
-            "url(\"https://svg-mask-computed-shorthand.test/path/page.html#attribute-mask\")|",
-            "url(\"https://svg-mask-computed-shorthand.test/path/page.html#layered-mask\") ",
+            "url(\"#stylesheet-mask\")|",
+            "url(\"#attribute-mask\")|",
+            "url(\"#layered-mask\") ",
             "50% 50% / contain no-repeat content-box exclude luminance|",
-            "url(\"https://svg-mask-computed-shorthand.test/path/page.html#rule-mask\")|",
-            "url(\"https://svg-mask-computed-shorthand.test/path/page.html#dynamic-mask\")|none|",
-            "url(\"https://svg-mask-computed-shorthand.test/path/page.html#inline-mask\") ",
+            "url(\"#rule-mask\")|",
+            "url(\"#dynamic-mask\")|none|",
+            "url(\"#inline-mask\") ",
             "50% 50% / contain no-repeat content-box exclude luminance|",
-            "url(\"https://svg-mask-computed-shorthand.test/path/page.html#longhand-mask\") luminance",
+            "url(\"#longhand-mask\") luminance",
         )
     );
 }
@@ -1986,6 +1988,53 @@ fn custom_functions_use_cascade_scope_for_identical_tokens_and_inheritance() {
 }
 
 #[test]
+fn computed_custom_function_style_query_uses_the_pseudo_origin() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-style-query.test/",
+        r#"<!doctype html>
+        <style>
+          @function --match-container() {
+            result: unmatched;
+            @container style(--scope: parent) { result: parent; }
+            @container style(--scope: origin) { result: origin; }
+            @container style(--scope: updated) { result: updated; }
+            @container style(--scope: pseudo) { result: pseudo; }
+          }
+          #parent { --scope: parent; }
+          #target {
+            --scope: origin;
+            --value: --match-container();
+          }
+          #target::before {
+            content: "x";
+            --scope: pseudo;
+            --value: --match-container();
+          }
+        </style>
+        <div id="parent"><div id="target"></div></div>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const read = () => [
+    getComputedStyle(target).getPropertyValue('--value'),
+    getComputedStyle(target, '::before').getPropertyValue('--value')
+  ].join(' ');
+  const before = read();
+  target.style.setProperty('--scope', 'updated');
+  return before + '|' + read();
+})()
+"#,
+        )
+        .expect("custom function style queries should follow their caller's context");
+
+    assert_eq!(result, "parent origin|parent updated");
+}
+
+#[test]
 fn custom_function_scope_lookup_preserves_the_retained_style_world() {
     let mut vm = new_parsed_test_vm(
         "https://custom-function-retained-world.test/",
@@ -2034,7 +2083,7 @@ fn custom_function_scope_lookup_preserves_the_retained_style_world() {
 }
 
 #[test]
-fn custom_function_respects_owner_media_changes() {
+fn computed_custom_function_respects_owner_media_changes() {
     let mut vm = new_parsed_test_vm(
         "https://custom-function-owner-media.test/",
         r#"<!doctype html>
@@ -2050,7 +2099,7 @@ fn custom_function_respects_owner_media_changes() {
             "getComputedStyle(document.getElementById('target')).getPropertyValue('--actual')",
         )
         .expect("screen custom property should evaluate"),
-        "--print-only()",
+        "",
         "a function in a print-only source must not resolve in screen media",
     );
 
@@ -2073,13 +2122,13 @@ fn custom_function_respects_owner_media_changes() {
             "getComputedStyle(document.getElementById('target')).getPropertyValue('--actual')",
         )
         .expect("restored screen custom property should evaluate"),
-        "--print-only()",
-        "leaving print must hide the raw custom function source again",
+        "",
+        "leaving print must hide the custom function again",
     );
 }
 
 #[test]
-fn custom_function_filters_shadow_owner_media() {
+fn computed_shadow_custom_function_respects_owner_media_changes() {
     let mut vm = new_parsed_test_vm(
         "https://shadow-custom-function-owner-media.test/",
         "<!doctype html><body></body>",
@@ -2101,10 +2150,7 @@ fn custom_function_filters_shadow_owner_media() {
     .expect("shadow custom function fixture should initialize");
     let probe = "getComputedStyle(__shadowFunctionTarget).getPropertyValue('--actual')";
 
-    assert_eq!(
-        vm.eval(probe).expect("screen shadow function state"),
-        "--shadow-print-only()",
-    );
+    assert_eq!(vm.eval(probe).expect("screen shadow function state"), "");
     vm.set_emulated_media(&crate::protocol_types::EmulatedMediaOverrides {
         media: Some("print".to_owned()),
         ..Default::default()
@@ -2115,10 +2161,7 @@ fn custom_function_filters_shadow_owner_media() {
         "a shadow-scoped function must become visible only in its effective owner media",
     );
     vm.set_emulated_media(&crate::protocol_types::EmulatedMediaOverrides::default());
-    assert_eq!(
-        vm.eval(probe).expect("restored shadow function state"),
-        "--shadow-print-only()",
-    );
+    assert_eq!(vm.eval(probe).expect("restored shadow function state"), "");
 }
 
 #[test]
