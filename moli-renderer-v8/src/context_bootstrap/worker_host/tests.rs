@@ -35,6 +35,12 @@ fn setup_worker_context() -> (v8::OwnedIsolate, v8::Global<v8::Context>) {
         )
         .expect("standalone Worker tests need the inherited EventTarget template");
         worker_tmpl.inherit(event_target);
+        moli_webapi_declare::register_web_api_constructor(
+            scope,
+            crate::web_api_interfaces::Worker::DESCRIPTOR,
+            worker_tmpl,
+        )
+        .unwrap();
 
         let class_name = v8::String::new(scope, "Worker").unwrap();
         worker_tmpl.set_class_name(class_name);

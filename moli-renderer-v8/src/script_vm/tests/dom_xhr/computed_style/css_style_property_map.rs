@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn image_rendering_keywords_survive_typed_om_and_inheritance() {
+    let mut vm = new_parsed_test_vm(
+        "https://image-rendering.test/",
+        "<!doctype html><div><img></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const property = 'image-rendering';
+                const parent = document.querySelector('div');
+                const image = document.querySelector('img');
+                const declared = parent.attributeStyleMap;
+                const inherited = image.computedStyleMap();
+                for (const keyword of ['smooth', 'high-quality']) {
+                    if (!CSS.supports(property, keyword)) return 'unsupported ' + keyword;
+                    declared.set(property, new CSSKeywordValue(keyword));
+                    for (const value of [CSSStyleValue.parse(property, keyword),
+                                         declared.get(property), inherited.get(property)]) {
+                        if (!(value instanceof CSSKeywordValue) || value.value !== keyword)
+                            return 'keyword ' + keyword;
+                    }
+                    parent.style.imageRendering = keyword + ' crisp-edges';
+                    if (parent.style.imageRendering !== keyword ||
+                        getComputedStyle(image).imageRendering !== keyword)
+                        return 'serialization ' + keyword;
+                }
+                return 'ok';
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_style_property_maps_reify_builtin_font_palettes() {
     let mut vm = new_parsed_test_vm(
         "https://css-font-palette.test/",
@@ -99,6 +135,85 @@ fn css_style_property_maps_defer_percentage_ranges_until_computed_values() {
         .unwrap(),
         "true"
     );
+}
+
+#[test]
+fn css_style_property_maps_use_destination_numeric_grammars() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-numeric-grammar.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.createElement("div");
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync("div {}");
+  const rule = sheet.cssRules[0];
+  const length = new CSSMathSum(CSS.px(7), CSS.percent(2));
+  const angle = new CSSMathSum(CSS.deg(5), CSS.turn(0.25));
+  const count = new CSSMathSum(1, 2);
+  const delay = new CSSMathSum(CSS.ms(5), CSS.s(1));
+  for (const [map, style] of [[el.attributeStyleMap, el.style], [rule.styleMap, rule.style]]) {
+    for (const [value, names] of [
+      [length, ["width", "stroke-width", "word-spacing", "background-size", "grid-template-columns"]],
+      [count, ["column-count", "line-height"]],
+      [angle, ["offset-rotate"]],
+      [delay, ["transition-duration"]],
+    ]) {
+      for (const name of names) {
+        map.set(name, value);
+        if (!map.get(name).equals(value)) throw new Error(name + " lost its operands");
+        const before = style.cssText;
+        let error;
+        try { map.set(name, value === delay ? length : delay); } catch (e) { error = e; }
+        if (!(error instanceof TypeError) || style.cssText !== before) throw new Error(name + " invalid write");
+      }
+    }
+    for (const [name, v] of [
+      ["font-weight", 0.99999999], ["font-weight", 1000.00001],
+      ["initial-letter", 0.99999999], ["animation-iteration-count", -2.5],
+    ]) {
+      map.set(name, new CSSMathSum(CSS.number(v)));
+      const result = map.get(name);
+      if (!(result instanceof CSSMathSum) || result.values[0].value !== v)
+        throw new Error(name + " collapsed an out-of-range sum to a literal");
+    }
+    const exact = 1.23456789123;
+    for (const [name, unit] of [
+      ["font-weight", CSS.number(500)], ["initial-letter", CSS.number(exact)],
+      ["animation-iteration-count", CSS.number(exact)],
+      ["-webkit-animation-iteration-count", CSS.number(exact)],
+      ["letter-spacing", CSS.px(exact)],
+    ]) {
+      map.set(name, new CSSMathSum(unit));
+      const result = map.get(name);
+      if (!(result instanceof CSSUnitValue) || result.unit !== unit.unit || result.value !== unit.value)
+        throw new Error(name + " lost the unit or precision of a single-term sum");
+    }
+    for (const n of [0, -0, 0]) {
+      map.set("grid-template-columns", CSS.fr(n));
+      if (!Object.is(map.get("grid-template-columns").value, n)) throw new Error("signed zero fraction");
+    }
+    const before = style.cssText;
+    for (const fraction of [CSS.fr(-1e-40), CSS.fr(-Number.MIN_VALUE), "-1e-46fr"]) {
+      let error;
+      try { map.set("grid-template-columns", fraction); } catch (e) { error = e; }
+      if (!(error instanceof TypeError) || style.cssText !== before) throw new Error("negative fraction");
+    }
+    map.set("transform", new CSSTransformValue([new CSSTranslate(length, CSS.px(0)), new CSSRotate(angle)]));
+    const transform = map.get("transform");
+    if (!transform[0].x.equals(length) || !transform[1].angle.equals(angle))
+      throw new Error("transform lost its operands");
+    if (CSS.supports("width", "calc()")) throw new Error("invalid text became valid");
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("numeric operands should preserve their structure across writes");
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -274,4 +389,120 @@ fn css_style_property_maps_reject_numeric_shorthand_writes_atomically() {
     let result: serde_json::Value = serde_json::from_str(&result).unwrap();
     assert_eq!(result["failures"], serde_json::json!([]));
     assert_eq!(result["checks"], 689);
+}
+
+#[test]
+fn font_variant_caps_round_trips_through_typed_and_computed_styles() {
+    let mut vm = new_parsed_test_vm(
+        "https://font-variant-caps.test/",
+        "<!doctype html><div><span></span></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const element = document.querySelector('div');
+                const property = 'font-variant-caps';
+                for (const value of ['normal', 'small-caps', 'all-small-caps', 'petite-caps',
+                                     'all-petite-caps', 'unicase', 'titling-caps']) {
+                    element.attributeStyleMap.set(property, new CSSKeywordValue(value));
+                    for (const map of [element.attributeStyleMap, element.computedStyleMap()]) {
+                        const keyword = map.get(property);
+                        if (!(keyword instanceof CSSKeywordValue) || keyword.value !== value)
+                            return 'typed value: ' + value;
+                    }
+                    if (getComputedStyle(element.firstElementChild).fontVariantCaps !== value)
+                        return 'inherited value: ' + value;
+                    element.style.cssText = '';
+                    element.style.fontVariant = value;
+                    if (element.style.fontVariantCaps !== value) return 'font-variant: ' + value;
+                    const validInFont = value === 'normal' || value === 'small-caps';
+                    if (CSS.supports('font', value + ' 16px serif') !== validInFont)
+                        return 'font: ' + value;
+                }
+                element.style.fontVariantCaps = 'normal unicase';
+                return element.style.fontVariantCaps;
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "titling-caps");
+}
+
+#[test]
+fn text_indent_preserves_keywords_when_copying_typed_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://text-indent.test/",
+        "<!doctype html><div></div><div style='font-size: 20px'></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const [source, target] = document.querySelectorAll('div');
+                const prop = 'text-indent';
+                for (const [input, specified, computed] of [
+                    ['each-line 2em', '2em each-line', '40px each-line'],
+                    ['hanging -15%', '-15% hanging', '-15% hanging'],
+                    ['each-line 1em HANGING', '1em hanging each-line', '20px hanging each-line'],
+                ]) {
+                    source.style.textIndent = input;
+                    const value = source.attributeStyleMap.get(prop);
+                    if (value?.constructor !== CSSStyleValue || String(value) !== specified)
+                        return input + ' read as ' + value;
+                    target.attributeStyleMap.set(prop, value);
+                    if (target.style.textIndent !== specified)
+                        return input + ' copied as ' + target.style.textIndent;
+                    const resolved = getComputedStyle(target).textIndent;
+                    if (resolved !== computed) return input + ' computed as ' + resolved;
+                }
+                for (const invalid of ['hanging', 'each-line 1px each-line', '1px hanging 2px']) {
+                    if (CSS.supports(prop, invalid)) return 'accepted ' + invalid;
+                }
+                target.attributeStyleMap.set(prop, CSS.px(3));
+                const simple = target.attributeStyleMap.get(prop);
+                return simple instanceof CSSUnitValue && simple.value === 3 && simple.unit === 'px'
+                    ? 'ok' : 'lost simple length';
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn css_style_property_maps_round_trip_grid_auto_flow_with_repeated_tracks() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-grid-shorthand.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const element = document.createElement("div");
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(".grid {}");
+  const rule = sheet.cssRules[0];
+  for (const [css, track, value] of [
+    ["repeat(3, 80px) / auto-flow", "grid-template-rows", "repeat(3, 80px)"],
+    ["auto-flow dense 10px / repeat(auto-fill, 2em)", "grid-template-columns", "repeat(auto-fill, 2em)"]
+  ]) {
+    element.style.grid = css;
+    const parsed = CSSStyleValue.parse("grid", css);
+    const entries = element.attributeStyleMap.getAll("grid");
+    if (parsed.constructor !== CSSStyleValue || String(parsed) !== css ||
+        entries.length !== 1 || entries[0].constructor !== CSSStyleValue || String(entries[0]) !== css)
+      return "read " + css;
+    rule.styleMap.set("grid", entries[0]);
+    if (rule.style.grid !== css || rule.style.getPropertyValue(track) !== value ||
+        String(rule.styleMap.get("grid")) !== css)
+      return "copy " + css;
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("grid should keep repeated tracks across inline and rule style maps");
+    assert_eq!(result, "ok");
 }

@@ -176,11 +176,11 @@ pub(in crate::native_bridge) use self::input::{
     textarea_rows_setter_function, textarea_text_length_getter_function,
     textarea_type_getter_function, textarea_wrap_getter_function, textarea_wrap_setter_function,
 };
-pub(crate) use self::labels::control_label_handles;
+pub(crate) use self::labels::{control_label_handles, label_control_handle};
 pub(in crate::native_bridge) use self::labels::{
     control_labels_getter_function, label_activation_control_handle, label_control_getter_function,
-    label_control_handle, label_form_getter_function, label_html_for_getter_function,
-    label_html_for_setter_function, label_receives_programmatic_focus,
+    label_form_getter_function, label_html_for_getter_function, label_html_for_setter_function,
+    label_receives_programmatic_focus,
 };
 pub(in crate::native_bridge) use self::owner::form_associated_form_getter_function;
 pub(crate) use self::owner::{

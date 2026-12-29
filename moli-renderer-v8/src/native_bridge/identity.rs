@@ -163,7 +163,7 @@ impl LiveCollectionQueryKind {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(super) struct LiveCollectionDescriptor {
     pub(super) collection_kind: CollectionKind,
     pub(super) query_kind: LiveCollectionQueryKind,
@@ -174,9 +174,9 @@ pub(super) struct LiveCollectionDescriptor {
     pub(super) resolution_cache: LiveCollectionResolutionCache,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub(super) struct LiveCollectionResolutionCache(
-    Rc<RefCell<Option<LiveCollectionResolutionCacheEntry>>>,
+    RefCell<Option<LiveCollectionResolutionCacheEntry>>,
 );
 
 #[derive(Debug)]
@@ -342,16 +342,20 @@ impl LiveCollectionDescriptor {
 struct LiveCollectionStore {
     // Append-only. Identical live queries share a stable, one-based ID even
     // when a named getter must return a new wrapper on every access.
-    descriptors: IndexSet<LiveCollectionDescriptor>,
+    descriptors: IndexSet<Rc<LiveCollectionDescriptor>>,
 }
 
 impl LiveCollectionStore {
     fn register(&mut self, descriptor: LiveCollectionDescriptor) -> u32 {
-        let (index, _) = self.descriptors.insert_full(descriptor);
+        // Borrow for lookups. Repeated children/childNodes reads need no allocation.
+        let index = self
+            .descriptors
+            .get_index_of(&descriptor)
+            .unwrap_or_else(|| self.descriptors.insert_full(Rc::new(descriptor)).0);
         u32::try_from(index + 1).expect("live collection id overflow")
     }
 
-    fn descriptor(&self, collection_id: u32) -> Option<&LiveCollectionDescriptor> {
+    fn descriptor(&self, collection_id: u32) -> Option<&Rc<LiveCollectionDescriptor>> {
         self.descriptors
             .get_index(collection_id.checked_sub(1)? as usize)
     }
@@ -399,10 +403,29 @@ impl StaticHandleCollectionStore {
     }
 }
 
+// A registered query has one allocation for the lifetime of its bridge.
+// Use that identity in realm caches. Numeric collection IDs are host-local.
+#[derive(Debug)]
+struct LiveCollectionKey(Rc<LiveCollectionDescriptor>);
+
+impl PartialEq for LiveCollectionKey {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for LiveCollectionKey {}
+
+impl Hash for LiveCollectionKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::ptr::hash(Rc::as_ptr(&self.0), state);
+    }
+}
+
 #[derive(Debug, Default)]
 struct BridgeContextWrapperCache {
     wrappers: DenseReflectorMap<BridgeCachedWrapper>,
-    live_collection_wrappers: HashMap<LiveCollectionDescriptor, BridgeCachedWrapper>,
+    live_collection_wrappers: HashMap<LiveCollectionKey, BridgeCachedWrapper>,
 }
 
 #[derive(Debug)]
@@ -733,32 +756,39 @@ impl BridgeIdentityStore {
     pub(super) fn live_collection_descriptor(
         &self,
         collection_id: u32,
-    ) -> Option<&LiveCollectionDescriptor> {
+    ) -> Option<&Rc<LiveCollectionDescriptor>> {
         self.live_collections.descriptor(collection_id)
     }
 
     pub(super) fn cached_live_collection_wrapper<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
-        descriptor: &LiveCollectionDescriptor,
+        collection_id: u32,
     ) -> Option<v8::Local<'s, v8::Object>> {
+        let key = LiveCollectionKey(self.live_collection_descriptor(collection_id)?.clone());
         context_wrapper_cache(scope)
             .borrow()
             .live_collection_wrappers
-            .get(descriptor)
+            .get(&key)
             .and_then(|entry| entry.wrapper.to_local(scope))
     }
 
     pub(super) fn cache_live_collection_wrapper(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
-        descriptor: LiveCollectionDescriptor,
+        collection_id: u32,
         wrapper: v8::Local<'_, v8::Object>,
     ) {
+        let descriptor = self
+            .live_collection_descriptor(collection_id)
+            .expect("registered live collection");
         context_wrapper_cache(scope)
             .borrow_mut()
             .live_collection_wrappers
-            .insert(descriptor, BridgeCachedWrapper::new(scope, wrapper));
+            .insert(
+                LiveCollectionKey(descriptor.clone()),
+                BridgeCachedWrapper::new(scope, wrapper),
+            );
     }
 
     pub(super) fn retire_default_world_wrappers_for_realm(
@@ -812,9 +842,21 @@ mod tests {
         assert_ne!(store.register(group(1, "other")), first);
         assert_eq!(store.register(group(1, "pair")), first);
         assert_eq!(store.descriptors.len(), 3);
-        assert_eq!(store.descriptor(first), Some(&group(1, "pair")));
+        assert_eq!(
+            store.descriptor(first).map(Rc::as_ref),
+            Some(&group(1, "pair"))
+        );
         assert!(store.descriptor(0).is_none());
         assert!(store.descriptor(4).is_none());
+
+        let mut other = LiveCollectionStore::default();
+        let other_id = other.register(group(1, "pair"));
+        assert_eq!(first, other_id);
+        let key = |store: &LiveCollectionStore| {
+            super::LiveCollectionKey(store.descriptor(first).unwrap().clone())
+        };
+        assert_eq!(key(&store), key(&store));
+        assert_ne!(key(&store), key(&other));
     }
 
     #[test]

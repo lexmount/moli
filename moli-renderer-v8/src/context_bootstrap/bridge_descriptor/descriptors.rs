@@ -668,6 +668,10 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         HTML_ELEMENT_GROUPS,
     ),
     descriptor(
+        web_api_interfaces::HTMLMenuBarElement::DESCRIPTOR,
+        HTML_ELEMENT_GROUPS,
+    ),
+    descriptor(
         web_api_interfaces::HTMLMenuElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
     ),
@@ -733,6 +737,10 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
     ),
     descriptor(
         web_api_interfaces::HTMLSpanElement::DESCRIPTOR,
+        HTML_ELEMENT_GROUPS,
+    ),
+    descriptor(
+        web_api_interfaces::HTMLSubMenuElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
     ),
     descriptor(

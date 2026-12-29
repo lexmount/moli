@@ -16,10 +16,7 @@ use style::{
     properties::ComputedValues,
     properties::generated::longhands::position::computed_value::T as StyloPosition,
     properties::generated::longhands::scrollbar_width::computed_value::T as StyloScrollbarWidth,
-    properties::generated::longhands::{
-        direction::computed_value::T as StyloDirection,
-        unicode_bidi::computed_value::T as StyloUnicodeBidi,
-    },
+    properties::generated::longhands::unicode_bidi::computed_value::T as StyloUnicodeBidi,
     servo_arc::Arc as ServoArc,
     values::{
         computed::{
@@ -127,8 +124,8 @@ impl LayoutWritingMode {
     const fn from_stylo(value: StyloWritingMode) -> Self {
         match value {
             StyloWritingMode::HorizontalTb => Self::HorizontalTb,
-            StyloWritingMode::VerticalRl => Self::VerticalRl,
-            StyloWritingMode::VerticalLr => Self::VerticalLr,
+            StyloWritingMode::VerticalRl | StyloWritingMode::SidewaysRl => Self::VerticalRl,
+            StyloWritingMode::VerticalLr | StyloWritingMode::SidewaysLr => Self::VerticalLr,
         }
     }
 
@@ -622,9 +619,17 @@ impl ResolvedLayoutStyle {
             TextAlignKeyword::Center | TextAlignKeyword::MozCenter => parley::Alignment::Center,
             TextAlignKeyword::Justify => parley::Alignment::Justify,
         };
-        let direction = match computed.clone_direction() {
-            StyloDirection::Ltr => InlineDirection::Ltr,
-            StyloDirection::Rtl => InlineDirection::Rtl,
+        // Sideways-lr reverses the vertical inline axis even in an LTR context.
+        let mode = computed.writing_mode;
+        let forward = if mode.is_vertical() {
+            mode.is_inline_tb()
+        } else {
+            mode.is_bidi_ltr()
+        };
+        let direction = if forward {
+            InlineDirection::Ltr
+        } else {
+            InlineDirection::Rtl
         };
         let writing_mode = LayoutWritingMode::from_stylo(computed.clone_writing_mode());
         let unicode_bidi = match computed.clone_unicode_bidi() {
@@ -1652,6 +1657,7 @@ impl ResolvedLayoutStyle {
         (self.numeric.same_snapshot(&next.numeric)
             || self.numeric().same_scalar_values(&next.numeric()))
             && self.display == next.display
+            && old.clone_text_orientation() == new.clone_text_orientation()
             && self.is_in_top_layer() == next.is_in_top_layer()
             && (!self.display.is_grid_container() || numeric::same_grid_tracks(old, new))
             && (old.clone_visibility() == StyloVisibility::Collapse)
@@ -1689,8 +1695,21 @@ impl ResolvedLayoutStyle {
             && self.visible == next.visible
             && self.vertical_align == next.vertical_align
             && self.text_projection_deferred == next.text_projection_deferred
+            && self.text_orientation() == next.text_orientation()
             && self.legacy_line_clamp() == next.legacy_line_clamp()
             && self.parley_text_style() == next.parley_text_style()
+    }
+
+    pub(crate) fn uses_central_baseline(&self) -> bool {
+        !self.uses_horizontal_writing_mode()
+            && self.text_orientation() != style::computed_values::text_orientation::T::Sideways
+    }
+
+    pub(crate) fn text_orientation(&self) -> style::computed_values::text_orientation::T {
+        self.stylo_computed_values().map_or(
+            style::computed_values::text_orientation::T::Mixed,
+            |style| style.clone_text_orientation(),
+        )
     }
 
     pub(crate) fn legacy_line_clamp(&self) -> Option<usize> {
@@ -1719,12 +1738,7 @@ impl ResolvedLayoutStyle {
             line_height: parley::LineHeight::Absolute(self.line_height),
             brush: crate::stylo_to_parley::TextBrush {
                 color: self.text_color,
-                paint: true,
-                synthetic_bold: false,
-                decoration: crate::stylo_to_parley::TextDecorationBrush::default(),
-                shadows: std::sync::Arc::from([]),
-                stroke: None,
-                svg_brushes: [None; 2],
+                ..Default::default()
             },
             ..parley::TextStyle::default()
         }
@@ -2275,7 +2289,7 @@ fn classify_display(computed: &ComputedValues) -> LayoutDisplay {
         }
         match inside {
             DisplayInside::None | DisplayInside::Contents => LayoutDisplay::Block,
-            DisplayInside::Flow => match outside {
+            DisplayInside::Flow | DisplayInside::Math => match outside {
                 DisplayOutside::Inline => LayoutDisplay::Inline,
                 DisplayOutside::TableCaption => LayoutDisplay::TableCaption,
                 DisplayOutside::None | DisplayOutside::Block | DisplayOutside::InternalTable => {
@@ -2573,6 +2587,7 @@ fn stylo_vertical_align(
         GenericBaselineShift::Keyword(BaselineShiftKeyword::Bottom) => {
             (LayoutInlineAlignment::Bottom, 0.0)
         }
+        GenericBaselineShift::Initial => (LayoutInlineAlignment::Baseline, 0.0),
         GenericBaselineShift::Length(value) => (
             LayoutInlineAlignment::Baseline,
             value.resolve(CSSPixelLength::new(line_height)).px(),

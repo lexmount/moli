@@ -481,7 +481,7 @@ pub(super) fn build_svg_length_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     read_only: bool,
 ) -> v8::Local<'s, v8::Object> {
-    let template = v8::ObjectTemplate::new(scope);
+    let template = moli_webapi_declare::web_api_object_template(scope, 1);
     configure_svg_value_list_indexed_property_handler(template);
     let object = template
         .new_instance(scope)
@@ -496,7 +496,7 @@ pub(super) fn build_svg_number_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     read_only: bool,
 ) -> v8::Local<'s, v8::Object> {
-    let template = v8::ObjectTemplate::new(scope);
+    let template = moli_webapi_declare::web_api_object_template(scope, 1);
     configure_svg_value_list_indexed_property_handler(template);
     let object = template
         .new_instance(scope)
@@ -511,7 +511,7 @@ pub(super) fn build_svg_point_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     read_only: bool,
 ) -> v8::Local<'s, v8::Object> {
-    let template = v8::ObjectTemplate::new(scope);
+    let template = moli_webapi_declare::web_api_object_template(scope, 1);
     configure_svg_value_list_indexed_property_handler(template);
     let object = template
         .new_instance(scope)
@@ -538,7 +538,7 @@ pub(super) fn build_svg_string_list_for_attribute<'s>(
     owner: v8::Local<'s, v8::Object>,
     attribute: &str,
 ) -> v8::Local<'s, v8::Object> {
-    let template = v8::ObjectTemplate::new(scope);
+    let template = moli_webapi_declare::web_api_object_template(scope, 1);
     configure_svg_string_list_indexed_property_handler(template);
     let object = template
         .new_instance(scope)
@@ -703,7 +703,7 @@ fn serialize_svg_string_list<'s>(
 pub(super) fn build_svg_transform_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Object> {
-    let template = v8::ObjectTemplate::new(scope);
+    let template = moli_webapi_declare::web_api_object_template(scope, 1);
     configure_svg_value_list_indexed_property_handler(template);
     let list = template
         .new_instance(scope)
@@ -1046,11 +1046,13 @@ pub(super) fn svg_value_list_item_or_throw<'s>(
     value: v8::Local<'s, v8::Value>,
     kind: SvgListKind,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let object = v8::Local::<v8::Object>::try_from(value).ok();
+    let object = v8::Local::<v8::Object>::try_from(value)
+        .ok()
+        .and_then(|object| moli_webapi_declare::web_api_object_target(scope, object));
     let valid = object.is_some_and(|object| match kind {
-        SvgListKind::Length => get_private_value(scope, object, SVG_LENGTH_VALUE_SLOT).is_some(),
-        SvgListKind::Number => get_private_value(scope, object, SVG_NUMBER_VALUE_SLOT).is_some(),
-        SvgListKind::Point => moli_webapi::geometry::is_svg_point(scope, object),
+        SvgListKind::Length => web_api_interfaces::SVGLength::is_instance(scope, object),
+        SvgListKind::Number => web_api_interfaces::SVGNumber::is_instance(scope, object),
+        SvgListKind::Point => web_api_interfaces::DOMPoint::is_instance(scope, object),
     });
     if valid {
         let item = object?;

@@ -14,7 +14,6 @@ use moli_core::download::{
 use moli_core::network::{NavigationInterception, ResourceRequestClient};
 use moli_core::page::RendererPendingDownloadActivation;
 use moli_fetch::{FetchCancelHandle, Request};
-use moli_web_mime::response_headers_indicate_attachment_download;
 use parking_lot::Mutex;
 use url::Url;
 
@@ -1190,10 +1189,6 @@ fn artifact_file_name(behavior: &str, guid: &str, suggested_filename: String) ->
     }
 }
 
-pub(crate) fn response_headers_indicate_download(headers: &[(String, Vec<u8>)]) -> bool {
-    response_headers_indicate_attachment_download(headers)
-}
-
 #[cfg(test)]
 mod tests {
     use std::{error::Error, io, path::PathBuf};
@@ -1214,7 +1209,7 @@ mod tests {
         DownloadLifecycle, DownloadName, DownloadRecord, OpenDownloadArtifactOutcome,
         PageDownloadObserver, SharedDownloadRegistry, artifact_file_name, download_progress_event,
         download_progress_events, download_will_begin_event, download_will_begin_events,
-        format_download_guid, generate_download_guid, response_headers_indicate_download,
+        format_download_guid, generate_download_guid,
     };
 
     #[test]
@@ -2262,18 +2257,6 @@ mod tests {
             artifact_file_name("unknown", "GUID-1", "../report.txt".into()),
             DownloadName::Suggested("../report.txt".into())
         );
-    }
-
-    #[test]
-    fn response_headers_indicate_download_uses_web_mime_attachment_helper() {
-        assert!(response_headers_indicate_download(&[(
-            "Content-Disposition".to_owned(),
-            b"attachment; filename=\"report.txt\"".to_vec(),
-        )]));
-        assert!(!response_headers_indicate_download(&[(
-            "Content-Disposition".to_owned(),
-            b"inline; filename=\"report.txt\"".to_vec(),
-        )]));
     }
 
     #[test]

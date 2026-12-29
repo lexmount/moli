@@ -57,15 +57,23 @@ impl<H: Handler, C> CurlRuntimeOwner<H, C> {
         resume_write: Option<fn(&mut H) -> bool>,
         command_rx: Receiver<CurlRuntimeCommand<H, C>>,
         completion_tx: Sender<CurlMultiCompletion<H, C>>,
-        waker_tx: Sender<MultiWaker>,
+        waker_tx: Sender<anyhow::Result<MultiWaker>>,
         shutdown_requested: Arc<AtomicBool>,
         websocket_rx: Receiver<Submission>,
         #[cfg(test)] owner_started: Arc<AtomicBool>,
     ) {
         #[cfg(test)]
         owner_started.store(true, Ordering::SeqCst);
-        let multi = make_runtime_multi(&config);
-        let _ = waker_tx.send(multi.waker());
+        let multi = match make_runtime_multi(&config) {
+            Ok(multi) => multi,
+            Err(error) => {
+                let _ = waker_tx.send(Err(error));
+                return;
+            }
+        };
+        if waker_tx.send(Ok(multi.waker())).is_err() {
+            return;
+        }
         let partition = moli_dns_resolver::DnsCachePartition::fresh();
         let mut owner = Self {
             command_rx,

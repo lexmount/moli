@@ -4,6 +4,7 @@ use std::pin::pin;
 
 use crate::context_bootstrap::specs::{ConstructorKind, ConstructorSpec};
 use crate::util::v8str;
+use moli_v8_util::{WebApiIntrinsicKind, WebApiIntrinsicLookup};
 
 mod finalization;
 mod url_exposure;
@@ -442,7 +443,14 @@ fn materialization_cycle_keeps_intrinsic_objects_unpublished() {
         .expect_err("a reentrant lookup must report a cycle");
 
     assert!(error.to_string().contains("materialization cycle"));
-    assert!(super::intrinsic_instance_template(scope, "Crypto").is_err());
+    assert!(matches!(
+        super::materialize::resolve_web_api_intrinsic(
+            scope,
+            "Crypto",
+            WebApiIntrinsicKind::Instance
+        ),
+        WebApiIntrinsicLookup::Managed(None)
+    ));
     assert!(super::ensure_intrinsic_interface_prototype(scope, "Crypto").is_err());
     assert!(super::ensure_intrinsic_interface_constructor(scope, "Crypto").is_err());
     assert!(realm.constructor(scope, id).is_none());
@@ -624,7 +632,14 @@ fn failed_intrinsic_finalization_does_not_expose_registered_objects() {
     assert!(realm.prototype(scope, id).is_none());
     assert!(realm.public_interface(scope, id).is_none());
     assert!(super::ensure_intrinsic_interface_constructor(scope, "Crypto").is_err());
-    assert!(super::intrinsic_instance_template(scope, "Crypto").is_err());
+    assert!(matches!(
+        super::materialize::resolve_web_api_intrinsic(
+            scope,
+            "Crypto",
+            WebApiIntrinsicKind::Instance
+        ),
+        WebApiIntrinsicLookup::Managed(None)
+    ));
     assert!(super::ensure_intrinsic_interface_prototype(scope, "Crypto").is_err());
     assert!(
         super::materialize::materialized_intrinsic_interface_prototype(scope, "Crypto").is_none()
@@ -803,6 +818,10 @@ fn worker_css_namespace_exposes_only_typed_om_factories() {
                 if (name in CSS) return name;
               if ('parse' in CSSNumericValue || 'parseAll' in CSSStyleValue)
                 return 'Window parsing';
+              if (typeof StylePropertyMapReadOnly !== 'function' ||
+                  typeof StylePropertyMapReadOnly.prototype.getAll !== 'function' ||
+                  'StylePropertyMap' in globalThis)
+                return 'property maps';
               const {px, kHz} = CSS;
               if (!(px(3) instanceof CSSUnitValue) || px(3) === px(3) ||
                   px(3).add(px(4)).value !== 7 || kHz(2).to('Hz').value !== 2000)

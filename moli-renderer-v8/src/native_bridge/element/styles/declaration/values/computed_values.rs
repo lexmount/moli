@@ -158,6 +158,44 @@ pub(super) fn resolved_box_property(
             };
             Some(format_non_negative_used_css_px(px))
         }
+        "margin-top" | "margin-bottom" => {
+            let top = property == "margin-top";
+            let margin = if top {
+                style.clone_margin_top()
+            } else {
+                style.clone_margin_bottom()
+            };
+            if !matches!(margin, Margin::LengthPercentage(v) if v.has_percentage()) {
+                return None;
+            }
+            let (start, end) = with_layout_snapshot(runtime, handle, |tree| {
+                tree.used_vertical_margins_for_source(handle)
+            })?;
+            let px = if top { start } else { end };
+            px.is_finite().then(|| format_css_px(f64::from(px)))
+        }
+        "padding-left" | "padding-right" | "padding-top" | "padding-bottom" => {
+            let padding = style.get_padding();
+            let value = match property {
+                "padding-left" => &padding.padding_left,
+                "padding-right" => &padding.padding_right,
+                "padding-top" => &padding.padding_top,
+                _ => &padding.padding_bottom,
+            };
+            if !value.0.has_percentage() {
+                return None;
+            }
+            let used =
+                with_layout_snapshot(runtime, handle, |tree| tree.used_padding_for_source(handle))?;
+            let px = match property {
+                "padding-left" => used.left,
+                "padding-right" => used.right,
+                "padding-top" => used.top,
+                _ => used.bottom,
+            };
+            px.is_finite()
+                .then(|| format_non_negative_used_css_px(f64::from(px)))
+        }
         "margin-left" | "margin-right" => {
             let (left, right) = (style.clone_margin_left(), style.clone_margin_right());
             let (margin, other) = if property == "margin-left" {

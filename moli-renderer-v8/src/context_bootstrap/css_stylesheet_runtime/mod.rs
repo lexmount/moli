@@ -4,7 +4,6 @@ mod custom_media_rule;
 mod detached_mutations;
 mod font_palette_values;
 mod grouping_rule;
-mod indexed;
 mod install;
 mod media_list;
 mod mutations;
@@ -19,6 +18,8 @@ mod style_sheet;
 #[cfg(test)]
 mod tests;
 mod types;
+
+use super::indexed_list as indexed;
 
 // Re-export everything from submodules so siblings can cross-reference via `use super::*`
 pub(crate) use constructor::*;

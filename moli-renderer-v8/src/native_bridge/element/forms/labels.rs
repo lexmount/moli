@@ -34,7 +34,7 @@ fn label_association(
         })
 }
 
-pub(in crate::native_bridge) fn label_control_handle(
+pub(crate) fn label_control_handle(
     runtime: &PageScriptHost,
     label_handle: DomHandle,
 ) -> Option<DomHandle> {

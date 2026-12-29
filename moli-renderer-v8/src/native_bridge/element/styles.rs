@@ -47,10 +47,23 @@ use named::{style_indexed_enumerator, style_indexed_getter, style_indexed_query}
 pub(crate) use style::moli_declaration_block::StyleMapValue;
 pub(crate) type StyleMapEntries = Vec<(std::borrow::Cow<'static, str>, Vec<StyleMapValue>)>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MapValueSelection {
-    First,
-    All,
+/// The result decides when to stop visiting. A single get() needs no list.
+pub(crate) trait StyleMapValues: Default {
+    fn accept(&mut self, item: StyleMapValue) -> ControlFlow<()>;
+}
+
+impl StyleMapValues for Option<StyleMapValue> {
+    fn accept(&mut self, item: StyleMapValue) -> ControlFlow<()> {
+        *self = Some(item);
+        ControlFlow::Break(())
+    }
+}
+
+impl StyleMapValues for Vec<StyleMapValue> {
+    fn accept(&mut self, item: StyleMapValue) -> ControlFlow<()> {
+        self.push(item);
+        ControlFlow::Continue(())
+    }
 }
 
 pub(super) const STYLE_DECLARATION_BASE_URL_SLOT: &str = "__moliStyleDeclarationBaseUrl";
@@ -694,7 +707,6 @@ pub(crate) struct ComputedStyleExportValues {
     pub(crate) positioned: bool,
     pub(crate) floated: bool,
     pub(crate) flex_column: bool,
-    pub(crate) own_visibility: bool,
     pub(crate) hides_contents: bool,
 }
 
@@ -994,8 +1006,8 @@ fn html_non_negative_integer_prefix(value: &str) -> Option<u32> {
 pub(in crate::native_bridge) fn build_style_wrapper_template<'s, 'i>(
     scope: &mut v8::PinScope<'s, 'i, ()>,
 ) -> v8::Local<'s, v8::ObjectTemplate> {
-    let template = v8::ObjectTemplate::new(scope);
-    let _ = template.set_internal_field_count(1);
+    // Reserve the host field for a foreign computed style's producer realm.
+    let template = moli_webapi_declare::web_api_object_template(scope, 3);
     template.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
             .getter(style_indexed_getter)

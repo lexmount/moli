@@ -42,6 +42,39 @@ fn unary<'s>(
     math_value(scope, operation, &[object], realm)
 }
 
+// Fold left to right. A product can have at most one dimensioned factor.
+// Keep its unit string, even when the first operand was a scalar.
+fn simplify_units<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    operation: Kind,
+    items: &[v8::Local<'s, v8::Object>],
+) -> Option<Unit> {
+    let (&first, rest) = items.split_first()?;
+    let mut result = read_unit(scope, first)?;
+    for &item in rest {
+        let next = read_unit(scope, item)?;
+        if operation == Kind::Product {
+            if result.unit == "number" {
+                result.unit = next.unit;
+            } else if next.unit != "number" {
+                return None;
+            }
+            result.value *= next.value;
+            continue;
+        }
+        if result.unit != next.unit {
+            return None;
+        }
+        result.value = match operation {
+            Kind::Sum => result.value + next.value,
+            Kind::Min => minimum(result.value, next.value),
+            Kind::Max => maximum(result.value, next.value),
+            _ => unreachable!(),
+        };
+    }
+    Some(result)
+}
+
 fn arithmetic<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
@@ -63,35 +96,8 @@ fn arithmetic<'s>(
         vec![args.this()]
     };
     all.extend(items);
-    let units = all
-        .iter()
-        .map(|&item| read_unit(scope, item))
-        .collect::<Option<Vec<_>>>();
-    if let Some(units) = units {
-        let first = &units[0];
-        let mut result = first.clone();
-        let simplify = if operation == Kind::Product {
-            let mut dimension = units.iter().filter(|v| v.unit != "number");
-            result.unit = dimension
-                .next()
-                .map_or("number", |v| v.unit.as_str())
-                .to_owned();
-            dimension.next().is_none()
-        } else {
-            units.iter().all(|v| v.unit == first.unit)
-        };
-        if simplify {
-            for unit in &units[1..] {
-                result.value = match operation {
-                    Kind::Sum => result.value + unit.value,
-                    Kind::Product => result.value * unit.value,
-                    Kind::Min => minimum(result.value, unit.value),
-                    Kind::Max => maximum(result.value, unit.value),
-                    _ => unreachable!(),
-                };
-            }
-            return Some(bind_unit(scope, realm, result));
-        }
+    if let Some(result) = simplify_units(scope, operation, &all) {
+        return Some(bind_unit(scope, realm, result));
     }
     math_value(scope, operation, &all, realm)
 }

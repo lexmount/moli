@@ -110,7 +110,8 @@ async fn placeholder_close_keeps_native_cleanup_owned_across_waiter_and_ready_lo
                 assert!(conn.has_attached_devtools_session("SID-placeholder"));
                 assert!(conn.session_is_closing("SID-placeholder"));
                 assert!(conn.default_target_lifecycle.is_closed());
-                conn.ensure_default_target_live(crate::DEFAULT_CDP_PAGE_TARGET_ID);
+                conn.ensure_default_target_live(crate::DEFAULT_CDP_PAGE_TARGET_ID)
+                    .unwrap();
                 conn.publish_default_browser_target();
                 assert!(
                     conn.browser_context.is_none(),

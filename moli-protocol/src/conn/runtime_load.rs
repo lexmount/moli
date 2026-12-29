@@ -78,7 +78,7 @@ fn document_replacement_for_navigation(
 const EXTERNAL_RAW_BODY_CHANNEL_CAPACITY: usize = 8;
 const ABOUT_BLANK_DOCUMENT_HTML: &str = "<!doctype html><html><head></head><body></body></html>";
 
-fn escape_error_page_html(value: &str) -> String {
+fn escape_page_html(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     v_htmlescape::escape_string(value, &mut escaped);
     escaped
@@ -88,9 +88,9 @@ fn network_error_page_html(unreachable_url: &Url, error_text: &str) -> String {
     let title = unreachable_url
         .host_str()
         .unwrap_or(unreachable_url.as_str());
-    let title = escape_error_page_html(title);
-    let url = escape_error_page_html(unreachable_url.as_str());
-    let error_text = escape_error_page_html(error_text);
+    let title = escape_page_html(title);
+    let url = escape_page_html(unreachable_url.as_str());
+    let error_text = escape_page_html(error_text);
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head><body><main><h1>This site can’t be reached</h1><p>The webpage at <strong>{url}</strong> could not be loaded.</p><div>{error_text}</div></main></body></html>"
     )
@@ -100,7 +100,7 @@ fn http_error_page_html(unreachable_url: &Url, status: u16) -> String {
     let title = unreachable_url
         .host_str()
         .unwrap_or(unreachable_url.as_str());
-    let title = escape_error_page_html(title);
+    let title = escape_page_html(title);
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head><body><main><h1>This page isn't working</h1><p>If the problem continues, contact the site owner.</p><p>HTTP ERROR {status}</p></main></body></html>"
     )
@@ -1274,7 +1274,7 @@ impl BackgroundNavigationLoadJob {
             let response = navigation_response.resource.fetch_result.response();
             let defer_early_result_for_http_error_body =
                 response_status_may_use_http_error_page(response.status);
-            if !super::downloads::response_headers_indicate_download(&response.headers)
+            if !moli_web_mime::response_headers_indicate_raw_document(&response.headers)
                 && !defer_early_result_for_http_error_body
                 && !response_status_has_no_content(response.status)
                 && let Some(early_result) = early_result.take()
@@ -1524,6 +1524,13 @@ async fn load_inline_html_navigation_with_engine_async(
     )
 }
 
+fn is_data_image_document(url: &Url, headers: &[(String, Vec<u8>)]) -> bool {
+    url.scheme() == "data"
+        && moli_web_mime::response_document_content_type(headers)
+            .as_deref()
+            .is_some_and(moli_web_mime::is_image_mime_essence)
+}
+
 async fn load_data_url_navigation_with_engine_async(
     engine: &mut NavigationEngine,
     page_reservation: RendererDocumentPreparationTarget,
@@ -1540,6 +1547,18 @@ async fn load_data_url_navigation_with_engine_async(
                 requested_url,
                 response,
             } = source?;
+            if moli_web_mime::response_headers_indicate_raw_document(&response.headers)
+                && !is_data_image_document(&requested_url, &response.headers)
+            {
+                complete_auxiliary_download_response(load_inputs, response.head());
+                return Ok(NavigationLoadOutcome::download(
+                    CdpConnection::build_download_from_raw_response(
+                        response,
+                        NetworkObservationJournal::default(),
+                        &MainDocumentBodyProgressSource::default(),
+                    ),
+                ));
+            }
             let head = response.head();
             let body = CapturedBody::from_bytes(response.clone_body_bytes());
             prepare_navigation_from_captured_raw_response_with_engine_async(
@@ -1630,7 +1649,15 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
     .with_network_metadata(network_metadata.clone())
     .with_network_observation_journal(network_observation_journal.clone());
 
-    if super::downloads::response_headers_indicate_download(&response_headers) {
+    if response_status_has_no_content(response_status) {
+        return Ok(NavigationLoadOutcome::NoContent(Box::new(
+            NoContentNavigation {
+                final_url,
+                network_events: body_progress_source.completed_body_network_events(network_events),
+            },
+        )));
+    }
+    if moli_web_mime::response_headers_indicate_raw_document(&response_headers) {
         let mut head = response.head();
         head.status = response_status;
         head.headers = response_headers;
@@ -1643,14 +1670,6 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
                 body_progress_source.completed_body_network_events(network_events),
             ),
         }));
-    }
-    if response_status_has_no_content(response_status) {
-        return Ok(NavigationLoadOutcome::NoContent(Box::new(
-            NoContentNavigation {
-                final_url,
-                network_events: body_progress_source.completed_body_network_events(network_events),
-            },
-        )));
     }
 
     let fetch_subresource_interception_classes = load_inputs.fetch_subresource_interception;
@@ -3579,6 +3598,17 @@ async fn prepare_captured_document_response_with_engine_async(
     let main_document_commit = load_inputs
         .main_document_commit_for_final_url(&final_url, network_error_page.as_ref())
         .map(Arc::new);
+    // Keep the original image response for Network observers. Only the generated
+    // image element goes through the document parser, never the image bytes.
+    let (parser_headers, parser_body) = if is_data_image_document(&final_url, &response_headers) {
+        let src = escape_page_html(final_url.as_str());
+        (
+            vec![("Content-Type".to_owned(), b"text/html".to_vec())],
+            CapturedBody::from_string(format!(r#"<!doctype html><img src="{src}">"#)),
+        )
+    } else {
+        (response_headers.clone(), body.clone())
+    };
     let prepared_future = engine
         .prepare_streaming_raw_page_from_external_body_with_storage_and_inspector_session_restores_async(
             page_reservation,
@@ -3590,7 +3620,7 @@ async fn prepare_captured_document_response_with_engine_async(
             redirected,
             redirect_count,
             response_status,
-            response_headers.clone(),
+            parser_headers,
             raw_body,
             load_inputs.document_start_scripts.clone(),
             load_inputs.runtime_bindings.clone(),
@@ -3612,8 +3642,7 @@ async fn prepare_captured_document_response_with_engine_async(
             reserved_service_worker_client,
             main_document_commit.as_deref().cloned(),
         );
-    let captured_body = body.clone();
-    let body_capture_task = spawn_captured_body_replay(body, body_tx, completion_tx);
+    let body_capture_task = spawn_captured_body_replay(parser_body, body_tx, completion_tx);
     let prepared_page = match prepared_future.await {
         Ok(prepared_page) => prepared_page,
         Err(error) => {
@@ -3634,7 +3663,7 @@ async fn prepare_captured_document_response_with_engine_async(
         prepared_page: Some(prepared_page),
         body_capture: Some(ResponseCommitBodyCapture {
             task: body_capture_task,
-            captured_body: Some(captured_body),
+            captured_body: Some(body),
             streaming_body: None,
         }),
         body_completion_sink: None,

@@ -547,7 +547,7 @@ impl PageVm {
         )?;
         // Renderer-initiated navigations restore from this session snapshot.
         let configurations = &mut self.devtools.inspector_protocol_configurations;
-        if let Some(policy) = content_security_policy {
+        if let Some(policy) = content_security_policy.filter(|_| !name.is_empty()) {
             configurations
                 .entry(devtools_session.clone())
                 .or_default()

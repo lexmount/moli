@@ -114,9 +114,8 @@ pub fn initialize<'s>(scope: &mut v8::PinScope<'s, '_>, node: v8::Local<'s, v8::
     let destination = instance
         .is_some_and(|i| i.implements(scope, web_api_interfaces::AudioDestinationNode::DESCRIPTOR));
     let clamped = instance.is_some_and(|i| has_stereo_channel_limit(scope, i));
-    // The existing terminal destination backend has no output port. Capturing
-    // its output, as proposed by Web Audio 1.1, needs a separate backend change.
-    set_port_counts(scope, node, u32::from(!source), u32::from(!destination));
+    // The destination also exposes its mixed input on output zero.
+    set_port_counts(scope, node, u32::from(!source), 1);
     set_web_audio_number_slot(scope, node, CHANNEL_COUNT, 2.0);
     let mode = if destination {
         "explicit"

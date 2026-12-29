@@ -19,7 +19,6 @@ use crate::{
         sync_window_location_history_navigation_runtime_surface,
         sync_window_location_runtime_state, web_storage_area_key_for_storage_key,
     },
-    document_runtime::create_content_security_policy_violation_event,
     document_runtime::{DocumentPolicyContainer, DocumentSandboxPolicy, DomHandle},
     host::HostTimerOwner,
     native_bridge::{
@@ -470,20 +469,13 @@ impl LightweightPopupDocumentState {
     ) -> Self {
         self.base_url = base_url;
         self.document_domain_override = None;
-        self.policy_container.referrer_policy = response.referrer_policy;
-        self.policy_container.cross_origin_embedder_policy = response.cross_origin_embedder_policy;
-        self.policy_container.document_isolation_policy = response.document_isolation_policy;
-        self.policy_container.cross_origin_isolated = response.cross_origin_isolated;
-        self.policy_container.document_content_security_policies =
-            response.document_content_security_policies;
-        self.policy_container.response_content_security_policies =
-            response.response_content_security_policies;
-        self.policy_container
-            .response_content_security_report_only_policies =
-            response.response_content_security_report_only_policies;
-        self.policy_container.content_security_reporting_endpoints =
-            response.content_security_reporting_endpoints;
-        self.policy_container.sandbox = response.sandbox;
+        self.policy_container = DocumentPolicyContainer {
+            document_referrer: self.policy_container.document_referrer,
+            credentialless: self.policy_container.credentialless,
+            credentialless_storage_nonce: self.policy_container.credentialless_storage_nonce,
+            permissions_policy: self.policy_container.permissions_policy,
+            ..response
+        };
         self
     }
 }
@@ -822,7 +814,14 @@ impl PageScriptHost {
             .ok()?;
         // A lightweight popup shares the opener's V8 realm and exposes the
         // constructors used by its native callbacks and style declarations.
-        for name in ["DOMException", "CSSStyleDeclaration", "CSSStyleProperties"] {
+        for name in [
+            "DOMException",
+            "Event",
+            "CustomEvent",
+            "SecurityPolicyViolationEvent",
+            "CSSStyleDeclaration",
+            "CSSStyleProperties",
+        ] {
             if let Some(constructor) = global_constructor_object(scope, name) {
                 define_non_enumerable_static_property(scope, window, name, constructor.into());
             }
@@ -1393,20 +1392,6 @@ impl PageScriptHost {
         popup_id: u64,
     ) -> Option<Url> {
         self.lightweight_popup_base_url(scope, popup_id)
-    }
-
-    pub(crate) fn active_lightweight_popup_content_security_policies(
-        &self,
-        scope: &mut v8::PinScope<'_, '_>,
-    ) -> Option<&[ContentSecurityPolicy]> {
-        let popup_id = active_lightweight_popup_id(scope)?;
-        Some(
-            self.lightweight_popup_document_record(popup_id)?
-                .state
-                .policy_container
-                .document_content_security_policies
-                .as_slice(),
-        )
     }
 
     pub(crate) fn active_lightweight_popup_policy_container(
@@ -2501,17 +2486,9 @@ impl PageScriptHost {
             },
         );
         if let Some(snapshot) = local_snapshot {
-            let mut policy_container = snapshot.policy_container.clone();
-            if policy_container
-                .document_content_security_policies
-                .is_empty()
-            {
-                policy_container.document_content_security_policies =
-                    policy_container.response_content_security_policies.clone();
-            }
             let loaded = LoadedChildDocument {
                 final_url: snapshot.url,
-                policy_container,
+                policy_container: snapshot.policy_container,
                 content_type: snapshot.content_type,
                 character_set: snapshot.character_set,
                 markup: snapshot.markup,
@@ -3021,112 +2998,52 @@ impl PageScriptHost {
         event_type: &str,
         event: v8::Local<'s, v8::Object>,
     ) -> bool {
-        let Some(window) = self.lightweight_popup_window(scope, popup_id) else {
-            return true;
-        };
-        let Some(context) = window.get_creation_context(scope) else {
-            return true;
-        };
-        let context = v8::Global::new(scope, context);
-        let window = v8::Global::new(scope, window);
-        let event = v8::Global::new(scope, event);
-        let context = v8::Local::new(scope, &context);
+        self.with_popup_window_event(scope, popup_id, event, |scope, window, event| {
+            dispatch_simple_event_target_event(scope, window, event_type, event)
+        })
+        .unwrap_or(true)
+    }
+
+    pub(crate) fn invoke_popup_window_event_phase<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        owner: crate::native_bridge::LightweightPopupDocumentOwner,
+        event_type: &str,
+        event: v8::Local<'s, v8::Object>,
+        capture: bool,
+    ) {
+        self.with_popup_window_event(scope, owner.popup_id(), event, |scope, window, event| {
+            crate::context_bootstrap::invoke_simple_event_target_phase(
+                scope, window, event_type, event, capture,
+            );
+        });
+    }
+
+    fn with_popup_window_event<'s, R>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        popup_id: u64,
+        event: v8::Local<'s, v8::Object>,
+        dispatch: impl for<'p> FnOnce(
+            &mut v8::PinScope<'p, '_>,
+            v8::Local<'p, v8::Object>,
+            v8::Local<'p, v8::Object>,
+        ) -> R,
+    ) -> Option<R> {
+        let window = self.lightweight_popup_window(scope, popup_id)?;
+        let context = window.get_creation_context(scope)?;
         let popup_scope = &mut v8::ContextScope::new(scope, context);
-        let window = v8::Local::new(popup_scope, &window);
-        let event = v8::Local::new(popup_scope, &event);
         if !self.register_lightweight_popup_execution_context(popup_scope, popup_id) {
-            return true;
+            return None;
         }
         let previous = enter_lightweight_popup_event_dispatch(popup_scope, popup_id);
         let previous_message_source = self.enter_window_message_source_scope(
             super::PendingWindowMessageEndpoint::LightweightPopup(popup_id),
         );
-        let allows_default =
-            dispatch_simple_event_target_event(popup_scope, window, event_type, event);
+        let result = dispatch(popup_scope, window, event);
         self.restore_window_message_source_scope(previous_message_source);
         restore_lightweight_popup_event_dispatch(popup_scope, previous);
-        allows_default
-    }
-
-    pub(crate) fn dispatch_lightweight_popup_content_security_policy_violation_event_best_effort<
-        's,
-    >(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        popup_id: u64,
-        violation: &crate::document_runtime::DocumentContentSecurityPolicyViolation,
-    ) {
-        self.dispatch_lightweight_popup_content_security_policy_violation_event_with_reporting(
-            scope, popup_id, violation, true,
-        );
-    }
-
-    pub(crate) fn dispatch_lightweight_popup_content_security_policy_violation_event_without_report_best_effort<
-        's,
-    >(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        popup_id: u64,
-        violation: &crate::document_runtime::DocumentContentSecurityPolicyViolation,
-    ) {
-        self.dispatch_lightweight_popup_content_security_policy_violation_event_with_reporting(
-            scope, popup_id, violation, false,
-        );
-    }
-
-    fn dispatch_lightweight_popup_content_security_policy_violation_event_with_reporting<'s>(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        popup_id: u64,
-        violation: &crate::document_runtime::DocumentContentSecurityPolicyViolation,
-        send_report: bool,
-    ) {
-        let Some(window) = self.lightweight_popup_window(scope, popup_id) else {
-            return;
-        };
-        if send_report {
-            let fields =
-                crate::content_security_policy::ContentSecurityPolicyViolationEventFields::from(
-                    violation,
-                );
-            let Some(document_owner) = self.current_lightweight_popup_document_owner(popup_id)
-            else {
-                tracing::debug!(popup_id, "discarded CSP report for retired popup document");
-                return;
-            };
-            crate::network_host::send_content_security_policy_reports_for_lightweight_popup(
-                scope,
-                self,
-                popup_id,
-                document_owner,
-                &fields,
-                &violation.report_uri_endpoints,
-                &violation.report_to_endpoints,
-            );
-        }
-        match create_content_security_policy_violation_event(
-            scope,
-            window.into(),
-            window.into(),
-            violation,
-        ) {
-            Ok(event) => {
-                self.dispatch_lightweight_popup_window_event(
-                    scope,
-                    popup_id,
-                    "securitypolicyviolation",
-                    event,
-                );
-            }
-            Err(error) => {
-                tracing::error!(
-                    popup_id,
-                    blocked_uri = violation.blocked_uri.as_str(),
-                    message = error.to_string().as_str(),
-                    "lightweight popup securitypolicyviolation dispatch failed"
-                );
-            }
-        }
+        Some(result)
     }
 
     pub(crate) fn dispatch_lightweight_popup_load_event(
@@ -5168,8 +5085,7 @@ fn popup_document_response_should_ignore_navigation(
     status: u16,
     headers: &[(String, Vec<u8>)],
 ) -> bool {
-    matches!(status, 204 | 205)
-        || moli_web_mime::response_headers_indicate_attachment_download(headers)
+    matches!(status, 204 | 205) || moli_web_mime::response_headers_indicate_raw_document(headers)
 }
 
 fn lightweight_popup_event<'s>(

@@ -943,7 +943,7 @@ pub(crate) fn emit_cdp_network_automation_event(
                             .status_text
                             .as_deref()
                             .unwrap_or_else(|| http_status_text(network_event.status.unwrap_or_default())),
-                        "headers": headers_as_json_object(&network_event.response_headers),
+                        "headers": null,
                         "mimeType": response_mime_type,
                         "charset": charset,
                         "connectionReused": false,
@@ -955,6 +955,10 @@ pub(crate) fn emit_cdp_network_automation_event(
                     },
                     "hasExtraInfo": network_event.has_extra_info,
                 });
+                // Fill the reserved field with the owned map. Interpolation
+                // into json! would rebuild all header names and values.
+                params["response"]["headers"] =
+                    Value::Object(headers_as_json_object(&network_event.response_headers));
                 apply_connection_metadata(
                     &mut params["response"],
                     network_event.response_connection.as_deref(),
@@ -1043,15 +1047,7 @@ pub(super) fn emit_network_before_request_sent(
         "requestId": network_event.request_id.as_str(),
         "loaderId": network_event.loader_id.as_ref().map(|id| id.as_str()).unwrap_or(""),
         "documentURL": network_event.document_url.as_deref().unwrap_or_default(),
-        "request": cdp_request_payload(
-            &network_event.url,
-            network_event.method.as_deref().unwrap_or_default(),
-            &network_event.request_headers,
-            network_event.request_body.as_deref(),
-            cookie_header_report,
-            resource_type,
-            network_event.load_metadata,
-        ),
+        "request": null,
         "timestamp": network_event.timestamp.unwrap_or_default(),
         "wallTime": network_event.wall_time.unwrap_or_default(),
         "initiator": {
@@ -1064,6 +1060,17 @@ pub(super) fn emit_network_before_request_sent(
         "type": resource_type.as_cdp_type(),
         "hasUserGesture": false,
     });
+    // Preserve field order and move the request, including any body,
+    // directly into the event instead of serializing the subtree twice.
+    params["request"] = cdp_request_payload(
+        &network_event.url,
+        network_event.method.as_deref().unwrap_or_default(),
+        &network_event.request_headers,
+        network_event.request_body.as_deref(),
+        cookie_header_report,
+        resource_type,
+        network_event.load_metadata,
+    );
     if let Some(frame_id) = network_event.frame_id.as_ref() {
         params["frameId"] = json!(frame_id.as_str());
     }
@@ -1177,11 +1184,13 @@ pub(crate) fn cdp_request_payload(
     let mut request = json!({
         "url": url,
         "method": method,
-        "headers": request_headers_as_json_object(headers, cookie_report),
+        "headers": null,
         "hasPostData": body.is_some(),
         "initialPriority": initial_priority,
         "referrerPolicy": load_metadata.referrer_policy,
     });
+    // Keep the existing header map, as for responseReceived.
+    request["headers"] = Value::Object(request_headers_as_json_object(headers, cookie_report));
     if let Some(body) = body {
         request["postData"] = json!(body);
     }
@@ -1544,6 +1553,30 @@ mod tests {
         emit_cdp_network_automation_event, emit_loading_failed, emit_request_will_be_sent,
         emit_response_received, fetch_subresource_initial_request_network_events,
     };
+
+    #[test]
+    fn request_payload_preserves_empty_headers_and_distinguishes_an_empty_body() {
+        let request = |headers: &[(String, String)], body| {
+            super::cdp_request_payload(
+                "https://example.test/submit",
+                "POST",
+                headers,
+                body,
+                None,
+                DevToolsNetworkResourceType::Fetch,
+                None,
+            )
+        };
+        let no_body = request(&[], None);
+        assert_eq!(no_body["headers"], json!({}));
+        assert_eq!(no_body["hasPostData"], false);
+        assert!(no_body.get("postData").is_none());
+
+        let empty_body = request(&[("X-Token".into(), "123".into())], Some(""));
+        assert_eq!(empty_body["headers"], json!({ "X-Token": "123" }));
+        assert_eq!(empty_body["hasPostData"], true);
+        assert_eq!(empty_body["postData"], "");
+    }
 
     fn protocol_messages_from_background_events(
         events: Vec<crate::conn::BackgroundProtocolEvent>,

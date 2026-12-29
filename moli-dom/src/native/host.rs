@@ -48,7 +48,7 @@ pub use self::mutation::{
     DomMutationRecord, DomMutationRecordBatch, DomMutationRecordKind, DomScriptMutationEffects,
     DomSlotAssignmentChange, DomSlotMutationEffects, DomStyleInvalidationInputs,
     DomStylesheetOwnerChange, DomStylesheetOwnerChangeKind, DomStylesheetOwnerTransitions,
-    DomStylesheetOwnerTreeScopes, DomTreeMutationEffects, ScriptPrepareTrigger,
+    DomStylesheetOwnerTreeScopes, DomToolFormChange, DomTreeMutationEffects, ScriptPrepareTrigger,
     ScriptPrepareTriggerKind,
 };
 

@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 use super::{
     resource_owner::{ResourceOwnerId, current_resource_owner_id},
     runtime::RendererStoragePartitionIdentity,
+    structured_clone::RuntimeMessageOpaqueOrigin,
 };
 
 pub(crate) mod read;
@@ -23,6 +24,9 @@ pub(crate) use reading::{BlobReadTask, stream_blob};
 pub(crate) struct ObjectUrlAccessKey {
     partition: RendererStoragePartitionIdentity,
     storage_key: moli_storage_key::MoliStorageKey,
+    /// The nonce in the storage key stays with a frame when it navigates to
+    /// another Document with an opaque origin. This identity does not.
+    opaque_origin: Option<Arc<RuntimeMessageOpaqueOrigin>>,
 }
 
 type RendererBlobStore =
@@ -92,15 +96,10 @@ pub(super) fn create_object_url_for_object<'s>(
     storage_key: moli_storage_key::MoliStorageKey,
 ) -> Option<String> {
     let blob_id = blob_id_from_object(scope, object)?;
-    let partition = current_blob_storage_partition_identity(scope)?;
     let owner_id = current_resource_owner_id(scope);
     let origin = storage_key.origin().to_owned();
-    blob_store().create_object_url_with_access_key(
-        owner_id,
-        blob_id,
-        &origin,
-        Some(ObjectUrlAccessKey::new(partition, storage_key)),
-    )
+    let access_key = ObjectUrlAccessKey::for_current_realm(scope, storage_key)?;
+    blob_store().create_object_url_with_access_key(owner_id, blob_id, &origin, Some(access_key))
 }
 
 pub(super) fn revoke_object_url(
@@ -108,22 +107,34 @@ pub(super) fn revoke_object_url(
     url: &str,
     storage_key: moli_storage_key::MoliStorageKey,
 ) {
-    let Some(partition) = current_blob_storage_partition_identity(scope) else {
+    let Some(access_key) = ObjectUrlAccessKey::for_current_realm(scope, storage_key) else {
         return;
     };
-    blob_store()
-        .revoke_object_url_with_access_key(url, &ObjectUrlAccessKey::new(partition, storage_key));
+    blob_store().revoke_object_url_with_access_key(url, &access_key);
 }
 
 impl ObjectUrlAccessKey {
     pub(crate) fn new(
         partition: RendererStoragePartitionIdentity,
         storage_key: moli_storage_key::MoliStorageKey,
+        opaque_origin: Option<Arc<RuntimeMessageOpaqueOrigin>>,
     ) -> Self {
         Self {
             partition,
             storage_key,
+            opaque_origin,
         }
+    }
+
+    fn for_current_realm(
+        scope: &mut v8::PinScope<'_, '_>,
+        storage_key: moli_storage_key::MoliStorageKey,
+    ) -> Option<Self> {
+        Some(Self::new(
+            current_blob_storage_partition_identity(scope)?,
+            storage_key,
+            crate::context_bootstrap::RuntimeMessageSourceSecurity::current(scope).opaque_origin(),
+        ))
     }
 
     pub(crate) fn for_window(
@@ -134,6 +145,8 @@ impl ObjectUrlAccessKey {
         Some(Self::new(
             host.browser_context_runtime().storage_partition_identity(),
             context.storage_key().clone(),
+            host.window_message_source_security(owner)
+                .and_then(|security| security.opaque_origin()),
         ))
     }
 
@@ -167,11 +180,8 @@ pub(super) fn can_access_object_url(
     url: &str,
     storage_key: &moli_storage_key::MoliStorageKey,
 ) -> bool {
-    let Some(partition) = current_blob_storage_partition_identity(scope) else {
-        return false;
-    };
-    let key = ObjectUrlAccessKey::new(partition, storage_key.clone());
-    key.data_and_type(url).is_some()
+    ObjectUrlAccessKey::for_current_realm(scope, storage_key.clone())
+        .is_some_and(|key| key.data_and_type(url).is_some())
 }
 
 /// Top-level navigation is exempt from the object URL storage-key check.

@@ -111,7 +111,7 @@ async fn request_guard_json_endpoints_reject_rebinding_host_without_origin() {
         (Method::GET, "/json/protocol"),
         (Method::PUT, "/json/new?about:blank"),
         (Method::GET, activate.as_str()),
-        (Method::GET, close.as_str()),
+        (Method::PUT, close.as_str()),
     ] {
         let rebinding = router
             .clone()

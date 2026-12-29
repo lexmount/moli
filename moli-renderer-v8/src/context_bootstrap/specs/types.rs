@@ -31,6 +31,7 @@ pub(in crate::context_bootstrap) enum ConstructorKind {
     ClipboardEvent,
     ClipboardChangeEvent,
     ClipboardItem,
+    MediaMetadata,
     KeyboardEvent,
     InputEvent,
     WheelEvent,

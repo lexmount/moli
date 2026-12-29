@@ -95,66 +95,88 @@ fn character_data_string<'s>(
     }
 }
 
-fn nullable_node_string<'s>(
+#[derive(Clone, Copy)]
+enum NodeStringProperty {
+    NodeValue,
+    TextContent,
+}
+
+fn set_node_string<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    receiver: WebApiInstance<'s>,
     value: v8::Local<'s, v8::Value>,
-    member: &'static str,
-) -> Option<DomStringValue> {
-    if value.is_null_or_undefined() {
-        return Some(DomStringValue::default());
-    }
-    match webidl::convert::<webidl::DomString16>(
-        scope,
-        value,
-        webidl::Context::member("Node", member),
-    ) {
-        Ok(value) => Some(DomStringValue::from_utf16(&value.0)),
-        Err(error) => {
-            webidl::throw_error(scope, &error);
-            None
+    property: NodeStringProperty,
+) {
+    let member = match property {
+        NodeStringProperty::NodeValue => "nodeValue",
+        NodeStringProperty::TextContent => "textContent",
+    };
+    // Web IDL checked the receiver. Resolve its native node after conversion
+    // because toString can adopt the node into another document.
+    let units = if value.is_null_or_undefined() {
+        Vec::new()
+    } else {
+        match webidl::convert::<webidl::DomString16>(
+            scope,
+            value,
+            webidl::Context::member("Node", member),
+        ) {
+            Ok(value) => value.0,
+            Err(error) => {
+                webidl::throw_error(scope, &error);
+                return;
+            }
+        }
+    };
+    let Some(node) = NativeNodeReference::resolved_receiver(scope, receiver, member) else {
+        return;
+    };
+    match node {
+        NativeNodeReference::Attr(attr) => {
+            attr.set_value(scope, DomStringValue::from_utf16(&units))
+        }
+        NativeNodeReference::Tree { node, .. } => {
+            let runtime = unsafe { &*node.runtime_ptr };
+            let Some(native) = runtime.dom_host().node(node.handle) else {
+                return;
+            };
+            if let Some(data) = native.data_value() {
+                let removed_count = runtime
+                    .character_data_utf16_override(node.handle)
+                    .map_or_else(|| data.encode_utf16().count(), <[u16]>::len);
+                unsafe { &mut *node.runtime_ptr }.set_character_data_utf16_units_for_edit(
+                    scope,
+                    node.runtime_ptr,
+                    node.handle,
+                    &units,
+                );
+                context_bootstrap::live_ranges_character_data_reset(
+                    scope,
+                    node.handle,
+                    removed_count as u32,
+                    units.len() as u32,
+                );
+            } else if matches!(property, NodeStringProperty::TextContent)
+                && (native.is_element() || native.is_document_fragment())
+            {
+                set_text_content_in_reaction_scope(
+                    scope,
+                    node.runtime_ptr,
+                    node.handle,
+                    DomStringValue::from_utf16(&units),
+                );
+            }
         }
     }
 }
 
 pub(super) fn node_node_value_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    // Receiver validation is generated. Conversion precedes native resolution
-    // because toString can adopt the node into another document.
-    let Some(value) = nullable_node_string(scope, args.get(0), "nodeValue") else {
-        return;
-    };
-    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "nodeValue") else {
-        return;
-    };
-    match node {
-        NativeNodeReference::Attr(attr) => attr.set_value(scope, value),
-        NativeNodeReference::Tree { node, .. } => {
-            let runtime = unsafe { &mut *node.runtime_ptr };
-            let Some(removed_count) = runtime
-                .character_data_utf16_units(node.handle)
-                .map(|value| value.len() as u32)
-            else {
-                return;
-            };
-            let units = value.utf16_units();
-            let inserted_count = units.len() as u32;
-            runtime.set_character_data_utf16_units_for_edit(
-                scope,
-                node.runtime_ptr,
-                node.handle,
-                &units,
-            );
-            context_bootstrap::live_ranges_character_data_reset(
-                scope,
-                node.handle,
-                removed_count,
-                inserted_count,
-            );
-        }
-    }
+    set_node_string(scope, receiver, args.get(0), NodeStringProperty::NodeValue);
 }
 
 pub(super) fn node_is_connected_getter_function<'s>(
@@ -403,47 +425,14 @@ fn tree_text_content<'s>(
 
 pub(super) fn node_text_content_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(value) = nullable_node_string(scope, args.get(0), "textContent") else {
-        return;
-    };
-    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "textContent") else {
-        return;
-    };
-    match node {
-        NativeNodeReference::Attr(attr) => attr.set_value(scope, value),
-        NativeNodeReference::Tree { node, .. } => {
-            let runtime = unsafe { &*node.runtime_ptr };
-            let Some(native) = runtime.dom_host().node(node.handle) else {
-                return;
-            };
-            if native.is_document() || native.as_document_type().is_some() {
-                return;
-            }
-            let removed_count = runtime
-                .character_data_utf16_units(node.handle)
-                .map(|units| units.len() as u32);
-            let inserted_count = value.utf16_units().len() as u32;
-            if removed_count.is_some() {
-                unsafe { &mut *node.runtime_ptr }.set_character_data_utf16_units_for_edit(
-                    scope,
-                    node.runtime_ptr,
-                    node.handle,
-                    &value.utf16_units(),
-                );
-            } else {
-                set_text_content_in_reaction_scope(scope, node.runtime_ptr, node.handle, value);
-            }
-            if let Some(removed_count) = removed_count {
-                context_bootstrap::live_ranges_character_data_reset(
-                    scope,
-                    node.handle,
-                    removed_count,
-                    inserted_count,
-                );
-            }
-        }
-    }
+    set_node_string(
+        scope,
+        receiver,
+        args.get(0),
+        NodeStringProperty::TextContent,
+    );
 }

@@ -21,6 +21,7 @@ mod clipboard_storage;
 #[cfg(feature = "devtools")]
 mod compat_mouse_targets;
 mod console;
+mod crash_report;
 mod crypto_misc;
 mod crypto_subtle_aes;
 mod crypto_subtle_digest;
@@ -52,6 +53,7 @@ mod joint_history_child_pushes;
 mod legacy_event_init;
 mod media;
 mod media_devices;
+mod media_metadata;
 mod media_player_init;
 mod media_query_list_events;
 mod message_channel;

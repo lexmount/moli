@@ -425,7 +425,7 @@ fn lists<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let template = v8::ObjectTemplate::new(scope);
+    let template = moli_webapi_declare::web_api_object_template(scope, 1);
     template.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
             .getter(index)

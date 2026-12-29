@@ -45,14 +45,14 @@ struct Alternative<'a> {
 pub fn input_schema(
     dom: &DomHost,
     parameters: ParameterControls,
-    label_handles: impl Fn(NativeNodeId) -> Vec<NativeNodeId>,
+    mut label_handles: impl FnMut(NativeNodeId) -> Vec<NativeNodeId>,
     mut pattern_is_usable: impl FnMut(&str) -> bool,
 ) -> String {
     let mut properties = indexmap::IndexMap::new();
     let mut required = Vec::new();
     for (name, controls) in parameters {
         if let Some(property) =
-            parameter_schema(dom, &controls, &label_handles, &mut pattern_is_usable)
+            parameter_schema(dom, &controls, &mut label_handles, &mut pattern_is_usable)
         {
             if controls.iter().any(|control| {
                 dom.node(*control)
@@ -144,7 +144,7 @@ pub(crate) fn checkable_values(dom: &DomHost, controls: &[NativeNodeId]) -> Vec<
 fn parameter_schema(
     dom: &DomHost,
     controls: &[NativeNodeId],
-    label_handles: &impl Fn(NativeNodeId) -> Vec<NativeNodeId>,
+    label_handles: &mut impl FnMut(NativeNodeId) -> Vec<NativeNodeId>,
     pattern_is_usable: &mut impl FnMut(&str) -> bool,
 ) -> Option<OrderedObject<Box<RawValue>>> {
     let element = parameter_element(dom, controls)?;
@@ -345,7 +345,7 @@ fn temporal_format(element: &Element) -> String {
 fn label_text(
     dom: &DomHost,
     control: NativeNodeId,
-    label_handles: &impl Fn(NativeNodeId) -> Vec<NativeNodeId>,
+    label_handles: &mut impl FnMut(NativeNodeId) -> Vec<NativeNodeId>,
 ) -> String {
     label_handles(control)
         .into_iter()
@@ -382,7 +382,7 @@ fn label_text(
 fn description(
     dom: &DomHost,
     controls: &[NativeNodeId],
-    label_handles: &impl Fn(NativeNodeId) -> Vec<NativeNodeId>,
+    label_handles: &mut impl FnMut(NativeNodeId) -> Vec<NativeNodeId>,
 ) -> String {
     let element = dom
         .node(controls[0])

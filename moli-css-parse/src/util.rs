@@ -1,16 +1,6 @@
 use std::borrow::Cow;
 use style::properties::{NonCustomPropertyId, PropertyId};
 
-/// Map a CSSOM property spelling that the underlying property parser does not
-/// yet recognize. Keep custom properties and the caller's whitespace intact.
-pub fn cssom_property_name_for_stylo(property: &str) -> &str {
-    if property.eq_ignore_ascii_case("font-width") {
-        "font-stretch"
-    } else {
-        property
-    }
-}
-
 pub fn canonical_style_property_name(property: &str) -> String {
     canonical_name(property_spelling(property))
 }
@@ -68,13 +58,14 @@ fn style_map_spelling(property: &str) -> &str {
     } else if property.eq_ignore_ascii_case("-webkit-perspective") {
         "perspective"
     } else {
-        cssom_property_name_for_stylo(property)
+        property
     }
 }
 
 fn may_have_cssom_alias(name: &str) -> bool {
     // The mask family includes distinct legacy grammar and public names.
-    name == "color-adjust" || (name.starts_with("-webkit-") && !name.starts_with("-webkit-mask"))
+    matches!(name, "color-adjust" | "font-stretch")
+        || (name.starts_with("-webkit-") && !name.starts_with("-webkit-mask"))
 }
 
 fn canonical_name(name: String) -> String {

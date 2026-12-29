@@ -123,6 +123,20 @@ fn fixture_response(request: &IncomingRequest) -> (u16, String, String) {
                 .to_owned(),
         );
     }
+    if url.path() == "/sandbox-origin" {
+        let policy = match url.query() {
+            Some("same-origin") => {
+                "Content-Security-Policy: sandbox allow-scripts allow-same-origin"
+            }
+            Some("report") => "Content-Security-Policy-Report-Only: sandbox allow-scripts",
+            _ => "Content-Security-Policy: sandbox allow-scripts",
+        };
+        return (
+            200,
+            format!("Content-Type: text/html\r\n{policy}\r\n"),
+            "<!doctype html><title>Origin test</title>".to_owned(),
+        );
+    }
     if url.path() == "/sandboxed-preload" {
         return (
             200,
@@ -922,6 +936,51 @@ async fn srcdoc_subresources_share_committed_origin_and_track_mode_gate() -> Res
             .iter()
             .any(|request| request.path == "/subresource-origin/inherited/track-home")
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn top_level_csp_sandbox_applies_to_document_and_fetch_origins() -> Result<()> {
+    let server = SecurityServers::spawn().await?;
+    let browser = Browser::new(BrowserConfig::default())?;
+    for (mode, opaque) in [("opaque", true), ("same-origin", false), ("report", false)] {
+        server.requests.lock().clear();
+        let url = format!("{}/sandbox-origin?{mode}", server.origin);
+        let mut page = browser.fetch(&url).await?;
+        let result = page
+            .evaluate_runtime_expression_with_await_async(
+                r#"(async () => {
+                    const get = path => fetch(path).then(r => r.text(), e => e.name);
+                    return JSON.stringify([self.origin, location.origin, document.URL,
+                        await get('/xhr-origin/top-blocked'),
+                        await get('/xhr-origin/top-allowed')]);
+                })()"#,
+                true,
+            )
+            .await?;
+        let origin = if opaque { "null" } else { &server.origin };
+        let blocked = if opaque { "TypeError" } else { "ok" };
+        assert_eq!(
+            result["value"],
+            json!([origin, server.origin, url, blocked, "ok"]).to_string(),
+            "{mode}"
+        );
+        let requests = server.requests.lock();
+        let origins = requests
+            .iter()
+            .filter(|request| request.path.starts_with("/xhr-origin/"))
+            .map(|request| (request.path.as_str(), request.origin.as_deref()))
+            .collect::<Vec<_>>();
+        let expected = opaque.then_some("null");
+        assert_eq!(
+            origins,
+            [
+                ("/xhr-origin/top-blocked", expected),
+                ("/xhr-origin/top-allowed", expected)
+            ],
+            "{mode}"
+        );
+    }
     Ok(())
 }
 

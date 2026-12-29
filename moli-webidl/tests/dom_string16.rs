@@ -145,9 +145,20 @@ fn dom_string16_preserves_code_units_and_webidl_conversion_semantics() {
           const error = thrown(() => lossless(value));
           assert(error instanceof CalleeTypeError && !(error instanceof TypeError), 'callee realm conversion error');
         }
-        assert(utf8Boundary('\ud800x\udfff') === '\ufffdx\ufffd', 'existing Rust String boundary stays lossy');
-        assert(utf8Boundary('\ud800x\udfff', true) === '\ufffdx\ufffd', 'USVString applies scalar replacement');
-        assert(utf8Boundary('\ud83d\ude00') === '\ud83d\ude00', 'UTF-8 boundary preserves valid pairs');
+        for (const usv of [false, true]) {
+          for (const [input, expected] of [
+            ['', ''], ['color', 'color'], ['café\0', 'café\0'],
+            ['\ud83e\udd95', '🦕'], ['\ud800', '\ufffd'], ['\udc00', '\ufffd'],
+            ['a\ud800b\udc00', 'a\ufffdb\ufffd'], ['\ud800x\udfff', '\ufffdx\ufffd'],
+          ]) {
+            assert(utf8Boundary(input, usv) === expected, 'Rust string preserves scalar values');
+          }
+          let calls = 0;
+          const object = {toString() { ++calls; return 'a\ud800'; }};
+          assert(utf8Boundary(object, usv) === 'a\ufffd' && calls === 1, 'convert once');
+          assert(thrown(() => utf8Boundary({toString() {throw sentinel;}}, usv)) === sentinel, 'original exception');
+          assert(thrown(() => utf8Boundary(Symbol(), usv)) instanceof CalleeTypeError, 'symbol rejection');
+        }
         const same = (actual, expected) => actual.length === expected.length && actual.every((value, i) => value === expected[i]);
         for (const value of ['\ud800', '\udfff', '\ud800x\udfff', '\ud83d\ude00', '\0']) {
           assert(same(derivedLossless(value, value, value, value, value, value), Array(6).fill(value)), 'derived required/optional/variadic UTF-16');

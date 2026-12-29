@@ -58,7 +58,7 @@
     ['margin', '1px; color: red'], ['display', 'block inline grid'],
     ['--custom', ''], ['--custom', ' '], ['--custom', '/**/'],
     ['--custom', 'a;b'], ['--custom', '!important'], ['--custom', ')'],
-    ['width', 'var(ordinary)']
+    ['width', 'var({--x} extra)']
   ]) {
     throws(() => parse(property, text), TypeError, `${property}: ${text}`);
     throws(() => parseAll(property, text), TypeError, `parseAll ${property}: ${text}`);
@@ -130,6 +130,13 @@
   equal(ref.fallback[1].variable, '--B', 'nested reference');
   equal(ref.fallback[1].fallback, null, 'absent fallback');
   equal(String(parse('width', 'var(--a')), 'var(--a)', 'CSS EOF recovery');
+  const unresolved = parse('width', 'var(ordinary)');
+  equal(Object.getPrototypeOf(unresolved), CSSUnparsedValue.prototype, 'unresolved var() type');
+  equal(unresolved[0], 'var(ordinary)', 'unresolved var() name');
+  equal(parseAll('width', 'var(ordinary)').map(String).join('|'), 'var(ordinary)',
+        'parseAll preserves an unresolved var() name');
+  equal(String(parse('width', 'var(var(--name), {10px})')), 'var(var(--name), {10px})',
+        'nested var() name serialization');
 
   const other = document.getElementById('child').contentWindow;
   const foreignParse = other.CSSStyleValue.parse;
@@ -137,7 +144,17 @@
   equal(Object.getPrototypeOf(foreign), other.CSSUnparsedValue.prototype, 'callee realm return value');
   equal(Object.getPrototypeOf(foreign[0]), other.CSSVariableReferenceValue.prototype, 'callee realm reference');
   equal(Object.getPrototypeOf(foreign[0].fallback), other.CSSUnparsedValue.prototype, 'callee realm fallback');
-  equal(Object.getPrototypeOf(other.CSSStyleValue.parseAll('width', '1px')), other.Array.prototype, 'callee realm array');
+  const foreignDurations = other.CSSStyleValue.parseAll('transition-duration', '1s, 2ms');
+  equal(Object.getPrototypeOf(foreignDurations), other.Array.prototype, 'callee realm array');
+  equal(Object.getPrototypeOf(foreignDurations[1]), other.CSSUnitValue.prototype, 'callee realm list item');
+  const readUnit = Object.getOwnPropertyDescriptor(CSSUnitValue.prototype, 'unit').get;
+  equal(readUnit.call(foreignDurations[0]), 's', 'first cross-realm unit brand');
+  equal(readUnit.call(foreignDurations[1]), 'ms', 'second cross-realm unit brand');
+  const localDurations = parseAll('transition-duration', '1s, 2ms');
+  foreignDurations[0].value = 9;
+  equal(localDurations[0].value, 1, 'units are independent across realms');
+  equal(Object.getPrototypeOf(localDurations[0]), CSSUnitValue.prototype, 'return to caller realm');
+  equal(foreignParse('transition-duration', '1s').value, 1, 'fresh units in a revisited realm');
   throws(() => foreignParse('width', 'invalid'), other.TypeError, 'callee realm parse error');
   throws(() => foreignParse('width', Symbol()), other.TypeError, 'callee realm conversion error');
   equal(CSSStyleValue.prototype.toString.call(foreign), 'var(--cross, 1px)', 'cross-realm brand');

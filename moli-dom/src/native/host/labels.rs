@@ -33,19 +33,15 @@ impl DomHost {
             });
         }
 
-        // Resolve each candidate first, then visit its DOM children in tree order.
-        // A shadow host can still have labelable light DOM descendants.
-        let mut pending = self.child_ids_reversed(label).collect::<Vec<_>>();
-        while let Some(candidate) = pending.pop() {
-            if let Some(control) = resolve(candidate) {
-                return Some(LabelAssociation {
-                    control,
-                    reflected: control,
-                });
-            }
-            pending.extend(self.child_ids_reversed(candidate));
-        }
-        None
+        // Stop at the first labelable descendant without collecting siblings.
+        let control = self
+            .dom
+            .light_subtree_handles(label, false)
+            .find_map(resolve)?;
+        Some(LabelAssociation {
+            control,
+            reflected: control,
+        })
     }
 
     pub fn labels_for_control(

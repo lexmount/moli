@@ -902,6 +902,13 @@ pub(super) struct HtmlElementStandardPrototypeDeclaration {
     )]
     inert: (),
     #[webapi(
+        accessor_property = "focusGroupRow",
+        enumerable,
+        resolved_getter = global_attributes::focus_group_row_getter,
+        resolved_setter = global_attributes::focus_group_row_setter
+    )]
+    focus_group_row: (),
+    #[webapi(
         accessor_property = "accessKey",
         enumerable,
         getter = node_access_key_getter_function,

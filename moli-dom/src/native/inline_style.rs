@@ -1,6 +1,9 @@
 //! Node-owned CSSOM declarations and their specified-value serialization.
 
-use std::{fmt, sync::OnceLock};
+use std::{
+    fmt,
+    sync::{Arc, OnceLock},
+};
 
 use moli_css_parse::ensure_stylo_browser_compat_prefs;
 use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -18,16 +21,33 @@ pub struct CssInlineStyleDeclarationState {
 
 pub struct CssomStyleAttribute {
     state: RwLock<Option<Box<CssInlineStyleDeclarationState>>>,
-    text: OnceLock<Box<str>>,
-    cssom_authored: bool,
+    source: InlineStyleSource,
+}
+
+// The DOM text and the admitted declarations have independent lifetimes.
+// A rejected write keeps just the last accepted source, never a history chain.
+#[derive(Clone)]
+enum InlineStyleSource {
+    Attribute {
+        text: Box<str>,
+        admission: Admission,
+        previous: Option<Arc<CssomStyleAttribute>>,
+    },
+    Cssom(OnceLock<Box<str>>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Admission {
+    Pending,
+    Allowed,
+    Blocked,
 }
 
 impl CssomStyleAttribute {
     pub fn new(state: CssInlineStyleDeclarationState) -> Self {
         Self {
             state: RwLock::new(Some(Box::new(state))),
-            text: OnceLock::new(),
-            cssom_authored: true,
+            source: InlineStyleSource::Cssom(OnceLock::new()),
         }
     }
 
@@ -36,23 +56,112 @@ impl CssomStyleAttribute {
         text: String,
         cssom_authored: bool,
     ) -> Self {
+        let text = text.into_boxed_str();
         Self {
             state: RwLock::new(Some(Box::new(state))),
-            text: OnceLock::from(text.into_boxed_str()),
-            cssom_authored,
+            source: if cssom_authored {
+                InlineStyleSource::Cssom(OnceLock::from(text))
+            } else {
+                InlineStyleSource::Attribute {
+                    text,
+                    admission: Admission::Allowed,
+                    previous: None,
+                }
+            },
         }
     }
 
     pub fn is_cssom_authored(&self) -> bool {
-        self.cssom_authored
+        matches!(self.source, InlineStyleSource::Cssom(_))
     }
 
     pub(crate) fn from_attribute_text(text: String) -> Self {
         Self {
             state: RwLock::new(None),
-            text: OnceLock::from(text.into_boxed_str()),
-            cssom_authored: false,
+            source: InlineStyleSource::Attribute {
+                text: text.into_boxed_str(),
+                admission: Admission::Pending,
+                previous: None,
+            },
         }
+    }
+
+    pub(super) fn replacement(self: &Arc<Self>, text: String) -> Self {
+        let previous = match &self.source {
+            InlineStyleSource::Cssom(_)
+            | InlineStyleSource::Attribute {
+                admission: Admission::Allowed,
+                ..
+            } => Some(self.clone()),
+            InlineStyleSource::Attribute { previous, .. } => previous.clone(),
+        };
+        Self {
+            state: RwLock::new(None),
+            source: InlineStyleSource::Attribute {
+                text: text.into_boxed_str(),
+                admission: Admission::Pending,
+                previous,
+            },
+        }
+    }
+
+    pub(super) fn needs_admission(&self) -> bool {
+        matches!(
+            self.source,
+            InlineStyleSource::Attribute {
+                admission: Admission::Pending,
+                ..
+            }
+        )
+    }
+
+    pub(super) fn is_blocked(&self) -> bool {
+        matches!(
+            self.source,
+            InlineStyleSource::Attribute {
+                admission: Admission::Blocked,
+                ..
+            }
+        )
+    }
+
+    pub(super) fn effective(&self) -> Option<&Self> {
+        match &self.source {
+            InlineStyleSource::Attribute {
+                admission: Admission::Blocked,
+                previous,
+                ..
+            } => previous.as_deref(),
+            _ => Some(self),
+        }
+    }
+
+    pub(super) fn finish_admission(self: &mut Arc<Self>, allowed: bool) -> bool {
+        if !self.needs_admission() {
+            return false;
+        }
+        // Immutable DOM snapshots and cloned nodes may share this source.
+        if Arc::get_mut(self).is_none() {
+            *self = Arc::new(Self {
+                state: RwLock::new(None),
+                source: self.source.clone(),
+            });
+        }
+        let InlineStyleSource::Attribute {
+            admission,
+            previous,
+            ..
+        } = &mut Arc::get_mut(self).unwrap().source
+        else {
+            unreachable!()
+        };
+        *admission = if allowed {
+            *previous = None;
+            Admission::Allowed
+        } else {
+            Admission::Blocked
+        };
+        true
     }
 
     pub(super) fn read(&self) -> Option<MappedRwLockReadGuard<'_, CssInlineStyleDeclarationState>> {
@@ -135,17 +244,13 @@ impl CssomStyleAttribute {
         };
         ensure_stylo_browser_compat_prefs();
         let parser = style_context(&context.url_data, quirks_mode);
-        if self.cssom_authored {
+        if self.is_cssom_authored() {
             if state.parse_context.is_some() {
                 let block = std::mem::take(&mut state.block);
                 state.block = moli_css_parse::CssDeclarationBlock::new(block.into_inner());
             }
         } else {
-            let text = self
-                .text
-                .get()
-                .expect("the source text of a style attribute");
-            state.block = moli_css_parse::CssDeclarationBlock::parse(text, &parser);
+            state.block = moli_css_parse::CssDeclarationBlock::parse(self.serialized(), &parser);
         }
         state.parse_context = Some(context);
     }
@@ -158,14 +263,16 @@ impl CssomStyleAttribute {
         if !mutate(state) {
             return false;
         }
-        self.text.take();
-        self.cssom_authored = true;
+        self.source = InlineStyleSource::Cssom(OnceLock::new());
         true
     }
 
     /// Whether the serialized style text is already available.
     pub fn is_serialized(&self) -> bool {
-        self.text.get().is_some()
+        match &self.source {
+            InlineStyleSource::Attribute { .. } => true,
+            InlineStyleSource::Cssom(text) => text.get().is_some(),
+        }
     }
 }
 
@@ -178,7 +285,11 @@ impl fmt::Debug for CssomStyleAttribute {
 
 impl CssomStyleAttribute {
     pub(super) fn serialized(&self) -> &str {
-        self.text.get_or_init(|| {
+        let text = match &self.source {
+            InlineStyleSource::Attribute { text, .. } => return text,
+            InlineStyleSource::Cssom(text) => text,
+        };
+        text.get_or_init(|| {
             self.read()
                 .expect("CSSOM-authored style")
                 .css_text()
@@ -218,6 +329,34 @@ mod tests {
     use super::*;
     use moli_css_parse::{CssDeclarationBlock, CssSetResult, ParsedCssomProperty};
     use style::moli_declaration_block::with_detached_style_context;
+
+    #[test]
+    fn admission_is_local_to_the_written_source_and_retains_only_the_last_accepted_value() {
+        let mut style = Arc::new(CssomStyleAttribute::from_attribute_text("color:red".into()));
+        let mut snapshot = style.clone();
+        assert!(style.finish_admission(true));
+        assert!(snapshot.needs_admission());
+        assert!(snapshot.finish_admission(false));
+        assert!(snapshot.effective().is_none());
+        assert!(!style.finish_admission(false));
+        let accepted = Arc::downgrade(&style);
+
+        for text in ["color:green", "color:blue"] {
+            let previous = Arc::downgrade(&style);
+            style = Arc::new(style.replacement(text.into()));
+            assert!(style.finish_admission(false));
+            assert_eq!(style.serialized(), text);
+            assert_eq!(style.effective().unwrap().serialized(), "color:red");
+            if !previous.ptr_eq(&accepted) {
+                assert!(previous.upgrade().is_none());
+            }
+        }
+        style = Arc::new(style.replacement("color:purple".into()));
+        assert!(style.finish_admission(true));
+        assert_eq!(style.effective().unwrap().serialized(), "color:purple");
+        assert!(accepted.upgrade().is_none());
+        assert!(snapshot.effective().is_none());
+    }
 
     #[test]
     fn detached_reads_preserve_source_and_defer_document_parsing() {

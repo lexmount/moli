@@ -1537,7 +1537,7 @@ fn computed_style_map_preserves_whole_compound_lists_and_keyword_alternatives() 
   for (const [name,raw] of [['font-family','Foo'],['font-family','foo, bar, serif'],
       ['text-shadow','1px 2px red, 3px 4px blue'],['box-shadow','1px 2px, 2px 3px'],
       ['cursor','url("data:,a"), pointer'],['will-change','opacity, top'],
-      ['stroke-dasharray','10'],['stroke-dasharray','10, 20'],['will-change','opacity'],
+      ['stroke-dasharray','10, 20'],['will-change','opacity'],
       ['transition-property','opacity, color']]) {
     el.style.setProperty(name,raw);
     const values=map.getAll(name);
@@ -1550,6 +1550,14 @@ fn computed_style_map_preserves_whole_compound_lists_and_keyword_alternatives() 
     const value = map.get(name);
     if (!(value instanceof CSSKeywordValue) || value.value !== keyword) return 'keyword '+name;
   }
+  // CSS Typed OM stroke-dasharray.html requires a single SVG user
+  // coordinate to compute to a length. Lists above must stay whole.
+  el.style.setProperty('stroke-dasharray', '10');
+  const dash = map.getAll('stroke-dasharray');
+  if (dash.length !== 1 || !(dash[0] instanceof CSSUnitValue) ||
+      dash[0].unit !== 'px' || dash[0].value !== 10 ||
+      !map.get('stroke-dasharray').equals(dash[0]) ||
+      String(dash[0]) !== getComputedStyle(el).getPropertyValue('stroke-dasharray')) return 'single dash';
   el.style.backgroundImage='none, none';
   if (map.getAll('background-image').length!==2) return 'layers';
   return 'ok';
@@ -1611,6 +1619,46 @@ fn computed_style_map_keeps_returned_unit_values_as_snapshots() {
         )
         .expect("distinguish live style maps from returned unit values");
     assert_eq!(result, "true|24|px|30|px|30px");
+}
+
+#[test]
+fn text_highlights_keep_distinct_live_styles_and_match_inactive_search_results() {
+    let mut vm = new_storage_test_vm("https://text-highlights.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = document.createElement('style');
+  sheet.textContent = `
+    #text::target-text { color: blue; }
+    #text::search-text { color: lime; background-color: black; }
+    #text::search-text:not(:current) { background-color: green; }
+    #text::search-text:current { background-color: red; }
+    #text::search-text:not(:current, :not(:current)) { color: red; }
+  `;
+  const target = document.createElement('div');
+  target.id = 'text';
+  target.textContent = 'Find me';
+  const html = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || html.appendChild(document.createElement('body'));
+  body.append(sheet, target);
+  const fragment = getComputedStyle(target, '::target-text');
+  const search = getComputedStyle(target, '::search-text');
+  const result = [fragment.color, search.color, search.backgroundColor];
+  sheet.sheet.cssRules[0].style.color = 'purple';
+  sheet.sheet.cssRules[2].style.backgroundColor = 'yellow';
+  result.push(fragment.color, search.color, search.backgroundColor);
+  return result.join('|');
+})()
+"#,
+        )
+        .expect("computed text highlights should update after rule changes");
+
+    assert_eq!(
+        result,
+        "rgb(0, 0, 255)|rgb(0, 255, 0)|rgb(0, 128, 0)|rgb(128, 0, 128)|rgb(0, 255, 0)|rgb(255, 255, 0)"
+    );
 }
 
 #[test]

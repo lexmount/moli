@@ -113,7 +113,7 @@ pub struct LayoutUsedSize {
     pub block_size: f32,
 }
 
-/// Physical insets of a positioned margin box in unzoomed CSS pixels.
+/// Physical distances between corresponding box edges in unzoomed CSS pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayoutUsedInsets {
     pub left: f32,
@@ -164,6 +164,15 @@ pub struct LayoutRect {
 }
 
 impl LayoutRect {
+    /// Swap axes for operations along a vertical inline axis. Its own inverse.
+    pub(crate) fn inline_axes(self, vertical: bool) -> Self {
+        if vertical {
+            Self::new(self.y, self.x, self.height, self.width)
+        } else {
+            self
+        }
+    }
+
     pub const ZERO: Self = Self::new(0.0, 0.0, 0.0, 0.0);
 
     pub const fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
@@ -593,6 +602,7 @@ pub enum LayoutFragmentKind {
         line_index: usize,
         source_utf16_range: Range<usize>,
         rtl: bool,
+        vertical: bool,
     },
 }
 

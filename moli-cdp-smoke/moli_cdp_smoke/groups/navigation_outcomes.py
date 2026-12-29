@@ -9,11 +9,13 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable
+from urllib.parse import urlencode
 
 from ..config import is_moli_browser
 from ..diagnostics import new_cdp_session
 from ..assertions import SmokeError, assert_equal, record_contract, wait_until
 from ..helpers import attach_cdp_event_collector
+from ..navigation import navigate_cdp
 from ..state import SmokeState
 
 
@@ -81,6 +83,11 @@ async def run_navigation_outcomes_group(state: SmokeState) -> None:
 
 def _contracts() -> tuple[NavigationOutcomeContract, ...]:
     return (
+        NavigationOutcomeContract(
+            "navigate_redirect_to_http_404",
+            "A redirect chain ending in a 404 commits only the final URL. Network reports the HTTP status on the same Document request.",
+            _redirect_to_http_404,
+        ),
         NavigationOutcomeContract(
             "navigate_attachment_retains_active_document",
             "A text attachment reports isDownload with response metadata and leaves the active Document and realm untouched.",
@@ -244,6 +251,45 @@ async def _new_probe(state: SmokeState) -> AsyncIterator[NavigationProbe]:
             await cdp.detach()
         with suppress(Exception):
             await page.close()
+
+
+async def _redirect_to_http_404(state: SmokeState) -> dict[str, Any]:
+    def redirect_to(destination: str) -> str:
+        return f"{state.fixture}/fetch-headers/redirect?" + urlencode({"to": destination})
+
+    async with _new_probe(state) as probe:
+        final = f"{state.fixture}/missing-navigation-document"
+        middle = redirect_to(final)
+        start = redirect_to(middle)
+        result = await navigate_cdp(probe.cdp, start)
+        assert_equal("errorText" in result, False, "HTTP 404 has no navigation error")
+        assert_equal("mainResponseStatus" in result, False, "HTTP status belongs to Network")
+        response = await _wait_for_document_response(probe, final)
+        _assert_response(response, status=404, mime="text/plain", url=final)
+        request_id = _required_string(response["params"], "requestId")
+        requests = _document_request_events(probe.events)
+        assert_equal([_request_url(event) for event in requests], [start, middle, final],
+                     "Document redirect chain")
+        assert_equal([event["params"]["requestId"] for event in requests], [request_id] * 3,
+                     "Document request identity through redirects")
+        hops = [event["params"]["redirectResponse"] for event in requests[1:]]
+        assert_equal([(hop["url"], hop["status"]) for hop in hops],
+                     [(start, 302), (middle, 302)], "previous response at each redirect")
+        commits = [event["params"]["frame"] for event in probe.events
+                   if event["method"] == "Page.frameNavigated"
+                   and event["params"]["frame"]["id"] == result["frameId"]]
+        assert_equal([(frame["url"], frame["loaderId"]) for frame in commits],
+                     [(final, result["loaderId"])], "single final main-frame commit")
+        assert_equal(response["params"]["loaderId"], result["loaderId"], "final response loader")
+        terminals = [event["method"] for event in probe.events
+                     if event["method"] in ("Network.loadingFinished", "Network.loadingFailed")
+                     and event["params"]["requestId"] == request_id]
+        assert_equal(terminals, ["Network.loadingFinished"], "HTTP error completed normally")
+        return {
+            "statuses": [hop["status"] for hop in hops] + [response["params"]["response"]["status"]],
+            "commits": len(commits),
+            "terminals": terminals,
+        }
 
 
 async def _text_attachment(state: SmokeState) -> dict[str, Any]:

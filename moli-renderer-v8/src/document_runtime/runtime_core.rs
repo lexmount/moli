@@ -150,8 +150,7 @@ impl DocumentRuntime {
             author_styles_disabled: false,
             bypass_content_security_policy: false,
             policy_container: DocumentPolicyContainer::default(),
-            delivered_meta_content_security_policies: Arc::default(),
-            processed_meta_content_security_policy_handles: RefCell::new(HashSet::new()),
+            meta_csp_processing: RefCell::default(),
             resource_loader_binding: None,
             script_context_stack: Vec::new(),
             root_document_parser: None,
@@ -175,6 +174,7 @@ impl DocumentRuntime {
             pending_runtime_binding_calls: Vec::new(),
             pending_inspector_issues: Vec::new(),
             quirks_mode_issue_reported: false,
+            child_document_modulator_store: Default::default(),
             script_lifecycle: DocumentScriptLifecycle::with_scheduler(
                 page_task_tx
                     .map(HostScriptScheduler::with_page_task_injection)
@@ -284,8 +284,7 @@ impl DocumentRuntime {
             author_styles_disabled: _,
             bypass_content_security_policy: _,
             policy_container: _,
-            delivered_meta_content_security_policies: _,
-            processed_meta_content_security_policy_handles: _,
+            meta_csp_processing: _,
             resource_loader_binding: _,
             script_context_stack: _,
             root_document_parser: _,
@@ -306,6 +305,7 @@ impl DocumentRuntime {
                 pending_runtime_binding_calls: _,
             pending_inspector_issues: _,
             quirks_mode_issue_reported: _,
+            child_document_modulator_store: _,
             script_lifecycle: _,
             parser_script_start_positions: _,
             timeouts: _,

@@ -81,3 +81,32 @@ fn svg_number_list_native_receivers_reject_forgery_before_conversion_in_the_call
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn removed_svg_text_rotation_numbers_stay_detached_after_regrowth() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-rotate-retired-item.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ns = 'http://www.w3.org/2000/svg';
+  const doc = document.implementation.createDocument(ns, 'svg');
+  const text = doc.createElementNS(ns, 'text');
+  doc.documentElement.append(text);
+  text.setAttribute('rotate', '10 20');
+  const list = text.rotate.baseVal;
+  const old = list.getItem(0);
+  text.removeAttribute('rotate');
+  text.setAttribute('rotate', '30 40');
+  const current = list.getItem(0);
+  old.value = 50;
+  return [old !== current, old.value, current.value, text.getAttribute('rotate')].join('|');
+})()
+"#,
+        )
+        .expect("detach old rotation numbers after removing and restoring the SVG text attribute");
+    assert_eq!(result, "true|50|30|30 40");
+}

@@ -2447,6 +2447,35 @@ pub(in crate::native_bridge) fn node_focus_group_setter_function<'s>(
     rv.set_undefined();
 }
 
+pub(super) fn focus_group_row_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    boolean_attribute_property_getter_from_object_or_detached(
+        scope,
+        instance.target(),
+        "focusgrouprow",
+        rv,
+    );
+}
+
+pub(super) fn focus_group_row_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    set_boolean_attribute_property_on_object_or_detached(
+        scope,
+        instance.target(),
+        "focusgrouprow",
+        args.get(0),
+    );
+    rv.set_undefined();
+}
+
 pub(in crate::native_bridge) fn node_focus_group_start_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,

@@ -9,10 +9,10 @@ pub(in crate::native_bridge) const STATIC_COLLECTION_LENGTH_SLOT: &str =
     "__lmStaticCollectionLength";
 // Only live collections set this field. Snapshots leave it undefined.
 pub(super) const LIVE_COLLECTION_ID_INTERNAL_FIELD: usize = 1;
-const STATIC_COLLECTION_LENGTH_INTERNAL_FIELD: usize = 2;
+const STATIC_COLLECTION_LENGTH_INTERNAL_FIELD: usize = 3;
 // Only the indexed static template has this field. Its immutable length
 // distinguishes no payload, one node index, and a registered slice ID.
-pub(super) const STATIC_NODE_LIST_PAYLOAD_FIELD: usize = 3;
+pub(super) const STATIC_NODE_LIST_PAYLOAD_FIELD: usize = 4;
 const STATIC_HANDLE_NODE_LIST_EAGER_LIMIT: usize = 1_000;
 
 #[derive(WebApiFunctionTemplate)]
@@ -178,13 +178,12 @@ pub(in crate::native_bridge) fn build_node_list_from_handles<'s>(
             .iter()
             .copied()
             .map(|handle| {
-                let value = wrapped_handle_value(scope, runtime_ptr, handle).unwrap_or_else(|| {
+                wrapped_handle_value(scope, runtime_ptr, handle).unwrap_or_else(|| {
                     panic!("failed to materialize static NodeList handle `{handle:?}`")
-                });
-                v8::Global::new(scope, value)
+                })
             })
             .collect::<Vec<_>>();
-        return build_collection_wrapper(scope, runtime_ptr, &values, CollectionKind::NodeList);
+        return build_static_collection(scope, runtime_ptr, values, CollectionKind::NodeList);
     }
     build_static_handle_node_list_wrapper(scope, runtime_ptr, Some(&handles.into()))
 }
@@ -259,6 +258,21 @@ pub(in crate::native_bridge) fn build_collection_wrapper<'s>(
     items: &[v8::Global<v8::Value>],
     kind: CollectionKind,
 ) -> v8::Local<'s, v8::Object> {
+    let items: Vec<_> = items
+        .iter()
+        .map(|item| v8::Local::new(scope, item))
+        .collect();
+    build_static_collection(scope, runtime_ptr, items, kind)
+}
+
+// The snapshot and indexed properties take ownership in this handle scope.
+// DOM queries can materialize directly into locals without temporary GC roots.
+fn build_static_collection<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    items: Vec<v8::Local<'s, v8::Value>>,
+    kind: CollectionKind,
+) -> v8::Local<'s, v8::Object> {
     let template = {
         let host = unsafe { &mut *runtime_ptr };
         host.native_bridge_mut().collection_wrapper_template()
@@ -268,7 +282,10 @@ pub(in crate::native_bridge) fn build_collection_wrapper<'s>(
         .expect("failed to instantiate static collection wrapper");
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
     assert!(
-        wrapper.set_internal_field(0, runtime_external.into()),
+        wrapper.set_internal_field(
+            crate::native_bridge::WRAPPER_HOST_FIELD,
+            runtime_external.into()
+        ),
         "static collection wrapper must expose its runtime field"
     );
     set_collection_prototype(scope, wrapper, kind);
@@ -281,10 +298,6 @@ pub(in crate::native_bridge) fn build_collection_wrapper<'s>(
         ),
         "static collection wrapper must expose its length field"
     );
-    let items: Vec<_> = items
-        .iter()
-        .map(|item| v8::Local::new(scope, item))
-        .collect();
     store_collection_snapshot(scope, wrapper, &items);
     for (index, item) in items.into_iter().enumerate() {
         assert!(
@@ -333,7 +346,10 @@ pub(crate) fn build_static_handle_node_list_wrapper<'s>(
         }
     };
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
-    assert!(wrapper.set_internal_field(0, runtime_external.into()));
+    assert!(wrapper.set_internal_field(
+        crate::native_bridge::WRAPPER_HOST_FIELD,
+        runtime_external.into()
+    ));
     assert!(wrapper.set_internal_field(
         STATIC_COLLECTION_LENGTH_INTERNAL_FIELD,
         v8::Number::new(scope, length as f64).into(),
@@ -368,16 +384,16 @@ pub(in crate::native_bridge) fn build_live_collection_wrapper<'s>(
     runtime_ptr: *mut PageScriptHost,
     descriptor: LiveCollectionDescriptor,
 ) -> v8::Local<'s, v8::Object> {
-    if let Some(wrapper) = unsafe { &mut *runtime_ptr }
-        .native_bridge_mut()
-        .cached_live_collection_wrapper(scope, &descriptor)
-    {
+    let kind = descriptor.collection_kind;
+    let bridge = unsafe { &mut *runtime_ptr }.native_bridge_mut();
+    let collection_id = bridge.register_live_collection(descriptor);
+    if let Some(wrapper) = bridge.cached_live_collection_wrapper(scope, collection_id) {
         return wrapper;
     }
-    let wrapper = new_live_collection_wrapper(scope, runtime_ptr, descriptor.clone());
+    let wrapper = instantiate_live_collection_wrapper(scope, runtime_ptr, collection_id, kind);
     unsafe { &mut *runtime_ptr }
         .native_bridge_mut()
-        .cache_live_collection_wrapper(scope, descriptor, wrapper);
+        .cache_live_collection_wrapper(scope, collection_id, wrapper);
     wrapper
 }
 
@@ -417,7 +433,10 @@ fn instantiate_live_collection_wrapper<'s>(
     .expect("failed to instantiate live collection wrapper");
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
     assert!(
-        wrapper.set_internal_field(0, runtime_external.into()),
+        wrapper.set_internal_field(
+            crate::native_bridge::WRAPPER_HOST_FIELD,
+            runtime_external.into()
+        ),
         "live collection wrapper must expose its runtime field"
     );
     assert!(
