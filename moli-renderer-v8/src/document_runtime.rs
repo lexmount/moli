@@ -711,6 +711,15 @@ impl Default for DocumentSandboxPolicy {
 }
 
 impl DocumentSandboxPolicy {
+    pub(crate) fn document_origin(self, url: &Url, inherited: Option<&str>) -> String {
+        if self.forces_opaque_origin {
+            return "null".to_owned();
+        }
+        inherited
+            .map(str::to_owned)
+            .unwrap_or_else(|| moli_url::origin_ascii_serialization(url))
+    }
+
     pub(crate) fn from_response_content_security_policies(
         policies: &[ContentSecurityPolicy],
     ) -> Self {

@@ -844,11 +844,10 @@ impl PageScriptHost {
             .expect("document.open() requires its exact source resource authority");
         let document_url = self.document_url().clone();
         let base_url = self.document_base_url_for_handle(self.document_handle());
-        let context = crate::network::context::DocumentFetchContext::new(
+        let context = current.fetch_context().for_document_open(
             crate::native_bridge::WindowDocumentOwner::Frame(transition.current_owner()),
-            document_url.clone(),
+            document_url,
             base_url,
-            moli_url::origin_ascii_serialization(&document_url),
         );
         self.replace_document_resource_loader_for_document_open(
             retired_owner,
