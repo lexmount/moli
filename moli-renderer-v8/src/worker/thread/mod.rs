@@ -1475,7 +1475,8 @@ pub(crate) fn spawn_worker_with_options(options: WorkerSpawnOptions) -> WorkerHa
             let mut runtime_builder = tokio::runtime::Builder::new_current_thread();
             runtime_builder
                 .max_blocking_threads(crate::tokio_blocking_budget::tokio_blocking_thread_budget())
-                .enable_all();
+                // As on the page thread, network I/O is owned by libcurl.
+                .enable_time();
             let runtime = runtime_builder
                 .build_local(tokio::runtime::LocalOptions::default())
                 .expect("failed to build worker runtime");
