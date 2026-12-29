@@ -23,7 +23,7 @@ use peniko::color::{ColorSpaceTag, HueDirection};
 use peniko::kurbo::{Affine, Join, Shape, Stroke};
 use peniko::{Color, Extend, Fill, Gradient, InterpolationAlphaSpace};
 
-pub(super) fn paint_stroke(scene: &mut impl PaintScene, stroke: &PaintStroke, scale: f64) {
+pub(crate) fn paint_stroke(scene: &mut impl PaintScene, stroke: &PaintStroke, scale: f64) {
     let width = f64::from(finite_nonnegative(stroke.width));
     if width <= 0.0 || stroke.color.alpha <= 0.0 {
         return;

@@ -21,7 +21,8 @@ use crate::geometry::{device_transform, finite_or_zero, to_backend_shape};
 use crate::raster::{RasterPaintResources, paint_box_shadow, paint_svg_image};
 use anyrender::PaintScene;
 use border::paint_border;
-use brush::{paint_fill, paint_stroke};
+use brush::paint_fill;
+pub(crate) use brush::paint_stroke;
 #[cfg(test)]
 pub(crate) use effects::FORCE_SOFTWARE;
 pub(crate) use effects::{backdrop_filter, backend_filter, color_matrix};
