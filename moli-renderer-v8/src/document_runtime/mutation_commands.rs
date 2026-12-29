@@ -334,7 +334,16 @@ impl DocumentRuntime {
                     )
             })
             .collect::<Vec<_>>();
+        // Updating a windowless style processes the empty sheet between
+        // removal and insertion, even though textContent emits one mutation.
+        let removes_style_text = !value.is_empty()
+            && !disconnected_lifecycle_roots.is_empty()
+            && !self.dom_host.is_connected(handle)
+            && self.dom_host.is_inline_style_sheet_owner(handle);
         let effects = self.dom_host.set_text_content_effects(handle, value);
+        if removes_style_text && effects.did_change() {
+            self.queue_windowless_style_event(unsafe { &*host_ptr }, handle, true);
+        }
         if effects.did_change()
             && let Some(units) = unpaired_units
             && let Some(text) = self.dom_host.child_handles(handle).next()
@@ -2096,6 +2105,12 @@ impl DocumentRuntime {
             unsafe { &mut *host_ptr }.settle_revoked_stylesheet_loads(canceled_load_event_bindings);
         for prepared_owner_change in prepared_owner_changes {
             let owner = prepared_owner_change.owner();
+            if !self.dom_host.is_connected(owner)
+                && self.dom_host.is_inline_style_sheet_owner(owner)
+            {
+                self.queue_windowless_style_event(unsafe { &*host_ptr }, owner, false);
+                continue;
+            }
             if let Some(input) =
                 unsafe { &*host_ptr }.child_parser_stylesheet_input_after_mutation(owner)
             {
