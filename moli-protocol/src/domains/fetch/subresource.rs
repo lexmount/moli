@@ -8,7 +8,8 @@ use super::helpers::{
     fetch_pause_network_request, pending_subresource_response_stage_request_paused_event,
 };
 use crate::automation::{
-    AutomationEvent, DevToolsNetworkInterceptId, DevToolsNetworkResourceType, NetworkRequestEvent,
+    AutomationEvent, DevToolsNetworkInterceptId, DevToolsNetworkResourceType, NetworkRequestBody,
+    NetworkRequestEvent,
 };
 use crate::conn::{
     BackgroundProtocolEvent, CdpConnection, CommandOwnerScope, DEFAULT_LOADER_ID,
@@ -559,6 +560,9 @@ fn subresource_request_paused_event(
     blocked_intercepts: Vec<DevToolsNetworkInterceptId>,
 ) -> BackgroundProtocolEvent {
     let event_payload = payload;
+    let request = pending
+        .request_stage_pause_state()
+        .map(|stage| &stage.request);
     let network_event = NetworkRequestEvent {
         document_url: Some(pending.document_url.as_str().to_owned()),
         method: event_payload
@@ -566,13 +570,13 @@ fn subresource_request_paused_event(
             .and_then(Value::as_str)
             .map(str::to_owned),
         request_headers: request_headers_from_fetch_payload(&event_payload),
-        request_body: event_payload
-            .pointer("/request/postData")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        load_metadata: pending
-            .request_stage_pause_state()
-            .and_then(|stage| stage.request.load_metadata),
+        request_body: NetworkRequestBody::from_parts(
+            event_payload
+                .pointer("/request/postData")
+                .and_then(Value::as_str),
+            request.and_then(|request| request.body_bytes.as_ref()),
+        ),
+        load_metadata: request.and_then(|request| request.load_metadata),
         blocked_intercepts,
         ..fetch_pause_network_request(
             &pending.frame_id,

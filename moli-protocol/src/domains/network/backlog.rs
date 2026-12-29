@@ -3,7 +3,9 @@ use moli_core::page::{
     SubresourceResponseBody,
 };
 
-use crate::automation::{DevToolsNetworkInterceptId, DevToolsNetworkResourceType};
+use crate::automation::{
+    DevToolsNetworkInterceptId, DevToolsNetworkResourceType, NetworkRequestBody,
+};
 use crate::conn::{
     BackgroundProtocolEvent, CdpConnection, CommandOwnerScope, FetchRequestStage,
     monotonic_timestamp_seconds,
@@ -112,7 +114,7 @@ fn emit_subresource_redirect_events(
                     document_url,
                     &redirect.to_url,
                     &request.method,
-                    body.as_deref(),
+                    NetworkRequestBody::from_parts(body.as_deref(), request.body.as_ref()),
                     &request.headers,
                     resource_type,
                     request.load_metadata,
@@ -330,7 +332,10 @@ fn emit_complete_subresource_network_delivery_record(
                 record_document_url,
                 &request.url,
                 &request.method,
-                request.body.as_deref(),
+                NetworkRequestBody::from_parts(
+                    request.body.as_deref(),
+                    request.body_bytes.as_ref(),
+                ),
                 &request_headers,
                 resource_type,
                 request.load_metadata,
@@ -514,7 +519,10 @@ fn emit_staged_subresource_request_started(
                 request.document_url(),
                 request.url(),
                 request.method(),
-                request.request_body(),
+                NetworkRequestBody::from_parts(
+                    request.request_body(),
+                    request.request_body_bytes(),
+                ),
                 &request_headers,
                 resource_type,
                 request.load_metadata(),

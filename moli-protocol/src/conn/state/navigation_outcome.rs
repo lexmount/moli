@@ -428,6 +428,13 @@ impl NavigationDispatchState {
             .or_else(|| self.request_body.clone().map(bytes::Bytes::from))
     }
 
+    pub(crate) fn protocol_request_body(&self) -> Option<crate::automation::NetworkRequestBody> {
+        crate::automation::NetworkRequestBody::from_parts(
+            self.request_body.as_deref(),
+            self.request_body_bytes.as_ref(),
+        )
+    }
+
     pub(crate) fn set_request_body_bytes(&mut self, body: bytes::Bytes) {
         self.request_body = Some(String::from_utf8_lossy(&body).into_owned());
         self.request_body_bytes = Some(body);

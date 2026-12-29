@@ -368,7 +368,7 @@ impl ControlledResourceLoad {
             method: self.request.method.clone(),
             headers: self.request.request_headers.clone(),
             body: self.info.request_body.clone(),
-            body_bytes: None,
+            body_bytes: self.info.request_body_bytes.clone(),
             load_metadata: Some(self.request.load_metadata()),
             cookie_report: head.request_cookie_report.clone(),
         }

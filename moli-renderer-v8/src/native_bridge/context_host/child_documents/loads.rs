@@ -1463,6 +1463,7 @@ impl ChildDocumentFetch {
             self.response_body.take(),
             resource_timing_status,
             initial_request.body_text().map(|body| body.into_owned()),
+            initial_request.body.clone(),
             network_response_extra_info,
         )
         .map(Some)
@@ -1589,6 +1590,7 @@ fn child_document_load_outcome_from_response(
     download_body: Option<crate::network::ResourceInterceptionBody>,
     resource_timing_status: Option<u16>,
     request_body: Option<String>,
+    request_body_bytes: Option<bytes::Bytes>,
     network_response_extra_info: Option<moli_fetch::NetworkResponseExtraInfo>,
 ) -> Result<ChildDocumentLoadOutcome, String> {
     let bytes = body
@@ -1606,6 +1608,7 @@ fn child_document_load_outcome_from_response(
         from_cache: head.from_cache,
         cache_state: head.cache_state,
         request_body,
+        request_body_bytes,
         redirect_chain: head.redirect_chain.clone(),
         network_response_extra_info: network_response_extra_info.map(Box::new),
         network_metadata: head.network_metadata.clone(),
@@ -1878,6 +1881,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .expect("child document response should load");
         let ChildDocumentLoadOutcome::Loaded(document) = outcome else {
@@ -1999,6 +2003,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap();
             assert_eq!(
@@ -2043,6 +2048,7 @@ mod tests {
                     target_allows: true,
                     bypass_response_csp: false,
                 },
+                None,
                 None,
                 None,
                 None,

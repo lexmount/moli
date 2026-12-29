@@ -26,6 +26,11 @@ impl ChildFrameDocumentNetworkSnapshot {
             )
             .saturating_add(self.request_body.as_deref().map_or(0, string_charge))
             .saturating_add(
+                self.request_body_bytes
+                    .as_ref()
+                    .map_or(0, bytes::Bytes::len),
+            )
+            .saturating_add(
                 self.redirect_chain
                     .iter()
                     .map(redirect_charge)

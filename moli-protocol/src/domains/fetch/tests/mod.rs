@@ -103,7 +103,7 @@ fn network_request_announced_before_fetch_pause(
     if let Some(expected_network_type) = expected_network_type {
         assert_eq!(request["params"]["type"], json!(expected_network_type));
     }
-    for field in ["url", "method", "postData"] {
+    for field in ["url", "method", "postData", "postDataEntries"] {
         if let Some(expected) = paused["params"]["request"].get(field) {
             assert_eq!(
                 request["params"]["request"].get(field),
