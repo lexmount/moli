@@ -1098,8 +1098,8 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'s, '_>,
         handle: DomHandle,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        if let Some(work) = self.refresh_child_browsing_context(scope, handle) {
-            self.push_child_document_script_ready_input(work);
+        if !self.child_browsing_contexts.contains_key(&handle) {
+            return None;
         }
         let child_frame_count = self.child_browsing_context_child_frame_count(handle);
         if let Some(proxy) = self
@@ -1115,10 +1115,6 @@ impl PageScriptHost {
             install_cross_origin_window_named_slots(scope, proxy, &named_indices)?;
             return Some(proxy);
         }
-        if !self.child_browsing_contexts.contains_key(&handle) {
-            return None;
-        }
-
         let frame_id = self.frame_owner_frame_id_for_child_handle(handle)?;
         let (proxy, facade_context) = self.bridge.bindings.instantiate_window_proxy_shell(scope);
         let global = scope.get_current_context().global(scope);
@@ -1190,10 +1186,12 @@ impl PageScriptHost {
         Option<v8::Local<'s, v8::Object>>,
         Vec<FrameDocumentClassicScriptSchedulerWork>,
     ) {
-        let mut ready_work = self
-            .refresh_child_browsing_context(scope, handle)
-            .into_iter()
-            .collect::<Vec<_>>();
+        // Insertion and parser lifecycle create the child navigable before
+        // Window reads can materialize its execution realm.
+        if !self.child_browsing_contexts.contains_key(&handle) {
+            return (None, Vec::new());
+        }
+        let mut ready_work = Vec::new();
         if self.child_window_proxy_records.has_live_window(handle) {
             if self.child_default_execution_context_id(handle).is_none()
                 && let Err(error) = self.ensure_prebootstrapped_child_default_context(scope, handle)
@@ -1215,10 +1213,6 @@ impl PageScriptHost {
             bind_materialized_child_window_indexed_db_factory(scope, wrapper, handle);
             return (Some(wrapper), ready_work);
         }
-        if !self.child_browsing_contexts.contains_key(&handle) {
-            return (None, ready_work);
-        }
-
         if let Err(error) = self.ensure_prebootstrapped_child_default_context(scope, handle) {
             tracing::warn!(
                 %error,
@@ -1335,7 +1329,9 @@ impl PageScriptHost {
             .filter(|top| !is_cross_origin_window_proxy(scope, *top))
             .unwrap_or_else(|| self.child_browsing_context_root_window(scope, handle, global));
         let popup_owner = self.child_browsing_context_popup_owner_window_for_realm(scope, handle);
-        let top = popup_owner.unwrap_or(root);
+        let top = self
+            .child_browsing_context_popup_root_window_for_realm(scope, handle)
+            .unwrap_or(root);
         let parent = popup_owner
             .or(stable_parent)
             .or(existing_parent)
@@ -1373,6 +1369,10 @@ impl PageScriptHost {
         handle: DomHandle,
         global: v8::Local<'s, v8::Object>,
     ) -> (v8::Local<'s, v8::Object>, v8::Local<'s, v8::Object>) {
+        if let Some(top) = self.child_browsing_context_popup_root_window_for_realm(scope, handle) {
+            let parent = self.child_browsing_context_parent_window(scope, handle, top);
+            return (parent, top);
+        }
         let Some(window) = self.existing_child_browsing_context_window_wrapper(scope, handle)
         else {
             let top = self
@@ -1385,12 +1385,6 @@ impl PageScriptHost {
                 .unwrap_or_else(|| self.child_browsing_context_parent_window(scope, handle, top));
             return (parent, top);
         };
-
-        if let Some(popup_owner) =
-            self.child_browsing_context_popup_owner_window_for_realm(scope, handle)
-        {
-            return (popup_owner, popup_owner);
-        }
 
         let top = self
             .child_window_proxy_records
@@ -1415,8 +1409,7 @@ impl PageScriptHost {
         handle: DomHandle,
         fallback: v8::Local<'s, v8::Object>,
     ) -> v8::Local<'s, v8::Object> {
-        if let Some(window) =
-            self.child_browsing_context_popup_owner_window_for_realm(scope, handle)
+        if let Some(window) = self.child_browsing_context_popup_root_window_for_realm(scope, handle)
         {
             return window;
         }
@@ -1443,6 +1436,30 @@ impl PageScriptHost {
         handle: DomHandle,
     ) -> Option<v8::Local<'s, v8::Object>> {
         let popup_id = self.child_browsing_context_popup_owner_id(handle)?;
+        self.popup_window_for_child_realm(scope, handle, popup_id)
+    }
+
+    fn child_browsing_context_popup_root_window_for_realm<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        handle: DomHandle,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        // The root can be a popup even when the immediate parent is a child
+        // frame. Project it for the accessing child, not for its parent.
+        let super::super::OwnerDispatchScope::LightweightPopup(popup_id) =
+            self.child_browsing_context_root_scope(handle)?
+        else {
+            return None;
+        };
+        self.popup_window_for_child_realm(scope, handle, popup_id)
+    }
+
+    fn popup_window_for_child_realm<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        handle: DomHandle,
+        popup_id: u64,
+    ) -> Option<v8::Local<'s, v8::Object>> {
         if self.child_window_can_access_lightweight_popup(handle, popup_id) {
             return self.lightweight_popup_window(scope, popup_id);
         }

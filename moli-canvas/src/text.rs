@@ -51,13 +51,42 @@ impl TextBaseline {
     }
 }
 
-pub fn measure_text_width(text: &str, font: &str) -> f64 {
-    let scale = text_scale(font);
-    let glyph_advance = 8u32.saturating_mul(scale) + scale;
-    text.chars().count() as f64 * glyph_advance as f64
+/// Integer scale of the 8x8 bitmap font. CSS parsing belongs to the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BitmapFont {
+    scale: u32,
 }
 
-pub fn measure_text_vertical_bounds(text: &str, font: &str, baseline: TextBaseline) -> (f64, f64) {
+impl Default for BitmapFont {
+    fn default() -> Self {
+        Self { scale: 1 }
+    }
+}
+
+impl BitmapFont {
+    pub fn from_size_px(px: f32) -> Self {
+        if !(0.0..u32::MAX as f32).contains(&px) {
+            return Self::default();
+        }
+        Self {
+            scale: ((px / 8.0) as u32).max(1),
+        }
+    }
+
+    fn advance(self) -> f64 {
+        9.0 * f64::from(self.scale)
+    }
+}
+
+pub fn measure_text_width(text: &str, font: BitmapFont) -> f64 {
+    text.chars().count() as f64 * font.advance()
+}
+
+pub fn measure_text_vertical_bounds(
+    text: &str,
+    font: BitmapFont,
+    baseline: TextBaseline,
+) -> (f64, f64) {
     let mut first_row = 8;
     let mut end_row = 0;
     for glyph in text.chars().filter_map(|ch| BASIC_FONTS.get(ch)) {
@@ -71,7 +100,7 @@ pub fn measure_text_vertical_bounds(text: &str, font: &str, baseline: TextBaseli
     if first_row >= end_row {
         return (0.0, 0.0);
     }
-    let scale = text_scale(font);
+    let scale = font.scale;
     let top = baseline.top_offset(scale);
     (
         -(top + first_row as f64 * f64::from(scale)),
@@ -86,7 +115,7 @@ pub fn draw_text(
     text: &str,
     x: f64,
     y: f64,
-    font: &str,
+    font: BitmapFont,
     rgba: [u8; 4],
 ) {
     draw_text_with_baseline(
@@ -109,7 +138,7 @@ pub fn draw_text_with_baseline(
     text: &str,
     x: f64,
     y: f64,
-    font: &str,
+    font: BitmapFont,
     baseline: TextBaseline,
     rgba: [u8; 4],
 ) {
@@ -134,7 +163,7 @@ pub fn draw_text_composited(
     text: &str,
     x: f64,
     y: f64,
-    font: &str,
+    font: BitmapFont,
     baseline: TextBaseline,
     rgba: [u8; 4],
     operation: CompositeOperation,
@@ -194,11 +223,11 @@ pub fn visit_text_rects(
     text: &str,
     mut x: f64,
     y: f64,
-    font: &str,
+    font: BitmapFont,
     baseline: TextBaseline,
     mut visit: impl FnMut(f64, f64, f64, f64),
 ) {
-    let scale = text_scale(font);
+    let scale = font.scale;
     let top = y + baseline.top_offset(scale);
     let scale = f64::from(scale);
     for ch in text.chars() {
@@ -222,24 +251,8 @@ pub fn visit_text_rects(
                 }
             }
         }
-        x += 9.0 * scale;
+        x += font.advance();
     }
-}
-
-fn parse_font_size_px(font: &str) -> f64 {
-    font.split_ascii_whitespace()
-        .find_map(|part| {
-            let size = part.split('/').next()?;
-            let (value, unit) = size.split_at_checked(size.len().checked_sub(2)?)?;
-            unit.eq_ignore_ascii_case("px").then_some(value)
-        })
-        .and_then(|value| value.parse::<f64>().ok())
-        .filter(|value| *value > 0.0 && *value <= f64::from(u32::MAX))
-        .unwrap_or(10.0)
-}
-
-fn text_scale(font: &str) -> u32 {
-    ((parse_font_size_px(font) / 8.0) as u32).max(1)
 }
 
 #[cfg(test)]
@@ -247,7 +260,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bitmap_font_size_allows_fractional_pixels_and_attached_line_height() {
+    fn bitmap_font_scales_metrics_and_ink_together() {
         let measure = |font| {
             let mut ink = Vec::new();
             visit_text_rects(
@@ -264,18 +277,14 @@ mod tests {
                 ink,
             )
         };
-        let expected = measure("24px serif");
+        let expected = measure(BitmapFont::from_size_px(24.0));
         assert!(!expected.2.is_empty());
-        for font in [
-            "24.5px serif",
-            "bold 24px/1.5 serif",
-            "italic 24.75PX/32px serif",
-        ] {
-            assert_eq!(measure(font), expected, "{font}");
+        for px in [24.5, 24.75] {
+            assert_eq!(measure(BitmapFont::from_size_px(px)), expected);
         }
-        assert_eq!(text_scale("23.99px sans-serif"), 2);
-        for font in ["-3px serif", "1e90px serif", "medium serif", "é日"] {
-            assert_eq!(parse_font_size_px(font), 10.0);
+        assert_eq!(BitmapFont::from_size_px(23.99).scale, 2);
+        for px in [-3., 0., f32::INFINITY, f32::MAX, f32::NAN] {
+            assert_eq!(BitmapFont::from_size_px(px), BitmapFont::default());
         }
     }
 
@@ -289,7 +298,7 @@ mod tests {
             "F",
             0.0,
             0.0,
-            "8px sans-serif",
+            BitmapFont::default(),
             TextBaseline::Top,
             [255; 4],
         );

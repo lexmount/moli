@@ -112,6 +112,9 @@ async fn focus_fixup_blurs_a_focused_control_that_a_mutation_makes_unfocusable()
             ("button.disabled = true; button.disabled = false;", true),
             ("button.removeAttribute('tabindex');", true),
             ("wrap.hidden = true;", false),
+            ("button.inert = true;", false),
+            ("wrap.setAttribute('inert', '');", false),
+            ("wrap.inert = true; wrap.inert = false;", true),
         ] {
             let url = Url::parse("https://example.com/focus-fixup").unwrap();
             let (mut page_vm, _resource_source, _owner_wake_rx) =

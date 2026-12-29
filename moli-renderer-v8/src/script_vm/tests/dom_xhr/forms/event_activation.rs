@@ -922,3 +922,43 @@ fn space_activates_a_focused_editable_control_but_types_in_a_nested_editor() {
         "true"
     );
 }
+
+#[test]
+fn nested_controls_recompute_activation_after_click_listeners() {
+    let mut vm = new_parsed_test_vm(
+        "https://link-control.test/",
+        r##"<!doctype html><form><a id="link" href="#link"></a></form><input type="checkbox" id="box"><div id="target"></div>"##,
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const link = document.getElementById('link');
+  const box = document.getElementById('box');
+  const events = [];
+  document.forms[0].onsubmit = e => { e.preventDefault(); events.push('submit'); };
+  for (const dispatch of [false, true]) {
+    for (const [markup, change] of [
+      ['<button type=button>go</button>', b => b.type = 'submit'],
+      ['<input type=checkbox>', () => {}],
+      ['<label>check</label>', l => l.htmlFor = 'box'],
+      ['<label for=box><a href="#inner">check</a></label>', a => a.removeAttribute('href')],
+    ]) {
+      history.replaceState(null, '', location.pathname);
+      link.innerHTML = markup;
+      box.checked = false;
+      const control = link.querySelector('a') || link.firstChild;
+      control.onclick = () => change(control);
+      if (dispatch) control.dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true}));
+      else control.click();
+      events.push(location.hash || (box.checked || control.checked ? 'checked' : 'none'));
+    }
+  }
+  return events.join(',');
+})()
+"##,
+        )
+        .unwrap();
+    let expected = "submit,none,checked,checked,checked";
+    assert_eq!(result, format!("{expected},{expected}"));
+}

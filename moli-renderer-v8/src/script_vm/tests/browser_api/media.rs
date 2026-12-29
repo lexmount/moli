@@ -1288,6 +1288,44 @@ fn media_numeric_setters_parse_webidl_values() {
     );
 }
 
+#[test]
+fn media_volume_locked_selector_parses_for_adjustable_media() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-volume-locked.test/",
+        r#"<!doctype html>
+        <style>
+          #media:not(:volume-locked) { color: green; }
+          #media:volume-locked { color: red; }
+        </style>
+        <audio id="media"></audio>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const media = document.getElementById('media');
+  media.volume = 0.25;
+  const adjustableVolume = media.volume;
+  media.volume = 0;
+  media.muted = true;
+  return [
+    CSS.supports('selector(:volume-locked)'),
+    document.querySelector(':volume-locked') === null,
+    document.createElement('video').matches(':volume-locked'),
+    media.matches(':muted:not(:volume-locked)'),
+    getComputedStyle(media).color,
+    adjustableVolume,
+    media.volume
+  ].join('|');
+})()
+"#,
+        )
+        .expect("volume-locked selectors should parse and match through CSSOM and DOM queries");
+
+    assert_eq!(result, "true|true|false|true|rgb(0, 128, 0)|0.25|0");
+}
+
 #[tokio::test]
 async fn media_pseudo_classes_update_has_ancestor_styles() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
@@ -5684,4 +5722,38 @@ fn text_track_metadata_distinguishes_removed_attributes_from_private_slots() {
         )
         .unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn media_play_rejects_invalid_receivers_in_the_method_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-play-receiver.test/",
+        "<!doctype html><body><iframe></iframe><video></video>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const video = document.querySelector('video');
+  globalThis.playRejections = 0;
+  for (const realm of [window, document.querySelector('iframe').contentWindow]) {
+    const {play, pause} = realm.HTMLMediaElement.prototype;
+    for (const receiver of [null, {}, document.body, Object.create(realm.HTMLVideoElement.prototype),
+                            new Proxy(video, {})]) {
+      const promise = play.call(receiver);
+      if (Object.getPrototypeOf(promise) !== realm.Promise.prototype) return 'wrong Promise realm';
+      promise.catch(error => {
+        if (error instanceof realm.TypeError) ++playRejections;
+      });
+    }
+    try { pause.call(document.body); return 'pause accepted a non-media element'; }
+    catch (error) { if (!(error instanceof realm.TypeError)) throw error; }
+  }
+  return video.paused && playRejections === 0 ? 'ok' : 'unexpected synchronous effect';
+})()
+"#,
+        )
+        .expect("play must return a promise even when the receiver is invalid");
+    assert_eq!(result, "ok");
+    assert_eq!(vm.eval("playRejections").unwrap(), "10");
 }

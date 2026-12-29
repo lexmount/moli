@@ -85,6 +85,43 @@ fn details_content_style_controls_all_children_except_the_first_summary() {
 }
 
 #[tokio::test]
+async fn parsed_details_queue_toggles_across_fragment_roots() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm("https://details-fragment.test/");
+    vm.eval(
+        r#"
+        const container = document.createElement('div');
+        container.innerHTML = '<section><div><details open id="first"></details></div></section>' +
+            '<details id="closed"></details><details open id="last"></details>';
+        const toggles = [];
+        for (const node of container.querySelectorAll('details')) {
+            node.addEventListener('toggle', () => toggles.push(node.id));
+        }
+        "#,
+    )
+    .expect("parser should create the detached fragment");
+    for expected in ["first", "first,last"] {
+        assert!(
+            vm.run_one_dom_manipulation_task_executor_turn(
+                PageDomManipulationTestFamily::ElementToggle,
+                &loader,
+            )
+            .await
+            .expect("toggle task")
+        );
+        assert_eq!(vm.eval("toggles.join(',')").unwrap(), expected);
+    }
+    assert!(
+        !vm.run_one_dom_manipulation_task_executor_turn(
+            PageDomManipulationTestFamily::ElementToggle,
+            &loader,
+        )
+        .await
+        .expect("only open details should queue toggles")
+    );
+}
+
+#[tokio::test]
 async fn details_toggle_events_are_queued_coalesced_and_include_parser_changes() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm("https://details-toggle-events.test/");

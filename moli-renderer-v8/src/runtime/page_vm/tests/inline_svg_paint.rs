@@ -611,6 +611,13 @@ async fn inline_svg_first_and_all_hits_share_paint_order_across_boxes() {
                     </svg>
                     <svg width="80" height="40" style="position:absolute;left:100px;top:0">
                         <rect id="right" width="80" height="40"/>
+                        <circle id="bounds" cx="10" cy="22" r="10" transform="translate(30)"
+                            visibility="hidden" fill="none" pointer-events="bounding-box"/>
+                        <line id="edge" x1="55" x2="65" y1="15" y2="15" stroke="red"
+                            stroke-width="8" pointer-events="bounding-box"/>
+                    </svg>
+                    <svg width="120" height="40" style="position:absolute;left:200px;top:0">
+                        <text id="runs" x="5" y="10" font-size="10" pointer-events="bounding-box">A<tspan x="85" y="32">B</tspan></text>
                     </svg>
                     <div id="overlay" style="position:absolute;left:0;top:0;width:10px;height:40px;z-index:1"></div>
                 `;
@@ -620,10 +627,17 @@ async fn inline_svg_first_and_all_hits_share_paint_order_across_boxes() {
                 ];
             "##)?;
             assert_eq!(
-                vm.eval("JSON.stringify([5,15,40,120].map(hits))")?,
-                r#"[["overlay",["overlay","clipped","base"]],["clipped",["clipped","base"]],["base",["base"]],["right",["right"]]]"#,
+                // x=132 is inside the transformed box but outside the circle.
+                vm.eval("JSON.stringify([5,15,40,120,132,151].map(hits))")?,
+                r#"[["overlay",["overlay","clipped","base"]],["clipped",["clipped","base"]],["base",["base"]],["right",["right"]],["bounds",["bounds","right"]],["right",["right"]]]"#,
                 "{policy:?}",
             );
+            assert_eq!(
+                vm.eval("JSON.stringify([150,155,165,166,240].map(x => hits(x)[0]))")?,
+                r#"["bounds","edge","edge","right","runs"]"#,
+                "{policy:?}",
+            );
+            assert_eq!(vm.eval("document.elementFromPoint(160, 16).id")?, "right");
         }
         Ok::<_, anyhow::Error>(())
     }).await.expect("single hits should select the first target of the full hit list");
@@ -1190,7 +1204,7 @@ async fn realtime_svg_definition_removal_and_scope_move_refresh_retained_paint()
         let mut page_vm = test_page_vm_with_loader_and_document_url(
             &loader, Vec::new(), Url::parse("https://example.com/svg-definition-removal.html")?,
         );
-        let viewport = PaintViewport::new(108, 32, 1.0);
+        let viewport = PaintViewport::new(144, 32, 1.0);
         page_vm.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
             inner_width: viewport.css_width,
             inner_height: viewport.css_height,
@@ -1221,6 +1235,13 @@ async fn realtime_svg_definition_removal_and_scope_move_refresh_retained_paint()
                 <svg id="unrelated" width="32" height="24" style="position:absolute;left:72px;top:0">
                     <rect width="32" height="24" fill="lime"/>
                 </svg>
+                <svg width="32" height="24" style="position:absolute;left:108px;top:0">
+                    <defs><pattern id="tile" width="16" height="24" patternUnits="userSpaceOnUse">
+                        <rect width="16" height="24" fill="url(#gradient) blue"/>
+                    </pattern></defs>
+                    <g><rect width="16" height="24" fill="url(#tile)"/></g>
+                    <g transform="translate(16 0)"><rect width="16" height="24" fill="url(#tile)"/></g>
+                </svg>
                 <p id="note">before</p>
                 <div id="shadow-host"></div>`;
             const byId = id => document.getElementById(id);
@@ -1243,11 +1264,13 @@ async fn realtime_svg_definition_removal_and_scope_move_refresh_retained_paint()
             let row = 8 * image.width as usize;
             let pixels = image.rgba.as_chunks::<4>().0;
             assert_eq!(pixels[row + 76], [0, 255, 0, 255]);
-            Ok([pixels[row + 8], pixels[row + 44]])
+            // Both branches need the gradient dependency, including the one
+            // that reused the first branch's projected pattern tile.
+            Ok([8, 44, 116, 132].map(|x| pixels[row + x]))
         };
         const RED: [u8; 4] = [255, 0, 0, 255];
         const BLUE: [u8; 4] = [0, 0, 255, 255];
-        assert_eq!(capture(vm)?, [RED; 2]);
+        assert_eq!(capture(vm)?, [RED; 4]);
         assert_eq!(vm.eval("byId('nested-shape').getBoundingClientRect().width")?, "32");
         let unrelated = vm.retained_inline_svg_for_test("unrelated").expect("unrelated SVG");
         for (mutation, expected) in [
@@ -1259,15 +1282,15 @@ async fn realtime_svg_definition_removal_and_scope_move_refresh_retained_paint()
             ("byId('resources').append(definitions)", RED),
         ] {
             vm.eval(mutation)?;
-            assert_eq!(capture(vm)?, [expected; 2], "{mutation}");
+            assert_eq!(capture(vm)?, [expected; 4], "{mutation}");
             let current = vm.retained_inline_svg_for_test("unrelated").unwrap();
             assert!(std::sync::Arc::ptr_eq(&unrelated, &current), "{mutation}");
         }
         vm.eval("shadow.querySelector('defs').append(gradient)")?;
-        assert_eq!(capture(vm)?, [BLUE; 2]);
+        assert_eq!(capture(vm)?, [BLUE; 4]);
         let missing = vm.retained_inline_svg_for_test("consumer").expect("SVG with a missing ID");
         vm.eval("byId('note').textContent = 'unrelated HTML change'")?;
-        assert_eq!(capture(vm)?, [BLUE; 2]);
+        assert_eq!(capture(vm)?, [BLUE; 4]);
         assert!(std::sync::Arc::ptr_eq(&missing, &vm.retained_inline_svg_for_test("consumer").unwrap()));
         Ok::<_, anyhow::Error>(())
     }).await.expect("retained SVG paint follows definitions leaving the reference scope");

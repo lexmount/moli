@@ -29,6 +29,121 @@ fn doctype_identifiers_survive_clone_import_and_adoption() {
 }
 
 #[test]
+fn dom_parser_builds_large_documents_without_importing_nodes() {
+    let mut vm = new_parsed_test_vm("https://dom-parser.test/page", "<!doctype html><body>");
+    let access = crate::dom::native::serialization_probe::DomAccessScope::begin();
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parser = new DOMParser();
+  for (const mime of ['text/html', 'application/xml']) {
+    const doc = parser.parseFromString('<root>' + '<i>v</i>'.repeat(1024) + '</root>', mime);
+    const root = doc.querySelector('root');
+    if (mime === 'text/html' && doc.compatMode !== 'BackCompat') return 'HTML quirks mode';
+    if (document.compatMode !== 'CSS1Compat') return 'page quirks mode';
+    if (root.childNodes.length !== 1024 || root.lastChild.textContent !== 'v' ||
+        root.lastChild.ownerDocument !== doc || doc.defaultView !== null) return mime;
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("parse inert documents");
+    assert_eq!(result, "ok");
+    assert_eq!(access.finish().imported_nodes, 0);
+}
+
+#[test]
+fn dom_parser_keeps_xml_errors_local_and_preserves_doctype_recovery() {
+    let mut vm = new_parsed_test_vm("https://dom-parser.test/page", "<!doctype html><body>");
+    vm.document_runtime
+        .dom_host_mut()
+        .push_parse_error("live page".into());
+    let errors = vm.document_runtime.dom_host().dom().parse_errors().to_vec();
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parser = new DOMParser();
+  const xml = source => parser.parseFromString(source, 'application/xml');
+  const partial = xml('<root><bad></root>');
+  const error = partial.querySelector('parsererror');
+  if (error !== partial.documentElement.firstChild || error.ownerDocument !== partial ||
+      !partial.querySelector('bad')) return 'partial tree';
+  const invalid = xml('<!DOCTYPE root PUBLIC "pub"><root/>');
+  if (invalid.documentElement.localName !== 'html' || invalid.doctype ||
+      invalid.querySelector('parsererror')?.parentNode.localName !== 'body') return 'bad DTD';
+  const subset = xml('<!DOCTYPE root [<!ENTITY value "decoded">]><root>&value;</root>');
+  if (!subset.querySelector('parsererror') || !subset.documentElement.textContent.endsWith('&value;'))
+    return 'entity recovery';
+  const valid = xml('<!DOCTYPE root PUBLIC "pub" "sys"><root/>');
+  if (valid.querySelector('parsererror') || valid.doctype.publicId !== 'pub' ||
+      valid.doctype.systemId !== 'sys' || valid.doctype.ownerDocument !== valid) return 'doctype';
+  return 'ok';
+})()
+"#,
+        )
+        .expect("parse inert documents");
+    assert_eq!(result, "ok");
+    assert_eq!(vm.document_runtime.dom_host().dom().parse_errors(), errors);
+}
+
+#[test]
+fn dom_parser_applies_insertion_steps_to_completed_trees() {
+    let mut vm = new_parsed_test_vm("https://dom-parser.test/page", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = new DOMParser().parseFromString(
+    '<details name="g" open></details><details name="g" open></details><audio src="clip.mp3"></audio>',
+    'text/html');
+  const group = doc.querySelectorAll('details');
+  return [group[0].open, group[1].open, doc.querySelector('audio').currentSrc].join('|');
+})()
+"#,
+        )
+        .expect("finish inert details groups and media");
+    assert_eq!(result, "true|false|https://dom-parser.test/clip.mp3");
+}
+
+#[test]
+fn dom_parser_finishes_styles_and_defers_script_execution_until_adoption() {
+    let mut vm = new_parsed_test_vm("https://dom-parser.test/page", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parser = new DOMParser();
+  window.runs = 0;
+  for (const mime of ['text/html', 'application/xhtml+xml']) {
+    const before = window.runs;
+    const doc = parser.parseFromString(
+      '<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><head>' +
+      '<style>p { color: red }</style></head><body><p style="color:blue">example</p>' +
+      '<script>window.runs++</script><template><i></i></template></body></html>', mime);
+    const script = doc.querySelector('script');
+    const style = doc.querySelector('style');
+    if (script.async || script.ownerDocument !== doc || window.runs !== before) return 'inert ' + mime;
+    if (doc.styleSheets.length !== 1 || style.sheet?.ownerNode !== style ||
+        style.sheet.cssRules.length !== 1 || doc.querySelector('p').style.color !== 'blue')
+      return 'style ' + mime;
+    if (doc.querySelector('template').content.firstChild.ownerDocument === doc) return 'template';
+    document.body.append(script);
+    script.remove();
+    document.body.append(script);
+    if (window.runs !== before + 1) return 'adopted ' + mime;
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("parse inert documents");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn dom_parser_parse_from_string_parses_webidl_arguments() {
     let mut vm = new_storage_test_vm("https://dom-parser-webidl-args.test/");
 
@@ -121,6 +236,27 @@ fn dom_parser_prototype_parse_from_string_is_declared_operation() {
     assert_eq!(
         result,
         r#"{"descriptor":"function:parseFromString:2:true:true:true","own":false,"enumerable":"parseFromString","behavior":"MAIN:root:true"}"#
+    );
+}
+
+#[test]
+fn xml_fragment_sinks_decode_entities_and_propagate_conversion_errors() {
+    let mut vm = new_parsed_test_vm(
+        "https://xml-fragments.test/",
+        "<!doctype html><iframe id=child></iframe>",
+    );
+    let result = vm
+        .eval(include_str!(
+            "../../../../../tests/fixtures/xml-fragment-text.js"
+        ))
+        .expect("XML fragment matrix should complete");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "252");
+    assert_eq!(
+        result,
+        "true",
+        "{}",
+        vm.eval("JSON.stringify(__uiEventResults.rows.filter(row => !row.passed))")
+            .unwrap(),
     );
 }
 

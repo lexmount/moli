@@ -124,15 +124,10 @@ pub(super) fn project_inline_box_fragments<N>(
     let Some(context) = owner.inline_layout.as_ref() else {
         return;
     };
-    let owner_layout = owner.final_layout;
-    let origin_x = owner_layout.border.left + owner_layout.padding.left;
-    let origin_y = owner_layout.border.top + owner_layout.padding.top;
-    let containing_width = (owner_layout.size.width
-        - owner_layout.border.left
-        - owner_layout.border.right
-        - owner_layout.padding.left
-        - owner_layout.padding.right)
-        .max(0.0);
+    let origin = world.inline_content_origin(owner_id);
+    let size = crate::overflow::query_content_box_size(world, owner_id);
+    let coordinates = context.fragments.coordinates;
+    let basis = coordinates.inline_size(size);
 
     let fragments =
         selected_fragment.map_or(0..context.fragments.boxes.len(), |index| index..index + 1);
@@ -152,55 +147,12 @@ pub(super) fn project_inline_box_fragments<N>(
             continue;
         }
         let style = inline_box.style();
-        let numeric = style.numeric();
-        let padding = numeric.padding().resolve_or_zero(
-            Some(containing_width),
-            crate::style::resolve_stylo_calc_value,
-        );
-        let border = numeric.border().resolve_or_zero(
-            Some(containing_width),
-            crate::style::resolve_stylo_calc_value,
-        );
-        let margin = numeric.margin().resolve_or_zero(
-            Some(containing_width),
-            crate::style::resolve_stylo_calc_value,
-        );
-        let ltr = style.direction() == InlineDirection::Ltr;
-        let has_left_edge = if ltr {
-            fragment.has_start_edge
-        } else {
-            fragment.has_end_edge
-        };
-        let has_right_edge = if ltr {
-            fragment.has_end_edge
-        } else {
-            fragment.has_start_edge
-        };
-        let left_margin = if has_left_edge {
-            margin.left.max(0.0)
-        } else {
-            0.0
-        };
-        let right_margin = if has_right_edge {
-            margin.right.max(0.0)
-        } else {
-            0.0
-        };
-        let rect = LayoutRect::new(
-            origin_x + fragment.rect.x + left_margin,
-            origin_y + fragment.rect.y - padding.top - border.top,
-            (fragment.rect.width - left_margin - right_margin).max(0.0),
-            fragment.rect.height + padding.top + padding.bottom + border.top + border.bottom,
-        );
+        let geometry = fragment.geometry(style, origin, Some(basis), coordinates);
+        let rect = geometry.model.border;
         if rect.width <= 0.0 || rect.height <= 0.0 {
             continue;
         }
-        let widths = PaintEdgeSizes::new(
-            border.top,
-            if has_right_edge { border.right } else { 0.0 },
-            border.bottom,
-            if has_left_edge { border.left } else { 0.0 },
-        );
+        let widths = geometry.border;
         let border_image = border_images.get(&projected_fragments[index].id).copied();
         if paint_cull.is_some_and(|cull| {
             let snap = |rect| paint_space.pixel_snapped_rect(rect, pixel_grid);
@@ -214,24 +166,12 @@ pub(super) fn project_inline_box_fragments<N>(
         }
         let color = style.background_color();
         let radii = style.border_radii(rect.width, rect.height);
-        let padding_widths = PaintEdgeSizes::new(
-            padding.top,
-            if has_right_edge { padding.right } else { 0.0 },
-            padding.bottom,
-            if has_left_edge { padding.left } else { 0.0 },
-        );
-        let padding_rect = inset_rect(rect, widths);
-        let content_rect = inset_rect(padding_rect, padding_widths);
+        let padding_widths = geometry.padding;
         let areas = BoxAreas {
-            margin_rect: LayoutRect::new(
-                rect.x - left_margin,
-                rect.y - margin.top,
-                (rect.width + left_margin + right_margin).max(0.0),
-                (rect.height + margin.top + margin.bottom).max(0.0),
-            ),
+            margin_rect: geometry.model.margin,
             border_rect: rect,
-            padding_rect,
-            content_rect,
+            padding_rect: geometry.model.padding,
+            content_rect: geometry.model.content,
             border_radii: radii,
             padding_radii: inset_radii(radii, widths),
             content_radii: inset_radii(
@@ -282,17 +222,4 @@ pub(super) fn project_inline_box_fragments<N>(
             snapshot,
         );
     }
-}
-
-fn inset_rect(rect: LayoutRect, widths: PaintEdgeSizes) -> LayoutRect {
-    let top = widths.top.max(0.0);
-    let right = widths.right.max(0.0);
-    let bottom = widths.bottom.max(0.0);
-    let left = widths.left.max(0.0);
-    LayoutRect::new(
-        rect.x + left,
-        rect.y + top,
-        (rect.width - left - right).max(0.0),
-        (rect.height - top - bottom).max(0.0),
-    )
 }

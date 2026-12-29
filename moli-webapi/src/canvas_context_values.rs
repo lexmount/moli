@@ -6,7 +6,6 @@ pub mod transform;
 use crate::event_target::SIMPLE_EVENT_TARGET_LISTENERS_SLOT;
 use crate::image_data::new_uint8_clamped_array_from_bytes;
 use crate::interfaces as web_api_interfaces;
-use moli_canvas::DEFAULT_FONT;
 use moli_v8_util::{set_private_value, throw_type_error};
 use moli_webapi_declare::{WebApiInterfaceDescriptor, WebApiObject, WebApiObjectDeclaration};
 use moli_webidl as webidl;
@@ -39,33 +38,13 @@ impl CanvasImageSource {
 pub const CANVAS_BACKING_STORE_SLOT: &str = "__moliCanvasBackingStore";
 pub const OFFSCREEN_CANVAS_WIDTH_SLOT: &str = "__moliOffscreenCanvasWidth";
 pub const OFFSCREEN_CANVAS_HEIGHT_SLOT: &str = "__moliOffscreenCanvasHeight";
-pub const CANVAS_CONTEXT_FONT_SLOT: &str = "__moliCanvasContextFont";
 pub const CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT: &str =
     "__moliCanvasContextImageSmoothingEnabled";
 pub const CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT: &str =
     "__moliCanvasContextImageSmoothingQuality";
-pub const CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT: &str = "__moliCanvasContextGlobalAlpha";
-pub const CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT: &str =
-    "__moliCanvasContextGlobalCompositeOperation";
-pub const CANVAS_CONTEXT_LINE_WIDTH_SLOT: &str = "__moliCanvasContextLineWidth";
-pub const CANVAS_CONTEXT_LINE_CAP_SLOT: &str = "__moliCanvasContextLineCap";
-pub const CANVAS_CONTEXT_LINE_JOIN_SLOT: &str = "__moliCanvasContextLineJoin";
-pub const CANVAS_CONTEXT_MITER_LIMIT_SLOT: &str = "__moliCanvasContextMiterLimit";
-pub const CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT: &str = "__moliCanvasContextLineDashOffset";
-
-pub const DEFAULT_GLOBAL_ALPHA: f64 = 1.0;
-pub const DEFAULT_GLOBAL_COMPOSITE_OPERATION: &str = "source-over";
-pub const DEFAULT_LINE_WIDTH: f64 = 1.0;
-pub const DEFAULT_LINE_CAP: &str = "butt";
-pub const DEFAULT_LINE_JOIN: &str = "miter";
-pub const DEFAULT_MITER_LIMIT: f64 = 10.0;
-pub const DEFAULT_LINE_DASH_OFFSET: f64 = 0.0;
-
 #[derive(WebApiObject)]
 #[webapi(fragment)]
 struct CanvasLikeContextObjectDeclaration {
-    #[webapi(slot = CANVAS_CONTEXT_FONT_SLOT, constructor_default = DEFAULT_FONT)]
-    font: &'static str,
     #[webapi(
         slot = CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT,
         constructor_default = true
@@ -76,32 +55,6 @@ struct CanvasLikeContextObjectDeclaration {
         constructor_default = "low"
     )]
     image_smoothing_quality: &'static str,
-    #[webapi(
-        slot = CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT,
-        constructor_default = DEFAULT_GLOBAL_ALPHA
-    )]
-    global_alpha: f64,
-    #[webapi(
-        slot = CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT,
-        constructor_default = DEFAULT_GLOBAL_COMPOSITE_OPERATION
-    )]
-    global_composite_operation: &'static str,
-    #[webapi(slot = CANVAS_CONTEXT_LINE_WIDTH_SLOT, constructor_default = DEFAULT_LINE_WIDTH)]
-    line_width: f64,
-    #[webapi(slot = CANVAS_CONTEXT_LINE_CAP_SLOT, constructor_default = DEFAULT_LINE_CAP)]
-    line_cap: &'static str,
-    #[webapi(slot = CANVAS_CONTEXT_LINE_JOIN_SLOT, constructor_default = DEFAULT_LINE_JOIN)]
-    line_join: &'static str,
-    #[webapi(
-        slot = CANVAS_CONTEXT_MITER_LIMIT_SLOT,
-        constructor_default = DEFAULT_MITER_LIMIT
-    )]
-    miter_limit: f64,
-    #[webapi(
-        slot = CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT,
-        constructor_default = DEFAULT_LINE_DASH_OFFSET
-    )]
-    line_dash_offset: f64,
 }
 
 #[derive(WebApiObject)]

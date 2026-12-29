@@ -1,7 +1,7 @@
 use super::*;
 use crate::{native_bridge::element::StyleMapValue, web_api_interfaces};
 use std::ops::ControlFlow;
-use style::moli_declaration_block::with_detached_style_context;
+use style::moli_declaration_block::{ParsedColor, with_detached_style_context};
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSStyleValue, enumerable)]
@@ -35,6 +35,20 @@ struct NumericParseArgs {
     css_text: String,
 }
 
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::CSSColorValue, enumerable)]
+struct ColorConstructor {
+    #[webapi(static_method, callback = parse_color, length = 1)]
+    parse: (),
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "CSSColorValue.parse")]
+struct ColorParseArgs {
+    #[webidl(required, converter = "usv_string")]
+    css_text: String,
+}
+
 pub(super) fn install<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::FunctionTemplate>,
@@ -44,6 +58,7 @@ pub(super) fn install<'s>(
         "CSSStyleValue" => {
             CssStyleValueConstructorDeclaration::initialize_template(scope, template)
         }
+        "CSSColorValue" => ColorConstructor::initialize_template(scope, template),
         "CSSNumericValue" => NumericConstructor::initialize_template(scope, template),
         _ => {}
     }
@@ -75,7 +90,7 @@ fn parse_values<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
     first_only: bool,
-) -> Option<Vec<v8::Local<'s, v8::Value>>> {
+) -> Option<values::StyleValueHandles<'s>> {
     let args = webidl::parse_args::<ParseArgs>(scope, args)?;
     crate::style_engine::ensure_stylo_browser_compat_prefs();
     let property = &args.property;
@@ -86,10 +101,15 @@ fn parse_values<'s>(
         return None;
     };
 
-    let name = map::canonical_map_property_name(property).unwrap_or_else(|| property.to_owned());
-    let mut result = Vec::new();
+    let name = parsed
+        .property()
+        .non_custom_id()
+        .map(moli_css_parse::style_map_property_name)
+        .unwrap_or(property);
+    let mut result = values::StyleValueHandles::new();
+    let mut factory = values::StyleValueFactory::default();
     let visited = parsed.visit_style_values(&mut |item| {
-        let value = values::bind(scope, item, &name);
+        let value = factory.bind(scope, item, name);
         let Some(value) = value else {
             return ControlFlow::Break(());
         };
@@ -105,7 +125,11 @@ fn parse_values<'s>(
     }
     // Shorthands with no independent Typed OM representation stay whole.
     if result.is_empty() {
-        result.push(values::bind(scope, StyleMapValue::Opaque(parsed.value()?), &name)?.into());
+        result.push(
+            factory
+                .bind(scope, parsed.shorthand_style_value()?, name)?
+                .into(),
+        );
     }
     Some(result)
 }
@@ -139,4 +163,28 @@ pub(super) fn base_url(scope: &mut v8::PinScope<'_, '_>) -> Option<url::Url> {
         host.subresource_request_environment(&loader, binding.dispatch_scope())?
             .base_url,
     )
+}
+
+fn parse_color<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(ColorParseArgs { css_text }) = webidl::parse_args::<ColorParseArgs>(scope, &args)
+    else {
+        return;
+    };
+    crate::style_engine::ensure_stylo_browser_compat_prefs();
+    let Some(color) = with_detached_style_context(|context| ParsedColor::parse(&css_text, context))
+    else {
+        webidl::throw_dom_exception(scope, "SyntaxError", "Invalid CSS color");
+        return;
+    };
+    let object = match color {
+        ParsedColor::Components(color) => colors::bind(scope, color),
+        ParsedColor::Value(value) => values::bind(scope, value, "color"),
+    };
+    if let Some(object) = object {
+        rv.set(object.into());
+    }
 }

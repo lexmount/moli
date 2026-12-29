@@ -1,6 +1,5 @@
 use super::cross_origin_request_modes as media_cross_origin_request_modes;
 use super::subresource::{PreparedSubresourceFetch, SubresourceFetchOptions};
-use super::*;
 use crate::native_bridge::{
     MediaLoadSequenceId, OwnerDispatchScope, PageScriptHost, PendingMediaLoadOwner,
 };
@@ -69,7 +68,10 @@ pub(crate) fn start_media_element_resource_fetch(
         return Ok(MediaElementResourceFetchStart::Pending);
     }
 
-    if let Some(response) = local_url_response(&request_url) {
+    if let Some(response) = resource_loader
+        .request_client()
+        .local_url_response(&request_url)?
+    {
         let response: crate::protocol_types::NavigationResponse = response.into();
         // A completed local response cannot provide media when it has no
         // bytes, even if the URL resolved successfully with a 2xx status.

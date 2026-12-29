@@ -13,8 +13,11 @@ pub(in crate::native_bridge::element::styles) fn set_inline_style_property(
     let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
         return false;
     };
-    let blocked = runtime.element_inline_style_csp_state(handle)
-        == crate::style_engine::InlineStyleCspState::BlockedAttribute;
+    let blocked = runtime
+        .dom_host()
+        .dom()
+        .find_attribute(handle, "style")
+        .is_some_and(moli_dom::native::Attribute::style_is_blocked);
     let mode = runtime.inline_style_quirks_mode(document);
     let base_url = runtime.element_inline_style_base_url(handle);
     let url_data = UrlExtraData::from(base_url.clone());

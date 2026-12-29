@@ -1,5 +1,7 @@
 use crate::util::{get_private_value, set_private_value, throw_type_error, v8_string, v8str};
+use moli_selector::GetComputedStylePseudoElement;
 use std::ops::ControlFlow;
+use style::selector_parser::PseudoElement;
 
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::{
@@ -34,9 +36,10 @@ use declaration::{
 pub(crate) use declaration::{StyleMode, css_animation_effect_keyframes, with_inline_longhand};
 pub(crate) use methods::{
     computed_style_map_entries_from_object, computed_style_map_has_from_object,
-    computed_style_map_values_from_object, computed_style_property_names_from_object,
-    style_get_property_priority_callback, style_get_property_value_callback, style_item_callback,
-    style_remove_property_callback, style_set_property_callback,
+    computed_style_map_size_from_object, computed_style_map_values_from_object,
+    computed_style_property_names_from_object, style_get_property_priority_callback,
+    style_get_property_value_callback, style_item_callback, style_remove_property_callback,
+    style_set_property_callback,
 };
 pub(crate) use named::{live_style_named_property_value, set_live_style_named_property_value};
 use named::{style_indexed_enumerator, style_indexed_getter, style_indexed_query};
@@ -44,10 +47,23 @@ use named::{style_indexed_enumerator, style_indexed_getter, style_indexed_query}
 pub(crate) use style::moli_declaration_block::StyleMapValue;
 pub(crate) type StyleMapEntries = Vec<(std::borrow::Cow<'static, str>, Vec<StyleMapValue>)>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MapValueSelection {
-    First,
-    All,
+/// The result decides when to stop visiting. A single get() needs no list.
+pub(crate) trait StyleMapValues: Default {
+    fn accept(&mut self, item: StyleMapValue) -> ControlFlow<()>;
+}
+
+impl StyleMapValues for Option<StyleMapValue> {
+    fn accept(&mut self, item: StyleMapValue) -> ControlFlow<()> {
+        *self = Some(item);
+        ControlFlow::Break(())
+    }
+}
+
+impl StyleMapValues for Vec<StyleMapValue> {
+    fn accept(&mut self, item: StyleMapValue) -> ControlFlow<()> {
+        self.push(item);
+        ControlFlow::Continue(())
+    }
 }
 
 pub(super) const STYLE_DECLARATION_BASE_URL_SLOT: &str = "__moliStyleDeclarationBaseUrl";
@@ -56,13 +72,9 @@ const STYLE_DECLARATION_VIEWPORT_HEIGHT_SLOT: &str = "__moliStyleDeclarationView
 const STYLE_DECLARATION_DEVICE_PIXEL_RATIO_SLOT: &str = "__moliStyleDeclarationDevicePixelRatio";
 const STYLE_DECLARATION_SCREEN_WIDTH_SLOT: &str = "__moliStyleDeclarationScreenWidth";
 const STYLE_DECLARATION_SCREEN_HEIGHT_SLOT: &str = "__moliStyleDeclarationScreenHeight";
-pub(crate) const STYLE_DECLARATION_FORCED_EMPTY_COMPUTED_SLOT: &str =
-    "__moliStyleDeclarationForcedEmptyComputed";
 const STYLE_DECLARATION_TARGET_EMPTY_COMPUTED_SLOT: &str =
     "__moliStyleDeclarationTargetEmptyComputed";
 const STYLE_DECLARATION_TARGET_CONTEXT_KEY_SLOT: &str = "__moliStyleDeclarationTargetContextKey";
-pub(crate) const STYLE_DECLARATION_PSEUDO_ELEMENT_SLOT: &str =
-    "__moliStyleDeclarationPseudoElement";
 pub(crate) const STYLE_DECLARATION_READ_DOCUMENT_SLOT: &str = "__moliStyleDeclarationReadDocument";
 const STYLE_DECLARATION_COMPUTED_PROPERTY_COUNT_SLOT: &str =
     "__moliStyleDeclarationComputedPropertyCount";
@@ -112,7 +124,7 @@ pub(crate) fn commit_animation_style_values(
     scope: &mut v8::PinScope<'_, '_>,
     runtime: *mut PageScriptHost,
     handle: DomHandle,
-    values: &[(String, String)],
+    values: Vec<style::properties::PropertyDeclaration>,
 ) {
     if values.is_empty() {
         return;
@@ -123,15 +135,13 @@ pub(crate) fn commit_animation_style_values(
         .element_inline_style_declaration_state(handle)
         .map(|state| state.block.clone())
         .unwrap_or_default();
-    use moli_css_parse::CssSetResult;
+    use moli_css_parse::{CssSetResult, ParsedCssomProperty};
     crate::custom_elements::with_custom_element_reaction_scope(scope, runtime, |scope| {
-        declaration::replace_inline_style_block(scope, runtime, handle, &base_url, |context| {
-            // Commit the edited native block. Reparsing cssText would discard
-            // the specified units and doubles of unrelated declarations.
+        declaration::replace_inline_style_block(scope, runtime, handle, &base_url, |_| {
             let mut changed = false;
-            for (property, value) in values {
+            for value in values {
                 changed |= matches!(
-                    block.set_property_in_context(property, value, false, context),
+                    block.set_parsed_property(ParsedCssomProperty::from_declaration(value)),
                     CssSetResult::ModifiedExisting | CssSetResult::ChangedPropertySet,
                 );
             }
@@ -147,32 +157,36 @@ pub(crate) fn is_live_style_declaration_object(
     style_runtime_and_handle_from_object(scope, style).is_ok()
 }
 
-fn style_object_forces_empty_computed<'s>(
+enum EmptyComputedStyle {
+    Invalid,
+    InactiveTarget,
+}
+
+fn style_object_read_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
     mode: StyleMode,
-) -> bool {
+) -> Result<Option<PseudoElement>, EmptyComputedStyle> {
     if mode != StyleMode::Computed {
-        return false;
+        return Ok(None);
     }
-    let Ok((runtime_ptr, bridge_handle)) = bridge_handle_from_object(scope, style) else {
-        return true;
+    let Ok((runtime_ptr, BridgeHandle::ComputedStyle(handle, descriptor))) =
+        bridge_handle_from_object(scope, style)
+    else {
+        return Err(EmptyComputedStyle::Invalid);
     };
-    unsafe { &*runtime_ptr }.drain_pending_style_invalidations_for_computed_style_read();
-    if get_private_value(scope, style, STYLE_DECLARATION_FORCED_EMPTY_COMPUTED_SLOT)
-        .is_some_and(|value| value.boolean_value(scope))
-    {
-        return true;
-    }
+    let runtime = unsafe { &*runtime_ptr };
+    runtime.drain_pending_style_invalidations_for_computed_style_read();
+    let pseudo = match &descriptor.pseudo {
+        GetComputedStylePseudoElement::EmptyStyle => return Err(EmptyComputedStyle::Invalid),
+        GetComputedStylePseudoElement::OriginatingElement => None,
+        GetComputedStylePseudoElement::PseudoElement(pseudo) => Some(pseudo.clone()),
+    };
     // A target can retain its child or popup document while detached. Check
     // connection before consulting the cached browsing-context state.
-    if let BridgeHandle::ComputedStyle(handle, _) = &bridge_handle
-        && !unsafe { &*runtime_ptr }
-            .dom_host()
-            .is_connected_to_document(*handle)
-    {
-        unsafe { &*runtime_ptr }.retire_computed_style_for_inactive_handle(*handle);
-        return true;
+    if !runtime.dom_host().is_connected_to_document(handle) {
+        runtime.retire_computed_style_for_inactive_handle(handle);
+        return Err(EmptyComputedStyle::InactiveTarget);
     }
     // The cached verdict only holds while the target's Document is still
     // active: once it retires, its epoch key falls back to the lifecycle
@@ -180,10 +194,8 @@ fn style_object_forces_empty_computed<'s>(
     if let Some(value) =
         get_private_value(scope, style, STYLE_DECLARATION_TARGET_EMPTY_COMPUTED_SLOT)
         && value.is_boolean()
-        && let BridgeHandle::ComputedStyle(handle, _) = &bridge_handle
     {
-        let runtime = unsafe { &*runtime_ptr };
-        let (document, epoch) = runtime.style_target_context_key(*handle);
+        let (document, epoch) = runtime.style_target_context_key(handle);
         if document_is_active(runtime, document)
             && private_key_equals(
                 scope,
@@ -192,49 +204,45 @@ fn style_object_forces_empty_computed<'s>(
                 [document.index() as u64, epoch],
             )
         {
-            return value.boolean_value(scope);
+            return if value.boolean_value(scope) {
+                Err(EmptyComputedStyle::InactiveTarget)
+            } else {
+                Ok(pseudo)
+            };
         }
     }
-    let empty = match bridge_handle {
-        BridgeHandle::ComputedStyle(handle, ref descriptor) => match descriptor.target {
-            ComputedStyleTargetKey::ChildFrame(_) => {
-                let runtime = unsafe { &*runtime_ptr };
-                // A live declaration follows its Element after adoption. An
-                // outgoing Document still becomes empty when it is retired.
-                let context = computed_style_target_context(scope, runtime, handle, None);
-                let empty = context.returns_empty_style(runtime);
-                cache_computed_style_target(scope, runtime, style, handle, context, empty);
-                empty
-            }
-            ComputedStyleTargetKey::PopupDocument(document_handle) => {
-                !popup_document_target_is_current(unsafe { &*runtime_ptr }, handle, document_handle)
-            }
-            ComputedStyleTargetKey::Dynamic => {
-                computed_style_target_context(scope, unsafe { &*runtime_ptr }, handle, None)
-                    .returns_empty_style(unsafe { &*runtime_ptr })
-            }
-        },
-        _ => true,
+    let empty = match descriptor.target {
+        ComputedStyleTargetKey::ChildFrame(_) => {
+            // A live declaration follows its Element after adoption. An
+            // outgoing Document still becomes empty when it is retired.
+            let context = computed_style_target_context(scope, runtime, handle, None);
+            let empty = context.returns_empty_style(runtime);
+            cache_computed_style_target(scope, runtime, style, handle, context, empty);
+            empty
+        }
+        ComputedStyleTargetKey::PopupDocument(document_handle) => {
+            !popup_document_target_is_current(runtime, handle, document_handle)
+        }
+        ComputedStyleTargetKey::Dynamic => {
+            computed_style_target_context(scope, runtime, handle, None).returns_empty_style(runtime)
+        }
     };
-    if empty && let BridgeHandle::ComputedStyle(handle, _) = bridge_handle {
-        unsafe { &*runtime_ptr }.retire_computed_style_for_inactive_handle(handle);
+    if empty {
+        runtime.retire_computed_style_for_inactive_handle(handle);
+        return Err(EmptyComputedStyle::InactiveTarget);
     }
-    empty
+    Ok(pseudo)
 }
 
 /// An Element connected to an active Document but outside its flat tree (an
 /// unassigned child of a shadow host) keeps its property names in Chromium;
 /// only the values read empty. Detached or retired targets have no names.
-pub(super) fn style_object_lists_empty_computed_names<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
+fn style_object_lists_empty_computed_names(
     runtime: &PageScriptHost,
-    style: v8::Local<'s, v8::Object>,
-    mode: StyleMode,
     handle: DomHandle,
+    reason: EmptyComputedStyle,
 ) -> bool {
-    mode == StyleMode::Computed
-        && !get_private_value(scope, style, STYLE_DECLARATION_FORCED_EMPTY_COMPUTED_SLOT)
-            .is_some_and(|value| value.boolean_value(scope))
+    matches!(reason, EmptyComputedStyle::InactiveTarget)
         && target_is_outside_flat_tree_in_active_document(runtime, handle)
 }
 
@@ -328,19 +336,6 @@ pub(crate) fn cache_computed_style_target<'s>(
     }
 }
 
-fn style_object_pseudo_element<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    mode: StyleMode,
-) -> Option<String> {
-    if mode != StyleMode::Computed {
-        return None;
-    }
-    get_private_value(scope, style, STYLE_DECLARATION_PSEUDO_ELEMENT_SLOT)
-        .and_then(|value| v8::Local::<v8::String>::try_from(value).ok())
-        .map(|value| value.to_rust_string_lossy(scope))
-}
-
 fn style_object_viewport_width<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
@@ -401,20 +396,18 @@ fn style_object_computation_context<'s>(
     style: v8::Local<'s, v8::Object>,
     runtime: &PageScriptHost,
     handle: DomHandle,
-    mode: StyleMode,
 ) -> StyleComputationContext {
     let read_document = style_object_read_document(scope, style);
     // The caller already resolved this declaration's receiver. Only popup
     // declarations have a pinned read document and use the stored viewport.
-    let live_viewport = if mode == StyleMode::Computed && read_document.is_none() {
+    let live_viewport = if read_document.is_none() {
         live_computed_style_viewport(scope, runtime, handle)
     } else {
         None
     };
     let viewport = live_viewport.unwrap_or_else(|| style_object_viewport(scope, style));
     let mut context = StyleComputationContext::new(viewport).with_read_document(read_document);
-    if mode == StyleMode::Computed
-        && runtime.layout_policy().is_realtime()
+    if runtime.layout_policy().is_realtime()
         && let Some(document) = runtime.layout_document_for_source(handle)
         && runtime
             .child_browsing_context_host_for_document_handle(document)
@@ -455,6 +448,21 @@ fn style_object_property_count_with_context<'s>(
         return style_property_count_with_context(runtime, handle, mode, context);
     }
 
+    // An effect can introduce or remove a custom property between samples
+    // without invalidating the document's computed-style generation.
+    let animated = || {
+        let service = runtime.animation_service();
+        service.has_effects()
+            && service.affects_path(
+                crate::native_bridge::animation::service::animation_owner_for_node(runtime, handle),
+                runtime.dom_host(),
+                handle,
+                None,
+            )
+    };
+    if animated() {
+        return style_property_count_with_context(runtime, handle, mode, context);
+    }
     let (document, epoch) = runtime.style_target_context_key(handle);
     let generation = runtime.computed_style_cache_generation_for_document(document);
     let key = [document.index() as u64, epoch, generation];
@@ -471,6 +479,10 @@ fn style_object_property_count_with_context<'s>(
     }
 
     let count = style_property_count_with_context(runtime, handle, mode, context);
+    // The first observation can start a CSS animation.
+    if animated() {
+        return count;
+    }
     let count_value = v8::Integer::new_from_unsigned(scope, count as u32);
     set_private_value(
         scope,
@@ -661,25 +673,25 @@ pub(crate) fn computed_style_property_values_for_document_snapshot(
     handles: impl IntoIterator<Item = DomHandle>,
     properties: &[String],
 ) -> Result<Vec<Vec<String>>, moli_layout::LayoutError> {
-    if host.layout_policy().is_realtime() {
+    let columns = declaration::SnapshotProperties::new(properties);
+    if host.layout_policy().is_realtime() && !properties.is_empty() {
         let handles = handles.into_iter().collect::<Vec<_>>();
-        public_layout::prepare_public_style_batch(host, &handles, properties)?;
-        return Ok(sample_style_property_values(host, handles, properties));
+        public_layout::prepare_public_style_batch(host, &handles, &columns)?;
+        return Ok(sample_style_property_values(host, handles, &columns));
     }
-    Ok(sample_style_property_values(host, handles, properties))
+    Ok(sample_style_property_values(host, handles, &columns))
 }
 
 #[cfg(any(feature = "devtools", test))]
 fn sample_style_property_values(
     host: &PageScriptHost,
     handles: impl IntoIterator<Item = DomHandle>,
-    properties: &[String],
+    columns: &declaration::SnapshotProperties,
 ) -> Vec<Vec<String>> {
-    let columns = declaration::SnapshotProperties::new(properties);
     map_document_snapshot_styles(
         host,
         handles,
-        || vec![String::new(); properties.len()],
+        || columns.empty_values(),
         |read| columns.values_for(read),
     )
 }
@@ -695,7 +707,6 @@ pub(crate) struct ComputedStyleExportValues {
     pub(crate) positioned: bool,
     pub(crate) floated: bool,
     pub(crate) flex_column: bool,
-    pub(crate) own_visibility: bool,
     pub(crate) hides_contents: bool,
 }
 
@@ -753,7 +764,6 @@ pub(crate) fn computed_style_properties_for_inspector_handle(
     public_layout::prepare_public_style_read(
         host,
         handle,
-        StyleMode::Computed,
         public_layout::StyleReadTarget::AllValues,
     )?;
     let Some(DocumentSnapshotStyleComputation::Available { context }) =
@@ -996,8 +1006,8 @@ fn html_non_negative_integer_prefix(value: &str) -> Option<u32> {
 pub(in crate::native_bridge) fn build_style_wrapper_template<'s, 'i>(
     scope: &mut v8::PinScope<'s, 'i, ()>,
 ) -> v8::Local<'s, v8::ObjectTemplate> {
-    let template = v8::ObjectTemplate::new(scope);
-    let _ = template.set_internal_field_count(1);
+    // Reserve the host field for a foreign computed style's producer realm.
+    let template = moli_webapi_declare::web_api_object_template(scope, 3);
     template.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
             .getter(style_indexed_getter)

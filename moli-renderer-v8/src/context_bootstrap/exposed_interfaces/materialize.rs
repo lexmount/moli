@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow};
 use moli_v8_util::{WebApiIntrinsicKind, WebApiIntrinsicLookup};
 
 use super::finalize::finalize_materialized_interface;
-use super::metadata::{InterfaceId, ResolvedPrototypeProperty};
+use super::metadata::{ExposedInterfaceMetadata, InterfaceId, ResolvedPrototypeProperty};
 use super::realm_registry::{IntrinsicInterfaceRegistry, RealmInterfaceEntry};
 use super::template_registry::ExposedInterfaceTemplateRegistry;
 use crate::context_bootstrap::constructors::html_element_constructor_with_early_sanity_trap;
@@ -13,6 +13,15 @@ use crate::context_bootstrap::shared::throw_error;
 use crate::context_bootstrap::specs::ConstructorKind;
 use crate::util::{constructor_prototype_object, v8str};
 
+fn named_interface<C>(
+    scope: &mut v8::PinScope<'_, '_, C>,
+    name: &str,
+) -> Option<(Rc<ExposedInterfaceTemplateRegistry>, InterfaceId)> {
+    let registry = ExposedInterfaceTemplateRegistry::current(scope)?;
+    let id = registry.id_by_name(name)?;
+    Some((registry, id))
+}
+
 /// Adapter for shared declaration helpers. Recognized Web APIs always resolve
 /// through the realm entry, even when a public binding was deleted or replaced.
 pub(super) fn resolve_web_api_intrinsic<'s>(
@@ -20,18 +29,17 @@ pub(super) fn resolve_web_api_intrinsic<'s>(
     name: &str,
     kind: WebApiIntrinsicKind,
 ) -> WebApiIntrinsicLookup<'s> {
-    let Some(registry) = ExposedInterfaceTemplateRegistry::current(scope) else {
+    let Some((registry, id)) = named_interface(scope, name) else {
         return WebApiIntrinsicLookup::Unmanaged;
     };
-    if registry.id_by_name(name).is_none() {
-        return WebApiIntrinsicLookup::Unmanaged;
-    }
     WebApiIntrinsicLookup::Managed(match kind {
-        WebApiIntrinsicKind::Constructor => ensure_intrinsic_interface_constructor(scope, name)
+        WebApiIntrinsicKind::Constructor => intrinsic_constructor(scope, &registry, id)
             .ok()
             .map(Into::into),
-        WebApiIntrinsicKind::Prototype => ensure_intrinsic_interface_prototype(scope, name).ok(),
-        WebApiIntrinsicKind::Instance => build_intrinsic_interface_instance(scope, name).ok(),
+        WebApiIntrinsicKind::Prototype => intrinsic_prototype(scope, &registry, id).ok(),
+        WebApiIntrinsicKind::Instance => instance_template(scope, &registry, id)
+            .ok()
+            .and_then(|template| template.new_instance(scope)),
     })
 }
 
@@ -104,11 +112,19 @@ pub(super) fn materialize_interface<'s>(
 ) -> Result<v8::Local<'s, v8::Value>> {
     let registry = ExposedInterfaceTemplateRegistry::current(scope)
         .ok_or_else(|| anyhow!("exposed interface template registry is unavailable"))?;
+    let realm = IntrinsicInterfaceRegistry::for_current_context(scope, registry.len())?;
+    materialize_in_realm(scope, &registry, &realm, id)
+}
+
+fn materialize_in_realm<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    registry: &ExposedInterfaceTemplateRegistry,
+    realm: &IntrinsicInterfaceRegistry,
+    id: InterfaceId,
+) -> Result<v8::Local<'s, v8::Value>> {
     let metadata = registry
         .metadata(id)
         .ok_or_else(|| anyhow!("unknown exposed interface id {}", id.index()))?;
-    let realm = IntrinsicInterfaceRegistry::for_current_context(scope, registry.len())?;
-
     match &*realm
         .entry(id)
         .ok_or_else(|| anyhow!("interface state is out of range"))?
@@ -137,7 +153,7 @@ pub(super) fn materialize_interface<'s>(
     }
 
     realm.begin_materialization(id)?;
-    match materialize_uninitialized_interface(scope, &registry, &realm, id) {
+    match materialize_uninitialized_interface(scope, registry, realm, metadata) {
         Ok(interface) => Ok(interface),
         Err(error) => {
             realm.fail(id)?;
@@ -150,73 +166,73 @@ pub(crate) fn ensure_intrinsic_interface_constructor<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     name: &str,
 ) -> Result<v8::Local<'s, v8::Function>> {
-    let registry = ExposedInterfaceTemplateRegistry::current(scope)
-        .ok_or_else(|| anyhow!("exposed interface template registry is unavailable"))?;
-    let id = registry
-        .id_by_name(name)
+    let (registry, id) = named_interface(scope, name)
         .ok_or_else(|| anyhow!("unknown exposed interface `{name}`"))?;
-    let realm = IntrinsicInterfaceRegistry::for_current_context(scope, registry.len())?;
-    if let Some(constructor) = realm.constructor(scope, id) {
-        return v8::Local::<v8::Function>::try_from(constructor)
-            .map_err(|_| anyhow!("intrinsic constructor `{name}` is not a Function"));
-    }
-    let _ = materialize_interface(scope, id)?;
-    let constructor = realm.constructor(scope, id).ok_or_else(|| {
-        anyhow!("intrinsic constructor `{name}` is missing after materialization")
-    })?;
-    v8::Local::<v8::Function>::try_from(constructor)
-        .map_err(|_| anyhow!("intrinsic constructor `{name}` is not a Function"))
+    intrinsic_constructor(scope, &registry, id)
 }
 
-fn build_intrinsic_interface_instance<'s>(
+fn intrinsic_constructor<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    name: &str,
-) -> Result<v8::Local<'s, v8::Object>> {
-    let _ = ensure_intrinsic_interface_constructor(scope, name)?;
-    let registry = ExposedInterfaceTemplateRegistry::current(scope)
-        .ok_or_else(|| anyhow!("exposed interface template registry is unavailable"))?;
-    let id = registry
-        .id_by_name(name)
-        .ok_or_else(|| anyhow!("unknown exposed interface `{name}`"))?;
+    registry: &ExposedInterfaceTemplateRegistry,
+    id: InterfaceId,
+) -> Result<v8::Local<'s, v8::Function>> {
+    let realm = IntrinsicInterfaceRegistry::for_current_context(scope, registry.len())?;
+    let constructor = match realm.constructor(scope, id) {
+        Some(constructor) => constructor,
+        None => {
+            materialize_in_realm(scope, registry, &realm, id)?;
+            realm.constructor(scope, id).ok_or_else(|| {
+                anyhow!("missing intrinsic constructor for interface {}", id.index())
+            })?
+        }
+    };
+    v8::Local::<v8::Function>::try_from(constructor)
+        .map_err(|_| anyhow!("interface {} constructor is not a Function", id.index()))
+}
+
+fn instance_template<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    registry: &ExposedInterfaceTemplateRegistry,
+    id: InterfaceId,
+) -> Result<v8::Local<'s, v8::ObjectTemplate>> {
+    let realm = IntrinsicInterfaceRegistry::for_current_context(scope, registry.len())?;
+    if !realm.is_ready(id) {
+        materialize_in_realm(scope, registry, &realm, id)?;
+    }
     let template = registry
         .ready_template(scope, id)
-        .ok_or_else(|| anyhow!("missing FunctionTemplate for `{name}`"))?;
-    template
-        .instance_template(scope)
-        .new_instance(scope)
-        .ok_or_else(|| anyhow!("failed to instantiate `{name}` instance template"))
+        .ok_or_else(|| anyhow!("missing FunctionTemplate for interface {}", id.index()))?;
+    Ok(template.instance_template(scope))
 }
 
 /// A template can be shared across contexts, but each realm must finish
 /// linking its prototype and installing context-dependent members once.
 #[derive(Clone, Copy)]
-pub(crate) struct NodeInterface(InterfaceId);
+pub(crate) struct IntrinsicInterface(InterfaceId);
 
-impl NodeInterface {
+impl IntrinsicInterface {
     pub(crate) fn template<'s>(
         scope: &mut v8::PinScope<'s, '_, ()>,
         name: &str,
     ) -> Result<(v8::Local<'s, v8::ObjectTemplate>, Self)> {
-        let registry = ExposedInterfaceTemplateRegistry::current(scope)
-            .ok_or_else(|| anyhow!("missing exposed interface template registry"))?;
-        let id = registry
-            .id_by_name(name)
-            .ok_or_else(|| anyhow!("unknown node interface `{name}`"))?;
+        let (registry, id) = named_interface(scope, name)
+            .ok_or_else(|| anyhow!("unknown exposed interface `{name}`"))?;
         let constructor = registry.get_or_build_template(scope, id)?;
         Ok((constructor.instance_template(scope), Self(id)))
     }
 
     pub(crate) fn ensure_ready(self, scope: &mut v8::PinScope<'_, '_>) -> Result<()> {
+        // Wrapper factories already hold the isolate template. Only a new realm
+        // needs the template registry to link its prototype and members.
         let realm = scope
             .get_current_context()
             .get_slot::<IntrinsicInterfaceRegistry>()
-            .ok_or_else(|| anyhow!("missing node realm registry"))?;
-        let ready = matches!(
-            realm.entry(self.0).as_deref(),
-            Some(RealmInterfaceEntry::Ready)
-        );
-        if !ready {
-            materialize_interface(scope, self.0)?;
+            .ok_or_else(|| anyhow!("missing realm interface registry"))?;
+        if !realm.is_ready(self.0) {
+            let registry = ExposedInterfaceTemplateRegistry::current(scope)
+                .ok_or_else(|| anyhow!("exposed interface template registry is unavailable"))?;
+            realm.validate_size(registry.len())?;
+            materialize_in_realm(scope, &registry, &realm, self.0)?;
         }
         Ok(())
     }
@@ -226,19 +242,9 @@ pub(crate) fn ensure_intrinsic_interface_prototype<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     name: &str,
 ) -> Result<v8::Local<'s, v8::Object>> {
-    let registry = ExposedInterfaceTemplateRegistry::current(scope)
-        .ok_or_else(|| anyhow!("exposed interface template registry is unavailable"))?;
-    let id = registry
-        .id_by_name(name)
+    let (registry, id) = named_interface(scope, name)
         .ok_or_else(|| anyhow!("unknown exposed interface `{name}`"))?;
-    let realm = IntrinsicInterfaceRegistry::for_current_context(scope, registry.len())?;
-    if let Some(prototype) = realm.prototype(scope, id) {
-        return Ok(prototype);
-    }
-    let _ = ensure_intrinsic_interface_constructor(scope, name)?;
-    realm
-        .prototype(scope, id)
-        .ok_or_else(|| anyhow!("intrinsic prototype `{name}` is missing after materialization"))
+    intrinsic_prototype(scope, &registry, id)
 }
 
 /// Reads an already registered prototype without materializing an interface.
@@ -248,8 +254,7 @@ pub(super) fn materialized_intrinsic_interface_prototype<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     name: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let registry = ExposedInterfaceTemplateRegistry::current(scope)?;
-    let id = registry.id_by_name(name)?;
+    let (registry, id) = named_interface(scope, name)?;
     IntrinsicInterfaceRegistry::for_current_context(scope, registry.len())
         .ok()?
         .prototype(scope, id)
@@ -257,16 +262,14 @@ pub(super) fn materialized_intrinsic_interface_prototype<'s>(
 
 fn materialize_uninitialized_interface<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    registry: &Rc<ExposedInterfaceTemplateRegistry>,
-    realm: &Rc<IntrinsicInterfaceRegistry>,
-    id: InterfaceId,
+    registry: &ExposedInterfaceTemplateRegistry,
+    realm: &IntrinsicInterfaceRegistry,
+    metadata: ExposedInterfaceMetadata,
 ) -> Result<v8::Local<'s, v8::Value>> {
-    let metadata = registry
-        .metadata(id)
-        .ok_or_else(|| anyhow!("unknown exposed interface id {}", id.index()))?;
+    let id = metadata.id;
     let parent = metadata
         .parent
-        .map(|parent_id| intrinsic_parent(scope, registry, parent_id))
+        .map(|parent_id| intrinsic_parent(scope, registry, realm, parent_id))
         .transpose()?;
     let runtime_installed_prototype = match metadata.prototype_property {
         ResolvedPrototypeProperty::TemplateReadOnly => None,
@@ -331,7 +334,7 @@ fn materialize_uninitialized_interface<'s>(
         scope,
         registry,
         realm,
-        id,
+        metadata,
         constructor,
         constructor_prototype,
     )
@@ -339,15 +342,13 @@ fn materialize_uninitialized_interface<'s>(
 
 fn finish_materialized_interface<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    registry: &Rc<ExposedInterfaceTemplateRegistry>,
-    realm: &Rc<IntrinsicInterfaceRegistry>,
-    id: InterfaceId,
+    registry: &ExposedInterfaceTemplateRegistry,
+    realm: &IntrinsicInterfaceRegistry,
+    metadata: ExposedInterfaceMetadata,
     constructor: v8::Local<'s, v8::Function>,
     constructor_prototype: v8::Local<'s, v8::Object>,
 ) -> Result<v8::Local<'s, v8::Value>> {
-    let metadata = registry
-        .metadata(id)
-        .ok_or_else(|| anyhow!("unknown exposed interface id {}", id.index()))?;
+    let id = metadata.id;
     let public_interface = match metadata.kind {
         ConstructorKind::HtmlElement => {
             let proxy =
@@ -385,30 +386,28 @@ fn finish_materialized_interface<'s>(
 
 fn intrinsic_prototype<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    registry: &Rc<ExposedInterfaceTemplateRegistry>,
+    registry: &ExposedInterfaceTemplateRegistry,
     id: InterfaceId,
 ) -> Result<v8::Local<'s, v8::Object>> {
-    let metadata = registry
-        .metadata(id)
-        .ok_or_else(|| anyhow!("unknown intrinsic prototype interface id {}", id.index()))?;
     let realm = IntrinsicInterfaceRegistry::for_current_context(scope, registry.len())?;
-    if realm.prototype(scope, id).is_none() {
-        let _ = materialize_interface(scope, id)?;
+    if let Some(prototype) = realm.prototype(scope, id) {
+        return Ok(prototype);
     }
+    materialize_in_realm(scope, registry, &realm, id)?;
     realm
         .prototype(scope, id)
-        .ok_or_else(|| anyhow!("missing intrinsic prototype `{}`", metadata.name))
+        .ok_or_else(|| anyhow!("missing intrinsic prototype for interface {}", id.index()))
 }
 
 fn intrinsic_parent<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    registry: &Rc<ExposedInterfaceTemplateRegistry>,
+    registry: &ExposedInterfaceTemplateRegistry,
+    realm: &IntrinsicInterfaceRegistry,
     parent_id: InterfaceId,
 ) -> Result<(v8::Local<'s, v8::Object>, v8::Local<'s, v8::Object>)> {
     let parent = registry
         .metadata(parent_id)
         .ok_or_else(|| anyhow!("unknown parent interface id {}", parent_id.index()))?;
-    let realm = IntrinsicInterfaceRegistry::for_current_context(scope, registry.len())?;
     // Web IDL links the child constructor to this realm's parent interface
     // object. HTML exposes a proxy around the native allocation function.
     let interface = if let Some(interface) = realm.public_interface(scope, parent_id) {
@@ -420,7 +419,7 @@ fn intrinsic_parent<'s>(
                 parent.name
             ));
         }
-        v8::Local::<v8::Object>::try_from(materialize_interface(scope, parent_id)?)
+        v8::Local::<v8::Object>::try_from(materialize_in_realm(scope, registry, realm, parent_id)?)
             .map_err(|_| anyhow!("missing parent interface object `{}`", parent.name))?
     };
 

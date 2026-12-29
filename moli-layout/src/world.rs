@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     fmt::Debug,
     hash::Hash,
@@ -185,6 +185,9 @@ pub enum LayoutAnonymousReason {
     MissingTableRow,
     MissingTableCell,
     FormControlContent,
+    TextFieldEditor,
+    TextFieldPlaceholder,
+    TextAreaPlaceholder,
     ListboxContent,
     OptgroupLabel,
     ImageFallbackContent,
@@ -201,7 +204,10 @@ impl LayoutAnonymousReason {
             Self::MissingTableRowGroup => "missing-table-row-group",
             Self::MissingTableRow => "missing-table-row",
             Self::MissingTableCell => "missing-table-cell",
-            Self::FormControlContent => "form-control-content",
+            Self::FormControlContent
+            | Self::TextFieldEditor
+            | Self::TextFieldPlaceholder
+            | Self::TextAreaPlaceholder => "form-control-content",
             Self::ListboxContent => "listbox-content",
             Self::OptgroupLabel => "optgroup-label",
             Self::ImageFallbackContent => "image-fallback-content",
@@ -280,6 +286,9 @@ pub struct LayoutBox<N> {
     /// is contained by a flattened inline box. `layout_parent` remains a real
     /// numeric-tree node; this field retains the semantic containing block.
     pub(crate) positioned_containing_block: Option<LayoutBoxId>,
+    /// Accepted absolute/fixed positioning area in the numeric owner's space.
+    /// Taffy's input callback borrows the tree immutably while resolving it.
+    pub(crate) positioning_area: Cell<Option<taffy::OofPositioningArea>>,
     pub(crate) style: ResolvedLayoutStyle,
     pub(crate) text: Option<Arc<str>>,
     pub(crate) text_selection: Option<crate::LayoutTextSelection>,
@@ -592,6 +601,31 @@ impl<N> LayoutBox<N> {
         self.element_semantics
             .as_ref()
             .is_some_and(LayoutElementSemantics::is_select_listbox)
+    }
+
+    pub(crate) fn is_text_field_content(&self) -> bool {
+        matches!(
+            self.anonymous_reason,
+            Some(
+                LayoutAnonymousReason::TextFieldEditor
+                    | LayoutAnonymousReason::TextFieldPlaceholder
+            )
+        )
+    }
+
+    pub(crate) fn is_vertical_text_field_content(&self) -> bool {
+        self.is_text_field_content() && !self.style.uses_horizontal_writing_mode()
+    }
+
+    pub(crate) fn is_form_control_content(&self) -> bool {
+        self.is_text_field_content()
+            || matches!(
+                self.anonymous_reason,
+                Some(
+                    LayoutAnonymousReason::FormControlContent
+                        | LayoutAnonymousReason::TextAreaPlaceholder
+                )
+            )
     }
 
     pub(crate) fn is_text_area(&self) -> bool {
@@ -1353,9 +1387,9 @@ where
         self.boxes[id].inline_layout = None;
     }
 
-    pub(crate) fn numeric_cache(&mut self, id: LayoutBoxId) -> Option<&mut Cache> {
+    pub(crate) fn numeric_cache_index(&self, id: LayoutBoxId) -> Option<usize> {
         let slot = self.boxes.get(id)?.cache_slot?;
-        self.box_caches.get_mut((slot.get() - 1) as usize)
+        Some((slot.get() - 1) as usize)
     }
 
     pub(crate) fn numeric_cache_mut(&mut self, id: LayoutBoxId) -> &mut Cache {
@@ -2117,6 +2151,7 @@ where
             layout_parent: None,
             layout_children: Vec::new(),
             positioned_containing_block: None,
+            positioning_area: Cell::new(None),
             style,
             text,
             text_selection: None,

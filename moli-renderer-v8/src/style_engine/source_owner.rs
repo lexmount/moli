@@ -1,7 +1,6 @@
 use crate::{
     document_runtime::DomHandle,
     dom::native::{DomHost, Element, Node},
-    style_engine::{StyleViewport, StyloStyleEnvironment, media_list::evaluate_media_query_list},
 };
 
 pub(crate) fn link_rel_qualifies_as_stylesheet(rel: Option<&str>, title: Option<&str>) -> bool {
@@ -57,15 +56,6 @@ pub(super) fn stylesheet_source_base_url(host: &DomHost, handle: DomHandle) -> u
         .or_else(|| host.document_base_url())
         .or_else(|| host.document_url().cloned())
         .unwrap_or_else(|| url::Url::parse("about:blank").expect("static about:blank parses"))
-}
-
-pub(super) fn stylesheet_source_media_matches(
-    media_text: &str,
-    environment: StyloStyleEnvironment,
-    viewport: StyleViewport,
-) -> bool {
-    let media = media_text.trim();
-    media.is_empty() || evaluate_media_query_list(media, environment, viewport)
 }
 
 #[cfg(test)]

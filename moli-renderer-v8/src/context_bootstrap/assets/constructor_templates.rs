@@ -7,10 +7,10 @@ use super::super::{
     close_watchers::close_watcher_constructor_callback,
     css_fontface_runtime::font_face_constructor_callback,
     css_runtime::{
-        css_keyword_value_constructor_callback, css_transform_value_constructor_callback,
-        css_unit_value_constructor_callback, css_unparsed_value_constructor_callback,
-        css_variable_reference_value_constructor_callback, math as css_math,
-        transforms as css_transforms,
+        colors as css_colors, css_keyword_value_constructor_callback,
+        css_transform_value_constructor_callback, css_unit_value_constructor_callback,
+        css_unparsed_value_constructor_callback, css_variable_reference_value_constructor_callback,
+        math as css_math, transforms as css_transforms,
     },
     css_stylesheet_runtime::css_style_sheet_constructor_callback,
     dom_quad::dom_quad_constructor_callback,
@@ -44,8 +44,8 @@ use super::super::{
         performance_mark_constructor_callback, performance_observer_constructor_callback,
     },
     range_surface::{
-        build_abstract_range_template, build_range_constructor_template,
-        build_static_range_constructor_template,
+        build_abstract_range_template, build_opaque_range_template,
+        build_range_constructor_template, build_static_range_constructor_template,
     },
     resize_observer_runtime::resize_observer_constructor_callback,
     shared_worker_host::shared_worker_constructor_callback,
@@ -213,6 +213,13 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         }
         ConstructorKind::ClipboardChangeEvent => {
             build_event_subclass_template(scope, EventSubclassKind::ClipboardChangeEvent)
+        }
+        ConstructorKind::MediaMetadata => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::MediaMetadata,
+                super::super::navigator_runtime::media_session::metadata_constructor
+            ))
+            .build(scope)
         }
         ConstructorKind::ClipboardItem => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
@@ -989,6 +996,15 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             .length(1)
             .build(scope)
         }
+        ConstructorKind::CssColorFunction(kind) => css_colors::constructor_template(scope, kind),
+        ConstructorKind::CssColor => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::CSSColor,
+                css_colors::constructor
+            ))
+            .length(2)
+            .build(scope)
+        }
         ConstructorKind::CssUnparsedValue => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::CSSUnparsedValue,
@@ -1240,6 +1256,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         }
         ConstructorKind::AbstractRange => build_abstract_range_template(scope),
         ConstructorKind::Range => build_range_constructor_template(scope),
+        ConstructorKind::OpaqueRange => build_opaque_range_template(scope),
         ConstructorKind::StaticRange => build_static_range_constructor_template(scope),
         ConstructorKind::AudioProcessingEvent => {
             super::super::events::audio::build_audio_event_template(
@@ -1307,7 +1324,7 @@ fn finalize_constructor_template<'s>(
     }
 
     install_constructor_template_bindings(scope, template, spec, profile);
-    install_interface_template_metadata(scope, template, spec.interface.name());
+    install_interface_template_metadata(scope, template, spec.interface)?;
     super::super::webgpu::install(scope, template, spec.interface.name());
 
     Ok(template)

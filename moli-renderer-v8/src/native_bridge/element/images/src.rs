@@ -12,13 +12,13 @@ use crate::v8_execution_watchdog::V8ExecutionWatchdog;
 use moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE;
 
 use super::super::super::node::node_runtime_and_handle_from_object_or_detached;
-use super::super::styles::ComputedStyleRead;
 use super::super::{construct_simple_event, dispatch_public_event, resolve_url_like_attribute};
 use super::lazy::{
-    image_load_is_deferred, image_uses_lazy_loading, is_lazy_loading_attribute,
-    lazy_image_is_revealed, revealed_lazy_image_handles,
+    LazyImageAdmission, image_load_is_deferred, image_uses_lazy_loading, is_lazy_loading_attribute,
+    lazy_image_admission, lazy_image_is_revealed, revealed_lazy_image_handles,
 };
-use crate::style_engine::{StyleViewport, StyloStyleEnvironment};
+use crate::style_engine::{StyleViewport, StyloStyleEnvironment, media_list::DocumentMedia};
+use std::rc::Rc;
 use style::context::QuirksMode;
 
 #[derive(Clone, Copy)]
@@ -79,7 +79,7 @@ pub(crate) fn queue_revealed_lazy_image_loads(
 ) {
     let handles = revealed_lazy_image_load_candidates(unsafe { &*runtime_ptr }, document);
     for handle in handles {
-        queue_revealed_lazy_image_load(scope, runtime_ptr, handle);
+        queue_revealed_lazy_image_load(scope, runtime_ptr, document, handle);
     }
 }
 
@@ -97,8 +97,21 @@ pub(crate) fn revealed_lazy_image_load_candidates(
 pub(crate) fn queue_revealed_lazy_image_load(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
     handle: DomHandle,
 ) {
+    let runtime = unsafe { &mut *runtime_ptr };
+    // A previous candidate can dispatch script. Recheck its Document and
+    // current request before replacing it or adjusting the existing pixels.
+    match lazy_image_admission(runtime, document, handle) {
+        Some(LazyImageAdmission::Start) => {}
+        Some(LazyImageAdmission::Reload) => reset_image_load_dispatch(runtime, handle),
+        Some(LazyImageAdmission::Density(density)) => {
+            runtime.update_image_density(handle, density);
+            return;
+        }
+        None => return,
+    }
     queue_image_load_event(
         scope,
         runtime_ptr,
@@ -316,6 +329,7 @@ pub(crate) fn image_selected_source(runtime: &PageScriptHost, handle: DomHandle)
 
 #[derive(Clone, Debug, PartialEq)]
 struct SelectedImageSource {
+    auto_sized: bool,
     url: String,
     density: f64,
 }
@@ -332,6 +346,7 @@ fn image_selected_source_candidate(
             .map(str::trim)
             .filter(|href| image_source_is_fetchable(href))
             .map(|href| SelectedImageSource {
+                auto_sized: false,
                 url: href.to_owned(),
                 density: 1.0,
             });
@@ -351,14 +366,16 @@ fn image_selected_source_candidate(
             srcset,
             src,
             element.attribute("sizes"),
-            || ComputedStyleRead::new(runtime, handle).image_auto_source_size(),
+            || runtime.image_auto_source_size(handle),
             image_allows_auto_sizes(runtime, handle),
             image_selection_viewport(runtime, handle),
+            available_image_source(runtime, handle),
         )
     {
         return Some(candidate);
     }
     src.map(|src| SelectedImageSource {
+        auto_sized: false,
         url: src.to_owned(),
         density: 1.0,
     })
@@ -406,9 +423,10 @@ fn image_selected_picture_source(
                 source
                     .attribute("sizes")
                     .or_else(|| image_element.attribute("sizes")),
-                || ComputedStyleRead::new(runtime, handle).image_auto_source_size(),
+                || runtime.image_auto_source_size(handle),
                 image_allows_auto_sizes(runtime, handle),
                 image_selection_viewport(runtime, handle),
+                available_image_source(runtime, handle),
             )
         {
             return Some(candidate);
@@ -526,6 +544,15 @@ pub(crate) fn image_selected_source_url(runtime: &PageScriptHost, handle: DomHan
         .unwrap_or_default()
 }
 
+// A lazy image may have a newer candidate waiting for admission. Report
+// the resource that actually completed, including in resource timing.
+fn current_image_url(runtime: &PageScriptHost, handle: DomHandle) -> String {
+    runtime.image_selection(handle).map_or_else(
+        || image_selected_source_url(runtime, handle),
+        |(request, _)| request.url().to_owned(),
+    )
+}
+
 fn image_selected_resource(
     runtime: &PageScriptHost,
     handle: DomHandle,
@@ -550,17 +577,19 @@ fn image_selected_resource(
         selected.url = resolve_url_like_attribute(runtime, handle, "src");
         return Some(selected);
     }
-    let base_url = runtime
-        .dom_host()
-        .owner_document_handle(handle)
-        .map(|document| runtime.document_base_url_for_handle(document))
-        .unwrap_or_else(|| runtime.document_url().clone());
-    selected.url = url::Url::options()
-        .base_url(Some(&base_url))
-        .parse(&source)
+    selected.url = image_source_base_url(runtime, handle)
+        .join(&source)
         .map(|url| url.to_string())
         .unwrap_or(source);
     Some(selected)
+}
+
+fn image_source_base_url(runtime: &PageScriptHost, handle: DomHandle) -> url::Url {
+    runtime
+        .dom_host()
+        .owner_document_handle(handle)
+        .map(|document| runtime.document_base_url_for_handle(document))
+        .unwrap_or_else(|| runtime.document_url().clone())
 }
 
 pub(crate) fn image_selected_request_key(
@@ -568,6 +597,14 @@ pub(crate) fn image_selected_request_key(
     handle: DomHandle,
 ) -> Option<ImageRequestKey> {
     let selected = image_selected_resource(runtime, handle)?;
+    Some(request_key_for_source(runtime, handle, selected))
+}
+
+fn request_key_for_source(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    selected: SelectedImageSource,
+) -> ImageRequestKey {
     let cors_mode = ImageRequestCorsMode::from_cross_origin_attribute(
         runtime
             .dom_host()
@@ -575,11 +612,31 @@ pub(crate) fn image_selected_request_key(
             .and_then(Node::as_element)
             .and_then(|element| element.attribute("crossorigin")),
     );
-    Some(ImageRequestKey::with_density(
-        selected.url,
-        cors_mode,
-        selected.density,
-    ))
+    ImageRequestKey::with_density(selected.url, cors_mode, selected.density)
+}
+
+fn available_image_source(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> impl Fn(&SelectedImageSource) -> bool + '_ {
+    let base = std::cell::LazyCell::new(move || image_source_base_url(runtime, handle));
+    move |candidate| {
+        let Ok(url) = base.join(&candidate.url) else {
+            return false;
+        };
+        if url.scheme() == "data" {
+            return true;
+        }
+        let source = SelectedImageSource {
+            url: url.into(),
+            ..*candidate
+        };
+        let key = request_key_for_source(runtime, handle, source);
+        runtime
+            .dom_host()
+            .owner_document_handle(handle)
+            .is_some_and(|document| runtime.has_ready_image_request(document, &key))
+    }
 }
 
 #[derive(Default)]
@@ -721,7 +778,7 @@ fn record_local_image_resource_performance_entry(
     handle: DomHandle,
     initiator_type: &'static str,
 ) {
-    let url = image_selected_source_url(runtime, handle);
+    let url = current_image_url(runtime, handle);
     if url.is_empty() {
         return;
     }
@@ -877,6 +934,7 @@ fn selected_srcset_candidate(
     auto_source_size: impl FnOnce() -> Option<f64>,
     allows_auto_sizes: bool,
     viewport: ImageSelectionViewport,
+    available: impl Fn(&SelectedImageSource) -> bool,
 ) -> Option<SelectedImageSource> {
     let mut candidates = parse_srcset_candidates(srcset);
     candidates.retain(|candidate| image_source_is_fetchable(&candidate.url));
@@ -895,72 +953,68 @@ fn selected_srcset_candidate(
         });
     }
 
+    let mut auto_sized = false;
     let source_size = if has_width {
-        source_size_for_sizes_attribute(sizes, auto_source_size, allows_auto_sizes, viewport)
+        source_size_for_sizes_attribute(
+            sizes,
+            || {
+                auto_sized = true;
+                auto_source_size()
+            },
+            allows_auto_sizes,
+            &viewport,
+        )
     } else {
         0.0
     };
-    for candidate in &mut candidates {
-        if candidate.descriptor.density.is_some() {
-            continue;
-        }
-        candidate.descriptor.density = Some(
-            candidate
-                .descriptor
-                .width
-                .map(|width| {
-                    // CSS zero, including negative zero, gives positive infinite
-                    // density. Do not let the floating-point sign reach division.
-                    if source_size == 0.0 {
-                        f64::INFINITY
-                    } else {
-                        f64::from(width) / source_size
-                    }
-                })
-                .unwrap_or(1.0),
-        );
-    }
-
-    let mut unique = Vec::new();
-    for candidate in candidates {
-        let density = candidate.descriptor.density.unwrap_or(1.0);
-        if unique
-            .iter()
-            .any(|existing: &SrcsetCandidate| existing.descriptor.density.unwrap_or(1.0) == density)
-        {
-            continue;
-        }
-        unique.push(candidate);
-    }
-
-    unique
+    let mut sources: Vec<_> = candidates
         .into_iter()
-        .min_by(|left, right| {
-            let left_density = left.descriptor.density.unwrap_or(1.0);
-            let right_density = right.descriptor.density.unwrap_or(1.0);
-            let dpr = viewport
-                .size
-                .device_pixel_ratio
-                .unwrap_or(DEFAULT_WINDOW_SURFACE_PROFILE.device_pixel_ratio);
-            match (left_density >= dpr, right_density >= dpr) {
-                (true, true) => left_density.total_cmp(&right_density),
-                (true, false) => std::cmp::Ordering::Less,
-                (false, true) => std::cmp::Ordering::Greater,
-                (false, false) => right_density.total_cmp(&left_density),
+        .map(|candidate| {
+            let density = match (candidate.descriptor.density, candidate.descriptor.width) {
+                (Some(density), _) => density.abs(),
+                // Both signs of CSS zero give positive infinite density.
+                (None, Some(_)) if source_size == 0.0 => f64::INFINITY,
+                (None, Some(width)) => f64::from(width) / source_size,
+                (None, None) => 1.0,
+            };
+            SelectedImageSource {
+                url: candidate.url,
+                density,
+                auto_sized,
             }
         })
-        .map(|candidate| SelectedImageSource {
-            url: candidate.url,
-            density: candidate.descriptor.density.unwrap_or(1.0),
-        })
+        .collect();
+
+    // Keep the first source at each density, including when a later duplicate
+    // is already available. Prefer the nearest higher density only if doing
+    // so avoids fetching the ordinary DPR match.
+    sources.sort_by(|a, b| a.density.total_cmp(&b.density));
+    sources.dedup_by(|a, b| a.density == b.density);
+    let dpr = viewport
+        .size
+        .device_pixel_ratio
+        .unwrap_or(DEFAULT_WINDOW_SURFACE_PROFILE.device_pixel_ratio);
+    let Some(index) = sources.iter().position(|source| source.density >= dpr) else {
+        return sources.pop();
+    };
+    let mut choices = sources.into_iter().skip(index);
+    let selected = choices.next()?;
+    if choices.len() > 0
+        && !available(&selected)
+        && let Some(higher) = choices.find(available)
+    {
+        return Some(higher);
+    }
+    Some(selected)
 }
 
 fn image_source_is_fetchable(source: &str) -> bool {
     !source.is_empty() && source != "undefined"
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone)]
 struct ImageSelectionViewport {
+    media: Rc<DocumentMedia>,
     size: StyleViewport,
     environment: StyloStyleEnvironment,
     quirks_mode: QuirksMode,
@@ -971,13 +1025,18 @@ fn image_selection_viewport(runtime: &PageScriptHost, handle: DomHandle) -> Imag
         .dom_host()
         .owner_document_handle(handle)
         .unwrap_or_else(|| runtime.document_handle());
-    let viewport = runtime.layout_viewport_for_document(document);
-    let size = StyleViewport::new(
-        Some(f64::from(viewport.css_width)),
-        Some(f64::from(viewport.css_height)),
-    )
-    .with_device_pixel_ratio(Some(f64::from(viewport.device_pixel_ratio)));
+    let mut size = crate::native_bridge::element::style_viewport_for_document(runtime, document);
+    // Fill only missing dimensions. An inferred child viewport can already carry
+    // the parent screen dimensions and DPR even when one axis isn't known yet.
+    size.width
+        .get_or_insert(DEFAULT_WINDOW_SURFACE_PROFILE.inner_width);
+    size.height
+        .get_or_insert(DEFAULT_WINDOW_SURFACE_PROFILE.inner_height);
+    if size.device_pixel_ratio.is_none() && document != runtime.document_handle() {
+        size.device_pixel_ratio = runtime.style_viewport().device_pixel_ratio;
+    }
     ImageSelectionViewport {
+        media: runtime.document_media(document),
         size,
         environment: runtime.style_environment_for_document(document),
         quirks_mode: runtime
@@ -1010,7 +1069,7 @@ fn source_size_for_sizes_attribute(
     sizes: Option<&str>,
     auto_source_size: impl FnOnce() -> Option<f64>,
     allows_auto_sizes: bool,
-    viewport: ImageSelectionViewport,
+    viewport: &ImageSelectionViewport,
 ) -> f64 {
     let Some(sizes) = sizes else {
         return viewport
@@ -1018,21 +1077,54 @@ fn source_size_for_sizes_attribute(
             .width
             .unwrap_or(DEFAULT_WINDOW_SURFACE_PROFILE.inner_width);
     };
-    if allows_auto_sizes {
-        let mut parser = cssparser::Parser::new(sizes);
-        if parser.expect_ident_matching("auto").is_ok()
-            && (parser.is_exhausted() || parser.expect_comma().is_ok())
+    let sizes = viewport.media.source_sizes(sizes, viewport.quirks_mode);
+    if allows_auto_sizes && sizes.leading_auto {
+        // Measuring the parent can reenter style resolution.
+        return auto_source_size().unwrap_or(300.0).max(1.0);
+    }
+    let device = viewport
+        .media
+        .device(viewport.size, viewport.environment, viewport.quirks_mode);
+    sizes
+        .list
+        .evaluate(&device, viewport.quirks_mode)
+        .to_f64_px()
+}
+
+pub(super) fn auto_source_change(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+    handle: DomHandle,
+) -> Option<LazyImageAdmission> {
+    let dom = runtime.dom_host();
+    let element = dom.element(handle)?;
+    // A <picture> can supply its own sizes or inherit it from the <img>.
+    // Avoid parsing srcset at each scroll for ordinary lazy images.
+    if !dom
+        .parent_node(handle)
+        .is_some_and(|parent| dom.is_html_element_named(parent, "picture"))
+    {
+        element.attribute("srcset")?;
+        let sizes = element.attribute("sizes")?;
+        let mode = dom.node(document)?.as_document()?.quirks_mode();
+        if !runtime
+            .document_media(document)
+            .source_sizes(sizes, mode)
+            .leading_auto
         {
-            // Measuring the parent can reenter style resolution.
-            return auto_source_size().unwrap_or(300.0).max(1.0);
+            return None;
         }
     }
-    crate::style_engine::media_list::evaluate_source_size_list(
-        sizes,
-        viewport.environment,
-        viewport.size,
-        viewport.quirks_mode,
-    )
+    let (request, density) = runtime.image_selection(handle)?;
+    runtime.published_image_width(handle)?;
+    let selected = image_selected_resource(runtime, handle)?;
+    if !selected.auto_sized {
+        return None;
+    }
+    if selected.url != request.url() {
+        return Some(LazyImageAdmission::Reload);
+    }
+    (selected.density != density).then_some(LazyImageAdmission::Density(selected.density))
 }
 
 fn image_allows_auto_sizes(runtime: &PageScriptHost, handle: DomHandle) -> bool {
@@ -1082,7 +1174,7 @@ fn image_current_src_value_for_handle(runtime: &PageScriptHost, handle: DomHandl
         .is_some_and(|element| element.image_load_dispatched())
         || runtime.image_resource_is_ready(handle);
     if complete {
-        image_selected_source_url(runtime, handle)
+        current_image_url(runtime, handle)
     } else {
         String::new()
     }
@@ -1094,6 +1186,7 @@ mod tests {
 
     fn test_viewport(dpr: f64) -> ImageSelectionViewport {
         ImageSelectionViewport {
+            media: Rc::default(),
             size: StyleViewport::new(Some(1280.0), Some(720.0)).with_device_pixel_ratio(Some(dpr)),
             environment: StyloStyleEnvironment::default(),
             quirks_mode: QuirksMode::NoQuirks,
@@ -1101,8 +1194,27 @@ mod tests {
     }
 
     fn select(srcset: &str, sizes: Option<&str>) -> Option<String> {
-        selected_srcset_candidate(srcset, None, sizes, || None, false, test_viewport(1.0))
-            .map(|candidate| candidate.url)
+        selected_srcset_candidate(
+            srcset,
+            None,
+            sizes,
+            || None,
+            false,
+            test_viewport(1.0),
+            |_| false,
+        )
+        .map(|candidate| candidate.url)
+    }
+
+    #[test]
+    fn srcset_invalid_source_lengths_fall_back_to_the_next_size() {
+        for sizes in ["5, 10px", "0garbage, 10px"] {
+            assert_eq!(
+                source_size_for_sizes_attribute(Some(sizes), || None, false, &test_viewport(1.0)),
+                10.0,
+                "{sizes}"
+            );
+        }
     }
 
     #[test]
@@ -1223,6 +1335,7 @@ mod tests {
                 || None,
                 false,
                 viewport,
+                |_| false,
             )
             .expect("a selected image source");
             assert_eq!(candidate.url, url, "{srcset}");
@@ -1247,6 +1360,7 @@ mod tests {
                 || panic!("unexpected auto size measurement for {srcset} with {sizes:?}"),
                 eligible,
                 test_viewport(1.0),
+                |_| false,
             );
             assert_eq!(selected.unwrap().url, "image.png");
         }
@@ -1262,6 +1376,7 @@ mod tests {
                 || Some(10.0),
                 true,
                 test_viewport(1.0),
+                |_| false,
             )
             .unwrap();
             assert_eq!(selected.url, expected);
@@ -1278,6 +1393,7 @@ mod tests {
                 || Some(10.0),
                 true,
                 test_viewport(1.0),
+                |_| false,
             )
             .map(|candidate| candidate.url)
             .as_deref(),
@@ -1291,6 +1407,7 @@ mod tests {
                 || Some(10.0),
                 true,
                 test_viewport(1.0),
+                |_| false,
             )
             .map(|candidate| candidate.url)
             .as_deref(),
@@ -1308,11 +1425,50 @@ mod tests {
             || None,
             false,
             high_dpr,
+            |_| false,
         )
         .expect("a responsive image candidate");
 
         assert_eq!(selected.url, "retina.png");
         assert_eq!(selected.density, 2.0);
+    }
+
+    #[test]
+    fn srcset_sizes_reselects_for_live_viewport_density_and_auto_eligibility() {
+        let mut viewport = test_viewport(1.0);
+        let text = "auto, (width < 500px) 100px, 50vw";
+        let pick = |view: &ImageSelectionViewport, sizes, auto| {
+            selected_srcset_candidate(
+                "small 200w, large 800w",
+                None,
+                Some(sizes),
+                || {
+                    // Auto can trigger another sizes evaluation during layout.
+                    assert_eq!(
+                        source_size_for_sizes_attribute(Some("25px"), || None, false, view),
+                        25.0
+                    );
+                    Some(100.0)
+                },
+                auto,
+                view.clone(),
+                |_| false,
+            )
+            .unwrap()
+            .url
+        };
+        assert_eq!(pick(&viewport, text, false), "large");
+        assert_eq!(pick(&viewport, text, true), "small");
+        assert_eq!(pick(&viewport, "150px", false), "small");
+        let syntax = viewport.media.source_sizes(text, viewport.quirks_mode);
+        viewport.size.width = Some(400.0);
+        assert_eq!(pick(&viewport, text, false), "small");
+        viewport.size.device_pixel_ratio = Some(3.0);
+        assert_eq!(pick(&viewport, text, false), "large");
+        assert!(Rc::ptr_eq(
+            &syntax,
+            &viewport.media.source_sizes(text, viewport.quirks_mode)
+        ));
     }
 
     #[test]
@@ -1322,7 +1478,7 @@ mod tests {
                 Some(text),
                 || panic!("unexpected auto measurement"),
                 false,
-                test_viewport(dpr),
+                &test_viewport(dpr),
             )
         };
         assert_eq!(
@@ -1350,6 +1506,7 @@ mod tests {
                 || None,
                 false,
                 test_viewport(1.0),
+                |_| false,
             )
             .expect("zero is a valid source size");
             assert_eq!(selected.density, f64::INFINITY, "{sizes}");
@@ -1371,6 +1528,7 @@ mod tests {
             || None,
             false,
             test_viewport(1.0),
+            |_| false,
         )
         .expect("a responsive image candidate");
 

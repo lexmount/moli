@@ -5,6 +5,9 @@
 
 use std::sync::Once;
 
+#[cfg(feature = "desktop-allocator")]
+pub mod allocator;
+
 static V8_INIT: Once = Once::new();
 
 pub fn ensure_v8_initialized(create_platform: impl FnOnce() -> v8::SharedRef<v8::Platform>) {

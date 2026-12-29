@@ -5,6 +5,7 @@ use tracing::debug;
 
 use crate::style_engine;
 use moli_dom::native::{DomStringValue, Element, Node, NodeType};
+use smallvec::SmallVec;
 
 use super::*;
 
@@ -33,6 +34,11 @@ fn retained_old_state_for_handle(
 enum AttributeChangedReactionPolicy {
     DispatchNow,
     EnqueueInCurrentQueue,
+}
+
+enum NamespacedAttributeWrite<'a> {
+    Text(&'a str, bool),
+    Svg(moli_dom::native::SvgBaseValueWrite<'a>),
 }
 
 #[derive(Clone, Copy)]
@@ -543,18 +549,18 @@ impl DocumentRuntime {
         property: moli_svg::SvgPropertyId,
         value: &moli_svg::SvgValue,
     ) -> Result<bool, moli_svg::SvgValueError> {
-        let serialized = self
+        let write = self
             .dom_host
             .svg_element(handle)
             .ok_or(moli_svg::SvgValueError::UnsupportedProperty)?
-            .serialize_base_value(property, value)?;
+            .prepare_base_value(property, value)?;
         let name = property.name();
         let (namespace, prefix, qualified_name) = if name.namespace == moli_svg::XLINK_NAMESPACE {
             (Some(name.namespace), Some("xlink"), "xlink:href")
         } else {
             (None, None, name.local_name)
         };
-        Ok(self.set_attribute_ns(
+        Ok(self.set_attribute_ns_with_reaction_policy(
             scope,
             host_ptr,
             handle,
@@ -562,7 +568,8 @@ impl DocumentRuntime {
             prefix,
             name.local_name,
             qualified_name,
-            &serialized,
+            NamespacedAttributeWrite::Svg(write),
+            AttributeChangedReactionPolicy::DispatchNow,
         ))
     }
 
@@ -632,8 +639,11 @@ impl DocumentRuntime {
         declarations_changed: bool,
     ) {
         unsafe { &mut *host_ptr }.break_on_dom_debugger_will_modify_dom_attribute(handle);
-        let was_cssom = unsafe { &*host_ptr }.element_inline_style_csp_state(handle)
-            == crate::style_engine::InlineStyleCspState::Cssom;
+        let was_cssom = self
+            .dom_host
+            .dom()
+            .find_attribute(handle, "style")
+            .is_some_and(moli_dom::native::Attribute::style_is_cssom_authored);
         let (effects, old_value) = self
             .dom_host
             .set_cssom_style_attribute(handle, Box::new(source), Some(value))
@@ -684,7 +694,7 @@ impl DocumentRuntime {
             scope,
             host_ptr,
             effects,
-            RuntimeMutationOptions::js_dom_api().with_inline_style_csp_check(false),
+            RuntimeMutationOptions::js_dom_api(),
         )
     }
 
@@ -1117,8 +1127,7 @@ impl DocumentRuntime {
             prefix,
             local_name,
             qualified_name,
-            value,
-            false,
+            NamespacedAttributeWrite::Text(value, false),
             AttributeChangedReactionPolicy::DispatchNow,
         )
     }
@@ -1143,8 +1152,7 @@ impl DocumentRuntime {
             prefix,
             local_name,
             qualified_name,
-            value,
-            replace_existing_prefix,
+            NamespacedAttributeWrite::Text(value, replace_existing_prefix),
             AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
         )
     }
@@ -1158,10 +1166,13 @@ impl DocumentRuntime {
         prefix: Option<&str>,
         local_name: &str,
         qualified_name: &str,
-        value: &str,
-        replace_existing_prefix: bool,
+        write: NamespacedAttributeWrite<'_>,
         reaction_policy: AttributeChangedReactionPolicy,
     ) -> bool {
+        let value = match &write {
+            NamespacedAttributeWrite::Text(value, _) => *value,
+            NamespacedAttributeWrite::Svg(write) => write.serialized(),
+        };
         let started = dom_binding_timing_started();
         unsafe { &mut *host_ptr }.break_on_dom_debugger_will_modify_dom_attribute(handle);
         trace_resource_dom_mutation(
@@ -1181,12 +1192,14 @@ impl DocumentRuntime {
         let derived_old_style_states = self.retained_derived_old_style_states_for_attribute_impact(
             host_ptr, handle, namespace, local_name, state,
         );
-        let outcome = if replace_existing_prefix {
-            self.dom_host
-                .set_attribute_node_mutation_outcome(handle, namespace, prefix, local_name, value)
-        } else {
-            self.dom_host
-                .set_attribute_ns_mutation_outcome(handle, namespace, prefix, local_name, value)
+        let outcome = match &write {
+            NamespacedAttributeWrite::Text(_, true) => self
+                .dom_host
+                .set_attribute_node_mutation_outcome(handle, namespace, prefix, local_name, value),
+            NamespacedAttributeWrite::Text(_, false) => self
+                .dom_host
+                .set_attribute_ns_mutation_outcome(handle, namespace, prefix, local_name, value),
+            NamespacedAttributeWrite::Svg(write) => write.apply(&mut self.dom_host),
         };
         let (effects, old_value) = outcome.into_parts();
         if old_value.as_deref() != Some(value) {
@@ -1275,8 +1288,7 @@ impl DocumentRuntime {
                 attribute.prefix(),
                 attribute.local_name(),
                 &qualified_name,
-                attribute.value(),
-                false,
+                NamespacedAttributeWrite::Text(attribute.value(), false),
                 AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
             )
         }
@@ -1380,6 +1392,24 @@ impl DocumentRuntime {
             );
         }
 
+        if namespace.is_none()
+            && name.eq_ignore_ascii_case("inert")
+            && old_value.is_none()
+            && new_value.is_some()
+            && self
+                .dom_host
+                .node(handle)
+                .and_then(Node::as_element)
+                .is_some_and(|element| {
+                    element.namespace() == crate::native_bridge::document::XHTML_NS
+                })
+            && let Some(active) = self.active_element_handle()
+        {
+            crate::native_bridge::element::schedule_focus_blur_if_needed(
+                unsafe { &mut *host_ptr },
+                active,
+            );
+        }
         if namespace.is_none() {
             if name.eq_ignore_ascii_case("multiple")
                 && old_value.is_some()
@@ -1755,6 +1785,35 @@ impl DocumentRuntime {
         !changed_handles.is_empty()
     }
 
+    /// Picking an option dirties it even if it was already selected. Peers
+    /// deselected as a consequence retain their own dirty flags.
+    pub(crate) fn pick_select_option(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        select: DomHandle,
+        picked: DomHandle,
+    ) -> bool {
+        let previous = self.dom_host.select_selected_option_elements(select);
+        for &peer in &previous {
+            if peer != picked
+                && let Some(element) = self.dom_host.element(peer)
+                && element.selected()
+            {
+                self.set_selected_state_with_dirty(
+                    scope,
+                    host_ptr,
+                    peer,
+                    false,
+                    element.selected_dirty(),
+                );
+            }
+        }
+        self.set_selected_state_with_dirty(scope, host_ptr, picked, true, true);
+        self.set_select_explicit_none(scope, host_ptr, select, false);
+        previous.as_slice() != [picked]
+    }
+
     /// Apply a complete set of option states before notifying a select's listeners.
     /// Compare effective selection, since a single select can implicitly select
     /// its first option without an explicit selected state.
@@ -1947,24 +2006,9 @@ pub(crate) struct RuntimeMutationApplyResult {
     disconnected_svg_use_roots: Vec<DomHandle>,
     changed_slots: Vec<DomHandle>,
     stylesheet_owner_changes: Vec<crate::dom::native::DomStylesheetOwnerChange>,
-    inline_style_attribute_csp_mutations: Vec<InlineStyleAttributeCspMutation>,
-    connected_style_csp_roots: Vec<DomHandle>,
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct InlineStyleAttributeCspMutation {
-    target: DomHandle,
-    new_value: Option<String>,
-}
-
-impl InlineStyleAttributeCspMutation {
-    pub(super) fn target(&self) -> DomHandle {
-        self.target
-    }
-
-    pub(super) fn new_value(&self) -> Option<&str> {
-        self.new_value.as_deref()
-    }
+    inline_style_attribute_csp_mutations: Vec<DomHandle>,
+    inserted_meta_elements: SmallVec<[DomHandle; 1]>,
+    connected_style_csp_roots: SmallVec<[DomHandle; 1]>,
 }
 
 /// Consumes runtime/V8 followups only after the low-level mutation function
@@ -1986,6 +2030,7 @@ pub(super) fn finish_runtime_mutation_effects(
         changed_slots,
         stylesheet_owner_changes,
         inline_style_attribute_csp_mutations,
+        inserted_meta_elements,
         connected_style_csp_roots,
     } = result;
 
@@ -2005,9 +2050,9 @@ pub(super) fn finish_runtime_mutation_effects(
 
     if changed {
         runtime.apply_style_csp_mutation_followups(
-            scope,
             host_ptr,
-            &inline_style_attribute_csp_mutations,
+            inline_style_attribute_csp_mutations.into_iter(),
+            &inserted_meta_elements,
             &connected_style_csp_roots,
             &stylesheet_owner_changes,
         );
@@ -2180,36 +2225,37 @@ fn start_connected_child_document_script(
             mode,
             source_kind,
         } => {
-            match unsafe { &mut *host_ptr }
-                .queue_child_dynamic_external_classic_script_for_current_document(
-                    scope,
-                    owner_document_handle,
-                    node,
-                    &preparation,
-                    &source,
-                    kind,
-                    mode,
-                    source_kind,
-                ) {
-                Ok(true) => {}
-                Ok(false) => tracing::debug!(
-                    node = ?node,
-                    owner_document_handle = ?owner_document_handle,
-                    kind = ?kind,
-                    mode = ?mode,
-                    source_kind = ?source_kind,
-                    "child runtime script has no supported current-document queue"
-                ),
-                Err(error) => tracing::warn!(
-                    node = ?node,
-                    owner_document_handle = ?owner_document_handle,
-                    %error,
-                    "failed to prepare child runtime external classic script"
-                ),
-            }
+            PageScriptHost::queue_child_dynamic_document_script(
+                scope,
+                host_ptr,
+                owner_document_handle,
+                node,
+                |position| {
+                    crate::host::build_runtime_prepared_script(
+                        &preparation,
+                        node,
+                        position,
+                        None,
+                        &source,
+                        source_kind,
+                        kind,
+                        mode,
+                    )
+                },
+            );
         }
         RuntimeScriptStartDecision::RejectExternalImportMap
-        | RuntimeScriptStartDecision::QueueFailed { .. } => {}
+        | RuntimeScriptStartDecision::QueueFailed { .. } => {
+            // Preparation is terminal even if src is changed again before the
+            // queued error event runs.
+            let _ = runtime.dom_host.set_script_already_started(node, true);
+            let host = unsafe { &mut *host_ptr };
+            if let Some(child) =
+                host.child_browsing_context_handle_by_document_handle(scope, owner_document_handle)
+            {
+                host.queue_child_script_preparation_error(child, node);
+            }
+        }
         RuntimeScriptStartDecision::RegisterImportMap { source } => {
             PageScriptHost::register_child_dynamic_document_import_map(
                 scope,
@@ -2276,49 +2322,54 @@ fn execute_committed_inline_classic_script(
     }
 }
 
+fn inline_style_attribute_targets(
+    effects: &DomMutationEffects,
+) -> impl Iterator<Item = DomHandle> + '_ {
+    effects
+        .style()
+        .attribute_mutations()
+        .iter()
+        .filter(|mutation| {
+            mutation.namespace().is_none() && mutation.local_name().eq_ignore_ascii_case("style")
+        })
+        .map(|mutation| mutation.target())
+}
+
+impl DocumentRuntime {
+    /// Parser owners with no deferred runtime work can consume these facts
+    /// directly. The ordinary mutation path retains them across callbacks.
+    pub(crate) fn apply_parser_style_policy(
+        &mut self,
+        host_ptr: *mut PageScriptHost,
+        effects: &DomMutationEffects,
+    ) {
+        if effects.did_change() {
+            self.apply_style_csp_mutation_followups(
+                host_ptr,
+                inline_style_attribute_targets(effects),
+                effects.tree().inserted_meta_elements(),
+                effects.tree().connected_roots(),
+                effects.stylesheet_owners().changes(),
+            );
+        }
+    }
+}
+
 pub(super) fn prepare_runtime_mutation_effects(
     dom_host: &DomHost,
     effects: &DomMutationEffects,
-    options: RuntimeMutationOptions,
 ) -> RuntimeMutationApplyResult {
     let stylesheet_owner_changes = effects.stylesheet_owners().changes().to_vec();
     let meta_refresh_candidates =
         super::meta_refresh::meta_refresh_navigations_from_mutation(dom_host, effects);
-    let inline_style_attribute_csp_mutations = if options.check_inline_style_csp {
-        effects
-            .style()
-            .attribute_mutations()
-            .iter()
-            .filter(|mutation| {
-                mutation.namespace().is_none()
-                    && dom_host
-                        .node(mutation.target())
-                        .and_then(Node::as_element)
-                        .is_some_and(|element| {
-                            element
-                                .normalized_attribute_name(mutation.local_name())
-                                .eq_ignore_ascii_case("style")
-                        })
-            })
-            .map(|mutation| InlineStyleAttributeCspMutation {
-                target: mutation.target(),
-                new_value: mutation.new_value().map(str::to_owned),
-            })
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    let connected_style_csp_roots = if options.check_inline_style_csp {
-        let mut roots = effects.tree().connected_roots().to_vec();
-        for &root in effects.scripts().connected_roots() {
-            if !roots.contains(&root) {
-                roots.push(root);
-            }
-        }
-        roots
-    } else {
-        Vec::new()
-    };
+    let inline_style_attribute_csp_mutations = inline_style_attribute_targets(effects)
+        .filter(|&target| {
+            dom_host
+                .dom()
+                .find_attribute(target, "style")
+                .is_some_and(moli_dom::native::Attribute::style_needs_admission)
+        })
+        .collect();
     let devtools_dom_mutations =
         super::devtools_mutations::capture_devtools_dom_mutation_facts(dom_host, effects);
     RuntimeMutationApplyResult {
@@ -2336,7 +2387,8 @@ pub(super) fn prepare_runtime_mutation_effects(
         changed_slots: effects.slots().changed_slots().to_vec(),
         stylesheet_owner_changes,
         inline_style_attribute_csp_mutations,
-        connected_style_csp_roots,
+        inserted_meta_elements: SmallVec::from_slice(effects.tree().inserted_meta_elements()),
+        connected_style_csp_roots: SmallVec::from_slice(effects.tree().connected_roots()),
     }
 }
 
@@ -2352,7 +2404,7 @@ pub(super) fn apply_runtime_mutation_effects_to_dom_host(
     let cpu_profile_enabled = moli_trace::cpu_profile_enabled();
     let total_started = cpu_profile_enabled.then(Instant::now);
     let preparation_started = cpu_profile_enabled.then(Instant::now);
-    let mut result = prepare_runtime_mutation_effects(dom_host, &effects, options);
+    let mut result = prepare_runtime_mutation_effects(dom_host, &effects);
     let preparation_us = preparation_started
         .map(|started| started.elapsed().as_micros())
         .unwrap_or_default();

@@ -112,8 +112,17 @@ impl NativeDom {
         self.editable_ancestor(node_id, false)
     }
 
+    /// A document in design mode supplies the editing host unless an element
+    /// on the path explicitly sets contenteditable.
+    pub fn editing_host_including_design_mode(
+        &self,
+        node_id: NativeNodeId,
+    ) -> Option<NativeNodeId> {
+        self.editable_ancestor(node_id, true)
+    }
+
     pub fn is_content_editable(&self, node_id: NativeNodeId) -> bool {
-        self.editable_ancestor(node_id, true).is_some()
+        self.editing_host_including_design_mode(node_id).is_some()
     }
 
     fn editable_ancestor(

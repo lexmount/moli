@@ -18,7 +18,7 @@ use crate::network::{
 use crate::runtime::page::PageVmNavigationResponse;
 use crate::runtime::phase_one::{
     ConcurrentParseTimeRuntime, ParseTimePageVmCreationOutcome,
-    StreamingNavigationPageCreationResult, response_headers_indicate_download,
+    StreamingNavigationPageCreationResult,
 };
 use crate::runtime::{
     ExternalRawDocumentBodyStream, PageId, PageVmFollowNavigationTurnOutcome,
@@ -123,8 +123,8 @@ async fn load_followed_location_navigation(
     let (url, request_method, local) = match url.scheme() {
         "blob" | "data" => {
             tokio::task::spawn_blocking(move || {
-                let response =
-                    crate::network_host::local_url_response_result(&url, &request_method);
+                let response = crate::network_host::LocalUrlAccess::TopLevelNavigation
+                    .resolve(&url, &request_method);
                 (url, request_method, response)
             })
             .await?
@@ -139,7 +139,7 @@ async fn load_followed_location_navigation(
         if matches!(response.status, 204 | 205) {
             return Ok(LoadedFollowedLocationNavigation::NoDocument);
         }
-        if response_headers_indicate_download(&response.headers) {
+        if moli_web_mime::response_headers_indicate_raw_document(&response.headers) {
             let (head, body) = response.into_body();
             let body = body
                 .try_into_materialized_bytes()
@@ -225,7 +225,7 @@ async fn load_followed_location_navigation(
         response.finish().await?;
         return Ok(LoadedFollowedLocationNavigation::NoDocument);
     }
-    if response_headers_indicate_download(&response.headers) {
+    if moli_web_mime::response_headers_indicate_raw_document(&response.headers) {
         let response = resource.fetch_result.into_response();
         let final_url = response.final_url.as_str().to_owned();
         let status = response.status;
@@ -1525,9 +1525,9 @@ impl PageVm {
                 )
                 .with_content_security_policy_bypass(bypass_content_security_policy)
             });
-        let origin = inherited
-            .map(|environment| environment.origin().to_owned())
-            .unwrap_or_else(|| moli_url::origin_ascii_serialization(final_url));
+        let origin = policy
+            .sandbox
+            .document_origin(final_url, inherited.map(|environment| environment.origin()));
         let transition = self
             .vm()
             .initial_window_transition_for_commit(&origin, &policy, inherited)?;
@@ -1733,10 +1733,9 @@ impl PageVm {
             permission_overrides: self.permission_overrides.clone(),
             extra_http_headers: self.extra_http_headers.clone(),
             navigator_identity: self.navigator_identity.clone(),
-            document_policy_container: crate::document_runtime::DocumentPolicyContainer {
-                document_content_security_policies: self.vm().document_content_security_policies(),
-                ..Default::default()
-            },
+            // The commit installs the response policy or an explicit inherited
+            // environment. A previous Document is never an implicit source.
+            document_policy_container: Default::default(),
             document_default_language: None,
             document_last_modified: None,
             document_settings: moli_page_types::DocumentSettings {

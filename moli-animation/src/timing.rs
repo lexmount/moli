@@ -76,7 +76,7 @@ pub struct EffectTiming {
     pub iterations: f64,
     pub iteration_start: f64,
     pub fill: FillMode,
-    pub direction: String,
+    pub direction: PlaybackDirection,
 }
 
 impl Default for EffectTiming {
@@ -88,7 +88,7 @@ impl Default for EffectTiming {
             iterations: 1.0,
             iteration_start: 0.0,
             fill: FillMode::Auto,
-            direction: "normal".to_owned(),
+            direction: PlaybackDirection::Normal,
         }
     }
 }
@@ -158,11 +158,11 @@ impl EffectTiming {
             return None;
         }
         let (index, mut progress) = self.iteration_position(phase, self.active_elapsed(local));
-        let reverse = match self.direction.as_str() {
-            "reverse" => true,
-            "alternate" => index % 2.0 >= 1.0,
-            "alternate-reverse" => index % 2.0 < 1.0,
-            _ => false,
+        let reverse = match self.direction {
+            PlaybackDirection::Normal => false,
+            PlaybackDirection::Reverse => true,
+            PlaybackDirection::Alternate => index % 2.0 >= 1.0,
+            PlaybackDirection::AlternateReverse => index % 2.0 < 1.0,
         };
         if reverse {
             progress = 1.0 - progress;
@@ -254,6 +254,26 @@ pub(crate) fn compare_time(left: f64, right: f64) -> std::cmp::Ordering {
         return left.cmp(&right);
     }
     left.total_cmp(&right)
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PlaybackDirection {
+    #[default]
+    Normal,
+    Reverse,
+    Alternate,
+    AlternateReverse,
+}
+
+impl PlaybackDirection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Reverse => "reverse",
+            Self::Alternate => "alternate",
+            Self::AlternateReverse => "alternate-reverse",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

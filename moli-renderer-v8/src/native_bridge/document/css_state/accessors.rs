@@ -7,8 +7,7 @@ use crate::{
     context_bootstrap::{
         adopted_style_sheet_installations_from_value, css_style_sheet_constructor_document_handle,
         css_style_sheet_is_constructed, new_style_sheet_list_object,
-        sync_css_style_sheet_document_adopted_owner_tracking,
-        sync_css_style_sheet_shadow_root_adopted_owner_tracking,
+        sync_css_style_sheet_adopted_owner_tracking,
     },
     document_runtime::DomHandle,
     native_bridge::{
@@ -302,11 +301,11 @@ pub(in crate::native_bridge) fn apply_adopted_style_sheets_array_owner<'s>(
     match owner {
         AdoptedStyleSheetsArrayOwner::ShadowRoot(handle) => {
             host.set_shadow_root_adopted_style_sheet_installations(handle, installations);
-            sync_css_style_sheet_shadow_root_adopted_owner_tracking(scope, array, handle);
+            sync_css_style_sheet_adopted_owner_tracking(scope, array, handle);
         }
         AdoptedStyleSheetsArrayOwner::Document { style_document, .. } => {
             host.set_document_adopted_style_sheet_installations(style_document, installations);
-            sync_css_style_sheet_document_adopted_owner_tracking(scope, array, style_document);
+            sync_css_style_sheet_adopted_owner_tracking(scope, array, style_document);
             super::sync_document_fonts_for_handle(scope, host, style_document);
         }
     }

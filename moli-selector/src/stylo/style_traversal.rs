@@ -1857,6 +1857,43 @@ impl<'a> StyleElement<'a> {
         )
     }
 
+    fn measured_container_size(self) -> Option<Size2D<Option<Au>>> {
+        if let Some((document, sizes)) = self.style_state().bound_container_sizes.borrow().as_ref()
+            && *document == self.document()
+        {
+            return Some(sizes.get(&self.handle()).copied().unwrap_or_default());
+        }
+        self.style_state()
+            .query_container_sizes
+            .borrow()
+            .get(&self.document())
+            .map(|sizes| sizes.get(&self.handle()).copied().unwrap_or_default())
+    }
+
+    // Before layout, only definite dimensions are available from the cascade.
+    fn definite_container_size(style: &ComputedValues) -> Size2D<Option<Au>> {
+        use style::values::computed::length::Size;
+        let length = |size: Size| match size {
+            Size::LengthPercentage(length) => {
+                length.0.to_length().map(|px| Au::from_f32_px(px.px()))
+            }
+            _ => None,
+        };
+        Size2D::new(length(style.clone_width()), length(style.clone_height()))
+    }
+
+    /// While no layout snapshot supplies sizes, a new definite size can
+    /// change both selector matching and computed values in the subtree.
+    pub fn unmeasured_container_size_changed(
+        self,
+        old: &ComputedValues,
+        new: &ComputedValues,
+    ) -> bool {
+        new.clone_container_type().is_size_container_type()
+            && self.measured_container_size().is_none()
+            && Self::definite_container_size(old) != Self::definite_container_size(new)
+    }
+
     fn synthesize_presentational_hints<V>(&self, hints: &mut V)
     where
         V: selectors::sink::Push<style::applicable_declarations::ApplicableDeclarationBlock>,
@@ -2466,41 +2503,11 @@ impl<'a> TElement for StyleElement<'a> {
     }
 
     fn query_container_size(&self, display: &Display) -> Size2D<Option<Au>> {
-        if display.is_none() || display.is_contents() {
-            return Size2D::new(None, None);
-        }
-        if let Some((document, sizes)) = self.style_state().bound_container_sizes.borrow().as_ref()
-            && *document == self.document()
-        {
-            return sizes.get(&self.handle()).copied().unwrap_or_default();
-        }
-        if let Some(sizes) = self
-            .style_state()
-            .query_container_sizes
-            .borrow()
-            .get(&self.document())
-        {
-            return sizes
-                .get(&self.handle())
-                .copied()
-                .unwrap_or_else(|| Size2D::new(None, None));
-        }
-        // Before the first layout, definite dimensions are available from
-        // the cascade. Percentages and intrinsic sizes need actual layout.
-        use style::values::computed::length::Size;
-        let Some(data) = self.borrow_data() else {
-            return Size2D::new(None, None);
-        };
-        let Some(style) = data.styles.get_primary() else {
-            return Size2D::new(None, None);
-        };
-        let length = |size: Size| match size {
-            Size::LengthPercentage(length) => {
-                length.0.to_length().map(|px| Au::from_f32_px(px.px()))
-            }
-            _ => None,
-        };
-        Size2D::new(length(style.clone_width()), length(style.clone_height()))
+        self.container_size(display, None)
+    }
+
+    fn query_container_size_with_style(&self, style: &ComputedValues) -> Size2D<Option<Au>> {
+        self.container_size(&style.get_box().clone_display(), Some(style))
     }
 
     fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool {
@@ -2515,6 +2522,32 @@ impl<'a> TElement for StyleElement<'a> {
             .element_data
             .selector_flags_for_document(self.document(), self.handle())
             & ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_ANCESTOR_SIBLING
+    }
+}
+
+impl StyleElement<'_> {
+    fn container_size(
+        &self,
+        display: &Display,
+        style: Option<&ComputedValues>,
+    ) -> Size2D<Option<Au>> {
+        if display.is_none() || display.is_contents() {
+            return Size2D::new(None, None);
+        }
+        if let Some(size) = self.measured_container_size() {
+            return size;
+        }
+        if let Some(style) = style {
+            return Self::definite_container_size(style);
+        }
+        let Some(data) = self.borrow_data() else {
+            return Size2D::default();
+        };
+        data.styles
+            .get_primary()
+            .map_or_else(Size2D::default, |style| {
+                Self::definite_container_size(style)
+            })
     }
 }
 

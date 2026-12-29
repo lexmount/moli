@@ -78,13 +78,13 @@ impl IntoPageTaskCompletion for PageServiceWorkerClientMessageTurnAction {
 /// Window-client document/generation before the body entered V8.
 pub(crate) struct AuthorizedCurrentPageServiceWorkerClientMessage {
     task: RendererPageServiceWorkerClientMessageTask,
-    window_owner: crate::native_bridge::ServiceWorkerWindowOwner,
+    window_owner: crate::native_bridge::WindowDocumentTaskTarget,
 }
 
 impl AuthorizedCurrentPageServiceWorkerClientMessage {
     fn new(
         task: RendererPageServiceWorkerClientMessageTask,
-        window_owner: crate::native_bridge::ServiceWorkerWindowOwner,
+        window_owner: crate::native_bridge::WindowDocumentTaskTarget,
     ) -> Self {
         Self { task, window_owner }
     }
@@ -93,7 +93,7 @@ impl AuthorizedCurrentPageServiceWorkerClientMessage {
         self,
     ) -> (
         RendererPageServiceWorkerClientMessageTask,
-        crate::native_bridge::ServiceWorkerWindowOwner,
+        crate::native_bridge::WindowDocumentTaskTarget,
     ) {
         (self.task, self.window_owner)
     }

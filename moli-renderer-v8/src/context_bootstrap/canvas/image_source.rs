@@ -50,11 +50,12 @@ pub(super) fn image_source_snapshot<'s>(
             true,
         )
     } else if web_api_interfaces::ImageBitmap::is_instance(scope, source) {
-        let Some(pixels) = image_bitmap_pixels_copy(scope, source) else {
+        let Some((rgba, width, height, origin_clean)) = image_bitmap_pixels_copy(scope, source)
+        else {
             throw_dom_exception_value(scope, "The ImageBitmap is detached.", "InvalidStateError");
             return None;
         };
-        (pixels, true)
+        ((rgba, width, height), origin_clean)
     } else if web_api_interfaces::HTMLCanvasElement::is_instance(scope, source)
         || web_api_interfaces::OffscreenCanvas::is_instance(scope, source)
     {

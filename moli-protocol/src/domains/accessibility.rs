@@ -55,7 +55,9 @@ enum PendingAccessibilityCommandKind {
 
 #[derive(Clone)]
 enum AccessibilityNodeOperation {
-    Children,
+    Children {
+        list_marker: bool,
+    },
     Ancestors,
     Query {
         accessible_name: Option<String>,
@@ -259,7 +261,7 @@ fn start_pending_child_frame_children_command(
         Ok(Some(params)) => params,
         _ => return Err(PendingAccessibilityCommandStartError::invalid_params()),
     };
-    let Some(backend_node_id) = helpers::parse_ax_backend_node_id(params.id.as_ref()) else {
+    let Some((backend_node_id, operation)) = helpers::child_target(params.id.as_ref()) else {
         return Err(PendingAccessibilityCommandStartError::invalid_params());
     };
     start_pending_node_reference_command(
@@ -267,7 +269,7 @@ fn start_pending_child_frame_children_command(
         cmd,
         params.frame_id.as_ref().map(AsRef::as_ref),
         DevToolsDomNodeReference::BackendNodeId(backend_node_id),
-        AccessibilityNodeOperation::Children,
+        operation,
     )
 }
 
@@ -451,7 +453,7 @@ fn start_accessibility_object_page_command(
     operation: &AccessibilityNodeOperation,
 ) -> Result<PendingPageCommand> {
     match operation {
-        AccessibilityNodeOperation::Children => Err(anyhow::anyhow!(
+        AccessibilityNodeOperation::Children { .. } => Err(anyhow::anyhow!(
             "children accessibility operation requires an AXNodeId"
         )),
         AccessibilityNodeOperation::Ancestors => page
@@ -516,8 +518,8 @@ fn start_accessibility_node_page_command(
     operation: &AccessibilityNodeOperation,
 ) -> Result<PendingPageCommand> {
     match operation {
-        AccessibilityNodeOperation::Children => {
-            page.start_accessibility_child_node_payloads_for_node(reference)
+        AccessibilityNodeOperation::Children { list_marker } => {
+            page.start_accessibility_child_node_payloads_for_target(reference, *list_marker)
         }
         AccessibilityNodeOperation::Ancestors => {
             page.start_accessibility_node_and_ancestor_payloads_for_node(reference)

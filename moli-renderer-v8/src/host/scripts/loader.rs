@@ -433,7 +433,7 @@ pub(crate) fn decide_runtime_script_start(
         mode
     };
 
-    if source_kind == ScriptSourceKind::External && source.trim().is_empty() {
+    if source_kind == ScriptSourceKind::External && source.is_empty() {
         return RuntimeScriptStartDecision::QueueFailed {
             source,
             kind,

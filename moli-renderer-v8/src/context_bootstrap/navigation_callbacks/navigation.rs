@@ -414,6 +414,7 @@ pub(in crate::context_bootstrap) fn navigation_navigate_callback<'s>(
             &effective_href,
             effective_kind,
             effective_state,
+            intercepted,
         );
         let result = if intercepted {
             let Some(pending) = navigation_current_entry_result_with_pending_finished(scope, owner)
@@ -595,6 +596,7 @@ pub(in crate::context_bootstrap) fn navigation_navigate_callback<'s>(
                 &effective_href,
                 effective_kind,
                 effective_state,
+                true,
             );
             let Some(pending) = navigation_current_entry_result_with_pending_finished(scope, owner)
             else {
@@ -665,6 +667,7 @@ fn commit_navigation_navigate_same_document<'s>(
     effective_href: &str,
     effective_kind: LocationNavigationKind,
     effective_state: Option<v8::Local<'s, v8::Value>>,
+    intercepted: bool,
 ) -> v8::Local<'s, v8::Value> {
     if matches!(effective_kind, LocationNavigationKind::Reload) {
         if let Some(state) = effective_state {
@@ -681,7 +684,9 @@ fn commit_navigation_navigate_same_document<'s>(
         effective_kind,
         effective_state,
     );
-    if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
+    // Intercepted pushes and replacements use the URL/history update steps,
+    // which do not dispatch legacy fragment-navigation events.
+    if !intercepted && let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
         let popstate_state = navigation_current_entry(scope, owner)
             .and_then(|entry| clone_navigation_entry_state(scope, entry))
             .unwrap_or_else(|| v8::null(scope).into());
@@ -1173,6 +1178,7 @@ fn precommit_commit_fulfilled_callback<'s>(
         &data.effective_href,
         data.effective_kind,
         data.effective_state,
+        true,
     );
     if matches!(data.effective_kind, LocationNavigationKind::Reload) {
         let current_entry = navigation_current_entry(scope, data.owner);
@@ -1187,7 +1193,7 @@ fn precommit_commit_fulfilled_callback<'s>(
     let _ = data
         .committed_resolve
         .call(scope, receiver, &[resolved_value]);
-    resolve_navigation_transition_committed(scope, data.navigation, resolved_value);
+    resolve_navigation_transition_committed(scope, data.navigation);
     let outcome = NavigationDispatchOutcome {
         proceed: true,
         intercepted: true,
@@ -1380,7 +1386,7 @@ pub(in crate::context_bootstrap) fn settle_intercepted_same_document_navigation<
     if transition_resolver
         .is_some_and(|resolver| navigation_transition_matches_resolver(scope, navigation, resolver))
     {
-        resolve_navigation_transition_committed(scope, navigation, resolved_value);
+        resolve_navigation_transition_committed(scope, navigation);
     }
     if let Some(event) = outcome.precommit_event {
         let (error, result) = run_navigation_precommit_deferred_handlers(scope, event);

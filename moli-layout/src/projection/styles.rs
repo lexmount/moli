@@ -485,20 +485,14 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 if matches!(
                     item.kind,
                     LayoutBoxKind::AnonymousFlexItem | LayoutBoxKind::AnonymousGridItem
-                ) || matches!(
-                    item.anonymous_reason,
-                    Some(
-                        LayoutAnonymousReason::MixedFlowInlineRun
-                            | LayoutAnonymousReason::FormControlContent
-                    )
-                ) {
+                ) || item.anonymous_reason == Some(LayoutAnonymousReason::MixedFlowInlineRun)
+                    || item.is_form_control_content()
+                {
                     let owner = old.source.or(old.owner).context("anonymous_owner")?;
-                    let style = resolver
-                        .as_deref_mut()
-                        .context("anonymous_resolver")?
-                        .anonymous_style(
-                            crate::LayoutAnonymousStyleContext::new(owner, next),
-                            crate::LayoutDisplay::Block,
+                    let style = crate::LayoutAnonymousStyleContext::new(owner, next)
+                        .block_style(
+                            resolver.as_deref_mut().context("anonymous_resolver")?,
+                            item.anonymous_reason,
                         )
                         .context("anonymous_style")?;
                     check_damage(child, &style, None)?;

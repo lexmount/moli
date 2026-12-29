@@ -260,8 +260,8 @@ impl ObservableOutputItem {
         }
     }
 
-    pub(super) fn emit_background_event(
-        &self,
+    pub(super) fn into_background_event(
+        self,
         session_id: Option<&str>,
         target_id: Option<&DevToolsTargetId>,
         timestamp: f64,
@@ -271,15 +271,17 @@ impl ObservableOutputItem {
                 issue,
                 frame_id,
                 loader_id,
-            } => {
-                BackgroundProtocolEvent::audits_issue_added(session_id, issue, frame_id, loader_id)
-            }
+            } => BackgroundProtocolEvent::audits_issue_added(
+                session_id, &issue, &frame_id, &loader_id,
+            ),
             Self::ConsoleMessageAdded {
                 source,
                 level,
                 text,
                 url,
-            } => console_message_added_background_event(session_id, source, level, text, url),
+            } => {
+                BackgroundProtocolEvent::console_message_added(session_id, source, level, text, url)
+            }
             Self::LogEntryAdded {
                 source,
                 level,
@@ -297,7 +299,7 @@ impl ObservableOutputItem {
                 timestamp_micros
                     .map(|timestamp| timestamp as f64 / 1_000.0)
                     .unwrap_or(timestamp),
-                network_request_id.as_deref(),
+                network_request_id,
             ),
             Self::RuntimeConsoleApiCalled {
                 console_type,
@@ -308,11 +310,11 @@ impl ObservableOutputItem {
             } => runtime_console_api_called_background_event(
                 session_id,
                 target_id,
-                console_type,
-                text,
-                args,
+                &console_type,
+                &text,
+                &args,
                 stack.as_deref(),
-                *execution_context_id,
+                execution_context_id,
                 timestamp,
             ),
             Self::RuntimeExceptionThrown {
@@ -323,10 +325,10 @@ impl ObservableOutputItem {
             } => runtime_exception_thrown_background_event(
                 session_id,
                 target_id,
-                text,
-                url,
-                *execution_context_id,
-                *exception_index,
+                &text,
+                &url,
+                execution_context_id,
+                exception_index,
                 timestamp,
                 None,
                 None,

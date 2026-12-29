@@ -61,10 +61,78 @@ struct OfflineAudioContextObjectDeclaration<'scope> {
     destination: v8::Local<'scope, v8::Object>,
 }
 
+#[derive(webidl::WebIdlEnum)]
+#[webidl(name = "AudioContextLatencyCategory", rename_all = "lowercase")]
+enum LatencyCategory {
+    Interactive,
+    Balanced,
+    Playback,
+}
+
 #[derive(webidl::WebIdlDictionary)]
 #[webidl(prefix = "AudioContextOptions")]
 struct AudioContextOptions {
+    #[webidl(name = "latencyHint", with = latency_hint_member)]
+    _latency_hint: (),
+    #[webidl(with = render_size_member)]
+    render_size_hint: RenderSizeHint,
     sample_rate: Option<f32>,
+}
+
+// The output has a single buffering mode. Still convert the hint in dictionary
+// order so invalid categories, non-finite latencies and getter errors propagate.
+fn latency_hint_member<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    name: &'static str,
+) -> Result<(), webidl::WebIdlError> {
+    use webidl::WebIdlConverter;
+
+    let context = webidl::Context::member("AudioContextOptions", name);
+    let Some(value) = webidl::property_result(scope, object, name, context)?
+        .filter(|value| !value.is_undefined())
+    else {
+        return Ok(());
+    };
+    if value.is_number() {
+        webidl::Double::convert(scope, value, context, &())?;
+    } else {
+        webidl::EnumValue::<LatencyCategory>::convert(scope, value, context, &())?;
+    }
+    Ok(())
+}
+
+fn render_size_member<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    name: &'static str,
+) -> Result<RenderSizeHint, webidl::WebIdlError> {
+    offline_context_options::parse_render_size_hint(scope, object, name, "AudioContextOptions")
+}
+
+fn initialize_render_quantum<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    sample_rate: f32,
+    hint: RenderSizeHint,
+) -> Option<()> {
+    let requested = match hint {
+        RenderSizeHint::Category(RenderSizeCategory::Default | RenderSizeCategory::Hardware) => {
+            None
+        }
+        RenderSizeHint::Frames(frames) => Some(frames),
+    };
+    let Some(quantum) = dsp::format::render_quantum(sample_rate, requested) else {
+        throw_dom_exception(
+            scope,
+            "NotSupportedError",
+            9,
+            "Unsupported audio render quantum size.",
+        );
+        return None;
+    };
+    set_web_audio_number_slot(scope, context, RENDER_QUANTUM_SIZE, f64::from(quantum));
+    Some(())
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -91,8 +159,9 @@ pub fn initialize_realtime<'s>(
     if !format::validate(scope, 2, 1, sample_rate) {
         return None;
     }
-    let sample_rate = f64::from(sample_rate);
     let context = args.this();
+    initialize_render_quantum(scope, context, sample_rate, options.render_size_hint)?;
+    let sample_rate = f64::from(sample_rate);
     set_web_audio_number_slot(scope, context, OFFLINE_AUDIO_SAMPLE_RATE_SLOT, sample_rate);
     let destination = audio_destination_node(scope, context);
     AudioContextObjectDeclaration::new("running", destination)
@@ -118,25 +187,14 @@ pub fn initialize_offline<'s>(
     ) {
         return None;
     }
-    let requested = match options.render_size_hint {
-        RenderSizeHint::Category(RenderSizeCategory::Default | RenderSizeCategory::Hardware) => {
-            None
-        }
-        RenderSizeHint::Frames(frames) => Some(frames),
-    };
-    let Some(quantum) = dsp::format::render_quantum(options.sample_rate, requested) else {
-        throw_dom_exception(
-            scope,
-            "NotSupportedError",
-            9,
-            "Unsupported audio render quantum size.",
-        );
-        return None;
-    };
-
     let context = args.this();
+    initialize_render_quantum(
+        scope,
+        context,
+        options.sample_rate,
+        options.render_size_hint,
+    )?;
     let destination = audio_destination_node(scope, context);
-    set_web_audio_number_slot(scope, context, RENDER_QUANTUM_SIZE, f64::from(quantum));
     let length = f64::from(options.length);
     let sample_rate = f64::from(options.sample_rate);
     OfflineAudioContextObjectDeclaration::new(
@@ -276,4 +334,21 @@ pub fn render_offline<'s>(
         v8::Boolean::new(scope, true).into(),
     );
     Some(rendered)
+}
+
+pub(super) fn quantum_duration<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> f64 {
+    render_quantum(scope, context) as f64 / audio_context_sample_rate(scope, context)
+}
+
+pub fn base_latency_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    // The output processes one render quantum at a time.
+    rv.set_double(quantum_duration(scope, instance.target()));
 }

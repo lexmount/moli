@@ -83,7 +83,7 @@ jobs:
 
       - name: Test WebGL and the native CLI on SwiftShader and available Metal devices
         run: |
-          cargo build --locked -p moli -p molio --features moli/webgl
+          cargo build --locked -p moli -p molio --features moli/webgl,moli/webgpu
           backends=(swiftshader)
           # DisplayMtl requires Apple family 1 or Mac family 2.
           device=$(xcrun swift -e '
@@ -102,9 +102,11 @@ jobs:
           for backend in "${backends[@]}"; do
             export MOLI_WEBGL_BACKEND="$backend"
             cargo test --locked -p moli-webgl --test angle -- --ignored --nocapture
-            target/debug/moli fetch --lazy --timeout-ms 60000 \
-              --eval "$(cat scripts/fixtures/webgl-canvases.js)" 'data:text/html,<body>' \
-              | grep -Fx '{"passed":true}'
+            for fixture in webgl-canvases webgl-offscreen; do
+              target/debug/moli fetch --lazy --timeout-ms 60000 \
+                --eval-file "scripts/fixtures/$fixture.js" 'data:text/html,<body>' \
+                | grep -Fx '{"passed":true}'
+            done
             echo "WebGL 1 and 2 pixel tests passed on $backend." >> "$GITHUB_STEP_SUMMARY"
           done
 

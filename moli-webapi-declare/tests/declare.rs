@@ -737,7 +737,7 @@ fn declared_template_and_object_have_expected_surface() {
         missing_optional_slot: None,
     };
     let object = declaration.bind(scope).expect("bind object");
-    let existing = v8::Object::new(scope);
+    let existing = moli_webapi_declare::web_api_object(scope);
     declaration
         .bind_into(scope, existing)
         .expect("bind existing object");

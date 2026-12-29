@@ -16,12 +16,11 @@ use crate::{
     LayoutTransform2D, PaintBlendMode, PaintColor, PaintFillRule, SvgDomMetrics, SvgLayoutResult,
     SvgReferenceDependencies,
     svg::{
-        SvgBrush, SvgClip, SvgEffects, SvgEmbeddedClip, SvgEmbeddedContent, SvgHitTarget,
-        SvgMarker, SvgMask, SvgMaskScene, SvgMaskSource, SvgPattern, SvgSceneChildren,
-        SvgSceneInput, SvgSceneNode, SvgShapeGeometry, SvgShapeInput, SvgShapeMarkers,
-        SvgShapeStroke, SvgTextSpanGeometry, SvgViewport, resolve_svg_image_transform,
-        resolve_svg_stroke, resolve_svg_transform, svg_blend_mode, svg_children_bounds,
-        svg_css_filter, svg_positioning_rect,
+        SvgBrush, SvgEffects, SvgEmbeddedContent, SvgHitTarget, SvgMarker, SvgPattern,
+        SvgSceneChildren, SvgSceneInput, SvgSceneNode, SvgShapeGeometry, SvgShapeInput,
+        SvgShapeMarkers, SvgShapeStroke, SvgTextSpanGeometry, SvgViewport,
+        resolve_svg_image_transform, resolve_svg_stroke, resolve_svg_transform, svg_blend_mode,
+        svg_children_bounds, svg_css_filter, svg_positioning_rect,
     },
 };
 use moli_svg::{
@@ -31,14 +30,14 @@ use moli_svg::{
 use style::properties::{ComputedValues, LonghandId};
 use style::values::{
     computed::{
-        Image, SVGPaint, SVGPaintKind, VectorEffect, basic_shape::ClipPath as ComputedClipPath,
+        Filter, Image, SVGPaint, SVGPaintKind, VectorEffect,
+        basic_shape::ClipPath as ComputedClipPath, url::ComputedUrl,
     },
     generics::svg::SVGPaintFallback,
 };
 
 use super::{
     SvgElement, SvgLayoutSource, SvgUseInstance,
-    clip::svg_clip,
     filter::svg_filter,
     geometry::{
         shape_geometry, svg_geometry_for_viewport, svg_nested_viewport, svg_use_placement,
@@ -47,10 +46,13 @@ use super::{
     gradient::{computed_svg_color, computed_svg_url_target, gradient_brush},
     image::{svg_image_node, svg_image_positioning_rect},
     marker::svg_marker_layout,
-    mask::{MaskLayout, simple_svg_mask, svg_mask_layout},
+    mask::svg_mask_layout,
     pattern::{svg_pattern_layout, svg_pattern_range},
     text::{SvgTextIntent, prepare_svg_text_geometry, shape_inline_svg_text},
 };
+
+mod resources;
+use resources::{ResourceCache, SceneInputs};
 
 const MAX_SVG_SCENE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -309,11 +311,11 @@ fn collect_svg_root<S: SvgLayoutSource>(
     } else {
         None
     };
-    // The inline SVG box applies CSS filters, opacity and transforms.
-    // An image viewport owns those effects along with its SVG references.
+    // The SVG scene resolves standalone filter references. The inline CSS
+    // box owns filter functions, whereas an image viewport owns both.
     let effects = if matches!(computed.clone_clip_path(), ComputedClipPath::Url(_))
-        || svg_filter_attribute(reads, root, computed).is_some()
-        || (image && !computed.clone_filter().0.is_empty())
+        || svg_filter_url(computed).is_some()
+        || (image && !computed.get_effects().filter.0.is_empty())
     {
         let effects = collector.clip_and_filter(root, computed, viewport, bounds()?, image);
         (effects.clip.is_some() || effects.filter.is_some()).then(|| Box::new(effects))
@@ -407,6 +409,8 @@ struct SvgCollector<'a, 'services, S: SvgLayoutSource> {
     dom_metrics: Vec<(usize, SvgDomMetrics)>,
     reference_dependencies: Vec<(usize, Arc<SvgReferenceDependencies<S::NodeId>>)>,
     in_use_instance: bool,
+    consumer: usize,
+    cache: Option<Box<ResourceCache<S::NodeId>>>,
     incomplete_bounds: usize,
     reuse: Option<SvgReusableBranches<'a, S::NodeId>>,
     reused_ranges: Vec<(Range<usize>, usize)>,
@@ -560,6 +564,8 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             dom_metrics: Vec::new(),
             reference_dependencies: Vec::new(),
             in_use_instance: false,
+            consumer: 0,
+            cache: None,
             incomplete_bounds: 0,
             reuse: None,
             reused_ranges: Vec::new(),
@@ -676,6 +682,10 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
                 .saturating_add(size_of::<S::NodeId>() + size_of::<SvgSceneNode>());
             self.elements.push(child);
             let observe = self.purpose == SvgPurpose::Inline && !self.in_use_instance;
+            let parent_consumer = self.consumer;
+            if observe {
+                self.consumer = element_index;
+            }
             let solve = || {
                 self.child(
                     element,
@@ -691,6 +701,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             } else {
                 (solve(), None)
             };
+            self.consumer = parent_consumer;
             if let Some(dependencies) = dependencies {
                 self.reference_dependencies
                     .push((element_index, Arc::new(dependencies)));
@@ -1152,11 +1163,9 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             clips_overflow,
             clip: self
                 .clip_path(element, computed, viewport, object_bounds)
-                .and_then(|clip| {
-                    Some(Arc::new(SvgEmbeddedClip {
-                        clip,
-                        to_content: placement.inverse()?,
-                    }))
+                .and_then(|mut clip| {
+                    clip.to_content = placement.inverse()?.concatenate(clip.to_content);
+                    Some(Arc::new(clip))
                 }),
             snapshot: Some(layout.snapshot),
             opacity: computed.clone_opacity(),
@@ -1285,7 +1294,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
     }
 
     fn shape(
-        &self,
+        &mut self,
         element: SvgElement<'_, S>,
         computed: &ComputedValues,
         viewport: SvgViewport,
@@ -1417,7 +1426,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
     }
 
     fn markers(
-        &self,
+        &mut self,
         context: &ShapePaintContext<'_, S::NodeId>,
         context_paint: [PaintColor; 2],
     ) -> Option<Option<Arc<SvgShapeMarkers>>> {
@@ -1467,19 +1476,18 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             if placements.is_empty() {
                 continue;
             }
-            let children = self.resource_children_with_paint(
+            let scene = self.resource_scene(
                 target,
-                layout.viewport,
-                context.depth,
-                Some(context_paint),
+                SceneInputs {
+                    viewport: layout.viewport,
+                    transform: layout.mapping,
+                    size: layout.size,
+                    clips_overflow: layout.clip,
+                    context_paint: Some(context_paint),
+                    depth: context.depth,
+                },
             )?;
-            let scene = SvgSceneInput {
-                transform: layout.mapping,
-                clips_overflow: layout.clip,
-                root_mask: None,
-                children,
-            };
-            definitions.push(SvgMarker::from_input(scene, layout.size, placements)?);
+            definitions.push(SvgMarker::from_scene(scene, placements)?);
         }
         let order = context.computed.clone_paint_order();
         use style::values::specified::svg::PaintOrder;
@@ -1491,22 +1499,15 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         Some((!definitions.is_empty()).then(|| Arc::new(SvgShapeMarkers { definitions, order })))
     }
 
-    fn has_svg_effects(&self, element: S::NodeId, computed: &ComputedValues) -> bool {
-        !matches!(computed.clone_clip_path(), ComputedClipPath::None)
-            || has_mask(computed)
-            || !computed.clone_filter().0.is_empty()
-            || svg_filter_attribute(self.reads, element, computed).is_some()
-    }
-
     fn effects(
-        &self,
+        &mut self,
         element: S::NodeId,
         computed: &ComputedValues,
         viewport: SvgViewport,
         depth: usize,
         bounds: impl FnOnce() -> Option<moli_svg::SvgGeometryBox>,
     ) -> Option<Option<Box<SvgEffects>>> {
-        if self.purpose == SvgPurpose::Geometry || !self.has_svg_effects(element, computed) {
+        if self.purpose == SvgPurpose::Geometry || !has_svg_effects(computed) {
             return Some(None);
         }
         let Some(bounds) = bounds() else {
@@ -1527,7 +1528,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
     }
 
     fn clip_and_filter(
-        &self,
+        &mut self,
         element: S::NodeId,
         computed: &ComputedValues,
         viewport: SvgViewport,
@@ -1535,10 +1536,11 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         apply_css_filter: bool,
     ) -> SvgEffects {
         let clip = self.clip_path(element, computed, viewport, bounds);
-        // Presentation attributes can reference an SVG filter even though
-        // Stylo currently only accepts filter functions in the CSS property.
-        let filter = match svg_filter_attribute(self.reads, element, computed) {
-            Some(reference) => svg_filter(self.reads, element, reference, viewport, bounds),
+        let filter = match svg_filter_url(computed) {
+            Some(url) => {
+                computed_svg_url_target(self.reads, element, computed, url, LonghandId::Filter)
+                    .and_then(|source| svg_filter(self.reads, source, viewport, bounds))
+            }
             None if apply_css_filter => svg_css_filter(computed, viewport, bounds),
             None => None,
         };
@@ -1549,28 +1551,8 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         }
     }
 
-    fn clip_path(
-        &self,
-        element: S::NodeId,
-        computed: &ComputedValues,
-        viewport: SvgViewport,
-        bounds: moli_svg::SvgGeometryBox,
-    ) -> Option<SvgClip> {
-        let ComputedClipPath::Url(reference) = computed.clone_clip_path() else {
-            return None;
-        };
-        svg_clip(
-            self.reads,
-            element,
-            &reference,
-            viewport,
-            bounds,
-            self.text_services,
-        )
-    }
-
     fn shape_brush(
-        &self,
+        &mut self,
         context: &ShapePaintContext<'_, S::NodeId>,
         paint: SVGPaint,
         property: LonghandId,
@@ -1638,30 +1620,8 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         }
     }
 
-    fn shape_mask(&self, layout: &MaskLayout<S::NodeId>, depth: usize) -> Option<SvgMask> {
-        let children = self.resource_children(layout.source, layout.viewport, depth)?;
-        if let Some(mask) = simple_svg_mask(layout, &children) {
-            return Some(mask);
-        }
-        let scene = SvgSceneInput {
-            transform: layout.transform,
-            clips_overflow: false,
-            root_mask: None,
-            children,
-        };
-        let scene = SvgMaskScene::from_input(
-            scene,
-            LayoutSize::new(layout.region.width, layout.region.height),
-            layout.filter.clone(),
-        )?;
-        Some(SvgMask {
-            region: layout.region,
-            source: SvgMaskSource::Scene(Arc::new(scene)),
-        })
-    }
-
     fn pattern_brush(
-        &self,
+        &mut self,
         target: S::NodeId,
         context: &ShapePaintContext<'_, S::NodeId>,
         opacity: f32,
@@ -1676,17 +1636,19 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             bounds.height as f32 + 2.0 * coverage_outset,
         );
         let (origin, tile_counts) = svg_pattern_range(&pattern, coverage)?;
-        let children =
-            self.resource_children(pattern.source, pattern.content_viewport, context.depth)?;
-        let tile = SvgSceneInput {
-            transform: pattern.content_to_tile,
-            clips_overflow: true,
-            root_mask: None,
-            children,
-        };
-        let pattern = SvgPattern::new(
+        let tile = self.resource_scene(
+            pattern.source,
+            SceneInputs {
+                viewport: pattern.content_viewport,
+                transform: pattern.content_to_tile,
+                size: pattern.tile_size,
+                clips_overflow: true,
+                context_paint: self.context_paint,
+                depth: context.depth,
+            },
+        )?;
+        let pattern = SvgPattern::from_tile(
             tile,
-            pattern.tile_size,
             pattern.grid_to_user_space,
             origin,
             tile_counts,
@@ -1696,16 +1658,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
     }
 
     fn resource_children(
-        &self,
-        target: S::NodeId,
-        viewport: SvgViewport,
-        depth: usize,
-    ) -> Option<Vec<SvgSceneNode>> {
-        self.resource_children_with_paint(target, viewport, depth, self.context_paint)
-    }
-
-    fn resource_children_with_paint(
-        &self,
+        &mut self,
         target: S::NodeId,
         viewport: SvgViewport,
         depth: usize,
@@ -1725,6 +1678,8 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             dom_metrics: Vec::new(),
             reference_dependencies: Vec::new(),
             in_use_instance: false,
+            consumer: 0,
+            cache: None,
             incomplete_bounds: 0,
             reuse: None,
             reused_ranges: Vec::new(),
@@ -1764,17 +1719,17 @@ pub fn clips_svg_overflow(style: &ComputedValues) -> bool {
     style.clone_overflow_x() != Overflow::Visible || style.clone_overflow_y() != Overflow::Visible
 }
 
-pub(super) fn svg_filter_attribute<'a, S: SvgLayoutSource>(
-    reads: &'a S,
-    handle: S::NodeId,
-    computed: &ComputedValues,
-) -> Option<&'a str> {
-    reads
-        .attribute(handle, "", "filter")
-        .filter(|value| !value.trim().eq_ignore_ascii_case("none"))
-        .filter(|_| {
-            !reads.computed_style_overrides_presentation_attribute(computed, LonghandId::Filter)
-        })
+fn has_svg_effects(style: &ComputedValues) -> bool {
+    !matches!(style.clone_clip_path(), ComputedClipPath::None)
+        || has_mask(style)
+        || !style.get_effects().filter.0.is_empty()
+}
+
+fn svg_filter_url(style: &ComputedValues) -> Option<&ComputedUrl> {
+    match &style.get_effects().filter.0[..] {
+        [Filter::Url(url)] => Some(url),
+        _ => None,
+    }
 }
 
 pub(super) fn has_mask(style: &ComputedValues) -> bool {

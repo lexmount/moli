@@ -143,7 +143,17 @@ pub(super) fn meta_refresh_navigations_from_mutation(
 ) -> Vec<MetaRefreshMutationCandidate> {
     let document_handle = dom_host.document_handle();
     let mut handles = Vec::new();
-    for &root in effects.tree().connected_roots() {
+    // CSP visits siblings last to first. Use its insertion facts to skip
+    // empty lookups, but preserve tree order when scheduling refreshes.
+    let roots = if effects.tree().inserted_meta_elements().is_empty() {
+        &[][..]
+    } else {
+        effects.tree().connected_roots()
+    };
+    for &root in roots {
+        if !dom_host.is_connected(root) {
+            continue;
+        }
         for handle in dom_host.elements_by_tag_name_ns(
             root,
             Some("http://www.w3.org/1999/xhtml"),

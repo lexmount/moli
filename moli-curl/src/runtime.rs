@@ -83,9 +83,17 @@ impl<H: Handler + Send + 'static, C: Send + 'static> CurlMultiRuntime<H, C> {
                 )
             })
             .context("failed to spawn curl multi runtime owner thread")?;
-        let owner_waker = waker_rx
+        let owner_waker = match waker_rx
             .recv()
-            .context("curl multi runtime owner did not publish a waker")?;
+            .context("curl multi runtime owner did not publish a waker")
+            .and_then(|result| result)
+        {
+            Ok(waker) => waker,
+            Err(error) => {
+                let _ = owner_handle.join();
+                return Err(error);
+            }
+        };
         let runtime = Self {
             websocket_connector: CurlWebSocketConnector::new(
                 websocket_tx,

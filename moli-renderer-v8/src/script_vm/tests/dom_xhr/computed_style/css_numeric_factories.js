@@ -46,6 +46,14 @@
   const foreign = other.CSS.px(2);
   equal(Object.getPrototypeOf(foreign), other.CSSUnitValue.prototype, 'callee realm result');
   equal(CSSStyleValue.prototype.toString.call(foreign), '2px', 'cross-realm native brand');
+  const outer = other.CSS.kHz({valueOf() {
+    equal(CSS.Q(4).unit, 'q', 'nested factory unit');
+    return 3;
+  }});
+  equal(outer.unit, 'khz', 'outer canonical unit survives reentry');
+  equal(Object.getPrototypeOf(outer), other.CSSUnitValue.prototype, 'outer factory realm');
+  outer.value = 5;
+  equal(String(outer), '5khz', 'updated value retains factory unit');
   raises(() => other.CSS.px(NaN), other.TypeError);
   raises(() => CSSStyleValue.prototype.toString.call(new Proxy(foreign, {})));
   raises(() => CSSStyleValue.prototype.toString.call(Object.create(foreign)));

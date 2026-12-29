@@ -65,6 +65,26 @@ fn script_effects_can_retarget_generated_boxes_without_modifying_the_host() {
     );
 }
 
+#[test]
+fn effect_pseudo_selectors_decode_identifiers_and_reject_extra_tokens() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation.test/functional-pseudo",
+        "<!doctype html><div id=box></div>",
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+        const effect = new KeyframeEffect(box, [], { pseudoElement: '::HIGHLIGHT(abc)' });
+        const out = [effect.pseudoElement];
+        try { effect.pseudoElement = '::highlight(Abc other)' } catch (e) { out.push(e.name) }
+        out.push(effect.pseudoElement);
+        return out.join('|');
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "::highlight(abc)|SyntaxError|::highlight(abc)");
+}
+
 #[tokio::test]
 async fn pseudo_transitions_use_their_own_before_style_and_event_source() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();

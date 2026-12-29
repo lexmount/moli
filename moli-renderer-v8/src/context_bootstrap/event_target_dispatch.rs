@@ -1,26 +1,20 @@
-use super::{
-    EVENT_PASSIVE_SLOT, EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT, EVENT_STOP_PROPAGATION_SLOT,
-    clear_event_composed_path, event_initialized, event_internal_bool_flag, event_is_dispatching,
-    new_dom_exception_value, set_event_composed_path, set_event_internal_flag, set_event_trusted,
-};
-use crate::event_listener_args::EventType;
-use crate::util::{throw_type_error, v8str};
-use moli_webapi::events::state::{
-    clear_event_dispatch_fields, set_event_dispatch_fields_for_targets,
-};
+use super::new_dom_exception_value;
+use crate::util::throw_type_error;
+use moli_webapi::events::state::EventState;
 
-pub(crate) fn prepare_script_dispatch<'s>(
+pub(crate) fn prepare_script_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
-) -> Option<(v8::Local<'s, v8::Object>, EventType)> {
+) -> Option<(EventState<'s>, v8::Local<'s, v8::String>)> {
     let event = v8::Local::<v8::Object>::try_from(value).ok();
-    let Some((event, initialized)) =
-        event.and_then(|event| event_initialized(scope, event).map(|flag| (event, flag)))
-    else {
+    let Some((state, initialized)) = event.and_then(|event| {
+        let state = EventState::new(scope, event);
+        state.initialized(scope).map(|flag| (state, flag))
+    }) else {
         throw_type_error(scope, "EventTarget.dispatchEvent requires an Event.");
         return None;
     };
-    if !initialized || event_is_dispatching(scope, event) {
+    if !initialized || state.flags(scope).dispatching() {
         let error = new_dom_exception_value(
             scope,
             "The event is uninitialized or already being dispatched.",
@@ -31,51 +25,34 @@ pub(crate) fn prepare_script_dispatch<'s>(
     }
     // Retaining a target keeps synthetic dispatch available. Each listener's
     // relevant realm is checked separately by CallbackInvoker before invocation.
-    set_event_trusted(scope, event, false);
-    let event_type = crate::context_bootstrap::event_backing(scope, event)
-        .get(scope, v8str(scope, "type").into())?
-        .to_string(scope)?;
-    let event_type = EventType::from_v8(scope, event_type);
-    Some((event, event_type))
+    state.set_trusted(scope, false);
+    let event_type = state.get(scope, "type")?.to_string(scope)?;
+    Some((state, event_type))
 }
 
-// Even a pre-stopped event needs finish_dispatch, but its listeners must not run.
-pub(crate) fn begin_dispatch<'s>(
+pub(crate) fn target_in_event_realm<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    state: EventState<'s>,
     target: v8::Local<'s, v8::Object>,
-    event: v8::Local<'s, v8::Object>,
-) -> bool {
-    let backing = super::events::event_backing(scope, event);
-    let target = backing
+) -> v8::Local<'s, v8::Object> {
+    state
+        .backing()
         .get_creation_context(scope)
         .map(|context| super::shared_event_targets::target_in_realm(scope, target, context))
-        .unwrap_or(target);
-    begin_at_target_dispatch(scope, target, target, event)
+        .unwrap_or(target)
 }
 
-pub(crate) fn begin_at_target_dispatch<'s>(
+// Even a pre-stopped event needs finish(), but its listeners must not run.
+pub(crate) fn begin_at_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
     current_target: v8::Local<'s, v8::Object>,
-    event: v8::Local<'s, v8::Object>,
+    state: EventState<'s>,
 ) -> bool {
-    set_event_dispatch_fields_for_targets(scope, target, current_target, event);
+    let stopped = state.begin(scope);
+    state.set_target(scope, target.into());
+    state.set_current_target(scope, current_target.into(), 2);
     let path = v8::Array::new_with_elements(scope, &[current_target.into()]);
-    set_event_composed_path(scope, event, path);
-    !event_internal_bool_flag(scope, event, EVENT_STOP_PROPAGATION_SLOT)
-}
-
-pub(crate) fn finish_dispatch<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    event: v8::Local<'s, v8::Object>,
-) {
-    clear_event_dispatch_fields(scope, event);
-    clear_event_composed_path(scope, event);
-    for flag in [
-        EVENT_STOP_PROPAGATION_SLOT,
-        EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT,
-        EVENT_PASSIVE_SLOT,
-    ] {
-        set_event_internal_flag(scope, event, flag, false);
-    }
+    state.set_path(scope, path);
+    !stopped
 }

@@ -1,33 +1,35 @@
 use crate::detached_css_style::css_style_declaration_exposes_property_name;
+use moli_css_parse::{ParsedCssomProperty, canonical_style_property_name};
+use style::moli_declaration_block::with_detached_style_context;
 
-pub(in crate::context_bootstrap::css_runtime::supports) fn css_supports_property_value(
-    property: &str,
-    value: &str,
-) -> bool {
-    if value.is_empty()
-        || moli_css_parse::split_important_priority(value).1
-        || !moli_css_parse::css_declaration_value_has_valid_env_functions(value)
-    {
+pub(super) fn css_supports_property_value(property: &str, value: &str) -> bool {
+    // A CSSOM setter treats an empty string as removal, not a declaration.
+    if value.is_empty() {
         return false;
     }
 
-    if property.starts_with("--") {
-        return super::stylo_supports_property_value(property, value);
-    }
+    let canonical;
+    let name = if property.starts_with("--") {
+        property
+    } else {
+        if property.is_empty()
+            || property.contains(char::is_whitespace)
+            || property.contains(':')
+            || property.contains('\\')
+        {
+            return false;
+        }
+        canonical = canonical_style_property_name(property);
+        if !css_style_declaration_exposes_property_name(&canonical) {
+            return false;
+        }
+        &canonical
+    };
 
-    if property.is_empty()
-        || property.contains(char::is_whitespace)
-        || property.contains(':')
-        || property.contains('\\')
-    {
-        return false;
-    }
-    let canonical_property = moli_css_parse::canonical_style_property_name(property);
-    if !css_style_declaration_exposes_property_name(&canonical_property) {
-        return false;
-    }
-
-    super::stylo_supports_property_value(&canonical_property, value)
+    crate::style_engine::ensure_stylo_browser_compat_prefs();
+    with_detached_style_context(|context| {
+        ParsedCssomProperty::parse(name, value, false, context).is_some()
+    })
 }
 
 #[cfg(test)]
@@ -72,6 +74,47 @@ mod tests {
         assert!(css_supports_property_value("--feature name", "green"));
         assert!(css_supports_property_value("link-parameters", "param(--a"));
         assert!(!css_supports_property_value("--", "initial"));
+    }
+
+    #[test]
+    fn css_supports_checks_substitutions_and_delimiters_in_the_property_parser() {
+        for value in ["[a;b]", "{a;b}", "a/* ; */b", r"a\;b", r"hello\!important"] {
+            assert!(css_supports_property_value("--feature", value), "{value}");
+        }
+        for value in ["", "a;b", "a ! /**/ important", "a !important"] {
+            assert!(!css_supports_property_value("--feature", value), "{value}");
+        }
+        for property in ["top", "--feature"] {
+            for value in [
+                "env(test 0 1, green)",
+                "env(test, env(other, 2px))",
+                r"\65 nv(viewport-segment-width 1 0)",
+                // CSS.supports parses the argument list before names resolve.
+                "env(test1 test2, green)",
+                "env(test 0.1, green)",
+                "env(test -1, green)",
+                "env(test, env(bad -2))",
+                r"\65 nv(1)",
+                r"v\61 r(bad)",
+                "var(--size, 1px)",
+            ] {
+                assert!(
+                    css_supports_property_value(property, value),
+                    "{property} {value}"
+                );
+            }
+            for value in [
+                "env()",
+                "var()",
+                "env({name} trailing)",
+                "var({--x} trailing)",
+            ] {
+                assert!(
+                    !css_supports_property_value(property, value),
+                    "{property} {value}"
+                );
+            }
+        }
     }
 
     #[test]

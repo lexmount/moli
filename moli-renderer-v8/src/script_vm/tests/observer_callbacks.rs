@@ -1104,6 +1104,16 @@ fn performance_observer_disconnect_retires_and_reobserve_restores_delivery() {
     assert_eq!(delivered, r#"["delivered-after-reobserve"]"#);
 }
 
+#[test]
+fn replacement_preserves_live_ranges_iterators_and_observer_snapshots() {
+    let mut vm = observer_callback_test_vm("https://node-replacement.test/");
+    assert_eq!(
+        vm.eval(include_str!("node_replacement_live_state.js"))
+            .expect("Replacement should update live views and retain static records"),
+        "true"
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn mutation_record_node_lists_are_native_readonly_snapshots() {
     let mut vm = observer_callback_test_vm("https://mutation-record-node-lists.test/");
@@ -1116,6 +1126,16 @@ async fn mutation_record_node_lists_are_native_readonly_snapshots() {
     assert_eq!(
         vm.eval("String(globalThis.__mutationRecordNodeListResult)")
             .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn replacement_validates_native_nodes_before_mutation_and_adoption() {
+    let mut vm = observer_callback_test_vm("https://node-replacement.test/");
+    assert_eq!(
+        vm.eval(include_str!("node_replacement_validation.js"))
+            .expect("Node validation must precede adoption and mutation"),
         "true"
     );
 }
@@ -1190,6 +1210,16 @@ fn xml_serializer_ordinary_xmlns_preserves_native_attribute_namespace_identity()
             .unwrap(),
     );
     assert_eq!(vm.eval("__ordinaryXmlnsChecks.length").unwrap(), "324");
+}
+
+#[test]
+fn child_node_fragment_insertion_preserves_record_boundaries() {
+    let mut vm = observer_callback_test_vm("https://child-node-conversion.test/");
+    assert_eq!(
+        vm.eval(include_str!("child_node_fragment_insertion.js"))
+            .expect("ChildNode insertion should preserve fragment and destination records"),
+        "true"
+    );
 }
 
 #[test]
@@ -1353,4 +1383,17 @@ fn registered_mutation_observer_drains_and_disconnects_only_its_own_queue() {
         return 'ok';
     })()"###).unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn attribute_setters_convert_arguments_before_validation_and_mutation() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://attribute-argument-order.test/");
+    vm.eval(include_str!("attribute_argument_order.js"))
+        .unwrap();
+    assert_eq!(vm.eval("__uiEventResults.checks.length").unwrap(), "472");
+    assert_eq!(
+        vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed).slice(0, 10))")
+            .unwrap(),
+        "[]"
+    );
 }

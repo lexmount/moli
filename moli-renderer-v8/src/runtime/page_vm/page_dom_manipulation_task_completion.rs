@@ -49,6 +49,9 @@ impl PageVm {
             }
             PageDomManipulationTurnAction::ImageDecode {
                 settled: dispatched,
+            }
+            | PageDomManipulationTurnAction::CrashReportInitialization {
+                settled: dispatched,
             } => {
                 if dispatched {
                     PageTaskCompletion::CallbackCompletion

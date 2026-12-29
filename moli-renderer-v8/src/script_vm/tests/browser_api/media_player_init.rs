@@ -358,7 +358,14 @@ fn media_session_playback_state_is_shared_between_wrapper_worlds() {
 fn media_session_releases_isolated_worlds_and_unregistered_handlers() {
     for register_handler in [false, true] {
         let mut vm = new_storage_html_test_vm("https://media-session-gc.test/");
+        vm.eval("navigator.mediaSession.metadata = new MediaMetadata()")
+            .unwrap();
         let isolated = vm.create_isolated_world("media-session-gc", false).unwrap();
+        vm.eval_in_isolated_context(
+            isolated,
+            "navigator.mediaSession.metadata.artwork = [{src: '/cover.png'}]; 'updated'",
+        )
+        .unwrap();
         vm.eval_in_isolated_context(
             isolated,
             if register_handler {

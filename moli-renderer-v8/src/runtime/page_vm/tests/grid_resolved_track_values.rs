@@ -142,6 +142,7 @@ html,body{margin:0}
 #fractional{width:100px;grid-template-columns:repeat(3,1fr)}
 #zoomed{zoom:2;width:100px;grid-template-columns:1fr 3fr}
 #vertical{writing-mode:vertical-rl;width:100px;height:300px;grid-template-columns:1fr 3fr}
+#vertical>div{margin:12% 16% 20% 8%;padding:4% 8% 12% 16%}
 </style>`;
 document.body.innerHTML = `
   <div class=grid id=intrinsic><div></div></div>
@@ -155,7 +156,7 @@ document.body.innerHTML = `
   <div class=grid id=area-repeat></div>
   <div class=grid id=fractional></div>
   <div class=grid id=zoomed></div>
-  <div class=grid id=vertical></div>`;
+  <div class=grid id=vertical><div></div></div>`;
 'installed'
 "#,
         )?;
@@ -178,7 +179,11 @@ areas:getComputedStyle(document.getElementById('areas')).gridTemplateColumns,
 areaRepeat:getComputedStyle(document.getElementById('area-repeat')).gridTemplateColumns,
 fractional:getComputedStyle(document.getElementById('fractional')).gridTemplateColumns,
 zoomed:getComputedStyle(document.getElementById('zoomed')).gridTemplateColumns,
-vertical:getComputedStyle(document.getElementById('vertical')).gridTemplateColumns
+vertical:getComputedStyle(document.getElementById('vertical')).gridTemplateColumns,
+edges:['Top','Right','Bottom','Left'].map(side => {
+    const item = getComputedStyle(document.querySelector('#vertical > div'));
+    return [item['margin' + side], item['padding' + side]];
+})
 })"#,
         )?;
         let values: serde_json::Value = serde_json::from_str(&values)?;
@@ -196,9 +201,11 @@ vertical:getComputedStyle(document.getElementById('vertical')).gridTemplateColum
                 "areaRepeat": "20px 20px 20px 20px 20px 0px 0px 0px",
                 "fractional": "33.3281px 33.3281px 33.3281px",
                 "zoomed": "25px 75px",
-                "vertical": "1fr 3fr",
+                "vertical": "75px 225px",
+                // The grid area is 75px wide along the inline axis, irrespective of the physical side.
+                "edges": [["9px", "3px"], ["12px", "6px"], ["15px", "9px"], ["6px", "12px"]],
             }),
-            "resolved horizontal Grid longhands must expose used tracks while preserving expanded line names, without publishing physical-axis values for vertical Grid",
+            "resolved Grid longhands must expose used tracks in the grid's writing mode and preserve expanded line names",
         );
 
         page_vm

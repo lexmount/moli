@@ -15,46 +15,12 @@ pub(in crate::native_bridge::element::styles) fn style_property_priority(
     }
 }
 
-pub(super) fn canonical_computed_cssom_query_property_name(property: &str) -> Option<String> {
-    if property.starts_with("--") {
-        return moli_css_parse::is_cssom_custom_property_name(property)
-            .then(|| property.to_owned());
-    }
-    let property = canonical_style_property_name(property);
-    let property = if property == "-webkit-transform" {
-        "transform".to_owned()
-    } else {
-        property
-    };
-    computed_property_is_queryable(&property).then_some(property)
-}
-
 pub(in crate::native_bridge::element::styles) fn style_css_text_for_computed(
     runtime: &PageScriptHost,
     handle: DomHandle,
 ) -> String {
     let _ = (runtime, handle);
     String::new()
-}
-
-pub(in crate::native_bridge::element::styles) fn style_property_names_with_context(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    mode: StyleMode,
-    context: StyleComputationContext,
-) -> Vec<String> {
-    if mode == StyleMode::Computed {
-        return super::super::super::computed_names::computed_property_names(
-            runtime, handle, context,
-        );
-    }
-    runtime
-        .element_inline_style_declaration_state(handle)
-        .map_or_else(Vec::new, |state| {
-            (0..state.block.len())
-                .filter_map(|index| state.block.item(index))
-                .collect()
-        })
 }
 
 pub(in crate::native_bridge::element::styles) fn style_property_count_with_context(
@@ -129,14 +95,9 @@ pub(super) fn computed_style_applies_with_observation(
 #[cfg(test)]
 mod tests {
     use super::super::super::style_world::connected_shadow_roots_for_test;
-    use super::{
-        KEYFRAME_NESTING_DEPTH_LIMIT, animation_shorthand_names, box_shorthand_component,
-        collect_custom_functions_from_css, format_css_px, keyframe_has_supported_animation_values,
-        keyframe_property_values,
-    };
+    use super::format_css_px;
     use crate::dom::native::{DomHost, NativeDom};
     use crate::native_bridge::DomHandle;
-    use std::collections::HashMap;
 
     fn test_host() -> DomHost {
         DomHost::from_dom(NativeDom::new_html(
@@ -146,14 +107,6 @@ mod tests {
 
     fn connect_for_test(host: &mut DomHost, parent: DomHandle, child: DomHandle) {
         assert!(host.append_child_without_mutation_effects(parent, child));
-    }
-
-    fn nested_keyframes(depth: usize) -> String {
-        let mut css = "@keyframes anim { from { left: 0px; } to { left: 10px; } }".to_owned();
-        for _ in 0..depth {
-            css = format!("@media all {{ {css} }}");
-        }
-        css
     }
 
     #[test]
@@ -195,147 +148,5 @@ mod tests {
             connected_shadow_roots_for_test(&host, child_document),
             vec![child_root]
         );
-    }
-
-    #[test]
-    fn box_shorthand_component_keeps_function_whitespace_internal() {
-        assert_eq!(
-            box_shorthand_component("calc(10px + 5px) auto", 0).as_deref(),
-            Some("calc(10px + 5px)")
-        );
-        assert_eq!(
-            box_shorthand_component("calc(10px + 5px) auto", 1).as_deref(),
-            Some("auto")
-        );
-        assert_eq!(
-            box_shorthand_component("calc(50% + 2px) 4px", 0).as_deref(),
-            Some("calc(50% + 2px)")
-        );
-        assert_eq!(
-            box_shorthand_component("4px calc(50% + 2px)", 1).as_deref(),
-            Some("calc(50% + 2px)")
-        );
-    }
-
-    #[test]
-    fn animation_shorthand_name_projection_stays_renderer_local() {
-        assert_eq!(
-            animation_shorthand_names("1s linear infinite alternate anim"),
-            vec!["anim"]
-        );
-        assert_eq!(
-            animation_shorthand_names("spin 1s ease, 200ms fade-in forwards"),
-            vec!["spin", "fade-in"]
-        );
-        assert!(animation_shorthand_names("none").is_empty());
-    }
-
-    #[test]
-    fn custom_css_function_parser_extracts_container_results() {
-        let mut functions = HashMap::new();
-        collect_custom_functions_from_css(
-            r#"
-            @function --b() {
-              @container --cont (width = 5px) { result: 5px; }
-              @container --cont (width = 10px) { result: 10px; }
-            }
-            "#,
-            &mut functions,
-        );
-        let function = functions.get("--b").expect("custom function");
-        assert_eq!(function.container_results.len(), 2);
-        let condition = &function.container_results[0].conditions.0[0];
-        assert_eq!(
-            style_traits::ToCss::to_css_string(condition.name()),
-            "--cont"
-        );
-        assert!(condition.query_condition().is_some());
-        assert_eq!(function.container_results[0].result, "5px");
-    }
-
-    #[test]
-    fn custom_css_function_body_preserves_rule_boundaries_and_result_order() {
-        let mut functions = HashMap::new();
-        collect_custom_functions_from_css(
-            r#"@function --f() {
-                result: fallback;
-                @container --cont (width = 5px) { result: 5px; }
-                @container --next (width = 10px) { result: 10px; }
-            }
-            @function --g() {
-                @container (width: 10px) { result: 1em; }
-                result: 2em;
-            }"#,
-            &mut functions,
-        );
-        let first = &functions["--f"];
-        assert_eq!(first.result.as_deref(), Some("fallback"));
-        assert_eq!(first.container_results.len(), 2);
-        assert_eq!(first.container_results[0].result, "5px");
-        assert_eq!(first.container_results[1].result, "10px");
-        assert!(functions["--g"].container_results.is_empty());
-        assert_eq!(functions["--g"].result.as_deref(), Some("2em"));
-    }
-
-    #[test]
-    fn keyframe_supported_animation_scan_has_depth_limit() {
-        let names = vec!["anim".to_owned()];
-
-        assert!(keyframe_has_supported_animation_values(
-            &nested_keyframes(KEYFRAME_NESTING_DEPTH_LIMIT),
-            &names
-        ));
-        assert!(!keyframe_has_supported_animation_values(
-            &nested_keyframes(KEYFRAME_NESTING_DEPTH_LIMIT + 1),
-            &names
-        ));
-    }
-
-    #[test]
-    fn keyframe_animation_scan_uses_stylo_nested_rule_snapshots() {
-        let names = vec!["move".to_owned()];
-        let css = r#"
-            @media all {
-              @supports (display: block) {
-                @keyframes move {
-                  from { left: 0px; }
-                  to { left: 20px; }
-                }
-              }
-            }
-        "#;
-
-        assert!(keyframe_has_supported_animation_values(css, &names));
-        assert_eq!(
-            keyframe_property_values(css, &names, "left"),
-            Some(("0px".to_owned(), "20px".to_owned()))
-        );
-    }
-
-    #[test]
-    fn keyframe_animation_scan_uses_pdb_declaration_values() {
-        let names = vec!["fade".to_owned()];
-        let css = r#"
-            @keyframes fade {
-              from {
-                background-color: rgb(0 128 0 / 50%);
-                width: calc(7px * up);
-              }
-              to {
-                background-color: rgb(0 128 0 / 50%);
-                width: calc(10px + 1vmin + 10%);
-              }
-            }
-        "#;
-
-        assert!(keyframe_has_supported_animation_values(css, &names));
-        assert_eq!(
-            keyframe_property_values(css, &names, "background-color"),
-            Some((
-                "rgba(0, 128, 0, 0.5)".to_owned(),
-                "rgba(0, 128, 0, 0.5)".to_owned()
-            ))
-        );
-        assert_eq!(keyframe_property_values(css, &names, "width"), None);
     }
 }

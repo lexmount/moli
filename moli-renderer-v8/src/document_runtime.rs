@@ -3,7 +3,7 @@ use crate::content_security_policy::ContentSecurityPolicy;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet, VecDeque},
-    rc::Weak,
+    rc::{Rc, Weak},
     sync::Arc,
 };
 
@@ -44,9 +44,9 @@ use super::{
     context_bootstrap, custom_elements,
     document_cookie::DocumentCookieFacade,
     host::{
-        HostEventTargetRegistry, HostScriptScheduler, HostTimeoutRunResult, HostTimeoutScheduler,
-        SelectorDebugCounters, SelectorDebugSnapshot, create_host_event, dispatch_public_event,
-        dispatch_public_event_with_original_target, event_target_value, host_event_defaults,
+        EventPath, HostEventTargetRegistry, HostScriptScheduler, HostTimeoutRunResult,
+        HostTimeoutScheduler, SelectorDebugCounters, SelectorDebugSnapshot, create_host_event,
+        event_target_value, host_event_defaults,
     },
     mutation_coordinator::{MutationCoordinator, RuntimeMutationOptions},
     native_bridge::{self, PageScriptHost},
@@ -95,8 +95,7 @@ pub(crate) use script_lifecycle::{
 pub(crate) use security_policy::{
     DocumentConnectPolicySnapshot, DocumentContentSecurityPolicyCheck,
     DocumentContentSecurityPolicyViolation, DocumentNavigationEmbeddingContext,
-    DocumentSubresourceCspKind, create_content_security_policy_violation_event,
-    document_content_security_policy_error_message,
+    DocumentSubresourceCspKind, document_content_security_policy_error_message,
 };
 pub(crate) use stylesheet_runtime::attribute_reprocesses_connected_stylesheet;
 #[cfg(test)]
@@ -586,6 +585,28 @@ struct ParserReentryState {
     pause_depth: usize,
     insertion_session_depth: usize,
     dynamic_markup_insertion_counters: HashMap<DomHandle, usize>,
+    ignore_destructive_writes: Rc<RefCell<HashMap<DomHandle, usize>>>,
+}
+
+/// HTML's ignore-destructive-writes counter belongs to the executing script's
+/// document. Nested script can change currentScript, move the element or throw.
+#[must_use]
+pub(crate) struct IgnoreDestructiveWritesGuard {
+    counters: Rc<RefCell<HashMap<DomHandle, usize>>>,
+    document: DomHandle,
+}
+
+impl Drop for IgnoreDestructiveWritesGuard {
+    fn drop(&mut self) {
+        let mut counters = self.counters.borrow_mut();
+        let count = counters
+            .get_mut(&self.document)
+            .expect("active script guard");
+        *count -= 1;
+        if *count == 0 {
+            counters.remove(&self.document);
+        }
+    }
 }
 
 pub(crate) struct ParserScriptNestingGuard {
@@ -652,7 +673,8 @@ pub(crate) struct DocumentPolicyContainer {
         crate::cross_origin_isolation::CrossOriginEmbedderPolicy,
     pub(crate) document_isolation_policy: crate::cross_origin_isolation::DocumentIsolationPolicy,
     pub(crate) cross_origin_isolated: bool,
-    pub(crate) document_content_security_policies: Vec<ContentSecurityPolicy>,
+    // The response or the inherited snapshot, once per delivered policy.
+    // Meta policies of this live Document are processed separately.
     pub(crate) response_content_security_policies: Vec<ContentSecurityPolicy>,
     pub(crate) response_content_security_report_only_policies: Vec<ContentSecurityPolicy>,
     pub(crate) content_security_reporting_endpoints:
@@ -689,6 +711,15 @@ impl Default for DocumentSandboxPolicy {
 }
 
 impl DocumentSandboxPolicy {
+    pub(crate) fn document_origin(self, url: &Url, inherited: Option<&str>) -> String {
+        if self.forces_opaque_origin {
+            return "null".to_owned();
+        }
+        inherited
+            .map(str::to_owned)
+            .unwrap_or_else(|| moli_url::origin_ascii_serialization(url))
+    }
+
     pub(crate) fn from_response_content_security_policies(
         policies: &[ContentSecurityPolicy],
     ) -> Self {
@@ -757,9 +788,7 @@ pub(super) struct DocumentRuntime {
     author_styles_disabled: bool,
     bypass_content_security_policy: bool,
     policy_container: DocumentPolicyContainer,
-    delivered_meta_content_security_policies:
-        Arc<parking_lot::RwLock<HashMap<DomHandle, Vec<ContentSecurityPolicy>>>>,
-    processed_meta_content_security_policy_handles: RefCell<HashSet<(DomHandle, DomHandle)>>,
+    meta_csp_processing: RefCell<HashMap<DomHandle, security_policy::MetaCspProcessing>>,
     resource_loader_binding: Option<DocumentResourceLoaderBinding>,
     script_context_stack: Vec<CurrentScriptContext>,
     root_document_parser: Option<DocumentParserSession>,
@@ -781,6 +810,9 @@ pub(super) struct DocumentRuntime {
     pending_inspector_issues: Vec<inspector_issues::PendingInspectorIssue>,
     quirks_mode_issue_reported: bool,
     script_lifecycle: DocumentScriptLifecycle,
+    // Both script tasks and import() callbacks need the current realm's module map.
+    pub(crate) child_document_modulator_store:
+        crate::frame_owner_model::ChildDocumentModulatorStore,
     parser_script_start_positions: HashMap<DomHandle, ParserScriptStartPosition>,
     timeouts: HostTimeoutScheduler,
     pub(crate) events: HostEventTargetRegistry,
@@ -830,6 +862,7 @@ pub(crate) struct ParserScriptStartPosition {
 #[derive(Debug)]
 struct LiveRuntimeDomHost {
     dom_host: DomHost,
+    media: std::cell::OnceCell<Rc<crate::style_engine::media_list::DocumentMedia>>,
     emulated_media: crate::protocol_types::EmulatedMediaOverrides,
     configured_viewport_surface: Option<crate::protocol_types::ViewportSurface>,
     viewport_surface: std::cell::Cell<Option<crate::protocol_types::ViewportSurface>>,
@@ -855,6 +888,7 @@ impl LiveRuntimeDomHost {
     fn from_dom_host(dom_host: DomHost) -> Self {
         Self {
             dom_host,
+            media: Default::default(),
             emulated_media: Default::default(),
             configured_viewport_surface: None,
             viewport_surface: std::cell::Cell::new(None),
@@ -984,6 +1018,22 @@ impl DocumentRuntime {
             "parser insertion session guard exited without matching enter"
         );
         self.parser_reentry.insertion_session_depth -= 1;
+    }
+
+    pub(crate) fn ignore_destructive_writes(
+        &self,
+        document: DomHandle,
+    ) -> IgnoreDestructiveWritesGuard {
+        let counters = self.parser_reentry.ignore_destructive_writes.clone();
+        *counters.borrow_mut().entry(document).or_default() += 1;
+        IgnoreDestructiveWritesGuard { counters, document }
+    }
+
+    pub(crate) fn ignores_destructive_writes(&self, document: DomHandle) -> bool {
+        self.parser_reentry
+            .ignore_destructive_writes
+            .borrow()
+            .contains_key(&document)
     }
 
     pub(crate) fn enter_throw_on_dynamic_markup_insertion(&mut self, document: DomHandle) {
@@ -1299,6 +1349,9 @@ impl super::planning::ParserPlanningReadView for LiveRuntimeDomHost {
 
 impl super::stylesheet_blocking::StylesheetBlockingReadView for LiveRuntimeDomHost {
     fn media_query_matches(&self, media: &str) -> bool {
+        if media.is_empty() {
+            return true;
+        }
         let host = self.borrow();
         let handle = host.document_handle();
         let document = host
@@ -1308,13 +1361,10 @@ impl super::stylesheet_blocking::StylesheetBlockingReadView for LiveRuntimeDomHo
         let environment =
             crate::style_engine::StyloStyleEnvironment::from_emulated_media(&self.emulated_media)
                 .for_document(host, Some(handle));
-        crate::style_engine::media_list::evaluate_media_query_list_with_context(
-            media,
-            environment,
-            self.style_viewport(),
-            document.base_url(),
-            document.quirks_mode(),
-        )
+        let state = self.media.get_or_init(Rc::default);
+        let device = state.device(self.style_viewport(), environment, document.quirks_mode());
+        let queries = state.media_attribute(media, document.base_url(), device.quirks_mode());
+        moli_css_parse::media_list_matches(&queries, &device)
     }
     fn stylesheet_element(
         &self,
@@ -1490,7 +1540,18 @@ mod tests {
             .expect("a nonmatching stylesheet must still have a load operation")
             .is_blocking()
         };
+        assert!(runtime.stylesheet_media_matches(""));
+        assert!(runtime.dom_host.media.get().is_none());
+        let engine = crate::style_engine::MoliStyleEngine::new();
+        let media = engine.document_media(runtime.dom_host.document_handle());
+        runtime.bind_main_document_media(media.clone());
         assert!(blocks(&runtime));
+        let first = media.current_device_for_test().unwrap();
+        assert!(runtime.stylesheet_media_matches("screen"));
+        assert!(std::rc::Rc::ptr_eq(
+            &first,
+            &media.current_device_for_test().unwrap()
+        ));
         runtime.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
             inner_width: 320,
             inner_height: 200,
@@ -1498,6 +1559,10 @@ mod tests {
             ..Default::default()
         }));
         assert!(!blocks(&runtime));
+        assert!(!std::rc::Rc::ptr_eq(
+            &first,
+            &media.current_device_for_test().unwrap()
+        ));
         runtime.dom_host.set_attribute(
             link,
             "media",
@@ -1908,9 +1973,43 @@ mod tests {
             script
         );
 
-        let connect_wrapper = host.append_child_effects(body_handle, wrapper);
+        let fragment = host.create_document_fragment();
+        let detached = host.append_child_effects(fragment, wrapper);
+        assert_eq!(detached.tree().connected_roots(), &[wrapper]);
+        assert!(detached.scripts().connected_roots().is_empty());
+
+        let connect_wrapper = host.append_child_effects(body_handle, fragment);
+        assert_eq!(connect_wrapper.tree().connected_roots(), &[wrapper]);
         assert_eq!(connect_wrapper.scripts().connected_roots(), &[wrapper]);
         assert!(connect_wrapper.scripts().prepare_triggers().is_empty());
+    }
+
+    #[test]
+    fn fragment_script_scan_roots_are_an_ordered_subset_of_tree_roots() {
+        let document = HtmlParser::SCRIPTING_ENABLED.parse(
+            Url::parse("https://example.com/").unwrap(),
+            "<!doctype html><body></body>".to_owned(),
+        );
+        let body = document.document_body_handle().unwrap();
+        let mut host = DomHost::from_dom(document);
+        let fragment = host.create_document_fragment();
+        let first = host.create_element("div");
+        let leaf = host.create_element("span");
+        let script = host.create_element("script");
+        let last = host.create_element("section");
+        for container in [first, last] {
+            let nested = host.create_element("style");
+            host.append_child(container, nested);
+        }
+        let roots = [first, leaf, script, last];
+        for root in roots {
+            host.append_child(fragment, root);
+        }
+
+        let effects = host.append_child_effects(body, fragment);
+        assert_eq!(effects.tree().connected_roots(), &roots);
+        assert_eq!(effects.scripts().connected_roots(), &[first, last]);
+        assert_eq!(effects.scripts().updated_nodes(), &[script]);
     }
 
     #[test]

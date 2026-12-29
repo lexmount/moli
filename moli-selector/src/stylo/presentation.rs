@@ -9,10 +9,12 @@ use moli_svg::SvgCapabilities;
 use selectors::{Element as SelectorsElement, sink::Push};
 use style::{
     applicable_declarations::ApplicableDeclarationBlock,
+    color::AbsoluteColor,
     context::QuirksMode,
+    moli_declaration_block::{style_context, with_detached_style_context},
     properties::{
-        Importance, PropertyDeclaration, PropertyDeclarationBlock, PropertyId,
-        SourcePropertyDeclaration, parse_one_declaration_into,
+        Importance, LonghandId, NonCustomPropertyId, PropertyDeclaration, PropertyDeclarationBlock,
+        PropertyId, ShorthandId, SourcePropertyDeclaration, parse_one_declaration_into,
     },
     rule_tree::{CascadeLevel, CascadeOrigin},
     servo_arc::Arc,
@@ -23,12 +25,14 @@ use style::{
             transform::{GenericTransform, Matrix},
         },
         specified::{
-            AspectRatio, LengthPercentage, NoCalcLength, NoCalcPercentage, Number, SVGPathData,
-            font::FontSize, svg::DProperty, transform::TransformOperation,
+            AspectRatio, BorderSideWidth, BorderSpacing, Color, ColorPropertyValue,
+            LengthPercentage, NoCalcLength, NoCalcPercentage, NonNegativeLength, Number,
+            SVGPathData, TextAlign, font::FontSize, svg::DProperty, text::TextAlignKeyword,
+            transform::TransformOperation,
         },
     },
 };
-use style_traits::{ParsingMode, ToCss};
+use style_traits::ParsingMode;
 
 use crate::dom::{
     NodeId,
@@ -197,30 +201,38 @@ impl QueryElement<'_> {
         let element = self.element();
         let mut block = PropertyDeclarationBlock::new();
         if element.namespace() == SVG_NAMESPACE {
-            if is_outermost_svg(self.host(), self.handle(), element) {
-                append_root_svg_size_declarations(element, &mut block);
-            }
-
             let host = self.host();
             let base_url = host
                 .svg_use_source_for_node(self.handle())
                 .map(|(document, _)| document)
                 .or_else(|| host.owner_document_handle(self.handle()))
                 .and_then(|document| host.document_base_url_for_handle(document));
+            let root = is_outermost_svg(host, self.handle(), element);
             if let Some(base_url) = base_url {
+                let url_data = UrlExtraData::from(base_url);
+                if root {
+                    append_root_svg_size_declarations(element, &url_data, &mut block);
+                }
                 append_svg_style_presentation_declarations(
                     element,
-                    &UrlExtraData::from(base_url),
+                    &url_data,
                     self.read_quirks_mode(),
                     &mut block,
                 );
+            } else if root {
+                with_detached_style_context(|cx| {
+                    append_root_svg_size_declarations(element, cx.url_data, &mut block)
+                });
             }
         } else if element.namespace() == HTML_NAMESPACE {
             append_html_direction_declaration(*self, &mut block);
             append_html_text_alignment_declaration(*self, &mut block);
             if element.local_name() == "font" {
                 if let Some(color) = element.attribute("color").and_then(parse_html_legacy_color) {
-                    append_parsed_presentation_declaration(*self, "color", &color, &mut block);
+                    block.push(
+                        PropertyDeclaration::Color(ColorPropertyValue(color)),
+                        Importance::Normal,
+                    );
                 }
                 if let Some(size) = element
                     .attribute("size")
@@ -241,7 +253,14 @@ impl QueryElement<'_> {
                 && let Some(value) = element.attribute("frameborder")
                 && parse_html_integer_prefix(value).unwrap_or(0) == 0
             {
-                append_parsed_presentation_declaration(*self, "border-width", "0", &mut block);
+                for side in [
+                    PropertyDeclaration::BorderTopWidth,
+                    PropertyDeclaration::BorderRightWidth,
+                    PropertyDeclaration::BorderBottomWidth,
+                    PropertyDeclaration::BorderLeftWidth,
+                ] {
+                    block.push(side(BorderSideWidth::from_px(0.0)), Importance::Normal);
+                }
             }
         }
 
@@ -289,22 +308,39 @@ fn append_html_text_alignment_declaration(
     block: &mut PropertyDeclarationBlock,
 ) {
     let native = element.element();
-    let Some(legacy_block_alignment) = html_block_alignment(native.local_name()) else {
-        return;
-    };
     let Some(value) = native.attribute("align") else {
         return;
     };
-
-    // The legacy values on div and p also align block descendants.
-    let alignment = match (legacy_block_alignment, value.to_ascii_lowercase().as_str()) {
-        (true, "center" | "middle") => "-moz-center",
-        (true, "left") => "-moz-left",
-        (true, "right") => "-moz-right",
-        (false, "middle") => "center",
-        _ => value,
+    let row = is_html_table_row_part(native.local_name());
+    let legacy = if row {
+        true
+    } else if let Some(legacy) = html_block_alignment(native.local_name()) {
+        legacy
+    } else {
+        return;
     };
-    append_parsed_presentation_declaration(element, "text-align", alignment, block);
+    // Legacy block and table alignment can also align descendants.
+    let keyword = match value {
+        v if legacy && (v.eq_ignore_ascii_case("middle") || v.eq_ignore_ascii_case("center")) => {
+            TextAlignKeyword::MozCenter
+        }
+        v if legacy && v.eq_ignore_ascii_case("left") => TextAlignKeyword::MozLeft,
+        v if legacy && v.eq_ignore_ascii_case("right") => TextAlignKeyword::MozRight,
+        v if v.eq_ignore_ascii_case("middle") => TextAlignKeyword::Center,
+        v if row && v.eq_ignore_ascii_case("absmiddle") => TextAlignKeyword::Center,
+        _ => {
+            return append_parsed_presentation_declaration(
+                element,
+                LonghandId::TextAlign,
+                value,
+                block,
+            );
+        }
+    };
+    block.push(
+        PropertyDeclaration::TextAlign(TextAlign::Keyword(keyword)),
+        Importance::Normal,
+    );
 }
 
 fn html_block_alignment(local_name: &str) -> Option<bool> {
@@ -388,28 +424,22 @@ fn append_html_table_presentation_declarations(
         block,
     );
 
-    if local_name == "table" {
-        if let Some(spacing) = native
+    if local_name == "table"
+        && let Some(LengthPercentage::Length(spacing)) = native
             .attribute("cellspacing")
             .filter(|value| !value.is_empty())
             .and_then(|value| parse_html_dimension(value, false, true))
-        {
-            append_parsed_presentation_declaration(
-                element,
-                "border-spacing",
-                &spacing.to_css_string(),
-                block,
-            );
-        }
-
-        if let Some(vertical_align) = native.attribute("valign").filter(|value| !value.is_empty()) {
-            append_parsed_presentation_declaration(
-                element,
-                "vertical-align",
-                vertical_align,
-                block,
-            );
-        }
+    {
+        let spacing = NonNegativeLength::from(spacing);
+        block.push(
+            PropertyDeclaration::BorderSpacing(BorderSpacing::new(spacing.clone(), spacing)),
+            Importance::Normal,
+        );
+    }
+    if (local_name == "table" || is_html_table_row_part(local_name))
+        && let Some(value) = native.attribute("valign").filter(|value| !value.is_empty())
+    {
+        append_parsed_presentation_declaration(element, ShorthandId::VerticalAlign, value, block);
     }
 
     if html_presentation_attribute_applies(native, "bgcolor")
@@ -417,11 +447,10 @@ fn append_html_table_presentation_declarations(
             .attribute("bgcolor")
             .and_then(parse_html_legacy_color)
     {
-        append_parsed_presentation_declaration(element, "background-color", &color, block);
-    }
-
-    if is_html_table_row_part(local_name) {
-        append_html_table_part_alignment_declarations(element, block);
+        block.push(
+            PropertyDeclaration::BackgroundColor(color),
+            Importance::Normal,
+        );
     }
 
     if is_cell {
@@ -429,37 +458,9 @@ fn append_html_table_presentation_declarations(
     }
 }
 
-fn append_html_table_part_alignment_declarations(
-    element: QueryElement<'_>,
-    block: &mut PropertyDeclarationBlock,
-) {
-    let native = element.element();
-    if let Some(vertical_align) = native.attribute("valign") {
-        let vertical_align = match vertical_align.to_ascii_lowercase().as_str() {
-            "top" => "top",
-            "middle" => "middle",
-            "bottom" => "bottom",
-            "baseline" => "baseline",
-            _ => vertical_align,
-        };
-        append_parsed_presentation_declaration(element, "vertical-align", vertical_align, block);
-    }
-
-    if let Some(text_align) = native.attribute("align") {
-        let text_align = match text_align.to_ascii_lowercase().as_str() {
-            "middle" | "center" => "-moz-center",
-            "absmiddle" => "center",
-            "left" => "-moz-left",
-            "right" => "-moz-right",
-            _ => text_align,
-        };
-        append_parsed_presentation_declaration(element, "text-align", text_align, block);
-    }
-}
-
 fn append_parsed_presentation_declaration(
     element: QueryElement<'_>,
-    property_name: &str,
+    property: impl Into<NonCustomPropertyId>,
     value: &str,
     block: &mut PropertyDeclarationBlock,
 ) {
@@ -470,13 +471,10 @@ fn append_parsed_presentation_declaration(
     else {
         return;
     };
-    let Ok(property) = PropertyId::parse_enabled_for_all_content(property_name) else {
-        return;
-    };
     let mut declarations = SourcePropertyDeclaration::default();
     if parse_one_declaration_into(
         &mut declarations,
-        property,
+        PropertyId::NonCustom(property.into()),
         value,
         Origin::Author,
         &UrlExtraData::from(base_url),
@@ -565,7 +563,8 @@ fn parse_html_legacy_font_size(value: &str) -> Option<u8> {
     Some((base + sign * i32::from(size)).clamp(1, 7) as u8)
 }
 
-fn parse_html_legacy_color(value: &str) -> Option<String> {
+fn parse_html_legacy_color(value: &str) -> Option<Color> {
+    let rgb = |r, g, b| Color::from(AbsoluteColor::srgb_legacy(r, g, b, 1.0));
     if value.is_empty() {
         return None;
     }
@@ -575,11 +574,16 @@ fn parse_html_legacy_color(value: &str) -> Option<String> {
         return None;
     }
 
-    if let Some(color) = parse_short_or_long_hex_color(value) {
-        return Some(color);
+    // HTML accepts only opaque #rgb and #rrggbb here. Other strings,
+    // including four- and eight-digit hashes, use the legacy algorithm.
+    if let Some(digits) = value.strip_prefix('#')
+        && matches!(digits.len(), 3 | 6)
+        && let Ok((r, g, b, _)) = cssparser::color::parse_hash_color(digits.as_bytes())
+    {
+        return Some(rgb(r, g, b));
     }
-    if let Ok((red, green, blue)) = cssparser::color::parse_named_color(value) {
-        return Some(format!("#{red:02x}{green:02x}{blue:02x}"));
+    if let Ok((r, g, b)) = cssparser::color::parse_named_color(value) {
+        return Some(rgb(r, g, b));
     }
 
     let mut digits = Vec::with_capacity(130);
@@ -600,13 +604,12 @@ fn parse_html_legacy_color(value: &str) -> Option<String> {
         }
     }
     if digits.is_empty() {
-        return Some("#000000".to_owned());
+        return Some(rgb(0, 0, 0));
     }
 
     digits.extend_from_slice(b"00");
     if digits.len() < 6 {
-        return Some(format!(
-            "#{:02x}{:02x}{:02x}",
+        return Some(rgb(
             hex_nibble(digits[0]),
             hex_nibble(digits[1]),
             hex_nibble(digits[2]),
@@ -627,38 +630,11 @@ fn parse_html_legacy_color(value: &str) -> Option<String> {
         green += 1;
         blue += 1;
     }
-    Some(format!(
-        "#{:02x}{:02x}{:02x}",
+    Some(rgb(
         hex_byte(digits[red], digits[red + 1]),
         hex_byte(digits[green], digits[green + 1]),
         hex_byte(digits[blue], digits[blue + 1]),
     ))
-}
-
-fn parse_short_or_long_hex_color(value: &str) -> Option<String> {
-    let digits = value.strip_prefix('#')?.as_bytes();
-    match digits {
-        [red, green, blue] if digits.iter().all(u8::is_ascii_hexdigit) => Some(format!(
-            "#{0:01x}{0:01x}{1:01x}{1:01x}{2:01x}{2:01x}",
-            hex_nibble(*red),
-            hex_nibble(*green),
-            hex_nibble(*blue),
-        )),
-        [
-            red_high,
-            red_low,
-            green_high,
-            green_low,
-            blue_high,
-            blue_low,
-        ] if digits.iter().all(u8::is_ascii_hexdigit) => Some(format!(
-            "#{:02x}{:02x}{:02x}",
-            hex_byte(*red_high, *red_low),
-            hex_byte(*green_high, *green_low),
-            hex_byte(*blue_high, *blue_low),
-        )),
-        _ => None,
-    }
 }
 
 fn hex_nibble(byte: u8) -> u8 {
@@ -674,12 +650,18 @@ fn hex_byte(high: u8, low: u8) -> u8 {
     hex_nibble(high) * 16 + hex_nibble(low)
 }
 
-fn append_root_svg_size_declarations(element: &Element, block: &mut PropertyDeclarationBlock) {
+fn append_root_svg_size_declarations(
+    element: &Element,
+    url_data: &UrlExtraData,
+    block: &mut PropertyDeclarationBlock,
+) {
+    let mut context = style_context(url_data, QuirksMode::NoQuirks);
+    context.parsing_mode = ParsingMode::ALLOW_UNITLESS_LENGTH;
     for (attribute, is_width) in [("width", true), ("height", false)] {
         let Some(value) = element.attribute(attribute) else {
             continue;
         };
-        let Some(size) = parse_svg_size_attribute(value) else {
+        let Some(size) = parse_svg_size_attribute(&context, value) else {
             continue;
         };
         use style::values::generics::length::Size;
@@ -862,32 +844,13 @@ fn parse_loose_i32(value: &str) -> Option<i32> {
 /// attributes. Unitless numbers are SVG user units and therefore CSS pixels;
 /// relative units such as `em`, `rem`, and viewport units remain specified
 /// lengths here so Stylo resolves them in the element's real style context.
-fn parse_svg_size_attribute(value: &str) -> Option<LengthPercentage> {
-    let value = value.trim();
-    if let Some(number) = value.strip_suffix('%') {
-        let value = number.trim().parse::<f32>().ok()?;
-        return (value.is_finite() && value >= 0.0)
-            .then(|| LengthPercentage::Percentage(NoCalcPercentage::new(value / 100.0)));
-    }
-
-    // A CSS dimension has no whitespace between its number and unit. Taking
-    // only a trailing alphabetic run leaves scientific notation such as
-    // `1e3` intact because it ends in a digit.
-    let number_len = value
-        .trim_end_matches(|character: char| character.is_ascii_alphabetic())
-        .len();
-    let (number, unit) = value.split_at(number_len);
-    let value = number
-        .trim()
-        .parse::<f32>()
+fn parse_svg_size_attribute(
+    context: &style::parser::ParserContext<'_>,
+    value: &str,
+) -> Option<LengthPercentage> {
+    cssparser::Parser::new(value)
+        .parse_entirely(|input| LengthPercentage::parse_non_negative(context, input))
         .ok()
-        .filter(|value| value.is_finite() && *value >= 0.0)?;
-    let length = if unit.is_empty() {
-        NoCalcLength::from_px(value)
-    } else {
-        NoCalcLength::parse_dimension_with_flags(ParsingMode::DEFAULT, false, value, unit).ok()?
-    };
-    Some(LengthPercentage::Length(length))
 }
 
 #[cfg(test)]
@@ -896,12 +859,22 @@ mod tests {
 
     #[test]
     fn svg_size_attribute_preserves_relative_units_for_stylo() {
-        assert!(parse_svg_size_attribute("1em").is_some());
-        assert!(parse_svg_size_attribute("1.5rem").is_some());
-        assert!(parse_svg_size_attribute("24").is_some());
-        assert!(parse_svg_size_attribute("50%").is_some());
-        assert!(parse_svg_size_attribute("auto").is_none());
-        assert!(parse_svg_size_attribute("-1em").is_none());
+        with_detached_style_context(|cx| {
+            let mut context = style_context(cx.url_data, QuirksMode::NoQuirks);
+            context.parsing_mode = ParsingMode::ALLOW_UNITLESS_LENGTH;
+            for value in ["1em", "1.5rem", "24", "50%", "1e2px", "calc(50% - 2px)"] {
+                assert!(
+                    parse_svg_size_attribute(&context, value).is_some(),
+                    "{value}"
+                );
+            }
+            for value in ["auto", "-1em", "1 px", "25 %", "10px junk"] {
+                assert!(
+                    parse_svg_size_attribute(&context, value).is_none(),
+                    "{value}"
+                );
+            }
+        });
     }
 
     #[test]
@@ -1007,16 +980,20 @@ mod tests {
 
     #[test]
     fn html_table_colors_match_blink_legacy_parsing() {
-        assert_eq!(
-            parse_html_legacy_color("#f6f6ef").as_deref(),
-            Some("#f6f6ef")
-        );
-        assert_eq!(parse_html_legacy_color("#f60").as_deref(), Some("#ff6600"));
-        assert_eq!(parse_html_legacy_color("red").as_deref(), Some("#ff0000"));
-        assert_eq!(
-            parse_html_legacy_color("chucknorris").as_deref(),
-            Some("#c00000")
-        );
+        for (text, (r, g, b)) in [
+            ("#f6f6ef", (246, 246, 239)),
+            ("#f60", (255, 102, 0)),
+            ("ReD", (255, 0, 0)),
+            ("chucknorris", (192, 0, 0)),
+            ("#abcd", (171, 205, 0)),
+            ("#", (0, 0, 0)),
+        ] {
+            assert_eq!(
+                parse_html_legacy_color(text),
+                Some(AbsoluteColor::srgb_legacy(r, g, b, 1.0).into()),
+                "{text}"
+            );
+        }
         assert_eq!(parse_html_legacy_color("transparent"), None);
         assert_eq!(parse_html_legacy_color(""), None);
     }

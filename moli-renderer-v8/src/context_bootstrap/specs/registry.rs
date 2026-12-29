@@ -1,10 +1,12 @@
 use super::{ConstructorKind, ConstructorSpec};
 use crate::context_bootstrap::bridge_descriptor::node_bridge_descriptors;
-use crate::context_bootstrap::css_runtime::{math as css_math, transforms as css_transforms};
+use crate::context_bootstrap::css_runtime::{
+    colors as css_colors, math as css_math, transforms as css_transforms,
+};
 use crate::web_api_interfaces;
 use std::collections::HashSet;
 
-const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
+const CONSTRUCTOR_SPECS_BEFORE_TYPED_OM: &[ConstructorSpec] = &[
     ConstructorSpec {
         interface: web_api_interfaces::BatteryManager::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
@@ -83,6 +85,10 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
     },
     ConstructorSpec {
         interface: web_api_interfaces::Credential::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CrashReportContext::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
@@ -293,6 +299,10 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
         interface: web_api_interfaces::CSSStyleDeclaration::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
     },
+];
+
+/// Typed OM interfaces shared by Window and Worker. The writable map is Window-only.
+pub(in crate::context_bootstrap) const SHARED_TYPED_OM_SPECS: &[ConstructorSpec] = &[
     ConstructorSpec {
         interface: web_api_interfaces::StylePropertyMapReadOnly::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
@@ -300,6 +310,21 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
     ConstructorSpec {
         interface: web_api_interfaces::CSSStyleValue::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSColorValue::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    css_colors::RGB,
+    css_colors::HSL,
+    css_colors::HWB,
+    css_colors::LAB,
+    css_colors::LCH,
+    css_colors::OKLAB,
+    css_colors::OKLCH,
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSColor::DESCRIPTOR,
+        kind: ConstructorKind::CssColor,
     },
     ConstructorSpec {
         interface: web_api_interfaces::CSSKeywordValue::DESCRIPTOR,
@@ -353,12 +378,15 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
     css_transforms::PERSPECTIVE,
     css_transforms::MATRIX_COMPONENT,
     ConstructorSpec {
-        interface: web_api_interfaces::StylePropertyMap::DESCRIPTOR,
-        kind: ConstructorKind::Illegal,
-    },
-    ConstructorSpec {
         interface: web_api_interfaces::CSSUnitValue::DESCRIPTOR,
         kind: ConstructorKind::CssUnitValue,
+    },
+];
+
+const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
+    ConstructorSpec {
+        interface: web_api_interfaces::StylePropertyMap::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
         interface: web_api_interfaces::CSSStyleProperties::DESCRIPTOR,
@@ -797,6 +825,10 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
         kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::Viewport::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::VisualViewport::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
     },
@@ -911,6 +943,14 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
     ConstructorSpec {
         interface: web_api_interfaces::ClipboardItem::DESCRIPTOR,
         kind: ConstructorKind::ClipboardItem,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::MediaMetadata::DESCRIPTOR,
+        kind: ConstructorKind::MediaMetadata,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::ChapterInformation::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
         interface: web_api_interfaces::MediaSession::DESCRIPTOR,
@@ -1820,6 +1860,10 @@ const CONSTRUCTOR_SPECS_AFTER_STREAMS: &[ConstructorSpec] = &[
         kind: ConstructorKind::Range,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::OpaqueRange::DESCRIPTOR,
+        kind: ConstructorKind::OpaqueRange,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::StaticRange::DESCRIPTOR,
         kind: ConstructorKind::StaticRange,
     },
@@ -1898,8 +1942,10 @@ pub(in crate::context_bootstrap) fn constructor_specs() -> Vec<ConstructorSpec> 
             interface,
             kind: ConstructorKind::WebGpu,
         });
-    CONSTRUCTOR_SPECS_BEFORE_STREAMS
+    CONSTRUCTOR_SPECS_BEFORE_TYPED_OM
         .iter()
+        .chain(SHARED_TYPED_OM_SPECS)
+        .chain(CONSTRUCTOR_SPECS_BEFORE_STREAMS)
         .copied()
         .chain(gpu)
         .chain(crate::context_bootstrap::streams::stream_constructor_specs())

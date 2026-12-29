@@ -101,13 +101,13 @@ pub(super) struct ElementPrototypeReflectionDeclaration {
         getter = element_custom_element_registry_getter_function
     )]
     custom_element_registry: (),
-    #[webapi(method, enumerable, callback = node_scroll_to_callback)]
+    #[webapi(method, enumerable, resolved_callback = node_scroll_to_callback, returns_promise)]
     scroll: (),
-    #[webapi(method = "scrollTo", enumerable, callback = node_scroll_to_callback)]
+    #[webapi(method = "scrollTo", enumerable, resolved_callback = node_scroll_to_callback, returns_promise)]
     scroll_to: (),
-    #[webapi(method = "scrollBy", enumerable, callback = node_scroll_by_callback)]
+    #[webapi(method = "scrollBy", enumerable, resolved_callback = node_scroll_by_callback, returns_promise)]
     scroll_by: (),
-    #[webapi(method = "scrollIntoView", enumerable, callback = node_scroll_into_view_callback)]
+    #[webapi(method = "scrollIntoView", enumerable, resolved_callback = node_scroll_into_view_callback, returns_promise)]
     scroll_into_view: (),
     #[webapi(method, length = 1, enumerable, callback = node_matches_callback)]
     matches: (),
@@ -172,11 +172,6 @@ pub(super) struct ElementPrototypeReflectionDeclaration {
         callback = element_attach_shadow_callback
     )]
     attach_shadow: (),
-    #[webapi(
-        method = "attachInternals",
-        callback = element_attach_internals_callback
-    )]
-    attach_internals: (),
     #[webapi(method = "getHTML", enumerable, callback = node_get_html_callback)]
     get_html: (),
     #[webapi(method = "setHTMLUnsafe", enumerable, length = 1, callback = node_set_html_unsafe_callback)]
@@ -907,6 +902,13 @@ pub(super) struct HtmlElementStandardPrototypeDeclaration {
     )]
     inert: (),
     #[webapi(
+        accessor_property = "focusGroupRow",
+        enumerable,
+        resolved_getter = global_attributes::focus_group_row_getter,
+        resolved_setter = global_attributes::focus_group_row_setter
+    )]
+    focus_group_row: (),
+    #[webapi(
         accessor_property = "accessKey",
         enumerable,
         getter = node_access_key_getter_function,
@@ -988,6 +990,8 @@ pub(super) struct HtmlElementStandardPrototypeDeclaration {
         setter = node_outer_text_setter_function
     )]
     outer_text: (),
+    #[webapi(method = "attachInternals", enumerable, callback = element_attach_internals_callback)]
+    attach_internals: (),
 }
 
 #[derive(WebApiFunctionTemplate)]

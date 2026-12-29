@@ -16,10 +16,7 @@ use style::{
     properties::ComputedValues,
     properties::generated::longhands::position::computed_value::T as StyloPosition,
     properties::generated::longhands::scrollbar_width::computed_value::T as StyloScrollbarWidth,
-    properties::generated::longhands::{
-        direction::computed_value::T as StyloDirection,
-        unicode_bidi::computed_value::T as StyloUnicodeBidi,
-    },
+    properties::generated::longhands::unicode_bidi::computed_value::T as StyloUnicodeBidi,
     servo_arc::Arc as ServoArc,
     values::{
         computed::{
@@ -127,8 +124,8 @@ impl LayoutWritingMode {
     const fn from_stylo(value: StyloWritingMode) -> Self {
         match value {
             StyloWritingMode::HorizontalTb => Self::HorizontalTb,
-            StyloWritingMode::VerticalRl => Self::VerticalRl,
-            StyloWritingMode::VerticalLr => Self::VerticalLr,
+            StyloWritingMode::VerticalRl | StyloWritingMode::SidewaysRl => Self::VerticalRl,
+            StyloWritingMode::VerticalLr | StyloWritingMode::SidewaysLr => Self::VerticalLr,
         }
     }
 
@@ -502,7 +499,9 @@ pub struct ResolvedLayoutStyle {
     order: i32,
     intrinsic_sizing_deferred: bool,
     grid_template_mode_deferred: bool,
-    explicit_z_index: Option<i32>,
+    // Stack level if z-index applies to this box. A will-change hint with
+    // z-index: auto contributes zero only where z-index can take effect.
+    z_index_level: Option<i32>,
     opacity: f32,
     blend_mode: PaintBlendMode,
     has_filter_effect: bool,
@@ -562,7 +561,7 @@ impl std::fmt::Debug for ResolvedLayoutStyle {
                 "grid_template_mode_deferred",
                 &self.grid_template_mode_deferred,
             )
-            .field("explicit_z_index", &self.explicit_z_index)
+            .field("z_index_level", &self.z_index_level)
             .field("opacity", &self.opacity)
             .field("blend_mode", &self.blend_mode)
             .field("has_filter_effect", &self.has_filter_effect)
@@ -620,9 +619,17 @@ impl ResolvedLayoutStyle {
             TextAlignKeyword::Center | TextAlignKeyword::MozCenter => parley::Alignment::Center,
             TextAlignKeyword::Justify => parley::Alignment::Justify,
         };
-        let direction = match computed.clone_direction() {
-            StyloDirection::Ltr => InlineDirection::Ltr,
-            StyloDirection::Rtl => InlineDirection::Rtl,
+        // Sideways-lr reverses the vertical inline axis even in an LTR context.
+        let mode = computed.writing_mode;
+        let forward = if mode.is_vertical() {
+            mode.is_inline_tb()
+        } else {
+            mode.is_bidi_ltr()
+        };
+        let direction = if forward {
+            InlineDirection::Ltr
+        } else {
+            InlineDirection::Rtl
         };
         let writing_mode = LayoutWritingMode::from_stylo(computed.clone_writing_mode());
         let unicode_bidi = match computed.clone_unicode_bidi() {
@@ -713,8 +720,6 @@ impl ResolvedLayoutStyle {
             stylo_position,
             StyloPosition::Static | StyloPosition::Relative | StyloPosition::Sticky
         ) || computed.clone_float() != Float::None;
-        let z_index = computed.clone_z_index();
-        let explicit_z_index = (!z_index.is_auto()).then(|| z_index.integer_or(0));
         let opacity = computed.clone_opacity().clamp(0.0, 1.0);
         let blend_mode = stylo_blend_mode(computed.clone_mix_blend_mode());
         let effects = computed.get_effects();
@@ -748,13 +753,15 @@ impl ResolvedLayoutStyle {
         // included by Blink's HasNonInitialFilter* queries.
         let establishes_filter_containing_block =
             has_filter_effect || will_change.contains(WillChangeBits::FIXPOS_CB_NON_SVG);
+        let z_index = computed.clone_z_index();
+        let z_index_level = (!z_index.is_auto() || will_change.contains(WillChangeBits::Z_INDEX))
+            .then(|| z_index.integer_or(0));
         let will_change_stacking_context = will_change.intersects(
             WillChangeBits::STACKING_CONTEXT_UNCONDITIONAL
                 | WillChangeBits::TRANSFORM
                 | WillChangeBits::CONTAIN
                 | WillChangeBits::OPACITY
                 | WillChangeBits::PERSPECTIVE
-                | WillChangeBits::Z_INDEX
                 | WillChangeBits::POSITION
                 | WillChangeBits::VIEW_TRANSITION_NAME,
         );
@@ -842,7 +849,7 @@ impl ResolvedLayoutStyle {
             order,
             intrinsic_sizing_deferred,
             grid_template_mode_deferred,
-            explicit_z_index,
+            z_index_level,
             opacity,
             blend_mode,
             has_filter_effect,
@@ -918,7 +925,7 @@ impl ResolvedLayoutStyle {
             order: 0,
             intrinsic_sizing_deferred: false,
             grid_template_mode_deferred: false,
-            explicit_z_index: None,
+            z_index_level: None,
             opacity: 1.0,
             blend_mode: PaintBlendMode::Normal,
             has_filter_effect: false,
@@ -1070,7 +1077,7 @@ impl ResolvedLayoutStyle {
 
     /// Applies a non-auto z-index in DOM-free stacking tests.
     pub fn with_z_index(mut self, z_index: i32) -> Self {
-        self.explicit_z_index = Some(z_index);
+        self.z_index_level = Some(z_index);
         self
     }
 
@@ -1390,10 +1397,6 @@ impl ResolvedLayoutStyle {
         self.order
     }
 
-    pub(crate) const fn explicit_z_index(&self) -> Option<i32> {
-        self.explicit_z_index
-    }
-
     pub(crate) const fn opacity(&self) -> f32 {
         self.opacity
     }
@@ -1409,15 +1412,23 @@ impl ResolvedLayoutStyle {
         })
     }
 
-    pub(crate) fn creates_stacking_context(
+    /// `None` lets descendant contexts participate in the enclosing context.
+    /// `Some(0)` creates a distinct context at stack level zero.
+    pub(crate) fn stacking_context_level(
         &self,
         is_root: bool,
         is_flex_or_grid_item: bool,
         containment_eligible: bool,
-    ) -> bool {
-        if is_root
-            || self.is_in_top_layer()
-            || self.opacity < 1.0
+    ) -> Option<i32> {
+        if is_root || self.is_in_top_layer() {
+            return Some(0);
+        }
+        if (self.position.is_positioned() || is_flex_or_grid_item)
+            && let Some(level) = self.z_index_level
+        {
+            return Some(level);
+        }
+        (self.opacity < 1.0
             || self.blend_mode != PaintBlendMode::Normal
             || self.establishes_transform_containing_block
             || self.has_filter_effect
@@ -1426,14 +1437,11 @@ impl ResolvedLayoutStyle {
             || self.isolation
             || self.will_change_stacking_context
             || (containment_eligible && (self.layout_containment || self.paint_containment))
-        {
-            return true;
-        }
-        match self.position {
-            LayoutPosition::Fixed | LayoutPosition::Sticky => true,
-            LayoutPosition::Relative | LayoutPosition::Absolute => self.explicit_z_index.is_some(),
-            LayoutPosition::Static => is_flex_or_grid_item && self.explicit_z_index.is_some(),
-        }
+            || matches!(
+                self.position,
+                LayoutPosition::Fixed | LayoutPosition::Sticky
+            ))
+        .then_some(0)
     }
 
     pub(crate) fn list_marker_type(&self) -> &LayoutListMarkerType {
@@ -1550,7 +1558,7 @@ impl ResolvedLayoutStyle {
         placeholder.will_change_stacking_context = false;
         placeholder.visible = false;
         placeholder.pointer_events = false;
-        placeholder.explicit_z_index = None;
+        placeholder.z_index_level = None;
         placeholder
     }
 
@@ -1649,6 +1657,7 @@ impl ResolvedLayoutStyle {
         (self.numeric.same_snapshot(&next.numeric)
             || self.numeric().same_scalar_values(&next.numeric()))
             && self.display == next.display
+            && old.clone_text_orientation() == new.clone_text_orientation()
             && self.is_in_top_layer() == next.is_in_top_layer()
             && (!self.display.is_grid_container() || numeric::same_grid_tracks(old, new))
             && (old.clone_visibility() == StyloVisibility::Collapse)
@@ -1686,8 +1695,21 @@ impl ResolvedLayoutStyle {
             && self.visible == next.visible
             && self.vertical_align == next.vertical_align
             && self.text_projection_deferred == next.text_projection_deferred
+            && self.text_orientation() == next.text_orientation()
             && self.legacy_line_clamp() == next.legacy_line_clamp()
             && self.parley_text_style() == next.parley_text_style()
+    }
+
+    pub(crate) fn uses_central_baseline(&self) -> bool {
+        !self.uses_horizontal_writing_mode()
+            && self.text_orientation() != style::computed_values::text_orientation::T::Sideways
+    }
+
+    pub(crate) fn text_orientation(&self) -> style::computed_values::text_orientation::T {
+        self.stylo_computed_values().map_or(
+            style::computed_values::text_orientation::T::Mixed,
+            |style| style.clone_text_orientation(),
+        )
     }
 
     pub(crate) fn legacy_line_clamp(&self) -> Option<usize> {
@@ -1716,12 +1738,7 @@ impl ResolvedLayoutStyle {
             line_height: parley::LineHeight::Absolute(self.line_height),
             brush: crate::stylo_to_parley::TextBrush {
                 color: self.text_color,
-                paint: true,
-                synthetic_bold: false,
-                decoration: crate::stylo_to_parley::TextDecorationBrush::default(),
-                shadows: std::sync::Arc::from([]),
-                stroke: None,
-                svg_brushes: [None; 2],
+                ..Default::default()
             },
             ..parley::TextStyle::default()
         }
@@ -2016,7 +2033,7 @@ impl ResolvedLayoutStyle {
             order: 0,
             intrinsic_sizing_deferred: false,
             grid_template_mode_deferred: false,
-            explicit_z_index: None,
+            z_index_level: None,
             opacity: 1.0,
             blend_mode: PaintBlendMode::Normal,
             has_filter_effect: false,
@@ -2081,7 +2098,7 @@ impl ResolvedLayoutStyle {
             order: 0,
             intrinsic_sizing_deferred: false,
             grid_template_mode_deferred: false,
-            explicit_z_index: None,
+            z_index_level: None,
             opacity: 1.0,
             blend_mode: PaintBlendMode::Normal,
             has_filter_effect: false,
@@ -2272,7 +2289,7 @@ fn classify_display(computed: &ComputedValues) -> LayoutDisplay {
         }
         match inside {
             DisplayInside::None | DisplayInside::Contents => LayoutDisplay::Block,
-            DisplayInside::Flow => match outside {
+            DisplayInside::Flow | DisplayInside::Math => match outside {
                 DisplayOutside::Inline => LayoutDisplay::Inline,
                 DisplayOutside::TableCaption => LayoutDisplay::TableCaption,
                 DisplayOutside::None | DisplayOutside::Block | DisplayOutside::InternalTable => {
@@ -2570,6 +2587,7 @@ fn stylo_vertical_align(
         GenericBaselineShift::Keyword(BaselineShiftKeyword::Bottom) => {
             (LayoutInlineAlignment::Bottom, 0.0)
         }
+        GenericBaselineShift::Initial => (LayoutInlineAlignment::Baseline, 0.0),
         GenericBaselineShift::Length(value) => (
             LayoutInlineAlignment::Baseline,
             value.resolve(CSSPixelLength::new(line_height)).px(),

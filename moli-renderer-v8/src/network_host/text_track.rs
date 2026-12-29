@@ -1,5 +1,4 @@
 use super::subresource::{PreparedSubresourceFetch, SubresourceFetchOptions};
-use super::*;
 use crate::document_runtime::DocumentSubresourceCspKind;
 use crate::native_bridge::{PageScriptHost, PendingTextTrackLoadTerminal, TextTrackLoadSequenceId};
 use crate::types::{SubresourceRequestInitiatorType, SubresourceResourceType};
@@ -64,7 +63,10 @@ pub(crate) fn start_text_track_resource_fetch(
         ));
     }
 
-    if let Some(response) = local_url_response(&request_url) {
+    if let Some(response) = resource_loader
+        .request_client()
+        .local_url_response(&request_url)?
+    {
         let response: crate::protocol_types::NavigationResponse = response.into();
         let terminal = text_track_response_terminal(response.status, response.body_text());
         host.record_get_subresource_network_result_with_initiator(

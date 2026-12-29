@@ -1,8 +1,14 @@
 use super::*;
+use crate::context_bootstrap::IntrinsicInterface;
 use crate::native_bridge::element::StyleMapValue;
+use crate::native_value::StyleSnapshot;
 use crate::web_api_interfaces;
+use moli_webapi::css_values::UnitValueSlots;
+use moli_webapi_declare::{WebApiInstance, WebApiObjectTemplate};
+use std::rc::Rc;
 use style::moli_declaration_block::SpecifiedInput;
-use style::typed_om::{NumericValue, TypedValue};
+use style::servo_arc::Arc;
+use style::typed_om::TypedValue;
 use style_traits::ToCss;
 
 pub(super) use moli_webapi::css_values::{
@@ -10,71 +16,143 @@ pub(super) use moli_webapi::css_values::{
     new_unit_value as unit_value, normalize_unit_name,
 };
 
-const ASSOCIATED_PROPERTY: &str = "__moliOpaqueStyleValueProperty";
-
-pub(super) fn associated_property<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<String> {
-    let name = get_private_value(scope, object, ASSOCIATED_PROPERTY)?;
-    Some(
-        v8::Local::<v8::String>::try_from(name)
-            .ok()?
-            .to_rust_string_lossy(scope),
-    )
-}
+pub(super) type StyleValueHandles<'s> = smallvec::SmallVec<[v8::Local<'s, v8::Value>; 4]>;
 
 pub(super) fn bind<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     item: StyleMapValue,
     property: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let value = match item {
-        StyleMapValue::Specified(SpecifiedInput::Math(nodes)) => {
-            return math::from_expression(scope, &nodes, true);
-        }
-        StyleMapValue::Specified(SpecifiedInput::Transform(ops)) => {
-            return transforms::from_specified(scope, &ops);
-        }
-        StyleMapValue::Specified(SpecifiedInput::Unit(unit)) => {
-            let calc = unit.is_calculation();
-            let object = unit_value(scope, unit.value, unit.unit);
-            return if calc {
-                math::unit_calculation(scope, object)
-            } else {
-                Some(object)
-            };
-        }
-        StyleMapValue::SpecifiedCalculation(value) => return math::from_calculation(scope, &value),
-        StyleMapValue::Typed(value) => value,
-        StyleMapValue::Opaque(text) => {
-            let object = moli_webapi::css_values::new_style_value(scope, text);
-            let name = v8_string(scope, property)?;
-            set_private_value(scope, object, ASSOCIATED_PROPERTY, name.into());
-            return Some(object);
-        }
-    };
-    // Exhaustive so a new Stylo representation must choose a Web API binding.
-    Some(match value {
-        TypedValue::Keyword(keyword) => keyword_value(scope, keyword.0),
-        TypedValue::Numeric(NumericValue::Unit(unit)) => unit_value(
-            scope,
-            f64::from(unit.value),
-            unit.css_unit_name().to_owned(),
-        ),
-        TypedValue::Numeric(value) => math::from_native(scope, &value)?,
-        TypedValue::Unparsed(segments) => unparsed::from_native(scope, segments),
-        TypedValue::Transform(value) => transforms::from_native(scope, &value)?,
-        TypedValue::Image(image) => {
-            moli_webapi::css_values::new_image_value(scope, image.to_css_string())
-        }
-    })
+    StyleValueFactory::default().bind(scope, item, property)
+}
+
+// Templates and their interface identity belong to the isolate. Each
+// conversion still checks that its own realm has installed the interface.
+struct UnitTemplate {
+    interface: IntrinsicInterface,
+    objects: WebApiObjectTemplate,
+}
+
+impl UnitTemplate {
+    fn current(scope: &mut v8::PinScope<'_, '_>) -> Option<Rc<Self>> {
+        let template = match scope.get_slot::<Rc<Self>>() {
+            Some(template) => template.clone(),
+            None => {
+                let descriptor = web_api_interfaces::CSSUnitValue::DESCRIPTOR;
+                let (object, interface) =
+                    IntrinsicInterface::template(scope, descriptor.name()).ok()?;
+                let template = Rc::new(Self {
+                    interface,
+                    objects: WebApiObjectTemplate::new(v8::Global::new(scope, object), descriptor),
+                });
+                scope.set_slot(template.clone());
+                template
+            }
+        };
+        template.interface.ensure_ready(scope).ok()?;
+        Some(template)
+    }
+}
+
+/// Reuse handles within one conversion in one realm. The returned objects
+/// remain independently mutable, even for identical adjacent values.
+#[derive(Default)]
+pub(super) struct StyleValueFactory<'s> {
+    binding: Option<(Rc<UnitTemplate>, UnitValueSlots<'s>)>,
+}
+
+impl<'s> StyleValueFactory<'s> {
+    pub(super) fn unit(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        value: f64,
+        unit: &'static str,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let name = crate::util::v8str(scope, unit);
+        self.bind_unit(scope, value, name)
+    }
+
+    pub(super) fn borrowed_unit(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        value: f64,
+        unit: &str,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let name = crate::util::v8_string(scope, unit)?;
+        self.bind_unit(scope, value, name)
+    }
+
+    fn bind_unit(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        value: f64,
+        name: v8::Local<'s, v8::String>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let (template, slots) = match &self.binding {
+            Some(binding) => binding,
+            None => self
+                .binding
+                .insert((UnitTemplate::current(scope)?, UnitValueSlots::new(scope))),
+        };
+        let object = template.objects.new_instance(scope).ok()?;
+        Some(slots.write(scope, object, value, name))
+    }
+
+    pub(super) fn bind(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        item: StyleMapValue,
+        property: &str,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let value = match item {
+            StyleMapValue::Specified(SpecifiedInput::Keyword(value)) => {
+                return Some(keyword_value(scope, value));
+            }
+            StyleMapValue::TransformComponent(value) => {
+                return transforms::from_native_component(scope, &value, self);
+            }
+            StyleMapValue::Specified(SpecifiedInput::Math(nodes)) => {
+                return self.expression(scope, &nodes, true);
+            }
+            StyleMapValue::Specified(SpecifiedInput::Transform(ops)) => {
+                return transforms::from_specified(scope, &ops, self);
+            }
+            StyleMapValue::Specified(SpecifiedInput::Unit(unit)) => {
+                let calc = unit.is_calculation();
+                let object = self.borrowed_unit(scope, unit.value, &unit.unit)?;
+                return if calc {
+                    math::unit_calculation(scope, object)
+                } else {
+                    Some(object)
+                };
+            }
+            StyleMapValue::SpecifiedCalculation(value) => {
+                return self.numeric(scope, value, true);
+            }
+            StyleMapValue::Typed(value) => value,
+            StyleMapValue::Opaque(value) => {
+                return StyleSnapshot::Opaque {
+                    property: property.into(),
+                    value: Arc::new(value),
+                }
+                .bind(scope);
+            }
+        };
+        // Exhaustive so a new Stylo representation must choose a Web API binding.
+        Some(match value {
+            TypedValue::Keyword(keyword) => keyword_value(scope, keyword.0),
+            TypedValue::Numeric(value) => self.numeric(scope, value, false)?,
+            TypedValue::Unparsed(segments) => unparsed::from_native(scope, segments),
+            TypedValue::Transform(value) => transforms::from_native(scope, &value, self)?,
+            TypedValue::Image(image) => StyleSnapshot::Image(Arc::new(image)).bind(scope)?,
+        })
+    }
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSStyleValue, enumerable)]
 struct CssStyleValuePrototypeDeclaration {
-    #[webapi(method = "toString", callback = css_style_value_to_string_callback, length = 0)]
+    #[webapi(method = "toString", resolved_callback = css_style_value_to_string_callback, length = 0)]
     to_string: (),
 }
 
@@ -97,10 +175,11 @@ pub(super) fn install_typed_value_template_bindings<'s>(
 
 fn css_style_value_to_string_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(text) = serialize(scope, args.this())
+    if let Some(text) = serialize(scope, instance)
         && let Some(text) = v8_string(scope, &text)
     {
         rv.set(text.into());
@@ -109,15 +188,25 @@ fn css_style_value_to_string_callback<'s>(
 
 pub(super) fn serialize<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    instance: WebApiInstance<'s>,
 ) -> Option<String> {
-    if web_api_interfaces::CSSMathValue::is_instance(scope, object) {
+    if let Some(text) = StyleSnapshot::with(scope, instance, |snapshot| match snapshot {
+        StyleSnapshot::Opaque { value, .. } => value.css_text(),
+        StyleSnapshot::Image(image) => Some(image.to_css_string()),
+    }) {
+        return text;
+    }
+    let object = instance.target();
+    if instance.implements(scope, web_api_interfaces::CSSMathValue::DESCRIPTOR) {
         return math::serialize(scope, object);
     }
-    if web_api_interfaces::CSSUnparsedValue::is_instance(scope, object) {
+    if instance.implements(scope, web_api_interfaces::CSSUnparsedValue::DESCRIPTOR) {
         return unparsed::serialize(scope, object);
     }
-    if web_api_interfaces::CSSTransformValue::is_instance(scope, object) {
+    if instance.implements(scope, web_api_interfaces::CSSColorValue::DESCRIPTOR) {
+        return super::colors::serialize(scope, instance);
+    }
+    if instance.implements(scope, web_api_interfaces::CSSTransformValue::DESCRIPTOR) {
         return transforms::serialize(scope, object);
     }
     moli_webapi::css_values::serialize_style_value(scope, object)

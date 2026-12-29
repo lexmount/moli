@@ -21,7 +21,7 @@ use super::{
 /// The stable Page source owns ordering and exact authorization metadata. The
 /// V8/DOM payload remains in the PageVm that created this id and can only be
 /// claimed with the complete target below.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct RendererPageChildDocumentScriptReadyTaskId(u64);
 
 impl RendererPageChildDocumentScriptReadyTaskId {
@@ -750,7 +750,7 @@ mod tests {
             pending_script_id,
             DomHandle::new(41),
             script,
-            DocumentLoadDelayTokenId(53),
+            crate::frame_owner_model::DocumentLoadDelay::Pending(DocumentLoadDelayTokenId(53)),
         )
     }
 
@@ -783,7 +783,7 @@ mod tests {
             pending_script_id,
             DomHandle::new(43),
             script,
-            DocumentLoadDelayTokenId(61),
+            crate::frame_owner_model::DocumentLoadDelay::Pending(DocumentLoadDelayTokenId(61)),
         )
     }
 

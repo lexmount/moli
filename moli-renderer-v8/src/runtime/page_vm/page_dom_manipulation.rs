@@ -37,6 +37,15 @@ impl PageVm {
                     PageDomManipulationTurnAction::PromiseRejection(action),
                 ))
             }
+            RendererPageDomManipulationTask::CrashReportInitialization(owner) => {
+                let settled = owner.root_document == self.document_lifecycle.identity().document
+                    && self
+                        .vm_mut()
+                        .initialize_crash_report_buffer(owner.execution_context)?;
+                Ok(PageDomManipulationTurnOutcome::new(
+                    PageDomManipulationTurnAction::CrashReportInitialization { settled },
+                ))
+            }
             RendererPageDomManipulationTask::StorageEvent(task) => self
                 .apply_selected_page_storage_event_delivery_turn(task)
                 .map(|outcome| outcome.map_action(PageDomManipulationTurnAction::StorageEvent)),

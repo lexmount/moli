@@ -54,6 +54,12 @@
     equal(String(clamp), 'clamp(2px, 3px, 4px)', 'clamp serialization');
     const mixed = new CSSMathSum(CSS.px(1), CSS.percent(2));
     type(mixed, {length: 1, percentHint: 'length'});
+    const area = new CSSMathProduct(CSS.px(2), CSS.em(3));
+    type(area, {length: 2});
+    type(new CSSMathInvert(area), {length: -2});
+    type(new CSSMathProduct(area, new CSSMathInvert(CSS.px(1))), {length: 1});
+    type(new CSSMathSum(CSS.percent(10), CSS.percent(20)), {percent: 1});
+    type(CSSColorValue.parse('rgb(calc(5 + 10) 20 30)').r, {});
     type(new CSSMathInvert(mixed), {length: -1, percentHint: 'length'});
     type(new CSSMathProduct(CSS.px(1), CSS.s(2)), {length: 1, time: 1});
     type(new CSSMathProduct(CSS.px(1), new CSSMathInvert(CSS.em(1))), {});
@@ -93,6 +99,18 @@
     equal(CSSStyleValue.prototype.toString.call(foreign), 'calc(5px + 8px)', 'cross realm native stringifier');
     check(CSSNumericValue.prototype.type.call(foreign) instanceof Object, 'dictionary belongs to callee realm');
     check(!(CSSNumericValue.prototype.type.call(foreign) instanceof w.Object), 'dictionary does not use receiver realm');
+    const map = w.document.createElement('div').attributeStyleMap;
+    const shared = CSS.px(2);
+    map.set('width', new CSSMathSum(shared, CSS.px(2), CSS.percent(30), shared));
+    const read = () => StylePropertyMapReadOnly.prototype.getAll.call(map, 'width')[0].values;
+    const [first, second, percent, again] = read();
+    check(first instanceof w.CSSUnitValue && second instanceof w.CSSUnitValue, 'borrowed read allocates in the map realm');
+    equal(percent.unit, 'percent', 'different unit after adjacent lengths');
+    equal(first, again, 'shared graph operand retains its identity');
+    first.value = 7;
+    equal(second.value, 2, 'equal adjacent operands remain independent');
+    equal(shared.value, 2, 'source operand is detached');
+    equal(read()[0].value, 2, 'each graph read creates fresh operands');
     const proxy = Proxy.revocable(sum, {}); proxy.revoke();
     for (const bad of [{}, Object.create(sum), Object.create(CSSMathSum.prototype), new Proxy(sum, {}), proxy.proxy]) {
         throws(() => getValues.call(bad));
@@ -109,6 +127,11 @@
     w.CSSNumericArray = function () { throw token; };
     w.CSSUnitValue = function () { throw token; };
     const afterTamper = new w.CSSMathSum(6, 7);
+    const otherValues = new w.CSSMathSum(11, 12).values;
+    check(otherValues !== afterTamper.values, 'each expression owns its values');
+    equal(Object.getPrototypeOf(otherValues), Object.getPrototypeOf(foreign.values), 'intrinsic numeric array prototype');
+    equal(Object.keys(otherValues).join(), '0,1', 'independent indexed properties');
+    equal(otherValues[1].value, 12, 'new array preserves its own operands');
     equal(afterTamper.values[0].value, 6, 'intrinsic creation bypasses public constructors');
     return true;
 })()

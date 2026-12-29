@@ -2,8 +2,6 @@ use cssparser::Parser;
 use style::{
     counter_style::{CounterStyleRule, DescriptorId, parse_counter_style_name_definition},
     parser::ParserContext,
-    shared_lock::{SharedRwLockReadGuard, ToCssWithGuard},
-    stylesheets::{CssRule, CssRuleType},
 };
 use style_traits::{CssStringWriter, ToCss};
 
@@ -49,35 +47,4 @@ impl CssCounterStyleProperty {
                 .unwrap_or(false),
         }
     }
-
-    pub fn read_detached(self, css_text: &str) -> Option<String> {
-        with_detached_counter_style(css_text, |rule, _| self.read(rule))
-    }
-
-    pub fn set_detached(self, css_text: &str, value: &str) -> Option<String> {
-        with_detached_counter_style(css_text, |rule, guard| {
-            let mut rule = rule.clone();
-            crate::stylo_stylesheet::with_descriptor_declaration_context(
-                CssRuleType::CounterStyle,
-                |context| {
-                    self.set(&mut rule, context, value)
-                        .then(|| rule.to_css_string(guard))
-                },
-            )
-        })?
-    }
-}
-
-fn with_detached_counter_style<T>(
-    css_text: &str,
-    read: impl FnOnce(&CounterStyleRule, &SharedRwLockReadGuard<'_>) -> T,
-) -> Option<T> {
-    let sheet = style::moli_rule_tree::parse_stylesheet_rule_tree(css_text);
-    let guard = sheet.shared_lock.read();
-    let contents = sheet.contents.read_with(&guard);
-    let rules = contents.rules.read_with(&guard);
-    let [CssRule::CounterStyle(rule)] = rules.0.as_slice() else {
-        return None;
-    };
-    Some(read(rule.read_with(&guard), &guard))
 }

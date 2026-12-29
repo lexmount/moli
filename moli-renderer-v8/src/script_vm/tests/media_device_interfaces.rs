@@ -36,7 +36,7 @@ fn media_device_serialization_reads_native_fields_and_preserves_utf16() {
                 "InputDeviceInfo",
             )?;
             // A native test fixture, not a fake device published by enumerateDevices.
-            let object = v8::Object::new(scope);
+            let object = moli_webapi_declare::web_api_object(scope);
             assert_eq!(object.set_prototype(scope, prototype.into()), Some(true));
             moli_webapi_declare::initialize_web_api_object(scope, object, "InputDeviceInfo")
                 .unwrap();

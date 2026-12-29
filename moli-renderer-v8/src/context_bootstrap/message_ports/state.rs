@@ -400,7 +400,7 @@ pub(in crate::context_bootstrap::message_ports) fn message_port_is_started<'s>(
     message_port_bool_slot(scope, port, MESSAGE_PORT_STARTED_SLOT).unwrap_or(false)
 }
 
-pub(in crate::context_bootstrap::message_ports) fn message_port_is_closed<'s>(
+fn message_port_is_closed<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     port: v8::Local<'s, v8::Object>,
 ) -> bool {

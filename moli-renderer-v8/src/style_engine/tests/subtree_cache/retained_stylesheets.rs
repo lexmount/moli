@@ -424,6 +424,56 @@ fn document_stylesheet_change_updates_the_retained_system_in_place() {
 }
 
 #[test]
+fn text_font_slots_match_duplicates_by_value_and_occurrence_across_owner_edits() {
+    use crate::style_engine::{
+        active_stylesheets::ActiveStylesheetCollection, stylesheet::install_active_stylesheet,
+    };
+    let host = test_host();
+    let document = host.document_handle();
+    let lock = style::shared_lock::SharedRwLock::new();
+    let mut sheets = ActiveStylesheetCollection::default();
+    let mut slots = |owner, css: &str| {
+        let source = StyloStylesheetSource::new(
+            css.into(),
+            url::Url::parse("https://example.test/style.css").unwrap(),
+        )
+        .with_source_id(Some(StyleSourceId::document_adopted_style_sheet(
+            document, owner,
+        )));
+        sheets.reconcile(&[source], |source| {
+            install_active_stylesheet(&host, &lock, source, style::context::QuirksMode::NoQuirks)
+        });
+        sheets.entries()[0]
+            .web_font_resources()
+            .iter()
+            .map(|entry| {
+                entry
+                    .resource()
+                    .web_font()
+                    .unwrap()
+                    .registration_slot()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    let a = "@font-face{font-family:A;src:url(same);font-weight:400}";
+    let b = "@font-face{font-family:A;src:url(same);font-weight:700}";
+    let initial = slots(1, &format!("{a}{b}{a}"));
+    assert_ne!(initial[0], initial[2]);
+    let reordered = slots(1, &format!("body {{ color: red }} {a}{a}{b}"));
+    assert_eq!(
+        reordered,
+        [initial[0].clone(), initial[2].clone(), initial[1].clone()]
+    );
+    let css = format!("{a}{a}@font-face{{font-family:A;src:url(same);font-weight:800}}");
+    let changed = slots(1, &css);
+    assert_eq!(changed[..2], reordered[..2]);
+    assert_ne!(changed[2], reordered[2]);
+    let other = slots(2, &css);
+    assert!(other.iter().all(|slot| !changed.contains(slot)));
+}
+
+#[test]
 fn retained_stylesheet_resource_manifest_advances_only_when_resources_change() {
     reset_author_source_text_parse_count_for_test();
     reset_stylesheet_resource_manifest_build_count_for_test();
@@ -571,7 +621,7 @@ fn retained_imported_font_resources_keep_each_import_parser_base_and_response_sl
         AllowImportRules::Yes,
         engine.author_shared_lock(),
     );
-    let responses = vec![
+    let mut responses = vec![
         crate::live_stylesheet::LiveStylesheetImportResponse {
             request_url: url::Url::parse("https://example.test/theme/first/imported.css").unwrap(),
             response_url: url::Url::parse("https://example.test/theme/first/imported.css").unwrap(),
@@ -620,6 +670,17 @@ fn retained_imported_font_resources_keep_each_import_parser_base_and_response_sl
             origin_clean: true,
         },
     ];
+    let early_resources = responses
+        .iter_mut()
+        .flat_map(|response| {
+            crate::css_resource_urls::stylesheet_load_blocking_font_resources(
+                &response.stylesheet_for_discovery(QuirksMode::NoQuirks),
+                crate::protocol_types::OptionalResourceFetchMask::FONT,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(early_resources.len(), 3);
+    crate::live_stylesheet::reset_live_stylesheet_parse_count_for_test();
     assert_eq!(
         registry.install_import_graph(
             root.id(),
@@ -631,6 +692,18 @@ fn retained_imported_font_resources_keep_each_import_parser_base_and_response_sl
         Some(true),
         "the nested redirected import graph should install completely",
     );
+    assert_eq!(
+        crate::live_stylesheet::live_stylesheet_parse_count_for_test(),
+        0
+    );
+    assert!(responses.iter().all(|response| {
+        response
+            .parsed_stylesheet
+            .as_ref()
+            .unwrap()
+            .snapshot()
+            .is_none()
+    }));
 
     let source = StyloStylesheetSource::from_live_stylesheet(&root).with_source_id(Some(
         StyleSourceId::document_adopted_style_sheet(document, 73),
@@ -654,50 +727,41 @@ fn retained_imported_font_resources_keep_each_import_parser_base_and_response_sl
                 resource
                     .request_url()
                     .expect("URL-backed font fixture")
-                    .as_str()
-                    .to_owned(),
-                resource
-                    .web_font()
-                    .expect("font manifest entry")
-                    .resource_key()
-                    .to_owned(),
+                    .as_str(),
+                resource.web_font().expect("font manifest entry"),
             )
         })
         .collect::<std::collections::BTreeMap<_, _>>();
     assert_eq!(
-        retained_by_url.keys().cloned().collect::<Vec<_>>(),
+        retained_by_url.keys().copied().collect::<Vec<_>>(),
         [
-            "https://assets.example.test/fonts/nested.woff2".to_owned(),
-            "https://example.test/theme/first/fonts/shared.woff2".to_owned(),
-            "https://example.test/theme/second/fonts/shared.woff2".to_owned(),
+            "https://assets.example.test/fonts/nested.woff2",
+            "https://example.test/theme/first/fonts/shared.woff2",
+            "https://example.test/theme/second/fonts/shared.woff2",
         ],
         "every imported rule must retain its own response/parser base, including redirects",
     );
+    assert_eq!(
+        retained_by_url["https://assets.example.test/fonts/nested.woff2"]
+            .stylesheet_url()
+            .map(url::Url::as_str),
+        Some("https://assets.example.test/styles/nested.css"),
+        "the nested font's referrer must follow both redirects",
+    );
     assert_ne!(
-        retained_by_url["https://example.test/theme/first/fonts/shared.woff2"],
-        retained_by_url["https://example.test/theme/second/fonts/shared.woff2"],
+        retained_by_url["https://example.test/theme/first/fonts/shared.woff2"].resource_key(),
+        retained_by_url["https://example.test/theme/second/fonts/shared.woff2"].resource_key(),
         "the same relative src in different imported directories needs distinct slots",
     );
 
-    for response in responses {
-        for early in crate::css_resource_urls::stylesheet_load_blocking_font_resources(
-            &response.css_text,
-            &response.response_url,
-            crate::protocol_types::OptionalResourceFetchMask::FONT,
-        ) {
-            let retained_slot = &retained_by_url[early
-                .request_url()
-                .expect("URL-backed font fixture")
-                .as_str()];
-            assert_eq!(
-                retained_slot,
-                early
-                    .web_font()
-                    .expect("early response font")
-                    .resource_key(),
-                "response-time discovery and retained reconciliation must share a source key",
-            );
-        }
+    for early in early_resources {
+        let retained = retained_by_url[early
+            .request_url()
+            .expect("URL-backed font fixture")
+            .as_str()];
+        let early = early.web_font().expect("early response font");
+        assert_eq!(retained.resource_key(), early.resource_key());
+        assert_eq!(retained.stylesheet_url(), early.stylesheet_url());
     }
 }
 
@@ -718,7 +782,7 @@ fn retained_stylesheet_resource_manifest_tracks_effective_font_faces_across_medi
         "@font-face { font-family: OwnerPrint; src: url(owner-print.woff2); }".into(),
         document_url.clone(),
     )
-    .with_owner_media_text("print");
+    .with_owner_media_text("print", style::context::QuirksMode::NoQuirks);
     let nested_media_source = StyloStylesheetSource::new(
         "@media print { @font-face { font-family: NestedPrint; src: url(nested-print.woff2); } }\
          @media screen { @font-face { font-family: ScreenOnly; src: url(screen.woff2); } }"

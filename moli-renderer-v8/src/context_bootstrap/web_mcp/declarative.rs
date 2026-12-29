@@ -5,120 +5,92 @@ use super::state::{FormInvocationState, RegisteredTool, ToolExecutor, ToolMetada
 use super::tasks::queue_task;
 use super::{events, execution, registry};
 use crate::document_runtime::DomHandle;
-use crate::native_bridge::PageScriptHost;
+use crate::native_bridge::{
+    PageScriptHost,
+    element::{form_associated_form_owner, label_control_handle},
+};
 use crate::util::context_host_ptr_from_global_bridge;
 
-use crate::dom::native::{DomHost, DomMutationEffects, Node};
+use crate::dom::native::{DomToolFormChange, Node};
 use std::collections::{HashMap, HashSet};
 
 pub(super) mod invocation;
 mod schema;
 
-pub(crate) fn note_mutation(
+pub(crate) fn note_form_owner(host: &mut PageScriptHost, form: DomHandle) {
+    let dom = host.dom_host();
+    if dom.is_connected_declarative_tool_form(form)
+        && let Some(document) = dom.owner_document_handle(form)
+    {
+        host.native_bridge_mut()
+            .web_mcp
+            .dirty_forms
+            .entry(document)
+            .or_default()
+            .insert(form);
+    }
+}
+
+pub(crate) fn note_form_changes(
     scope: &mut v8::PinScope<'_, '_>,
     host: &mut PageScriptHost,
-    dom: &DomHost,
-    effects: &DomMutationEffects,
+    changes: &[DomToolFormChange],
 ) {
-    let mut candidates = HashMap::new();
-    let mut affected = HashMap::new();
-    let mut mark = |target, kind| {
-        collect_affected_forms(dom, &mut candidates, &mut affected, target, kind);
-    };
-    let removed_roots = effects
-        .style()
-        .child_list_mutations()
-        .iter()
-        .flat_map(|mutation| mutation.removed_nodes().iter().copied())
-        .collect::<Vec<_>>();
-    let was_removed = |handle| {
-        removed_roots
-            .iter()
-            .any(|root| dom.is_host_including_inclusive_ancestor(*root, handle))
-    };
-    for attribute in effects.style().attribute_mutations() {
-        if attribute.namespace().is_some() || !schema_attribute(attribute.local_name()) {
-            continue;
-        }
-        let target = attribute.target();
-        let scope = if matches!(attribute.local_name(), "id" | "form" | "for") {
-            FormMutationScope::Associations
-        } else if dom.is_html_element_named(target, "fieldset") {
-            FormMutationScope::Subtree
-        } else {
-            FormMutationScope::Target
-        };
-        mark(target, scope);
-    }
-    for mutation in effects.style().child_list_mutations() {
-        let scope = if dom.is_html_element_named(mutation.target(), "fieldset")
-            && mutation
-                .added_nodes()
-                .iter()
-                .chain(mutation.removed_nodes())
-                .any(|node| dom.is_html_element_named(*node, "legend"))
-        {
-            FormMutationScope::Subtree
-        } else {
-            FormMutationScope::Target
-        };
-        mark(mutation.target(), scope);
-        for node in mutation.added_nodes() {
-            mark(*node, FormMutationScope::Subtree);
-        }
-        for node in mutation.removed_nodes() {
-            // Adoption has already changed the removed subtree's owner. Its
-            // former container still identifies the document whose external
-            // control associations must be refreshed.
-            if dom.owner_document_handle(*node) != dom.owner_document_handle(mutation.target()) {
-                mark(mutation.target(), FormMutationScope::Associations);
+    let mut removals = HashMap::<_, HashSet<_>>::new();
+    for &change in changes {
+        match change {
+            DomToolFormChange::Form {
+                document,
+                form,
+                removed,
+            } => {
+                host.native_bridge_mut()
+                    .web_mcp
+                    .dirty_forms
+                    .entry(document)
+                    .or_default()
+                    .insert(form);
+                if removed {
+                    removals.entry(document).or_default().insert(form);
+                }
             }
-            mark(*node, FormMutationScope::RemovedSubtree);
+            DomToolFormChange::Label(label) => {
+                host.native_bridge_mut().web_mcp.dirty_labels.insert(label);
+            }
+            DomToolFormChange::CustomElement(control) => {
+                if let Some(form) = form_associated_form_owner(host, control) {
+                    note_form_owner(host, form);
+                }
+            }
         }
     }
-    for target in effects.style().character_data_mutations() {
-        mark(*target, FormMutationScope::Target);
-    }
-    let invalid = host
-        .native_bridge()
-        .web_mcp
-        .documents
-        .iter()
-        .flat_map(|(document, entry)| {
-            entry.tools.iter().filter_map(|(name, tool)| {
+
+    // A form can have been renamed or reinserted before notification. Retire
+    // the registration by its original document and handle, not its live name.
+    let mut invalidated = HashSet::new();
+    for (document, removed) in removals {
+        let Some(entry) = host.native_bridge().web_mcp.documents.get(&document) else {
+            continue;
+        };
+        let registrations = entry
+            .tools
+            .iter()
+            .filter_map(|(name, tool)| {
                 let ToolExecutor::Form { handle, .. } = tool.executor else {
                     return None;
                 };
-                (was_removed(handle)
-                    || !form_registration_is_valid(dom, handle)
-                    || dom.owner_document_handle(handle) != Some(*document))
-                .then(|| (*document, name.clone(), handle))
+                removed.contains(&handle).then(|| (name.clone(), handle))
             })
-        })
-        .collect::<Vec<_>>();
-    let invalidated_forms = invalid
-        .iter()
-        .map(|(_, _, handle)| *handle)
-        .collect::<std::collections::HashSet<_>>();
-    for (document, _, handle) in &invalid {
-        affected.entry(*document).or_default().insert(*handle);
-    }
-    for (document, forms) in affected {
-        if !forms.is_empty() {
-            host.native_bridge_mut()
-                .web_mcp
-                .dirty_forms
-                .entry(document)
-                .or_default()
-                .extend(forms);
+            .collect::<Vec<_>>();
+        let origin = entry.origin.clone();
+        for (name, handle) in registrations {
+            let _ = registry::take_tool(host, document, name);
+            events::queue_form_removal_change(scope, host, document, &origin);
+            invalidated.insert(handle);
         }
     }
-    for (document, name, _) in invalid {
-        let _ = registry::take_tool(host, document, name);
-        let origin = host.native_bridge().web_mcp.documents[&document]
-            .origin
-            .clone();
-        events::queue_form_removal_change(scope, host, document, &origin);
+    if invalidated.is_empty() {
+        return;
     }
     for pending in host.native_bridge_mut().web_mcp.pending.values_mut() {
         let Some(form) = &mut pending.form else {
@@ -126,7 +98,7 @@ pub(crate) fn note_mutation(
         };
         // A protected removal already retired that registration. Later unrelated
         // mutations must not invalidate its captured response a second time.
-        if invalidated_forms.contains(&form.handle)
+        if invalidated.contains(&form.handle)
             && !matches!(
                 form.state,
                 FormInvocationState::Submitting | FormInvocationState::Responding
@@ -137,153 +109,14 @@ pub(crate) fn note_mutation(
     }
 }
 
-// The native index includes closed shadow trees. Candidate order matters only
-// when synchronize_document sorts the affected forms before registration.
-fn form_handles(dom: &DomHost, root: DomHandle) -> Vec<DomHandle> {
-    dom.html_elements_by_local_name_in_shadow_including_subtree(root, "form")
-}
-
-fn form_registration_is_valid(dom: &DomHost, handle: DomHandle) -> bool {
-    dom.is_connected(handle)
-        && dom
-            .node(handle)
-            .and_then(Node::as_element)
-            .is_some_and(|element| {
-                element.has_attribute("toolname") && element.has_attribute("tooldescription")
-            })
-}
-
-enum FormMutationScope {
-    Target,
-    Subtree,
-    RemovedSubtree,
-    Associations,
-}
-
-fn collect_affected_forms(
-    dom: &DomHost,
-    candidates: &mut HashMap<DomHandle, Vec<DomHandle>>,
-    affected: &mut HashMap<DomHandle, HashSet<DomHandle>>,
-    target: DomHandle,
-    scope: FormMutationScope,
-) {
-    if !dom.is_connected(target) && !matches!(scope, FormMutationScope::RemovedSubtree) {
-        return;
-    }
-    let Some(document) = dom.owner_document_handle(target) else {
-        return;
-    };
-    // Discovery is independent of successful registration: name-conflicting
-    // candidates still need to retry when their controls change.
-    let candidates = candidates.entry(document).or_insert_with(|| {
-        form_handles(dom, document)
-            .into_iter()
-            .filter(|form| form_registration_is_valid(dom, *form))
-            .collect()
-    });
-    if candidates.is_empty() {
-        return;
-    }
-    let affected = affected.entry(document).or_default();
-    let mut all = matches!(scope, FormMutationScope::Associations);
-    let mut mark_owner = |handle| {
-        if dom.is_html_element_named(handle, "form") && form_registration_is_valid(dom, handle) {
-            affected.insert(handle);
-        }
-        if let Some(owner) = dom.form_control_owner(handle)
-            && form_registration_is_valid(dom, owner)
-        {
-            affected.insert(owner);
-        }
-    };
-    let mut ancestor = Some(target);
-    while let Some(handle) = ancestor {
-        mark_owner(handle);
-        all |= dom.is_html_element_named(handle, "label");
-        ancestor = dom.parent_node(handle);
-    }
-    if matches!(
-        scope,
-        FormMutationScope::Subtree | FormMutationScope::RemovedSubtree
-    ) {
-        let mut stack = vec![target];
-        while let Some(handle) = stack.pop() {
-            mark_owner(handle);
-            if let Some(element) = dom.node(handle).and_then(Node::as_element) {
-                // ID/label association changes can affect both the old and new
-                // owners. A removed external control has already lost its old
-                // owner, so conservatively update candidates in that document.
-                all |= element.has_attribute("id")
-                    || element.is_html_label()
-                    || (matches!(scope, FormMutationScope::RemovedSubtree)
-                        && element.namespace() == "http://www.w3.org/1999/xhtml"
-                        && matches!(
-                            element.local_name(),
-                            "button"
-                                | "fieldset"
-                                | "input"
-                                | "object"
-                                | "output"
-                                | "select"
-                                | "textarea"
-                        ));
-            }
-            if all {
-                break;
-            }
-            stack.extend(dom.child_handles(handle));
-            if let Some(shadow) = dom.shadow_root_handle(handle) {
-                stack.push(shadow);
-            }
-        }
-    }
-    if all {
-        affected.extend(candidates.iter().copied());
-    }
-}
-
-fn schema_attribute(name: &str) -> bool {
-    matches!(
-        name,
-        "toolname"
-            | "tooldescription"
-            | "tooltitle"
-            | "toolautosubmit"
-            | "name"
-            | "type"
-            | "form"
-            | "id"
-            | "disabled"
-            | "readonly"
-            | "required"
-            | "min"
-            | "max"
-            | "step"
-            | "pattern"
-            | "multiple"
-            | "value"
-            | "toolparamdescription"
-            | "aria-description"
-            | "for"
-    )
-}
-
 // Keep discovery outside V8: pages without declarative tools must not acquire
 // another realm entry while completing unrelated parser or resource work.
 pub(crate) fn prepare_registration_task(host: &mut PageScriptHost) -> bool {
     let document = host.document_handle();
     let owner = document_owner(host, document);
-    let needs_initial_scan = host.native_bridge().web_mcp.initialized_form_owner != owner;
-    let initial_forms = if needs_initial_scan {
-        form_handles(host.dom_host(), document)
-            .into_iter()
-            .filter(|form| form_registration_is_valid(host.dom_host(), *form))
-            .collect::<HashSet<_>>()
-    } else {
-        HashSet::new()
-    };
-    let store = &mut host.native_bridge_mut().web_mcp;
-    if needs_initial_scan {
+    if host.native_bridge().web_mcp.initialized_form_owner != owner {
+        let initial_forms = host.dom_host().declarative_tool_forms(document);
+        let store = &mut host.native_bridge_mut().web_mcp;
         // The scheduler discards tasks owned by the previous document. Its
         // queued marker must not prevent the replacement document's scan.
         store.form_registration_task_queued = false;
@@ -296,7 +129,9 @@ pub(crate) fn prepare_registration_task(host: &mut PageScriptHost) -> bool {
                 .extend(initial_forms);
         }
     }
-    !store.form_registration_task_queued && !store.dirty_forms.is_empty()
+    let store = &host.native_bridge().web_mcp;
+    !store.form_registration_task_queued
+        && (!store.dirty_forms.is_empty() || !store.dirty_labels.is_empty())
 }
 
 /// Queue the task after `prepare_registration_task` returned true.
@@ -313,6 +148,37 @@ pub(crate) fn queue_registration_task(
     queue_task(scope, host_ptr, callback);
 }
 
+// A label can move between forms, or stop labelling any control. The published
+// schema knows its old dependencies. Resolve the new ones against the final DOM.
+fn collect_label_owners(host: &mut PageScriptHost) {
+    let store = &mut host.native_bridge_mut().web_mcp;
+    if store.dirty_labels.is_empty() {
+        return;
+    }
+    let dirty = std::mem::take(&mut store.dirty_labels);
+    for (&document, entry) in &store.documents {
+        for tool in entry.tools.values() {
+            if let ToolExecutor::Form { handle, labels, .. } = &tool.executor
+                && labels.iter().any(|label| dirty.contains(label))
+            {
+                store
+                    .dirty_forms
+                    .entry(document)
+                    .or_default()
+                    .insert(*handle);
+            }
+        }
+    }
+    for label in dirty {
+        if host.dom_host().is_connected(label)
+            && let Some(control) = label_control_handle(host, label)
+            && let Some(form) = form_associated_form_owner(host, control)
+        {
+            note_form_owner(host, form);
+        }
+    }
+}
+
 fn registration_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     _args: v8::FunctionCallbackArguments<'s>,
@@ -322,7 +188,9 @@ fn registration_callback<'s>(
         return;
     };
     let mut documents = {
-        let store = &mut unsafe { &mut *host_ptr }.native_bridge_mut().web_mcp;
+        let host = unsafe { &mut *host_ptr };
+        collect_label_owners(host);
+        let store = &mut host.native_bridge_mut().web_mcp;
         store.form_registration_task_queued = false;
         std::mem::take(&mut store.dirty_forms)
             .into_iter()
@@ -360,6 +228,7 @@ struct FormTool {
     handle: DomHandle,
     name: String,
     metadata: ToolMetadata,
+    labels: Vec<DomHandle>,
     autosubmit: bool,
 }
 
@@ -387,7 +256,7 @@ fn form_tools(
     let dom = host.dom_host();
     let mut result = Vec::new();
     for handle in forms {
-        if !form_registration_is_valid(dom, handle)
+        if !dom.is_connected_declarative_tool_form(handle)
             || dom.owner_document_handle(handle) != Some(document)
         {
             continue;
@@ -402,15 +271,18 @@ fn form_tools(
         if !moli_webmcp::is_valid_tool_name(name) {
             continue;
         }
+        let mut labels = Vec::new();
+        let input_schema = schema::input_schema(host, handle, &mut labels, |pattern| {
+            crate::native_bridge::element::v8_pattern_is_usable(scope, pattern).is_some()
+        });
         result.push(FormTool {
             handle,
+            labels,
             name: name.into(),
             metadata: ToolMetadata {
                 description: description.into(),
                 title: element.attribute("tooltitle").unwrap_or_default().into(),
-                input_schema: Some(schema::input_schema(host, handle, |pattern| {
-                    crate::native_bridge::element::v8_pattern_is_usable(scope, pattern).is_some()
-                })),
+                input_schema: Some(input_schema),
                 annotations: None,
             },
             autosubmit: element.has_attribute("toolautosubmit"),
@@ -431,11 +303,7 @@ fn synchronize_document(
             .dom_host()
             .compare_handles_in_shadow_including_tree_order(*left, *right)
     });
-    let definitions = form_tools(scope, unsafe { &*host_ptr }, document, forms);
-    let definitions_by_handle = definitions
-        .iter()
-        .map(|definition| (definition.handle, definition))
-        .collect::<HashMap<_, _>>();
+    let mut definitions = form_tools(scope, unsafe { &*host_ptr }, document, forms);
     if definitions.is_empty()
         && !unsafe { &*host_ptr }
             .native_bridge()
@@ -471,28 +339,44 @@ fn synchronize_document(
         return;
     }
     let removed_names = {
-        let entry = &unsafe { &*host_ptr }.native_bridge().web_mcp.documents[&document];
+        let mut definitions_by_handle = definitions
+            .iter_mut()
+            .map(|definition| (definition.handle, definition))
+            .collect::<HashMap<_, _>>();
+        let host = unsafe { &mut *host_ptr };
+        let entry = host
+            .native_bridge_mut()
+            .web_mcp
+            .documents
+            .get_mut(&document)
+            .expect("model context document");
         entry
             .tools
-            .iter()
+            .iter_mut()
             .filter_map(|(name, tool)| {
                 let ToolExecutor::Form {
-                    handle, autosubmit, ..
-                } = tool.executor
+                    handle,
+                    autosubmit,
+                    labels,
+                    ..
+                } = &mut tool.executor
                 else {
                     return None;
                 };
-                if !affected_forms.contains(&handle) {
+                if !affected_forms.contains(handle) {
                     return None;
                 }
-                let same = definitions_by_handle
-                    .get(&handle)
-                    .is_some_and(|definition| {
-                        &definition.name == name
-                            && definition.metadata == tool.metadata
-                            && definition.autosubmit == autosubmit
-                    });
-                (!same).then(|| name.clone())
+                if let Some(definition) = definitions_by_handle.get_mut(handle)
+                    && &definition.name == name
+                    && definition.metadata == tool.metadata
+                    && definition.autosubmit == *autosubmit
+                {
+                    // Replacing a label with identical text changes the dependency
+                    // without changing the observable tool definition.
+                    *labels = std::mem::take(&mut definition.labels);
+                    return None;
+                }
+                Some(name.clone())
             })
             .collect::<Vec<_>>()
     };
@@ -544,6 +428,7 @@ fn synchronize_document(
             exposed_to: Vec::new(),
             executor: ToolExecutor::Form {
                 handle: definition.handle,
+                labels: definition.labels,
                 autosubmit: definition.autosubmit,
                 backend_node_id,
             },

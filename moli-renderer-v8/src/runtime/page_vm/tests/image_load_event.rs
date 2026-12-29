@@ -19,9 +19,10 @@ fn take_next_image_load_event_task_for_test(
 #[tokio::test(flavor = "current_thread")]
 async fn image_event_body_leaves_reactions_and_runtime_scripts_for_selected_completion() {
     run_page_vm_async_test(async move {
-        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
+        let loader =
+            crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
         let document_url = Url::parse("https://example.com/image-body-boundary").unwrap();
-        let (mut page_vm, _resource_source, _owner_wake_rx) =
+        let (mut page_vm, _resource_source, mut owner_wake_rx) =
             page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
         page_vm.vm_mut().eval(
             r#"
@@ -62,8 +63,26 @@ image.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABA
         page_vm.finish_selected_page_callback_task(&loader).await?;
         assert_eq!(
             page_vm.vm_mut().eval("__imageTaskBoundary.join('|')")?,
-            "callback|microtask|runtime-script|decode",
-            "selected image completion must own decode/listener reactions and runtime-script follow-up"
+            "callback|microtask|runtime-script",
+            "cold pixel decode must not block the listener reactions or runtime script"
+        );
+        let family = PageDomManipulationTestFamily::ImageDecode;
+        let task = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                if let Some(task) = page_vm.take_dom_manipulation_body_task_for_test(family) {
+                    break task;
+                }
+                owner_wake_rx.recv().await.expect("image owner is live");
+            }
+        })
+        .await
+        .expect("pixel completion must arrive");
+        page_vm
+            .run_claimed_dom_manipulation_task_through_selected_dispatcher_for_test(task, &loader)
+            .await?;
+        assert_eq!(
+            page_vm.vm_mut().eval("__imageTaskBoundary.join('|')")?,
+            "callback|microtask|runtime-script|decode"
         );
         Ok::<_, anyhow::Error>(())
     })

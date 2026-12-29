@@ -35,7 +35,7 @@ impl DomHost {
             // materialized must still remain a complete view of the host.
             // The subtree is not web-observable until its owner exposes it, so
             // this does not advance query_version or emit mutation effects.
-            self.record_query_index_candidates_in_subtree(child);
+            self.record_named_index_candidates_in_subtree(child);
         }
         inserted
     }
@@ -94,6 +94,8 @@ impl DomHost {
         let owner_document = self.owner_document_handle(parent);
         let records_enabled = self.mutation_records_enabled();
         let removed_tree_was_connected = self.is_connected(child);
+        let mut tool_forms = Default::default();
+        self.tool_form_tree_change(parent, &[child], true, &mut tool_forms);
         let parser_form_owner_resets = self.parser_form_owner_resets_for_removed_subtrees(&[child]);
         let removal_context = self.subtree_removal_context(child);
         let removed_shadow_slot_assignment_snapshots = self
@@ -127,7 +129,9 @@ impl DomHost {
             self.invalidate_shadow_slot_name_index_for_tree_parent(parent);
             self.prune_disconnected_hovered_elements();
             self.reset_parser_form_owners_after_subtree_removal(child, &parser_form_owner_resets);
+            self.forget_removed_tool_forms(&tool_forms);
             let mut effects = DomMutationEffects::changed();
+            effects.tool_forms = tool_forms;
             effects.extend_stylesheet_candidate_changes(candidate_changes);
             self.clear_popover_open_states(
                 owner_document,
@@ -385,12 +389,11 @@ impl DomHost {
             inserted_fragment_children.clone()
         };
         let had_implicit_removal = removal_record.is_some();
-        let parser_form_owner_resets =
-            self.parser_form_owner_resets_for_removed_subtrees(&inserted_roots);
-        let checked_radio_form_owners_before_insert =
-            self.checked_radio_form_owner_snapshots_in_subtrees(&inserted_roots);
-        let inserted_option_owner_snapshots =
-            self.option_owner_snapshots_in_subtrees(&inserted_roots);
+        let mut tool_forms = Default::default();
+        if let Some((old_parent, removed, ..)) = &removal_record {
+            self.tool_form_tree_change(*old_parent, removed, true, &mut tool_forms);
+        }
+        let forms = self.form_insertion_snapshot(&inserted_roots);
         let inserted_shadow_slot_assignment_snapshots =
             self.slot_assignment_snapshots_for_inserted_shadow_tree_slots(parent, &inserted_roots);
         let previous_shadow_root = self.containing_shadow_root(child);
@@ -427,20 +430,7 @@ impl DomHost {
                 self.invalidate_shadow_slot_name_index(shadow_root);
             }
             self.invalidate_shadow_slot_name_index_for_tree_parent(parent);
-            self.reset_parser_form_owners_after_subtree_insertion(
-                &inserted_roots,
-                had_implicit_removal,
-                &parser_form_owner_resets,
-            );
-            self.normalize_selected_options_after_owner_select_changes(
-                &inserted_option_owner_snapshots,
-            );
-            self.normalize_checked_radio_groups_after_form_owner_changes(
-                &checked_radio_form_owners_before_insert,
-            );
-            self.normalize_checked_radio_groups_after_form_owner_changes(
-                &checked_radio_form_owners_before_insert,
-            );
+            self.finish_form_insertion(&inserted_roots, had_implicit_removal, forms);
             let new_owner_document = self.owner_document_handle(parent);
             let removed_connected_shadow_tree = single_child_was_connected_before_insert
                 && implicit_removal_slot_state
@@ -453,8 +443,11 @@ impl DomHost {
                 None
             };
             let mut shadow_stylesheet_owner_changes = Vec::new();
+            self.forget_removed_tool_forms(&tool_forms);
+            let mut effects =
+                self.tree_insertion_effects(parent, child, &inserted_fragment_children);
             let inserted_shadow_hosts =
-                self.record_inserted_subtree_candidates_in_subtrees(&inserted_roots);
+                self.record_inserted_subtree_candidates_in_subtrees(&inserted_roots, &mut effects);
             shadow_stylesheet_owner_changes.extend(
                 self.sync_shadow_tree_scopes_for_inserted_subtrees(
                     &inserted_roots,
@@ -500,8 +493,8 @@ impl DomHost {
             {
                 self.update_document_target_from_url(document);
             }
-            let mut effects =
-                self.tree_insertion_effects(parent, child, &inserted_fragment_children);
+            self.tool_form_tree_change(parent, &inserted_roots, false, &mut tool_forms);
+            effects.tool_forms = tool_forms;
             effects.extend_stylesheet_candidate_changes(candidate_changes);
             effects.extend_stylesheet_owner_changes(shadow_stylesheet_owner_changes);
             if single_child_was_connected_before_insert && !self.is_connected(child) {
@@ -625,41 +618,15 @@ impl DomHost {
         DomMutationEffects::default()
     }
 
-    fn option_owner_snapshots_in_subtrees(
-        &self,
-        roots: &[DomHandle],
-    ) -> Vec<(DomHandle, Option<DomHandle>, bool)> {
-        roots
-            .iter()
-            .flat_map(|root| {
-                self.collect_matching_elements(*root, true, |handle| {
-                    self.is_html_element_named(handle, "option")
-                })
-            })
-            .map(|option| {
-                let selected = self
-                    .node(option)
-                    .and_then(Node::as_element)
-                    .is_some_and(Element::selected);
-                (
-                    option,
-                    self.option_nearest_ancestor_select(option),
-                    selected,
-                )
-            })
-            .collect()
-    }
-
-    fn normalize_selected_options_after_owner_select_changes(
+    pub(super) fn normalize_selected_options_after_owner_select_changes(
         &mut self,
-        snapshots: &[(DomHandle, Option<DomHandle>, bool)],
+        snapshots: &[(DomHandle, Option<DomHandle>)],
     ) {
-        for &(option, previous_select, was_selected) in snapshots {
+        for &(option, previous_select) in snapshots {
             let Some(select) = self.option_nearest_ancestor_select(option) else {
                 continue;
             };
             if previous_select == Some(select)
-                || !was_selected
                 || self
                     .node(select)
                     .and_then(Node::as_element)
@@ -724,6 +691,7 @@ impl DomHost {
             let mut effects = self.node_update_effects(handle);
             if is_text {
                 effects.mark_style_character_data_mutation(handle);
+                self.tool_form_text_change(handle, &mut effects.tool_forms);
             }
             effects
         } else {
@@ -810,7 +778,13 @@ impl DomHost {
                 }
 
                 if let Some(text_handle) = added_text {
-                    effects.merge(self.append_child_effects(handle, text_handle));
+                    let insertion = self.append_child_effects(handle, text_handle);
+                    // With no removals, append already produced exactly the
+                    // child-list record required by replace-all.
+                    if children.is_empty() {
+                        return insertion;
+                    }
+                    effects.merge(insertion);
                 }
                 if records_enabled && effects.did_change() {
                     effects.clear_mutation_records();
@@ -996,26 +970,18 @@ impl DomHost {
         inserted_fragment_children: &[DomHandle],
     ) -> DomMutationEffects {
         let mut effects = DomMutationEffects::changed();
-        if self.node(child).is_some_and(Node::is_document_fragment) {
-            for &inserted_child in inserted_fragment_children {
-                effects.mark_connected_root(inserted_child);
-                if self.is_script_element(inserted_child) {
-                    effects.mark_script_prepare_trigger(
-                        inserted_child,
-                        ScriptPrepareTriggerKind::Connected,
-                    );
-                } else if self.subtree_can_contain_connected_scripts(inserted_child) {
-                    effects.mark_connected_script_root(inserted_child);
-                }
-            }
-        } else if self.is_script_element(child) {
-            effects.mark_connected_root(child);
-            effects.mark_script_prepare_trigger(child, ScriptPrepareTriggerKind::Connected);
-        } else if self.subtree_can_contain_connected_scripts(child) {
-            effects.mark_connected_root(child);
-            effects.mark_connected_script_root(child);
+        let roots = if self.node(child).is_some_and(Node::is_document_fragment) {
+            inserted_fragment_children
         } else {
-            effects.mark_connected_root(child);
+            std::slice::from_ref(&child)
+        };
+        for &root in roots {
+            effects.mark_connected_root(root);
+            if self.is_script_element(root) {
+                effects.mark_script_prepare_trigger(root, ScriptPrepareTriggerKind::Connected);
+            } else if self.is_connected(root) && self.subtree_can_contain_connected_scripts(root) {
+                effects.mark_connected_script_root(root);
+            }
         }
         if self.is_script_element(parent) {
             effects.mark_script_prepare_trigger(parent, ScriptPrepareTriggerKind::ChildInsertion);

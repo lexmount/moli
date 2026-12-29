@@ -186,6 +186,23 @@ pub enum LayoutFormControlKind {
 }
 
 impl LayoutFormControlKind {
+    /// The controls with a single-line editor and an optional placeholder.
+    pub(crate) const fn is_text_field(self) -> bool {
+        use LayoutInputControlKind as Input;
+        matches!(
+            self,
+            Self::Input(
+                Input::Email
+                    | Input::Number
+                    | Input::Password
+                    | Input::Search
+                    | Input::Telephone
+                    | Input::Text
+                    | Input::Url
+            )
+        )
+    }
+
     const fn debug_name(self) -> &'static str {
         match self {
             Self::Button => "form-button",

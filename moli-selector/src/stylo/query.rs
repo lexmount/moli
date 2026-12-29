@@ -189,23 +189,7 @@ impl Hash for QueryDocument<'_> {
     }
 }
 
-impl<'a> QueryDocument<'a> {
-    pub(super) fn new(
-        host: &'a DomHost,
-        handle: NodeId,
-        shared_lock: &'a SharedRwLock,
-        style_data: Option<&'a StyloElementDataStore>,
-        atom_cache: &'a QueryAtomCache,
-    ) -> Self {
-        Self {
-            host,
-            handle,
-            shared_lock,
-            style_data,
-            atom_cache,
-        }
-    }
-
+impl QueryDocument<'_> {
     pub(crate) fn read_quirks_mode(self) -> QuirksMode {
         self.host
             .node(self.handle)
