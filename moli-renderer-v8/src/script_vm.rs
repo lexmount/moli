@@ -1002,6 +1002,8 @@ pub(super) struct ScriptVm {
     pressed_mouse_buttons: i32,
     #[cfg(feature = "devtools")]
     mouse_routed_frame: Option<crate::native_bridge::WindowDocumentTaskTarget>,
+    /// Where protocol mouse input last was, in root viewport coordinates.
+    pub(crate) last_mouse_position: Option<(f64, f64)>,
     active_touch_points: BTreeMap<i32, ActiveTouchPoint>,
     #[cfg(feature = "devtools")]
     touch_tap: Option<TouchTapState>,
@@ -2570,6 +2572,7 @@ impl ScriptVmDefaultWorldBootstrap {
             pressed_mouse_buttons: 0,
             #[cfg(feature = "devtools")]
             mouse_routed_frame: None,
+            last_mouse_position: None,
             active_touch_points: BTreeMap::new(),
             #[cfg(feature = "devtools")]
             touch_tap: None,

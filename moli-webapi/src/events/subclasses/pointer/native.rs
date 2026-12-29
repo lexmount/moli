@@ -172,8 +172,17 @@ impl<'s> PointerEventInit<'s> {
 pub fn construct_native_mouse_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event_type: &str,
-    init: MouseEventInit<'s>,
+    mut init: MouseEventInit<'s>,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    // Only pointer events keep fractions of a pixel in Chromium.
+    for position in [
+        &mut init.client_x,
+        &mut init.client_y,
+        &mut init.screen_x,
+        &mut init.screen_y,
+    ] {
+        *position = position.floor();
+    }
     let payload = match event_type {
         "mousemove" | "mouseover" | "mouseout" | "mouseenter" | "mouseleave" => {
             PointerEventInitPayload::MouseMotion(init)

@@ -95,8 +95,10 @@ fn construct_mouse_event_with_detail_and_related_target<'s>(
     construct_native_mouse_event(scope, event_type, init)
 }
 
-pub(crate) fn construct_pointer_event<'s>(
+pub(crate) fn construct_pointer_event_for_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    target: DomHandle,
     event_type: &str,
     coordinates: InputEventCoordinates,
     button: i32,
@@ -107,6 +109,11 @@ pub(crate) fn construct_pointer_event<'s>(
     samples: impl ExactSizeIterator<Item = (InputEventCoordinates, std::time::Instant)>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     use moli_webapi::events::state::set_event_time_stamp;
+
+    let context =
+        crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, target)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let view = Some(context.global(scope));
 
     // Samples are trusted snapshots, never independently dispatched. Anchor
     // their monotonic host times to the same clock in the receiving realm.
@@ -127,7 +134,7 @@ pub(crate) fn construct_pointer_event<'s>(
             buttons,
             modifiers,
             None,
-            None,
+            view,
         )?;
         let sample = construct_native_pointer_event(scope, event_type, init, pointer, Vec::new())?;
         if let Some(clock) = clock {
@@ -158,7 +165,7 @@ pub(crate) fn construct_pointer_event<'s>(
         buttons,
         modifiers,
         related_target,
-        None,
+        view,
     )?;
     let event = construct_native_pointer_event(scope, event_type, mouse, pointer, coalesced)?;
     if let Some(time) = last_time {
@@ -249,10 +256,10 @@ pub(crate) fn construct_mouse_event_for_target<'s>(
     buttons: i32,
     modifiers: u8,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let target = unsafe { &mut *runtime_ptr }
-        .native_bridge_mut()
-        .wrap_handle(scope, runtime_ptr, target)?;
-    let context = crate::native_bridge::node_relevant_context(scope, target)?;
+    // Wrapping a frame's node here first would create it, and then the event,
+    // in the realm of the top-level document.
+    let context =
+        crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, target)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     construct_mouse_event_with_modifiers(scope, event_type, coordinates, button, buttons, modifiers)
 }
@@ -268,10 +275,10 @@ pub(crate) fn construct_mouse_event_with_related_target_for_target<'s>(
     related_target: Option<v8::Local<'s, v8::Value>>,
     modifiers: u8,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let target = unsafe { &mut *runtime_ptr }
-        .native_bridge_mut()
-        .wrap_handle(scope, runtime_ptr, target)?;
-    let context = crate::native_bridge::node_relevant_context(scope, target)?;
+    // Wrapping a frame's node here first would create it, and then the event,
+    // in the realm of the top-level document.
+    let context =
+        crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, target)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     construct_mouse_event_with_related_target_and_modifiers(
         scope,
@@ -295,10 +302,10 @@ pub(crate) fn construct_mouse_event_with_detail_for_target<'s>(
     buttons: i32,
     modifiers: u8,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let target = unsafe { &mut *runtime_ptr }
-        .native_bridge_mut()
-        .wrap_handle(scope, runtime_ptr, target)?;
-    let context = crate::native_bridge::node_relevant_context(scope, target)?;
+    // Wrapping a frame's node here first would create it, and then the event,
+    // in the realm of the top-level document.
+    let context =
+        crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, target)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     construct_mouse_event_with_detail_and_modifiers(
         scope,
@@ -323,10 +330,10 @@ pub(crate) fn construct_wheel_event_for_target<'s>(
     modifiers: u8,
     cancelable: bool,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let target = unsafe { &mut *runtime_ptr }
-        .native_bridge_mut()
-        .wrap_handle(scope, runtime_ptr, target)?;
-    let context = crate::native_bridge::node_relevant_context(scope, target)?;
+    // Wrapping a frame's node here first would create it, and then the event,
+    // in the realm of the top-level document.
+    let context =
+        crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, target)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     // Wheel input does not change a mouse button.
     construct_wheel_event(

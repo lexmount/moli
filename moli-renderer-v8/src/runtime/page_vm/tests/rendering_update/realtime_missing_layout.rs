@@ -67,6 +67,77 @@ fn realtime_pointer_targets_an_empty_iframe_outer_box() {
 }
 
 #[test]
+#[cfg(feature = "devtools")]
+fn protocol_mouse_input_in_a_frame_matches_chromium_events() {
+    run_page_vm_large_stack_async_test("protocol-mouse-in-frame", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = realtime_page(&loader);
+        install_child(&mut page);
+        page.vm_mut()
+            .eval(
+                r#"
+                frame.style.cssText='position:absolute;left:40px;top:40px;width:120px;height:80px;border:0';
+                childTarget.style.height='80px';
+                window.seen={};window.wrong=[];
+                const inner=frame.contentWindow;
+                for(const type of ['pointerover','mouseover','pointermove','mousemove','pointerdown','mousedown','pointerup','mouseup']){
+                    childTarget.addEventListener(type,e=>{
+                        const pointer=type.startsWith('pointer');
+                        if(!(e instanceof (pointer?inner.PointerEvent:inner.MouseEvent)))wrong.push(type+' realm');
+                        if(e.view!==inner)wrong.push(type+' view');
+                        if(e.timeStamp>inner.performance.now())wrong.push(type+' time');
+                        const round=value=>Math.round(value*100)/100;
+                        (seen[type]??=[]).push([round(e.clientX),round(e.clientY),e.movementX,e.movementY,e.button,
+                            type==='pointermove'?e.getCoalescedEvents().length:0]);
+                    });
+                }
+                "#,
+            )
+            .unwrap();
+        for (x, y, event, button, buttons) in [
+            (50.5, 50.5, "mousemove", -1, 0),
+            (50.5, 50.5, "mousedown", 0, 1),
+            // Input.dispatchMouseEvent names the held button on a drag.
+            (56.7, 53.2, "mousemove", 0, 1),
+            (56.7, 53.2, "mouseup", 0, 0),
+        ] {
+            page.dispatch_mouse_event_at_point_with_pointer(
+                x,
+                y,
+                event,
+                button,
+                Some(buttons),
+                i32::from(event != "mousemove"),
+                0.,
+                0.,
+                crate::RendererPointerEventProperties::default(),
+                0,
+                false,
+            )
+            .unwrap();
+        }
+        assert_eq!(page.vm_mut().eval("JSON.stringify(wrong)").unwrap(), "[]");
+        // Pointer events keep fractions of a pixel. Mouse events do not.
+        for (event, expected) in [
+            ("pointermove", "[[10.5,10.5,0,0,-1,1],[16.7,13.2,6,3,-1,1]]"),
+            ("mousemove", "[[10,10,0,0,0,0],[16,13,6,3,0,0]]"),
+            ("pointerdown", "[[10.5,10.5,0,0,0,0]]"),
+            ("mousedown", "[[10,10,0,0,0,0]]"),
+            ("pointerup", "[[16.7,13.2,0,0,0,0]]"),
+            ("mouseup", "[[16,13,0,0,0,0]]"),
+        ] {
+            assert_eq!(
+                page.vm_mut()
+                    .eval(&format!("JSON.stringify(seen.{event})"))
+                    .unwrap(),
+                expected,
+                "{event}"
+            );
+        }
+    });
+}
+
+#[test]
 fn realtime_ro_missing_frame_layout_reports_zero_and_preserves_parent_frames() {
     run_page_vm_large_stack_async_test("realtime-ro-missing-layout", || async move {
         for hidden in [true, false] {
