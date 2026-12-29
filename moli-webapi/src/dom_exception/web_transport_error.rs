@@ -56,7 +56,7 @@ struct ObjectDeclaration<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WebTransportError, enumerable)]
+#[webapi(interface = web_api_interfaces::WebTransportError, enumerable, signature)]
 struct PrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, SOURCE_SLOT))]
     source: (),

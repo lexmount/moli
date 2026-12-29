@@ -104,7 +104,7 @@ struct VideoObject<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::RTCEncodedAudioFrame, enumerable)]
+#[webapi(interface = web_api_interfaces::RTCEncodedAudioFrame, enumerable, signature)]
 struct AudioPrototype {
     #[webapi(accessor_property, getter = data, setter = set_data)]
     data: (),
@@ -113,7 +113,7 @@ struct AudioPrototype {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::RTCEncodedVideoFrame, enumerable)]
+#[webapi(interface = web_api_interfaces::RTCEncodedVideoFrame, enumerable, signature)]
 struct VideoPrototype {
     #[webapi(accessor_property = "type", getter = frame_type)]
     kind: (),

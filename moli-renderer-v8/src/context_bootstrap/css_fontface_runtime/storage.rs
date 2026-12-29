@@ -23,7 +23,7 @@ struct FontFaceSetObjectDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FontFaceSet)]
+#[webapi(interface = web_api_interfaces::FontFaceSet, signature)]
 struct FontFaceSetPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,

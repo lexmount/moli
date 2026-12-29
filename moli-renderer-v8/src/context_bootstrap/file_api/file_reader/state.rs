@@ -37,7 +37,7 @@ struct FileReaderObjectDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FileReader)]
+#[webapi(interface = web_api_interfaces::FileReader, signature)]
 struct FileReaderPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property = "onloadstart",

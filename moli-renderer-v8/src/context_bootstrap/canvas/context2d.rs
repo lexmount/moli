@@ -48,7 +48,7 @@ pub(super) fn reset_canvas_context_state<'s>(
 macro_rules! canvas_rect_declaration {
     ($name:ident, $interface:path) => {
         #[derive(WebApiFunctionTemplate)]
-        #[webapi(interface = $interface, enumerable)]
+        #[webapi(interface = $interface, enumerable, signature)]
         struct $name {
             #[webapi(method = "fillRect", length = 4, resolved_callback = canvas_context_fill_rect_callback)]
             fill_rect: (),

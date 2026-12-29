@@ -1,4 +1,4 @@
-pub use crate::brand::{getter_signature, has_initialized_type};
+pub use crate::brand::{prototype_signature, receiver_signature, signed_instance};
 pub use crate::callback::{
     invoke_member_callback, invoke_promise_callback, invoke_web_api_constructor,
     throw_illegal_invocation,
@@ -19,6 +19,38 @@ where
     callback
 }
 
+/// Static tables retain callback factories, never isolate-local handles.
+/// Select the signed adapter and its template check together at installation.
+#[doc(hidden)]
+pub struct TemplateCallback {
+    pub checked: fn() -> v8::FunctionCallback,
+    pub signed: Option<fn() -> v8::FunctionCallback>,
+}
+
+#[derive(Clone, Copy)]
+pub struct InstalledCallback<'s> {
+    callback: v8::FunctionCallback,
+    signature: Option<v8::Local<'s, v8::Signature>>,
+}
+
+impl TemplateCallback {
+    pub fn select<'s>(
+        &self,
+        signature: Option<v8::Local<'s, v8::Signature>>,
+    ) -> InstalledCallback<'s> {
+        match signature.zip(self.signed) {
+            Some((signature, signed)) => InstalledCallback {
+                callback: signed(),
+                signature: Some(signature),
+            },
+            None => InstalledCallback {
+                callback: (self.checked)(),
+                signature: None,
+            },
+        }
+    }
+}
+
 /// Complete description of one function installed by
 /// `WebApiFunctionTemplate`.
 ///
@@ -28,7 +60,7 @@ where
 #[doc(hidden)]
 #[derive(Clone, Copy)]
 pub struct FunctionTemplateMember<'s> {
-    pub callback: v8::FunctionCallback,
+    pub callback: InstalledCallback<'s>,
     pub length: i32,
     pub data: Option<v8::Local<'s, v8::Value>>,
     pub class_name: Option<v8::Local<'s, v8::String>>,
@@ -39,13 +71,11 @@ pub struct FunctionTemplateMember<'s> {
 fn build_function_template_member<'s>(
     scope: &v8::PinScope<'s, '_, ()>,
     member: FunctionTemplateMember<'s>,
-    signed: Option<(v8::Local<'s, v8::Signature>, v8::FunctionCallback)>,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    let builder = match signed {
-        Some((signature, callback)) => {
-            v8::FunctionTemplate::builder_raw(callback).signature(signature)
-        }
-        None => v8::FunctionTemplate::builder_raw(member.callback),
+    let builder = v8::FunctionTemplate::builder_raw(member.callback.callback);
+    let builder = match member.callback.signature {
+        Some(signature) => builder.signature(signature),
+        None => builder,
     }
     .length(member.length)
     .constructor_behavior(v8::ConstructorBehavior::Throw);
@@ -72,7 +102,7 @@ pub fn install_function_template_method<'s>(
     member: FunctionTemplateMember<'s>,
     attributes: v8::PropertyAttribute,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    let function = build_function_template_member(scope, member, None);
+    let function = build_function_template_member(scope, member);
     target.set_with_attr(property_key, function.into(), attributes);
     function
 }
@@ -88,7 +118,7 @@ pub fn install_function_template_static_method<'s>(
     member: FunctionTemplateMember<'s>,
     attributes: v8::PropertyAttribute,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    let function = build_function_template_member(scope, member, None);
+    let function = build_function_template_member(scope, member);
     target.set_with_attr(property_key, function.into(), attributes);
     function
 }
@@ -101,12 +131,11 @@ pub fn install_function_template_accessor<'s>(
     target: v8::Local<'s, v8::ObjectTemplate>,
     property_key: v8::Local<'s, v8::Name>,
     getter: FunctionTemplateMember<'s>,
-    signed: Option<(v8::Local<'s, v8::Signature>, v8::FunctionCallback)>,
     setter: Option<FunctionTemplateMember<'s>>,
     attributes: v8::PropertyAttribute,
 ) {
-    let getter = build_function_template_member(scope, getter, signed);
-    let setter = setter.map(|setter| build_function_template_member(scope, setter, None));
+    let getter = build_function_template_member(scope, getter);
+    let setter = setter.map(|setter| build_function_template_member(scope, setter));
     target.set_accessor_property(property_key, Some(getter), setter, attributes);
 }
 
@@ -125,13 +154,15 @@ pub fn build_object_function<'s>(
         return build_function_template_member(
             scope,
             FunctionTemplateMember {
-                callback,
+                callback: InstalledCallback {
+                    callback,
+                    signature: None,
+                },
                 length,
                 data,
                 class_name: None,
                 receiver_access_check,
             },
-            None,
         )
         .get_function(scope);
     }
@@ -149,7 +180,7 @@ pub fn build_object_function<'s>(
 #[doc(hidden)]
 pub struct FunctionTemplateMethod {
     pub name: &'static str,
-    pub callback: fn() -> v8::FunctionCallback,
+    pub callback: TemplateCallback,
     pub length: i32,
     pub enumerable: bool,
     pub readonly: bool,
@@ -163,6 +194,7 @@ pub struct FunctionTemplateMethod {
 pub fn install_function_template_methods<'s>(
     scope: &v8::PinScope<'s, '_, ()>,
     target: v8::Local<'s, v8::ObjectTemplate>,
+    signature: Option<v8::Local<'s, v8::Signature>>,
     methods: &[FunctionTemplateMethod],
 ) {
     for method in methods {
@@ -182,7 +214,7 @@ pub fn install_function_template_methods<'s>(
             target,
             name.into(),
             FunctionTemplateMember {
-                callback: (method.callback)(),
+                callback: method.callback.select(signature),
                 length: method.length,
                 data: None,
                 class_name: Some(name),
@@ -201,9 +233,8 @@ pub struct FunctionTemplateAccessor {
     pub getter_name: &'static str,
     /// Empty when no setter is declared.
     pub setter_name: &'static str,
-    pub getter: fn() -> v8::FunctionCallback,
-    pub signed_getter: Option<fn() -> v8::FunctionCallback>,
-    pub setter: Option<fn() -> v8::FunctionCallback>,
+    pub getter: TemplateCallback,
+    pub setter: Option<TemplateCallback>,
     pub enumerable: bool,
     pub readonly: bool,
     pub dont_delete: bool,
@@ -233,30 +264,22 @@ pub fn install_function_template_accessors<'s>(
             attributes = attributes | v8::PropertyAttribute::DONT_DELETE;
         }
         let getter = FunctionTemplateMember {
-            callback: (accessor.getter)(),
+            callback: accessor.getter.select(signature),
             length: 0,
             data: None,
             class_name: v8::String::new(scope, accessor.getter_name),
             receiver_access_check: accessor.getter_receiver_access_check,
         };
-        let setter = accessor.setter.map(|mapping| FunctionTemplateMember {
-            callback: mapping(),
-            length: 1,
-            data: None,
-            class_name: v8::String::new(scope, accessor.setter_name),
-            receiver_access_check: accessor.setter_receiver_access_check,
-        });
-        let signed = signature
-            .zip(accessor.signed_getter)
-            .map(|(sig, mapping)| (sig, mapping()));
-        install_function_template_accessor(
-            scope,
-            target,
-            key.into(),
-            getter,
-            signed,
-            setter,
-            attributes,
-        );
+        let setter = accessor
+            .setter
+            .as_ref()
+            .map(|mapping| FunctionTemplateMember {
+                callback: mapping.select(signature),
+                length: 1,
+                data: None,
+                class_name: v8::String::new(scope, accessor.setter_name),
+                receiver_access_check: accessor.setter_receiver_access_check,
+            });
+        install_function_template_accessor(scope, target, key.into(), getter, setter, attributes);
     }
 }

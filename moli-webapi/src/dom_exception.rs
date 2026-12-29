@@ -121,7 +121,7 @@ struct QuotaExceededErrorObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::QuotaExceededError)]
+#[webapi(interface = web_api_interfaces::QuotaExceededError, signature)]
 struct QuotaExceededErrorPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = quota_exceeded_error_quota_getter_callback, enumerable)]
     quota: (),
@@ -149,7 +149,7 @@ struct WebSocketErrorObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WebSocketError)]
+#[webapi(interface = web_api_interfaces::WebSocketError, signature)]
 struct WebSocketErrorPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = websocket_error_close_code_getter_callback, enumerable)]
     close_code: (),

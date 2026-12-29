@@ -897,7 +897,7 @@ pub(crate) fn install_worker_base64_runtime_state<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AbortSignal, enumerable)]
+#[webapi(interface = web_api_interfaces::AbortSignal, enumerable, signature)]
 struct WorkerAbortSignalTemplateDeclaration {
     #[webapi(
         static_method = "abort",
@@ -944,6 +944,7 @@ struct WorkerAbortSignalTemplateDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::AbortController,
+    signature,
     constructor_callback = crate::worker::abort::worker_abort_controller_constructor_callback,
     constructor_length = 0,
     enumerable)]

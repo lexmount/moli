@@ -23,7 +23,7 @@ struct TextDecoderObjectDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TextDecoder, enumerable)]
+#[webapi(interface = web_api_interfaces::TextDecoder, enumerable, signature)]
 struct TextDecoderPrototypeDeclaration {
     #[webapi(method, length = 0, resolved_callback = text_decoder_decode_callback)]
     decode: (),

@@ -57,7 +57,7 @@ fn stream_blob<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Blob, enumerable)]
+#[webapi(interface = web_api_interfaces::Blob, enumerable, signature)]
 struct BlobTemplateMethodsDeclaration {
     #[webapi(method, length = 0, returns_promise, resolved_callback = blob_text_callback)]
     text: (),
@@ -124,7 +124,7 @@ struct BlobInstanceDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Blob, enumerable)]
+#[webapi(interface = web_api_interfaces::Blob, enumerable, signature)]
 struct BlobPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = blob_size_attribute_getter_callback)]
     size: (),

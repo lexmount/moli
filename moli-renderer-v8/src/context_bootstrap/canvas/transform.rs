@@ -12,7 +12,7 @@ struct CanvasTransformPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::OffscreenCanvasRenderingContext2D, enumerable)]
+#[webapi(interface = web_api_interfaces::OffscreenCanvasRenderingContext2D, enumerable, signature)]
 struct OffscreenCanvasTransformPrototypeDeclaration {
     #[webapi(method = "getTransform", length = 0, resolved_callback = get_transform_callback)]
     get_transform: (),

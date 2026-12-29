@@ -209,7 +209,7 @@ fn endpoint_getter<'s, const READABLE: bool>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CompressionStream, enumerable)]
+#[webapi(interface = web_api_interfaces::CompressionStream, enumerable, signature)]
 struct CompressionPrototype {
     #[webapi(accessor_property, resolved_getter = endpoint_getter::<true>)]
     readable: (),
@@ -218,7 +218,7 @@ struct CompressionPrototype {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DecompressionStream, enumerable)]
+#[webapi(interface = web_api_interfaces::DecompressionStream, enumerable, signature)]
 struct DecompressionPrototype {
     #[webapi(accessor_property, resolved_getter = endpoint_getter::<true>)]
     readable: (),

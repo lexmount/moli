@@ -136,6 +136,7 @@ pub(crate) struct ObjectAttrs {
 pub(crate) struct FunctionTemplateAttrs {
     pub(crate) interface: Option<Path>,
     pub(crate) uses_interface_receiver: bool,
+    pub(crate) signature: bool,
     pub(crate) receiver: Option<ReceiverAttr>,
     pub(crate) receiver_access_check: bool,
     pub(crate) name: Option<LitStr>,
@@ -215,6 +216,7 @@ impl ReceiverAccessCheck {
 pub(crate) struct FieldDefaults<'a> {
     pub(crate) receiver: Option<&'a ReceiverAttr>,
     pub(crate) uses_interface_receiver: bool,
+    pub(crate) signature: bool,
     pub(crate) receiver_access_check: bool,
     pub(crate) data_properties: bool,
     pub(crate) enumerable: bool,
@@ -237,6 +239,7 @@ pub(crate) struct FieldAttrs {
     pub(crate) callback: Option<MemberCallback>,
     pub(crate) getter: Option<MemberCallback>,
     pub(crate) signature_getter: bool,
+    pub(crate) signature: Option<bool>,
     pub(crate) getter_value: Option<Expr>,
     pub(crate) setter: Option<MemberCallback>,
     pub(crate) data: Option<Expr>,
@@ -392,6 +395,10 @@ pub(crate) fn parse_function_template_attrs(
     let mut receiver = None;
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("webapi")) {
         attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("signature") {
+                parsed.signature = true;
+                return Ok(());
+            }
             if meta.path.is_ident("receiver_access_check") {
                 parsed.receiver_access_check = true;
                 return Ok(());
@@ -467,6 +474,12 @@ pub(crate) fn parse_function_template_attrs(
         })?;
     }
     parsed.uses_interface_receiver = receiver.is_none() && parsed.interface.is_some();
+    if parsed.signature && !parsed.uses_interface_receiver {
+        return Err(Error::new_spanned(
+            &attrs[0],
+            "signature requires the declared interface receiver",
+        ));
+    }
     parsed.receiver = resolve_receiver(receiver, || {
         parsed
             .interface
@@ -496,7 +509,10 @@ pub(crate) fn parse_field_attrs_with_defaults(
     field: &Field,
     defaults: FieldDefaults<'_>,
 ) -> Result<FieldAttrs, Error> {
-    let mut parsed = FieldAttrs::default();
+    let mut parsed = FieldAttrs {
+        signature: defaults.signature.then_some(true),
+        ..Default::default()
+    };
     let mut receiver = None;
     for attr in field
         .attrs
@@ -652,6 +668,15 @@ pub(crate) fn parse_field_attrs_with_defaults(
                 parsed.length = Some(length.base10_parse()?);
                 return Ok(());
             }
+            if meta.path.is_ident("signature") {
+                if !defaults.signature || meta.value()?.parse::<LitBool>()?.value {
+                    return Err(
+                        meta.error("use signature = false to opt out of a template signature")
+                    );
+                }
+                parsed.signature = Some(false);
+                return Ok(());
+            }
             if meta.path.is_ident("callback") || meta.path.is_ident("resolved_callback") {
                 let callback = MemberCallback {
                     path: meta.value()?.parse()?,
@@ -749,6 +774,10 @@ pub(crate) fn parse_field_attrs_with_defaults(
         )
     {
         parsed.enumerable = true;
+    }
+    if receiver.is_some() || !matches!(parsed.kind, FieldKind::Method | FieldKind::AccessorProperty)
+    {
+        parsed.signature = Some(false);
     }
     if parsed.signature_getter
         && (!defaults.uses_interface_receiver

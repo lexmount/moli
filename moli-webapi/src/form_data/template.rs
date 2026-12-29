@@ -10,6 +10,7 @@ use moli_webapi_declare::{WebApiFunctionTemplate, v8};
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::FormData,
+    signature,
     constructor_callback = form_data_constructor_callback,
     constructor_length = 0,
     enumerable

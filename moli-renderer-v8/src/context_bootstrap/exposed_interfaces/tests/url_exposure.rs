@@ -4,8 +4,7 @@ use super::super::metadata::{RealmKind, TemplateBuildProfile};
 use super::super::template_registry::ExposedInterfaceTemplateRegistry;
 use crate::util::v8str;
 
-#[test]
-fn url_object_url_statics_follow_realm_exposure() {
+fn in_each_realm(check: impl Fn(&mut v8::PinScope<'_, '_>, RealmKind)) {
     crate::ensure_v8_for_test();
     for realm in [
         RealmKind::Window,
@@ -49,6 +48,13 @@ fn url_object_url_statics_follow_realm_exposure() {
             .expect("worker lazy interface properties");
         }
 
+        check(scope, realm);
+    }
+}
+
+#[test]
+fn url_object_url_statics_follow_realm_exposure() {
+    in_each_realm(|scope, realm| {
         let source = v8str(
             scope,
             r#"JSON.stringify((() => {
@@ -114,5 +120,60 @@ fn url_object_url_statics_follow_realm_exposure() {
             }),
             "{realm:?} URL statics must follow their exposure set"
         );
-    }
+    });
+}
+
+#[test]
+fn url_receivers_keep_their_brand_after_prototype_and_constructor_replacement() {
+    in_each_realm(|scope, realm| {
+        let source = v8str(
+            scope,
+            r#"
+            (() => {
+                const url = new URL('https://example.test/?a=1');
+                const params = url.searchParams;
+                const {get, set} = Object.getOwnPropertyDescriptor(URL.prototype, 'search');
+                const {has, entries} = URLSearchParams.prototype;
+                if (entries !== URLSearchParams.prototype[Symbol.iterator]) return false;
+                let effects = 0;
+                const input = {toString() { effects++; return '?b=2'; }};
+                const proxy = new Proxy(url, {getPrototypeOf() { effects++; }});
+                for (const receiver of [Object.create(url), proxy, null]) {
+                    for (const fn of [get, set, has]) {
+                        try { fn.call(receiver, input); return false; }
+                        catch (e) { if (!(e instanceof TypeError)) return false; }
+                    }
+                }
+                if (effects !== 0 || !has.call(params, 'a')) return false;
+                Object.setPrototypeOf(url, null);
+                Object.setPrototypeOf(params, null);
+                globalThis.URL = globalThis.URLSearchParams = null;
+                set.call(url, input);
+                return effects === 1 && get.call(url) === '?b=2' && has.call(params, 'b');
+            })()
+        "#,
+        );
+        let script = v8::Script::compile(scope, source, None).unwrap();
+        assert!(
+            crate::script_execution::execute_compiled_script(scope, script)
+                .unwrap()
+                .is_true(),
+            "{realm:?}"
+        );
+        let registry = ExposedInterfaceTemplateRegistry::current(scope).unwrap();
+        for interface in [
+            crate::web_api_interfaces::URL::DESCRIPTOR,
+            crate::web_api_interfaces::URLSearchParams::DESCRIPTOR,
+        ] {
+            let id = registry.id_by_name(interface.name()).unwrap();
+            let template = registry.ready_template(scope, id).unwrap();
+            let prototype = template.prototype_template(scope);
+            assert_eq!(
+                moli_webapi_declare::__private::prototype_signature(scope, interface, prototype)
+                    .is_some(),
+                realm != RealmKind::Window
+            );
+            assert_eq!(registry.build_count(id), 1);
+        }
+    });
 }

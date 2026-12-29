@@ -41,7 +41,7 @@ struct CryptoPrototypeAccessorsDeclaration {
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Crypto)]
+#[webapi(interface = web_api_interfaces::Crypto, signature)]
 struct CryptoPrototypeOperationsDeclaration {
     #[webapi(
         method = "getRandomValues",

@@ -41,7 +41,7 @@ impl UrlAttribute {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::URL, enumerable)]
+#[webapi(interface = web_api_interfaces::URL, enumerable, signature)]
 struct UrlPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,

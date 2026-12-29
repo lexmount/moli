@@ -54,6 +54,23 @@ cases include 32,768 calls to `measureText` and read each result. The `Cold`
 cases measure the first context, snapshot and read. Individual phases can
 fall below the browser clock resolution.
 
+### Web IDL receiver signatures
+
+Run the same operations on the page and in a dedicated worker, alternating
+the build order across trials.
+
+```sh
+uv run python scripts/dom-oilpan/run.py --groups signatures \
+  --moli baseline "$MOLI_BASELINE" --moli candidate "$MOLI_CANDIDATE" \
+  --trials 16 --warmups 4 --samples 8 --out results/signatures
+```
+
+Each probe creates 128 receivers before the timer starts. Compare a direct
+`DOMPoint.x` read and write, the getter from `DOMPointReadOnly` borrowed
+by a `DOMPoint`, and `URLSearchParams.has()`. Each loop does 262,144
+operations. Writes also check the final value of every point. Cases ending
+in `Worker` exclude startup and message delivery.
+
 ## Turn boundaries and detached trees
 
 ```sh

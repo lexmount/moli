@@ -1323,6 +1323,11 @@ fn finalize_constructor_template<'s>(
         template.read_only_prototype();
     }
 
+    // Register the owner before installing worker members. Some constructors
+    // already registered themselves in their generated build method.
+    if profile != TemplateBuildProfile::Window {
+        moli_webapi_declare::register_web_api_constructor(scope, spec.interface, template)?;
+    }
     install_constructor_template_bindings(scope, template, spec, profile);
     install_interface_template_metadata(scope, template, spec.interface)?;
     super::super::webgpu::install(scope, template, spec.interface.name());

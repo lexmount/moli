@@ -1,5 +1,5 @@
 use super::*;
-use crate::util::{get_private_value, global_constructor_prototype, set_private_value};
+use crate::util::{get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiObject;
 
@@ -100,12 +100,9 @@ struct XmlHttpRequestStateDeclaration {
     onloadend: (),
 }
 
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::XMLHttpRequestUpload, prototype = "Object")]
-struct XmlHttpRequestUploadDeclaration<'scope> {
-    #[webapi(prototype)]
-    prototype: Option<v8::Local<'scope, v8::Object>>,
-}
+#[derive(Default, WebApiObject)]
+#[webapi(interface = web_api_interfaces::XMLHttpRequestUpload)]
+struct XmlHttpRequestUploadDeclaration {}
 
 pub(crate) fn configure_xml_http_request_instance_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
@@ -127,12 +124,9 @@ pub(crate) fn initialize_xml_http_request_instance(
         .expect("XMLHttpRequest state declaration should bind");
     let _ = xhr.set_internal_field(XHR_STATE_FIELD_INDEX, state.into());
 
-    let upload = XmlHttpRequestUploadDeclaration::new(global_constructor_prototype(
-        scope,
-        "XMLHttpRequestUpload",
-    ))
-    .bind(scope)
-    .expect("XMLHttpRequestUpload declaration should bind");
+    let upload = XmlHttpRequestUploadDeclaration::default()
+        .bind(scope)
+        .expect("XMLHttpRequestUpload declaration should bind");
     crate::context_bootstrap::initialize_simple_event_target(scope, upload);
     let _ = xhr.set_internal_field(XHR_UPLOAD_FIELD_INDEX, upload.into());
 

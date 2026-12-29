@@ -189,20 +189,171 @@ fn a_signature_requires_a_unique_registered_leaf_in_the_installed_catalog() {
     let sample = interfaces::Sample::DESCRIPTOR;
     let owner = sample.illegal_constructor_template(scope);
     let other = base.illegal_constructor_template(scope);
-    assert!(super::getter_signature(scope, sample, owner).is_none());
+    assert!(super::receiver_signature(scope, sample, owner).is_none());
     register_web_api_constructor(scope, base, other).unwrap();
     register_web_api_constructor(scope, sample, owner).unwrap();
-    assert!(super::getter_signature(scope, base, other).is_none());
-    assert!(super::getter_signature(scope, sample, other).is_none());
-    assert!(super::getter_signature(scope, sample, owner).is_some());
+    assert!(super::receiver_signature(scope, base, other).is_none());
+    assert!(super::receiver_signature(scope, sample, other).is_none());
+    assert!(super::receiver_signature(scope, sample, owner).is_some());
 
     let second = sample.illegal_constructor_template(scope);
     register_web_api_constructor(scope, sample, second).unwrap();
-    assert!(super::getter_signature(scope, sample, owner).is_none());
+    assert!(super::receiver_signature(scope, sample, owner).is_none());
 
     let sibling = interfaces::Sibling::DESCRIPTOR;
     let third = sibling.illegal_constructor_template(scope);
     register_web_api_constructor(scope, sibling, third).unwrap();
     crate::register_web_api_interfaces(scope, [("Extension", Some("Sibling"))]).unwrap();
-    assert!(super::getter_signature(scope, sibling, third).is_none());
+    assert!(super::receiver_signature(scope, sibling, third).is_none());
+}
+
+fn concrete_type<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: crate::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    assert!(instance.implements(scope, interfaces::Base::DESCRIPTOR));
+    if args.length() > 0 && args.get(0).to_string(scope).is_none() {
+        return;
+    }
+    rv.set(v8str(scope, instance.ty().name()).into());
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = interfaces::Base, signature)]
+struct Batch {
+    #[webapi(method, resolved_callback = concrete_type, length = 1)]
+    identify: (),
+    #[webapi(method, callback = echo)]
+    regular: (),
+    #[webapi(accessor_property, resolved_getter = concrete_type, resolved_setter = concrete_type)]
+    kind: (),
+    #[webapi(accessor_property, getter = echo, setter = echo, receiver_access_check = "getter")]
+    guarded: (),
+    #[webapi(method, callback = echo, signature = false)]
+    excluded: (),
+    #[webapi(accessor_property, signature_getter = read, signature = false)]
+    checked_target: (),
+    #[webapi(accessor_property, getter = echo, setter = echo, returns_promise)]
+    ready: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = interfaces::Base, signature)]
+struct Aliases {
+    #[webapi(method, callback = echo, length = 1, data = 11)]
+    original: (),
+    #[webapi(alias = "original", symbol = "iterator")]
+    alias: (),
+    #[webapi(accessor_property, getter = echo, setter = echo, data = 12, setter_data = 13)]
+    item: (),
+    #[webapi(method, callback = echo, receiver = [interfaces::Sample])]
+    restricted: (),
+}
+
+#[test]
+fn managed_members_preserve_concrete_types_and_check_each_callback_independently() {
+    ensure_v8();
+    for enabled in [false, true] {
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let base = interfaces::Base::DESCRIPTOR;
+        let child = interfaces::Sample::DESCRIPTOR;
+        base.register(scope).unwrap();
+        if enabled {
+            crate::enable_web_api_signatures(scope);
+        }
+        let owner = Batch::build(scope);
+        let prototype = owner.prototype_template(scope);
+        Aliases::initialize_prototype_template(scope, prototype);
+        let private = v8::ObjectTemplate::new(scope);
+        assert!(super::prototype_signature(scope, base, private).is_none());
+
+        let derived = child.illegal_constructor_template(scope);
+        register_web_api_constructor(scope, child, derived).unwrap();
+        derived.inherit(owner);
+        let object = owner.instance_template(scope).new_instance(scope).unwrap();
+        let sample = derived
+            .instance_template(scope)
+            .new_instance(scope)
+            .unwrap();
+        let global = context.global(scope);
+        let raw = Batch::accessor_setter_callback("kind").unwrap();
+        let raw = v8::Function::builder_raw(raw).build(scope).unwrap();
+        for (name, value) in [("obj", object), ("child", sample), ("raw", raw.into())] {
+            assert_eq!(
+                global.set(scope, v8str(scope, name).into(), value.into()),
+                Some(true)
+            );
+        }
+        assert!(eval(
+            scope,
+            r#"
+            const proto = Object.getPrototypeOf(obj);
+            const desc = key => Object.getOwnPropertyDescriptor(proto, key);
+            let conversions = 0;
+            const effect = {toString() { conversions++; return 'input'; }};
+            function rejects(fn, receiver) {
+                try { fn.call(receiver, effect); return false; }
+                catch (e) { return e instanceof TypeError; }
+            }
+            const calls = [proto.identify, desc('kind').get, desc('kind').set, raw];
+            calls.every(fn => rejects(fn, obj) && rejects(fn, child)) && conversions === 0
+        "#
+        ));
+        base.initialize(scope, object).unwrap();
+        child.initialize(scope, sample).unwrap();
+        SIGNED.set(0);
+        RESOLVED.set(0);
+        assert!(eval(
+            scope,
+            r#"
+            obj.identify(effect) === 'Base' && obj.regular() === undefined &&
+            obj.kind === 'Base' && desc('kind').set.call(obj, effect) === 'Base' &&
+            proto.original === proto[Symbol.iterator] && obj.original('x') === 11 &&
+            obj.item === 12 && desc('item').set.call(obj, true) === 13 &&
+            desc('guarded').set.call(obj, 1) === undefined &&
+            desc('ready').set.call(obj, true) === undefined && conversions === 2
+        "#
+        ));
+        assert_eq!(
+            (SIGNED.take(), RESOLVED.take()),
+            if enabled { (9, 0) } else { (0, 9) }
+        );
+        assert!(eval(
+            scope,
+            r#"
+            child.kind === 'Sample' && proto.identify.call(child) === 'Sample' &&
+            raw.call(child, effect) === 'Sample' && conversions === 3 &&
+            child.guarded === undefined && child.excluded() === undefined && child.checkedTarget === child &&
+            child.restricted() === undefined && rejects(proto.restricted, obj) &&
+            desc('ready').get.call({}).catch(() => {}) instanceof Promise
+        "#
+        ));
+        assert_eq!(
+            (SIGNED.take(), RESOLVED.take()),
+            if enabled { (2, 7) } else { (0, 9) }
+        );
+        assert!(eval(
+            scope,
+            r#"
+            [Object.create(obj), new Proxy(obj, {}), {}, null].every(
+                o => calls.every(fn => rejects(fn, o))) && conversions === 3
+        "#
+        ));
+        // A valid descendant template does not authorize its sibling's ID.
+        let sibling = crate::web_api_object(scope);
+        interfaces::Sibling::DESCRIPTOR
+            .initialize(scope, sibling)
+            .unwrap();
+        assert!(sample.set_internal_field(0, sibling.get_internal_field(scope, 0).unwrap()));
+        assert!(eval(
+            scope,
+            "calls.every(fn => rejects(fn, child)) && conversions === 3"
+        ));
+    }
 }

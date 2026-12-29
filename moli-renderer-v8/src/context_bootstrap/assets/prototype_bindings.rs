@@ -189,7 +189,7 @@ struct HtmlCanvasElementTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Worker, enumerable)]
+#[webapi(interface = web_api_interfaces::Worker, enumerable, signature)]
 struct WorkerTemplateMethodsDeclaration {
     #[webapi(
         method = "postMessage",
@@ -339,7 +339,7 @@ struct StorageBucketManagerTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::StorageBucket, enumerable)]
+#[webapi(interface = web_api_interfaces::StorageBucket, enumerable, signature)]
 struct StorageBucketTemplateAccessorsDeclaration {
     #[webapi(accessor_property, getter = storage_bucket_name_getter_callback)]
     name: (),

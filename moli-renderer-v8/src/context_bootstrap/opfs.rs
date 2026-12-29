@@ -412,7 +412,7 @@ struct FileSystemFileHandleObjectDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FileSystemHandle, enumerable)]
+#[webapi(interface = web_api_interfaces::FileSystemHandle, enumerable, signature)]
 struct FileSystemHandlePrototypeDeclaration {
     #[webapi(accessor_property, getter = file_system_handle_kind_getter_callback)]
     kind: (),
@@ -431,17 +431,17 @@ struct FileSystemHandlePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FileSystemDirectoryHandle, enumerable)]
+#[webapi(interface = web_api_interfaces::FileSystemDirectoryHandle, enumerable, signature)]
 struct FileSystemDirectoryHandlePrototypeDeclaration {
-    #[webapi(method, length = 1, callback = file_system_directory_get_file_handle_callback)]
+    #[webapi(method, length = 1, signature = false, callback = file_system_directory_get_file_handle_callback)]
     get_file_handle: (),
-    #[webapi(method, length = 1, callback = file_system_directory_get_directory_handle_callback)]
+    #[webapi(method, length = 1, signature = false, callback = file_system_directory_get_directory_handle_callback)]
     get_directory_handle: (),
-    #[webapi(method, length = 1, callback = file_system_directory_remove_entry_callback)]
+    #[webapi(method, length = 1, signature = false, callback = file_system_directory_remove_entry_callback)]
     remove_entry: (),
-    #[webapi(method, length = 1, callback = file_system_directory_resolve_callback)]
+    #[webapi(method, length = 1, signature = false, callback = file_system_directory_resolve_callback)]
     resolve: (),
-    #[webapi(method, length = 1, callback = file_system_directory_move_callback)]
+    #[webapi(method, length = 1, signature = false, callback = file_system_directory_move_callback)]
     move_: (),
     #[webapi(method, length = 0, callback = file_system_directory_entries_callback)]
     entries: (),
@@ -519,7 +519,7 @@ struct FileSystemSyncAccessHandleObjectDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FileSystemSyncAccessHandle, enumerable)]
+#[webapi(interface = web_api_interfaces::FileSystemSyncAccessHandle, enumerable, signature)]
 struct FileSystemSyncAccessHandlePrototypeDeclaration {
     #[webapi(accessor_property, getter = file_system_sync_access_mode_getter_callback)]
     mode: (),

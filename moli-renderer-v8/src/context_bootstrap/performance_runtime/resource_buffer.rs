@@ -17,7 +17,7 @@ struct SetResourceTimingBufferSizeArgs {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Performance, enumerable)]
+#[webapi(interface = web_api_interfaces::Performance, enumerable, signature)]
 struct PerformanceResourceTimingBufferMembersDeclaration {
     #[webapi(method, length = 0, resolved_callback = clear_resource_timings_callback)]
     clear_resource_timings: (),

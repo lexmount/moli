@@ -241,16 +241,23 @@
 //! receivers cannot supply a resolved instance.
 //! Resolve mutable host state after any argument conversions that can run JS.
 //!
-//! A synchronous template accessor can use `signature_getter = read` when it
-//! only needs the checked target (`v8::Local<v8::Object>` after the scope).
-//! Call the declaration's `initialize_registered_prototype(scope, owner)`
-//! after registering the interface constructor, only if **all** legitimate
+//! Put `signature` on an audited function template declaration to allow V8
+//! to check synchronous instance methods and accessors. This also requires
+//! [`enable_web_api_signatures`] before installing the
+//! members on the exact registered prototype. Use this only if **all** valid
 //! receivers in the isolate use that template. V8 rejects other templates
-//! before entering Rust, including generic shells and native Proxies. The
-//! adapter still checks the committed type field. The installer falls back
-//! to full resolution for non-leaf interfaces, ambiguous templates or
-//! isolate-local numbering. Prototype-only installation, exported callbacks
-//! and setters always retain their regular checks.
+//! before entering Rust, including generic shells and native Proxies.
+//! A member can opt out with `signature = false`. Receiver overrides,
+//! access policies, receiver access checks, Promise callbacks and exported
+//! callbacks retain their regular checks. A setter is evaluated separately.
+//! The signed adapter still checks the committed type field. Derived
+//! receivers also require the ordinary field ownership check to preserve their concrete identity.
+//! Ambiguous templates and isolate-local numbering disable signatures.
+//!
+//! For a getter that only needs the checked target, `signature_getter = read`
+//! passes a `v8::Local<v8::Object>` after the scope. Its declaration can also
+//! explicitly opt in with `initialize_registered_prototype(scope, owner)`
+//! after registering the constructor under the same conditions.
 //!
 //! Custom native predicates have signature
 //! `fn(&mut v8::PinScope, v8::Local<v8::Object>) -> bool`. Use them for checks
@@ -375,10 +382,11 @@ macro_rules! web_api_constructor {
 }
 
 pub use brand::{
-    WebApiInstance, WebApiObjectTemplate, WebApiType, implements_interface,
-    initialize_web_api_object, register_web_api_constructor, register_web_api_interfaces,
-    register_web_api_proxy, register_web_api_type_field, web_api_object, web_api_object_target,
-    web_api_object_template, web_api_object_type, web_api_object_with_prototype,
+    WebApiInstance, WebApiObjectTemplate, WebApiType, enable_web_api_signatures,
+    implements_interface, initialize_web_api_object, register_web_api_constructor,
+    register_web_api_interfaces, register_web_api_proxy, register_web_api_type_field,
+    web_api_object, web_api_object_target, web_api_object_template, web_api_object_type,
+    web_api_object_with_prototype,
 };
 
 pub use cross_origin::{

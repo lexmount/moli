@@ -23,8 +23,8 @@ pub struct CanvasTextMetricsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TextMetrics, enumerable)]
-pub struct TextMetricsPrototypeDeclaration {
+#[webapi(interface = web_api_interfaces::TextMetrics, enumerable, signature)]
+struct TextMetricsPrototypeDeclaration {
     #[webapi(accessor_property, signature_getter = text_metrics_width_getter)]
     width: (),
     #[webapi(accessor_property = "actualBoundingBoxAscent", resolved_getter = text_metrics_ascent_getter)]

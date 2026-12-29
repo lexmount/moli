@@ -21,7 +21,7 @@ struct RecordDeclaration<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::IDBRecord, enumerable)]
+#[webapi(interface = web_api_interfaces::IDBRecord, enumerable, signature)]
 struct RecordPrototype {
     #[webapi(accessor_property, resolved_getter = key_getter)]
     key: (),

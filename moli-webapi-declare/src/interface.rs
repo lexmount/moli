@@ -116,9 +116,9 @@ impl WebApiInterfaceDescriptor {
         }
     }
 
-    pub(crate) const fn static_index(self) -> Option<usize> {
+    pub(crate) const fn static_identity(self) -> Option<(&'static StaticInterfaceCatalog, usize)> {
         match self.0 {
-            Descriptor::Static(_, id) => Some(id),
+            Descriptor::Static(catalog, id) => Some((catalog, id)),
             Descriptor::Dynamic(..) => None,
         }
     }

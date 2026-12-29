@@ -165,7 +165,7 @@ struct DomMatrixJsonDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMPoint)]
+#[webapi(interface = web_api_interfaces::DOMPoint, signature)]
 struct DomPointPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
@@ -202,7 +202,7 @@ struct DomPointPrototypeAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMPointReadOnly, enumerable)]
+#[webapi(interface = web_api_interfaces::DOMPointReadOnly, enumerable, signature)]
 struct DomPointReadOnlyPrototypeMethodsDeclaration {
     #[webapi(
         method = "matrixTransform",
@@ -216,7 +216,7 @@ struct DomPointReadOnlyPrototypeMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMPointReadOnly)]
+#[webapi(interface = web_api_interfaces::DOMPointReadOnly, signature)]
 struct DomPointReadOnlyPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = dom_point_getter_callback, data = callback_data_index_value(scope, 0), enumerable)]
     x: (),
@@ -247,7 +247,7 @@ struct DomPointReadOnlyConstructorDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMMatrixReadOnly)]
+#[webapi(interface = web_api_interfaces::DOMMatrixReadOnly, signature)]
 struct DomMatrixReadOnlyPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = dom_matrix_getter_callback, data = callback_data_index_value(scope, 0), enumerable)]
     a: (),
@@ -300,7 +300,7 @@ struct DomMatrixReadOnlyPrototypeAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMMatrixReadOnly, enumerable)]
+#[webapi(interface = web_api_interfaces::DOMMatrixReadOnly, enumerable, signature)]
 struct DomMatrixReadOnlyPrototypeMethodsDeclaration {
     #[webapi(method = "toJSON", enumerable, resolved_callback = dom_matrix_to_json_callback)]
     to_json: (),
@@ -387,7 +387,7 @@ struct DomMatrixReadOnlyConstructorDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMMatrix)]
+#[webapi(interface = web_api_interfaces::DOMMatrix, signature)]
 struct DomMatrixPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = dom_matrix_getter_callback, resolved_setter = dom_matrix_setter_callback, data = callback_data_index_value(scope, 0), enumerable)]
     a: (),
@@ -436,7 +436,7 @@ struct DomMatrixPrototypeAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMMatrix, enumerable)]
+#[webapi(interface = web_api_interfaces::DOMMatrix, enumerable, signature)]
 struct DomMatrixPrototypeMethodsDeclaration {
     #[webapi(method = "translateSelf", resolved_callback = dom_matrix_translate_self_callback)]
     translate_self: (),

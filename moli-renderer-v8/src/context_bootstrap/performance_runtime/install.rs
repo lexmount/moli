@@ -60,7 +60,7 @@ struct PerformanceObserverRuntimeStateDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Performance, enumerable)]
+#[webapi(interface = web_api_interfaces::Performance, enumerable, signature)]
 struct PerformancePrototypeMethodsDeclaration {
     #[webapi(method, length = 0, resolved_callback = performance_now_callback)]
     now: (),
@@ -91,7 +91,7 @@ struct PerformancePrototypeMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Performance, enumerable)]
+#[webapi(interface = web_api_interfaces::Performance, enumerable, signature)]
 struct PerformancePrototypeCommonAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = performance_time_origin_getter)]
     time_origin: (),
