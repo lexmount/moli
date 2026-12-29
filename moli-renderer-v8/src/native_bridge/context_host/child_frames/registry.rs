@@ -120,6 +120,8 @@ impl PageScriptHost {
             super::super::PendingWindowMessageEndpoint::ChildWindow(handle),
             None,
         );
+        self.history_update_limits
+            .remove(super::super::OwnerDispatchScope::Child(handle));
         let entry = self.child_browsing_contexts.shift_remove(&handle)?;
         self.retire_child_history(handle, entry.retirement.unwrap_or(fallback));
         self.document_layout_state

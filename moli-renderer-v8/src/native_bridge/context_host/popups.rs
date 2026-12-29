@@ -4611,6 +4611,8 @@ fn lightweight_popup_close_callback<'s>(
         .auxiliary_window
         .clone();
     host.request_auxiliary_window_close(window_handle);
+    host.history_update_limits
+        .remove(OwnerDispatchScope::LightweightPopup(popup_id));
 
     host.unregister_service_worker_popup_client(popup_id);
     host.cancel_lightweight_popup_document_loads(popup_id);
