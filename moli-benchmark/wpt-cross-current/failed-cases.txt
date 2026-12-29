@@ -41,8 +41,6 @@ css/css-cascade/revert-val-007.html
 css/css-cascade/revert-val-008.html
 css/css-cascade/revert-val-010.html
 css/css-cascade/scope-starting-style.html
-css/css-color-hdr/computed.html
-css/css-color-hdr/inheritance.html
 css/css-color-hdr/parsing.html
 css/css-color/animation/color-composition.html
 css/css-color/animation/color-interpolation.html
@@ -53,15 +51,11 @@ css/css-color/parsing/alpha-color-parsing-valid.html
 css/css-color/parsing/color-computed-color-mix-function.html
 css/css-color/parsing/color-computed-hsl.html
 css/css-color/parsing/color-invalid-color-mix-function.html
-css/css-color/parsing/color-valid-color-function.html
-css/css-color/parsing/color-valid-color-layers-function.html
 css/css-color/parsing/color-valid-color-mix-function.html
 css/css-color/parsing/color-valid-contrast-color-function.html
 css/css-color/parsing/color-valid-hsl.html
 css/css-color/parsing/color-valid-hwb.html
-css/css-color/parsing/color-valid-lab.html
 css/css-color/parsing/color-valid-rgb.html
-css/css-color/parsing/opacity-valid.html
 css/css-conditional/container-queries/container-computed.html
 css/css-conditional/container-queries/idlharness.html
 css/css-conditional/container-queries/scroll-state/at-container-scrollable-parsing.html

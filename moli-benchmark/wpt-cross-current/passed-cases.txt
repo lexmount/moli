@@ -926,6 +926,8 @@ css/css-color-adjust/parsing/color-scheme-computed.html
 css/css-color-adjust/parsing/color-scheme-invalid.html
 css/css-color-adjust/parsing/color-scheme-valid.html
 css/css-color-adjust/parsing/print-color-adjust.html
+css/css-color-hdr/computed.html
+css/css-color-hdr/inheritance.html
 css/css-color/color-initial-canvastext.html
 css/css-color/color-mix-currentcolor-visited-getcomputedstyle.html
 css/css-color/color-mix-missing-components.html
@@ -956,12 +958,16 @@ css/css-color/parsing/color-invalid-relative-color.html
 css/css-color/parsing/color-invalid-rgb.html
 css/css-color/parsing/color-invalid.html
 css/css-color/parsing/color-mix-out-of-gamut.html
+css/css-color/parsing/color-valid-color-function.html
+css/css-color/parsing/color-valid-color-layers-function.html
+css/css-color/parsing/color-valid-lab.html
 css/css-color/parsing/color-valid-relative-color.html
 css/css-color/parsing/color-valid-system-color.html
 css/css-color/parsing/color-valid.html
 css/css-color/parsing/contrast-color-function-calc-container.html
 css/css-color/parsing/opacity-computed.html
 css/css-color/parsing/opacity-invalid.html
+css/css-color/parsing/opacity-valid.html
 css/css-color/parsing/relative-color-out-of-gamut.html
 css/css-color/relative-color-with-zoom.html
 css/css-color/relative-currentcolor-visited-getcomputedstyle.html
