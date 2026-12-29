@@ -13,7 +13,7 @@ use moli_layout::{
     PaintCornerRadii, PaintCornerRadius, PaintFragment, PaintLineCap, PaintPath, PaintPathElement,
     PaintRect, PaintShape, PaintTransform2D,
 };
-use peniko::kurbo::{Affine, BezPath, Cap, Rect};
+use peniko::kurbo::{Affine, BezPath, Cap, PathEl, Rect};
 
 pub(crate) fn to_backend_shape(shape: &PaintShape) -> BezPath {
     match shape {
@@ -34,21 +34,19 @@ pub(crate) fn to_backend_shape(shape: &PaintShape) -> BezPath {
 }
 
 pub(crate) fn to_backend_path(path: &PaintPath) -> BezPath {
-    let mut backend = BezPath::new();
-    for element in &path.elements {
-        match *element {
-            PaintPathElement::MoveTo(point) => backend.move_to((point.x, point.y)),
-            PaintPathElement::LineTo(point) => backend.line_to((point.x, point.y)),
-            PaintPathElement::QuadTo(control, point) => {
-                backend.quad_to((control.x, control.y), (point.x, point.y));
-            }
-            PaintPathElement::CubicTo(first, second, point) => {
-                backend.curve_to((first.x, first.y), (second.x, second.y), (point.x, point.y))
-            }
-            PaintPathElement::Close => backend.close_path(),
+    path_elements(path).collect()
+}
+
+pub(crate) fn path_elements(path: &PaintPath) -> impl Iterator<Item = PathEl> + '_ {
+    path.elements.iter().map(|element| match *element {
+        PaintPathElement::MoveTo(p) => PathEl::MoveTo((p.x, p.y).into()),
+        PaintPathElement::LineTo(p) => PathEl::LineTo((p.x, p.y).into()),
+        PaintPathElement::QuadTo(c, p) => PathEl::QuadTo((c.x, c.y).into(), (p.x, p.y).into()),
+        PaintPathElement::CubicTo(a, b, p) => {
+            PathEl::CurveTo((a.x, a.y).into(), (b.x, b.y).into(), (p.x, p.y).into())
         }
-    }
-    backend
+        PaintPathElement::Close => PathEl::ClosePath,
+    })
 }
 
 pub(crate) const fn to_backend_cap(cap: PaintLineCap) -> Cap {

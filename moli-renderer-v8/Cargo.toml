@@ -73,7 +73,7 @@ moli-selector = { path = "../moli-selector" }
 moli-shared-worker = { path = "../moli-shared-worker" }
 moli-storage-service = { path = "../moli-storage-service" }
 moli-cookie-jar = { path = "../moli-cookie-jar" }
-moli-canvas = { path = "../moli-canvas" }
+moli-canvas = { path = "../moli-canvas", features = ["raster"] }
 moli-base64 = { path = "../moli-base64" }
 moli-encoding = { path = "../moli-encoding" }
 moli-encoding-detector = { path = "../moli-encoding-detector" }

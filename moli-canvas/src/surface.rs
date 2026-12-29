@@ -1,0 +1,313 @@
+//! Deferred Canvas 2D paths. The context owns one surface and lends its
+//! destination bytes only during playback. No script objects reach workers.
+use crate::{Rgba8Rect, pixel::composite_pixel_over};
+use moli_layout::{PaintBrush, PaintFragment, PaintShape};
+use moli_paint::coverage::{Coverage, Draw, Path};
+use rayon::prelude::*;
+use std::sync::LazyLock;
+
+const COMMAND_BYTES: usize = 256 * 1024;
+const COVERAGE_BYTES: usize = 1024 * 1024;
+const MAX_DRAWS: usize = 512;
+
+static WORKERS: LazyLock<Option<rayon::ThreadPool>> = LazyLock::new(|| {
+    let n = std::thread::available_parallelism().ok()?.get().min(4);
+    if n < 2 {
+        return None;
+    }
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(n)
+        .thread_name(|i| format!("canvas-coverage-{i}"))
+        .build()
+        .ok()
+});
+
+#[derive(Default)]
+struct CommandBuffer {
+    draws: Vec<Draw>,
+    commands: usize,
+    coverage: usize,
+}
+
+impl CommandBuffer {
+    fn rasterize(&self) -> Vec<Coverage> {
+        let n = self.draws.len();
+        if (n >= 128 || (n >= 16 && self.coverage >= 128 * 1024))
+            && let Some(pool) = WORKERS.as_ref()
+        {
+            let group = n.div_ceil(2 * pool.current_num_threads());
+            // Indexed collection preserves submission order across workers.
+            pool.install(|| {
+                self.draws
+                    .par_chunks(group)
+                    .map(Coverage::rasterize)
+                    .collect()
+            })
+        } else {
+            vec![Coverage::rasterize(&self.draws)]
+        }
+    }
+}
+
+pub struct CanvasSurface {
+    width: u32,
+    height: u32,
+    pending: CommandBuffer,
+}
+
+impl CanvasSurface {
+    pub fn new(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            pending: CommandBuffer::default(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pending.draws.is_empty()
+    }
+
+    /// Return the unmodified operation when the caller needs the general
+    /// snapshot path. The input transform already includes the crop offset.
+    pub fn record(
+        &mut self,
+        pixels: &mut [u8],
+        bounds: Rgba8Rect,
+        fragment: PaintFragment,
+    ) -> Option<PaintFragment> {
+        let (path, dashes) = match &fragment {
+            PaintFragment::Stroke(s) if s.dash_pattern.is_empty() => {
+                (&s.path, s.dash_pattern.capacity())
+            }
+            PaintFragment::Fill {
+                shape: PaintShape::Path(p),
+                brush: PaintBrush::Solid(_),
+                ..
+            } => (p, 0),
+            _ => return Some(fragment),
+        };
+        let commands = size_of::<Draw>()
+            + path.elements.capacity() * size_of::<moli_layout::PaintPathElement>()
+            + dashes * size_of::<f32>();
+        if bounds.width > 1024
+            || bounds.height > 1024
+            || bounds.width * bounds.height > 65536
+            || commands > COMMAND_BYTES
+            || path.elements.len() > 256
+            || !bounds.fits_within(self.width, self.height)
+        {
+            return Some(fragment);
+        }
+        let path = match fragment {
+            PaintFragment::Stroke(s) => Path::Stroke(s),
+            PaintFragment::Fill {
+                shape: PaintShape::Path(path),
+                brush: PaintBrush::Solid(color),
+                transform,
+                fill_rule,
+            } => Path::Fill {
+                path,
+                transform,
+                rule: fill_rule,
+                color,
+            },
+            _ => unreachable!(),
+        };
+        // Charge a full tile-aligned A8 rectangle even for sparse paths.
+        let coverage =
+            bounds.width.next_multiple_of(4) as usize * bounds.height.next_multiple_of(4) as usize;
+        if self.pending.draws.len() == MAX_DRAWS
+            || self.pending.commands + commands > COMMAND_BYTES
+            || self.pending.coverage + coverage > COVERAGE_BYTES
+        {
+            self.flush(pixels);
+        }
+        self.pending.commands += commands;
+        self.pending.coverage += coverage;
+        self.pending.draws.push(Draw {
+            origin: [bounds.x, bounds.y],
+            size: [bounds.width as u16, bounds.height as u16],
+            path,
+        });
+        if pixels.len() < 256 * 1024 {
+            self.flush(pixels);
+        }
+        None
+    }
+
+    pub fn flush(&mut self, pixels: &mut [u8]) {
+        if self.is_empty() {
+            return;
+        }
+        assert_eq!(crate::byte_len(self.width, self.height), Some(pixels.len()));
+        let buffer = std::mem::take(&mut self.pending);
+        let target = pixels.as_chunks_mut::<4>().0;
+        for group in buffer.rasterize() {
+            composite(target, self.width as usize, &group);
+        }
+    }
+}
+
+// Match the low-precision Vello pipeline on transparent black, including
+// its division by 256 rounded up. The destination uses straight alpha.
+#[inline]
+fn covered(color: [u8; 4], coverage: u8) -> [u8; 4] {
+    let mut source = color.map(|c| ((u16::from(c) * u16::from(coverage) + 255) >> 8) as u8);
+    let alpha = u16::from(source[3]);
+    if alpha != 0 && alpha != 255 {
+        for channel in &mut source[..3] {
+            *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha) as u8;
+        }
+    }
+    source
+}
+
+fn composite(pixels: &mut [[u8; 4]], stride: usize, coverage: &Coverage) {
+    for run in coverage.runs() {
+        let start = run.y as usize * stride + run.x as usize;
+        let rows = usize::from(run.rows);
+        if let Some(columns) = run.columns {
+            for (x, column) in columns.iter().enumerate() {
+                if *column == [0; 4] {
+                    continue;
+                }
+                for (y, &a) in column[..rows].iter().enumerate() {
+                    if a != 0 {
+                        composite_pixel_over(
+                            &mut pixels[start + y * stride + x],
+                            &covered(run.premultiplied, a),
+                        );
+                    }
+                }
+            }
+        } else {
+            let color = covered(run.premultiplied, 255);
+            for row in pixels[start..].chunks_mut(stride).take(rows) {
+                for dst in &mut row[..usize::from(run.width)] {
+                    composite_pixel_over(dst, &color);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use moli_layout::{
+        PaintColor, PaintFillRule, PaintLineCap, PaintLineJoin, PaintPath, PaintPathElement as El,
+        PaintPoint, PaintRect, PaintSnapshot, PaintStroke, PaintTransform2D, PaintViewport,
+    };
+
+    fn fragment(i: usize) -> PaintFragment {
+        let path = PaintPath {
+            elements: vec![
+                El::MoveTo(PaintPoint::new(1.25, 0.5)),
+                El::QuadTo(PaintPoint::new(15., 9.25), PaintPoint::new(30., 1.75)),
+                El::LineTo(PaintPoint::new(26.25, 21.)),
+                El::LineTo(PaintPoint::new(3.5, 17.)),
+                El::Close,
+            ],
+            bounds: PaintRect::new(1.25, 0.5, 28.75, 20.5),
+        };
+        let color = PaintColor::new((i % 19) as f32 / 18., 0.21, 0.88, (i % 256) as f32 / 255.);
+        let transform = PaintTransform2D::translation((i % 5) as f32 * 0.25, -0.25);
+        if i.is_multiple_of(3) {
+            PaintFragment::Fill {
+                shape: PaintShape::Path(path),
+                brush: PaintBrush::Solid(color),
+                transform,
+                fill_rule: if i.is_multiple_of(2) {
+                    PaintFillRule::EvenOdd
+                } else {
+                    PaintFillRule::NonZero
+                },
+            }
+        } else {
+            PaintFragment::Stroke(PaintStroke {
+                path,
+                color,
+                transform,
+                width: (i % 7 + 1) as f32 / 3.,
+                join: PaintLineJoin::Round,
+                start_cap: PaintLineCap::Round,
+                end_cap: PaintLineCap::Round,
+                miter_limit: 10.,
+                dash_pattern: vec![],
+                dash_offset: 0.,
+            })
+        }
+    }
+
+    #[test]
+    fn coverage_matches_ordered_snapshot_playback_across_flushes() {
+        let mut surface = CanvasSurface::new(256, 256);
+        let mut pixels = vec![0; 256 * 256 * 4];
+        let mut expected = pixels.clone();
+        for i in 0..700 {
+            let (x, y) = ((i * 13 % 226) as u32, (i * 7 % 236) as u32);
+            let bounds = Rgba8Rect::new(x, y, 31, 21).unwrap();
+            let op = fragment(i);
+            let mut snapshot =
+                PaintSnapshot::new(PaintViewport::new(31, 21, 1.), PaintColor::TRANSPARENT);
+            snapshot.push_fragment(op.clone());
+            let reference = moli_paint::raster_snapshot(&snapshot).unwrap();
+            for (dy, row) in reference
+                .rgba
+                .as_chunks::<{ 31 * 4 }>()
+                .0
+                .iter()
+                .enumerate()
+            {
+                let offset = ((y as usize + dy) * 256 + x as usize) * 4;
+                crate::composite_rgba8_over(&mut expected[offset..offset + row.len()], row);
+            }
+            assert!(surface.record(&mut pixels, bounds, op).is_none());
+            assert!(surface.pending.commands <= COMMAND_BYTES);
+            assert!(surface.pending.coverage <= COVERAGE_BYTES);
+            assert!(surface.pending.draws.len() <= MAX_DRAWS);
+        }
+        assert!(!surface.is_empty());
+        surface.flush(&mut pixels);
+        assert!(surface.is_empty());
+        assert_eq!(surface.pending.draws.capacity(), 0);
+        let differences = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(expected.as_chunks::<4>().0)
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .take(4)
+            .collect::<Vec<_>>();
+        assert!(differences.is_empty(), "{differences:?}");
+    }
+
+    #[test]
+    fn large_and_dashed_draws_leave_pending_commands_intact_for_the_write_barrier() {
+        let mut surface = CanvasSurface::new(512, 512);
+        let mut pixels = vec![0; 512 * 512 * 4];
+        let small = Rgba8Rect::new(0, 0, 31, 21).unwrap();
+        assert!(surface.record(&mut pixels, small, fragment(20)).is_none());
+        let mut dashed = fragment(5);
+        let PaintFragment::Stroke(stroke) = &mut dashed else {
+            unreachable!()
+        };
+        stroke.dash_pattern = vec![2., 1.];
+        assert!(surface.record(&mut pixels, small, dashed).is_some());
+        assert!(
+            surface
+                .record(
+                    &mut pixels,
+                    Rgba8Rect::new(0, 0, 512, 512).unwrap(),
+                    fragment(40)
+                )
+                .is_some()
+        );
+        assert_eq!(surface.pending.draws.len(), 1);
+        assert!(pixels.iter().all(|&c| c == 0));
+        surface.flush(&mut pixels);
+        assert!(pixels.iter().any(|&c| c != 0));
+    }
+}
