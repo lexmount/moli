@@ -294,8 +294,8 @@ pub struct FetchArgs {
     /// Maximum total readiness time in milliseconds. Initial and HTTP-error
     /// replacement navigations, the selected lifecycle stage, response match,
     /// selector, and script waits share one absolute deadline. Network-idle and
-    /// DOM-stable return the current page when it expires; idle fails with a
-    /// timeout error. Pass `--log-level warn` to see timeout warnings.
+    /// DOM-stable return the current page when it expires and report the
+    /// timeout on stderr; idle fails with a timeout error.
     #[arg(
         short,
         long = "timeout-ms",

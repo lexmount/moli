@@ -2001,13 +2001,16 @@ async fn networkidle_readiness_returns_best_effort_when_quiet_window_cannot_comp
             Duration::from_secs(5),
         )
         .await?;
-    browser
+    let timeout = browser
         .wait_for_page_readiness_with_deadline(
             &mut page,
             RenderedDomWaitUntil::NetworkIdle,
             FetchDeadline::new(Duration::from_millis(100))?,
         )
-        .await?;
+        .await?
+        .expect("best-effort networkidle wait should report its timeout");
+    assert_eq!(timeout.wait_until(), RenderedDomWaitUntil::NetworkIdle);
+    assert_eq!(timeout.timeout(), Duration::from_millis(100));
 
     let html = page.serialize_html_async().await?;
     assert!(html.contains("data-state=\"init\""), "html={html}");
