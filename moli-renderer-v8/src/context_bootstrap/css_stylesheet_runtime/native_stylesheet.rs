@@ -296,7 +296,7 @@ pub(crate) fn insert_css_style_sheet_live_nested_rule<'s>(
     parent_path: &[usize],
     rule_text: &str,
     index: usize,
-    containing_rule_type_bits: u32,
+    containing_rule_type_bits: u64,
     parse_relative_rule_type: Option<CssRuleType>,
 ) -> Result<(), CssRuleInsertError> {
     require_css_style_sheet_live_stylesheet(scope, sheet).insert_nested_rule(
@@ -314,7 +314,7 @@ pub(crate) fn replace_css_style_sheet_live_nested_rule<'s>(
     parent_path: &[usize],
     rule_text: &str,
     index: usize,
-    containing_rule_type_bits: u32,
+    containing_rule_type_bits: u64,
     parse_relative_rule_type: Option<CssRuleType>,
 ) -> Result<(), CssRuleInsertError> {
     require_css_style_sheet_live_stylesheet(scope, sheet).replace_nested_rule(
@@ -420,7 +420,7 @@ pub(crate) fn set_css_style_sheet_live_style_rule_selector<'s>(
     sheet: v8::Local<'s, v8::Object>,
     rule_path: &[usize],
     selector_text: &str,
-    containing_rule_type_bits: u32,
+    containing_rule_type_bits: u64,
     parse_relative_rule_type: Option<CssRuleType>,
 ) -> Result<(), CssRuleInsertError> {
     require_css_style_sheet_live_stylesheet(scope, sheet).set_style_rule_selector(

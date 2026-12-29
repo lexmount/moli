@@ -257,6 +257,7 @@ impl NativeStylesheetRule {
                     },
                     supports: rule.supports.clone(),
                     layer: rule.layer.clone(),
+                    scope: rule.scope.clone(),
                     source_location: rule.source_location,
                 }))))
             }
@@ -396,6 +397,7 @@ fn css_rules_ptr_eq(left: &CssRule, right: &CssRule) -> bool {
         || same_variant!(Keyframes)
         || same_variant!(Margin)
         || same_variant!(Supports)
+        || same_variant!(SupportsCondition)
         || same_variant!(Page)
         || same_variant!(Property)
         || same_variant!(Document)
@@ -557,9 +559,11 @@ impl StylesheetRuleWrapperBinding {
         Some(read(media.read_with(&guard)))
     }
 
-    pub(crate) fn supports_rule_matches(&self) -> bool {
-        // Stylo evaluated the condition with the sheet's namespaces at parse time.
-        matches!(&self.rule, NativeStylesheetRule::Css(CssRule::Supports(rule)) if rule.enabled)
+    pub(crate) fn supports_rule(&self) -> Option<ServoArc<style::stylesheets::SupportsRule>> {
+        let NativeStylesheetRule::Css(CssRule::Supports(rule)) = &self.rule else {
+            return None;
+        };
+        Some(rule.clone())
     }
 
     pub(crate) fn condition_text(&self) -> Option<String> {

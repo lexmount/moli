@@ -9,7 +9,7 @@ use crate::{
         },
     },
 };
-use cssparser::{serialize_identifier, serialize_string};
+use cssparser::serialize_identifier;
 use moli_selector::html_directionality;
 use style::{
     properties::{ComputedValues, PropertyId},
