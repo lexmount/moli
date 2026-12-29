@@ -206,7 +206,7 @@ pub(in crate::native_bridge) fn node_adopt_node_callback<'a>(
                 rv.set(node.into());
                 return;
             }
-            if let Some(adopted) = call_global_bridge_method(
+            if let Ok(adopted) = call_global_bridge_method(
                 scope,
                 "__adoptNodeIntoDocument",
                 &[args.this().into(), node.into()],

@@ -302,7 +302,7 @@ pub(super) fn dispatch_xhr_upload_error_if_in_progress(
         xhr_state_number_property(scope, xhr, XHR_OPEN_GENERATION_SLOT).unwrap_or(0.0);
     set_xhr_state_bool(scope, xhr, XHR_UPLOAD_IN_PROGRESS_SLOT, false);
     xhr_dispatch_upload_progress_event(scope, xhr, event_type, 0.0, 0.0);
-    if !scope.is_execution_terminating()
+    if !moli_v8_util::js::is_stopping(scope)
         && !xhr_open_generation_changed(scope, xhr, open_generation)
     {
         xhr_dispatch_upload_progress_event(scope, xhr, "loadend", 0.0, 0.0);

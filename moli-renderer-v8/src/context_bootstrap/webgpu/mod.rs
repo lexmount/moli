@@ -37,6 +37,6 @@ fn return_void<'s>(scope: &mut Scope<'s, '_>) -> Option<Val<'s>> {
 
 fn unavailable<'s>(scope: &mut Scope<'s, '_>) -> Option<Val<'s>> {
     let resolver = v8::PromiseResolver::new(scope)?;
-    resolver.resolve(scope, v8::null(scope).into())?;
+    moli_v8_util::js::pending::resolve(scope, resolver, v8::null(scope).into()).ok()?;
     Some(resolver.get_promise(scope).into())
 }

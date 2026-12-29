@@ -253,14 +253,29 @@ pub(crate) fn structured_deserialize_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     payload: &V8StructuredClonePayload,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    deserialize_from_wire(scope, payload)
+    deserialize_from_wire(scope, payload).ok()
 }
 
+type MessageEventParts<'s> = (v8::Local<'s, v8::Value>, v8::Local<'s, v8::Array>);
+
+/// A decoding exception belongs to the receiving message task. Consume it
+/// here so that all targets can deliver messageerror with a clean handler.
+/// Only termination stops delivery entirely.
 pub(crate) fn structured_deserialize_value_for_message_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     payload: &V8StructuredClonePayload,
-) -> Option<(v8::Local<'s, v8::Value>, v8::Local<'s, v8::Array>)> {
-    deserialize_message_event_from_wire(scope, payload)
+) -> moli_v8_util::js::PendingResult<Option<MessageEventParts<'s>>> {
+    use moli_v8_util::js::{self, JsFailure};
+    v8::tc_scope!(let scope, scope);
+    let result = deserialize_message_event_from_wire(scope, payload);
+    if js::propagate_termination(scope) {
+        return Err(JsFailure::Terminated);
+    }
+    match result {
+        Ok(parts) => Ok(Some(parts)),
+        Err(JsFailure::Exception(())) => Ok(None),
+        Err(JsFailure::Terminated) => Err(JsFailure::Terminated),
+    }
 }
 
 pub(crate) fn current_runtime_message_origin(scope: &mut v8::PinScope<'_, '_>) -> Option<String> {

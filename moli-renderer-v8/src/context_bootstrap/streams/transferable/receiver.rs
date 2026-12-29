@@ -9,32 +9,28 @@ pub(super) fn initialize<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
     payload: &ReadableStreamClonePayload,
-) -> Option<()> {
-    let Some(port) = ensure_message_port_wrapper_for_id(scope, payload.port_id) else {
-        payload.discard_port(scope);
-        return None;
-    };
-    let initialized = initialize_with_port(scope, stream, port);
-    if initialized.is_none() {
-        payload.discard_port(scope);
-    }
-    initialized
+) -> PendingResult<()> {
+    let port =
+        require_internal_stream_value(scope, "port lookup", "transferred stream", |scope| {
+            ensure_message_port_wrapper_for_id(scope, payload.port_id)
+        })?;
+    initialize_with_port(scope, stream, port)
 }
 
 pub(super) fn new_from_port<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     port: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
+) -> PendingResult<v8::Local<'s, v8::Object>> {
     let stream = new_readable_stream_shell_object(scope);
     initialize_with_port(scope, stream, port)?;
-    Some(stream)
+    Ok(stream)
 }
 
 fn initialize_with_port<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
     port: v8::Local<'s, v8::Object>,
-) -> Option<()> {
+) -> PendingResult<()> {
     // Keep construction free of local close side effects. The payload owner or
     // prepared-transfer owner must discard the complete private channel if any
     // required V8 machinery below cannot be published.
@@ -44,7 +40,7 @@ fn initialize_with_port<'s>(
         build_transfer_port_handlers(scope, state, message_callback, messageerror_callback)?;
     install_algorithms(scope, stream, port, state)?;
     install_transfer_port_handlers(scope, port, onmessage, onmessageerror);
-    Some(())
+    Ok(())
 }
 
 fn install_algorithms<'s>(
@@ -52,27 +48,30 @@ fn install_algorithms<'s>(
     stream: v8::Local<'s, v8::Object>,
     port: v8::Local<'s, v8::Object>,
     state: v8::Local<'s, v8::Object>,
-) -> Option<()> {
-    let controller = stream_slot_object(scope, stream, READABLE_STREAM_CONTROLLER_SLOT)?;
-    let algorithms = stream_slot_array(scope, controller, STREAM_CONTROLLER_ALGORITHMS_SLOT)?;
-    let StreamOwnerPublication::Published(pull) = build_required_stream_callback(
+) -> PendingResult<()> {
+    let algorithms = require_internal_stream_value(
+        scope,
+        "algorithm lookup",
+        "transferred readable",
+        |scope| {
+            let controller = stream_slot_object(scope, stream, READABLE_STREAM_CONTROLLER_SLOT)?;
+            stream_slot_array(scope, controller, STREAM_CONTROLLER_ALGORITHMS_SLOT)
+        },
+    )?;
+    let pull = build_required_stream_callback(
         scope,
         v8::Function::builder(pull_callback).data(state.into()),
         "transferred readable pull algorithm",
-    ) else {
-        return None;
-    };
-    let StreamOwnerPublication::Published(cancel) = build_required_stream_callback(
+    )?;
+    let cancel = build_required_stream_callback(
         scope,
         v8::Function::builder(cancel_callback).data(state.into()),
         "transferred readable cancel algorithm",
-    ) else {
-        return None;
-    };
+    )?;
     let _ = algorithms.set_index(scope, READABLE_STREAM_ALGORITHM_SOURCE_INDEX, port.into());
     let _ = algorithms.set_index(scope, READABLE_STREAM_ALGORITHM_PULL_INDEX, pull.into());
     let _ = algorithms.set_index(scope, READABLE_STREAM_ALGORITHM_CANCEL_INDEX, cancel.into());
-    Some(())
+    Ok(())
 }
 
 fn message_callback<'s>(
@@ -101,7 +100,10 @@ fn message_callback<'s>(
     match state::snapshot(scope, state).plan_receiver_message(Some(kind)) {
         ReceiverMessagePlan::IgnoreLateMessage => {}
         ReceiverMessagePlan::EnqueueChunk => {
-            let outcome = match enqueue_chunk(scope, stream, value) {
+            let Ok(result) = js::catch(enqueue_chunk(scope, stream, value)) else {
+                return;
+            };
+            let outcome = match result {
                 Ok(()) => ReceiverEnqueueOutcome::Enqueued,
                 Err(EnqueueChunkError::ClosedOrErrored) => ReceiverEnqueueOutcome::StreamTerminal,
                 Err(EnqueueChunkError::Strategy(_)) => ReceiverEnqueueOutcome::StrategyError,
@@ -177,7 +179,9 @@ fn pull_callback<'s>(
         )
     {
         let undefined = v8::undefined(scope).into();
-        if let Err(error) = post_handling_error(scope, state, MessageKind::Pull, undefined) {
+        if let Err(JsFailure::Exception(error)) =
+            post_handling_error(scope, state, MessageKind::Pull, undefined)
+        {
             state::finish(scope, state);
             if let Some(promise) = rejected_promise_value(scope, error) {
                 rv.set(promise);
@@ -205,7 +209,7 @@ fn cancel_callback<'s>(
         let reason = args.get(0);
         let result = post_handling_error(scope, state, MessageKind::Error, reason);
         state::finish(scope, state);
-        if let Err(error) = result
+        if let Err(JsFailure::Exception(error)) = result
             && let Some(promise) = rejected_promise_value(scope, error)
         {
             rv.set(promise);

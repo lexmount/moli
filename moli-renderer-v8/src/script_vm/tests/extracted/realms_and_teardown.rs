@@ -4117,3 +4117,68 @@ fn retained_traversal_filters_release_host_after_last_reference() {
         );
     }
 }
+
+#[test]
+fn interrupted_module_evaluation_cannot_publish_a_successful_module_map_entry() {
+    use crate::module_runtime::{ModuleMapEntryState, ModuleSource, NativeModuleGraphJobAdvance};
+    for prefix in ["", "await 0;"] {
+        let mut vm = new_storage_test_vm("https://module-timeout.test/");
+        let url = vm.document_runtime.document_url().clone();
+        let source = ModuleSource::text(format!(
+            "{prefix} globalThis.phase='entered'; const end=Date.now()+3000; while(Date.now()<end){{}} globalThis.phase='finished'; export const x=1;"
+        ));
+        let mut job = crate::module_runtime::runtime_owned_loaded_module_script_graph_job(
+            &mut vm,
+            source,
+            &url,
+            &url,
+            &crate::planning::ScriptFetchMetadata::default(),
+            false,
+        )
+        .unwrap();
+        let NativeModuleGraphJobAdvance::Complete(graph) =
+            job.advance_module_script_owner_lane(&mut vm).unwrap()
+        else {
+            panic!("inline module has no dependencies");
+        };
+        vm.instantiate_native_module_graph(&graph).unwrap();
+        let _timeout = crate::v8_execution_watchdog::V8ExecutionWatchdog::override_timeout_for_test(
+            crate::v8_execution_watchdog::V8ExecutionWatchdogKind::ScriptTurn,
+            std::time::Duration::from_millis(150),
+        );
+        let result = vm.evaluate_native_dynamic_module_graph(graph.root_entry);
+        if prefix.is_empty() {
+            assert!(result.is_err());
+        } else {
+            let (target, promise) = result.unwrap().into_parts();
+            let request = vm
+                .with_default_context_scope(|scope, host| {
+                    let resolver = v8::PromiseResolver::new(scope).unwrap();
+                    resolver.get_promise(scope).mark_as_handled();
+                    let owner = unsafe { &*host }
+                        .current_dynamic_module_import_owner(scope, None)
+                        .unwrap();
+                    Ok(crate::module_runtime::PendingDynamicModuleImport::new(
+                        v8::Global::new(scope, scope.get_current_context()),
+                        v8::Global::new(scope, resolver),
+                        owner,
+                        "./slow.mjs",
+                        url.clone(),
+                        crate::module_runtime::ModuleAttributesKey::empty(),
+                        crate::module_runtime::ModuleImportPhase::Evaluation,
+                    ))
+                })
+                .unwrap();
+            assert!(
+                vm.attach_native_dynamic_module_import_reactions(request, target, promise.unwrap())
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            vm.document_runtime
+                .native_module_entry_state(graph.root_entry),
+            ModuleMapEntryState::Failed
+        );
+        assert_eq!(vm.eval("globalThis.phase").unwrap(), "entered");
+    }
+}

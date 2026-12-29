@@ -37,6 +37,6 @@ pub fn set_rejected_promise<'s>(
         return;
     };
     let promise = resolver.get_promise(scope);
-    let _ = resolver.reject(scope, reason);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
     rv.set(promise.into());
 }

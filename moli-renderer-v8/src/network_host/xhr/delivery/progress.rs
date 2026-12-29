@@ -164,7 +164,7 @@ fn dispatch_xhr_progress_snapshot(
     let has_dispatched = XhrProgressState::read(scope, xhr).has_dispatched;
     if ready_state != XhrReadyState::Loading || has_dispatched {
         xhr_fire_readystatechange(scope, xhr, XhrReadyState::Loading);
-        if scope.is_execution_terminating() || !xhr_stream_is_current(scope, xhr, internal_id) {
+        if moli_v8_util::js::is_stopping(scope) || !xhr_stream_is_current(scope, xhr, internal_id) {
             return false;
         }
     }
@@ -182,7 +182,7 @@ fn dispatch_xhr_progress_snapshot(
         snapshot.loaded,
         snapshot.total,
     );
-    !scope.is_execution_terminating() && xhr_stream_is_current(scope, xhr, internal_id)
+    !moli_v8_util::js::is_stopping(scope) && xhr_stream_is_current(scope, xhr, internal_id)
 }
 
 fn schedule_xhr_progress_gate(

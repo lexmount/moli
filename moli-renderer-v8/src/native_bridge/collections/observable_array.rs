@@ -140,7 +140,7 @@ fn forward<'s>(
 ) {
     let reflect =
         v8::Local::<v8::Function>::try_from(args.data()).expect("captured Reflect method");
-    if let Some(value) = call_script_visible_function(
+    if let Ok(value) = call_script_visible_function(
         scope,
         reflect,
         v8::undefined(scope).into(),

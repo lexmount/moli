@@ -122,7 +122,7 @@ fn beacon_receiver_owner_uses_popup_markers_in_the_shared_realm() {
         )
         .unwrap();
         let accepted = v8::Script::compile(scope, code, None)
-            .and_then(|script| crate::script_execution::execute_compiled_script(scope, script))
+            .and_then(|script| crate::script_execution::execute_compiled_script(scope, script).ok())
             .map(|value| value.boolean_value(scope));
         crate::native_bridge::restore_active_lightweight_popup_scope(scope, previous);
         assert_eq!(accepted, Some(true));

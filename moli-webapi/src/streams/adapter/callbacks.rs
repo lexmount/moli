@@ -10,7 +10,7 @@
 //! these types. They remain ordinary V8 functions in the existing controller
 //! state and are selected by `invoke_stored_stream_algorithm`.
 
-use super::{call_function_result, *};
+use super::*;
 use crate::embedding::{WebIdlCallbackInvocation, WebIdlCallbackResult, realm_runtime};
 
 #[derive(Clone, Copy, webidl::WebIdlEnum)]
@@ -249,8 +249,8 @@ pub(in crate::streams) fn invoke_stream_webidl_callback<'s>(
     callback: StreamWebIdlCallbackCarrier<'s>,
     receiver: v8::Local<'s, v8::Value>,
     arguments: &[v8::Local<'s, v8::Value>],
-) -> Result<Option<v8::Local<'s, v8::Value>>, v8::Local<'s, v8::Value>> {
-    invoke_stream_webidl_callback_with(scope, callback, receiver, arguments, call_function_result)
+) -> WebIdlCallbackResult<'s> {
+    invoke_stream_webidl_callback_with(scope, callback, receiver, arguments, js::call)
 }
 
 fn invoke_stream_webidl_callback_with<'s>(
@@ -264,7 +264,10 @@ fn invoke_stream_webidl_callback_with<'s>(
         .and_then(|callbacks| {
             (callbacks.invoke_traced_callback)(scope, callback.object, receiver, arguments, invoke)
         })
-        .unwrap_or_else(|| Err(stream_callback_no_longer_runnable(scope)))
+        .unwrap_or_else(|| {
+            let error = js::capture(scope, stream_callback_no_longer_runnable)?;
+            Err(JsFailure::Exception(error))
+        })
 }
 
 /// Dispatches either a page-supplied typed callback carrier or a
@@ -276,12 +279,12 @@ pub(in crate::streams) fn invoke_stored_stream_algorithm<'s>(
     algorithm: v8::Local<'s, v8::Value>,
     receiver: v8::Local<'s, v8::Value>,
     arguments: &[v8::Local<'s, v8::Value>],
-) -> Result<Option<v8::Local<'s, v8::Value>>, v8::Local<'s, v8::Value>> {
+) -> WebIdlCallbackResult<'s> {
     if algorithm.is_undefined() {
         return Ok(None);
     }
     if let Ok(function) = v8::Local::<v8::Function>::try_from(algorithm) {
-        return call_function_result(scope, function, receiver, arguments);
+        return js::call(scope, function, receiver, arguments);
     }
     let carrier = v8::Local::<v8::Object>::try_from(algorithm)
         .map(StreamWebIdlCallbackCarrier::from_object)
@@ -302,12 +305,12 @@ pub(in crate::streams) fn invoke_stored_stream_promise_algorithm<'s>(
     algorithm: v8::Local<'s, v8::Value>,
     receiver: v8::Local<'s, v8::Value>,
     arguments: &[v8::Local<'s, v8::Value>],
-) -> Result<Option<v8::Local<'s, v8::Value>>, v8::Local<'s, v8::Value>> {
+) -> WebIdlCallbackResult<'s> {
     if algorithm.is_undefined() {
         return Ok(None);
     }
     if let Ok(function) = v8::Local::<v8::Function>::try_from(algorithm) {
-        return call_function_result(scope, function, receiver, arguments);
+        return js::call(scope, function, receiver, arguments);
     }
     let carrier = v8::Local::<v8::Object>::try_from(algorithm)
         .map(StreamWebIdlCallbackCarrier::from_object)
@@ -318,31 +321,9 @@ pub(in crate::streams) fn invoke_stored_stream_promise_algorithm<'s>(
         receiver,
         arguments,
         |scope, callback, receiver, arguments| {
-            let result = match call_function_result(scope, callback, receiver, arguments) {
-                Ok(result) => result.unwrap_or_else(|| v8::undefined(scope).into()),
-                Err(error) => {
-                    let Some(resolver) = v8::PromiseResolver::new(scope) else {
-                        return Err(error);
-                    };
-                    let promise = resolver.get_promise(scope);
-                    if resolver.reject(scope, error) == Some(true) {
-                        return Ok(Some(promise.into()));
-                    }
-                    return Err(error);
-                }
-            };
-            // Web IDL Promise<T> conversion creates a new capability even
-            // when the callback returned a Promise. Resolving it observes
-            // thenables and preserves the adoption boundary in this Realm.
-            let Some(resolver) = v8::PromiseResolver::new(scope) else {
-                return Err(v8::undefined(scope).into());
-            };
-            let promise = resolver.get_promise(scope);
-            if resolver.resolve(scope, result) == Some(true) {
-                Ok(Some(promise.into()))
-            } else {
-                Err(v8::undefined(scope).into())
-            }
+            let result = js::call(scope, callback, receiver, arguments);
+            let promise = js::promise_from_result(scope, result)?;
+            Ok(Some(promise.into()))
         },
     )
 }
@@ -361,13 +342,13 @@ pub(in crate::streams) fn invoke_stored_stream_size_algorithm<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     algorithm: v8::Local<'s, v8::Value>,
     chunk: v8::Local<'s, v8::Value>,
-) -> Result<Option<v8::Local<'s, v8::Value>>, v8::Local<'s, v8::Value>> {
+) -> WebIdlCallbackResult<'s> {
     if algorithm.is_undefined() {
         return Ok(None);
     }
     let undefined = v8::undefined(scope);
     if let Ok(function) = v8::Local::<v8::Function>::try_from(algorithm) {
-        return call_function_result(scope, function, undefined.into(), &[chunk]);
+        return js::call(scope, function, undefined.into(), &[chunk]);
     }
     let carrier = v8::Local::<v8::Object>::try_from(algorithm)
         .map(StreamWebIdlCallbackCarrier::from_object)
@@ -378,16 +359,11 @@ pub(in crate::streams) fn invoke_stored_stream_size_algorithm<'s>(
         undefined.into(),
         &[chunk],
         |scope, callback, receiver, arguments| {
-            let result = call_function_result(scope, callback, receiver, arguments)?
+            let result = js::call(scope, callback, receiver, arguments)?
                 .unwrap_or_else(|| v8::undefined(scope).into());
-            let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-            let scope = try_catch.init();
-            match result.number_value(&scope) {
-                Some(number) => Ok(Some(v8::Number::new(&scope, number).into())),
-                None => Err(scope
-                    .exception()
-                    .unwrap_or_else(|| v8::undefined(&scope).into())),
-            }
+            let number = js::capture(scope, |scope| result.number_value(scope))?
+                .ok_or_else(|| JsFailure::Exception(v8::undefined(scope).into()))?;
+            Ok(Some(v8::Number::new(scope, number).into()))
         },
     )
 }

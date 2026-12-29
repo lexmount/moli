@@ -123,7 +123,7 @@ fn completed_synthetic_module_evaluation<'s>(
 ) -> Option<v8::Local<'s, v8::Promise>> {
     let resolver = v8::PromiseResolver::new(scope)?;
     let value = v8::undefined(scope);
-    resolver.resolve(scope, value.into())?;
+    moli_v8_util::js::pending::resolve(scope, resolver, value.into()).ok()?;
     Some(resolver.get_promise(scope))
 }
 
@@ -575,6 +575,15 @@ impl ModuleOwnerState {
 
     pub(crate) fn native_module_entry_url(&self, entry_id: ModuleEntryId) -> Url {
         self.document_modulator.entry_url(entry_id)
+    }
+
+    pub(crate) fn fail_interrupted_module_evaluation(
+        &mut self,
+        entry_id: ModuleEntryId,
+        error: ModuleLoadError,
+    ) {
+        self.document_modulator
+            .fail_interrupted_evaluation(entry_id, error);
     }
 
     pub(crate) fn native_module_entry_key(&self, entry_id: ModuleEntryId) -> ModuleMapKey {

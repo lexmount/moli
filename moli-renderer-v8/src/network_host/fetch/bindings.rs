@@ -285,7 +285,7 @@ fn window_fetch_callback_in_relevant_realm<'s>(
                 },
                 response,
             );
-            resolver.resolve(scope, response_obj.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, response_obj.into());
             rv.set(promise.into());
             return;
         }
@@ -295,7 +295,7 @@ fn window_fetch_callback_in_relevant_realm<'s>(
             let exception = v8_string(scope, &message)
                 .map(|message| v8::Exception::type_error(scope, message))
                 .unwrap_or_else(|| v8::undefined(scope).into());
-            resolver.reject(scope, exception);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
             rv.set(promise.into());
             return;
         }
@@ -362,8 +362,9 @@ fn install_window_fetch_abort_listener<'s>(
         return;
     };
     let options = abort_listener_options(scope);
-    let _ = add_event_listener.call(
+    let _ = moli_v8_util::js::pending::call(
         scope,
+        add_event_listener,
         signal.into(),
         &[
             v8str(scope, "abort").into(),

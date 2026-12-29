@@ -141,7 +141,7 @@ fn clone_element_attributes<'s>(
     let Ok(get_attribute_names) = v8::Local::<v8::Function>::try_from(get_attribute_names) else {
         return;
     };
-    let Some(names) = call_script_visible_function(
+    let Ok(names) = call_script_visible_function(
         scope,
         get_attribute_names,
         node.into(),
@@ -172,14 +172,14 @@ fn clone_element_attributes<'s>(
         let Some(name_string) = name.to_string(scope) else {
             continue;
         };
-        let Some(value) = call_script_visible_function(
+        let Ok(value) = call_script_visible_function(
             scope,
             get_attribute,
             node.into(),
             &[name],
             "detached clone getAttribute fallback",
         ) else {
-            continue;
+            return;
         };
         if value.is_null_or_undefined() {
             continue;
@@ -1031,7 +1031,8 @@ pub(in crate::native_bridge::document) fn clone_js_node_like_into_document_objec
                     v8_string(scope, &system_id)?.into(),
                 ],
                 "detached clone createDocumentType fallback",
-            )?;
+            )
+            .ok()?;
             v8::Local::<v8::Object>::try_from(cloned).ok()
         }
         11 => {

@@ -169,7 +169,7 @@ fn event_counts_for_each_callback<'s>(
             key.into(),
             args.this(),
         )
-        .is_none()
+        .is_err()
         {
             return;
         }

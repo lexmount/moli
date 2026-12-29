@@ -206,9 +206,10 @@ pub fn build_trusted_type_object<'s>(
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
     let value = moli_v8_util::v8_string_from_utf16_units(scope, value)?;
     let object = if kind == TrustedTypeKind::Script {
-        get_private_value(scope, global, TRUSTED_SCRIPT_CODE_LIKE_CONSTRUCTOR_SLOT)
-            .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?
-            .new_instance(scope, &[])?
+        let constructor =
+            get_private_value(scope, global, TRUSTED_SCRIPT_CODE_LIKE_CONSTRUCTOR_SLOT)
+                .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
+        moli_v8_util::js::pending::construct(scope, constructor, &[]).ok()?
     } else {
         moli_webapi_declare::web_api_object(scope)
     };

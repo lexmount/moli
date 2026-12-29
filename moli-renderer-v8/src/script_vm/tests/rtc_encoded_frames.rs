@@ -200,7 +200,7 @@ fn rtc_encoded_frame_cross_isolate_clone_respects_worker_exposure_and_private_in
             );
         } else {
             assert!(
-                value.is_none(),
+                value.is_err(),
                 "frames are not exposed in shared/service workers"
             );
             let error = scope.exception().unwrap().to_object(scope).unwrap();

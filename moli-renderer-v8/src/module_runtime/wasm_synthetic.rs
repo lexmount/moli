@@ -303,8 +303,13 @@ fn evaluate_wasm_dependency_module<'s>(
     perform_microtasks: impl FnOnce(&mut v8::PinScope<'s, '_>) -> Option<()>,
     messages: WasmDependencyModuleMessages,
 ) -> Option<()> {
-    let value = crate::script_execution::evaluate_module(scope, module)
-        .or_else(|| preserve_current_v8_module_exception(scope))?;
+    let value = match crate::script_execution::evaluate_module(scope, module) {
+        Ok(value) => value,
+        Err(moli_v8_util::js::JsFailure::Terminated) => return None,
+        Err(moli_v8_util::js::JsFailure::Exception(())) => {
+            return preserve_current_v8_module_exception(scope).map(|_| ());
+        }
+    };
     perform_microtasks(scope)?;
     finish_wasm_dependency_module_evaluation(
         scope,
@@ -376,7 +381,7 @@ pub(crate) fn throw_wasm_link_error<'s>(
         ORIGINAL_WEBASSEMBLY_LINK_ERROR_CONSTRUCTOR_SLOT,
     )
     .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-    .and_then(|ctor| ctor.new_instance(scope, &[message.into()]))
+    .and_then(|ctor| moli_v8_util::js::pending::construct(scope, ctor, &[message.into()]).ok())
     .map(v8::Local::<v8::Value>::from)
     .unwrap_or_else(|| v8::Exception::type_error(scope, message));
     scope.throw_exception(exception);
@@ -428,7 +433,7 @@ fn wasm_global_value<'s>(
         throw_type_error(scope, "WebAssembly.Global value getter is not available.");
         return None;
     };
-    getter.call(scope, global_value, &[])
+    moli_v8_util::js::pending::call(scope, getter, global_value, &[]).ok()
 }
 
 fn construct_webassembly_instance<'s>(
@@ -442,7 +447,7 @@ fn construct_webassembly_instance<'s>(
         ORIGINAL_WEBASSEMBLY_INSTANCE_CONSTRUCTOR_SLOT,
     )
     .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-    ctor.new_instance(scope, &[wasm_module.into(), imports.into()])
+    moli_v8_util::js::pending::construct(scope, ctor, &[wasm_module.into(), imports.into()]).ok()
 }
 
 fn webassembly_static_value<'s>(

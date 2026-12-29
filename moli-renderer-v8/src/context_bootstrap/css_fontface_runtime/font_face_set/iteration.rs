@@ -87,7 +87,7 @@ pub(in crate::context_bootstrap) fn font_face_set_for_each_callback<'s>(
                 face,
                 instance.target(),
             )
-            .is_none()
+            .is_err()
             {
                 return;
             }

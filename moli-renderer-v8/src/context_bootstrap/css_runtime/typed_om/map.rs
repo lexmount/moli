@@ -331,7 +331,7 @@ fn style_property_map_for_each_callback<'s>(
             property.into(),
             instance.target(),
         )
-        .is_none()
+        .is_err()
         {
             return;
         }

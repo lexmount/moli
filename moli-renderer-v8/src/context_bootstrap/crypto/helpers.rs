@@ -52,7 +52,7 @@ pub(super) fn set_rejected_promise(
     };
     let promise = resolver.get_promise(scope);
     let exception = crypto_error_value(scope, name).unwrap_or_else(|| v8::undefined(scope).into());
-    let _ = resolver.reject(scope, exception);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
     rv.set(promise.into());
 }
 
@@ -117,7 +117,7 @@ impl<'s> PendingCryptoPromise<'s> {
         scope: &mut v8::PinScope<'s, '_>,
         value: v8::Local<'s, v8::Value>,
     ) {
-        let _ = self.resolver.resolve(scope, value);
+        let _ = moli_v8_util::js::pending::resolve(scope, self.resolver, value);
     }
 
     pub(super) fn resolver(&self) -> v8::Local<'s, v8::PromiseResolver> {
@@ -127,7 +127,7 @@ impl<'s> PendingCryptoPromise<'s> {
     pub(super) fn reject(&self, scope: &mut v8::PinScope<'s, '_>, name: &str) {
         let exception =
             crypto_error_value(scope, name).unwrap_or_else(|| v8::undefined(scope).into());
-        let _ = self.resolver.reject(scope, exception);
+        let _ = moli_v8_util::js::pending::reject(scope, self.resolver, exception);
     }
 
     pub(super) fn reject_webcrypto(

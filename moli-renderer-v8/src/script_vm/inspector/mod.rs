@@ -45,6 +45,7 @@ pub(crate) use self::v8_backend::dispatch_inspector_main_owner_wake;
 pub(in crate::script_vm) use self::v8_backend::finish_page_close_termination;
 pub(crate) use self::v8_backend::{
     RendererInspectorIsolateBackendHandle, dispatch_inspector_io_owner_wake,
+    page_close_termination_active,
 };
 use crate::devtools::target::RendererDevToolsTargetHandle;
 #[cfg(all(test, feature = "devtools"))]

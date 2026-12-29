@@ -198,7 +198,7 @@ fn eval(
 
     let source = v8::String::new(scope, code)?;
     let script = v8::Script::compile(scope, source, None)?;
-    let result = crate::script_execution::execute_compiled_script(scope, script)?;
+    let result = crate::script_execution::execute_compiled_script(scope, script).ok()?;
     Some(result.to_rust_string_lossy(scope))
 }
 

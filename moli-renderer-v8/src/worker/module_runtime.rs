@@ -1151,10 +1151,10 @@ fn evaluate_worker_module<'s>(
         moli_v8_util::with_microtasks_policy(scope, v8::MicrotasksPolicy::Scoped, |scope| {
             crate::script_execution::evaluate_module(scope, module)
         });
-    if will_checkpoint && !scope.is_execution_terminating() {
+    if will_checkpoint && !moli_v8_util::js::is_stopping(scope) {
         crate::context_bootstrap::run_end_of_microtask_checkpoint_tasks(scope);
     }
-    value
+    value.ok()
 }
 
 fn resolve_worker_dynamic_module_import(
@@ -1217,7 +1217,7 @@ fn resolve_worker_dynamic_module_import(
         );
         return;
     };
-    let _ = resolver.resolve(scope, resolved_value);
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, resolved_value);
 }
 
 fn reject_worker_dynamic_module_import(
@@ -1241,7 +1241,7 @@ fn reject_worker_dynamic_module_import(
             })
             .unwrap_or_else(|| v8::undefined(scope).into()),
     };
-    let _ = resolver.reject(scope, rejection);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, rejection);
 }
 
 // Allow parallel cache hits, but yield to the worker queue periodically so
@@ -1756,10 +1756,9 @@ fn attach_worker_module_evaluation_reactions<'s>(
                 WorkerParentErrorEventKind::Event,
             ))
         })?;
-    promise
-        .then2(scope, on_fulfilled, on_rejected)
+    moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected)
         .map(|_| ())
-        .ok_or_else(|| {
+        .map_err(|_| {
             Box::new(worker_bootstrap_error(
                 scope,
                 "worker module",
@@ -2207,7 +2206,8 @@ fn finish_worker_module_evaluation_reaction(
     data: v8::Local<'_, v8::Value>,
     result: Result<(), v8::Local<'_, v8::Value>>,
 ) {
-    if scope.is_execution_terminating() || super::global_scope::worker_termination_requested(scope)
+    if moli_v8_util::js::is_stopping(scope)
+        || super::global_scope::worker_termination_requested(scope)
     {
         return;
     }
@@ -2404,7 +2404,7 @@ fn ensure_worker_dependency_module_namespace_ready<'s>(
         },
         &mut dependency_modules_for,
         |scope| {
-            scope.perform_microtask_checkpoint();
+            moli_v8_util::js::pending::checkpoint(scope).ok()?;
             crate::context_bootstrap::run_end_of_microtask_checkpoint_tasks(scope);
             Some(())
         },
@@ -2603,7 +2603,7 @@ fn reject_worker_dynamic_import_resolver(
     let exception = v8::String::new(scope, message)
         .map(|message| v8::Exception::type_error(scope, message))
         .unwrap_or_else(|| v8::undefined(scope).into());
-    let _ = resolver.reject(scope, exception);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2654,7 +2654,7 @@ fn reject_audio_worklet_dynamic_import<'s>(
     let exception = v8::String::new(scope, "import() is disallowed on WorkletGlobalScope.")
         .map(|message| v8::Exception::type_error(scope, message))
         .unwrap_or_else(|| v8::undefined(scope).into());
-    let _ = resolver.reject(scope, exception);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
     Some(promise)
 }
 
@@ -2667,7 +2667,7 @@ fn reject_unsupported_worker_dynamic_import_phase<'s>(
     let exception = v8::String::new(scope, message)
         .map(|message| v8::Exception::syntax_error(scope, message))
         .unwrap_or_else(|| v8::undefined(scope).into());
-    let _ = resolver.reject(scope, exception);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
     Some(promise)
 }
 

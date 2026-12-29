@@ -1,6 +1,7 @@
 use crate::callbacks::invoke_synchronous_webidl_callback_function;
 use crate::interfaces as web_api_interfaces;
 use anyhow::{Result, anyhow};
+use moli_v8_util::js::{self, JsFailure};
 use moli_v8_util::{
     get_private_object, get_private_value, materialize_hidden_function_template_prototype,
     set_private_value, throw_type_error, v8str,
@@ -330,10 +331,10 @@ pub fn install_webidl_collection_iterator_intrinsics<'s>(
 
     let values = native_collection_intrinsic(scope, NATIVE_SET_VALUES_INTRINSIC_SLOT)
         .ok_or_else(|| anyhow!("missing captured intrinsic Set.prototype.values"))?;
-    let iterator = values
-        .call(scope, set.into(), &[])
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        .ok_or_else(|| anyhow!("failed to create intrinsic Set iterator"))?;
+    let iterator = js::pending::call(scope, values, set.into(), &[])
+        .map_err(|_| anyhow!("failed to create intrinsic Set iterator"))?;
+    let iterator = v8::Local::<v8::Object>::try_from(iterator)
+        .map_err(|_| anyhow!("intrinsic Set iterator must be an object"))?;
     let iterator_prototype = iterator
         .get_prototype(scope)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
@@ -398,15 +399,19 @@ pub fn new_setlike_webidl_iterator<'s>(
     set: v8::Local<'s, v8::Set>,
     kind: SetlikeWebIdlIteratorKind,
     method: SetlikeWebIdlIteratorMethod,
-) -> Option<v8::Local<'s, v8::Object>> {
+) -> js::PendingResult<v8::Local<'s, v8::Object>> {
     let (native_iterator, next) = new_native_set_iterator(scope, set, method)?;
     let iterator = moli_webapi_declare::web_api_object(scope);
     NativeCollectionWebIdlIteratorDeclaration::new(native_iterator, next)
         .bind_into(scope, iterator)
-        .ok()?;
-    web_api_interfaces::initialize(scope, iterator, kind.interface()).ok()?;
-    let prototype = setlike_webidl_iterator_prototype(scope, kind)?;
-    (iterator.set_prototype(scope, prototype.into()) == Some(true)).then_some(iterator)
+        .map_err(|_| JsFailure::Exception(()))?;
+    web_api_interfaces::initialize(scope, iterator, kind.interface())
+        .map_err(|_| JsFailure::Exception(()))?;
+    let prototype =
+        setlike_webidl_iterator_prototype(scope, kind).ok_or(JsFailure::Exception(()))?;
+    (iterator.set_prototype(scope, prototype.into()) == Some(true))
+        .then_some(iterator)
+        .ok_or(JsFailure::Exception(()))
 }
 
 pub fn call_setlike_webidl_for_each<'s>(
@@ -416,8 +421,9 @@ pub fn call_setlike_webidl_for_each<'s>(
     callback: v8::Local<'s, v8::Value>,
     this_arg: v8::Local<'s, v8::Value>,
     operation: &'static str,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let callback = prepare_webidl_collection_for_each_callback(scope, callback, operation)?;
+) -> js::PendingResult<v8::Local<'s, v8::Value>> {
+    let callback = prepare_webidl_collection_for_each_callback(scope, callback, operation)
+        .ok_or(JsFailure::Exception(()))?;
     // A captured intrinsic Set iterator has the same live backing-list
     // behavior as Set.prototype.forEach without manufacturing a second
     // JavaScript callback to forward into the page callback.
@@ -432,7 +438,7 @@ pub fn call_setlike_webidl_for_each<'s>(
             scope, &callback, this_arg, value, value, owner,
         )?;
     }
-    Some(v8::undefined(scope).into())
+    Ok(v8::undefined(scope).into())
 }
 
 pub fn new_maplike_webidl_iterator<'s>(
@@ -468,18 +474,23 @@ pub fn call_maplike_webidl_for_each<'s>(
     callback: v8::Local<'s, v8::Value>,
     this_arg: v8::Local<'s, v8::Value>,
     operation: &'static str,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let callback = prepare_webidl_collection_for_each_callback(scope, callback, operation)?;
+) -> js::PendingResult<v8::Local<'s, v8::Value>> {
+    let callback = prepare_webidl_collection_for_each_callback(scope, callback, operation)
+        .ok_or(JsFailure::Exception(()))?;
     // CSSFontFeatureValuesMap currently defines its iteration residence as
     // this surface-owned snapshot. Callback migration must not silently turn
     // that separate collection policy into a live iterator.
     let entries = map.as_array(scope);
     for index in 0..map.size().min(u32::MAX as usize) as u32 {
-        let key = entries.get_index(scope, index.saturating_mul(2))?;
-        let value = entries.get_index(scope, index.saturating_mul(2).saturating_add(1))?;
+        let key = entries
+            .get_index(scope, index.saturating_mul(2))
+            .ok_or(JsFailure::Exception(()))?;
+        let value = entries
+            .get_index(scope, index.saturating_mul(2).saturating_add(1))
+            .ok_or(JsFailure::Exception(()))?;
         invoke_webidl_collection_for_each_callback(scope, &callback, this_arg, value, key, owner)?;
     }
-    Some(v8::undefined(scope).into())
+    Ok(v8::undefined(scope).into())
 }
 
 pub fn prepare_webidl_collection_for_each_callback<'s>(
@@ -511,27 +522,29 @@ pub fn invoke_webidl_collection_for_each_callback<'s>(
     value: v8::Local<'s, v8::Value>,
     key: v8::Local<'s, v8::Value>,
     owner: v8::Local<'s, v8::Object>,
-) -> Option<()> {
+) -> js::PendingResult<()> {
     let _ = invoke_synchronous_webidl_callback_function(
         scope,
         callback,
         this_arg,
         &[value, key, owner.into()],
     )?;
-    Some(())
+    Ok(())
 }
 
 fn new_native_set_iterator<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     set: v8::Local<'s, v8::Set>,
     method: SetlikeWebIdlIteratorMethod,
-) -> Option<(v8::Local<'s, v8::Object>, v8::Local<'s, v8::Function>)> {
-    let intrinsic = native_collection_intrinsic(scope, method.intrinsic_slot())?;
-    let iterator = intrinsic
-        .call(scope, set.into(), &[])
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
-    let next = native_collection_intrinsic(scope, NATIVE_SET_ITERATOR_NEXT_INTRINSIC_SLOT)?;
-    Some((iterator, next))
+) -> js::PendingResult<(v8::Local<'s, v8::Object>, v8::Local<'s, v8::Function>)> {
+    let intrinsic = native_collection_intrinsic(scope, method.intrinsic_slot())
+        .ok_or(JsFailure::Exception(()))?;
+    let value = js::pending::call(scope, intrinsic, set.into(), &[])?;
+    let iterator =
+        v8::Local::<v8::Object>::try_from(value).map_err(|_| JsFailure::Exception(()))?;
+    let next = native_collection_intrinsic(scope, NATIVE_SET_ITERATOR_NEXT_INTRINSIC_SLOT)
+        .ok_or(JsFailure::Exception(()))?;
+    Ok((iterator, next))
 }
 
 enum NativeCollectionIteratorStep<'s> {
@@ -543,18 +556,14 @@ fn advance_native_collection_iterator<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     iterator: v8::Local<'s, v8::Object>,
     next: v8::Local<'s, v8::Function>,
-) -> Option<NativeCollectionIteratorStep<'s>> {
-    let result = next
-        .call(scope, iterator.into(), &[])
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
-    if result
-        .get(scope, v8str(scope, "done").into())
-        .is_some_and(|value| value.boolean_value(scope))
-    {
-        return Some(NativeCollectionIteratorStep::Done);
+) -> js::PendingResult<NativeCollectionIteratorStep<'s>> {
+    let value = js::pending::call(scope, next, iterator.into(), &[])?;
+    let result = v8::Local::<v8::Object>::try_from(value).map_err(|_| JsFailure::Exception(()))?;
+    let done = js::pending::get(scope, result, v8str(scope, "done").into())?;
+    if done.boolean_value(scope) {
+        return Ok(NativeCollectionIteratorStep::Done);
     }
-    result
-        .get(scope, v8str(scope, "value").into())
+    js::pending::get(scope, result, v8str(scope, "value").into())
         .map(NativeCollectionIteratorStep::Value)
 }
 
@@ -660,7 +669,7 @@ fn native_collection_webidl_iterator_next_callback<'s>(
         throw_type_error(scope, "WebIDL collection iterator state is unavailable.");
         return;
     };
-    if let Some(result) = next.call(scope, iterator.into(), &[]) {
+    if let Ok(result) = moli_v8_util::js::pending::call(scope, next, iterator.into(), &[]) {
         rv.set(result);
     }
 }

@@ -10,7 +10,7 @@ const MAX_RESULT_ROWS = 2_000;
 const MAX_DETAIL_ROWS = 10;
 const MAX_MATRIX_ROWS = 5_000;
 const WEBMAINBENCH_CASES = 545;
-const WEBMAINBENCH_STATUSES = ['success', 'expected_failure', 'failure', 'panic', 'crash', 'timeout', 'empty_output'];
+const WEBMAINBENCH_STATUSES = ['success', 'expected_failure', 'expected_empty_output', 'failure', 'panic', 'crash', 'timeout', 'empty_output'];
 const MIB = 1024 * 1024;
 
 function isObject(value) {
@@ -661,18 +661,18 @@ function loadWebMainBench(root) {
     throw new Error('invalid WebMainBench artifact');
   }
   const counts = Object.fromEntries(WEBMAINBENCH_STATUSES.map((status) => [status, summary.counts[status] ?? 0]));
-  if (sum(Object.values(counts)) !== summary.completed || counts.expected_failure > 1) {
+  if (sum(Object.values(counts)) !== summary.completed || counts.expected_failure > 1 || counts.expected_empty_output > 1) {
     throw new Error('inconsistent WebMainBench counts');
   }
-  return { ...summary, counts };
+  const unexpected = summary.completed - counts.success - counts.expected_failure - counts.expected_empty_output;
+  return { ...summary, counts, unexpected };
 }
 
 function webMainBenchOverview(section) {
   if (!section.available) {
     return { status: '⚪', signal: 'artifact unavailable or invalid' };
   }
-  const { completed, counts, passed, issues } = section.data;
-  const unexpected = completed - counts.success - counts.expected_failure;
+  const { completed, unexpected, passed, issues } = section.data;
   const ok = passed && completed === WEBMAINBENCH_CASES && unexpected === 0 && issues.length === 0;
   return {
     status: ok ? '✅' : '❌',
@@ -687,12 +687,11 @@ function renderWebMainBench(section, runLink) {
     lines.push('Artifact unavailable or invalid. See the source CI run for infrastructure details.', '', '</details>');
     return lines;
   }
-  const { completed, counts, issues } = section.data;
-  const unexpected = completed - counts.success - counts.expected_failure;
+  const { completed, counts, unexpected, issues } = section.data;
   lines.push(
-    '| Completed | Successful | Expected DNS failure | Unexpected failures | Panics | Crashes | Timeouts | Empty output |',
-    '| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
-    `| ${formatInteger(completed)}/${WEBMAINBENCH_CASES} | ${formatInteger(counts.success)} | ${formatInteger(counts.expected_failure)} | ${formatInteger(unexpected)} | ${formatInteger(counts.panic)} | ${formatInteger(counts.crash)} | ${formatInteger(counts.timeout)} | ${formatInteger(counts.empty_output)} |`,
+    '| Completed | Successful | Expected DNS failure | Expected empty output | Unexpected failures | Panics | Crashes | Timeouts | Unexpected empty output |',
+    '| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+    `| ${formatInteger(completed)}/${WEBMAINBENCH_CASES} | ${formatInteger(counts.success)} | ${formatInteger(counts.expected_failure)} | ${formatInteger(counts.expected_empty_output)} | ${formatInteger(unexpected)} | ${formatInteger(counts.panic)} | ${formatInteger(counts.crash)} | ${formatInteger(counts.timeout)} | ${formatInteger(counts.empty_output)} |`,
     '',
     'Frozen HTML · Linux · `--wait done` · 45 seconds per page · no retries. Content quality is evaluated separately.'
   );

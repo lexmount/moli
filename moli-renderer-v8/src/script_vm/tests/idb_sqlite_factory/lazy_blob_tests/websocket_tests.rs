@@ -163,3 +163,41 @@ async fn sqlite_source_blob_can_be_sent_by_a_worker_after_the_web_database_close
     );
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn websocket_stream_setup_failure_rejects_both_promises_and_closes_transport() {
+    let manager = manager(None);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = page(&manager, &loader);
+    let (url, server) =
+        moli_websocket::test_support::spawn_text_binary_echo_websocket_server().await;
+    page.eval(&format!(
+        r#"
+        globalThis.stream = new WebSocketStream({url:?});
+        globalThis.statuses = ['pending','pending'];
+        const sentinel = {{}};
+        stream.opened.then(() => statuses[0]='opened', e => statuses[0]=e===sentinel);
+        stream.closed.then(() => statuses[1]='closed', e => statuses[1]=e===sentinel);
+        Object.prototype.start = () => {{ statuses.push('inherited start'); }};
+        const savedController = AbortController;
+        globalThis.AbortController = class {{ constructor() {{
+            delete Object.prototype.start;
+            globalThis.AbortController = savedController;
+            throw sentinel;
+        }} }};
+    "#
+    ))
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut page,
+        &loader,
+        "statuses.join()",
+        "true,true",
+        "setup failure",
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(3), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
