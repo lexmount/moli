@@ -134,7 +134,7 @@ pub(super) fn settle_navigation_finished_resolved_immediately<'s>(
         .unwrap_or_else(|| scope.get_current_context());
     let value = entry_wrappers::value_in_realm(scope, value, context);
     let receiver = v8::undefined(scope).into();
-    let _ = resolve.call(scope, receiver, &[value]);
+    let _ = moli_v8_util::js::pending::call(scope, resolve, receiver, &[value]);
 }
 
 pub(super) fn settle_navigation_finished_resolved_after_reactions<'s>(
@@ -151,7 +151,7 @@ pub(super) fn settle_navigation_finished_rejected<'s>(
     error: v8::Local<'s, v8::Value>,
 ) {
     let receiver = v8::undefined(scope).into();
-    let _ = reject.call(scope, receiver, &[error]);
+    let _ = moli_v8_util::js::pending::call(scope, reject, receiver, &[error]);
 }
 
 pub(super) fn settle_navigation_finished_rejected_after_reactions<'s>(
@@ -341,5 +341,5 @@ fn navigation_finished_reject_callback<'s>(
     let error = get_private_value(scope, data, NAVIGATION_FINISH_VALUE_SLOT)
         .unwrap_or_else(|| v8::undefined(scope).into());
     let receiver = v8::undefined(scope).into();
-    let _ = reject.call(scope, receiver, &[error]);
+    let _ = moli_v8_util::js::pending::call(scope, reject, receiver, &[error]);
 }

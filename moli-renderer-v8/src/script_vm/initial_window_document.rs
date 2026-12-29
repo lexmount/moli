@@ -86,10 +86,11 @@ impl ScriptVm {
                 {
                     dom_host.set_document_fallback_base_url_for_handle(document_handle, Some(base));
                 }
-                let origin = inherited
-                    .as_ref()
-                    .map(|environment| environment.origin.clone())
-                    .unwrap_or_else(|| moli_url::origin_ascii_serialization(&document_url));
+                let sandbox = env.document_policy_container.sandbox;
+                let origin = sandbox.document_origin(
+                    &document_url,
+                    inherited.as_ref().map(ScriptVmInitialDocumentEnvironment::origin),
+                );
                 let base_url = dom_host
                     .document_base_url_for_handle(document_handle)
                     .unwrap_or_else(|| document_url.clone());
@@ -110,6 +111,7 @@ impl ScriptVm {
                     page_task_tx.stylesheet_task_sender(),
                     page_task_tx.main_parser_continuation_sender(),
                 );
+                runtime.set_initial_document_policy_container(env.document_policy_container.clone());
                 runtime.set_author_styles_disabled(author_styles_disabled);
                 runtime.set_bypass_content_security_policy(
                     env.document_settings.bypass_content_security_policy,
@@ -150,7 +152,7 @@ impl ScriptVm {
                             document_url.clone(),
                             base_url,
                             origin,
-                        ),
+                        ).with_sandboxed_origin(sandbox.forces_opaque_origin),
                     );
                     host.register_main_document_resource_loader(&loader);
                     vm.document_runtime

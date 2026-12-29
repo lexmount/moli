@@ -144,7 +144,7 @@ fn assert_contents_subset(markup: &str, range: &str, expected: &str) {
         const style=document.createElement('style');
         style.textContent='[data-generated]::before {{content:"A"}} input,textarea,select,button {{font-family:ContentsFace}}';
         document.head.append(style);
-        const container=document.createElement('span');
+        const container=document.createElement('div');
         container.style.cssText='font-family:ContentsFace;text-transform:capitalize';
         container.innerHTML={markup};document.body.append(container);
     "#)).unwrap();
@@ -159,6 +159,19 @@ fn assert_contents_subset(markup: &str, range: &str, expected: &str) {
     );
     assert_eq!(vm.eval("globalThis.ready===true").unwrap(), "true");
     assert_eq!(vm.layout_pass_observability_for_test().1, 0);
+}
+
+#[test]
+fn automatic_fonts_keep_float_text_separate_from_surrounding_spaces() {
+    for (markup, expected) in [
+        ("<i style='display:inline-block'>x</i> b", "loaded"),
+        ("<i style='float:left'>x</i> b", "unloaded"),
+        ("a <i style='float:right'>x</i>", "unloaded"),
+        ("a <i style='float:right'>x</i> b", "loaded"),
+        ("<i style='float:left'>a b</i>", "loaded"),
+    ] {
+        assert_contents_subset(markup, "U+0020", expected);
+    }
 }
 
 #[test]

@@ -2542,9 +2542,12 @@ async fn child_window_onload_property_navigation_queues_child_navigation() {
             .get(scope, crate::util::v8str(scope, "Event").into())
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
             .expect("Event constructor should be installed");
-        let event = event_ctor
-            .new_instance(scope, &[crate::util::v8str(scope, "load").into()])
-            .expect("load Event should construct");
+        let event = moli_v8_util::js::pending::construct(
+            scope,
+            event_ctor,
+            &[crate::util::v8str(scope, "load").into()],
+        )
+        .expect("load Event should construct");
         unsafe { &mut *runtime_ptr }.dispatch_child_window_event(
             scope,
             child_handle,

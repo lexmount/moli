@@ -295,6 +295,9 @@ fn evaluate_worker_script(
         let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
         let mut scope = try_catch.init();
         let Some(script) = v8::Script::compile(&scope, source, Some(&origin)) else {
+            if moli_v8_util::js::propagate_termination(&mut scope) {
+                return Err(WorkerImportScriptError::Terminated);
+            }
             if muted_errors {
                 return Err(WorkerImportScriptError::network(format!(
                     "Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '{script_url}' failed to load."
@@ -315,8 +318,11 @@ fn evaluate_worker_script(
                 });
             return Err(error);
         };
-        let _ = crate::script_execution::execute_compiled_script(&mut scope, script);
-        if scope.has_caught() {
+        let result = crate::script_execution::execute_compiled_script(&mut scope, script);
+        if moli_v8_util::js::propagate_termination(&mut scope) {
+            return Err(WorkerImportScriptError::Terminated);
+        }
+        if result.is_err() || scope.has_caught() {
             if muted_errors {
                 return Err(WorkerImportScriptError::network(format!(
                     "Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '{script_url}' failed to load."
@@ -337,7 +343,8 @@ fn evaluate_worker_script(
                 });
             return Err(error);
         }
-        scope.perform_microtask_checkpoint();
+        moli_v8_util::js::pending::checkpoint(&mut scope)
+            .map_err(|_| WorkerImportScriptError::Terminated)?;
         crate::context_bootstrap::run_end_of_microtask_checkpoint_tasks(&mut scope);
         Ok(())
     })();
@@ -354,6 +361,7 @@ pub(in crate::worker) const WORKER_EXCEPTION_LINE_SLOT: &str = "__moliWorkerExce
 pub(in crate::worker) const WORKER_EXCEPTION_COLUMN_SLOT: &str = "__moliWorkerExceptionColumn";
 
 enum WorkerImportScriptError {
+    Terminated,
     DomException { name: &'static str, message: String },
     Exception(v8::Global<v8::Value>),
 }
@@ -383,6 +391,7 @@ impl WorkerImportScriptError {
 
     fn throw(self, scope: &mut v8::PinScope<'_, '_>) {
         match self {
+            Self::Terminated => {}
             Self::DomException { name, message } => {
                 let exception = worker_dom_exception_value(scope, &message, name);
                 scope.throw_exception(exception);

@@ -5818,3 +5818,60 @@ fn readable_stream_from_does_not_inherit_author_start_algorithms() {
     }
     assert_eq!(vm.eval("internalSourceResult").unwrap(), "[7,false,true,0]");
 }
+
+#[test]
+fn identity_transform_preserves_chunk_identity_without_serialization_or_stalled_writes() {
+    let mut vm = stream_test_vm();
+    vm.eval(r#"
+        globalThis.result = "pending";
+        (async () => {
+            const stream = new TransformStream();
+            const writer = stream.writable.getWriter();
+            const reader = stream.readable.getReader();
+            for (const chunk of [() => 1, { get value() { throw new Error('unexpected getter'); } }, {}, 7]) {
+                const write = writer.write(chunk);
+                const read = await reader.read();
+                if (read.done || read.value !== chunk) throw new Error("lost chunk identity");
+                await write;
+            }
+            await writer.close();
+            result = (await reader.read()).done ? "ok" : "not closed";
+        })().catch(e => result = String(e));
+    "#).unwrap();
+    assert_eq!(vm.eval("result").unwrap(), "ok");
+}
+
+#[test]
+fn writable_stream_private_queues_and_abort_records_ignore_inherited_setters() {
+    let mut vm = stream_test_vm();
+    vm.eval(
+        r#"
+        globalThis.result = "pending";
+        (async () => {
+            let hits = 0, calls = "";
+            const install = () => Object.defineProperty(Array.prototype, "1", {
+                configurable: true, set() { ++hits; }
+            });
+            for (const before of [true, false]) {
+                try {
+                    if (before) install();
+                    const writer = new WritableStream({
+                        write(chunk) { calls += chunk; },
+                        abort(reason) { if (!before) install(); calls += reason; }
+                    }).getWriter();
+                    const first = writer.write("a");
+                    const second = writer.write("b");
+                    await first;
+                    await second;
+                    await writer.abort("!");
+                } finally {
+                    delete Array.prototype[1];
+                }
+            }
+            result = calls + ":" + hits;
+        })().catch(e => result = String(e));
+    "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("result").unwrap(), "ab!ab!:0");
+}

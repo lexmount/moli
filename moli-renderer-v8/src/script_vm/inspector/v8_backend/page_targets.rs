@@ -135,15 +135,15 @@ impl RendererInspectorIsolateBackendHandle {
             RendererInspectorSessionExecutorRouteId::new(allocate_session_executor_route_id());
         #[cfg(feature = "devtools")]
         let main = RendererInspectorMainIngress::new(route_id, pause_bridge.pause_loop_wake());
-        let io = RendererInspectorIoIngress::new_for_page(
+        let io = RendererInspectorIoIngress::new(
             pause_bridge.pause_loop_wake(),
-            (
+            Some((
                 isolate.thread_safe_handle(),
                 dispatch_inspector_interrupt,
                 route_id,
-            ),
+            )),
         );
-        let target = RendererDevToolsTargetHandle::new(
+        let target = RendererDevToolsTargetHandle::new_for_page(
             pause_bridge,
             #[cfg(feature = "devtools")]
             main,

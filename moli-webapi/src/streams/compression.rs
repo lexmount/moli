@@ -37,19 +37,10 @@ pub(in crate::streams) fn compression_stream_constructor_callback<'s, const DECO
     };
     let transformer = v8::Object::new(scope);
     let _ = transformer.set_prototype(scope, v8::null(scope).into());
+    if install_compression_algorithms(scope, transformer).is_err() {
+        return;
+    }
     state::initialize(scope, transformer, codec::Codec::new(format, DECOMPRESS));
-    let transform = v8::Function::builder(transform_callback)
-        .build(scope)
-        .expect("native compression transform callback must allocate");
-    let flush = v8::Function::builder(flush_callback)
-        .build(scope)
-        .expect("native compression flush callback must allocate");
-    let cancel = v8::Function::builder(cancel_callback)
-        .build(scope)
-        .expect("native compression cancel callback must allocate");
-    set_static_property(scope, transformer, "transform", transform.into());
-    set_static_property(scope, transformer, "flush", flush.into());
-    set_static_property(scope, transformer, "cancel", cancel.into());
     // The public wrapper is not itself a transferable TransformStream.
     let transform_stream = moli_webapi_declare::web_api_object(scope);
     initialize_transform_stream_object(
@@ -71,6 +62,31 @@ pub(in crate::streams) fn compression_stream_constructor_callback<'s, const DECO
     web_api_interfaces::initialize(scope, args.this(), interface)
         .expect("compression stream identity should initialize");
     rv.set(args.this().into());
+}
+
+fn install_compression_algorithms<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    transformer: v8::Local<'s, v8::Object>,
+) -> js::PendingResult<()> {
+    let transform = adapter::build_required_stream_callback(
+        scope,
+        v8::Function::builder(transform_callback),
+        "compression transform",
+    )?;
+    let flush = adapter::build_required_stream_callback(
+        scope,
+        v8::Function::builder(flush_callback),
+        "compression flush",
+    )?;
+    let cancel = adapter::build_required_stream_callback(
+        scope,
+        v8::Function::builder(cancel_callback),
+        "compression cancel",
+    )?;
+    set_static_property(scope, transformer, "transform", transform.into());
+    set_static_property(scope, transformer, "flush", flush.into());
+    set_static_property(scope, transformer, "cancel", cancel.into());
+    Ok(())
 }
 
 fn transform_callback<'s>(
@@ -142,10 +158,19 @@ fn process<'s>(
     let readable = stream_slot_object(scope, controller, STREAM_CONTROLLER_STREAM_SLOT)
         .expect("transform controller must own a readable stream");
     for chunk in chunks {
-        let value =
-            new_uint8_array_from_bytes(scope, chunk).expect("compression output must allocate");
-        if let Err(error) = enqueue_chunk(scope, readable, value.into()) {
+        let Ok(value) = super::adapter::require_internal_stream_value(
+            scope,
+            "output allocation",
+            "compression",
+            |scope| new_uint8_array_from_bytes(scope, chunk),
+        ) else {
+            return;
+        };
+        if let Err(failure) = enqueue_chunk(scope, readable, value.into()) {
             state.borrow_mut().take();
+            let moli_v8_util::js::JsFailure::Exception(error) = failure else {
+                return;
+            };
             match error {
                 EnqueueChunkError::ClosedOrErrored => {
                     throw_type_error(scope, "Compression stream is closed or errored")

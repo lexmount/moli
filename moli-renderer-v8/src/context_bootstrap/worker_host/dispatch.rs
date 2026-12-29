@@ -1,5 +1,3 @@
-use std::pin::pin;
-
 use crate::context_bootstrap::{
     dispatch_simple_event_target_event, simple_object_event_listeners_snapshot,
 };
@@ -90,14 +88,13 @@ fn dispatch_onmessage<'s>(
     worker: v8::Local<'s, v8::Object>,
     payload: &V8StructuredClonePayload,
 ) {
-    let try_catch = pin!(v8::TryCatch::new(scope));
-    let mut scope = try_catch.init();
-    if let Some((data, ports)) =
-        crate::context_bootstrap::structured_deserialize_value_for_message_event(
-            &mut scope, payload,
-        )
-    {
-        dispatch_worker_message_event(&mut scope, worker, "message", data, ports);
+    let Ok(result) =
+        crate::context_bootstrap::structured_deserialize_value_for_message_event(scope, payload)
+    else {
+        return;
+    };
+    if let Some((data, ports)) = result {
+        dispatch_worker_message_event(scope, worker, "message", data, ports);
         return;
     }
 
@@ -106,12 +103,9 @@ fn dispatch_onmessage<'s>(
     // non-secure context. Web Messaging reports that delivery failure as
     // `messageerror`; dispatching a normal `message` with `undefined` would
     // make callers observe a successful but corrupted delivery.
-    if scope.has_caught() {
-        scope.reset();
-    }
-    let data = v8::null(&scope).into();
-    let ports = v8::Array::new(&scope, 0);
-    dispatch_worker_message_event(&mut scope, worker, "messageerror", data, ports);
+    let data = v8::null(scope).into();
+    let ports = v8::Array::new(scope, 0);
+    dispatch_worker_message_event(scope, worker, "messageerror", data, ports);
 }
 
 fn dispatch_worker_message_event<'s>(
@@ -173,7 +167,9 @@ pub(crate) fn dispatch_worker_error_event_with_kind<'s>(
 
 fn worker_error_microtask_checkpoint(scope: &mut v8::PinScope<'_, '_>) {
     // Blink observes cancellation after microtasks queued by error listeners.
-    crate::script_execution::perform_animation_microtask_checkpoint(scope);
+    if crate::script_execution::perform_animation_microtask_checkpoint(scope).is_err() {
+        return;
+    }
     crate::context_bootstrap::run_end_of_microtask_checkpoint_tasks(scope);
 }
 

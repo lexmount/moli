@@ -74,6 +74,7 @@ async fn assert_document_retains_window_identity_after_close(replacement: bool) 
         let mut vm = ScriptVmDefaultWorldBootstrap::from_dom_host_with_resource_completion_sender_browser_context_runtime_and_document_isolate(
             document,
             &Default::default(),
+            &Default::default(),
             task_sender,
             tasks.parser_boundary_sender(),
             RendererResourceCompletionSender::direct_completion_only(),

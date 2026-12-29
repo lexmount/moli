@@ -495,10 +495,10 @@ async fn media_source_object_url_uses_the_executing_window_during_child_resource
             URL.revokeObjectURL(mediaUrl);
             "#,
         );
-        let result = v8::Script::compile(scope, source, None)
-            .and_then(|script| crate::script_execution::execute_compiled_script(scope, script));
+        let script = v8::Script::compile(scope, source, None).unwrap();
+        let result = crate::script_execution::execute_compiled_script(scope, script);
         crate::native_bridge::restore_active_child_window_scope(scope, previous);
-        assert!(result.is_some(), "creating and attaching the object URL");
+        assert!(result.is_ok(), "creating and attaching the object URL");
         Ok(())
     })
     .unwrap();

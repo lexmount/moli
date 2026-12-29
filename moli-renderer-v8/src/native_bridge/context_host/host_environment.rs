@@ -498,8 +498,7 @@ impl PageScriptHost {
         &mut self,
         loader: &DocumentResourceLoader,
     ) {
-        let mut loader = loader.clone();
-        self.bind_document_object_url_access(&mut loader, OwnerDispatchScope::Top);
+        let loader = loader.clone();
         // Initial Window reuse installs a new Document authority in an
         // existing host. Its target policy must replace the retired binding;
         // a transport-only replacement instead retains the same policy.
@@ -515,13 +514,16 @@ impl PageScriptHost {
             None,
         );
         self.document_resource_loaders.register(owner, loader);
+        // The origin of the Window is that of its registered loader.
+        self.refresh_main_document_object_url_access();
         let runtime = unsafe { &mut *self.document_runtime };
         runtime.bind_document_resource_loader(self.document_resource_loaders.clone(), owner);
         runtime.invalidate_document_cookie_cache();
     }
 
     /// Navigation can finalize the sandbox after creating the initial loader.
-    /// Only future requests should use the final Document's storage key.
+    /// Only future requests should use the final Document's storage key and
+    /// opaque origin.
     pub(crate) fn refresh_main_document_object_url_access(&mut self) {
         let Some(mut loader) = self.current_main_document_resource_loader() else {
             return;
@@ -844,11 +846,10 @@ impl PageScriptHost {
             .expect("document.open() requires its exact source resource authority");
         let document_url = self.document_url().clone();
         let base_url = self.document_base_url_for_handle(self.document_handle());
-        let context = crate::network::context::DocumentFetchContext::new(
+        let context = current.fetch_context().for_document_open(
             crate::native_bridge::WindowDocumentOwner::Frame(transition.current_owner()),
-            document_url.clone(),
+            document_url,
             base_url,
-            moli_url::origin_ascii_serialization(&document_url),
         );
         self.replace_document_resource_loader_for_document_open(
             retired_owner,

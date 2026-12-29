@@ -115,7 +115,7 @@ impl<'s> Consumer<'s> {
             .data(self.0.into())
             .build(scope)
             .expect("body sink error callback");
-        if acknowledgement.then2(scope, resume, reject).is_none() {
+        if moli_v8_util::js::pending::then2(scope, acknowledgement, resume, reject).is_err() {
             let error = v8::Exception::type_error(
                 scope,
                 v8str(scope, "Could not await the response body consumer"),
@@ -430,7 +430,7 @@ fn materialize_callback<'s>(
     }
     if !consumer.flag(scope, SUCCEEDED) {
         let error = consumer.value(scope, REASON);
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         if sink_id.is_some() {
             let stream = consumer.stream(scope);
             // A source error has already ended the stream. Cancel a failed
@@ -438,14 +438,16 @@ fn materialize_callback<'s>(
             if readable_stream_error(scope, stream).is_none() {
                 let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
                 let scope = &mut try_catch.init();
-                if let Some(result) = cancel_readable_stream(scope, stream, error) {
+                if let Ok(result) = cancel_readable_stream(scope, stream, error) {
                     suppress_promise_unhandled_rejection(scope, result);
+                } else {
+                    moli_v8_util::js::propagate_termination(scope);
                 }
             }
         }
     } else if sink_id.is_some() {
         let value = v8::undefined(scope);
-        let _ = resolver.resolve(scope, value.into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, value.into());
     } else {
         let chunks = consumer.array(scope, CHUNKS);
         let mut bytes = Vec::new();

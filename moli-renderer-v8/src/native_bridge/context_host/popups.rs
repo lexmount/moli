@@ -3745,7 +3745,7 @@ impl PageScriptHost {
             anyhow::bail!("failed to allocate popup script wrapper source");
         };
         let Some(function) = v8::Script::compile(scope, source, None)
-            .and_then(|script| crate::script_execution::execute_compiled_script(scope, script))
+            .and_then(|script| crate::script_execution::execute_compiled_script(scope, script).ok())
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
         else {
             anyhow::bail!("v8 failed to materialize popup script wrapper");
@@ -3780,7 +3780,7 @@ impl PageScriptHost {
             ],
             "popup classic script",
         )
-        .is_some();
+        .is_ok();
         self.restore_window_message_source_scope(previous_message_source);
 
         if !self.lightweight_popup_document_owner_is_current(script_document_owner) {
@@ -3931,7 +3931,7 @@ impl PageScriptHost {
             anyhow::bail!("failed to allocate popup javascript URL wrapper");
         };
         let Some(function) = v8::Script::compile(scope, wrapper_source, None)
-            .and_then(|script| crate::script_execution::execute_compiled_script(scope, script))
+            .and_then(|script| crate::script_execution::execute_compiled_script(scope, script).ok())
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
         else {
             anyhow::bail!("v8 failed to compile popup javascript URL wrapper");
@@ -3951,7 +3951,7 @@ impl PageScriptHost {
         crate::context_bootstrap::restore_internal_javascript_url_eval(scope, eval_permit);
         self.restore_window_message_source_scope(previous_message_source);
         restore_active_lightweight_popup_scope(scope, previous_popup);
-        let Some(completion) = completion else {
+        let Ok(completion) = completion else {
             anyhow::bail!("v8 failed to execute popup javascript URL");
         };
         if completion.is_string()
@@ -5085,8 +5085,7 @@ fn popup_document_response_should_ignore_navigation(
     status: u16,
     headers: &[(String, Vec<u8>)],
 ) -> bool {
-    matches!(status, 204 | 205)
-        || moli_web_mime::response_headers_indicate_attachment_download(headers)
+    matches!(status, 204 | 205) || moli_web_mime::response_headers_indicate_raw_document(headers)
 }
 
 fn lightweight_popup_event<'s>(

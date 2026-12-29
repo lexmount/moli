@@ -70,7 +70,7 @@ pub(crate) struct ImageResponseDescriptor {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(super) decode_metadata: ImageDecodeMetadata,
-    pub(super) readable_from_request_origin: bool,
+    pub(crate) readback: CanvasReadback,
     pub(super) svg_base_url: Option<std::sync::Arc<url::Url>>,
     #[cfg(feature = "molio")]
     pub(crate) download: Option<std::sync::Arc<crate::runtime::RendererPendingDownloadResponse>>,
@@ -82,7 +82,7 @@ impl ImageResponseDescriptor {
             width: metadata.width,
             height: metadata.height,
             decode_metadata: ImageDecodeMetadata::Raster(metadata),
-            readable_from_request_origin: false,
+            readback: CanvasReadback::Tainted,
             svg_base_url: None,
             #[cfg(feature = "molio")]
             download: None,
@@ -95,7 +95,7 @@ impl ImageResponseDescriptor {
             width,
             height,
             decode_metadata: ImageDecodeMetadata::Svg(metadata),
-            readable_from_request_origin: false,
+            readback: CanvasReadback::Tainted,
             svg_base_url: None,
             #[cfg(feature = "molio")]
             download: None,
@@ -108,30 +108,72 @@ impl ImageResponseDescriptor {
         }
         self
     }
+}
 
-    pub(crate) fn with_canvas_readback(
-        mut self,
-        request_url: &url::Url,
+/// Pixel readback is independent of whether an image is drawable.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CanvasReadback {
+    Tainted,
+    SameOrigin,
+    Clean,
+}
+
+impl CanvasReadback {
+    pub(crate) fn for_fetch(
+        request: &url::Url,
         response: &crate::protocol_types::NavigationResponse,
-        readable: bool,
+        origin: &moli_url::WebOrigin,
+        response_type: crate::types::FetchResponseType,
+        web_security_disabled: bool,
     ) -> Self {
-        if request_url.scheme() == "file" {
-            self.readable_from_request_origin = readable
-                && response.final_url == *request_url
-                && response.redirect_chain.is_empty();
-            return self;
+        if response_type == crate::types::FetchResponseType::Cors {
+            return Self::Clean;
         }
-        // Canvas readback for HTTP raster images requires first-party delivery. The whole response must remain in the request's origin,
-        // including delivery through redirects or a service worker.
-        let origin = request_url.origin();
-        self.readable_from_request_origin = readable
-            && matches!(request_url.scheme(), "http" | "https")
-            && response.final_url.origin() == origin
-            && response
-                .redirect_chain
-                .iter()
-                .all(|hop| hop.from_url.origin() == origin && hop.to_url.origin() == origin);
-        self
+        if response_type.is_readable()
+            && (origin.same_origin_url(request)
+                || (request.scheme() == "file" && web_security_disabled))
+        {
+            return Self::for_direct_response(request, response);
+        }
+        Self::Tainted
+    }
+
+    // Scanned preloads also use this path, before the drawing realm is known.
+    fn for_direct_response(
+        request: &url::Url,
+        response: &crate::protocol_types::NavigationResponse,
+    ) -> Self {
+        if request.scheme() == "file"
+            && response.final_url == *request
+            && response.redirect_chain.is_empty()
+        {
+            return Self::Clean;
+        }
+        let urls = moli_fetch::FetchUrlList::new(&response.final_url, &response.redirect_chain);
+        if matches!(request.scheme(), "http" | "https")
+            && !urls.has_cross_origin_url(&moli_url::WebOrigin::from_url(request))
+        {
+            Self::SameOrigin
+        } else {
+            Self::Tainted
+        }
+    }
+
+    fn allows(self, request: &str, origin: &moli_url::WebOrigin) -> bool {
+        match self {
+            Self::Clean => true,
+            Self::Tainted => false,
+            Self::SameOrigin => url::Url::parse(request).is_ok_and(|url| {
+                // Only the local loader can admit a blob, after checking its
+                // creator's storage key and opaque origin identity.
+                if url.scheme() == "blob" {
+                    moli_url::WebOrigin::from_url(&url).ascii_serialization()
+                        == origin.ascii_serialization()
+                } else {
+                    origin.same_origin_url(&url)
+                }
+            }),
+        }
     }
 }
 

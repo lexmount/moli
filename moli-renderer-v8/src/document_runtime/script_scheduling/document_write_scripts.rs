@@ -6,10 +6,7 @@ use crate::host::{
 use crate::planning::ScriptSource;
 use crate::script_vm::perform_window_microtask_checkpoint;
 use crate::types::ScriptKind;
-use crate::v8_execution_watchdog::{
-    SCRIPT_TURN_WATCHDOG_TIMEOUT, V8ExecutionWatchdog, V8ExecutionWatchdogKind,
-    V8ExecutionWatchdogOutcome,
-};
+use crate::v8_execution_watchdog::V8ExecutionWatchdog;
 use crate::{context_bootstrap, native_bridge};
 use tracing::debug;
 
@@ -189,16 +186,13 @@ impl DocumentRuntime {
                 }
             }
         }
-        let watchdog = V8ExecutionWatchdog::arm(
-            V8ExecutionWatchdogKind::ScriptTurn,
-            scope.thread_safe_handle(),
-            SCRIPT_TURN_WATCHDOG_TIMEOUT,
-        );
-        perform_document_write_microtask_checkpoints(scope);
-        if watchdog.disarm() == V8ExecutionWatchdogOutcome::TimedOut {
+        if let Err(timeout) = V8ExecutionWatchdog::with_script_budget(
+            scope,
+            perform_document_write_microtask_checkpoints,
+        ) {
             tracing::warn!(
                 host_script_handle,
-                timeout = ?SCRIPT_TURN_WATCHDOG_TIMEOUT,
+                ?timeout,
                 "document.write script microtask checkpoint exceeded its deadline and was terminated"
             );
         }

@@ -549,9 +549,13 @@ pub(in crate::worker) fn make_rejected_promise<'s>(
     let resolver = v8::PromiseResolver::new(scope).expect("worker fetch resolver");
     let promise = resolver.get_promise(scope);
     if let Some(message) = v8_string(scope, message) {
-        resolver.reject(scope, v8::Exception::type_error(scope, message));
+        let _ = moli_v8_util::js::pending::reject(
+            scope,
+            resolver,
+            v8::Exception::type_error(scope, message),
+        );
     } else {
-        resolver.reject(scope, v8::undefined(scope).into());
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
     }
     promise
 }
@@ -562,7 +566,7 @@ pub(in crate::worker) fn make_rejected_promise_with_value<'s>(
 ) -> v8::Local<'s, v8::Promise> {
     let resolver = v8::PromiseResolver::new(scope).expect("worker fetch resolver");
     let promise = resolver.get_promise(scope);
-    let _ = resolver.reject(scope, reason);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
     promise
 }
 
@@ -1065,7 +1069,7 @@ pub(in crate::worker) fn reject_worker_fetches_for_signal<'s>(
             );
         }
         let resolver = v8::Local::new(scope, &pending.resolver);
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
     }
 }
 
@@ -1129,7 +1133,7 @@ pub(in crate::worker) fn start_worker_streaming_fetch(
         started.capture,
     );
     let resolver = v8::Local::new(scope, &resolver);
-    let _ = resolver.resolve(scope, response.into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, response.into());
 }
 
 pub(in crate::worker) fn finish_worker_streaming_fetch(
@@ -1197,7 +1201,11 @@ pub(in crate::worker) fn drain_worker_fetch_completion_result(
                 let face = v8::Local::new(scope, face);
                 crate::context_bootstrap::finish_font_face_url_load(scope, face, bytes);
                 // Font bytes stay native; author ArrayBuffer.then is never read.
-                let _ = resolver.resolve(scope, v8::undefined(scope).into());
+                let _ = moli_v8_util::js::pending::resolve(
+                    scope,
+                    resolver,
+                    v8::undefined(scope).into(),
+                );
                 return;
             }
             let response_obj =
@@ -1208,7 +1216,7 @@ pub(in crate::worker) fn drain_worker_fetch_completion_result(
                     response.body,
                     &response.metadata,
                 );
-            let _ = resolver.resolve(scope, response_obj.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, response_obj.into());
         }
         Err(message) => {
             crate::context_bootstrap::record_resource_performance_entry(
@@ -1216,9 +1224,14 @@ pub(in crate::worker) fn drain_worker_fetch_completion_result(
                 pending.resource_timing.failed(&pending.request_url),
             );
             if let Some(message) = v8_string(scope, &message) {
-                let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+                let _ = moli_v8_util::js::pending::reject(
+                    scope,
+                    resolver,
+                    v8::Exception::type_error(scope, message),
+                );
             } else {
-                let _ = resolver.reject(scope, v8::undefined(scope).into());
+                let _ =
+                    moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
             }
         }
     }

@@ -357,7 +357,7 @@ pub(in crate::runtime) fn has_ready_page_networking_task_on_bound_owner_local_st
 /// only selects the exact source to inspect. No task is dequeued here.
 pub(in crate::runtime) fn pending_phase_one_admission_after_restore_on_bound_owner_local_store(
     token: RendererPageToken,
-) -> PhaseOneResidenceAdmission {
+) -> Option<PhaseOneResidenceAdmission> {
     with_bound_render_runtime_owner_local_store_session(|session| {
         session
             .store
@@ -394,10 +394,39 @@ pub(in crate::runtime) fn renderer_output_fence_for_tail_on_bound_owner_local_st
 pub(in crate::runtime) fn restore_entry_after_command_on_bound_owner_local_store(
     token: RendererPageToken,
     entry: LivePageEntry,
-) {
+) -> PageRestore {
     with_bound_render_runtime_owner_local_store_session(|mut session| {
-        session.restore_entry_after_command(token, entry);
-    });
+        session.restore_entry_after_command(token, entry)
+    })
+}
+
+impl RestoredPage {
+    pub(in crate::runtime) fn phase_one_admission(
+        self,
+        wake_token: RendererPageToken,
+    ) -> Option<PhaseOneResidenceAdmission> {
+        debug_assert_eq!(self.0, wake_token);
+        pending_phase_one_admission_after_restore_on_bound_owner_local_store(self.0)
+    }
+}
+
+pub(in crate::runtime) fn page_accepts_continuations_on_bound_owner_local_store(
+    token: RendererPageToken,
+) -> bool {
+    with_bound_render_runtime_owner_local_store_session(|session| {
+        session
+            .store
+            .page_hosts
+            .get(&token.local_host_id)
+            .and_then(|host| host.pages.get(&token.page_id))
+            .is_some_and(|slot| {
+                !slot.turn_scheduler.is_retiring()
+                    && !slot
+                        .script_environment_pin
+                        .environment
+                        .page_close_requested()
+            })
+    })
 }
 
 pub(in crate::runtime) fn restore_retiring_entry_after_command_on_bound_owner_local_store(

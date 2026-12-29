@@ -86,7 +86,6 @@ use self::state::{ParseTimeDriverState, ParseTimeOwner, PendingParsingBlockingWa
 pub use self::streaming::ExternalRawDocumentBodyStream;
 pub(super) use self::streaming::{
     StreamingHtmlPageCreationResult, StreamingNavigationPageCreationResult,
-    response_headers_indicate_download,
 };
 pub(super) use self::streaming_residence::PendingStreamingPhaseOneContinuation;
 pub(super) use self::wait::{PhaseOneResidenceAdmission, PhaseOneRestoreRequirement};

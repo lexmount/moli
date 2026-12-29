@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 pub type WebIdlCallbackResult<'s> =
-    Result<Option<v8::Local<'s, v8::Value>>, v8::Local<'s, v8::Value>>;
+    moli_v8_util::js::JsResult<'s, Option<v8::Local<'s, v8::Value>>>;
 pub type WebIdlCallbackInvocation<'s> = for<'i> fn(
     &mut v8::PinScope<'s, 'i>,
     v8::Local<'s, v8::Function>,
@@ -38,7 +38,6 @@ pub struct RealmRuntime {
         &mut v8::PinScope<'s, 'i>,
         v8::Local<'s, v8::Value>,
     ) -> Option<v8::Local<'s, v8::Value>>,
-    pub owner_terminating: fn(&mut v8::PinScope<'_, '_>) -> bool,
     pub trace_callback: for<'s, 'i> fn(
         &mut v8::PinScope<'s, 'i>,
         moli_webidl::WebIdlCallbackFunction,

@@ -138,9 +138,7 @@ fn key_path_and_multientry_termination_reaches_the_execution_boundary() {
                     scope.is_execution_terminating(),
                     "mode {mode} lost termination"
                 );
-                assert!(
-                    crate::script_execution::execute_compiled_script(scope, boundary).is_none()
-                );
+                assert!(crate::script_execution::execute_compiled_script(scope, boundary).is_err());
             }
             assert!(
                 scope.has_terminated(),

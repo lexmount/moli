@@ -72,7 +72,7 @@ pub(super) fn reject<'s>(
     } else {
         crate::context_bootstrap::new_dom_exception_value(scope, message, name)
     };
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }
 
 impl Reply {
@@ -144,7 +144,7 @@ impl Reply {
                 if let Some(error) = new(scope, "GPUPipelineError")
                     && errors::init_pipeline_error(scope, error, &message, reason).is_some()
                 {
-                    let _ = resolver.reject(scope, error.into());
+                    let _ = moli_v8_util::js::pending::reject(scope, resolver, error.into());
                     return;
                 }
                 None
@@ -161,7 +161,7 @@ impl Reply {
             }
         };
         if let Some(value) = result {
-            let _ = resolver.resolve(scope, value);
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
         } else {
             reject(scope, resolver, "OperationError", "WebGPU operation failed");
         }

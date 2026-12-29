@@ -605,7 +605,7 @@ fn fail<'s>(
     id: IndexedDbTaskId,
     error: IndexedDbError,
 ) {
-    if scope.is_execution_terminating() {
+    if moli_v8_util::js::is_stopping(scope) {
         if let Some(connection) = &payload.borrow().connection {
             let _ = connection.retire();
         }
@@ -690,7 +690,7 @@ fn materialize<'s>(
     })();
     if result.is_err() {
         let _ = cleanup_connection.retire();
-        if scope.is_execution_terminating() {
+        if moli_v8_util::js::is_stopping(scope) {
             return result;
         }
         close_indexed_db_database_connection(scope, database);

@@ -560,6 +560,32 @@ fn cross_realm_receiver_validation_uses_the_callee_error_and_promise_realm() {
 }
 
 #[test]
+fn stopped_owner_blocks_native_members_before_receiver_checks_or_conversion() {
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let scope = pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    install(scope);
+    run_script(scope, "globalThis.sample = new NativeSample()");
+    moli_v8_util::js::install_termination_check(context, |_| true);
+    // Use raw script entry to model an already-running caller in V8.
+    let source = v8str(
+        scope,
+        r#"
+        let converted = false;
+        const result = sample.load({ toString() { converted = true; return 'x' } });
+        !converted && result === undefined && sample.method() === undefined
+    "#,
+    );
+    let script = v8::Script::compile(scope, source, None).unwrap();
+    assert!(script.run(scope).unwrap().is_true());
+    moli_v8_util::js::install_termination_check(context, |_| false);
+    assert!(run_script(scope, "sample.method() === 7").is_true());
+}
+
+#[test]
 fn promise_callbacks_do_not_convert_execution_termination_into_rejection() {
     fn terminate(
         scope: &mut v8::PinScope<'_, '_>,

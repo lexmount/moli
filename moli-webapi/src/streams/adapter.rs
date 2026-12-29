@@ -39,6 +39,13 @@ const WRITABLE_STREAM_ALGORITHM_SINK_ABORT_INDEX: u32 = 2;
 const WRITABLE_STREAM_ALGORITHM_TRANSFORM_INDEX: u32 = 3;
 const WRITABLE_STREAM_ALGORITHM_TRANSFORM_FLUSH_INDEX: u32 = 4;
 const WRITABLE_STREAM_ALGORITHM_TRANSFORM_CANCEL_INDEX: u32 = 5;
+// Pending writes are appended to an initially empty private array.
+fn new_pending_write_queue<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Array> {
+    let queue = v8::Array::new(scope, 0);
+    moli_v8_util::set_null_prototype(scope, queue.into());
+    queue
+}
+
 mod callbacks;
 mod construction;
 mod pipe;
@@ -159,12 +166,9 @@ pub(in crate::streams) use tee::{
     TeeStartError, tee_readable_stream, tee_readable_stream_with_cloned_branch,
 };
 pub use utils::require_internal_stream_value;
-pub use utils::{
-    StreamOwnerPublication, build_required_stream_callback,
-    publish_required_stream_promise_reactions,
-};
+pub use utils::{build_required_stream_callback, publish_required_stream_promise_reactions};
 pub(in crate::streams) use utils::{
-    call_function_result, call_named_method, call_named_method_result, iter_result,
+    call_named_method_result, iter_result, require_stream_operation_promise,
 };
 pub use utils::{new_pending_read_promise, resolve_pending_promise};
 pub(in crate::streams::adapter) use utils::{

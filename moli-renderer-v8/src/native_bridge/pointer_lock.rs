@@ -214,7 +214,7 @@ fn reject_pointer_lock_promise(
 ) {
     let (name, message) = failure.exception();
     let error = dom_exception_value(scope, message, name);
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }
 
 fn dom_handle_from_value(value: v8::Local<'_, v8::Value>) -> Option<DomHandle> {

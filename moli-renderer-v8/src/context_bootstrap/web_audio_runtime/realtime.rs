@@ -68,11 +68,11 @@ fn change_state<'s>(
     };
     rv.set(resolver.get_promise(scope).into());
     if realtime::set_running(scope, context, running) {
-        let _ = resolver.resolve(scope, v8::undefined(scope).into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
     } else {
         let error =
             new_dom_exception_value(scope, "The AudioContext is closed.", "InvalidStateError");
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
     }
 }
 
@@ -117,7 +117,7 @@ fn decode_audio_data<'s>(
             "The audio data could not be detached.",
             "DataCloneError",
         );
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         return;
     }
     if !backing.is_empty()
@@ -177,7 +177,11 @@ impl Reply {
     ) {
         let (key, value) = match self {
             Self::Source(notification) => {
-                let _ = resolver.resolve(scope, v8::undefined(scope).into());
+                let _ = moli_v8_util::js::pending::resolve(
+                    scope,
+                    resolver,
+                    v8::undefined(scope).into(),
+                );
                 if let Some(notification) = notification
                     && let Some(source) = web_audio_object_slot(scope, resolver.into(), SOURCE)
                     && realtime::finish(scope, source, notification)
@@ -191,13 +195,13 @@ impl Reply {
             }
             Self::Decoded(Some(decoded)) => {
                 let value = buffer::decoded(scope, decoded).into();
-                let _ = resolver.resolve(scope, value);
+                let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
                 (SUCCESS, value)
             }
             Self::Decoded(None) => {
                 let error =
                     new_dom_exception_value(scope, "Could not decode audio data.", "EncodingError");
-                let _ = resolver.reject(scope, error);
+                let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
                 (FAILURE, error)
             }
         };
