@@ -363,6 +363,15 @@ pub struct LayoutListData {
     pub value: Option<i32>,
 }
 
+/// The smallest field that a `time` or `datetime-local` input shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LayoutTimePrecision {
+    #[default]
+    Minute,
+    Second,
+    Millisecond,
+}
+
 /// Typed state needed for deterministic, resource-independent form-control
 /// sizing and placeholder rendering.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -373,6 +382,7 @@ pub struct LayoutFormControlData {
     pub columns: u16,
     pub rows: u16,
     pub maximum_option_characters: u16,
+    pub time_precision: LayoutTimePrecision,
     pub checked: bool,
     pub disabled: bool,
     pub multiple: bool,
@@ -387,6 +397,7 @@ impl Default for LayoutFormControlData {
             columns: 20,
             rows: 2,
             maximum_option_characters: 0,
+            time_precision: LayoutTimePrecision::default(),
             checked: false,
             disabled: false,
             multiple: false,

@@ -3,10 +3,13 @@
 
 use std::borrow::Cow;
 
+use moli_dom::forms::{
+    InputType, MS_PER_MINUTE, MS_PER_SECOND, input_step, parse_input_numeric_value,
+};
 use moli_layout::{
     ChildBoxPolicy, LayoutDisplay, LayoutElementCategory, LayoutFormControlData,
     LayoutFormControlKind, LayoutInputControlKind, LayoutListData, LayoutListRole, LayoutNamespace,
-    LayoutReplacedKind, LayoutTableRole, html_display_contents_is_none,
+    LayoutReplacedKind, LayoutTableRole, LayoutTimePrecision, html_display_contents_is_none,
 };
 
 use crate::{
@@ -153,10 +156,39 @@ pub(crate) fn form_control_data(
         size: optional_positive_u16_attribute(element, "size", 1, 65_535),
         columns: optional_positive_u16_attribute(element, "cols", 1, 65_535).unwrap_or(20),
         rows: optional_positive_u16_attribute(element, "rows", 1, 65_535).unwrap_or(2),
+        time_precision: time_precision(element),
         checked: element.checked(),
         disabled: element.attribute("disabled").is_some(),
         multiple: element.attribute("multiple").is_some(),
         ..LayoutFormControlData::default()
+    }
+}
+
+/// A time input shows the seconds or milliseconds that its value, its minimum or
+/// its step needs, like Blink's `ShouldHaveSecondField`.
+pub(crate) fn time_precision(element: &Element) -> LayoutTimePrecision {
+    let input_type = element.input_type();
+    if !matches!(input_type, InputType::Time | InputType::DatetimeLocal) {
+        return LayoutTimePrecision::Minute;
+    }
+
+    let input = element.input_step_state();
+    let milliseconds = [
+        parse_input_numeric_value(input_type, input.value),
+        input
+            .min
+            .and_then(|min| parse_input_numeric_value(input_type, min)),
+        // Blink rounds the step to whole milliseconds, but never to zero.
+        input_step(input_type, input.step).map(|step| step.round().max(1.0)),
+    ];
+    let has_remainder = |unit: f64| milliseconds.iter().flatten().any(|time| time % unit != 0.0);
+
+    if has_remainder(MS_PER_SECOND) {
+        LayoutTimePrecision::Millisecond
+    } else if has_remainder(MS_PER_MINUTE) {
+        LayoutTimePrecision::Second
+    } else {
+        LayoutTimePrecision::Minute
     }
 }
 

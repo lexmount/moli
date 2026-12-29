@@ -10,8 +10,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::{
     LayoutAnonymousReason, LayoutAnonymousStyleContext, LayoutBoxKind, LayoutElementCategory,
     LayoutElementSemantics, LayoutError, LayoutFormControlKind, LayoutInputControlKind,
-    LayoutStyleResolver, LayoutTextSelection, LayoutWorld, ResolvedLayoutStyle, TextTransform,
-    TextTransformState, replaced::ReplacedContext,
+    LayoutStyleResolver, LayoutTextSelection, LayoutTimePrecision, LayoutWorld,
+    ResolvedLayoutStyle, TextTransform, TextTransformState, replaced::ReplacedContext,
 };
 
 pub(crate) fn prepare_form_controls<N, R>(
@@ -44,6 +44,7 @@ where
             kind,
             data.map_or("", |data| &data.value),
             data.map_or("", |data| &data.placeholder),
+            data.map(|data| data.time_precision).unwrap_or_default(),
             item.style.text_transform(),
             item.text_selection,
             Some(&mut offsets),
@@ -112,10 +113,18 @@ pub fn form_control_text(
     kind: LayoutFormControlKind,
     value: &str,
     placeholder_text: &str,
+    time_precision: LayoutTimePrecision,
     text_transform: TextTransform,
 ) -> (String, bool) {
-    let (text, placeholder, _) =
-        form_control_text_with_selection(kind, value, placeholder_text, text_transform, None, None);
+    let (text, placeholder, _) = form_control_text_with_selection(
+        kind,
+        value,
+        placeholder_text,
+        time_precision,
+        text_transform,
+        None,
+        None,
+    );
     (text, placeholder)
 }
 
@@ -123,6 +132,7 @@ fn form_control_text_with_selection(
     kind: LayoutFormControlKind,
     value: &str,
     placeholder_text: &str,
+    time_precision: LayoutTimePrecision,
     text_transform: TextTransform,
     selection: Option<LayoutTextSelection>,
     password_offsets: Option<&mut PasswordOffsetMap>,
@@ -186,9 +196,11 @@ fn form_control_text_with_selection(
             | LayoutInputControlKind::Radio
             | LayoutInputControlKind::Range => String::new(),
             LayoutInputControlKind::Date => temporal_text::date_text(value),
-            LayoutInputControlKind::DateTimeLocal => temporal_text::date_time_text(value),
+            LayoutInputControlKind::DateTimeLocal => {
+                temporal_text::date_time_text(value, time_precision)
+            }
             LayoutInputControlKind::Month => temporal_text::month_text(value),
-            LayoutInputControlKind::Time => temporal_text::time_text(value),
+            LayoutInputControlKind::Time => temporal_text::time_text(value, time_precision),
             LayoutInputControlKind::Week => temporal_text::week_text(value),
             LayoutInputControlKind::Email
             | LayoutInputControlKind::Number

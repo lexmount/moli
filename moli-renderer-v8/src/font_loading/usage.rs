@@ -25,7 +25,7 @@ use crate::{
     document_runtime::DomHandle,
     dom_presentation::{
         element_child_box_policy, flat_children, layout_element_classification, listbox_item_label,
-        select_control_data, suppresses_noscript_box,
+        select_control_data, suppresses_noscript_box, time_precision,
     },
     native_bridge::{
         PageScriptHost,
@@ -183,6 +183,7 @@ pub(crate) fn collect_font_uses(
                     LayoutFormControlKind::Select,
                     &data.value,
                     &data.placeholder,
+                    data.time_precision,
                     TextTransform::None,
                 );
                 collector.text(&style, &text);
@@ -213,6 +214,7 @@ pub(crate) fn collect_font_uses(
                 kind,
                 &text_control_value(host, node),
                 element.attribute("placeholder").unwrap_or(""),
+                time_precision(element),
                 TextTransform::from(style.clone_text_transform().case()),
             );
             let text_style = if is_placeholder {

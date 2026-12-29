@@ -9,6 +9,7 @@ mod subgrid;
 mod svg_contents;
 #[cfg(feature = "devtools")]
 mod svg_queries;
+mod temporal_inputs;
 mod text_fields;
 mod viewport_reuse;
 

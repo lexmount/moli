@@ -1,0 +1,71 @@
+use super::*;
+use crate::native_bridge::LayoutPublicationRequest;
+use moli_layout::{LayoutFlushReason, PaintFragment, PaintViewport};
+use std::sync::Arc;
+
+/// The text of every painted control, in document order.
+fn painted_texts(vm: &mut ScriptVm) -> Vec<Arc<str>> {
+    let snapshot = vm
+        .paint_layout_snapshot(
+            PaintViewport::new(800, 600, 1.0),
+            // Only a print pass keeps the text of the painted glyphs.
+            LayoutFlushReason::Print,
+            LayoutPublicationRequest::Transient,
+        )
+        .unwrap()
+        .unwrap();
+    let mut texts = snapshot
+        .fragments
+        .iter()
+        .filter_map(|fragment| match fragment {
+            PaintFragment::GlyphRun(run) => run.text.as_ref().map(|text| text.text.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    // All glyph runs of one control share its text.
+    texts.dedup_by(|a, b| Arc::ptr_eq(a, b));
+    texts
+}
+
+#[test]
+fn time_inputs_show_the_seconds_that_value_minimum_or_step_need() {
+    let cases = [
+        ("type=time", "--:-- --"),
+        ("type=time step=60", "--:-- --"),
+        ("type=time step=any", "--:-- --"),
+        ("type=time step=1", "--:--:-- --"),
+        ("type=time step=90", "--:--:-- --"),
+        ("type=time step=0.001", "--:--:--.--- --"),
+        ("type=time step=0.0001", "--:--:--.--- --"),
+        ("type=time min=09:00", "--:-- --"),
+        ("type=time min=09:00:30", "--:--:-- --"),
+        ("type=time min=09:00:00.5", "--:--:--.--- --"),
+        ("type=time max=09:00:30", "--:-- --"),
+        ("type=time value=13:30:00", "01:30 PM"),
+        ("type=time value=13:30:07", "01:30:07 PM"),
+        ("type=time value=13:30:00.5", "01:30:00.500 PM"),
+        ("type=time value=13:30 step=1", "01:30:00 PM"),
+        ("type=time value=13:30 step=0.001", "01:30:00.000 PM"),
+        ("type=datetime-local step=1", "mm/dd/yyyy, --:--:-- --"),
+        (
+            "type=datetime-local value=1969-12-25T13:30 min=1969-01-01T00:00:30",
+            "12/25/1969, 01:30:00 PM",
+        ),
+        (
+            "type=datetime-local value=2026-12-25T13:30 step=0.5",
+            "12/25/2026, 01:30:00.000 PM",
+        ),
+    ];
+    let markup = cases
+        .iter()
+        .map(|(attributes, _)| format!("<input {attributes} style='display:block'>"))
+        .collect::<String>();
+    let mut vm = realtime_vm(&format!("<!doctype html>{markup}"));
+
+    let texts = painted_texts(&mut vm);
+
+    assert_eq!(texts.len(), cases.len(), "{texts:?}");
+    for ((attributes, expected), text) in cases.iter().zip(&texts) {
+        assert_eq!(&**text, *expected, "{attributes}");
+    }
+}

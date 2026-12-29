@@ -114,10 +114,10 @@ pub use source::{
     LayoutImageContent, LayoutImageFallback, LayoutImageResource, LayoutInputControlKind,
     LayoutListData, LayoutListRole, LayoutListboxScope, LayoutNamespace, LayoutPseudo,
     LayoutReplacedKind, LayoutSource, LayoutSourceKind, LayoutSourceUpdate, LayoutSourceUpdates,
-    LayoutStyleResolver, LayoutTableData, LayoutTableRole, LayoutTextSelection, ReplacedMetrics,
-    ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle, SvgDomMetrics, SvgIdLookup,
-    SvgLayoutLookup, SvgLayoutResult, SvgLayoutUpdate, SvgReferenceDependencies,
-    html_display_contents_is_none,
+    LayoutStyleResolver, LayoutTableData, LayoutTableRole, LayoutTextSelection,
+    LayoutTimePrecision, ReplacedMetrics, ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle,
+    SvgDomMetrics, SvgIdLookup, SvgLayoutLookup, SvgLayoutResult, SvgLayoutUpdate,
+    SvgReferenceDependencies, html_display_contents_is_none,
 };
 pub use style::{
     LayoutDisplay, LayoutInlineAlignment, LayoutListMarkerPosition, LayoutListMarkerType,
