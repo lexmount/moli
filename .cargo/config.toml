@@ -10,13 +10,10 @@
 rustflags = ["-Clinker-plugin-lto"]
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))']
+# Use rustc's LLD on every host. Cross builds can override the driver per target.
+linker = "scripts/link-linux.sh"
 # Reuse the ThinLTO backends across test binaries and incremental links.
 rustflags = ["-Clink-arg=-Wl,--thinlto-cache-dir=target/thinlto-cache"]
-
-# Native ARM toolchains default to GNU ld, which cannot consume our LLVM
-# bitcode or the ThinLTO cache flag. The ARMv7 cross build sets its own driver.
-[target.'cfg(all(target_os = "linux", target_env = "gnu", any(target_arch = "aarch64", target_arch = "arm")))']
-linker = "scripts/link-linux.sh"
 
 [target.'cfg(target_env = "msvc")']
 linker = "rust-lld"
