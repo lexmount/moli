@@ -60,6 +60,13 @@ impl<'tree, N: Copy + Debug + Eq + Hash> LayoutSourceView<'tree, N> {
     }
 
     pub fn principal_box(&self) -> Option<(&'tree FrozenLayoutTree<N>, &'tree FrozenLayoutBox<N>)> {
+        let id = self.tree.local_principal_box_for_source(self.source)?.id;
+        Some((self.tree, self.tree.boxes.get(id.index())?))
+    }
+
+    pub(super) fn local_principal_box(
+        &self,
+    ) -> Option<(&'tree FrozenLayoutTree<N>, &'tree FrozenLayoutBox<N>)> {
         Some((
             self.tree,
             self.tree.local_principal_box_for_source(self.source)?,

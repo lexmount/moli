@@ -99,6 +99,7 @@ where
             if (extent.is_scroll_container || box_id == self.root_box)
                 && let Some(container_source) = self
                     .boxes
+                    .local()
                     .get(box_id.index())
                     .and_then(|layout_box| layout_box.geometry_source)
                 && seen.insert(container_source)
@@ -126,7 +127,7 @@ where
     }
 
     fn scroll_target_rects_for_box(&self, box_id: LayoutOutputBoxId) -> Vec<LayoutQuad> {
-        let Some(geometry) = self.box_geometry(box_id) else {
+        let Some(geometry) = self.local_geometry(box_id) else {
             return Vec::new();
         };
         let rects = geometry
@@ -171,7 +172,7 @@ where
         let mut target_rects = tree.client_rects_for_output(&output);
         let target_box = output.principal_box;
         let target_visible = target_box
-            .and_then(|id| tree.box_geometry(id))
+            .and_then(|id| tree.local_geometry(id))
             .is_some_and(|geometry| geometry.visible);
         let root_in_tree = |tree: &Self| {
             root.and_then(|source| tree.local_principal_box_for_source(source))
@@ -245,7 +246,7 @@ where
         };
         let (root_rect, root_is_scroll_container) = match root_box {
             Some(id) => {
-                let geometry = tree.box_geometry(id)?;
+                let geometry = tree.local_geometry(id)?;
                 let extent = tree.scroll_extent(id)?;
                 let space = tree.coordinate_space(geometry.coordinate_space)?;
                 let rect = if extent.clips_overflow {
@@ -290,7 +291,7 @@ where
         root_box: Option<LayoutOutputBoxId>,
     ) {
         let root_clip = root_box
-            .and_then(|root_box| self.box_geometry(root_box))
+            .and_then(|root_box| self.local_geometry(root_box))
             .and_then(|geometry| geometry.clip_chain);
         let mut clip_ids = HashSet::new();
         let mut add_clip_chain = |mut clip: Option<LayoutClipChainId>| {
@@ -330,7 +331,7 @@ where
         }
         if fragments.is_empty()
             && let Some(target_box) = target_box
-            && let Some(geometry) = self.box_geometry(target_box)
+            && let Some(geometry) = self.local_geometry(target_box)
         {
             add_clip_chain(geometry.clip_chain);
         }
@@ -341,7 +342,7 @@ where
         start: LayoutOutputBoxId,
     ) -> impl Iterator<Item = LayoutOutputBoxId> + '_ {
         std::iter::successors(Some(start), |&id| {
-            let geometry = self.box_geometry(id)?;
+            let geometry = self.local_geometry(id)?;
             geometry.layout_parent.or(geometry.parent)
         })
     }

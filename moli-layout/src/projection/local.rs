@@ -76,7 +76,9 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         // have no controls and require only an offset check.
         ids.extend(previous.scrollbar_controls.iter().map(|c| c.owner.index()));
         for &(id, source) in &scroll.scroll_sources {
-            if id != root && scroll::offset_changed(&previous.boxes[id.index()], offset(source)) {
+            if id != root
+                && scroll::offset_changed(&previous.boxes.local()[id.index()], offset(source))
+            {
                 return None;
             }
         }
@@ -200,7 +202,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                 untransformed: shift,
             }),
         };
-        for old in &previous.boxes[prefix..] {
+        for old in &previous.boxes.local()[prefix..] {
             edit.retained_bytes -= FrozenLayoutTree::box_bytes(old);
             if old
                 .principal_source
@@ -268,7 +270,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                 }
                 continue;
             }
-            let old = &previous.boxes[i];
+            let old = &previous.boxes.local()[i];
             if b.layout_parent != old.layout_parent
                 || b.parent != old.parent
                 || b.structural_parent != old.structural_parent
@@ -289,7 +291,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         }
         let record = |i| {
             ids.binary_search(&i)
-                .map_or_else(|_| &previous.boxes[i], |j| &self.boxes[j])
+                .map_or_else(|_| &previous.boxes.local()[i], |j| &self.boxes[j])
         };
         for (&i, &old) in &scroll.sticky {
             let (_, parent_origin) = placement(i);
@@ -393,7 +395,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                 if i >= self.staging_cut {
                     return None;
                 }
-                let saved = previous.boxes[i].clip_chain?;
+                let saved = previous.boxes.local()[i].clip_chain?;
                 let node = &previous.clip_chain[saved.index()];
                 if node.kind != LayoutClipKind::CssRect(b.id)
                     || node.parent != clip
@@ -410,7 +412,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                 && !world.is_viewport_defining_body(id)
                 && item.clips_descendant_paint();
             if i < self.staging_cut {
-                let old = &previous.boxes[i];
+                let old = &previous.boxes.local()[i];
                 if old.clip_chain != clip
                     || (meta[i].content_clip != clip) != clips
                     || (id == world.root
@@ -503,7 +505,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 .zip(edit.origins)
             {
                 let i = b.id.index();
-                let old = &mut tree.boxes[i];
+                let old = &mut tree.boxes.local_mut()[i];
                 old.scroll_extent = b.scroll_extent;
                 old.coordinate_space = b.coordinate_space;
                 old.geometry.layout_origin_in_document = b.geometry.layout_origin_in_document;

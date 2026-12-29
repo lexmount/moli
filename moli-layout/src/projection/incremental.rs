@@ -142,7 +142,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             }
             models -= usize::from(f.inline_box_model.is_some());
         }
-        if previous.boxes[prefix..].iter().any(|b| {
+        if previous.boxes.local()[prefix..].iter().any(|b| {
             b.fragments.iter().any(|&id| {
                 previous
                     .fragment(id)
@@ -233,7 +233,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                             .layout_origins
                             .get(i)
                             .is_some_and(|&origin| origin != patch.geometry.origins[slot]);
-                    Changes::between(&previous.boxes[i], b, moved)
+                    Changes::between(&previous.boxes.local()[i], b, moved)
                 })
                 .collect();
         }
@@ -460,7 +460,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             {
                 return None;
             }
-            let old = &previous.boxes[slot].fragments;
+            let old = &previous.boxes.local()[slot].fragments;
             if old.iter().any(|&f| {
                 previous
                     .fragment(f)
@@ -711,9 +711,9 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
             .saturating_add(tree.clip_chain.capacity() * size_of::<LayoutClipNode>())
             .saturating_add(tree.image_sources.capacity() * size_of::<N>())
             .saturating_add_signed(growth(
-                &tree.boxes,
+                tree.boxes.local(),
                 self.patch.boxes - changed,
-                &suffix.boxes,
+                suffix.boxes.local(),
             ))
             .saturating_add(tree.split_inline_allocations())
             .saturating_add(scroll.estimated_bytes())
@@ -801,7 +801,7 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
         tree.image_sources = std::mem::take(&mut previous.image_sources);
         tree.split_inline_boxes = std::mem::take(&mut previous.split_inline_boxes);
         for mut b in tree.boxes.drain(..count) {
-            let old = &mut previous.boxes[b.id.index()];
+            let old = &mut previous.boxes.local_mut()[b.id.index()];
             b.geometry.fragments = patch
                 .registrations
                 .remove(&b.id.index())
@@ -809,7 +809,11 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
             b.svg_layout = old.svg_layout;
             *old = b;
         }
-        replace_tail(&mut previous.boxes, patch.boxes, &mut tree.boxes);
+        replace_tail(
+            previous.boxes.local_mut(),
+            patch.boxes,
+            tree.boxes.local_mut(),
+        );
         tree.adopt_viewports(previous, patch.svg, patch.geometry.resized_frames);
         patch
             .fragments

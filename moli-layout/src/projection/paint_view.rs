@@ -133,7 +133,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
             css_images,
             live_replaced_images,
             inline_svg: Some(inline_svg),
-            boxes: &tree.boxes,
+            boxes: tree.boxes.local(),
             scrollbar_controls: &tree.scrollbar_controls,
             transforms: PaintTransforms::Published(scroll),
         }
