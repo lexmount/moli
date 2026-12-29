@@ -218,3 +218,136 @@ async fn svg_box_models_use_the_quad_with_the_stroke() {
         "(({ width, height }) => `${width}x${height}`)(stroked.getBoundingClientRect())";
     assert_eq!(evaluate_string(&mut ctx, expression).await, "40x20");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn svg_quads_of_non_scaling_strokes_follow_the_transformed_path() {
+    let mut ctx = TestContext::new();
+    with_loaded_document(
+        &mut ctx,
+        r#"<html><body style='margin:0'>
+        <style>rect, circle, path { vector-effect:non-scaling-stroke }</style>
+        <svg width='800' height='500' style='position:absolute;left:0;top:0'
+             stroke='blue' stroke-width='2' stroke-linejoin='round'>
+          <rect id='quarter' width='40' height='20' transform='translate(100 50) rotate(90)'></rect>
+          <rect id='rotated' width='40' height='20' transform='translate(200 50) rotate(45)'></rect>
+          <rect id='stretched' width='40' height='20' transform='translate(300 50) scale(3 1)'></rect>
+          <rect id='rotated-stretched' width='40' height='20'
+                transform='translate(100 200) rotate(45) scale(3 1)'></rect>
+          <rect id='stretched-rotated' width='40' height='20'
+                transform='translate(300 200) scale(3 1) rotate(45)'></rect>
+          <circle id='circle' r='10' transform='translate(450 200) rotate(45) scale(3 1)'></circle>
+          <path id='line' d='M0 0L30 30' transform='translate(500 50) rotate(45)'></path>
+          <path id='stretched-line' d='M0 0L30 30'
+                transform='translate(600 50) scale(2 1) rotate(45)'></path>
+          <path id='curve' d='M0 0C0 -40 40 -40 40 0' transform='translate(600 250)'></path>
+          <path id='rotated-curve' d='M0 0C0 -40 40 -40 40 0'
+                transform='translate(700 250) rotate(45)'></path>
+          <g id='group' transform='translate(100 350) rotate(45)'><path d='M0 0L30 30'></path></g>
+        </svg></body></html>"#,
+    )
+    .await;
+
+    // The stroke is added around the transformed path. Its box is mapped back,
+    // where it grows again if the shape is rotated.
+    let cases: [(&str, [f64; 8], &str); 11] = [
+        (
+            "quarter",
+            [101.0, 49.0, 101.0, 91.0, 79.0, 91.0, 79.0, 49.0],
+            "20.0x40.0",
+        ),
+        (
+            "rotated",
+            [
+                207.071, 26.787, 251.497, 71.213, 207.071, 115.640, 162.645, 71.213,
+            ],
+            "42.4x42.4",
+        ),
+        (
+            "stretched",
+            [299.0, 49.0, 421.0, 49.0, 421.0, 71.0, 299.0, 71.0],
+            "120.0x20.0",
+        ),
+        (
+            "rotated-stretched",
+            [
+                135.355, 148.503, 236.350, 249.497, 135.355, 350.492, 34.360, 249.497,
+            ],
+            "99.0x99.0",
+        ),
+        (
+            "stretched-rotated",
+            [
+                321.213, 177.453, 452.492, 221.213, 321.213, 264.973, 189.934, 221.213,
+            ],
+            "127.3x42.4",
+        ),
+        (
+            "circle",
+            [
+                450.0, 141.431, 508.569, 200.0, 450.0, 258.569, 391.431, 200.0,
+            ],
+            "56.6x56.6",
+        ),
+        // The rotated line is vertical, so its stroke is narrow.
+        (
+            "line",
+            [500.0, 48.0, 523.213, 71.213, 500.0, 94.426, 476.787, 71.213],
+            "42.4x42.4",
+        ),
+        (
+            "stretched-line",
+            [600.0, 48.5, 645.426, 71.213, 600.0, 93.926, 554.574, 71.213],
+            "84.9x42.4",
+        ),
+        // The control points count, not only the curve.
+        (
+            "curve",
+            [599.0, 209.0, 641.0, 209.0, 641.0, 251.0, 599.0, 251.0],
+            "40.0x30.0",
+        ),
+        (
+            "rotated-curve",
+            [
+                728.284, 191.431, 786.853, 250.0, 728.284, 308.569, 669.716, 250.0,
+            ],
+            "49.5x49.5",
+        ),
+        (
+            "group",
+            [
+                100.0, 348.0, 123.213, 371.213, 100.0, 394.426, 76.787, 371.213,
+            ],
+            "42.4x42.4",
+        ),
+    ];
+    for (index, (name, expected, client_size)) in cases.into_iter().enumerate() {
+        let id = 700 + 10 * index as u64;
+        let element = format!("document.getElementById('{name}')");
+        let object = object_id(&mut ctx, id, &element).await;
+        let quads = on_object(&mut ctx, id + 1, "DOM.getContentQuads", &object).await;
+        let response = on_object(&mut ctx, id + 2, "DOM.getBoxModel", &object).await;
+
+        for quad in [
+            &quads["result"]["quads"][0],
+            &response["result"]["model"]["border"],
+        ] {
+            assert!(
+                numbers(quad)
+                    .into_iter()
+                    .zip(expected)
+                    .all(|(actual, expected)| (actual - expected).abs() < 0.01),
+                "{name}: {quad}"
+            );
+        }
+
+        // The CSSOM rectangle has no stroke.
+        let expression = format!(
+            "(({{ width, height }}) => `${{width.toFixed(1)}}x${{height.toFixed(1)}}`)({element}.getBoundingClientRect())"
+        );
+        assert_eq!(
+            evaluate_string(&mut ctx, &expression).await,
+            client_size,
+            "{name}"
+        );
+    }
+}

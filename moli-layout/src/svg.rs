@@ -171,6 +171,30 @@ impl SvgShapeGeometry {
         })
     }
 
+    /// Bounds of the points of the transformed path, including the control
+    /// points of its curves. Chromium estimates a non-scaling stroke from them.
+    fn control_bounds(&self, transform: LayoutTransform2D) -> Option<LayoutRect> {
+        let mut path = match &self.element {
+            // In Chromium, the control points of these are the corners of the box.
+            SvgGeometryElement::Circle { .. }
+            | SvgGeometryElement::Ellipse { .. }
+            | SvgGeometryElement::Rect { .. } => {
+                let bounds = layout_rect(self.bounds?);
+                return Some(transform.map_rect(bounds).bounding_rect());
+            }
+            element => moli_svg::geometry_path(element)?,
+        };
+        path.apply_affine(kurbo::Affine::new(transform.coefficients));
+
+        let bounds = path.control_box();
+        Some(LayoutRect::new(
+            bounds.x0 as f32,
+            bounds.y0 as f32,
+            bounds.width() as f32,
+            bounds.height() as f32,
+        ))
+    }
+
     fn paint_path(&self) -> Option<Arc<PaintPath>> {
         self.paint_path
             .get_or_init(|| {
@@ -1600,7 +1624,10 @@ impl SvgShapeInput {
         let Some(from_viewport) = to_viewport.inverse() else {
             return Some(bounds);
         };
-        let in_viewport = expand(to_viewport.map_rect(bounds).bounding_rect());
+        let Some(path_bounds) = self.geometry.control_bounds(to_viewport) else {
+            return Some(bounds);
+        };
+        let in_viewport = expand(path_bounds);
         Some(bounds.union(from_viewport.map_rect(in_viewport).bounding_rect()))
     }
 
