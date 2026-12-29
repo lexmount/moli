@@ -227,13 +227,10 @@ fn hyperlink_navigation_initiator(
 }
 
 pub(in crate::native_bridge::element) fn hyperlink_download_initiator(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
+    runtime: &PageScriptHost,
     source_handle: DomHandle,
 ) -> Option<crate::runtime::RendererNavigationInitiator> {
-    let dispatch_scope =
-        browsing_context_dispatch_scope_for_node(scope, runtime_ptr, source_handle)?;
-    let runtime = unsafe { &*runtime_ptr };
+    let dispatch_scope = runtime.owner_dispatch_scope_for_node(source_handle)?;
     let policy = runtime.document_policy_container_for_inheritance(dispatch_scope)?;
     let document = runtime.dom_host().owner_document_handle(source_handle)?;
     let document_url = runtime.document_url_for_handle(document);
@@ -256,35 +253,20 @@ fn hyperlink_popup_creator<'s>(
     let document = runtime.dom_host().owner_document_handle(source_handle)?;
     let base_url = runtime.document_base_url_for_handle(document);
     let document_url = runtime.document_url_for_handle(document);
-    if document == runtime.document_handle() {
-        return Some(HyperlinkPopupCreator {
-            opener: scope.get_current_context().global(scope),
-            base_url,
-            policy_container: runtime.document_policy_container().clone(),
-            document_url,
-        });
-    }
-    if let Some(handle) = runtime.child_browsing_context_handle_by_document_handle(scope, document)
-    {
-        let policy_container = runtime.child_browsing_context_policy_container_snapshot(handle)?;
-        return Some(HyperlinkPopupCreator {
-            opener: runtime.child_browsing_context_window_wrapper(scope, handle)?,
-            base_url,
-            policy_container,
-            document_url,
-        });
-    }
-    if let Some(popup_id) = runtime.lightweight_popup_id_for_document_handle(document) {
-        return Some(HyperlinkPopupCreator {
-            opener: runtime.lightweight_popup_window(scope, popup_id)?,
-            base_url,
-            policy_container: runtime
-                .lightweight_popup_policy_container(popup_id)?
-                .clone(),
-            document_url,
-        });
-    }
-    None
+    let owner = runtime.owner_dispatch_scope_for_node(document)?;
+    let policy_container = runtime.document_policy_container_for_inheritance(owner)?;
+    let opener = match owner {
+        crate::native_bridge::OwnerDispatchScope::Child(child) => {
+            runtime.child_browsing_context_window_wrapper(scope, child)?
+        }
+        _ => browsing_context_window_for_dispatch_scope(scope, runtime_ptr, owner)?,
+    };
+    Some(HyperlinkPopupCreator {
+        opener,
+        base_url,
+        policy_container,
+        document_url,
+    })
 }
 
 fn navigate_hyperlink_popup_target<'s>(
@@ -299,7 +281,7 @@ fn navigate_hyperlink_popup_target<'s>(
 ) -> bool {
     let relations = hyperlink_popup_relations(unsafe { &*runtime_ptr }, source_handle, target_name);
     let Some(dispatch_scope) =
-        browsing_context_dispatch_scope_for_node(scope, runtime_ptr, source_handle)
+        unsafe { &*runtime_ptr }.owner_dispatch_scope_for_node(source_handle)
     else {
         return false;
     };
@@ -515,26 +497,6 @@ pub(in crate::native_bridge) fn browsing_context_window_for_dispatch_scope<'s>(
     }
 }
 
-fn browsing_context_dispatch_scope_for_node(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    source_handle: DomHandle,
-) -> Option<crate::native_bridge::OwnerDispatchScope> {
-    let runtime = unsafe { &*runtime_ptr };
-    let document = runtime.dom_host().owner_document_handle(source_handle)?;
-    if document == runtime.document_handle() {
-        return Some(crate::native_bridge::OwnerDispatchScope::Top);
-    }
-    if let Some(popup_id) = runtime.lightweight_popup_id_for_document_handle(document) {
-        return Some(crate::native_bridge::OwnerDispatchScope::LightweightPopup(
-            popup_id,
-        ));
-    }
-    runtime
-        .child_browsing_context_handle_by_document_handle(scope, document)
-        .map(crate::native_bridge::OwnerDispatchScope::Child)
-}
-
 fn special_target_window_from_window<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source_window: v8::Local<'s, v8::Object>,
@@ -588,7 +550,7 @@ pub(super) fn navigate_hyperlink_source_browsing_context(
     resolved_url: &str,
 ) -> bool {
     let Some(dispatch_scope) =
-        browsing_context_dispatch_scope_for_node(scope, runtime_ptr, source_handle)
+        unsafe { &*runtime_ptr }.owner_dispatch_scope_for_node(source_handle)
     else {
         return false;
     };
@@ -736,7 +698,7 @@ pub(in crate::native_bridge) fn navigate_hyperlink_target_browsing_context<'s>(
         );
     }
     let Some(dispatch_scope) =
-        browsing_context_dispatch_scope_for_node(scope, runtime_ptr, source_handle)
+        unsafe { &*runtime_ptr }.owner_dispatch_scope_for_node(source_handle)
     else {
         return false;
     };

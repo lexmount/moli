@@ -88,6 +88,10 @@ const CONSTRUCTOR_SPECS_BEFORE_TYPED_OM: &[ConstructorSpec] = &[
         kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::CrashReportContext::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::CredentialsContainer::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
     },

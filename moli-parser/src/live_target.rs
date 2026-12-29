@@ -3740,10 +3740,6 @@ impl ParserStreamHtmlTreeSinkTarget {
         self.owned_dom_host
             .expect("owned parser stream DOM should exist when finishing the parser stream")
     }
-
-    pub(super) fn finish_document(self, _html: String) -> NativeDom {
-        self.finish_dom_host().into_dom()
-    }
 }
 
 pub(super) fn new_parser_stream_html_tree_sink_target(
@@ -4524,7 +4520,7 @@ fn live_fragment_matches_children_of_the_standalone_html_root() {
             url.clone(),
             namespace,
             context,
-            input.to_owned(),
+            input,
         );
         let root = standalone
             .document_element_handle()

@@ -22,6 +22,7 @@ from .agent_episode import (
     run_agent_episode_suite,
 )
 from .artifacts import ensure_dir, write_csv, write_json, write_text
+from .blood_bench import run_blood_bench_suite
 from .cdp_smoke import CDP_SMOKE_PROFILES, run_cdp_smoke_suite
 from .config import FORMAL_RESULTS_ROOT, RESULTS_ROOT, moli_binary
 from .crawler import run_crawler_suite
@@ -132,6 +133,12 @@ def _add_common_run_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--timeout", type=float, default=30.0)
 
 
+def _add_blood_bench_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--blood-bench-cpus", help="Linux taskset CPU list for the driver and both browsers")
+    parser.add_argument("--blood-bench-quiet", action="store_true", help="require 92%% idle before and 91%% during each browser run")
+    parser.add_argument("--blood-bench-variant", action="append", metavar="NAME=PATH", help="additional Moli executable or launcher")
+
+
 def _write_metadata(
     output_dir: Path,
     moli_bin: Path | None,
@@ -140,8 +147,10 @@ def _write_metadata(
     lightpanda_override: str | None = None,
     chrome_override: str | None = None,
     obscura_override: str | None = None,
-) -> None:
+    selected: tuple[str, ...] | None = None,
+) -> dict[str, Any]:
     target_matrix = collect_target_binaries(
+        selected=selected,
         moli_override=str(moli_bin) if moli_bin is not None else moli_override,
         lightpanda_override=lightpanda_override,
         chrome_override=chrome_override,
@@ -149,6 +158,7 @@ def _write_metadata(
     )
     write_json(output_dir / "environment.json", collect_environment())
     write_json(output_dir / "versions.json", collect_versions(moli_bin, target_matrix))
+    return target_matrix
 
 
 def _target_matrix(
@@ -180,11 +190,25 @@ def _summary_markdown(output_dir: Path, summaries: list[dict[str, Any]], report_
         cases_value = summary.get("cases", {})
         if isinstance(cases_value, dict):
             cases = ", ".join(cases_value.keys())
+        elif isinstance(cases_value, list):
+            cases = ", ".join(map(str, cases_value))
         else:
             cases = str(cases_value)
         lines.append(f"| {summary.get('suite')} | {summary.get('total_failures', 0)} | {cases} |")
     lines.append("")
     lines.append("Detailed raw data is written beside this file as JSON and CSV.")
+    for summary in summaries:
+        if summary.get("suite") == "blood-bench":
+            lines.extend([
+                "", "## blood-bench", "",
+                "| Target | Valid runs | Median jobs/s | Wave P95 ms |",
+                "| --- | ---: | ---: | ---: |",
+            ])
+            for target, sample in summary["engines"].items():
+                rate = f"{sample['jobs_s']:.2f}" if sample["valid_runs"] else "—"
+                p95 = f"{sample['wave_p95_ms']:.2f}" if sample["valid_runs"] else "—"
+                lines.append(f"| {target} | {sample['valid_runs']}/{summary['runs']} | {rate} | {p95} |")
+            lines.extend(["", "[Paired comparisons](blood-bench/paired.csv) · [Raw runs](blood-bench/runs.csv)"])
     if report_diff is not None:
         diff_summary = report_diff.get("summary", {})
         lines.extend(
@@ -450,18 +474,36 @@ def _amiibo_runs(args: argparse.Namespace) -> int:
 
 def cmd_run(args: argparse.Namespace) -> int:
     output_dir = ensure_dir(_report_output_dir(args))
-    moli_bin = moli_binary(args.moli_bin)
-    target_matrix = _target_matrix(
+    suites = _run_suites(args)
+    bench_targets = tuple(args.target or ("moli", "chrome"))
+    selected = bench_targets if suites == ("blood-bench",) else None
+    if "blood-bench" in suites and (output_dir / "blood-bench").exists():
+        raise RuntimeError("blood-bench results already exist, use a fresh --output-dir")
+    moli_bin = moli_binary(args.moli_bin) if selected is None or "moli" in selected else None
+    target_matrix = _write_metadata(
+        output_dir,
         moli_bin,
+        selected=selected,
         lightpanda_override=args.lightpanda_bin,
         chrome_override=args.chrome_bin,
         obscura_override=args.obscura_bin,
     )
-    _write_metadata(output_dir, moli_bin, lightpanda_override=args.lightpanda_bin, chrome_override=args.chrome_bin, obscura_override=args.obscura_bin)
 
-    suites = _run_suites(args)
     summaries: list[dict[str, Any]] = []
     exit_code = 0
+    if "blood-bench" in suites:
+        summary = run_blood_bench_suite(
+            output_dir=output_dir,
+            target_matrix=target_matrix,
+            targets=bench_targets,
+            runs=_run_runs(args),
+            timeout_seconds=args.timeout,
+            variants=args.blood_bench_variant or [],
+            cpus=args.blood_bench_cpus,
+            quiet=args.blood_bench_quiet,
+        )
+        summaries.append(summary)
+        exit_code = 1 if summary["gate_failures"] else 0
     if "startup" in suites:
         summary = run_startup_suite(
             moli_bin=moli_bin,
@@ -954,6 +996,12 @@ def build_parser() -> argparse.ArgumentParser:
     startup.add_argument("--drop-os-cache", action="store_true")
     startup.set_defaults(func=cmd_startup)
 
+    blood_bench = subparsers.add_parser("blood-bench", help="compare Moli and Chromium on the Linux Field throughput workload")
+    _add_common_run_args(blood_bench)
+    _add_blood_bench_args(blood_bench)
+    blood_bench.add_argument("--target", action="append", choices=("moli", "chrome"))
+    blood_bench.set_defaults(func=cmd_run, suite=["blood-bench"])
+
     synthetic = subparsers.add_parser("synthetic", help="run local synthetic fixture benchmark subset")
     _add_common_run_args(synthetic)
     synthetic.add_argument("--case", action="append", choices=SYNTHETIC_CASES)
@@ -1119,13 +1167,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     run = subparsers.add_parser("run", help="run selected benchmark suites")
     _add_common_run_args(run)
+    _add_blood_bench_args(run)
     run.add_argument(
         "--profile",
         choices=RUN_PROFILES,
         default="smoke",
         help="preset suite selection; `horizontal` runs synthetic-compare plus cdp-session with 10 runs by default",
     )
-    run.add_argument("--suite", action="append", choices=("startup", "synthetic", "synthetic-matrix", "synthetic-compare", "cdp-session", "crawler", "amiibo-crawler", "wild-web", "top-sites", "cdp-smoke", "wpt"))
+    run.add_argument("--suite", action="append", choices=("startup", "blood-bench", "synthetic", "synthetic-matrix", "synthetic-compare", "cdp-session", "crawler", "amiibo-crawler", "wild-web", "top-sites", "cdp-smoke", "wpt"))
     run.add_argument("--case", action="append", choices=SYNTHETIC_CASES)
     run.add_argument("--target", action="append", choices=TARGETS)
     run.add_argument("--concurrency", type=int, default=1)

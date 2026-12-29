@@ -28,6 +28,52 @@ fn ordinary_elements_keep_control_state_unmaterialized_until_needed() {
 }
 
 #[test]
+fn prefix_lifetime_is_independent_of_other_rare_fields_and_clones() {
+    let mut original = Element::new(
+        "leaf".to_owned(),
+        "urn:tree".to_owned(),
+        Some("long-prefix".to_owned()),
+        Vec::new(),
+    );
+    let mut cloned = original.clone();
+    assert!(original.rare_data.is_materialized());
+    assert!(!original.set_prefix(Some("long-prefix".to_owned())));
+    assert!(original.set_prefix(None));
+    assert!(!original.rare_data.is_materialized());
+    assert_eq!(original.qualified_name(), "leaf");
+    assert_eq!(cloned.prefix(), Some("long-prefix"));
+    assert_eq!(cloned.qualified_name(), "long-prefix:leaf");
+    assert!(cloned.set_custom_element_is_name(Some("x-leaf".to_owned())));
+    assert!(cloned.set_prefix(None));
+    assert_eq!(cloned.custom_element_is_name(), Some("x-leaf"));
+
+    // An explicit empty prefix is still observable through prefix(), even
+    // though it does not contribute a colon to the qualified name.
+    assert!(cloned.set_prefix(Some(String::new())));
+    assert!(cloned.set_custom_element_is_name(None));
+    assert_eq!(cloned.prefix(), Some(""));
+    assert_eq!(cloned.qualified_name(), "leaf");
+    assert!(cloned.set_prefix(None));
+    assert!(!cloned.rare_data.is_materialized());
+}
+
+#[test]
+fn html_creation_folds_ascii_only_and_cloning_the_name_starts_fresh() {
+    let mut source = Element::new_html("An-EXAMPLE-Élément");
+    assert_eq!(source.local_name(), "an-example-Élément");
+    assert_eq!(source.namespace(), "http://www.w3.org/1999/xhtml");
+    assert_eq!(source.custom_element_state(), CustomElementState::Undefined);
+    assert!(source.set_prefix(Some("MiXeD".to_owned())));
+    assert!(source.set_attribute("id".to_owned(), String::new(), None, "source".to_owned()));
+    assert!(source.set_scroll_left(17.0));
+    let copy = source.clone_name_only();
+    assert_eq!(copy.qualified_name(), "MiXeD:an-example-Élément");
+    assert_eq!(copy.custom_element_state(), CustomElementState::Undefined);
+    assert!(!copy.has_attributes());
+    assert_eq!(copy.scroll_left(), 0.0);
+}
+
+#[test]
 fn stateful_element_kinds_materialize_control_state_during_construction() {
     for local_name in ["input", "textarea", "option", "audio", "video", "script"] {
         let element = Element::new_html(local_name);
@@ -240,6 +286,8 @@ fn html_element_interface_name_covers_replay_tags() {
     assert_eq!(html_element_interface_name("tr"), "HTMLTableRowElement");
     assert_eq!(html_element_interface_name("slot"), "HTMLSlotElement");
     assert_eq!(html_element_interface_name("applet"), "HTMLUnknownElement");
+    assert_eq!(html_element_interface_name("menubar"), "HTMLMenuBarElement");
+    assert_eq!(html_element_interface_name("submenu"), "HTMLSubMenuElement");
     assert_eq!(
         html_element_interface_name("menuitem"),
         "HTMLUnknownElement"

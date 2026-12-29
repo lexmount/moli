@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 pub(crate) enum ListenerTarget {
     Window,
     ChildWindow(DomHandle, LocalWindowId),
+    PopupWindow(crate::native_bridge::LightweightPopupDocumentOwner),
     Node(DomHandle),
 }
 
@@ -19,6 +20,7 @@ impl From<EventTargetHandle> for ListenerTarget {
     fn from(target: EventTargetHandle) -> Self {
         match target {
             EventTargetHandle::Window => Self::Window,
+            EventTargetHandle::PopupWindow(owner) => Self::PopupWindow(owner),
             EventTargetHandle::Node(node) => Self::Node(node),
             EventTargetHandle::ChildWindow(child) => {
                 Self::ChildWindow(child.child_handle(), child.owner().local_window_id)
@@ -103,7 +105,7 @@ impl HostEventTargetRegistry {
         self.targets.contains_key(&target.into())
     }
 
-    pub(super) fn entries(&self, target: EventTargetHandle, event_type: &str) -> &[Registration] {
+    pub(crate) fn entries(&self, target: EventTargetHandle, event_type: &str) -> &[Registration] {
         self.targets
             .get(&target.into())
             .and_then(|listeners| listeners.types.get(event_type))

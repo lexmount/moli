@@ -228,6 +228,12 @@ impl ChildImportServer {
                                 "/child-import-csp-blocked.css" => ("text/css", format!("@import url('/child-import-csp-descendant.css?token={token}'); :root {{ --csp-blocked: applied; }}")),
                                 "/child-import-csp-allowed.css" => ("text/css", ":root { --csp-allowed: ready; }".to_owned()),
                                 "/child-import-csp-descendant.css" => ("text/css", ":root { --csp-descendant: applied; }".to_owned()),
+                                "/style-attribute-paths" => {
+                                    let script = if query.get("early").is_some_and(|s| s == "true") {
+                                        "<script>window.early = true;</script>"
+                                    } else { "" };
+                                    ("text/html", format!("<!doctype html><body>{script}<div id='parsed' style='margin-left:7px'></div>"))
+                                }
                                 "/child-import-inline-policy" => {
                                     let mode = query.get("mode").map(String::as_str).unwrap_or("header");
                                     let policy = "style-src 'self' 'nonce-allowed'";
@@ -612,6 +618,82 @@ async fn child_srcdoc_imports_use_the_inherited_origin_for_csp_self() -> Result<
     Ok(())
 }
 
+async fn style_attribute_probe(
+    page: &mut moli_core::page::Page,
+    probe: &str,
+) -> Result<serde_json::Value> {
+    let result = tokio::time::timeout(
+        Duration::from_secs(30),
+        page.evaluate_runtime_expression_with_await_async(
+            &format!("({probe})().then(JSON.stringify)"),
+            true,
+        ),
+    )
+    .await??;
+    Ok(serde_json::from_str(
+        result["value"].as_str().context("style policy probe")?,
+    )?)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inline_style_decisions_survive_reinsertion_with_or_without_an_early_realm() -> Result<()> {
+    let server = ChildImportServer::spawn().await?;
+    let browser = Browser::new(AppConfig::default())?;
+    for early_script in [false, true] {
+        let mut page = browser
+            .fetch(&format!(
+                "{}/style-attribute-paths?early={early_script}",
+                server.origin
+            ))
+            .await?;
+        let result = style_attribute_probe(
+            &mut page,
+            include_str!("../fixtures/style-attribute-reinsertion.js"),
+        )
+        .await?;
+        assert_eq!(
+            result,
+            serde_json::json!({
+                "before": ["7px", "7px", "7px"], "reinserted": ["7px", "7px", "7px"],
+                "copied": ["7px", "7px", "margin-left:9px"],
+                "rewritten": ["7px", "7px", "7px"], "raw": "margin-left:9px",
+                "specified": "7px", "cssom": "7px", "cleared": "0px", "violations": ["created"]
+            }),
+            "early script {early_script}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inline_style_violations_follow_the_same_event_path_in_each_window() -> Result<()> {
+    let server = ChildImportServer::spawn().await?;
+    let browser = Browser::new(AppConfig::default())?;
+    let mut page = browser.fetch(&server.origin).await?;
+    let rows = style_attribute_probe(
+        &mut page,
+        include_str!("../fixtures/style-attribute-event-path.js"),
+    )
+    .await?;
+    for window in ["main", "blank", "srcdoc", "popup"] {
+        assert_eq!(
+            rows[window],
+            serde_json::json!({
+                "margin": "0px",
+                "phases": [[1, true], [3, true]],
+                "events": [
+                    ["window", 1, "element"], ["element", 2, "element"],
+                    ["document", 3, "element"], ["window", 3, "element"],
+                    ["window", 1, "document"], ["document", 2, "document"],
+                    ["window", 3, "document"]
+                ]
+            }),
+            "{window} in {rows}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn child_inline_style_attributes_use_the_child_document_csp() -> Result<()> {
     // Each frame carries `style-src 'self' 'nonce-allowed'`, enforced or report-only,
@@ -727,7 +809,6 @@ async fn child_inline_style_attributes_inherit_each_policy_once() -> Result<()> 
     let server = ChildImportServer::spawn().await?;
     let browser = Browser::new(AppConfig::default())?;
     let probe = include_str!("../fixtures/child-style-attribute-inheritance.js");
-    let expression = format!("({probe})().then(JSON.stringify)");
     for (mode, disposition, margin) in [
         ("header", "enforce", "0px"),
         ("meta", "enforce", "0px"),
@@ -738,21 +819,16 @@ async fn child_inline_style_attributes_inherit_each_policy_once() -> Result<()> 
             server.origin
         );
         let mut page = browser.fetch(&url).await?;
-        let result = tokio::time::timeout(
-            Duration::from_secs(30),
-            page.evaluate_runtime_expression_with_await_async(&expression, true),
-        )
-        .await??;
-        let result: serde_json::Value = serde_json::from_str(
-            result["value"]
-                .as_str()
-                .context("inherited style CSP result")?,
-        )?;
+        let result = style_attribute_probe(&mut page, probe).await?;
         let expected = serde_json::json!({
             "margin": margin,
             "violations": [[disposition, "connected"], [disposition, "document"]],
         });
-        assert_eq!(result, serde_json::json!([expected, expected]), "{mode}");
+        assert_eq!(
+            result,
+            serde_json::json!([expected, expected, expected]),
+            "{mode}"
+        );
     }
     Ok(())
 }

@@ -84,4 +84,5 @@ mod typed_om_opaque;
 mod cssom_arguments;
 mod cssom_write_conversion;
 
+mod css_computed_typed_values;
 mod cssom_identity;

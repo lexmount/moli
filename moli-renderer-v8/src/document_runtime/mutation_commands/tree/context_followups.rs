@@ -11,9 +11,8 @@ impl DocumentRuntime {
         insertion_plan: &TreeInsertionPlan<'_>,
     ) {
         self.apply_node_iterator_pre_remove_plans(host_ptr, &insertion_plan.node_iterator_plan);
-        // The DOM already has its new owner. Move the style metadata before
-        // connection checks so implicit adoption preserves an existing CSP
-        // decision just like document.adoptNode().
+        // Move URL bases into the destination style world before resolving
+        // styles. The admitted declarations already travel with the node.
         if insertion_plan.adoption.crosses_documents() {
             for &root in insertion_plan.insertion_roots {
                 unsafe { &mut *host_ptr }.migrate_inline_style_metadata_in_subtree(root);

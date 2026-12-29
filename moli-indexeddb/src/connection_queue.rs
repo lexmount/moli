@@ -27,7 +27,7 @@ struct QueuedRequest {
 }
 
 /// A cancellation handle can outlive its accepting realm, but cannot keep the
-/// storage partition alive. Only the request owns the RAII lease.
+/// storage partition alive. Cloning a handle does not retain the FIFO slot.
 #[derive(Clone)]
 pub struct ConnectionRequestHandle {
     queues: Weak<ConnectionRequestQueues>,
@@ -35,17 +35,23 @@ pub struct ConnectionRequestHandle {
     id: u64,
 }
 
-pub struct ConnectionRequestLease(ConnectionRequestHandle);
+/// The request and any pending native deletion release the slot together.
+#[derive(Clone)]
+pub struct ConnectionRequestLease(Arc<ConnectionRequestOwner>);
+
+struct ConnectionRequestOwner {
+    handle: ConnectionRequestHandle,
+}
 
 impl ConnectionRequestLease {
     pub fn handle(&self) -> &ConnectionRequestHandle {
-        &self.0
+        &self.0.handle
     }
 }
 
-impl Drop for ConnectionRequestLease {
+impl Drop for ConnectionRequestOwner {
     fn drop(&mut self) {
-        self.0.finish();
+        self.handle.finish();
     }
 }
 
@@ -100,11 +106,14 @@ impl ConnectionRequestQueues {
             .entry(key.clone())
             .or_default()
             .push_back(QueuedRequest { id, wake });
-        Ok(ConnectionRequestLease(ConnectionRequestHandle {
+        let handle = ConnectionRequestHandle {
             queues: Arc::downgrade(self),
             key,
             id,
-        }))
+        };
+        Ok(ConnectionRequestLease(Arc::new(ConnectionRequestOwner {
+            handle,
+        })))
     }
 }
 
@@ -222,20 +231,20 @@ mod tests {
         let third = queues.enqueue("origin", "db", wake.clone());
         let other_name = queues.enqueue("origin", "other", wake.clone());
         let other_storage = queues.enqueue("bucket", "db", wake);
-        assert!(first.0.is_head());
-        assert!(!second.0.is_head());
-        assert!(other_name.0.is_head());
-        assert!(other_storage.0.is_head());
+        assert!(first.handle().is_head());
+        assert!(!second.handle().is_head());
+        assert!(other_name.handle().is_head());
+        assert!(other_storage.handle().is_head());
         drop(canceled);
         assert_eq!(wakes.load(Ordering::SeqCst), 0);
-        let cancellation = first.0.clone();
+        let cancellation = first.handle().clone();
         std::thread::spawn(move || drop(first)).join().unwrap();
-        assert!(second.0.is_head());
+        assert!(second.handle().is_head());
         assert_eq!(wakes.load(Ordering::SeqCst), 1);
         cancellation.finish();
         assert_eq!(wakes.load(Ordering::SeqCst), 1);
         drop(second);
-        assert!(third.0.is_head());
+        assert!(third.handle().is_head());
         assert_eq!(wakes.load(Ordering::SeqCst), 2);
         drop((third, other_name, other_storage));
         assert!(queues.state.lock().queues.is_empty());
@@ -246,7 +255,7 @@ mod tests {
         let queues = Arc::new(ConnectionRequestQueues::default());
         let request = queues.enqueue("origin", "db", Arc::new(|| {}));
         drop(queues);
-        assert!(!request.0.is_head());
+        assert!(!request.handle().is_head());
         drop(request);
     }
 }

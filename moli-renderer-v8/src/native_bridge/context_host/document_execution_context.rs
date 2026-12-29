@@ -32,6 +32,28 @@ impl From<WindowExecutionContextIdentity> for DocumentExecutionContext {
 }
 
 impl PageScriptHost {
+    /// The Window associated with the current owner Document. Inert nodes
+    /// have no Window of their own, even when a creator supplies their CSP.
+    pub(crate) fn owner_dispatch_scope_for_node(
+        &self,
+        handle: DomHandle,
+    ) -> Option<OwnerDispatchScope> {
+        let node = self.dom_host().node(handle)?;
+        let owner_document = if node.is_document() {
+            handle
+        } else {
+            node.owner_document()?
+        };
+        if let Some(popup_id) = self.lightweight_popup_id_for_document_handle(owner_document) {
+            return Some(OwnerDispatchScope::LightweightPopup(popup_id));
+        }
+        if owner_document == self.document_handle() {
+            return Some(OwnerDispatchScope::Top);
+        }
+        self.child_browsing_context_host_for_document_handle(owner_document)
+            .map(OwnerDispatchScope::Child)
+    }
+
     fn current_inert_document_creator_scope(
         &self,
         document: DomHandle,

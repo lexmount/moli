@@ -26,6 +26,7 @@ mod payment_request;
 #[cfg(feature = "devtools")]
 pub(crate) use close_watchers::process_close_watchers;
 mod constructors;
+pub(crate) mod crash_report;
 mod crypto;
 mod css_fontface_runtime;
 #[cfg(test)]
@@ -65,6 +66,7 @@ pub(crate) use self::idle_detection::{
     apply_idle_override_to_current_context, retire_idle_detectors_in_current_context,
 };
 mod indexed_db;
+mod indexed_list;
 #[cfg(test)]
 pub(crate) use exposed_interfaces::{
     interface_materialization_count as lazy_constructor_materialization_count,
@@ -376,16 +378,13 @@ pub(crate) fn build_encoded_chunk_from_clone_payload<'s>(
 }
 
 pub(crate) use self::events::{
-    EVENT_DISPATCHING_SLOT, EVENT_PASSIVE_SLOT, EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT,
-    EVENT_STOP_PROPAGATION_SLOT, EventWorldPolicy, clear_event_composed_path,
-    construct_original_error_event, construct_original_message_event, construct_worker_error_event,
-    error_event_handler_arguments, event_attribute, event_backing, event_bool_attribute,
-    event_callback_values, event_initialized, event_internal_bool_flag, event_is_dispatching,
+    EventWorldPolicy, clear_event_composed_path, construct_original_error_event,
+    construct_original_message_event, construct_worker_error_event, error_event_handler_arguments,
+    event_attribute, event_backing, event_bool_attribute, event_callback_values,
     event_is_mouse_event, event_private_value, initialize_event_object,
     initialize_native_security_policy_violation_event, mark_agent_submit_event, mark_event_trusted,
-    new_event_state, new_event_wrapper, node_event_callback_values, set_event_composed_path,
-    set_event_internal_flag, set_event_private_value, set_event_trusted,
-    submit_event_submitter_value,
+    new_event_state, new_event_wrapper, node_event_callback_values, set_event_private_value,
+    set_event_trusted, submit_event_submitter_value,
 };
 #[cfg(all(test, feature = "devtools"))]
 pub(crate) use self::file_api::drag_data_read_count_for_test;
@@ -475,9 +474,10 @@ pub(crate) use self::media_queries::{
     dispatch_simple_event_target_event_collecting_errors,
     dispatch_simple_event_target_event_with_ancestors,
     dispatch_simple_event_target_event_with_checkpoint, initialize_simple_event_target,
-    install_simple_event_target_handlers, simple_event_target_handler_getter_callback,
-    simple_event_target_handler_setter_callback, simple_object_event_listeners_snapshot,
-    simple_object_event_set_handler, simple_object_has_event_listeners,
+    install_simple_event_target_handlers, invoke_simple_event_target_phase,
+    simple_event_target_handler_getter_callback, simple_event_target_handler_setter_callback,
+    simple_object_event_listeners_snapshot, simple_object_event_set_handler,
+    simple_object_has_event_listeners,
 };
 pub(crate) use self::message_ports::current_message_port_registry;
 use self::message_ports::schedule_scope_callback;

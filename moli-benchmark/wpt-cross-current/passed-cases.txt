@@ -3182,6 +3182,7 @@ css/css-nesting/top-level-parent-pseudo-specificity.html
 css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html
 css/css-overscroll-behavior/parsing/overscroll-behavior-invalid.html
 css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html
+css/css-parser-api/idlharness.html
 css/css-properties-values-api/animate-invalid.html
 css/css-properties-values-api/at-property-cssom.html
 css/css-properties-values-api/at-property-non-matching-media-crash.html
@@ -3931,10 +3932,12 @@ css/css-typed-om/the-stylepropertymap/properties/animation-name.html
 css/css-typed-om/the-stylepropertymap/properties/animation-play-state.html
 css/css-typed-om/the-stylepropertymap/properties/animation-timing-function.html
 css/css-typed-om/the-stylepropertymap/properties/animation.html
+css/css-typed-om/the-stylepropertymap/properties/backdrop-filter.html
 css/css-typed-om/the-stylepropertymap/properties/backface-visibility.html
 css/css-typed-om/the-stylepropertymap/properties/background-attachment.html
 css/css-typed-om/the-stylepropertymap/properties/background-blend-mode.html
 css/css-typed-om/the-stylepropertymap/properties/background-clip.html
+css/css-typed-om/the-stylepropertymap/properties/background-color.html
 css/css-typed-om/the-stylepropertymap/properties/background-image.html
 css/css-typed-om/the-stylepropertymap/properties/background-origin.html
 css/css-typed-om/the-stylepropertymap/properties/background-repeat.html
@@ -3942,7 +3945,9 @@ css/css-typed-om/the-stylepropertymap/properties/background-size.html
 css/css-typed-om/the-stylepropertymap/properties/baseline-shift.html
 css/css-typed-om/the-stylepropertymap/properties/block-size.html
 css/css-typed-om/the-stylepropertymap/properties/border-collapse.html
+css/css-typed-om/the-stylepropertymap/properties/border-color.html
 css/css-typed-om/the-stylepropertymap/properties/border-image-outset.html
+css/css-typed-om/the-stylepropertymap/properties/border-image-repeat.html
 css/css-typed-om/the-stylepropertymap/properties/border-image-slice.html
 css/css-typed-om/the-stylepropertymap/properties/border-image-source.html
 css/css-typed-om/the-stylepropertymap/properties/border-image-width.html
@@ -3952,6 +3957,7 @@ css/css-typed-om/the-stylepropertymap/properties/bottom.html
 css/css-typed-om/the-stylepropertymap/properties/box-shadow.html
 css/css-typed-om/the-stylepropertymap/properties/box-sizing.html
 css/css-typed-om/the-stylepropertymap/properties/caption-side.html
+css/css-typed-om/the-stylepropertymap/properties/caret-color.html
 css/css-typed-om/the-stylepropertymap/properties/center-coordinate.html
 css/css-typed-om/the-stylepropertymap/properties/clear.html
 css/css-typed-om/the-stylepropertymap/properties/clip-rule.html
@@ -3959,6 +3965,9 @@ css/css-typed-om/the-stylepropertymap/properties/clip.html
 css/css-typed-om/the-stylepropertymap/properties/color-interpolation.html
 css/css-typed-om/the-stylepropertymap/properties/color.html
 css/css-typed-om/the-stylepropertymap/properties/column-count.html
+css/css-typed-om/the-stylepropertymap/properties/column-height.html
+css/css-typed-om/the-stylepropertymap/properties/column-rule-color.html
+css/css-typed-om/the-stylepropertymap/properties/column-rule-style.html
 css/css-typed-om/the-stylepropertymap/properties/column-span.html
 css/css-typed-om/the-stylepropertymap/properties/column-width.html
 css/css-typed-om/the-stylepropertymap/properties/contain.html
@@ -3971,10 +3980,12 @@ css/css-typed-om/the-stylepropertymap/properties/counter-set.html
 css/css-typed-om/the-stylepropertymap/properties/cursor.html
 css/css-typed-om/the-stylepropertymap/properties/d.html
 css/css-typed-om/the-stylepropertymap/properties/direction.html
+css/css-typed-om/the-stylepropertymap/properties/display.html
 css/css-typed-om/the-stylepropertymap/properties/dominant-baseline.html
 css/css-typed-om/the-stylepropertymap/properties/empty-cells.html
 css/css-typed-om/the-stylepropertymap/properties/fill-opacity.html
 css/css-typed-om/the-stylepropertymap/properties/fill-rule.html
+css/css-typed-om/the-stylepropertymap/properties/filter.html
 css/css-typed-om/the-stylepropertymap/properties/flex-basis.html
 css/css-typed-om/the-stylepropertymap/properties/flex-direction.html
 css/css-typed-om/the-stylepropertymap/properties/flex-flow.html
@@ -3983,6 +3994,7 @@ css/css-typed-om/the-stylepropertymap/properties/flex-shrink.html
 css/css-typed-om/the-stylepropertymap/properties/flex-wrap.html
 css/css-typed-om/the-stylepropertymap/properties/flex.html
 css/css-typed-om/the-stylepropertymap/properties/float.html
+css/css-typed-om/the-stylepropertymap/properties/flood-color.html
 css/css-typed-om/the-stylepropertymap/properties/flood-opacity.html
 css/css-typed-om/the-stylepropertymap/properties/font-family.html
 css/css-typed-om/the-stylepropertymap/properties/font-feature-settings.html
@@ -3995,6 +4007,7 @@ css/css-typed-om/the-stylepropertymap/properties/font-stretch.html
 css/css-typed-om/the-stylepropertymap/properties/font-style.html
 css/css-typed-om/the-stylepropertymap/properties/font-synthesis.html
 css/css-typed-om/the-stylepropertymap/properties/font-variant-alternates.html
+css/css-typed-om/the-stylepropertymap/properties/font-variant-caps.html
 css/css-typed-om/the-stylepropertymap/properties/font-variant-east-asian.html
 css/css-typed-om/the-stylepropertymap/properties/font-variant-emoji.html
 css/css-typed-om/the-stylepropertymap/properties/font-variant-ligatures.html
@@ -4012,12 +4025,14 @@ css/css-typed-om/the-stylepropertymap/properties/grid-start-end.html
 css/css-typed-om/the-stylepropertymap/properties/grid-template-areas.html
 css/css-typed-om/the-stylepropertymap/properties/grid-template-columns-rows.html
 css/css-typed-om/the-stylepropertymap/properties/grid-template.html
+css/css-typed-om/the-stylepropertymap/properties/grid.html
 css/css-typed-om/the-stylepropertymap/properties/height.html
 css/css-typed-om/the-stylepropertymap/properties/hyphens.html
 css/css-typed-om/the-stylepropertymap/properties/inline-size.html
 css/css-typed-om/the-stylepropertymap/properties/isolation.html
 css/css-typed-om/the-stylepropertymap/properties/left.html
 css/css-typed-om/the-stylepropertymap/properties/letter-spacing.html
+css/css-typed-om/the-stylepropertymap/properties/lighting-color.html
 css/css-typed-om/the-stylepropertymap/properties/line-break.html
 css/css-typed-om/the-stylepropertymap/properties/line-height.html
 css/css-typed-om/the-stylepropertymap/properties/list-style-image.html
@@ -4035,6 +4050,7 @@ css/css-typed-om/the-stylepropertymap/properties/offset.html
 css/css-typed-om/the-stylepropertymap/properties/opacity.html
 css/css-typed-om/the-stylepropertymap/properties/order.html
 css/css-typed-om/the-stylepropertymap/properties/orphans.html
+css/css-typed-om/the-stylepropertymap/properties/outline-color.html
 css/css-typed-om/the-stylepropertymap/properties/outline-offset.html
 css/css-typed-om/the-stylepropertymap/properties/outline-style.html
 css/css-typed-om/the-stylepropertymap/properties/outline-width.html
@@ -4044,6 +4060,7 @@ css/css-typed-om/the-stylepropertymap/properties/overscroll-behavior.html
 css/css-typed-om/the-stylepropertymap/properties/padding.html
 css/css-typed-om/the-stylepropertymap/properties/page.html
 css/css-typed-om/the-stylepropertymap/properties/perspective.html
+css/css-typed-om/the-stylepropertymap/properties/pointer-events.html
 css/css-typed-om/the-stylepropertymap/properties/position.html
 css/css-typed-om/the-stylepropertymap/properties/quotes.html
 css/css-typed-om/the-stylepropertymap/properties/radius.html
@@ -4055,9 +4072,12 @@ css/css-typed-om/the-stylepropertymap/properties/scroll-padding.html
 css/css-typed-om/the-stylepropertymap/properties/scroll-snap-stop.html
 css/css-typed-om/the-stylepropertymap/properties/scrollbar-gutter.html
 css/css-typed-om/the-stylepropertymap/properties/scrollbar-width.html
+css/css-typed-om/the-stylepropertymap/properties/shape-image-threshold.html
 css/css-typed-om/the-stylepropertymap/properties/shape-margin.html
 css/css-typed-om/the-stylepropertymap/properties/shape-outside.html
 css/css-typed-om/the-stylepropertymap/properties/shape-rendering.html
+css/css-typed-om/the-stylepropertymap/properties/speak.html
+css/css-typed-om/the-stylepropertymap/properties/stop-color.html
 css/css-typed-om/the-stylepropertymap/properties/stop-opacity.html
 css/css-typed-om/the-stylepropertymap/properties/stroke-linecap.html
 css/css-typed-om/the-stylepropertymap/properties/stroke-miterlimit.html
@@ -4067,11 +4087,14 @@ css/css-typed-om/the-stylepropertymap/properties/table-layout.html
 css/css-typed-om/the-stylepropertymap/properties/text-align-last.html
 css/css-typed-om/the-stylepropertymap/properties/text-align.html
 css/css-typed-om/the-stylepropertymap/properties/text-anchor.html
+css/css-typed-om/the-stylepropertymap/properties/text-decoration-color.html
 css/css-typed-om/the-stylepropertymap/properties/text-decoration-line.html
 css/css-typed-om/the-stylepropertymap/properties/text-decoration-skip-ink.html
 css/css-typed-om/the-stylepropertymap/properties/text-decoration-style.html
 css/css-typed-om/the-stylepropertymap/properties/text-decoration-thickness.html
 css/css-typed-om/the-stylepropertymap/properties/text-decoration.html
+css/css-typed-om/the-stylepropertymap/properties/text-emphasis-color.html
+css/css-typed-om/the-stylepropertymap/properties/text-indent.html
 css/css-typed-om/the-stylepropertymap/properties/text-justify.html
 css/css-typed-om/the-stylepropertymap/properties/text-orientation.html
 css/css-typed-om/the-stylepropertymap/properties/text-rendering.html
@@ -4080,6 +4103,7 @@ css/css-typed-om/the-stylepropertymap/properties/text-transform.html
 css/css-typed-om/the-stylepropertymap/properties/text-underline-offset.html
 css/css-typed-om/the-stylepropertymap/properties/text-underline-position.html
 css/css-typed-om/the-stylepropertymap/properties/top.html
+css/css-typed-om/the-stylepropertymap/properties/touch-action.html
 css/css-typed-om/the-stylepropertymap/properties/transform-box.html
 css/css-typed-om/the-stylepropertymap/properties/transform-interpolated.html
 css/css-typed-om/the-stylepropertymap/properties/transform.html
@@ -4095,6 +4119,7 @@ css/css-typed-om/the-stylepropertymap/properties/width.html
 css/css-typed-om/the-stylepropertymap/properties/will-change.html
 css/css-typed-om/the-stylepropertymap/properties/word-break.html
 css/css-typed-om/the-stylepropertymap/properties/word-spacing.html
+css/css-typed-om/the-stylepropertymap/properties/writing-mode.html
 css/css-typed-om/the-stylepropertymap/properties/z-index.html
 css/css-values/absolute-length-units-001.html
 css/css-values/acos-asin-atan-atan2-computed.html
@@ -9203,6 +9228,7 @@ navigation-api/navigate-event/navigate-form.html
 navigation-api/navigate-event/navigate-history-back-after-fragment.html
 navigation-api/navigate-event/navigate-history-back-after-pushState.html
 navigation-api/navigate-event/navigate-history-back-cross-document.html
+navigation-api/navigate-event/navigate-history-back-noop.html
 navigation-api/navigate-event/navigate-history-go-0.html
 navigation-api/navigate-event/navigate-history-pushState.html
 navigation-api/navigate-event/navigate-history-replaceState.html
@@ -9581,6 +9607,7 @@ permissions/all-permissions.html
 permissions/midi-permission.html
 permissions/permissionsstatus-name.html
 png/trns-chunk.html
+pointerevents/compat/pointerevent_touch-action-verification.html
 pointerevents/inheritance.html
 pointerevents/parsing/touch-action-computed.html
 pointerevents/parsing/touch-action-invalid.html
@@ -9592,6 +9619,7 @@ pointerevents/pointerevent_root_computed_style.html
 pointerevents/pointerevent_root_hit_test.html
 pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html
 pointerevents/pointerevent_touch-action-illegal.html
+pointerevents/pointerevent_touch-action-verification.html
 pointerlock/constructor.html
 pointerlock/pointerlock-requires-gesture.html
 preload/avoid-delaying-onload-link-modulepreload-exec.html
@@ -9638,6 +9666,7 @@ quirks/unitless-length/limited-quirks.html
 quirks/unitless-length/no-quirks.html
 quirks/unitless-length/quirks.html
 referrer-policy/generic/subresource-test/attr-referrer-invalid-value.html
+reporting/crashReport-test.html
 requestidlecallback/basic.html
 requestidlecallback/callback-exception.html
 requestidlecallback/callback-idle-periods.html
@@ -10339,7 +10368,10 @@ svg/styling/attr-style-media.html
 svg/styling/attr-style-type.html
 svg/styling/css-selectors-case-sensitivity.html
 svg/styling/cx-sibling-index-crash.html
+svg/styling/presentation-attributes-irrelevant.html
+svg/styling/presentation-attributes-relevant.html
 svg/styling/presentation-attributes-special-cases.html
+svg/styling/presentation-attributes-unknown.html
 svg/styling/symbol-g-graphics-element.html
 svg/styling/vector-effect-invalid.html
 svg/svg-in-svg/svg-in-svg-circular-filter-reference-crash.html
@@ -10869,6 +10901,8 @@ wasm/serialization/module/window-messagechannel-success.html
 wasm/serialization/module/window-serviceworker-failure.https.html
 wasm/serialization/module/window-sharedworker-failure.html
 wasm/serialization/module/window-simple-success.html
+web-based-payment-handler/can-make-payment-event-constructor.https.serviceworker.html
+web-based-payment-handler/payment-request-event-constructor.https.serviceworker.html
 web-nfc/nfc_insecure_context.html
 web-share/canShare-insecure.http.html
 web-share/share-securecontext.http.html

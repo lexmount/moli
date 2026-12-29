@@ -7,9 +7,12 @@ async fn scriptless_document_keeps_main_world_lazy_until_evaluate() {
     let url = url::Url::parse("https://example.test/lazy-main-world").unwrap();
     let (mut page, _, _, _, download) = runtime.create_html_page_from_response(
         url.clone(), url, None, false, 0, 200,
-        vec![("content-type".to_owned(), b"text/html".to_vec())],
+        vec![
+            ("content-type".to_owned(), b"text/html".to_vec()),
+            ("content-security-policy".to_owned(), b"style-src 'unsafe-inline'".to_vec()),
+        ],
         &loader, crate::RendererWebStorageHandles::ephemeral(),
-        "<!doctype html><title>Lazy Document</title><style>p {color:blue}</style><p>Native content</p>".to_owned(),
+        "<!doctype html><title>Lazy Document</title><style>p {color:blue}</style><p style='margin-left:7px'>Native content</p>".to_owned(),
         crate::RendererDocumentOptions::default(),
     ).await.expect("scriptless page must reach load without a main world");
     assert!(download.is_none());
@@ -58,6 +61,14 @@ async fn scriptless_document_keeps_main_world_lazy_until_evaluate() {
     assert_eq!(
         evaluate_lazy_test(&page, "getComputedStyle(document.querySelector('p')).color").await,
         "rgb(0, 0, 255)"
+    );
+    assert_eq!(
+        evaluate_lazy_test(
+            &page,
+            "getComputedStyle(document.querySelector('p')).marginLeft"
+        )
+        .await,
+        "7px"
     );
     let after = runtime_heap_usage_for_test(&page).await;
     assert_eq!(

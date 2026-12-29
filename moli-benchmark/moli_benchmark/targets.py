@@ -32,15 +32,20 @@ def _binary_info(path: Path | None, version_args: tuple[str, ...]) -> dict[str, 
 
 def collect_target_binaries(
     *,
+    selected: tuple[str, ...] | None = None,
     moli_override: str | None = None,
     lightpanda_override: str | None = None,
     chrome_override: str | None = None,
     obscura_override: str | None = None,
 ) -> dict[str, Any]:
-    moli_path = moli_binary(moli_override)
+    sources = {
+        "moli": (moli_binary, moli_override, MOLI_VERSION_ARGS),
+        "lightpanda": (lightpanda_binary, lightpanda_override, ("version",)),
+        "chrome": (chrome_binary, chrome_override, ("--version",)),
+        "obscura": (obscura_binary, obscura_override, ("--help",)),
+    }
     return {
-        "moli": _binary_info(moli_path, MOLI_VERSION_ARGS),
-        "lightpanda": _binary_info(lightpanda_binary(lightpanda_override), ("version",)),
-        "chrome": _binary_info(chrome_binary(chrome_override), ("--version",)),
-        "obscura": _binary_info(obscura_binary(obscura_override), ("--help",)),
+        name: _binary_info(resolve(override), version_args)
+        for name, (resolve, override, version_args) in sources.items()
+        if selected is None or name in selected
     }

@@ -19,14 +19,15 @@ xcodebuild -create-xcframework \
 
 # Both architectures are arm64. Inspect the platform variant and link a C
 # consumer against each packaged slice with its own SDK and linker flags.
-python3 - "$repo" "$bundle" "$work" <<'PY'
+lld="$(cd "$repo" && dirname "$(rustc --print target-libdir)")/bin/gcc-ld/ld64.lld"
+python3 - "$repo" "$bundle" "$work" "$lld" <<'PY'
 import pathlib
 import plistlib
 import shlex
 import subprocess
 import sys
 
-repo, bundle, work = map(pathlib.Path, sys.argv[1:])
+repo, bundle, work = map(pathlib.Path, sys.argv[1:4])
 libraries = plistlib.loads((bundle / 'Info.plist').read_bytes())['AvailableLibraries']
 expected = {'device': 'iphoneos', 'simulator': 'iphonesimulator'}
 for lib in libraries:
@@ -38,12 +39,19 @@ for lib in libraries:
     target = 'arm64-apple-ios14.0' + ('-simulator' if variant == 'simulator' else '')
     flags = (work / 'slices' / variant / 'native-static-libs.txt').read_text()
     (bundle.parent / f'{variant}-linker-flags.txt').write_text(flags)
-    subprocess.run([
-        'xcrun', '--sdk', sdk, 'clang', '-target', target, '-std=c11', '-fmodules',
+    # Check the LLVM link first, then require an ordinary Xcode consumer
+    # to work too. Run the latter executable in the simulator smoke test.
+    driver = ['xcrun', '--sdk', sdk, 'clang']
+    inputs = [
+        '-target', target, '-std=c11', '-fmodules',
         '-Wall', '-Wextra', '-Werror', '-I', directory / lib['HeadersPath'],
         repo / 'moli-headless/examples/smoke.c', directory / lib['LibraryPath'],
-        *shlex.split(flags), '-o', work / f'headless-smoke-{variant}'
-    ], check=True)
+        *shlex.split(flags),
+    ]
+    # Select LLD's platform flags separately from its executable path.
+    subprocess.run([*driver, '-fuse-ld=lld', f'--ld-path={sys.argv[4]}', *inputs, '-o',
+                    work / f'headless-lld-{variant}'], check=True)
+    subprocess.run([*driver, *inputs, '-o', work / f'headless-smoke-{variant}'], check=True)
 if expected:
     sys.exit(f"Missing XCFramework variants {expected}")
 PY

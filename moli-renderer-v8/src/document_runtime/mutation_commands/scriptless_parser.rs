@@ -8,14 +8,6 @@ impl DocumentRuntime {
     /// Keep existing V8-backed resource/event algorithms as activation boundaries.
     /// This preflight runs before changing the tree, so fallback never replays a commit.
     pub(crate) fn parser_mutation_needs_window_realm(&self, mutation: &ParserDomMutation) -> bool {
-        if !self.document_content_security_policies().is_empty()
-            || !self.response_content_security_policies().is_empty()
-            || !self
-                .response_content_security_report_only_policies()
-                .is_empty()
-        {
-            return true;
-        }
         let (parent, child) = match *mutation {
             ParserDomMutation::AppendChild { parent, child }
             | ParserDomMutation::InsertBefore { parent, child, .. }
@@ -123,6 +115,7 @@ impl DocumentRuntime {
             effects,
         );
         self.queue_devtools_dom_mutations(facts);
+        self.apply_parser_style_policy(host_ptr, effects);
         let changes = effects.stylesheet_owners().changes();
         if !changes.is_empty() {
             let prime = self.prime_stylesheet_owner_runtime_changes(host_ptr, changes);

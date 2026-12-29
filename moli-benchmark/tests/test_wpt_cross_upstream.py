@@ -10,16 +10,62 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+from textwrap import dedent
 from unittest.mock import patch
 
 from moli_benchmark.wpt_cross.__main__ import main
 from moli_benchmark.wpt_cross.case_set import WptCase
 from moli_benchmark.wpt_cross.results import CaseResult, EngineRunResult, LAYOUT_VIEWPORT
-from moli_benchmark.wpt_cross.upstream import UpstreamCase, _result_from_report, upstream_cases
+from moli_benchmark.wpt_cross.upstream import (
+    UpstreamCase,
+    _result_from_report,
+    runner_python,
+    upstream_cases,
+)
 from moli_benchmark.wpt_cross.wptrunner_worker import _configure_test_fonts
 
 
 class UpstreamRunnerTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("WPT_ROOT"), "requires a WPT checkout with wptrunner")
+    def test_webdriver_restart_discards_the_previous_profile(self):
+        # Load the real browser adapter in the checkout's Python environment.
+        root = Path(os.environ["WPT_ROOT"]).resolve()
+        product_dir = Path(__file__).resolve().parents[1] / "moli_benchmark/wpt_cross"
+        script = dedent("""
+            import logging
+            import sys
+            from pathlib import Path
+            from unittest.mock import patch
+            from tools import localpaths
+
+            sys.path.insert(0, sys.argv[1])
+            from wptrunner.browsers.base import WebDriverBrowser
+            from wptrunner_product import MoliBrowser
+
+            def profile(browser):
+                command = browser.make_command()
+                return Path(command[command.index("--profile-dir") + 1])
+
+            browser = MoliBrowser(logging.getLogger(), manager_number=0, webdriver_binary="moli")
+            first = profile(browser)
+            marker = first / "registration"
+            marker.touch()
+            with patch.object(WebDriverBrowser, "stop", return_value=False):
+                stopped = browser.stop()
+                assert not stopped
+                assert profile(browser) == first and marker.exists()
+            stopped = browser.stop(force=True)
+            assert stopped
+            assert not first.exists()
+            second = profile(browser)
+            assert second != first and second.is_dir() and not any(second.iterdir())
+            browser.cleanup()
+            assert not second.exists()
+        """)
+        subprocess.run(
+            [runner_python(root), "-c", script, product_dir], cwd=root, check=True, timeout=30,
+        )
+
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("fc-list"), "requires Fontconfig")
     def test_worker_adds_only_ahem_to_the_inherited_font_config(self):
         fixture = Path(__file__).resolve().parents[2] / "moli-layout/tests/fixtures/moli-ahem.ttf"

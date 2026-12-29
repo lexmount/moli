@@ -354,3 +354,119 @@ fn css_style_property_maps_reject_numeric_shorthand_writes_atomically() {
     assert_eq!(result["failures"], serde_json::json!([]));
     assert_eq!(result["checks"], 689);
 }
+
+#[test]
+fn font_variant_caps_round_trips_through_typed_and_computed_styles() {
+    let mut vm = new_parsed_test_vm(
+        "https://font-variant-caps.test/",
+        "<!doctype html><div><span></span></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const element = document.querySelector('div');
+                const property = 'font-variant-caps';
+                for (const value of ['normal', 'small-caps', 'all-small-caps', 'petite-caps',
+                                     'all-petite-caps', 'unicase', 'titling-caps']) {
+                    element.attributeStyleMap.set(property, new CSSKeywordValue(value));
+                    for (const map of [element.attributeStyleMap, element.computedStyleMap()]) {
+                        const keyword = map.get(property);
+                        if (!(keyword instanceof CSSKeywordValue) || keyword.value !== value)
+                            return 'typed value: ' + value;
+                    }
+                    if (getComputedStyle(element.firstElementChild).fontVariantCaps !== value)
+                        return 'inherited value: ' + value;
+                    element.style.cssText = '';
+                    element.style.fontVariant = value;
+                    if (element.style.fontVariantCaps !== value) return 'font-variant: ' + value;
+                    const validInFont = value === 'normal' || value === 'small-caps';
+                    if (CSS.supports('font', value + ' 16px serif') !== validInFont)
+                        return 'font: ' + value;
+                }
+                element.style.fontVariantCaps = 'normal unicase';
+                return element.style.fontVariantCaps;
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "titling-caps");
+}
+
+#[test]
+fn text_indent_preserves_keywords_when_copying_typed_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://text-indent.test/",
+        "<!doctype html><div></div><div style='font-size: 20px'></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const [source, target] = document.querySelectorAll('div');
+                const prop = 'text-indent';
+                for (const [input, specified, computed] of [
+                    ['each-line 2em', '2em each-line', '40px each-line'],
+                    ['hanging -15%', '-15% hanging', '-15% hanging'],
+                    ['each-line 1em HANGING', '1em hanging each-line', '20px hanging each-line'],
+                ]) {
+                    source.style.textIndent = input;
+                    const value = source.attributeStyleMap.get(prop);
+                    if (value?.constructor !== CSSStyleValue || String(value) !== specified)
+                        return input + ' read as ' + value;
+                    target.attributeStyleMap.set(prop, value);
+                    if (target.style.textIndent !== specified)
+                        return input + ' copied as ' + target.style.textIndent;
+                    const resolved = getComputedStyle(target).textIndent;
+                    if (resolved !== computed) return input + ' computed as ' + resolved;
+                }
+                for (const invalid of ['hanging', 'each-line 1px each-line', '1px hanging 2px']) {
+                    if (CSS.supports(prop, invalid)) return 'accepted ' + invalid;
+                }
+                target.attributeStyleMap.set(prop, CSS.px(3));
+                const simple = target.attributeStyleMap.get(prop);
+                return simple instanceof CSSUnitValue && simple.value === 3 && simple.unit === 'px'
+                    ? 'ok' : 'lost simple length';
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn css_style_property_maps_round_trip_grid_auto_flow_with_repeated_tracks() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-grid-shorthand.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const element = document.createElement("div");
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(".grid {}");
+  const rule = sheet.cssRules[0];
+  for (const [css, track, value] of [
+    ["repeat(3, 80px) / auto-flow", "grid-template-rows", "repeat(3, 80px)"],
+    ["auto-flow dense 10px / repeat(auto-fill, 2em)", "grid-template-columns", "repeat(auto-fill, 2em)"]
+  ]) {
+    element.style.grid = css;
+    const parsed = CSSStyleValue.parse("grid", css);
+    const entries = element.attributeStyleMap.getAll("grid");
+    if (parsed.constructor !== CSSStyleValue || String(parsed) !== css ||
+        entries.length !== 1 || entries[0].constructor !== CSSStyleValue || String(entries[0]) !== css)
+      return "read " + css;
+    rule.styleMap.set("grid", entries[0]);
+    if (rule.style.grid !== css || rule.style.getPropertyValue(track) !== value ||
+        String(rule.styleMap.get("grid")) !== css)
+      return "copy " + css;
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("grid should keep repeated tracks across inline and rule style maps");
+    assert_eq!(result, "ok");
+}

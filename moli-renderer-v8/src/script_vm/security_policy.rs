@@ -136,29 +136,28 @@ impl ScriptVm {
             if !self
                 ._context_host
                 .borrow()
-                .window_document_owner_is_current_for_dispatch_scope(
-                    target.owner(),
-                    target.dispatch_scope(),
-                )
+                .window_document_target_is_current(target)
             {
                 return ContentSecurityPolicyViolationBodyExecution::DiscardedStaleDocument;
             }
             let result = self.with_default_context_scope(|scope, host_ptr| {
-                unsafe { &mut *host_ptr }
-                    .dispatch_content_security_policy_violation_event_for_owner_with_target_best_effort(
-                        scope,
-                        host_ptr,
-                        target.dispatch_scope(),
-                        task.target(),
-                        task.violation(),
-                    );
-                Ok(())
+                unsafe { &mut *host_ptr }.deliver_window_csp_violation(
+                    scope,
+                    target,
+                    task.target(),
+                    task.violation(),
+                    true,
+                )
             });
             return ContentSecurityPolicyViolationBodyExecution::DispatchAttempted(result);
         }
         let result = self.with_main_world_document_scope(|scope, host_ptr, document_runtime| {
-            document_runtime.dispatch_content_security_policy_violation_event_page_task(
-                scope, host_ptr, task,
+            document_runtime.dispatch_csp_violation_in_document(
+                scope,
+                host_ptr,
+                document_runtime.document_handle(),
+                task.target(),
+                task.violation(),
             )?;
             Ok(())
         });

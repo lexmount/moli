@@ -44,9 +44,9 @@ use super::{
     context_bootstrap, custom_elements,
     document_cookie::DocumentCookieFacade,
     host::{
-        HostEventTargetRegistry, HostScriptScheduler, HostTimeoutRunResult, HostTimeoutScheduler,
-        SelectorDebugCounters, SelectorDebugSnapshot, create_host_event, dispatch_public_event,
-        dispatch_public_event_with_original_target, event_target_value, host_event_defaults,
+        EventPath, HostEventTargetRegistry, HostScriptScheduler, HostTimeoutRunResult,
+        HostTimeoutScheduler, SelectorDebugCounters, SelectorDebugSnapshot, create_host_event,
+        event_target_value, host_event_defaults,
     },
     mutation_coordinator::{MutationCoordinator, RuntimeMutationOptions},
     native_bridge::{self, PageScriptHost},
@@ -95,8 +95,7 @@ pub(crate) use script_lifecycle::{
 pub(crate) use security_policy::{
     DocumentConnectPolicySnapshot, DocumentContentSecurityPolicyCheck,
     DocumentContentSecurityPolicyViolation, DocumentNavigationEmbeddingContext,
-    DocumentSubresourceCspKind, create_content_security_policy_violation_event,
-    document_content_security_policy_error_message,
+    DocumentSubresourceCspKind, document_content_security_policy_error_message,
 };
 pub(crate) use stylesheet_runtime::attribute_reprocesses_connected_stylesheet;
 #[cfg(test)]
@@ -674,7 +673,8 @@ pub(crate) struct DocumentPolicyContainer {
         crate::cross_origin_isolation::CrossOriginEmbedderPolicy,
     pub(crate) document_isolation_policy: crate::cross_origin_isolation::DocumentIsolationPolicy,
     pub(crate) cross_origin_isolated: bool,
-    pub(crate) document_content_security_policies: Vec<ContentSecurityPolicy>,
+    // The response or the inherited snapshot, once per delivered policy.
+    // Meta policies of this live Document are processed separately.
     pub(crate) response_content_security_policies: Vec<ContentSecurityPolicy>,
     pub(crate) response_content_security_report_only_policies: Vec<ContentSecurityPolicy>,
     pub(crate) content_security_reporting_endpoints:
