@@ -328,6 +328,10 @@ impl DocumentRuntime {
         self.timeouts.next_deadline()
     }
 
+    pub(crate) fn next_html_timer_deadline(&self) -> Option<std::time::Instant> {
+        self.timeouts.next_html_timer_deadline()
+    }
+
     pub(crate) fn has_event_listener(&self, target: EventTargetHandle, event_type: &str) -> bool {
         self.events.has_listener(target, event_type)
     }
