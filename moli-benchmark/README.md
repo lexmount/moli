@@ -175,8 +175,9 @@ The `WebMainBench · 545 pages` job runs on pull requests, pushes to `main`, and
 manual CI runs. It reuses the verified HEAD release artifact and replays all
 545 frozen HTML pages with `moli fetch --dump markdown --wait done`, a 45-second
 page deadline, and a 55-second process watchdog. Cases run serially without
-retries. Each page must return nonempty Markdown; panics, crashes, timeouts,
-missing results, and unexpected errors fail the job.
+retries. Each page must return nonempty Markdown unless it matches one of the
+two exceptions below. Panics, crashes, timeouts, missing results, and unexpected
+errors always fail the job.
 
 The [public dataset](https://huggingface.co/datasets/opendatalab/WebMainBench)
 is pinned to revision `5da0972e9b58d0c7891ae75053ced97c268f52e3` and SHA-256
@@ -186,12 +187,12 @@ The runner requires a fresh Linux network namespace with only loopback; missing
 fixture paths return 404 and external resources are unreachable. Original URLs
 are metadata, not live fetch targets.
 
-One known exception is recorded explicitly: case
-`ccb6033c-0a12-4f9c-8c68-794f26129841` redirects to `langrensha.163.com` and may
-return that host's DNS resolution error. Only this case and error combination
-is accepted; a different failure on that page still fails CI. A successful
-result on that page also passes. The gate checks every case, not a minimum
-aggregate success count.
+Both exceptions still run and count as successes if they return nonempty Markdown.
+
+- `ccb6033c-0a12-4f9c-8c68-794f26129841` may fail to resolve `langrensha.163.com`
+  after its external redirect. Only that DNS error is accepted.
+- `b869df94-e725-46fa-a9be-3109ea7a08e0` may exit with code 0 and zero bytes of
+  Markdown. Its font loader can keep the body hidden past `--wait done` offline.
 
 To run locally from the repository root, use Python 3.11+, `openssl`, `ip`, and
 `unshare` (Debian/Ubuntu packages `iproute2` and `util-linux`):
@@ -212,14 +213,12 @@ Use a new output directory for each run. On systems that disallow unprivileged
 user namespaces, use `sudo unshare --net -- env PYTHONPATH="$PYTHONPATH" python3 ...`
 as the CI job does. The runner refuses to run against an ordinary network.
 
-The job summary and the existing PR `CI Regression Report` comment report the
-verdict, completion/success counts, expected DNS failures, unexpected failures,
-panics, crashes, timeouts, and empty outputs. The comment includes bounded
-failure details and a link to the source run and artifacts. Missing or malformed
-reports remain visibly unavailable. As with the other aggregate checks, comments
-are updated for same-repository PRs by the trusted default-branch workflow;
-this integration takes effect after these workflow and renderer changes reach
-the default branch.
+The job summary and the PR `CI Regression Report` comment show completion and
+success counts, both known exceptions, and unexpected failures. The comment
+includes bounded failure details and a link to the source run and artifacts.
+Missing or malformed reports remain visibly unavailable. The trusted workflow
+on the default branch updates comments for same-repository PRs once the report
+renderer changes reach that branch.
 
 The `webmainbench-results` artifact retains every page's Markdown, stderr, exit
 status, elapsed time, and HTML/output hashes for seven days, including when the

@@ -123,14 +123,14 @@ pub fn navigator_ua_data_get_high_entropy_values_callback<'s>(
     let requested = match navigator_ua_data_high_entropy_keys(scope, &args) {
         Ok(requested) => requested,
         Err(exception) => {
-            let _ = resolver.reject(scope, exception);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
             rv.set(resolver.get_promise(scope).into());
             return;
         }
     };
     let identity = navigator_ua_data_identity(scope, args.this());
     let values = build_navigator_ua_data_snapshot(scope, &identity, Some(&requested));
-    let _ = resolver.resolve(scope, values.into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, values.into());
     rv.set(resolver.get_promise(scope).into());
 }
 

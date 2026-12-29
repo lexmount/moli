@@ -2009,8 +2009,8 @@ async fn worker_main(
             }
             true
         });
-        let terminating =
-            scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope);
+        let terminating = moli_v8_util::js::is_stopping(scope)
+            || crate::worker::worker_termination_requested(scope);
         if bootstrap_completed && !terminating {
             let global = ctx.global(scope);
             bootstrap_completion.mark_success(worker_bootstrap_success(scope, global, &state));

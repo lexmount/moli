@@ -1039,13 +1039,18 @@ impl ScriptVm {
                 )
             })?;
         document_modulator.mark_evaluating(root_entry);
-        let promise =
+        let evaluation =
             self.evaluate_compiled_native_module_in_context(context_ptr, &root_module, owner)?;
         let document_owner_is_current = self
             ._context_host
             .borrow()
             .current_child_module_route_task_owner(document_owner, realm_id)
             .is_some();
+        let promise = evaluation.into_promise(|error| {
+            if document_owner_is_current {
+                document_modulator.fail_interrupted_evaluation(root_entry, error);
+            }
+        })?;
         if promise.is_none() && document_owner_is_current {
             document_modulator.mark_evaluated(root_entry);
         }

@@ -624,7 +624,7 @@ fn set_window_named_property<'s>(
         return v8::Intercepted::kYes;
     }
     let undefined = v8::undefined(scope).into();
-    if let Some(result) = call_script_visible_function(
+    if let Ok(result) = call_script_visible_function(
         scope,
         reflect_set,
         undefined,

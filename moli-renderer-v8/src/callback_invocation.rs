@@ -8,8 +8,8 @@ use crate::{
         PageScriptHost, RuntimeObservableContextToken, WindowExecutionContextIdentity,
     },
     util::{get_private_value, set_private_value},
-    v8_execution_watchdog::V8ExecutionWatchdog,
 };
+use moli_v8_util::js::{self, JsFailure};
 use moli_webidl_callback::{
     PreparedWebIdlCallbackInterface, WebIdlCallbackInvocation, WebIdlCallbackResolutionFailure,
     invoke_webidl_callback, with_webidl_callback_contexts,
@@ -43,7 +43,7 @@ pub(crate) fn invoke_synchronous_webidl_callback_interface<'s, R>(
     arguments: &[v8::Local<'s, v8::Value>],
     convert_return: impl FnOnce(&mut v8::PinScope<'s, '_>, v8::Local<'s, v8::Value>) -> Option<R>,
 ) -> SynchronousWebIdlCallbackOutcome<R> {
-    if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
+    if js::is_stopping(scope) {
         return SynchronousWebIdlCallbackOutcome::Terminated;
     }
     enum Failure {
@@ -68,10 +68,9 @@ pub(crate) fn invoke_synchronous_webidl_callback_interface<'s, R>(
                     arguments,
                 ),
                 |scope, callback, receiver, arguments| {
-                    let value = callback
-                        .call(scope, receiver, arguments)
-                        .ok_or(Failure::Pending)?;
-                    convert_return(scope, value).ok_or(Failure::Pending)
+                    let value = js::pending::call(scope, callback, receiver, arguments)
+                        .map_err(|failure| failure.map_exception(|()| Failure::Pending))?;
+                    convert_return(scope, value).ok_or(JsFailure::Exception(Failure::Pending))
                 },
                 |scope, failure| {
                     Failure::Captured(Box::new(build_event_handler_exception_report(
@@ -84,10 +83,15 @@ pub(crate) fn invoke_synchronous_webidl_callback_interface<'s, R>(
             )
         });
 
+    if js::propagate_termination(&mut scope) {
+        return SynchronousWebIdlCallbackOutcome::Terminated;
+    }
     match result {
         Ok(value) => SynchronousWebIdlCallbackOutcome::Returned(value),
-        Err(Failure::Captured(exception)) => SynchronousWebIdlCallbackOutcome::Threw(exception),
-        Err(Failure::Pending) if scope.exception().is_some() => {
+        Err(JsFailure::Exception(Failure::Captured(exception))) => {
+            SynchronousWebIdlCallbackOutcome::Threw(exception)
+        }
+        Err(JsFailure::Exception(Failure::Pending)) if scope.exception().is_some() => {
             let exception = scope.exception();
             let message = scope.message();
             let stack_trace = scope.stack_trace();
@@ -98,7 +102,9 @@ pub(crate) fn invoke_synchronous_webidl_callback_interface<'s, R>(
                 stack_trace,
             )))
         }
-        Err(Failure::Pending) => SynchronousWebIdlCallbackOutcome::Terminated,
+        Err(JsFailure::Terminated | JsFailure::Exception(Failure::Pending)) => {
+            SynchronousWebIdlCallbackOutcome::Terminated
+        }
     }
 }
 
@@ -188,7 +194,7 @@ impl CallbackInvoker {
         callback_name: &str,
         invocation: CallbackInvocation<'s, '_>,
     ) -> CallbackInvocationOutcome {
-        if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
+        if js::is_stopping(scope) {
             return CallbackInvocationOutcome::Retired;
         }
         if let Some(host_ptr) = invocation.host_ptr {
@@ -293,7 +299,8 @@ impl CallbackInvoker {
 
         match result {
             Ok(value) => CallbackInvocationOutcome::Returned(value),
-            Err(report) => CallbackInvocationOutcome::Threw(report),
+            Err(JsFailure::Exception(report)) => CallbackInvocationOutcome::Threw(report),
+            Err(JsFailure::Terminated) => CallbackInvocationOutcome::Retired,
         }
     }
 }

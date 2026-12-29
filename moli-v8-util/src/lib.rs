@@ -3,6 +3,7 @@ mod callbacks;
 mod constructors;
 mod exceptions;
 mod finalizers;
+pub mod js;
 mod json;
 mod microtasks;
 mod object_readers;

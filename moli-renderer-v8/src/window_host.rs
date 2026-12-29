@@ -1589,10 +1589,13 @@ fn dispatch_window_message_in_current_target_context(
         host.retire_transferred_window_message_ports(&message);
         return WindowMessageDispatchOutcome::Consumed;
     }
-    let deserialized = crate::context_bootstrap::structured_deserialize_value_for_message_event(
+    let Ok(deserialized) = crate::context_bootstrap::structured_deserialize_value_for_message_event(
         scope,
         &message.data,
-    );
+    ) else {
+        host.retire_transferred_window_message_ports(&message);
+        return WindowMessageDispatchOutcome::Consumed;
+    };
     let Some((data, ports)) = deserialized else {
         if moli_trace::window_message_trace_enabled() {
             tracing::info!(

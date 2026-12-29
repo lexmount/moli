@@ -83,7 +83,8 @@ fn new_uninitialized_document_event<'s>(
     let constructor =
         super::exposed_interfaces::ensure_intrinsic_interface_constructor(scope, name).ok()?;
     let empty_type = v8str(scope, "");
-    let event = constructor.new_instance(scope, &[empty_type.into()])?;
+    let event =
+        moli_v8_util::js::pending::construct(scope, constructor, &[empty_type.into()]).ok()?;
     set_event_initialized(scope, event, false);
     Some(event)
 }

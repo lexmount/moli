@@ -1067,9 +1067,9 @@ fn settle_play_promises(
     for promise in promises {
         let promise = v8::Local::new(scope, promise);
         if error.is_some() {
-            let _ = promise.reject(scope, value);
+            let _ = moli_v8_util::js::pending::reject(scope, promise, value);
         } else {
-            let _ = promise.resolve(scope, value);
+            let _ = moli_v8_util::js::pending::resolve(scope, promise, value);
         }
     }
 }

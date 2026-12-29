@@ -211,13 +211,11 @@ fn child_window_webassembly_constructor_callback<'s>(
         .map(|index| args.get(index))
         .collect::<Vec<_>>();
     let value = if args.is_construct_call() {
-        native_constructor
-            .new_instance(scope, &forwarded)
-            .map(Into::into)
+        moli_v8_util::js::pending::construct(scope, native_constructor, &forwarded).map(Into::into)
     } else {
-        native_constructor.call(scope, args.this().into(), &forwarded)
+        moli_v8_util::js::pending::call(scope, native_constructor, args.this().into(), &forwarded)
     };
-    let Some(value) = value else {
+    let Ok(value) = value else {
         return;
     };
     if let Ok(object) = v8::Local::<v8::Object>::try_from(value)

@@ -8,7 +8,6 @@ use crate::page_task_queue::{
 };
 use crate::types::{ImageRequestCorsMode, ImageRequestKey, SubresourceRequestInitiatorType};
 use crate::util::{context_host_ptr_from_global_bridge, v8_string};
-use crate::v8_execution_watchdog::V8ExecutionWatchdog;
 use moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE;
 
 use super::super::super::node::node_runtime_and_handle_from_object_or_detached;
@@ -234,8 +233,7 @@ fn queue_image_load_event(
             )
             .blocks_request()
     });
-    let terminated = scope.is_execution_terminating()
-        || (allow_deferred_lazy && V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope));
+    let terminated = moli_v8_util::js::is_stopping(scope);
     if blocked_by_csp || terminated {
         let completion =
             runtime.complete_pending_image_load_local_result_if_matches(handle, pending.id(), None);

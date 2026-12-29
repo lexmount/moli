@@ -699,9 +699,9 @@ mod main_world;
 use main_world::MainWorld;
 #[cfg(feature = "devtools")]
 mod native_drag_data;
-pub(crate) use inspector::dispatch_inspector_io_owner_wake;
 #[cfg(feature = "devtools")]
 pub(crate) use inspector::dispatch_inspector_main_owner_wake;
+pub(crate) use inspector::{dispatch_inspector_io_owner_wake, page_close_termination_active};
 mod document_context_transition;
 mod font_loading;
 mod initial_window_document;
@@ -2149,6 +2149,16 @@ impl ScriptVmPageRealmBootstrap {
         let reuse_main_window_proxy = renderer_page_script_environment
             .as_ref()
             .is_some_and(RendererPageScriptEnvironment::has_main_window_proxy);
+        // IO-side close and owner shutdown must also interrupt native waits
+        // before a Page handle has been published or updated for this Document.
+        let dialogs = javascript_dialog_runtime.broker();
+        let cancel = page_context_cancel_tx.clone();
+        page_inspector
+            .devtools_target()
+            .bind_document_waits(move || {
+                dialogs.shutdown();
+                cancel.cancel(crate::runtime::RendererPageContextCancelReason::PageClosed);
+            });
         page_inspector.configure_debugger(document_settings.debugger_enabled);
         #[cfg(feature = "devtools")]
         if !runtime_inspector_session_restore_snapshots.is_empty() {
@@ -2522,7 +2532,7 @@ impl ScriptVmDefaultWorldBootstrap {
                 .ok_or_else(|| anyhow!("v8 failed to compile baseline snapshot script"))?;
             let baseline_value =
                 crate::script_execution::execute_compiled_script(scope, baseline_script)
-                    .ok_or_else(|| anyhow!("v8 failed to execute baseline snapshot script"))?;
+                    .map_err(|_| anyhow!("v8 failed to execute baseline snapshot script"))?;
             let baseline_json = baseline_value
                 .to_string(scope)
                 .ok_or_else(|| anyhow!("v8 baseline snapshot did not return a string"))?

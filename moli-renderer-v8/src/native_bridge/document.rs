@@ -1870,9 +1870,11 @@ pub(in crate::native_bridge) fn node_document_has_storage_access_callback<'s>(
     else {
         return;
     };
-    let _ = request
-        .resolver
-        .resolve(scope, v8::Boolean::new(scope, request.secure).into());
+    let _ = moli_v8_util::js::pending::resolve(
+        scope,
+        request.resolver,
+        v8::Boolean::new(scope, request.secure).into(),
+    );
 }
 
 pub(in crate::native_bridge) fn node_document_request_storage_access_callback<'s>(
@@ -1904,7 +1906,7 @@ pub(in crate::native_bridge) fn node_document_request_storage_access_callback<'s
         );
         return;
     }
-    let _ = resolver.resolve(scope, v8::undefined(scope).into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
 }
 
 struct DocumentStorageAccess<'s> {
@@ -1968,7 +1970,7 @@ fn reject_document_storage_access_receiver<'s>(
     let error = v8_string(scope, &message)
         .map(|message| v8::Exception::type_error(scope, message))
         .unwrap_or_else(|| v8::undefined(scope).into());
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }
 
 fn reject_document_storage_access_dom_exception<'s>(
@@ -1978,7 +1980,7 @@ fn reject_document_storage_access_dom_exception<'s>(
     name: &str,
 ) {
     let error = dom_exception_value(scope, message, name);
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }
 pub(super) fn normalize_namespace(namespace: Option<String>) -> Option<String> {
     match namespace.as_deref() {
@@ -1998,7 +2000,7 @@ fn detached_method_forward<'s>(
     for index in 0..args.length() {
         forwarded.push(args.get(index));
     }
-    call_global_bridge_method(scope, helper_name, &forwarded)
+    call_global_bridge_method(scope, helper_name, &forwarded).ok()
 }
 
 pub(super) fn is_html_document(runtime: &PageScriptHost, handle: DomHandle) -> bool {

@@ -153,7 +153,7 @@ pub fn new_websocket_simple_event<'s>(
         .get(scope, v8str(scope, "Event").into())
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
         && let Some(event_type) = v8_string(scope, event_type)
-        && let Some(event) = ctor.new_instance(scope, &[event_type.into()])
+        && let Ok(event) = moli_v8_util::js::pending::construct(scope, ctor, &[event_type.into()])
     {
         return event;
     }
@@ -179,7 +179,12 @@ pub fn new_websocket_close_event<'s>(
         let init = WebSocketCloseEventInitDeclaration::new(code, reason, was_clean)
             .bind(scope)
             .ok()?;
-        return ctor.new_instance(scope, &[event_type.into(), init.into()]);
+        return moli_v8_util::js::pending::construct(
+            scope,
+            ctor,
+            &[event_type.into(), init.into()],
+        )
+        .ok();
     }
     let event = new_websocket_simple_event(scope, "close");
     WebSocketCloseEventInitDeclaration::new(code, reason, was_clean)

@@ -3,6 +3,7 @@
 //! callback crate; API owners retain scheduling, registration, return-value
 //! conversion, and the choice to propagate or report exceptions.
 
+use moli_v8_util::js;
 use moli_webidl_callback::{PreparedWebIdlCallbackFunction, invoke_webidl_callback_function};
 
 use crate::{
@@ -14,7 +15,6 @@ use crate::{
     native_bridge::{
         PageScriptHost, WindowExecutionContextBinding, WindowExecutionContextIdentity,
     },
-    v8_execution_watchdog::V8ExecutionWatchdog,
     v8_traced_webidl_callback::V8TracedWebIdlCallbackFunction,
     worker::dispatch_current_worker_callback_exception,
 };
@@ -26,10 +26,14 @@ pub(crate) fn invoke_traced_callback<'s>(
     arguments: &[v8::Local<'s, v8::Value>],
     invoke: moli_webapi::WebIdlCallbackInvocation<'s>,
 ) -> Option<moli_webapi::WebIdlCallbackResult<'s>> {
+    if js::is_stopping(scope) {
+        return Some(Err(js::JsFailure::Terminated));
+    }
     let callback = PreparedWebIdlCallbackExecution::from_traced(scope, carrier)?;
     match callback.invoke_with(scope, receiver, arguments, invoke) {
         WebIdlCallbackExecutionOutcome::Returned(value) => Some(Ok(value)),
-        WebIdlCallbackExecutionOutcome::Failed(error) => Some(Err(error)),
+        WebIdlCallbackExecutionOutcome::Failed(error) => Some(Err(js::JsFailure::Exception(error))),
+        WebIdlCallbackExecutionOutcome::Terminated => Some(Err(js::JsFailure::Terminated)),
         WebIdlCallbackExecutionOutcome::Unavailable => None,
     }
 }
@@ -46,6 +50,7 @@ pub(crate) struct PreparedWebIdlCallbackExecution {
 pub(crate) enum WebIdlCallbackExecutionOutcome<R, E> {
     Returned(R),
     Failed(E),
+    Terminated,
     Unavailable,
 }
 
@@ -153,8 +158,7 @@ impl PreparedWebIdlCallbackExecution {
     }
 
     pub(crate) fn is_current(&self, scope: &mut v8::PinScope<'_, '_>) -> bool {
-        !V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope)
-            && self.environment.can_invoke(scope, &self.binding)
+        !js::is_stopping(scope) && self.environment.can_invoke(scope, &self.binding)
     }
 
     /// Execute the caller's invocation and return conversion while the Web
@@ -170,9 +174,12 @@ impl PreparedWebIdlCallbackExecution {
             v8::Local<'s, v8::Function>,
             v8::Local<'s, v8::Value>,
             &'a [v8::Local<'s, v8::Value>],
-        ) -> Result<R, E>,
+        ) -> Result<R, js::JsFailure<E>>,
     ) -> WebIdlCallbackExecutionOutcome<R, E> {
-        if !self.is_current(scope) {
+        if js::is_stopping(scope) {
+            return WebIdlCallbackExecutionOutcome::Terminated;
+        }
+        if !self.environment.can_invoke(scope, &self.binding) {
             return WebIdlCallbackExecutionOutcome::Unavailable;
         }
         let initiator =
@@ -189,7 +196,8 @@ impl PreparedWebIdlCallbackExecution {
             },
         ) {
             Ok(result) => WebIdlCallbackExecutionOutcome::Returned(result),
-            Err(error) => WebIdlCallbackExecutionOutcome::Failed(error),
+            Err(js::JsFailure::Exception(error)) => WebIdlCallbackExecutionOutcome::Failed(error),
+            Err(js::JsFailure::Terminated) => WebIdlCallbackExecutionOutcome::Terminated,
         }
     }
 
@@ -250,7 +258,8 @@ impl PreparedWebIdlCallbackExecution {
                     self.report_exception(scope, event_type, report);
                     true
                 }
-                WebIdlCallbackExecutionOutcome::Unavailable => false,
+                WebIdlCallbackExecutionOutcome::Unavailable
+                | WebIdlCallbackExecutionOutcome::Terminated => false,
             }
         })
     }
@@ -263,7 +272,7 @@ impl PreparedWebIdlCallbackExecution {
         event_type: &str,
         report: Box<V8ExceptionReport>,
     ) {
-        if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
+        if js::is_stopping(scope) {
             return;
         }
         match &self.environment {
@@ -327,7 +336,7 @@ impl CallbackExecutionEnvironment {
                     // `close()` stops future task delivery, but synchronous
                     // APIs and already queued V8 microtasks may still run.
                     // API/task owners enforce their own closing policy.
-                    && !scope.is_execution_terminating()
+                    && !moli_v8_util::js::is_stopping(scope)
             }
             _ => false,
         }

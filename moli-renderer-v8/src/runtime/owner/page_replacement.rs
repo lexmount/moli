@@ -73,11 +73,10 @@ impl RendererOwnerHandle {
             let dispatch = match turn.outcome {
                 LivePageNavigationFollowOutcome::PendingPhaseOne { wake_token } => {
                     let vm_creation_id = entry.page_vm().creation_id;
-                    self.restore_live_page_entry(token, entry);
-                    let admission =
-                        pending_phase_one_admission_after_restore_on_bound_owner_local_store(
-                            wake_token,
-                        );
+                    let Some(admission) = self.restore_pending_phase_one(token, entry, wake_token)
+                    else {
+                        return Err(anyhow!("renderer page closed during navigation")).into();
+                    };
                     self.signal_pending_phase_one_admission(wake_token, admission);
                     RenderRuntimeDispatchOutcome::ContinueAfterPageWake {
                         turn: Box::new(
@@ -287,7 +286,16 @@ impl RendererOwnerHandle {
         if let Some(output) = renderer_output {
             self.publish_renderer_output(output);
         }
-        self.restore_live_page_entry(token, entry);
+        if matches!(
+            self.restore_live_page_entry(token, entry),
+            PageRestore::Retired
+        ) {
+            return Err(RendererPageReplacementError::document_unavailable(anyhow!(
+                "renderer page closed during replacement"
+            ))
+            .into())
+            .into();
+        }
         match continuation {
             Some(continuation) => {
                 RenderRuntimeDispatchOutcome::PageReplacementCommittedAndContinueNavigation {
