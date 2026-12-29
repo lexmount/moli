@@ -217,12 +217,25 @@ struct MutationObserverState {
     observer: v8::Global<v8::Object>,
     callback: callback::ObserverCallback,
     registrations: Vec<MutationObserverRegistration>,
+    /// DOM "transient registered observers", by the node they are registered on. They keep a
+    /// subtree that was removed from an observed subtree observed until mutation observers are
+    /// notified.
+    transient_registrations: HashMap<NativeNodeId, Vec<TransientRegistration>>,
     queued_records: Vec<QueuedMutationRecord>,
 }
 
 #[derive(Clone)]
 struct MutationObserverRegistration {
     target: NativeNodeId,
+    options: MutationObserverOptions,
+}
+
+/// A transient registered observer always has subtree set, as its source does.
+#[derive(Clone)]
+struct TransientRegistration {
+    /// The target of the observe() registration this one comes from. A transient registered
+    /// observer added for another one keeps that source.
+    source: NativeNodeId,
     options: MutationObserverOptions,
 }
 
@@ -374,6 +387,7 @@ impl ObserverStore {
                 observer: v8::Global::new(scope, observer),
                 callback,
                 registrations: Vec::new(),
+                transient_registrations: HashMap::new(),
                 queued_records: Vec::new(),
             },
         );
@@ -404,6 +418,10 @@ impl ObserverStore {
             .find(|registration| registration.target == target)
         {
             existing.options = options;
+            state.transient_registrations.retain(|_, transients| {
+                transients.retain(|transient| transient.source != target);
+                !transients.is_empty()
+            });
         } else {
             state
                 .registrations
@@ -413,9 +431,9 @@ impl ObserverStore {
     }
 
     pub(crate) fn has_active_mutation_observation(&self) -> bool {
-        self.mutation_observers
-            .values()
-            .any(|state| !state.registrations.is_empty())
+        self.mutation_observers.values().any(|state| {
+            !state.registrations.is_empty() || !state.transient_registrations.is_empty()
+        })
     }
 
     fn observes_attribute_old_value(
@@ -427,9 +445,14 @@ impl ObserverStore {
         self.mutation_observers.values().any(|state| {
             state.registrations.iter().any(|registration| {
                 registration.options.attribute_old_value
-                    && registration.matches_attribute(None, name)
+                    && options_match_attribute(&registration.options, None, name)
                     && registration.matches_target(dom_host, target)
-            })
+            }) || state
+                .transients_on_inclusive_ancestors(dom_host, target)
+                .any(|transient| {
+                    transient.options.attribute_old_value
+                        && options_match_attribute(&transient.options, None, name)
+                })
         })
     }
 
@@ -449,6 +472,7 @@ impl ObserverStore {
             return;
         };
         state.registrations.clear();
+        state.transient_registrations.clear();
         state.queued_records.clear();
     }
 
@@ -480,6 +504,11 @@ impl ObserverStore {
             for state in self.mutation_observers.values_mut() {
                 if let Some(queued) = state.matching_record(dom_host, record) {
                     state.queued_records.push(queued);
+                    queued_any = true;
+                }
+                // Adding transient registered observers makes the observer pending and queues the
+                // mutation observer microtask, even when no record was queued for it.
+                if state.add_transient_registrations(dom_host, record) {
                     queued_any = true;
                 }
             }
@@ -690,6 +719,9 @@ impl ObserverStore {
             let Some(state) = self.mutation_observers.get_mut(&id) else {
                 continue;
             };
+            // Notifying removes every observer's transient registered observers, whether or not
+            // it has records to deliver.
+            state.transient_registrations.clear();
             if state.queued_records.is_empty() {
                 continue;
             }
@@ -832,12 +864,90 @@ impl MutationObserverState {
         dom_host: &DomHost,
         record: &DomMutationRecord,
     ) -> Option<QueuedMutationRecord> {
-        let registration = self
+        // An observer gets one record per mutation, however many of its registrations match, with
+        // the old value when any matching registration asks for it.
+        let observed = self
             .registrations
             .iter()
-            .rev()
-            .find(|registration| registration.matches(dom_host, record))?;
-        Some(registration.project_record(record))
+            .filter(|registration| registration.matches(dom_host, record))
+            .map(|registration| &registration.options);
+        let observed_transiently = self
+            .transients_on_inclusive_ancestors(dom_host, record.target())
+            .map(|transient| &transient.options)
+            .filter(|options| options_match_record(options, record));
+        let mut matched = false;
+        let mut old_values = RequestedOldValues::default();
+        for options in observed.chain(observed_transiently) {
+            matched = true;
+            old_values.attribute |= options.attribute_old_value;
+            old_values.character_data |= options.character_data_old_value;
+        }
+        matched.then(|| project_mutation_record(old_values, record))
+    }
+
+    fn transients_on_inclusive_ancestors<'a>(
+        &'a self,
+        dom_host: &'a DomHost,
+        node: NativeNodeId,
+    ) -> impl Iterator<Item = &'a TransientRegistration> + 'a {
+        let transients = &self.transient_registrations;
+        (!transients.is_empty())
+            .then(|| inclusive_ancestors(dom_host, node))
+            .into_iter()
+            .flatten()
+            .filter_map(|ancestor| transients.get(&ancestor))
+            .flatten()
+    }
+
+    /// DOM "add transient registered observers" for the nodes a childList record removes: each
+    /// registration with subtree set on an inclusive ancestor of the parent gives every removed
+    /// node a transient registered observer. Returns whether any was added.
+    fn add_transient_registrations(
+        &mut self,
+        dom_host: &DomHost,
+        record: &DomMutationRecord,
+    ) -> bool {
+        let DomMutationRecordKind::ChildList(mutation) = record.kind() else {
+            return false;
+        };
+        let removed_nodes = mutation.removed_nodes();
+        if removed_nodes.is_empty() {
+            return false;
+        }
+        let parent = record.target();
+        let mut sources = self
+            .registrations
+            .iter()
+            .filter(|registration| {
+                registration.options.subtree
+                    && is_ancestor_or_self(dom_host, registration.target, parent)
+            })
+            .map(|registration| TransientRegistration {
+                source: registration.target,
+                options: registration.options.clone(),
+            })
+            .collect::<Vec<_>>();
+        sources.extend(
+            self.transients_on_inclusive_ancestors(dom_host, parent)
+                .cloned(),
+        );
+        if sources.is_empty() {
+            return false;
+        }
+        let mut added = false;
+        for &node in removed_nodes {
+            let transients = self.transient_registrations.entry(node).or_default();
+            for source in &sources {
+                if transients
+                    .iter()
+                    .all(|transient| transient.source != source.source)
+                {
+                    transients.push(source.clone());
+                    added = true;
+                }
+            }
+        }
+        added
     }
 
     fn coalesce_child_list_replacement_records(
@@ -913,60 +1023,71 @@ impl MutationObserverRegistration {
             || (self.options.subtree && is_ancestor_or_self(dom_host, self.target, target))
     }
 
-    fn matches_attribute(&self, namespace: Option<&str>, name: &str) -> bool {
-        self.options.attributes
-            && self
-                .options
-                .attribute_filter
-                .as_ref()
-                .is_none_or(|filter| namespace.is_none() && filter.contains(name))
-    }
-
     fn matches(&self, dom_host: &DomHost, record: &DomMutationRecord) -> bool {
-        if !self.matches_target(dom_host, record.target()) {
-            return false;
-        }
-
-        match record.kind() {
-            DomMutationRecordKind::Attributes(mutation) => {
-                self.matches_attribute(mutation.namespace(), mutation.local_name())
-            }
-            DomMutationRecordKind::CharacterData { .. } => self.options.character_data,
-            DomMutationRecordKind::ChildList(_) => self.options.child_list,
-        }
+        self.matches_target(dom_host, record.target())
+            && options_match_record(&self.options, record)
     }
+}
 
-    fn project_record(&self, record: &DomMutationRecord) -> QueuedMutationRecord {
-        let kind = match record.kind() {
-            DomMutationRecordKind::Attributes(mutation) => QueuedMutationRecordKind::Attributes {
-                attribute_name: mutation.local_name().to_owned(),
-                attribute_namespace: mutation.namespace().map(str::to_owned),
-                old_value: self
-                    .options
-                    .attribute_old_value
-                    .then(|| mutation.old_value().map(str::to_owned))
-                    .flatten(),
-            },
-            DomMutationRecordKind::CharacterData { old_value } => {
-                QueuedMutationRecordKind::CharacterData {
-                    old_value: self
-                        .options
-                        .character_data_old_value
-                        .then(|| old_value.clone())
-                        .flatten(),
-                }
-            }
-            DomMutationRecordKind::ChildList(mutation) => QueuedMutationRecordKind::ChildList {
-                added_nodes: mutation.shared_added_nodes(),
-                removed_nodes: mutation.shared_removed_nodes(),
-                previous_sibling: mutation.previous_sibling(),
-                next_sibling: mutation.next_sibling(),
-            },
-        };
-        QueuedMutationRecord {
-            target: record.target(),
-            kind,
+fn options_match_attribute(
+    options: &MutationObserverOptions,
+    namespace: Option<&str>,
+    name: &str,
+) -> bool {
+    options.attributes
+        && options
+            .attribute_filter
+            .as_ref()
+            .is_none_or(|filter| namespace.is_none() && filter.contains(name))
+}
+
+fn options_match_record(options: &MutationObserverOptions, record: &DomMutationRecord) -> bool {
+    match record.kind() {
+        DomMutationRecordKind::Attributes(mutation) => {
+            options_match_attribute(options, mutation.namespace(), mutation.local_name())
         }
+        DomMutationRecordKind::CharacterData { .. } => options.character_data,
+        DomMutationRecordKind::ChildList(_) => options.child_list,
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct RequestedOldValues {
+    attribute: bool,
+    character_data: bool,
+}
+
+fn project_mutation_record(
+    old_values: RequestedOldValues,
+    record: &DomMutationRecord,
+) -> QueuedMutationRecord {
+    let kind = match record.kind() {
+        DomMutationRecordKind::Attributes(mutation) => QueuedMutationRecordKind::Attributes {
+            attribute_name: mutation.local_name().to_owned(),
+            attribute_namespace: mutation.namespace().map(str::to_owned),
+            old_value: old_values
+                .attribute
+                .then(|| mutation.old_value().map(str::to_owned))
+                .flatten(),
+        },
+        DomMutationRecordKind::CharacterData { old_value } => {
+            QueuedMutationRecordKind::CharacterData {
+                old_value: old_values
+                    .character_data
+                    .then(|| old_value.clone())
+                    .flatten(),
+            }
+        }
+        DomMutationRecordKind::ChildList(mutation) => QueuedMutationRecordKind::ChildList {
+            added_nodes: mutation.shared_added_nodes(),
+            removed_nodes: mutation.shared_removed_nodes(),
+            previous_sibling: mutation.previous_sibling(),
+            next_sibling: mutation.next_sibling(),
+        },
+    };
+    QueuedMutationRecord {
+        target: record.target(),
+        kind,
     }
 }
 
@@ -1670,6 +1791,17 @@ fn clip_bounds_by_scroll_ancestors(
         current = dom_host.node(ancestor).and_then(|node| node.parent_node());
     }
     clip_rect
+}
+
+fn inclusive_ancestors(
+    dom_host: &DomHost,
+    node: NativeNodeId,
+) -> impl Iterator<Item = NativeNodeId> {
+    std::iter::successors(Some(node), |&handle| {
+        dom_host
+            .node(handle)
+            .and_then(|candidate| candidate.parent_node())
+    })
 }
 
 fn is_ancestor_or_self(dom_host: &DomHost, ancestor: NativeNodeId, node: NativeNodeId) -> bool {

@@ -324,6 +324,148 @@ fn same_value_namespace_and_dataset_sets_deliver_one_attribute_record() {
 }
 
 #[test]
+fn mutation_observer_keeps_observing_removed_subtrees_until_notified() {
+    let mut vm = new_storage_html_test_vm("https://transient-registered-observers.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+        const tree = () => {
+            const parent = document.createElement('div');
+            parent.id = 'parent';
+            const child = parent.appendChild(document.createElement('div'));
+            child.id = 'child';
+            const grandchild = child.appendChild(document.createElement('div'));
+            grandchild.id = 'grandchild';
+            return {parent, child, grandchild};
+        };
+        const span = id => Object.assign(document.createElement('span'), {id});
+        const summary = records => records.map(record =>
+            [record.type, record.target.id, ...[...record.addedNodes].map(node => '+' + node.id),
+             ...[...record.removedNodes].map(node => '-' + node.id),
+             ...(record.attributeName === null ? [] : [record.attributeName])].join(' '));
+        const results = {};
+
+        let {parent, child, grandchild} = tree();
+        let observer = new MutationObserver(() => {});
+        observer.observe(parent, {childList: true, attributes: true, subtree: true});
+        child.remove();
+        child.append(span('added'));
+        grandchild.setAttribute('data-x', '');
+        results.removedSubtree = summary(observer.takeRecords());
+        child.append(span('after-take-records'));
+        results.afterTakeRecords = summary(observer.takeRecords());
+        observer.disconnect();
+        child.append(span('after-disconnect'));
+        results.afterDisconnect = summary(observer.takeRecords());
+
+        ({parent, child, grandchild} = tree());
+        observer = new MutationObserver(() => {});
+        observer.observe(parent, {childList: true, subtree: true});
+        child.remove();
+        grandchild.remove();
+        grandchild.append(span('nested'));
+        results.nested = summary(observer.takeRecords());
+        observer.observe(parent, {childList: true, subtree: true});
+        child.append(span('after-reobserve'));
+        grandchild.append(span('after-reobserve'));
+        results.afterReobserve = summary(observer.takeRecords());
+
+        ({parent, child, grandchild} = tree());
+        observer = new MutationObserver(() => {});
+        observer.observe(parent, {childList: true, subtree: true});
+        observer.observe(child, {attributes: true, subtree: true});
+        grandchild.remove();
+        observer.observe(child, {attributes: true, subtree: true});
+        grandchild.append(span('added'));
+        grandchild.setAttribute('data-x', '');
+        results.reobserveOtherTarget = summary(observer.takeRecords());
+
+        const text = document.createElement('div').appendChild(document.createTextNode('a'));
+        const textParent = text.parentNode;
+        observer = new MutationObserver(() => {});
+        observer.observe(textParent, {characterData: true, characterDataOldValue: true, subtree: true});
+        text.remove();
+        text.data = 'b';
+        results.characterData = observer.takeRecords().map(record => [record.type, record.oldValue]);
+        return JSON.stringify(results);
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        concat!(
+            r#"{"removedSubtree":["childList parent -child","childList child +added","attributes grandchild data-x"],"#,
+            r#""afterTakeRecords":["childList child +after-take-records"],"afterDisconnect":[],"#,
+            r#""nested":["childList parent -child","childList child -grandchild","childList grandchild +nested"],"#,
+            r#""afterReobserve":[],"#,
+            r#""reobserveOtherTarget":["childList child -grandchild","childList grandchild +added"],"#,
+            r#""characterData":[["characterData","a"]]}"#,
+        )
+    );
+}
+
+#[test]
+fn mutation_observer_drops_removed_subtrees_once_notified() {
+    let mut vm = new_storage_html_test_vm("https://transient-registered-observer-notify.test/");
+    vm.eval(
+        r#"(() => {
+        const parent = document.createElement('div');
+        const child = parent.appendChild(document.createElement('div'));
+        const order = [];
+        const observer = new MutationObserver(records => order.push('observer:' + records.length));
+        observer.observe(parent, {attributes: true, subtree: true});
+        // No record is queued for this removal, but it still queues the mutation observer microtask,
+        // ahead of the promise job.
+        child.remove();
+        Promise.resolve().then(() => order.push('promise'));
+        child.setAttribute('data-x', '');
+        globalThis.__transientNotify = {child, observer, order};
+    })()"#,
+    )
+    .unwrap();
+    let result = vm
+        .eval(
+            r#"(() => {
+        const {child, observer, order} = globalThis.__transientNotify;
+        child.setAttribute('data-y', '');
+        return JSON.stringify({order, records: observer.takeRecords().length});
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"{"order":["observer:1","promise"],"records":0}"#);
+}
+
+#[test]
+fn mutation_observer_merges_overlapping_registrations_into_one_record() {
+    let mut vm = new_storage_html_test_vm("https://overlapping-registrations.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+        const results = [];
+        for (const [targetOldValue, ancestorOldValue] of [[false, true], [true, false], [false, false]]) {
+            const ancestor = document.createElement('div');
+            const target = ancestor.appendChild(document.createElement('div'));
+            target.setAttribute('data-x', 'before');
+            const observer = new MutationObserver(() => {});
+            observer.observe(target, {attributes: true, attributeOldValue: targetOldValue});
+            observer.observe(ancestor, {attributes: true, attributeOldValue: ancestorOldValue, subtree: true});
+            const other = new MutationObserver(() => {});
+            other.observe(ancestor, {attributes: true, subtree: true});
+            target.setAttribute('data-x', 'after');
+            results.push([observer.takeRecords().map(record => record.oldValue),
+                          other.takeRecords().map(record => record.oldValue)]);
+        }
+        return JSON.stringify(results);
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"[[["before"],[null]],[["before"],[null]],[[null],[null]]]"#
+    );
+}
+
+#[test]
 fn mutation_observer_observe_accepts_registered_native_proxy_targets_and_receivers() {
     fn register_proxy<'s>(
         scope: &mut v8::PinScope<'s, '_>,
