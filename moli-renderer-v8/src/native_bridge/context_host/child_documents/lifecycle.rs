@@ -769,7 +769,43 @@ impl PageScriptHost {
             owner = ?action.owner(),
             "applied document-owned child complete transition"
         );
+        self.apply_child_document_initial_scroll(scope, child_handle);
         self.publish_child_document_readiness(scope, child_handle, DocumentReadyState::Complete)
+    }
+
+    // At this transition the parser and load blockers have finished, and the
+    // child window's load handlers have not yet had a chance to scroll.
+    fn apply_child_document_initial_scroll(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        child: DomHandle,
+    ) {
+        let Some(document) = self.child_browsing_context_document_handle(child) else {
+            return;
+        };
+        let Some(entry) = self.child_browsing_contexts.get_mut(&child) else {
+            return;
+        };
+        if let Some((x, y)) = entry.pending_reload_scroll.take() {
+            self.scroll_window_endpoint_to(
+                scope,
+                crate::native_bridge::PendingWindowMessageEndpoint::ChildWindow(child),
+                x,
+                y,
+            );
+            return;
+        }
+        if entry.performance_navigation_type() == "traverse" {
+            return;
+        }
+        let url = self.document_url_for_handle(document);
+        if url.fragment().is_some()
+            && let Err(error) = crate::native_bridge::element::scroll_to_url_fragment_or_top(
+                scope, self, document, &url,
+            )
+        {
+            tracing::warn!(%error, "failed to scroll a newly loaded child document");
+        }
     }
 
     fn publish_child_document_readiness(

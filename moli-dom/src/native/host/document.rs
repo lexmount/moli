@@ -11,6 +11,13 @@ pub(super) struct SubtreeRemovalContext {
 }
 use percent_encoding::percent_decode_str;
 
+/// The indicated part of a document, if the fragment has a destination.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FragmentTarget {
+    Element(DomHandle),
+    Top,
+}
+
 impl DomHost {
     pub fn create_detached_html_document(&mut self) -> DomHandle {
         let url = self
@@ -1515,17 +1522,34 @@ impl DomHost {
             .node(document_handle)
             .and_then(Node::as_document)
             .and_then(|document| document.url().fragment())?;
-        if fragment.is_empty() {
-            return None;
+        match self.resolve_fragment_target(document_handle, fragment)? {
+            FragmentTarget::Element(element) => Some(element),
+            FragmentTarget::Top => None,
         }
-        if let Some(target) = self.find_document_anchor(document_handle, fragment) {
-            return Some(target);
+    }
+
+    /// Keep :target, fragment scrolling and internal links on the same lookup path.
+    /// https://html.spec.whatwg.org/multipage/browsing-the-web.html#select-the-indicated-part
+    pub fn resolve_fragment_target(
+        &self,
+        document: DomHandle,
+        fragment: &str,
+    ) -> Option<FragmentTarget> {
+        if fragment.is_empty() {
+            return Some(FragmentTarget::Top);
+        }
+        if let Some(element) = self.find_document_anchor(document, fragment) {
+            return Some(FragmentTarget::Element(element));
         }
         let decoded = percent_decode_str(fragment).decode_utf8_lossy();
-        if decoded == fragment || decoded.eq_ignore_ascii_case("top") {
-            return None;
+        if decoded != fragment
+            && let Some(element) = self.find_document_anchor(document, &decoded)
+        {
+            return Some(FragmentTarget::Element(element));
         }
-        self.find_document_anchor(document_handle, &decoded)
+        decoded
+            .eq_ignore_ascii_case("top")
+            .then_some(FragmentTarget::Top)
     }
 
     /// Finds an ID or legacy named anchor without changing the document target.

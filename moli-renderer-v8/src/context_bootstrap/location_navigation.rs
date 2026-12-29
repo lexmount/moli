@@ -351,6 +351,7 @@ pub(crate) fn navigate_location_object_with_source_element<'s>(
         raw_target,
         LocationNavigationOptions {
             source_element,
+            dispatch_child_navigate_event_for_all_kinds: true,
             ..Default::default()
         },
     );
@@ -577,27 +578,6 @@ fn navigate_location_object_with_options<'s>(
         {
             return;
         }
-        // Hyperlink fragment activation runs after navigate accepts it.
-        // Intercepted navigation controls its own scroll timing.
-        if source_element.is_some()
-            && !navigate_outcome
-                .as_ref()
-                .is_some_and(|outcome| outcome.intercepted)
-            && let Some((host_ptr, document)) =
-                window_accessors::window_current_document(scope, owner)
-            && let Err(error) = crate::native_bridge::element::scroll_to_document_fragment_target(
-                scope, host_ptr, document, &resolved,
-            )
-        {
-            if let Some(message) = v8_string(
-                scope,
-                &format!("Layout failed while scrolling to fragment: {error}"),
-            ) {
-                let exception = v8::Exception::error(scope, message);
-                scope.throw_exception(exception);
-            }
-            return;
-        }
         if let Some(navigation) = navigation {
             cancel_pending_same_document_navigation_finishes(scope, navigation);
         }
@@ -659,32 +639,36 @@ fn navigate_location_object_with_options<'s>(
         } else {
             sync_local_document_front_from_window(scope, owner);
         }
+        if let Some(navigation) = navigation
+            && let Some(outcome) = navigate_outcome.take_if(|outcome| outcome.intercepted)
+        {
+            settle_location_intercepted_same_document_navigation(
+                scope,
+                navigation,
+                outcome,
+                transition_resolver,
+                &current_href,
+            );
+            return;
+        }
+
+        // Commit the URL and fire popstate before the synchronous fragment scroll.
+        // A second scroll at navigatesuccess would overwrite subsequent script scrolls.
+        // Opaque origins take this same path without Navigation API events.
+        if let Err(error) = scroll_navigated_document(scope, owner, &resolved) {
+            crate::native_bridge::element::throw_scroll_layout_error(
+                scope,
+                "fragment navigation",
+                error,
+            );
+            return;
+        }
         if let Some(navigation) = navigation {
-            if navigate_outcome
-                .as_ref()
-                .is_some_and(|outcome| outcome.intercepted)
-            {
-                let outcome = navigate_outcome
-                    .take()
-                    .expect("checked intercepted outcome");
-                settle_location_intercepted_same_document_navigation(
-                    scope,
-                    navigation,
-                    outcome,
-                    transition_resolver,
-                    &current_href,
-                );
-            } else {
-                queue_same_document_navigation_success(
-                    scope,
-                    navigation,
-                    navigate_outcome.as_ref().and_then(|outcome| outcome.signal),
-                    Some(resolved.as_str()),
-                );
-            }
-        } else {
-            // An opaque origin has no navigation events whose end would scroll.
-            scroll_navigated_document(scope, owner, resolved.as_str());
+            queue_same_document_navigation_success(
+                scope,
+                navigation,
+                navigate_outcome.as_ref().and_then(|outcome| outcome.signal),
+            );
         }
         return;
     }

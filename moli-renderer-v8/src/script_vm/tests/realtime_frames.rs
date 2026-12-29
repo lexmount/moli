@@ -219,6 +219,7 @@ fn fragments_scroll_a_main_document_only_to_an_element_or_its_top() {
             ("location.hash = 'c'", "500"),
             ("scrollTo(0, 300); location.hash = 'missing'", "300"),
             ("location.hash = 'TOP'", "0"),
+            ("scrollTo(0, 300); location.hash = '%74op'", "0"),
             ("scrollTo(0, 300); location.href = '#'", "0"),
         ] {
             vm.eval(&format!("{action}; ''")).unwrap();
@@ -228,6 +229,31 @@ fn fragments_scroll_a_main_document_only_to_an_element_or_its_top() {
                 "{action} in {url}"
             );
         }
+    }
+}
+
+#[test]
+fn fragment_scroll_and_target_use_the_same_anchor() {
+    let mut vm = new_parsed_test_vm(
+        "https://realtime-frame.test/",
+        "<!doctype html><style>* { margin:0 } body { height:5000px } a, p {position:absolute}</style>
+         <a name='' style='top:100px'>empty</a>
+         <a name='c' style='top:200px'>named</a>
+         <p id='c' style='top:400px'>id</p>
+         <p id='%63' style='top:600px'>literal</p>
+         <p id='top' style='top:800px'>top</p>",
+    );
+    vm.set_layout_policy(LayoutPolicy::Realtime);
+    for (fragment, expected) in [
+        ("#c", "c,400"),
+        ("#%63", "%63,600"),
+        ("#%74op", "top,800"),
+        ("#", ",0"),
+    ] {
+        let result = vm.eval(&format!(
+            "location.href = '{fragment}'; [document.querySelector(':target')?.id, scrollY].join()"
+        )).unwrap();
+        assert_eq!(result, expected, "{fragment}");
     }
 }
 

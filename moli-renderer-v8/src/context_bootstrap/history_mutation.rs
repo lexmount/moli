@@ -312,7 +312,6 @@ fn mutate_history_object<'s>(
                 scope,
                 navigation,
                 navigate_outcome.as_ref().and_then(|outcome| outcome.signal),
-                None,
             );
         }
     }
