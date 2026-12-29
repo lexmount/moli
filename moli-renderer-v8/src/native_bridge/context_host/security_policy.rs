@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::{OwnerDispatchScope, PageScriptHost};
 use crate::network_host::controlled_resource::{ControlledXhrContext, XhrInterceptionRoute};
 use crate::types::SubresourceResourceType;
@@ -33,7 +35,7 @@ pub(crate) enum DocumentCspOutcome {
 pub(crate) struct OwnerDocumentPolicy<'a> {
     pub(crate) owner: OwnerDispatchScope,
     pub(crate) document_handle: Option<DomHandle>,
-    pub(crate) document_url: url::Url,
+    pub(crate) document_url: Cow<'a, url::Url>,
     pub(crate) policy_container: &'a DocumentPolicyContainer,
 }
 
@@ -102,14 +104,17 @@ impl PageScriptHost {
         // The committed container already includes inherited policy. Keep
         // its source address with the snapshot for subsequent notifications.
         let (document_handle, document_url) = match owner {
-            OwnerDispatchScope::Top => (Some(self.document_handle()), self.document_url().clone()),
+            OwnerDispatchScope::Top => (
+                Some(self.document_handle()),
+                Cow::Borrowed(self.document_url()),
+            ),
             OwnerDispatchScope::Child(handle) => (
                 self.child_browsing_context_document_handle(handle),
-                self.child_browsing_context_current_url(handle)?,
+                Cow::Owned(self.child_browsing_context_current_url(handle)?),
             ),
             OwnerDispatchScope::LightweightPopup(id) => (
                 self.lightweight_popup_document_handle(id),
-                self.lightweight_popup_document_url(id)?,
+                Cow::Owned(self.lightweight_popup_document_url(id)?),
             ),
         };
         Some(OwnerDocumentPolicy {
@@ -488,7 +493,7 @@ impl PageScriptHost {
                 .clone(),
             endpoints: policy.content_security_reporting_endpoints.clone(),
         };
-        let document_url = document.document_url;
+        let document_url = document.document_url.into_owned();
         let host_ptr: *mut Self = self;
         let allowed = csp.allows_worker_script(&document_url, script_url, |violation| {
             self.dispatch_content_security_policy_violation_event_for_owner_best_effort(

@@ -424,6 +424,14 @@ impl Element {
         self.namespace() == "http://www.w3.org/1999/xhtml" && self.local_name() == local_name
     }
 
+    pub fn is_meta_csp_candidate(&self) -> bool {
+        self.namespace() == "http://www.w3.org/1999/xhtml"
+            && self.local_name().eq_ignore_ascii_case("meta")
+            && self
+                .attribute("http-equiv")
+                .is_some_and(|value| value.eq_ignore_ascii_case("content-security-policy"))
+    }
+
     /// The HTML draggable state, shared by the IDL getter and native input.
     pub fn is_draggable(&self) -> bool {
         if self.namespace() != "http://www.w3.org/1999/xhtml" {

@@ -666,6 +666,44 @@ async fn inline_style_decisions_survive_reinsertion_with_or_without_an_early_rea
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn fragment_csp_installs_all_meta_before_attributes_then_stylesheets() -> Result<()> {
+    let server = ChildImportServer::spawn().await?;
+    let browser = Browser::new(AppConfig::default())?;
+    let mut page = browser.fetch(&server.origin).await?;
+    let events = style_attribute_probe(
+        &mut page,
+        r#"async function() {
+          const events = [];
+          const reported = new Promise(resolve => {
+            document.addEventListener('securitypolicyviolation', e => {
+              if (e.target.id === 'barrier') resolve();
+              else events.push([e.target.id, e.originalPolicy]);
+            });
+          });
+          document.body.innerHTML = `<section>
+            <i id="first" style="color:red"></i>
+            <meta http-equiv="Content-Security-Policy" content="style-src 'none'">
+            <style id="sheet">i { color:green }</style>
+            <meta http-equiv="Content-Security-Policy" content="style-src 'self'">
+            <i id="second" style="color:blue"></i>
+          </section><i id="next-root" style="color:green"></i>`;
+          const barrier = document.body.appendChild(document.createElement('i'));
+          barrier.id = 'barrier';
+          barrier.setAttribute('style', 'color:red');
+          await reported;
+          return events;
+        }"#,
+    )
+    .await?;
+    let expected: Vec<_> = ["second", "first", "next-root", "sheet"]
+        .into_iter()
+        .flat_map(|id| ["style-src 'self'", "style-src 'none'"].map(|policy| [id, policy]))
+        .collect();
+    assert_eq!(events, serde_json::json!(expected));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn inline_style_violations_follow_the_same_event_path_in_each_window() -> Result<()> {
     let server = ChildImportServer::spawn().await?;
     let browser = Browser::new(AppConfig::default())?;

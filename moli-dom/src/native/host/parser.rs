@@ -251,6 +251,7 @@ impl DomHost {
         let mut named_index_changed = false;
         let mut base_state_changed = false;
         let mut referrer_attribute_changed = false;
+        let mut csp_attribute_changed = false;
         for attribute in attrs {
             let already_exists = element.attributes().iter().any(|existing| {
                 existing.namespace() == attribute.namespace()
@@ -273,6 +274,9 @@ impl DomHost {
                 referrer_attribute_changed |= attribute_changed
                     && attribute.namespace().is_empty()
                     && matches!(attribute.local_name(), "name" | "content");
+                csp_attribute_changed |= attribute_changed
+                    && attribute.namespace().is_empty()
+                    && attribute.local_name() == "http-equiv";
                 changed |= attribute_changed;
             }
         }
@@ -293,6 +297,9 @@ impl DomHost {
             }
             if referrer_attribute_changed {
                 self.dom.process_meta_referrer(node_id);
+            }
+            if csp_attribute_changed {
+                self.dom.note_meta_csp_candidate(node_id);
             }
             self.record_mutation(MutationScope::QueryState, [node_id]);
         }

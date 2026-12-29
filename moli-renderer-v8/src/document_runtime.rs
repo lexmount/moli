@@ -779,9 +779,7 @@ pub(super) struct DocumentRuntime {
     author_styles_disabled: bool,
     bypass_content_security_policy: bool,
     policy_container: DocumentPolicyContainer,
-    delivered_meta_content_security_policies:
-        Arc<parking_lot::RwLock<HashMap<DomHandle, Vec<ContentSecurityPolicy>>>>,
-    processed_meta_content_security_policy_handles: RefCell<HashSet<(DomHandle, DomHandle)>>,
+    meta_csp_processing: RefCell<HashMap<DomHandle, security_policy::MetaCspProcessing>>,
     resource_loader_binding: Option<DocumentResourceLoaderBinding>,
     script_context_stack: Vec<CurrentScriptContext>,
     root_document_parser: Option<DocumentParserSession>,

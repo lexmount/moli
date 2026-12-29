@@ -444,8 +444,10 @@ impl DomHost {
             };
             let mut shadow_stylesheet_owner_changes = Vec::new();
             self.forget_removed_tool_forms(&tool_forms);
+            let mut effects =
+                self.tree_insertion_effects(parent, child, &inserted_fragment_children);
             let inserted_shadow_hosts =
-                self.record_inserted_subtree_candidates_in_subtrees(&inserted_roots);
+                self.record_inserted_subtree_candidates_in_subtrees(&inserted_roots, &mut effects);
             shadow_stylesheet_owner_changes.extend(
                 self.sync_shadow_tree_scopes_for_inserted_subtrees(
                     &inserted_roots,
@@ -491,8 +493,6 @@ impl DomHost {
             {
                 self.update_document_target_from_url(document);
             }
-            let mut effects =
-                self.tree_insertion_effects(parent, child, &inserted_fragment_children);
             self.tool_form_tree_change(parent, &inserted_roots, false, &mut tool_forms);
             effects.tool_forms = tool_forms;
             effects.extend_stylesheet_candidate_changes(candidate_changes);
