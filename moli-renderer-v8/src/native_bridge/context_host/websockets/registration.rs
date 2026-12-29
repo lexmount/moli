@@ -176,6 +176,7 @@ impl PageScriptHost {
                 resource_loader,
                 cookie_context,
                 wrapper: v8::Global::new(scope, wrapper),
+                stream_abort: None,
                 connection,
                 url,
                 frame_id,
