@@ -1,5 +1,5 @@
-// Each case runs in its own realm. Rotate through real receivers so the
-// measured loops do not include object construction or worker startup.
+// Each case runs in its own realm. Create receivers before timing.
+// The iteration case includes cursor creation. Worker startup stays outside the timer.
 (() => {
   const count = 262144;
   const points = () => Array.from({length: 128}, (_, i) => new DOMPoint(i, 1));
@@ -23,6 +23,26 @@
   }
 
   const cases = {
+    canvasAlpha: workload(() => new OffscreenCanvas(4, 4).getContext('2d'), context => {
+      let sum = 0;
+      for (let i = 0; i < count; ++i) sum += context.globalAlpha;
+      if (sum !== count) throw Error('OffscreenCanvasRenderingContext2D.globalAlpha');
+      return sum;
+    }, 'reads'),
+    eventType: workload(
+      () => Array.from({length: 128}, () => new Event('tick')),
+      events => {
+        let sum = 0;
+        for (let i = 0; i < count; ++i) sum += events[i & 127].type.length;
+        if (sum !== count * 4) throw Error('Event.type');
+        return sum;
+      }, 'reads'),
+    eventDispatch: workload(() => [new EventTarget(), new Event('tick')], ([target, event]) => {
+      let sent = 0;
+      for (let i = 0; i < count; ++i) sent += target.dispatchEvent(event);
+      if (sent !== count) throw Error('EventTarget.dispatchEvent');
+      return sent;
+    }, 'calls'),
     webglCall: webglCall('webgl'),
     webgl2Call: webglCall('webgl2'),
     unitRead: workload(
@@ -62,6 +82,18 @@
       if (sum !== count * 63.5) throw Error('DOMPointReadOnly.x on DOMPoint');
       return sum;
     }, 'reads'),
+    paramsIteration: workload(() => new URLSearchParams('a=1&b=2&c=3'), params => {
+      let hits = 0;
+      for (let i = 0; i < count / 4; ++i) {
+        const cursor = params.keys();
+        hits += cursor.next().value === 'a';
+        hits += cursor.next().value === 'b';
+        hits += cursor.next().value === 'c';
+        hits += cursor.next().done;
+      }
+      if (hits !== count) throw Error('URLSearchParams Iterator.next');
+      return hits;
+    }, 'calls'),
     paramsHas: workload(
       () => Array.from({length: 128}, (_, i) => new URLSearchParams(i & 1 ? 'a=1' : 'b=2')),
       values => {
