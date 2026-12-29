@@ -59,13 +59,9 @@ css/css-color/parsing/color-valid-rgb.html
 css/css-conditional/container-queries/container-computed.html
 css/css-conditional/container-queries/idlharness.html
 css/css-conditional/container-queries/scroll-state/at-container-scrollable-parsing.html
-css/css-conditional/container-queries/scroll-state/at-container-scrollable-serialization.html
 css/css-conditional/container-queries/scroll-state/at-container-scrolled-parsing.html
-css/css-conditional/container-queries/scroll-state/at-container-scrolled-serialization.html
 css/css-conditional/container-queries/scroll-state/at-container-snapped-parsing.html
-css/css-conditional/container-queries/scroll-state/at-container-snapped-serialization.html
 css/css-conditional/container-queries/scroll-state/at-container-stuck-parsing.html
-css/css-conditional/container-queries/scroll-state/at-container-stuck-serialization.html
 css/css-easing/linear-timing-functions-syntax.html
 css/css-easing/step-timing-functions-syntax.html
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html
@@ -1210,8 +1206,6 @@ css/css-rhythm/computedstyle/block-level-replaced-elements-affected-by-block-ste
 css/css-rhythm/computedstyle/inline-level-replaced-elements-not-affected-by-block-step-size.html
 css/css-shadow/font-face-001.html
 css/css-shadow/font-face-005.html
-css/css-shadow/has-slotted-manual-assignment.html
-css/css-shadow/has-slotted-query-selector.html
 css/css-shadow/part/pseudo-classes-after-part.html
 css/css-shadow/part/pseudo-elements-after-part.html
 css/css-shadow/slotted-user-agent-part-invalidation.html
@@ -1563,14 +1557,8 @@ css/cssom/getComputedStyle-detached-subtree.html
 css/cssom/idlharness.html
 css/cssom/serialize-values.html
 css/fill-stroke/inheritance.html
-css/mediaqueries/display-mode.html
-css/mediaqueries/inverted-colors.html
-css/mediaqueries/overflow-media-features.html
-css/mediaqueries/test_media_queries.html
 css/selectors/focus-visible-020.html
-css/selectors/media/sound-state.html
 css/selectors/selectors-4/lang-singleton-subtag-matching.html
-css/selectors/webkit-pseudo-element.html
 custom-elements/registries/scoped-registry-define-upgrade-criteria.html
 custom-elements/upgrading/upgrade-custom-element-error-event.html
 density-size-correction/density-corrected-image-in-canvas.html
