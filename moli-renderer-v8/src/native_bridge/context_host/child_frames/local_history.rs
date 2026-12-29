@@ -16,6 +16,22 @@ pub(super) struct LocalHistoryResource {
     origin: WindowAccessOrigin,
 }
 
+impl LocalHistoryResource {
+    pub(super) fn snapshot_for_traversal(&self, url: Url) -> ChildBrowsingContextSnapshot {
+        let mut snapshot = self.snapshot.clone();
+        snapshot.url = url;
+        // The iframe's current sandbox attribute is applied at commit. Only
+        // CSP restrictions belong to the historical policy container; keeping
+        // the old owner flags would prevent a later relaxation from taking
+        // effect when the historical Document is reconstructed.
+        snapshot.policy_container.sandbox =
+            DocumentSandboxPolicy::from_response_content_security_policies(
+                &snapshot.policy_container.response_content_security_policies,
+            );
+        snapshot
+    }
+}
+
 pub(super) fn current_entry(
     seed: &NavigationHistoryEntrySeed,
 ) -> Option<&NavigationHistorySerializedEntry> {
@@ -57,23 +73,12 @@ impl ChildBrowsingContextEntry {
             return None;
         }
         let entry = current_entry(&self.navigation_entry_seed)?;
-        let mut snapshot = self
+        let resource = self
             .document_history
             .get(&entry.document_id)?
             .resource
-            .as_deref()?
-            .snapshot
-            .clone();
-        snapshot.url = Url::parse(&entry.url).ok()?;
-        // The iframe's current sandbox attribute is applied at commit. Only
-        // CSP restrictions belong to the historical policy container; keeping
-        // the old owner flags would prevent a later relaxation from taking
-        // effect when the historical Document is reconstructed.
-        snapshot.policy_container.sandbox =
-            DocumentSandboxPolicy::from_response_content_security_policies(
-                &snapshot.policy_container.response_content_security_policies,
-            );
-        Some(snapshot)
+            .as_ref()?;
+        Some(resource.snapshot_for_traversal(Url::parse(&entry.url).ok()?))
     }
 
     pub(in crate::native_bridge::context_host) fn current_local_history_origin(

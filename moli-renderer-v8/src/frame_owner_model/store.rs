@@ -2290,6 +2290,22 @@ impl FrameOwnerStore {
         })
     }
 
+    /// Recreating an already navigated about:blank during parent traversal
+    /// reuses the completed empty tree, but subsequent navigations must not
+    /// treat it as the frame's replaceable initial document.
+    pub(crate) fn commit_restored_blank_document(&mut self, child_handle: DomHandle) {
+        let owner = self
+            .current_child_document_task_owner(child_handle)
+            .expect("a restored blank document requires a current owner");
+        let document = self
+            .documents
+            .get_mut(&owner.document_id)
+            .expect("the owner must have an installed document");
+        debug_assert!(document.creation_kind.is_initial_empty());
+        document.creation_kind = DocumentCreationKind::Navigation;
+        document.has_committed_navigation = true;
+    }
+
     pub(crate) fn suppress_current_child_initial_empty_load_delivery(
         &mut self,
         task: FrameDocumentLoadDeliveryTask,

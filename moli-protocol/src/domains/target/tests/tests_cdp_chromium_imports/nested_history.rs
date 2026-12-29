@@ -417,6 +417,84 @@ async fn check_interleaved_frames_after_parent_document_replacement() -> Result<
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn nested_history_restores_blank_before_the_next_parser_script() {
+    target_8mb_stack("nested-history-blank", || async {
+        tokio::task::LocalSet::new()
+            .run_until(check_restored_blank())
+            .await
+            .expect("a restored about:blank iframe should load synchronously");
+    })
+    .await;
+}
+
+async fn check_restored_blank() -> Result<()> {
+    let server = SmokeFixtureServer::start().await;
+    let initial = markup_url(&server, "<!doctype html><body>initial");
+    let parent = markup_url(
+        &server,
+        &format!(
+            r#"<!doctype html><body><script>window.loads = 0</script>
+               <iframe data-static src="{initial}" onload="window.loads++"></iframe>
+               <script>window.syncLoads = window.loads</script>"#
+        ),
+    );
+    let away = markup_url(&server, "<!doctype html><body>away");
+    for popup in [false, true] {
+        let (mut page, root) = open_root(&parent, popup, &server.url("/plain?opener")).await?;
+        assert_eq!(value(&mut page, &format!("{root}.syncLoads")).await?, 0);
+        page.evaluate_await(&format!(
+            r#"(async () => {{
+                const doc = {root}.document;
+                const base = doc.createElement("base");
+                base.href = "/historical-base/";
+                doc.head.appendChild(base);
+                const frame = doc.querySelector("iframe");
+                const loaded = new Promise(resolve =>
+                    frame.addEventListener("load", () => resolve(), {{once: true}}));
+                frame.src = "about:blank#restored";
+                await loaded;
+                frame.contentWindow.history.replaceState("saved", "");
+                return true;
+            }})()"#
+        ))
+        .await?;
+        let before = snapshot(&mut page, root).await?;
+        assert_eq!(before["frames"][0]["state"], "saved");
+        let base_uri = format!("{root}.frames[0].document.baseURI");
+        assert_eq!(
+            value(&mut page, &base_uri).await?,
+            server.url("/historical-base/")
+        );
+        navigate(
+            &mut page,
+            root,
+            &format!("location.href = {}", serde_json::to_string(&away)?),
+            &away,
+        )
+        .await?;
+        navigate(&mut page, root, "history.back()", &parent).await?;
+        assert_eq!(
+            value(&mut page, &format!("[{root}.syncLoads, {root}.loads]")).await?,
+            json!([1, 1]),
+            "popup={popup}"
+        );
+        assert_eq!(
+            snapshot(&mut page, root).await?["frames"],
+            before["frames"],
+            "popup={popup}"
+        );
+        assert_eq!(
+            value(&mut page, &base_uri).await?,
+            server.url("/historical-base/")
+        );
+        if popup {
+            page.evaluate("testPopup.close(); true").await?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn nested_history_reloads_frames_from_markup_when_the_parent_reloads() {
     target_8mb_stack("nested-history-reload", || async {
         tokio::task::LocalSet::new()

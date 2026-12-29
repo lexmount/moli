@@ -52,6 +52,18 @@ pub(super) struct ChildHistoryRecord {
     positions: NavigableHistory,
 }
 
+impl ChildHistoryRecord {
+    pub(super) fn blank_snapshot(&self) -> Option<ChildBrowsingContextSnapshot> {
+        let target = child_navigation_current_entry(&self.seed)?;
+        let url = Url::parse(&target.url).ok()?;
+        if !moli_url::is_about_blank(&url) {
+            return None;
+        }
+        let resource = self.documents.get(&target.document_id)?.resource.as_ref()?;
+        Some(resource.snapshot_for_traversal(url))
+    }
+}
+
 /// This store contains no live DOM handles or V8 objects. Retiring a Document
 /// can release its entire subtree without discarding its nested histories.
 #[derive(Clone, Debug, Default)]
@@ -225,21 +237,11 @@ impl PageScriptHost {
         Some(record)
     }
 
-    pub(super) fn restore_child_history_after_initial_empty(
+    fn attach_child_history(
         &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
         handle: DomHandle,
         record: ChildHistoryRecord,
-    ) {
-        let Some(target) = record
-            .seed
-            .entries
-            .iter()
-            .find(|entry| entry.history_index == record.seed.current_index)
-        else {
-            return;
-        };
-        let url = target.url.clone();
+    ) -> NavigationHistoryEntrySeed {
         let root = self
             .child_browsing_context_root_scope(handle)
             .unwrap_or(OwnerDispatchScope::Top);
@@ -264,11 +266,40 @@ impl PageScriptHost {
             entry.restored_history_positions = Some(record.positions);
             entry.restoring_history = true;
         }
+        record.seed
+    }
+
+    pub(super) fn restore_blank_child_history(
+        &mut self,
+        handle: DomHandle,
+        record: ChildHistoryRecord,
+    ) {
+        let seed = self.attach_child_history(handle, record);
+        let entry = self
+            .child_browsing_contexts
+            .get_mut(&handle)
+            .expect("a restored blank document requires an installed child context");
+        entry.replace_navigation_entry_seed(seed);
+        entry.commit_current_navigation_entry_seed();
+        self.frame_owner_store
+            .commit_restored_blank_document(handle);
+    }
+
+    pub(super) fn restore_child_history_after_initial_empty(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        handle: DomHandle,
+        record: ChildHistoryRecord,
+    ) {
+        let seed = self.attach_child_history(handle, record);
+        let Some(url) = child_navigation_current_url(&seed).map(str::to_owned) else {
+            return;
+        };
         self.queue_deferred_child_browsing_context_navigation_from_entry_seed(
             scope,
             handle,
             &url,
-            record.seed,
+            seed,
             moli_fetch::BrowserNavigationRequestKind::HistoryTraversal,
             None,
             None,

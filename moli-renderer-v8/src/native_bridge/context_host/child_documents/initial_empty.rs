@@ -56,6 +56,7 @@ impl PageScriptHost {
         &self,
         handle: DomHandle,
         document_url: Url,
+        restored_base_url: Option<Url>,
         policy_container: DocumentPolicyContainer,
     ) -> ChildInitialEmptyDocumentInit {
         debug_assert!(
@@ -73,7 +74,8 @@ impl PageScriptHost {
         };
         ChildInitialEmptyDocumentInit {
             document_url,
-            creator_base_url: self.document_base_url_for_child_context(handle),
+            creator_base_url: restored_base_url
+                .unwrap_or_else(|| self.document_base_url_for_child_context(handle)),
             inherited_origin,
             policy_container,
             resource_authority,

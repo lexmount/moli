@@ -320,21 +320,26 @@ impl PageScriptHost {
                     .as_ref()
                     .and_then(|entry| entry.history_identity.clone())
                     .or_else(|| self.child_history_identity(scope, handle));
-                let restored_history = if is_new {
+                let mut restored_history = if is_new {
                     history_identity
                         .as_ref()
                         .and_then(|identity| self.child_history_for_restoration(handle, identity))
                 } else {
                     None
                 };
-                // Initial about:blank completes the iframe's newly created
-                // Document in place, even when an ancestor is also blank.
-                let dispatches_initial_iframe_load = is_new
-                    && restored_history.is_none()
-                    && self.dom_host().is_html_element_named(handle, "iframe")
-                    && child_browsing_context_bootstrap_is_initial_about_blank(
-                        &attribute_bootstrap,
-                    );
+                // On traversal the selected entry can be blank even when the
+                // parser found a non-blank src (and vice versa).
+                let restored_blank = restored_history
+                    .as_ref()
+                    .and_then(|record| record.blank_snapshot());
+                let completes_blank = is_new
+                    && (restored_blank.is_some()
+                        || (restored_history.is_none()
+                            && child_browsing_context_bootstrap_is_initial_about_blank(
+                                &attribute_bootstrap,
+                            )));
+                let dispatches_initial_iframe_load =
+                    completes_blank && self.dom_host().is_html_element_named(handle, "iframe");
                 let ignored_attribute_bootstrap = (existing.as_ref().is_some_and(|entry| {
                     entry.ignored_attribute_bootstrap.as_ref() == Some(&attribute_bootstrap)
                 }) || (!dispatches_initial_iframe_load
@@ -394,6 +399,11 @@ impl PageScriptHost {
                 let live_bootstrap = existing
                     .as_ref()
                     .map(|entry| entry.live_bootstrap())
+                    .or_else(|| {
+                        restored_blank.as_ref().map(|snapshot| {
+                            ChildBrowsingContextBootstrap::Url(snapshot.url.clone())
+                        })
+                    })
                     .unwrap_or_else(|| {
                         Self::child_browsing_context_initial_live_bootstrap(&attribute_bootstrap)
                     });
@@ -524,9 +534,16 @@ impl PageScriptHost {
                         .map(|entry| entry.performance_time_origin())
                         .unwrap_or_else(ChildPerformanceTimeOrigin::now)
                 };
-                let cached_snapshot = existing.as_ref().and_then(|entry| entry.cached_snapshot());
-                let initial_empty_policy_container =
-                    is_new.then(|| self.inherited_child_policy_container(handle));
+                let cached_snapshot = existing
+                    .as_ref()
+                    .and_then(|entry| entry.cached_snapshot())
+                    .or(restored_blank);
+                let initial_empty_policy_container = is_new.then(|| {
+                    cached_snapshot
+                        .as_ref()
+                        .map(|snapshot| snapshot.policy_container.clone())
+                        .unwrap_or_else(|| self.inherited_child_policy_container(handle))
+                });
                 let existing_document_policy = existing
                     .as_ref()
                     .map(|entry| entry.document_policy_container_snapshot());
@@ -604,12 +621,8 @@ impl PageScriptHost {
                         parent_frame_id: parent_frame_id.clone(),
                     });
                 }
-                let initial_about_blank_document_is_complete = is_new
-                    && !initial_attribute_navigation_ignored
-                    && restored_history.is_none()
-                    && child_browsing_context_bootstrap_is_initial_about_blank(
-                        &attribute_bootstrap,
-                    );
+                let initial_about_blank_document_is_complete =
+                    completes_blank && !initial_attribute_navigation_ignored;
                 let initial_navigation_uses_initial_empty_load = is_new
                     && restored_history.is_none()
                     && child_browsing_context_bootstrap_uses_initial_empty_load(
@@ -732,6 +745,9 @@ impl PageScriptHost {
                         self.capture_child_initial_empty_document_init(
                             handle,
                             document_url,
+                            cached_snapshot
+                                .as_ref()
+                                .and_then(|snapshot| snapshot.fallback_base_url.clone()),
                             document_policy_container.clone(),
                         )
                     });
@@ -866,6 +882,13 @@ impl PageScriptHost {
                             "new child frame refresh must capture initial-empty init inputs",
                         ),
                     );
+                    if initial_about_blank_document_is_complete
+                        && let Some(restored) = restored_history.take()
+                    {
+                        // Install the historical entry before any load handler
+                        // can inspect it or navigate the frame again.
+                        self.restore_blank_child_history(handle, restored);
+                    }
                     if initial_about_blank_document_is_complete
                         || initial_navigation_uses_initial_empty_load
                     {
