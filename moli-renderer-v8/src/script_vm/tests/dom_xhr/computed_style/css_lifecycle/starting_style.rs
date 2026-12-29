@@ -98,3 +98,63 @@ fn a_late_stylesheet_does_not_treat_boxes_on_the_screen_as_new() {
         .unwrap();
     assert_eq!(result, "[200,0,1]");
 }
+
+#[test]
+fn a_new_pseudo_element_of_an_old_box_starts_from_its_starting_style() {
+    let mut vm = new_parsed_test_vm(
+        "https://starting-style.test/new-pseudo-element",
+        r#"<!doctype html><style>
+          .tagged::before, .tagged::after {
+            content:''; display:block; opacity:1; transition:opacity 1s linear
+          }
+          @starting-style { .tagged::before, .tagged::after { opacity:0 } }
+        </style><div id=box></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    let result = vm
+        .eval(
+            r#"JSON.stringify((() => {
+            void box.offsetWidth;
+            box.className = 'tagged';
+
+            const opacities = () =>
+                ['::before', '::after'].map(pseudo => getComputedStyle(box, pseudo).opacity);
+            const start = opacities();
+            const effects = box.getAnimations({subtree:true});
+            for (const effect of effects) { effect.pause(); effect.currentTime = 500; }
+            const middle = opacities();
+
+            // The pseudo-elements are not new any more.
+            box.style.height = '20px';
+            void box.offsetWidth;
+            const kept = box.getAnimations({subtree:true});
+            return [start, effects.length, middle, kept.length, kept[0] === effects[0]];
+        })())"#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"[["0","0"],2,["0.5","0.5"],2,true]"#);
+}
+
+#[test]
+fn a_late_stylesheet_treats_only_new_pseudo_elements_as_new() {
+    let mut vm = new_parsed_test_vm(
+        "https://starting-style.test/late-pseudo-element",
+        r#"<!doctype html><style>
+          .tagged::before { content:''; display:block; opacity:1 }
+        </style><div id=old class=tagged></div><div id=plain></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    let result = vm
+        .eval(
+            r#"JSON.stringify((() => {
+            void old.offsetWidth;
+            const [sheet] = document.styleSheets;
+            sheet.insertRule('.tagged::before { transition:opacity 1s linear }', 1);
+            sheet.insertRule('@starting-style { .tagged::before { opacity:0 } }', 2);
+            plain.className = 'tagged';
+            return [old, plain].map(box => box.getAnimations({subtree:true}).length);
+        })())"#,
+        )
+        .unwrap();
+    assert_eq!(result, "[0,1]");
+}

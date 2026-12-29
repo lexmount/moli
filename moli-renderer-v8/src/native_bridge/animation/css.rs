@@ -629,18 +629,20 @@ fn scan_element_animations(
 }
 
 /// Before the first scan of a document, a box can be on the screen without a
-/// baseline. A stylesheet that arrives then must not treat it as new.
+/// baseline. A stylesheet that arrives then must not treat it as new. A new
+/// pseudo-element has no box there, even if its element has one.
 fn had_box_without_baseline(
     runtime: &PageScriptHost,
     owner: WindowDocumentOwner,
     handle: DomHandle,
+    pseudo: AnimationPseudo,
 ) -> bool {
     let is_scanned = runtime
         .animation_service()
         .css(owner)
         .is_some_and(|css| css.has_scanned_document);
 
-    !is_scanned && runtime.has_published_box(handle)
+    !is_scanned && runtime.has_published_box(handle, pseudo.layout_pseudo())
 }
 
 fn scan_element_transitions(
@@ -704,7 +706,7 @@ fn scan_element_transitions(
         )),
         // A new box has no such style. It starts from its `@starting-style`.
         None if crate::style_engine::has_starting_style(values)
-            && !had_box_without_baseline(runtime, owner, handle) =>
+            && !had_box_without_baseline(runtime, owner, handle, pseudo) =>
         {
             let context = AnimationStyleContext {
                 is_starting_style: true,

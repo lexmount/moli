@@ -7,8 +7,9 @@ use std::{
 use moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE;
 use moli_layout::{
     DocumentLayoutServices, FramePlacement, FrozenLayoutTree, GeometryProvider, LayoutAnswers,
-    LayoutError, LayoutFlushReason, LayoutPassRequest, LayoutPassResult, LayoutPoint, LayoutQuery,
-    LayoutQueryAnswer, LayoutQueryBatch, LayoutSize, LayoutTransform2D, LayoutViewport,
+    LayoutError, LayoutFlushReason, LayoutPassRequest, LayoutPassResult, LayoutPoint, LayoutPseudo,
+    LayoutQuery, LayoutQueryAnswer, LayoutQueryBatch, LayoutSize, LayoutTransform2D,
+    LayoutViewport,
 };
 use moli_page_types::LayoutPolicy;
 use moli_selector::QueryContainerSizes;
@@ -247,14 +248,21 @@ impl PageScriptHost {
         }
     }
 
-    /// Whether the last layout had a box for an element. Layout can hold its
-    /// state while it reads styles, so this never waits for it.
-    pub(in crate::native_bridge) fn has_published_box(&self, handle: DomHandle) -> bool {
+    /// Whether the last layout had a box for an element or its pseudo-element.
+    /// Layout can hold its state while it reads styles, so this never waits for it.
+    pub(in crate::native_bridge) fn has_published_box(
+        &self,
+        handle: DomHandle,
+        pseudo: Option<LayoutPseudo>,
+    ) -> bool {
         self.document_layout_state.try_borrow().is_ok_and(|state| {
             self.dom_host()
                 .owner_document_handle(handle)
                 .and_then(|document| state.latest_layout(document))
-                .is_some_and(|tree| tree.principal_box_for_source(handle).is_some())
+                .is_some_and(|tree| match pseudo {
+                    Some(pseudo) => tree.has_pseudo_box_for_source(handle, pseudo),
+                    None => tree.principal_box_for_source(handle).is_some(),
+                })
         })
     }
 

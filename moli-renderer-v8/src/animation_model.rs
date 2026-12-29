@@ -4,6 +4,7 @@ use moli_animation::{
     AnimationState, CssTime, EffectProgress, EffectTiming, FillMode, PlaybackDirection,
     PlaybackNotification,
 };
+use moli_layout::LayoutPseudo;
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
@@ -52,6 +53,15 @@ impl AnimationPseudo {
             Self::Marker => Some(PseudoElement::Marker),
             Self::Before => Some(PseudoElement::Before),
             Self::After => Some(PseudoElement::After),
+        }
+    }
+
+    pub(crate) fn layout_pseudo(self) -> Option<LayoutPseudo> {
+        match self {
+            Self::Element => None,
+            Self::Marker => Some(LayoutPseudo::Marker),
+            Self::Before => Some(LayoutPseudo::Before),
+            Self::After => Some(LayoutPseudo::After),
         }
     }
 

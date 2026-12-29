@@ -147,6 +147,18 @@ where
         self.source_view(source).principal_box()
     }
 
+    /// Whether this layout has a box for a pseudo-element of the source. With
+    /// `display: contents`, that is the box of its generated text.
+    pub fn has_pseudo_box_for_source(&self, source: N, pseudo: crate::LayoutPseudo) -> bool {
+        self.source_view(source)
+            .tree
+            .boxes
+            .iter()
+            .any(|layout_box| {
+                layout_box.pseudo == Some(pseudo) && layout_box.hit_source == Some(source)
+            })
+    }
+
     /// HTML image principals and their outer SVG viewport, if any.
     pub fn image_box_sources(&self) -> impl Iterator<Item = (N, Option<N>)> + '_ {
         self.css_layout_trees()
