@@ -92,14 +92,15 @@ impl DomHost {
                     snapshot.internal_controls.push(handle);
                 }
                 if inserting {
-                    // Discover work for the post-splice index pass while we
-                    // still hold the element. Shadow and named indexes stay
-                    // on the conservative path above.
+                    // The post-splice walk also reports inserted meta elements
+                    // for refresh and policy processing, even with cold indexes.
                     if !snapshot.check_candidates
-                        && (is_html_frame_owner_candidate(
-                            element.local_name(),
-                            element.namespace(),
-                        ) || self.element_query_index.borrow().records_element(element))
+                        && (element.is_html_element("meta")
+                            || is_html_frame_owner_candidate(
+                                element.local_name(),
+                                element.namespace(),
+                            )
+                            || self.element_query_index.borrow().records_element(element))
                     {
                         snapshot.check_candidates = true;
                     }

@@ -17,6 +17,7 @@ mod collections;
 mod eligibility;
 mod inert;
 mod inline;
+mod positions;
 mod static_lists;
 mod unissued;
 mod worlds;
@@ -31,6 +32,7 @@ use moli_dom::native::oilpan::{
 };
 use moli_dom::native::{Node, NodeRef};
 use parking_lot::Mutex;
+pub(in crate::native_bridge) use positions::PositionOwner;
 use std::cell::UnsafeCell;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -64,7 +66,7 @@ struct HeapNode {
 struct NodeEdges {
     tree: [Member<HeapNode>; LINKS.len()],
     wrapper: TracedObject,
-    listeners: Member<Listener>,
+    attachments: Member<NodeAttachment>,
     views: Member<collections::CachedView>,
 }
 
@@ -77,7 +79,7 @@ unsafe impl GarbageCollected for HeapNode {
             visitor.trace(edge);
         }
         visitor.trace(&edges.wrapper);
-        visitor.trace(&edges.listeners);
+        visitor.trace(&edges.attachments);
         visitor.trace(&edges.views);
     }
     fn get_name(&self) -> &'static std::ffi::CStr {
@@ -93,20 +95,34 @@ enum Registration {
     Mutation(u32),
 }
 
-struct Listener {
-    id: Registration,
-    callback: TracedObject,
+// Reuse the sparse list for non-tree links. A host and its associated
+// fragment retain one another without adding a slot to every text node.
+// Only the parser redirect of a template can replace an existing target.
+enum Attachment {
+    Callback(Registration, TracedObject),
+    AssociatedTree(Mutex<Member<HeapNode>>),
+}
+
+struct NodeAttachment {
+    value: Attachment,
     next: Mutex<Member<Self>>,
 }
 
-// SAFETY: Both outgoing edges are always traced. The ID is a scalar.
-unsafe impl GarbageCollected for Listener {
+// SAFETY: The discriminant never changes. Both mutable links use the same
+// lock for marking and barriered updates.
+unsafe impl GarbageCollected for NodeAttachment {
     fn trace(&self, visitor: &mut cppgc::Visitor) {
-        visitor.trace(&self.callback);
+        match &self.value {
+            Attachment::Callback(_, callback) => visitor.trace(callback),
+            Attachment::AssociatedTree(target) => visitor.trace(&*target.lock()),
+        }
         visitor.trace(&*self.next.lock());
     }
     fn get_name(&self) -> &'static std::ffi::CStr {
-        c"MoliDOMListener"
+        match &self.value {
+            Attachment::Callback(_, _) => c"MoliDOMListener",
+            Attachment::AssociatedTree(_) => c"MoliDOMAssociatedTree",
+        }
     }
 }
 
@@ -239,10 +255,21 @@ impl HeapNode {
                     _ => Member::empty(),
                 }),
                 wrapper: TracedObject::empty(),
-                listeners: Member::empty(),
+                attachments: Member::empty(),
                 views: Member::empty(),
             }),
         }
+    }
+
+    fn attach(&self, heap: &cppgc::Heap, value: Attachment) {
+        let link = NodeAttachment {
+            value,
+            next: Mutex::new(Member::new(&self.edges.lock().attachments)),
+        };
+        // SAFETY: The caller roots this node, the existing chain and the
+        // new target. No lock crosses allocation or publication.
+        let ptr = unsafe { cppgc::make_garbage_collected(heap, link) };
+        self.edges.lock().attachments.set(&ptr);
     }
 
     /// Read a strong slot on the sole mutator. Only the tracer can run
@@ -286,6 +313,18 @@ impl HeapNode {
     fn has_edge(&self, link: Link) -> bool {
         // SAFETY: called by the owner while publishing construction pins.
         unsafe { UnsafePtr::new(self.edge(link)).is_some() }
+    }
+
+    fn has_template_owner(&self) -> bool {
+        // SAFETY: Publication has exclusive access to the DOM. Read only
+        // this traced document's flags without reentering the index.
+        unsafe {
+            self.edge(Link::Document).get().is_some_and(|owner| {
+                (&*owner.payload.get())
+                    .as_document()
+                    .is_some_and(|doc| doc.is_inert_template_document())
+            })
+        }
     }
 
     fn links(&self) -> [Option<DomHandle>; 6] {
@@ -461,6 +500,33 @@ impl Arena {
         }
     }
 
+    fn associate(&mut self, source: DomHandle, target: DomHandle) {
+        let Some(source) = self.resolve(source) else {
+            return;
+        };
+        let Some(target) = self.resolve(target) else {
+            return;
+        };
+        // SAFETY: resolve protects both records through this synchronous
+        // write. The active owner supplies the heap. Never hold a lock or
+        // borrow the payload during allocation.
+        unsafe {
+            let source = source.as_ref();
+            let mut current = UnsafePtr::new(&source.edges.lock().attachments);
+            while let Some(link) = current {
+                if let Attachment::AssociatedTree(edge) = &link.as_ref().value {
+                    edge.lock().set(&target);
+                    return;
+                }
+                current = UnsafePtr::new(&*link.as_ref().next.lock());
+            }
+            source.attach(
+                &*self.heap,
+                Attachment::AssociatedTree(Mutex::new(Member::new(&target))),
+            );
+        }
+    }
+
     #[inline]
     fn lookup(&self, id: DomHandle) -> Option<UnsafePtr<HeapNode>> {
         count_access!(lookup);
@@ -548,13 +614,14 @@ impl Arena {
                 let keep = if node.is_connected() {
                     block.detached[word] &= !mask;
                     !record.has_edge(Link::Parent)
+                        && host.dom_host().author_shadow_root_host(id).is_none()
                 } else {
                     block.detached[word] |= mask;
                     // Windowless factory documents are explicitly enrolled.
                     // A live descendant retains its document via the traced
                     // document edge, even outside the document's tree.
                     match node.owner_document() {
-                        Some(owner) if owner == document => {
+                        Some(owner) if owner == document || record.has_template_owner() => {
                             !ordinary(node) || host.oilpan_detached_owner(id)
                         }
                         Some(owner) if host.bridge.identity.is_inert_html_document(owner) => {
@@ -564,6 +631,14 @@ impl Arena {
                             && host.bridge.identity.is_inert_html_document(id) =>
                         {
                             host.oilpan_inert_owner(id)
+                        }
+                        // Shared by one owner document, which traces it.
+                        // Contents also retain it via their document link.
+                        None if node
+                            .as_document()
+                            .is_some_and(|doc| doc.is_inert_template_document()) =>
+                        {
+                            false
                         }
                         _ => true,
                     }
@@ -840,6 +915,7 @@ static API: NodeHeap = NodeHeap {
             }
         })
     },
+    associate: |key, source, target| with_arena(key, |arena| arena.associate(source, target)),
     changed_scope: |key, id| access::protect(key, id),
     discard: access::discard,
     resolve: |key, id| {
@@ -1023,19 +1099,19 @@ impl Graph {
         // SAFETY: No allocations or JS entry during the list splice.
         unsafe {
             let node = ptr.as_ref();
-            let mut previous: Option<UnsafePtr<Listener>> = None;
-            let mut current = UnsafePtr::new(&node.edges.lock().listeners);
+            let mut previous: Option<UnsafePtr<NodeAttachment>> = None;
+            let mut current = UnsafePtr::new(&node.edges.lock().attachments);
             while let Some(link) = current {
                 let next = UnsafePtr::new(&*link.as_ref().next.lock());
-                if link.as_ref().id == removed {
-                    let splice = |edge: &mut Member<Listener>| match next {
+                if matches!(&link.as_ref().value, Attachment::Callback(id, _) if *id == removed) {
+                    let splice = |edge: &mut Member<NodeAttachment>| match next {
                         Some(ref target) => edge.set(target),
                         None => edge.set(&std::ptr::null_mut()),
                     };
                     if let Some(previous) = previous {
                         splice(&mut previous.as_ref().next.lock());
                     } else {
-                        splice(&mut node.edges.lock().listeners);
+                        splice(&mut node.edges.lock().attachments);
                     }
                     break;
                 }
@@ -1059,10 +1135,18 @@ impl Graph {
         });
         let mut pins = {
             let mut arena = self.arena.borrow_mut();
-            self.roots = roots
-                .into_iter()
-                .filter_map(|id| arena.lookup(id).map(|p| Persistent::new(&p)))
-                .collect();
+            // IDs are stable within this graph. Reuse a persistent while
+            // any native owner still needs it, then bind only new roots.
+            self.roots
+                .retain(|root| root.get().is_some_and(|node| roots.remove(&node.issued())));
+            self.roots.extend(
+                roots
+                    .into_iter()
+                    .filter_map(|id| arena.lookup(id).map(|node| Persistent::new(&node))),
+            );
+            if self.roots.capacity() > 1024 && self.roots.len() < self.roots.capacity() / 4 {
+                self.roots.shrink_to_fit();
+            }
             std::mem::take(&mut arena.pins)
         };
         let writes = pins.len();
@@ -1092,7 +1176,6 @@ impl Graph {
         cache.wrappers.release_unused_capacity();
         drop(cache);
         host.retire_oilpan_listeners(&dead);
-        host.dom_host_mut().reap_oilpan_nodes(&dead);
         host.clear_retired_node_caches(&dead);
         // Include never-numbered leaves in physical GC statistics. Host
         // caches only have entries for the handles in the retirement mask.
@@ -1110,7 +1193,7 @@ impl Graph {
             block.inspect(|record, _| {
                 let mut edges = record.edges.lock();
                 edges.wrapper = TracedObject::empty();
-                edges.listeners.set(&std::ptr::null_mut());
+                edges.attachments.set(&std::ptr::null_mut());
                 edges.views.set(&std::ptr::null_mut());
             });
         }
@@ -1174,18 +1257,9 @@ impl BridgeIdentityStore {
         let Some(node) = graph.arena.borrow().lookup(id) else {
             return false;
         };
+        let value = Attachment::Callback(key, TracedObject::new(scope, callback));
         // SAFETY: The node is reachable through the connected tree or a pin.
-        // Publish the stack-only new link immediately to its traced owner.
-        unsafe {
-            let edges = &node.as_ref().edges;
-            let link = Listener {
-                id: key,
-                callback: TracedObject::new(scope, callback),
-                next: Mutex::new(Member::new(&edges.lock().listeners)),
-            };
-            let ptr = cppgc::make_garbage_collected(scope.get_cpp_heap().unwrap(), link);
-            edges.lock().listeners.set(&ptr);
-        }
+        unsafe { node.as_ref() }.attach(scope.get_cpp_heap().unwrap(), value);
         true
     }
 
@@ -1371,7 +1445,6 @@ impl PageScriptHost {
                 // Keep wrapper pairing for adopted facades and detached
                 // documents. A proxy can have a distinct creation context.
                 if let Some(context) = canonical
-                    && !crate::dom_parser::ForeignNodeKey::exists(scope)
                     && let Some(record) = relative.traced::<HeapNode>()
                     && let Some(graph) = host.bridge.identity.oilpan.as_ref()
                 {
@@ -1496,6 +1569,14 @@ impl PageScriptHost {
             });
         }
         true
+    }
+
+    pub(crate) fn assert_node_heap_owner(&self) {
+        assert_eq!(
+            self.dom_host().node_heap_key(),
+            self.bridge.identity.oilpan.as_ref().map(|graph| graph.key),
+            "the active DOM must belong to its Window's node graph"
+        );
     }
 
     pub(crate) fn install_oilpan(&mut self, isolate: &mut v8::Isolate) {

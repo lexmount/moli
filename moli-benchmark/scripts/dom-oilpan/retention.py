@@ -17,6 +17,19 @@ from statistics import median
 from moli_benchmark.dom_gc import NATIVE_FIELDS, native_stats
 from run import page, resolve_engines, source
 
+CASES = (
+    "plain",
+    "img",
+    "loaded",
+    "svg",
+    "custom",
+    "shadow",
+    "template",
+    "describe",
+    "snapshot",
+    "mixed",
+)
+
 
 def workload():
     # Instrument only this probe. Capture the container at the creation site
@@ -25,19 +38,52 @@ def workload():
     creation = "const root = box(markup[i]);"
     if field.count(creation) != 1:
         raise ValueError("Field container creation site changed")
-    return field.replace(creation, creation + " if (kept) kept.push(root);")
+    replay = field.replace(creation, creation + " capture(root);")
+    return f"{source('retention')}; const probe=({replay}).fieldBatch; probe.count"
 
 
-async def sample(engine, js, batches, hold, logs=None):
-    async with page(*engine, logs=logs) as (command, evaluate):
-        init = "[]" if hold else "null"
-        jobs = await evaluate(
-            f"const kept={init}, probe=({js}).fieldBatch; probe.count"
+async def inspect_batch(command, evaluate, case, jobs):
+    if case in ("loaded", "mixed"):
+        await evaluate(
+            "Promise.all(loads).then(() => loads.length = 0)", await_promise=True
         )
+    if case in ("snapshot", "mixed"):
+        snapshot = await command("DOMSnapshot.captureSnapshot", {"computedStyles": []})
+        if len(snapshot["documents"][0]["nodes"]["backendNodeId"]) < jobs * 400:
+            raise ValueError("snapshot missed the Field rows")
+    elif case == "describe":
+        try:
+            for i in range(jobs):
+                obj = await command(
+                    "Runtime.evaluate",
+                    {"expression": f"batch[{i}]", "objectGroup": "roots"},
+                )
+                result = await command(
+                    "DOM.describeNode",
+                    {"objectId": obj["result"]["objectId"], "depth": 0},
+                )
+                if not result["node"]["backendNodeId"]:
+                    raise ValueError("missing backend node ID")
+        finally:
+            await command("Runtime.releaseObjectGroup", {"objectGroup": "roots"})
+    if case in ("snapshot", "describe", "loaded", "mixed"):
+        await evaluate("for (const root of batch.splice(0)) root.remove()")
+
+
+async def sample(engine, js, batches, hold, case, logs=None):
+    async with page(*engine, logs=logs, images=case in ("loaded", "mixed")) as (
+        command,
+        evaluate,
+    ):
+        init = "[]" if hold else "null"
+        jobs = await evaluate(f"const kept={init}, kind={json.dumps(case)}; {js}")
         for _ in range(batches):
             if await evaluate("probe.run()") != jobs * 400:
                 raise ValueError("bad Field replay")
+            await inspect_batch(command, evaluate, case, jobs)
         expected = jobs * batches if hold else 0
+        if await evaluate("refs.length") != jobs * batches:
+            raise ValueError("missing reachability samples")
         if await evaluate("kept?.length ?? 0") != expected:
             raise ValueError("unexpected root count")
 
@@ -49,7 +95,7 @@ async def sample(engine, js, batches, hold, logs=None):
         first = await collect()
         intact = await evaluate(
             f"(kept?.length ?? 0) === {expected} && "
-            "(!kept || kept.every(root => root.childElementCount === 401))"
+            "(!kept || kept.every((root, i) => refs[i].deref() === root && intact(root)))"
         )
         if not intact:
             raise ValueError("roots or rows lost across GC")
@@ -59,6 +105,7 @@ async def sample(engine, js, batches, hold, logs=None):
         tail = {f"gc{i}_ms": await collect() for i in range(2, 6)}
         return dict(
             roots_created=jobs * batches,
+            wrappers_remaining=await evaluate("refs.filter(ref => ref.deref()).length"),
             held_before_first=expected,
             gc1_ms=first,
             **tail,
@@ -71,6 +118,8 @@ async def main():
         "--moli", nargs=2, action="append", default=[], metavar=("NAME", "BINARY")
     )
     parser.add_argument("--chromium", type=Path)
+    parser.add_argument("--case", choices=CASES, default="plain")
+    parser.add_argument("--require-collected", action="store_true")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--batches", type=int, nargs="+", default=[8, 32, 80])
     parser.add_argument("--trials", type=int, default=3)
@@ -91,13 +140,14 @@ async def main():
         os.environ["MOLI_DOM_GC_STATS"] = "1"
     js = workload()
     args.out.mkdir(parents=True, exist_ok=True)
-    config = dict(
-        sha256=hashes,
-        workload=hashlib.sha256(js.encode()).hexdigest(),
-        batches=args.batches,
-        trials=args.trials,
-        native_stats=args.native_stats,
-    )
+    config = {
+        "sha256": hashes,
+        "case": args.case,
+        "workload": hashlib.sha256(js.encode()).hexdigest(),
+        "batches": args.batches,
+        "trials": args.trials,
+        "native_stats": args.native_stats,
+    }
     (args.out / "config.json").write_text(json.dumps(config, indent=2))
     samples = {}
     stages = []
@@ -111,14 +161,19 @@ async def main():
                     for label in names[shift:] + names[:shift]:
                         engine = engines[label]
                         logs = [] if args.native_stats and not engine[1] else None
-                        values = await sample(engine, js, batches, hold, logs)
+                        values = await sample(
+                            engine, js, batches, hold, args.case, logs
+                        )
                         mode = "hold" if hold else "drop"
                         key = (label, batches, mode)
                         if logs is not None:
                             requests, scheduled = native_stats(logs)
-                            run = dict(
-                                engine=label, batches=batches, mode=mode, trial=trial + 1
-                            )
+                            run = {
+                                "engine": label,
+                                "batches": batches,
+                                "mode": mode,
+                                "trial": trial + 1,
+                            }
                             for row in requests:
                                 wall_ms = values[f"gc{row['request']}_ms"]
                                 stages.append(dict(**run, wall_ms=wall_ms, **row))
@@ -128,6 +183,8 @@ async def main():
                             json.dumps(
                                 dict(
                                     engine=label,
+                                    case=args.case,
+                                    mode=mode,
                                     batches=batches,
                                     trial=trial + 1,
                                     **values,
@@ -145,8 +202,14 @@ async def main():
             ("maintenance", maintenance, ["after_request"]),
         ):
             columns = [
-                "engine", "batches", "mode", "trial", *positions,
-                *NATIVE_FIELDS["GC"], *NATIVE_FIELDS["ALLOC"], *NATIVE_FIELDS["INDEX"][1:],
+                "engine",
+                "batches",
+                "mode",
+                "trial",
+                *positions,
+                *NATIVE_FIELDS["GC"],
+                *NATIVE_FIELDS["ALLOC"],
+                *NATIVE_FIELDS["INDEX"][1:],
             ]
             with (args.out / f"{name}.csv").open("w", newline="") as dst:
                 writer = csv.DictWriter(dst, fieldnames=columns)
@@ -160,6 +223,13 @@ async def main():
             writer.writerow(
                 [*key, *[round(median(v[c] for v in values), 5) for c in columns]]
             )
+    if args.require_collected:
+        for key, values in samples.items():
+            remaining = max(v["wrappers_remaining"] for v in values)
+            if remaining:
+                raise ValueError(
+                    f"{args.case} {key} retained {remaining} root wrappers"
+                )
 
 
 if __name__ == "__main__":

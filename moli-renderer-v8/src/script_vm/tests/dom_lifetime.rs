@@ -1317,3 +1317,83 @@ fn form_validity_keeps_the_control_and_its_inert_document_alive() {
     collect_at_boundary(&mut vm);
     assert_eq!(vm.eval("refs.every(ref => !ref.deref())").unwrap(), "true");
 }
+
+#[test]
+fn oilpan_range_and_traversal_back_references_do_not_root_a_detached_tree() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        globalThis.refs = [];
+        for (const kind of ["createRange", "createTreeWalker", "createNodeIterator"]) {
+            const node = document.createElement("article");
+            node.innerHTML = "<b></b>";
+            const owner = kind === "createRange" ? document.createRange() : document[kind](node);
+            if (kind === "createRange") owner.selectNodeContents(node);
+            node.owner = owner;
+            refs.push(new WeakRef(node), new WeakRef(owner));
+        }
+    })()"#,
+    )
+    .unwrap();
+    for _ in 0..3 {
+        collect_at_boundary(&mut vm);
+    }
+    assert_eq!(
+        vm.eval("refs.map(r => Number(!!r.deref())).join('')")
+            .unwrap(),
+        "000000"
+    );
+}
+
+#[test]
+fn oilpan_live_ranges_and_traversals_trace_their_updated_positions() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        const box = document.createElement("div");
+        const text = box.appendChild(document.createTextNode("abcd"));
+        const range = globalThis.range = document.createRange();
+        range.setStart(text, 2);
+        range.setEnd(text, 4);
+        const second = text.splitText(1);
+        globalThis.old = new WeakRef(second);
+        const root = document.createElement("article");
+        root.innerHTML = "<i></i><b></b>";
+        globalThis.walker = document.createTreeWalker(root);
+        globalThis.it = document.createNodeIterator(root);
+        it.nextNode();
+        it.nextNode();
+        walker.currentNode = root.firstChild;
+        walker.currentNode.remove();
+    })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        if (range.startContainer !== old.deref() || range.toString() !== "cd") return "split";
+        old.deref().remove();
+        if (walker.currentNode.localName !== "i" || walker.root !== it.root ||
+            it.referenceNode !== it.root || it.nextNode().localName !== "b") return "iterator";
+        globalThis.previous = new WeakRef(walker.currentNode);
+        walker.currentNode = document.createElement("aside");
+        return "ok";
+    })()"#
+        )
+        .unwrap(),
+        "ok"
+    );
+    for _ in 0..3 {
+        collect_at_boundary(&mut vm);
+    }
+    assert_eq!(
+        vm.eval(
+            r#"!old.deref() && !previous.deref() && range.collapsed &&
+        range.startContainer.textContent === "a" && walker.currentNode.localName === "aside" &&
+        it.referenceNode === walker.root.lastChild"#
+        )
+        .unwrap(),
+        "true"
+    );
+}

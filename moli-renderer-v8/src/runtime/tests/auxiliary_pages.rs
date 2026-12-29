@@ -1032,6 +1032,31 @@ async fn adoption_across_pages_uses_the_native_node_kind_without_calling_accesso
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_adoption_reads_the_native_type_of_the_current_delegate() {
+    check_related_page_collections(
+        r#"(() => {
+        const first = open("about:blank"), second = open("about:blank");
+        try {
+            const type = Object.getOwnPropertyDescriptor(Node.prototype, "nodeType").get;
+            const root = document.createElement("div");
+            let calls = 0;
+            Object.defineProperty(root, "nodeType", {get() { ++calls; return 3; }});
+            for (const doc of [first.document, second.document, document]) {
+                if (doc.adoptNode(root) !== root || root.ownerDocument !== doc) return "owner";
+                if (calls || type.call(root) !== 1 || root.nodeName !== "DIV") return "type";
+                doc.body.appendChild(root);
+            }
+            return "ok";
+        } finally {
+            first.close();
+            second.close();
+        }
+    })()"#,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn adopted_child_lists_resolve_in_the_related_page_host() {
     check_related_page_collections(r#"(() => {
                 const popup = open("about:blank", "_blank");
@@ -1312,6 +1337,38 @@ async fn check_isolated_popup_document(url: &str, csp: Option<&str>, steps: &[(b
 
 #[cfg(feature = "devtools")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopted_factory_nodes_keep_preexisting_collections_in_both_worlds() {
+    let probe = r#"(() => {
+        const popup = open('about:blank');
+        try {
+            const factory = document.implementation.createHTMLDocument('');
+            for (const source of [factory, document, factory]) {
+                const root = source.createElement('div');
+                const elements = root.children, nodes = root.childNodes;
+                const spans = root.getElementsByTagName('span');
+                if (popup.document.adoptNode(root) !== root) return 'adoption';
+                const item = root.appendChild(popup.document.createElement('span'));
+                if (root.children !== elements || root.childNodes !== nodes ||
+                    root.getElementsByTagName('span') !== spans) return 'identity';
+                if (![nodes, elements, spans].every(view => view.length === 1 && view[0] === item))
+                    return 'member';
+                if (document.adoptNode(root) !== root || root.ownerDocument !== document ||
+                    root.firstChild !== item || item.ownerDocument !== document) return 'return';
+                if (root.children !== elements || root.childNodes !== nodes ||
+                    nodes[0] !== item || elements[0] !== item || spans[0] !== item) return 'views';
+                root.removeChild(item);
+                if (nodes.length || elements.length || spans.length) return 'stale';
+            }
+            return 'ok';
+        } finally {
+            popup.close();
+        }
+    })()"#;
+    check_isolated_popup_world(&[(false, probe), (true, probe)]).await;
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn adopted_collections_and_relatives_share_the_isolated_popup_world() {
     check_isolated_popup_world(&[(true, r#"(() => {
             const popup = open("about:blank", "_blank");
@@ -1499,32 +1556,38 @@ async fn adopted_subtree_preserves_existing_wrappers_in_both_worlds() {
 
 #[cfg(feature = "devtools")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn opener_publishes_edits_to_idle_auxiliary_documents() {
-    crate::script_vm::ScriptVm::initialize_for_dom_lifetime_tests();
-    let runtime = JsRuntime::initialize();
-    runtime
-        .browser_context_runtime()
-        .delegate_auxiliary_document_responses_to_browser();
-    let (tx, _output) = renderer_external_activity_test_channel();
-    runtime.set_renderer_output_transport_sender(tx);
-    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
-    let mut opener = create_test_html_page_with_navigation_dispatch(
-        &runtime,
-        &loader,
-        url::Url::parse("https://example.test/idle-views").unwrap(),
-        "<!doctype html><body>opener</body>",
-        RendererTopLevelNavigationDispatch::DelegateToBrowser,
+async fn adopted_factory_facade_lives_with_its_transferred_view() {
+    check_idle_page_gc(
+        r#"(() => {
+            const pages = globalThis.pages = [open('about:blank')];
+            const target = pages[0].document;
+            const factory = document.implementation.createHTMLDocument('');
+            const node = factory.createElement('div');
+            globalThis.keep = node.childNodes;
+            target.adoptNode(node);
+            const child = node.appendChild(target.createElement('span'));
+            globalThis.refs = [node, child, keep].map(value => new WeakRef(value));
+            return node.ownerDocument === target && keep === node.childNodes;
+        })()"#,
+        &[
+            r#"(() => {
+                const [node, child, nodes] = refs.map(ref => ref.deref());
+                const live = node && child && keep === nodes && node.childNodes === nodes &&
+                    nodes[0] === child && child.parentNode === node;
+                keep = null;
+                return live;
+            })()"#,
+            "refs.every(ref => !ref.deref()) && !pages[0].closed",
+        ],
     )
     .await;
-    let evaluate = |expression: &str| RendererPageCommand::EvaluateExpression {
-        expression: expression.to_owned(),
-        await_promise: false,
-    };
-    // All commands run on the opener. Neither receiving Page performs a
-    // turn of its own. Exercise removal of a listener during the nested edit.
-    let (created, _) = opener
-        .run_async_command(evaluate(
-            r#"(() => {
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opener_publishes_edits_to_idle_auxiliary_documents() {
+    check_idle_page_gc(
+        r#"(() => {
         const pages = globalThis.pages = [open('about:blank'), open('about:blank')];
         globalThis.refs = pages.map((page, i) => {
             const doc = page.document;
@@ -1549,20 +1612,74 @@ async fn opener_publishes_edits_to_idle_auxiliary_documents() {
         const marker = document.body.appendChild(document.createElement('span'));
         return document.body.lastChild === marker;
     })()"#,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(renderer_json_value(created), Some(serde_json::json!(true)));
-    for check in [
-        r#"(() => {
+        &[
+            r#"(() => {
             const [root, first, elements, nodes, last] = refs[0].map(r => r.deref());
             const live = root && keep === nodes && root.children === elements &&
                 elements[0] === first && nodes[1] === last;
             keep = null;
             return live && refs[1].every(r => !r.deref());
         })()"#,
-        "refs.every(row => row.every(r => !r.deref())) && pages.every(p => !p.closed)",
-    ] {
+            "refs.every(row => row.every(r => !r.deref())) && pages.every(p => !p.closed)",
+        ],
+    )
+    .await;
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopted_listener_lives_with_its_target_even_when_it_captures_the_node() {
+    check_idle_page_gc(
+        r#"(() => {
+            const pages = globalThis.pages = [open('about:blank')];
+            const node = document.createElement('div');
+            const onPulse = () => node.pulses++;
+            node.pulses = 0;
+            node.addEventListener('pulse', onPulse);
+            pages[0].document.adoptNode(node);
+            globalThis.refs = [new WeakRef(node), new WeakRef(onPulse)];
+            globalThis.keep = node;
+            return node.ownerDocument === pages[0].document;
+        })()"#,
+        &[
+            r#"(() => {
+                keep.dispatchEvent(new Event('pulse'));
+                const delivered = keep.pulses === 1 && !!refs[1].deref();
+                keep = null;
+                return delivered;
+            })()"#,
+            "refs.every(r => !r.deref()) && !pages[0].closed",
+        ],
+    )
+    .await;
+}
+
+#[cfg(feature = "devtools")]
+async fn check_idle_page_gc(setup: &str, checks: &[&str]) {
+    crate::script_vm::ScriptVm::initialize_for_dom_lifetime_tests();
+    let runtime = JsRuntime::initialize();
+    runtime
+        .browser_context_runtime()
+        .delegate_auxiliary_document_responses_to_browser();
+    let (tx, _output) = renderer_external_activity_test_channel();
+    runtime.set_renderer_output_transport_sender(tx);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut opener = create_test_html_page_with_navigation_dispatch(
+        &runtime,
+        &loader,
+        url::Url::parse("https://example.test/idle-views").unwrap(),
+        "<!doctype html><body>opener</body>",
+        RendererTopLevelNavigationDispatch::DelegateToBrowser,
+    )
+    .await;
+    let evaluate = |expression: &str| RendererPageCommand::EvaluateExpression {
+        expression: expression.to_owned(),
+        await_promise: false,
+    };
+    // All commands run on the opener. The receiving pages remain idle.
+    let (created, _) = opener.run_async_command(evaluate(setup)).await.unwrap();
+    assert_eq!(renderer_json_value(created), Some(serde_json::json!(true)));
+    for check in checks {
         for _ in 0..4 {
             // The opener has returned from script. A conservative scan may
             // retain an entire idle page's detached tree via a stale stack slot.

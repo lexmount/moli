@@ -196,7 +196,9 @@ impl HeapNode {
         host: &PageScriptHost,
     ) -> Option<v8::Local<'s, v8::Object>> {
         let wrapper = self.primary_local(scope)?;
-        self.in_primary_document(host).then_some(wrapper)
+        (self.in_primary_document(host)
+            && !crate::dom_parser::ForeignNodeKey::is_paired(scope, wrapper))
+        .then_some(wrapper)
     }
 
     #[inline]
@@ -216,18 +218,8 @@ impl PageScriptHost {
     ) -> bool {
         let context = scope.get_current_context();
         self.bridge.identity.oilpan.is_some()
-            && self.is_primary_view_realm(scope, context)
+            && self.is_page_default_context(context)
             && !crate::util::page_context_is_detached_document(context)
-    }
-
-    /// Callers separately validate the document lifetime and graph.
-    #[inline]
-    pub(super) fn is_primary_view_realm(
-        &self,
-        scope: &v8::PinScope<'_, '_>,
-        context: v8::Local<'_, v8::Context>,
-    ) -> bool {
-        !crate::dom_parser::ForeignNodeKey::exists(scope) && self.is_page_default_context(context)
     }
 
     /// A live member can already have a canonical wrapper in this realm.
@@ -252,9 +244,8 @@ impl PageScriptHost {
         // SAFETY: The active main-world wrapper roots this exact node.
         let node = unsafe { owner.as_ref() };
         debug_assert_eq!(node.issued(), id);
-        if NodeRef::from_traced(node).owner_document()?.id() != self.dom_host().document_handle() {
-            return None;
-        }
-        Some(wrapper)
+        (node.in_primary_document(self)
+            && !crate::dom_parser::ForeignNodeKey::is_paired(scope, wrapper))
+        .then_some(wrapper)
     }
 }

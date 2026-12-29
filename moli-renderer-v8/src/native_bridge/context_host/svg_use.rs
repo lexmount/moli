@@ -92,6 +92,14 @@ pub(super) struct SvgUseResources {
     retained_bytes: usize,
 }
 
+impl SvgUseResources {
+    pub(super) fn extend_client_roots(&self, roots: &mut std::collections::HashSet<DomHandle>) {
+        // Disconnection retires the client and settles its document delay.
+        // Keep the registered client through any queued terminal event.
+        roots.extend(self.clients.keys().copied());
+    }
+}
+
 impl PageScriptHost {
     fn connected_svg_use_href(&self, element: DomHandle) -> Option<(DomHandle, &str)> {
         let node = self.dom_host().node(element)?;

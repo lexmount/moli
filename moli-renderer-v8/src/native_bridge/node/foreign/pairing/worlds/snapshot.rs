@@ -9,24 +9,29 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'s, '_>,
         runtime: *mut Self,
         node: DomHandle,
-    ) -> Option<v8::Local<'s, v8::Value>> {
-        scope.get_slot::<LiveDelegateKey>()?;
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        DetachedLiveDelegate::cached_key(scope)?;
         let reader = scope.get_current_context();
-        if active_host(reader)? != runtime {
+        if context_host_ptr_from_context_slot(reader)? != runtime {
             return None;
         }
         let candidates = {
-            // SAFETY: The holder's active Context owns this host. Copy
+            // SAFETY: The holder's live Context owns this host. Copy
             // Locals only. No host borrow crosses projection or bootstrap.
             let bridge = unsafe { &*runtime }.native_bridge();
-            if bridge.cached_handle_wrapper(scope, node).is_some() {
-                return None;
+            if let Some(wrapper) = bridge.cached_handle_wrapper(scope, node) {
+                // The old wrapper either forwards directly or carries a
+                // private alias installed by a previous world projection.
+                // The inspector needs the same current node as item().
+                let public = canonical_detached_node_object(scope, wrapper)?;
+                return (public != wrapper || live_delegate(scope, wrapper).is_some())
+                    .then_some(public);
             }
             bridge.cached_handle_wrappers_in_worlds(scope, node)
         };
         candidates
             .into_iter()
-            .find_map(|witness| project_member(scope, reader, node, witness).map(Into::into))
+            .find_map(|witness| project_member(scope, reader, node, witness))
     }
 }
 

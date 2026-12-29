@@ -1,3 +1,4 @@
+use super::super::identity::PositionOwner;
 use super::super::traversal;
 use super::super::traversal::TraversalFilter;
 use super::NativeDomBridge;
@@ -13,7 +14,7 @@ impl NativeDomBridge {
         root: DomHandle,
         what_to_show: u32,
         filter: Option<TraversalFilter>,
-        wrapper: v8::Weak<v8::Object>,
+        wrapper: PositionOwner,
     ) -> u32 {
         self.traversal
             .register_node_iterator(root, what_to_show, filter, Some(wrapper))
@@ -24,7 +25,7 @@ impl NativeDomBridge {
         root: DomHandle,
         what_to_show: u32,
         filter: Option<TraversalFilter>,
-        wrapper: v8::Weak<v8::Object>,
+        wrapper: PositionOwner,
     ) -> u32 {
         self.traversal
             .register_tree_walker(root, what_to_show, filter, Some(wrapper))

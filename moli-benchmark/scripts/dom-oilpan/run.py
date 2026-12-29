@@ -49,8 +49,10 @@ GROUPS = (
 
 
 @asynccontextmanager
-async def page(binary, chrome, *, logs=None):
+async def page(binary, chrome, *, logs=None, images=False):
     flags = () if chrome else ("--lazy", "--timeout", "60")
+    if images and not chrome:
+        flags += ("--image",)
     handle = start_target_serve(
         "chrome-cdp" if chrome else "moli", binary, 30, extra_args=flags
     )
@@ -71,10 +73,10 @@ async def page(binary, chrome, *, logs=None):
                 return response["result"]
 
             async def evaluate(expr, *, await_promise=False):
-                reply = await command(
-                    "Runtime.evaluate",
-                    {"expression": expr, "returnByValue": True, "awaitPromise": await_promise},
-                )
+                params = {"expression": expr, "returnByValue": True}
+                if await_promise:
+                    params["awaitPromise"] = True
+                reply = await command("Runtime.evaluate", params)
                 if "exceptionDetails" in reply:
                     raise RuntimeError(reply["exceptionDetails"])
                 return reply["result"].get("value")
@@ -189,21 +191,21 @@ def summarize(rows, destination):
         for engine in dict.fromkeys(r["engine"] for r in checked):
             records = [r for r in checked if r["engine"] == engine]
 
-            def add(stage, medians):
+            def add(stage, medians, first=first, name=name, engine=engine):
                 duration = statistics.median(medians)
                 result.append(
-                    dict(
-                        group=first["group"],
-                        case=name,
-                        stage=stage,
-                        engine=engine,
-                        count=first["count"],
-                        unit=first["unit"],
-                        ms=round(duration, 5),
-                        ns_per_op=round(duration * 1e6 / first["count"], 3),
-                        minimum_ms=round(min(medians), 5),
-                        maximum_ms=round(max(medians), 5),
-                    )
+                    {
+                        "group": first["group"],
+                        "case": name,
+                        "stage": stage,
+                        "engine": engine,
+                        "count": first["count"],
+                        "unit": first["unit"],
+                        "ms": round(duration, 5),
+                        "ns_per_op": round(duration * 1e6 / first["count"], 3),
+                        "minimum_ms": round(min(medians), 5),
+                        "maximum_ms": round(max(medians), 5),
+                    }
                 )
 
             add("total", [r["median_ms"] for r in records])
@@ -293,19 +295,19 @@ async def main():
         group: hashlib.sha256(source(group).encode()).hexdigest()
         for group in sorted({*args.groups, "measure", "worker"})
     }
-    metadata = dict(
-        sha256=hashes,
-        source_sha256=sources,
-        cases=cases,
-        trials=args.trials,
-        warmups=args.warmups,
-        samples=args.samples,
-        minimum_ms=args.minimum_ms,
-        profile=args.profile,
-        cpus=sorted(os.sched_getaffinity(0))
+    metadata = {
+        "sha256": hashes,
+        "source_sha256": sources,
+        "cases": cases,
+        "trials": args.trials,
+        "warmups": args.warmups,
+        "samples": args.samples,
+        "minimum_ms": args.minimum_ms,
+        "profile": args.profile,
+        "cpus": sorted(os.sched_getaffinity(0))
         if hasattr(os, "sched_getaffinity")
         else None,
-    )
+    }
     (args.out / "config.json").write_text(json.dumps(metadata, indent=2))
     rows = []
     with (args.out / "raw.jsonl").open("w") as stream:

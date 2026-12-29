@@ -115,3 +115,27 @@ Their explicit collections run after each workload. A weak reference
 samples a wrapper and cannot measure the total number of native nodes.
 Only use `--require-collected` with a build expected to reclaim the
 unowned wrappers. Losing a held owner always fails the check.
+
+## Reachability after releasing Field roots
+
+```sh
+for variant in plain img loaded svg custom shadow template describe snapshot mixed; do
+  uv run python scripts/dom-oilpan/retention.py \
+    --moli stock ../target/release/moli --case "$variant" --native-stats \
+    --batches 2 --trials 1 --require-collected --out "results/retention-$variant"
+done
+```
+
+Each case runs with and without a retained array of roots. Held trees must
+survive the first collection. After the array is cleared, four more requests
+give the engine time to retire the nodes. Compare `wrappers_remaining` in
+`retention.csv` with the final `live` count in `native.csv`. The optional
+`--require-collected` checks wrapper reachability on every trial.
+
+The image cases cover a missing source and a completed 1×1 PNG load.
+The custom element is undefined. The protocol cases describe each root
+and release the object group, or capture the attached trees in a snapshot.
+The mixed case waits for the PNG in each tree, which also contains an SVG,
+then snapshots the batch. Use `--case mixed --batches 25` to replace 100
+trees in one page.
+The script detaches these trees before measuring collection.

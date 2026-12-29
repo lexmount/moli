@@ -3038,6 +3038,9 @@ impl ScriptVm {
             };
             selected_files.extend(files);
             let changed = runtime.set_input_files(handle, selected_files.clone());
+            // Both the object-ID and backend-ID commands resolve here. A
+            // change/cancel listener can open a new chooser for the same input.
+            runtime.finish_file_chooser(handle);
             if let Some(input) = node_wrapper_from_handle(scope, handle) {
                 let _ = cache_input_files_from_selected_files(scope, input, &selected_files);
             }

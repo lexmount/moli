@@ -269,17 +269,11 @@ pub(crate) fn detached_native_handle_for_runtime<'s>(
     let node = node_backing_object(node)?;
     let value = get_private_value(scope, node, DETACHED_NATIVE_HANDLE_SLOT)?;
     let big = v8::Local::<v8::BigInt>::try_from(value).ok()?;
-    // A detached handle belongs to its producing Page. Once this facade
-    // forwards across Pages, neither Page may use its old slot as a live
-    // handle. Resolve the delegate instead, even if the old ID exists here.
+    // Even a round trip to the producer creates a new native node.
+    // A forwarding facade must use its delegate, never its old numeric ID.
     let producer = node.get_creation_context(scope)?;
     if context_host_ptr_from_context_slot(producer) != Some(runtime_ptr)
-        || live_delegate(scope, node).is_some_and(|delegate| {
-            delegate
-                .get_creation_context(scope)
-                .and_then(context_host_ptr_from_context_slot)
-                != Some(runtime_ptr)
-        })
+        || live_delegate(scope, node).is_some()
     {
         return None;
     }

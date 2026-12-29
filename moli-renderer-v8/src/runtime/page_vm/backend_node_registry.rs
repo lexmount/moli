@@ -24,7 +24,6 @@ pub(crate) struct RendererBackendNodeKey {
 #[derive(Clone, Copy, Debug)]
 struct RendererBackendNodeRecord {
     key: RendererBackendNodeKey,
-    resolves_while_detached: bool,
     detached_document: Option<(DomHandle, DomHandle)>,
 }
 
@@ -32,6 +31,9 @@ struct RendererBackendNodeRecord {
 pub(crate) struct RendererBackendNodeRegistry {
     node_ids: HashMap<RendererBackendNodeKey, u32>,
     nodes: HashMap<u32, RendererBackendNodeRecord>,
+    // An emitted file chooser can outlive the document generation that
+    // produced it. Ordinary inspector IDs are lookups, never owners.
+    pending_file_choosers: HashMap<u32, DomHandle>,
     objects: HashMap<u32, (DocumentId, v8::Weak<v8::Object>)>,
 }
 
@@ -92,7 +94,27 @@ impl RendererBackendNodeRegistry {
         &self,
         roots: &mut std::collections::HashSet<DomHandle>,
     ) {
-        roots.extend(self.node_ids.keys().map(|key| key.handle));
+        roots.extend(self.pending_file_choosers.values().copied());
+    }
+
+    /// Pseudo-elements and generated shadow nodes share their host's
+    /// lifetime. Remove both directions of every alias after weak clearing.
+    pub(crate) fn retire_nodes(&mut self, dead: &moli_dom::native::oilpan::RetiredNodes) {
+        if self.node_ids.is_empty() {
+            return;
+        }
+        self.node_ids.retain(|key, id| {
+            if !dead.contains(key.handle) {
+                return true;
+            }
+            self.nodes.remove(id);
+            self.pending_file_choosers.remove(id);
+            false
+        });
+        if self.node_ids.capacity() > 1024 && self.node_ids.len() < self.node_ids.capacity() / 4 {
+            self.node_ids.shrink_to_fit();
+            self.nodes.shrink_to_fit();
+        }
     }
 
     pub(crate) fn id_for_node(&mut self, document_id: DocumentId, handle: DomHandle) -> u32 {
@@ -133,7 +155,6 @@ impl RendererBackendNodeRegistry {
             backend_node_id,
             RendererBackendNodeRecord {
                 key,
-                resolves_while_detached: false,
                 detached_document: None,
             },
         );
@@ -179,24 +200,29 @@ impl RendererBackendNodeRegistry {
     /// Blink freezes the input node's DOMNodeId synchronously when
     /// `Page.fileChooserOpened` is emitted. If the same script then calls
     /// `document.open()`, the event id still resolves to that detached input.
-    /// This bit is intentionally per-record: ordinary ids keep the stricter
+    /// This exception is per chooser. Ordinary ids keep the stricter
     /// Document-generation validation used elsewhere in Lightmount.
     pub(crate) fn retain_detached_resolution(&mut self, backend_node_id: u32) -> bool {
-        let Some(record) = self.nodes.get_mut(&backend_node_id) else {
+        let Some(record) = self.nodes.get(&backend_node_id) else {
             return false;
         };
-        record.resolves_while_detached = true;
+        self.pending_file_choosers
+            .insert(backend_node_id, record.key.handle);
         true
     }
 
     pub(crate) fn resolves_while_detached(&self, backend_node_id: u32) -> bool {
-        self.nodes
-            .get(&backend_node_id)
-            .is_some_and(|record| record.resolves_while_detached)
+        self.pending_file_choosers.contains_key(&backend_node_id)
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn finish_file_chooser(&mut self, handle: DomHandle) {
+        self.pending_file_choosers.retain(|_, node| *node != handle);
     }
 
     pub(crate) fn remove_stale_id(&mut self, backend_node_id: u32, key: RendererBackendNodeKey) {
         self.nodes.remove(&backend_node_id);
+        self.pending_file_choosers.remove(&backend_node_id);
         if self.node_ids.get(&key).copied() == Some(backend_node_id) {
             self.node_ids.remove(&key);
         }
@@ -346,6 +372,32 @@ mod tests {
         assert_eq!(registry.key_for_id(first), None);
         let second = registry.id_for_node(key.document_id, key.handle);
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn retiring_a_node_invalidates_its_backend_id_and_generated_aliases() {
+        let mut registry = RendererBackendNodeRegistry::default();
+        let dead = dom_handle(7);
+        let survivor = dom_handle(8);
+        let id = registry.id_for_node(document_id(1), dead);
+        let generated = registry.id_for_inspector_node(
+            document_id(1),
+            dead,
+            DocumentNodeInspectorIdentity::MarkerPseudoElement,
+        );
+        let live = registry.id_for_node(document_id(1), survivor);
+        let mut roots = std::collections::HashSet::new();
+        registry.extend_detached_node_roots(&mut roots);
+        assert!(roots.is_empty());
+        assert!(registry.retain_detached_resolution(live));
+        registry.extend_detached_node_roots(&mut roots);
+        assert_eq!(roots, std::collections::HashSet::from([survivor]));
+        registry.retire_nodes(&moli_dom::native::oilpan::RetiredNodes::from_ids(&[dead]));
+        assert_eq!(registry.node_ids.len(), 1);
+        assert_eq!(registry.key_for_id(id), None);
+        assert_eq!(registry.key_for_id(generated), None);
+        assert_eq!(registry.id_for_node(document_id(1), survivor), live);
+        assert!(registry.resolves_while_detached(live));
     }
 
     #[test]

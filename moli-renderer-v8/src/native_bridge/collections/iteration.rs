@@ -1,4 +1,5 @@
 use super::*;
+use crate::native_bridge::node::RelatedNode;
 use crate::util::throw_type_error;
 use crate::webidl;
 
@@ -60,7 +61,6 @@ fn live_member_on_backend<'s>(
     object: v8::Local<'_, v8::Object>,
     index: usize,
 ) -> std::result::Result<Option<v8::Local<'s, v8::Value>>, String> {
-    use crate::native_bridge::node::RelatedNode;
     if let Some((runtime_ptr, child)) = PageScriptHost::primary_child_member(scope, object, index) {
         return Ok(match child {
             RelatedNode::Null => None,
@@ -128,13 +128,8 @@ pub(super) fn primary_query_value<'s>(
     holder: v8::Local<'s, v8::Object>,
     index: usize,
 ) -> Option<Option<v8::Local<'s, v8::Value>>> {
-    use crate::native_bridge::node::RelatedNode;
     let (host, item) = PageScriptHost::primary_query_member(scope, holder, index)?;
-    Some(match item {
-        RelatedNode::Null => None,
-        RelatedNode::Wrapper(wrapper) => Some(wrapper.into()),
-        RelatedNode::Handle(id) => wrapped_handle_value(scope, host, id),
-    })
+    Some(snapshot_member_value(scope, host, item))
 }
 
 /// A recognized static list can have a missing index. Do not fall
@@ -144,16 +139,27 @@ pub(super) fn static_member_in_realm<'s>(
     object: v8::Local<'s, v8::Object>,
     index: usize,
 ) -> Option<Option<v8::Local<'s, v8::Value>>> {
-    use crate::native_bridge::node::RelatedNode;
     let (runtime, member) = static_node_list_item(scope, object, index)?;
-    Some(match member {
+    Some(snapshot_member_value(scope, runtime, member))
+}
+
+// An isolated world can adopt a member before its primary wrapper exists.
+// Resolve that pairing before materializing a wrapper from the original ID.
+#[inline]
+fn snapshot_member_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime: *mut PageScriptHost,
+    member: RelatedNode<'s>,
+) -> Option<v8::Local<'s, v8::Value>> {
+    match member {
         RelatedNode::Null => None,
         RelatedNode::Wrapper(wrapper) => Some(wrapper.into()),
         RelatedNode::Handle(handle) => {
             PageScriptHost::adopted_snapshot_member(scope, runtime, handle)
+                .map(Into::into)
                 .or_else(|| collection_member_value(scope, runtime, handle))
         }
-    })
+    }
 }
 
 fn collection_named_value<'s>(

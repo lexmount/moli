@@ -40,6 +40,58 @@ pub(super) struct DocumentStyleWorlds {
     lifecycle_generation_floor: Cell<u64>,
 }
 
+impl super::MoliStyleEngine {
+    /// Detaching only dirties the removed subtree. A retained wrapper can still
+    /// read its styles. Weak clearing is the point at which even descendants
+    /// that were never visited again can release their per-element state.
+    pub(crate) fn retire_nodes(
+        &mut self,
+        dead: &moli_dom::native::oilpan::RetiredNodes,
+        shadow_roots: &[DomHandle],
+    ) {
+        self.dom_adapter.retire_nodes(dead);
+        self.retire_shadow_roots(shadow_roots);
+        let worlds = self.document_worlds.worlds.get_mut();
+        let metadata = self.inline_style_metadata_documents.get_mut();
+        if !metadata.is_empty() {
+            for id in dead.ids() {
+                if let Some(document) = metadata.remove(&id)
+                    && let Some(world) = worlds.get(&document)
+                {
+                    world.inline_style_metadata.take(id);
+                }
+            }
+        }
+        let mut retired_documents = Vec::new();
+        for (&document, world) in worlds.iter() {
+            if dead.contains(document) {
+                retired_documents.push(document);
+            } else if !world.pseudo_style_cache.is_empty() {
+                world.pseudo_style_cache.invalidate_handles(dead.ids());
+            }
+        }
+        for document in retired_documents {
+            self.retire_document_style_world(document);
+        }
+    }
+
+    /// A disconnected root can still have adopted sheets. By weak clearing
+    /// its owner cannot be looked up, and adoption may have changed worlds.
+    fn retire_shadow_roots(&self, roots: &[DomHandle]) {
+        if roots.is_empty() {
+            return;
+        }
+        self.dom_adapter
+            .clear_shadow_cascade_data_for_roots(roots.iter().copied());
+        for world in self.document_worlds.worlds.borrow().values() {
+            let mut sources = world.adopted_style_sheet_sources.borrow_mut();
+            for &root in roots {
+                sources.set_shadow_root_installations(root, Vec::new());
+            }
+        }
+    }
+}
+
 impl DocumentStyleWorld {
     fn new(document: DomHandle) -> Self {
         Self {

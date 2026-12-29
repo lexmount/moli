@@ -129,6 +129,16 @@ impl CanvasResourceStore {
         let elements = elements.chain(self.gpu.keys().copied());
         elements
     }
+
+    pub(super) fn retire_nodes(&mut self, dead: &moli_dom::native::oilpan::RetiredNodes) {
+        let retired = self
+            .elements()
+            .filter(|&node| dead.contains(node))
+            .collect::<Vec<_>>();
+        for node in retired {
+            self.remove(node);
+        }
+    }
 }
 
 impl Default for CanvasResourceStore {

@@ -94,6 +94,9 @@ pub struct NodeHeap {
     pub has_page: fn(u64, usize) -> bool,
     pub read: fn(u64, Id, Link) -> Option<Id>,
     pub write: fn(u64, Id, Link, Option<Id>),
+    /// One additional outgoing edge for a host, a hosted fragment or a
+    /// document with an inert template document. Never a light-tree link.
+    pub associate: fn(u64, Id, Id),
     pub changed_scope: fn(u64, Id),
     pub discard: fn(u64, Id),
     pub resolve: fn(u64, Id) -> Option<*const dyn TracedNode>,
@@ -191,6 +194,10 @@ impl Owner {
 
     pub(super) fn write(self, id: Id, link: Link, target: Option<Id>) {
         (self.api.write)(self.key, id, link, target);
+    }
+
+    pub(super) fn associate(self, id: Id, target: Id) {
+        (self.api.associate)(self.key, id, target);
     }
 
     pub(super) fn discard(self, id: Id) {

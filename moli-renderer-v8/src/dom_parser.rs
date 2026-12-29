@@ -19,9 +19,8 @@ use super::{
 
 pub(crate) const DOM_PARSER_FOREIGN_NODE_SLOT: &str = "__moliDomParserForeignNode";
 
-// The first pairing in an isolate makes foreign identity resolution
-// necessary for later wrapper returns in any of its realms. Keep only
-// the private key here. V8 owns the actual object-to-object edges.
+// The isolate shares a key, but only an individual paired wrapper needs
+// foreign identity resolution. V8 owns the object-to-object edges.
 pub(crate) struct ForeignNodeKey(v8::Global<v8::Private>);
 
 impl ForeignNodeKey {
@@ -33,6 +32,9 @@ impl ForeignNodeKey {
         let key = if let Some(key) = scope.get_slot::<Self>() {
             v8::Local::new(scope, &key.0)
         } else {
+            if foreign.is_undefined() {
+                return;
+            }
             let Some(key) = crate::util::private_key(scope, DOM_PARSER_FOREIGN_NODE_SLOT) else {
                 return;
             };
@@ -41,6 +43,22 @@ impl ForeignNodeKey {
             key
         };
         let _ = wrapper.set_private(scope, key, foreign);
+    }
+
+    // Call only on native wrappers in the primary document. Inert
+    // documents can require a facade through the owner document alone.
+    #[inline]
+    pub(crate) fn is_paired(
+        scope: &v8::PinScope<'_, '_>,
+        wrapper: v8::Local<'_, v8::Object>,
+    ) -> bool {
+        let Some(key) = scope.get_slot::<Self>() else {
+            return false;
+        };
+        let key = v8::Local::new(scope, &key.0);
+        wrapper
+            .get_private(scope, key)
+            .is_none_or(|value| !value.is_undefined())
     }
 
     pub(crate) fn exists(scope: &v8::PinScope<'_, '_>) -> bool {

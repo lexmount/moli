@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use super::filters::{PreparedTraversalFilter, TraversalFilter};
 use crate::document_runtime::DomHandle;
+use crate::native_bridge::identity::PositionOwner;
 
 #[derive(Debug, Default)]
 pub(in crate::native_bridge) struct TraversalStore {
@@ -16,7 +17,7 @@ struct NodeIteratorState {
     root: DomHandle,
     what_to_show: u32,
     filter: Option<TraversalFilter>,
-    wrapper: Option<v8::Weak<v8::Object>>,
+    wrapper: Option<PositionOwner>,
     reference: NodeIteratorPosition,
     candidate: Option<NodeIteratorPosition>,
 }
@@ -54,7 +55,7 @@ struct TreeWalkerState {
     root: DomHandle,
     what_to_show: u32,
     filter: Option<TraversalFilter>,
-    wrapper: Option<v8::Weak<v8::Object>>,
+    wrapper: Option<PositionOwner>,
     current_node: DomHandle,
     active: bool,
 }
@@ -81,10 +82,17 @@ impl TraversalStore {
     pub(in crate::native_bridge) fn prune_collected_wrappers(&mut self) {
         self.node_iterators.retain(|_, state| {
             state.candidate.is_some()
-                || state.wrapper.as_ref().is_none_or(|owner| !owner.is_empty())
+                || state
+                    .wrapper
+                    .as_ref()
+                    .is_none_or(|owner| !owner.wrapper.is_empty())
         });
         self.tree_walkers.retain(|_, state| {
-            state.active || state.wrapper.as_ref().is_none_or(|owner| !owner.is_empty())
+            state.active
+                || state
+                    .wrapper
+                    .as_ref()
+                    .is_none_or(|owner| !owner.wrapper.is_empty())
         });
     }
 
@@ -93,11 +101,17 @@ impl TraversalStore {
         roots: &mut std::collections::HashSet<DomHandle>,
     ) {
         for state in self.node_iterators.values() {
-            roots.extend([state.root, state.reference.node]);
-            roots.extend(state.candidate.map(|candidate| candidate.node));
+            // An in-flight candidate belongs to the native filter call.
+            if let Some(candidate) = state.candidate {
+                roots.extend([state.root, state.reference.node, candidate.node]);
+            } else if !state.wrapper.as_ref().is_some_and(PositionOwner::traced) {
+                roots.extend([state.root, state.reference.node]);
+            }
         }
         for state in self.tree_walkers.values() {
-            roots.extend([state.root, state.current_node]);
+            if state.active || !state.wrapper.as_ref().is_some_and(PositionOwner::traced) {
+                roots.extend([state.root, state.current_node]);
+            }
         }
     }
 
@@ -118,7 +132,7 @@ impl TraversalStore {
         root: DomHandle,
         what_to_show: u32,
         filter: Option<TraversalFilter>,
-        wrapper: Option<v8::Weak<v8::Object>>,
+        wrapper: Option<PositionOwner>,
     ) -> u32 {
         let id = self.next_id();
         self.node_iterators.insert(
@@ -143,7 +157,7 @@ impl TraversalStore {
         root: DomHandle,
         what_to_show: u32,
         filter: Option<TraversalFilter>,
-        wrapper: Option<v8::Weak<v8::Object>>,
+        wrapper: Option<PositionOwner>,
     ) -> u32 {
         let id = self.next_id();
         self.tree_walkers.insert(
@@ -176,6 +190,9 @@ impl TraversalStore {
             && accepted
         {
             state.reference = candidate;
+            if let Some(owner) = &state.wrapper {
+                owner.update([state.root, candidate.node]);
+            }
         }
     }
 
@@ -257,12 +274,18 @@ impl TraversalStore {
             }
             let following =
                 next_after_removed_subtree.filter(|&node| is_inclusive_ancestor(state.root, node));
+            let old = state.reference.node;
             state.reference.adjust_for_removal(
                 removed_node,
                 previous_node,
                 following,
                 &mut is_inclusive_ancestor,
             );
+            if old != state.reference.node
+                && let Some(owner) = &state.wrapper
+            {
+                owner.update([state.root, state.reference.node]);
+            }
             if let Some(candidate) = state.candidate.as_mut() {
                 candidate.adjust_for_removal(
                     removed_node,
@@ -281,6 +304,9 @@ impl TraversalStore {
     ) {
         if let Some(state) = self.tree_walkers.get_mut(&id) {
             state.current_node = current_node;
+            if let Some(owner) = &state.wrapper {
+                owner.update([state.root, current_node]);
+            }
         }
     }
 }

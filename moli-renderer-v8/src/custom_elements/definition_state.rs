@@ -3,6 +3,27 @@ use super::PendingCustomElementConstruction;
 use super::definition::CustomElementStore;
 
 impl CustomElementStore {
+    pub(crate) fn extend_construction_roots(
+        &self,
+        roots: &mut std::collections::HashSet<DomHandle>,
+    ) {
+        self.construction_stack.extend_roots(roots);
+    }
+
+    // Registration and upgrade history describe a live element. Only a
+    // constructor or pending reaction owns it independently of the tree.
+    pub(crate) fn retire_nodes(&mut self, dead: &moli_dom::native::oilpan::RetiredNodes) {
+        self.construction_stack.retire_nodes(dead);
+        self.upgraded_handles
+            .retain(|&handle| !dead.contains(handle));
+        self.upgraded_definition_names
+            .retain(|&handle, _| !dead.contains(handle));
+        self.form_association_states
+            .retain(|&handle, _| !dead.contains(handle));
+        self.form_disabled_states
+            .retain(|&handle, _| !dead.contains(handle));
+    }
+
     /// Returns true when there is nothing for the upgrade / lifecycle pipeline
     /// to do for newly inserted subtrees: no constructors are registered, no
     /// elements have been upgraded. The vast majority of pages never call

@@ -419,7 +419,7 @@ impl PageScriptHost {
         let host = unsafe { &*runtime };
         let list = unsafe { view.as_ref() }.child_list.as_ref()?;
         let graph = host.bridge.identity.oilpan.as_ref()?;
-        if list.graph != graph.key || !host.is_primary_view_realm(scope, context) {
+        if list.graph != graph.key || !host.is_page_default_context(context) {
             return None;
         }
         if let Some(member) = list.nearby_member(scope, host, index) {
@@ -465,7 +465,7 @@ impl PageScriptHost {
         // comparison. The holder's private binding traces the list and root.
         let host = unsafe { &*runtime };
         let graph = host.bridge.identity.oilpan.as_ref()?;
-        if !host.is_primary_view_realm(scope, context) {
+        if !host.is_page_default_context(context) {
             return None;
         }
         let field = holder.get_internal_field(scope, 1)?;

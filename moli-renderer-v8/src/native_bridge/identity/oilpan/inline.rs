@@ -153,7 +153,7 @@ impl BridgeContextWrapperCache {
                 wrapper: RealmObjectHandle::new(scope, wrapper),
                 creation_realm,
             };
-            self.live_collection_wrappers.insert(descriptor, entry);
+            self.cache_live_collection(descriptor, entry);
         }
         for (id, wrapper) in wrappers {
             let key = ReflectorId::node(id);

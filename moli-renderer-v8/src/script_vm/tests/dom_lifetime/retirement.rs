@@ -2,6 +2,41 @@ use super::*;
 use crate::document_runtime::EventTargetHandle;
 
 #[test]
+fn oilpan_reaping_unrelated_nodes_preserves_svg_use_updates() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r##"
+        document.body.innerHTML = `<svg><defs>
+            <rect id="a" fill="red"/><rect id="b" fill="blue"/>
+        </defs><use id="icon" href="#a"/></svg>`;
+        const icon = document.getElementById('icon');
+        const discarded = new WeakRef(document.createElement('div'));
+        "##,
+    )
+    .unwrap();
+    let check_instance = |vm: &ScriptVm, target: &str, color: &str| {
+        let dom = vm.document_runtime.dom_host();
+        let icon = dom.element_handle_by_id("icon").unwrap();
+        let (root, binding) = dom.svg_use_instance(icon).unwrap();
+        assert_eq!(
+            binding.source_root(),
+            dom.element_handle_by_id(target).unwrap()
+        );
+        let rect = dom.child_handles(root).next().unwrap();
+        assert_eq!(dom.get_attribute(rect, "fill").as_deref(), Some(color));
+    };
+    check_instance(&vm, "a", "red");
+    collect_at_boundary(&mut vm);
+    collect_at_boundary(&mut vm);
+    assert_eq!(vm.eval("!discarded.deref()").unwrap(), "true");
+    vm.eval("icon.setAttribute('href', '#b')").unwrap();
+    check_instance(&vm, "b", "blue");
+    vm.eval("document.getElementById('b').setAttribute('fill', 'green')")
+        .unwrap();
+    check_instance(&vm, "b", "green");
+}
+
+#[test]
 fn oilpan_native_survivor_does_not_keep_a_retired_realm_alive() {
     let mut vm = detached_vm();
     vm.eval(

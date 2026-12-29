@@ -119,6 +119,22 @@ mod tests {
     use crate::native::{DomHost, NativeDom};
 
     #[test]
+    fn inserted_meta_is_reported_without_named_indexes_or_shadow_roots() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(
+            "https://example.test/".parse().unwrap(),
+        ));
+        let head = host.create_element("head");
+        let meta = host.create_element("meta");
+        let style = host.create_element("style");
+        assert!(host.append_child(head, style));
+        let effects = host.append_child_effects(head, meta);
+        assert_eq!(effects.tree().inserted_meta_elements(), [meta]);
+        // Earlier siblings can already have ruled out a style-free insertion.
+        let effects = host.append_child_effects(host.document_handle(), head);
+        assert_eq!(effects.tree().inserted_meta_elements(), [meta]);
+    }
+
+    #[test]
     fn inserted_meta_keeps_root_order_and_skips_shadow_and_template_contents() {
         let mut host = DomHost::from_dom(NativeDom::new_html(
             "https://example.test/".parse().unwrap(),

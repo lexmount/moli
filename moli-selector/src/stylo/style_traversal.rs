@@ -40,7 +40,7 @@ use style::{
 use crate::{
     dom::{
         NodeId,
-        native::{DomHost, Element, Node},
+        native::{DomHost, Element, Node, oilpan::RetiredNodes},
     },
     stylo::{atoms::QueryAtomCache, query::QueryElement},
 };
@@ -385,6 +385,64 @@ impl StyloDomStyleAdapter {
 
     pub fn clear_element_data_for_document(&self, document: NodeId) {
         self.state.clear_element_data_for_document(document);
+    }
+
+    /// Drop side tables for weak IDs cleared in this adapter's own DOM.
+    /// The exclusive borrow excludes a traversal and its Stylo data borrows.
+    /// Detachment alone is insufficient: a live node can be reinserted.
+    pub fn retire_nodes(&mut self, dead: &RetiredNodes) {
+        debug_assert!(self.state.host.get().is_null());
+        if dead.is_empty() {
+            return;
+        }
+        // A layout sample can predate adoption or any Stylo lookup. Its
+        // document is independent of the element's current owner index.
+        self.state
+            .query_container_sizes
+            .get_mut()
+            .retain(|document, sizes| {
+                if dead.contains(*document) {
+                    return false;
+                }
+                if sizes.capacity() <= dead.len() {
+                    sizes.retain(|handle, _| !dead.contains(*handle));
+                } else {
+                    for handle in dead.ids() {
+                        sizes.remove(&handle);
+                    }
+                }
+                shrink_sparse(sizes);
+                !sizes.is_empty()
+            });
+        let store = &mut self.state.element_data;
+        let owners = store.handle_documents.get_mut();
+        let documents = store.documents.get_mut();
+        if owners.is_empty() {
+            return;
+        }
+        for handle in dead.ids() {
+            // Every payload write indexes its owner, including adoption.
+            // Unstyled elements and text must not scan document buckets.
+            let Some(document) = owners.remove(&handle) else {
+                continue;
+            };
+            let Some(bucket) = documents.get_mut(&document) else {
+                // An attribute/selector lookup can index only the owner.
+                continue;
+            };
+            bucket.data.remove(&handle);
+            bucket.inline_styles.remove(&handle);
+            bucket.selector_flags.remove(&handle);
+            if bucket.is_empty() {
+                documents.remove(&document);
+            } else {
+                shrink_sparse(&mut bucket.data);
+                shrink_sparse(&mut bucket.inline_styles);
+                shrink_sparse(&mut bucket.selector_flags);
+            }
+        }
+        shrink_sparse(owners);
+        shrink_sparse(documents);
     }
 
     /// Releases the rendering side tables when the host is detached outside
@@ -1338,6 +1396,14 @@ impl StyloElementDataStore {
         documents
             .values()
             .find_map(|bucket| bucket.inline_styles.get(&handle))
+    }
+}
+
+// Amortize shrinking over deletions, even when a handful of persistent
+// elements survive a much larger, short-lived style observation.
+fn shrink_sparse<T>(table: &mut HashMap<NodeId, T>) {
+    if table.capacity() > 1024 && table.len() < table.capacity() / 4 {
+        table.shrink_to_fit();
     }
 }
 
@@ -2748,6 +2814,112 @@ mod element_data_store_tests {
             document: NodeId::new(0),
             declarations: Arc::new(lock.wrap(PropertyDeclarationBlock::new())),
         }
+    }
+
+    #[test]
+    fn retiring_nodes_removes_stored_styles_flags_and_owner_only_lookups() {
+        let mut adapter = StyloDomStyleAdapter::new();
+        let [document, other, gone, live, inline, flags, lookup, unstyled] =
+            [0, 1, 2, 3, 4, 5, 6, 7].map(NodeId::new);
+        let store = &adapter.state.element_data;
+        for handle in [gone, live] {
+            drop(store.ensure_for_document(document, handle));
+            store.set_inline_style_for_indexed_handle(handle, empty_inline_style());
+            adapter.set_style_path(document, handle, StyloStylePath::new(5, 4, 1));
+        }
+        store.note_owner_document(inline, document);
+        store.set_inline_style_for_indexed_handle(inline, empty_inline_style());
+        store.note_owner_document(flags, document);
+        store.note_owner_document(lookup, other);
+        for handle in [gone, live, flags] {
+            store
+                .documents
+                .borrow_mut()
+                .get_mut(&document)
+                .unwrap()
+                .selector_flags
+                .insert(handle, ElementSelectorFlags::HAS_SLOW_SELECTOR);
+        }
+        let measurement = Size2D::new(Some(Au::from_px(10)), None);
+        let _ = adapter.replace_query_container_sizes(
+            document,
+            QueryContainerSizes::from([
+                (gone, measurement),
+                (live, measurement),
+                (unstyled, measurement),
+            ]),
+        );
+        let _ = adapter
+            .replace_query_container_sizes(other, QueryContainerSizes::from([(gone, measurement)]));
+        adapter.retire_nodes(&RetiredNodes::from_ids(&[
+            gone, inline, flags, lookup, unstyled,
+        ]));
+
+        let store = &adapter.state.element_data;
+        assert_eq!(store.fallback_document_scans.get(), 0);
+        assert_eq!(store.handle_documents.borrow().len(), 1);
+        assert_eq!(store.document_for_handle(live), Some(document));
+        assert!(adapter.style_path(document, gone).is_none());
+        assert_eq!(adapter.style_path(document, live).unwrap().observed_at, 5);
+        assert!(store.borrow_inline_style(gone).is_none());
+        assert!(store.borrow_inline_style(inline).is_none());
+        assert!(store.borrow_inline_style(live).is_some());
+        assert_eq!(
+            adapter.element_selector_flag_handles_for_document(document),
+            [live]
+        );
+        assert_eq!(
+            adapter.state.query_container_sizes.borrow()[&document],
+            QueryContainerSizes::from([(live, measurement)])
+        );
+        assert!(
+            !adapter
+                .state
+                .query_container_sizes
+                .borrow()
+                .contains_key(&other)
+        );
+    }
+
+    #[test]
+    fn retiring_large_style_batches_preserves_adopted_survivors() {
+        let mut adapter = StyloDomStyleAdapter::new();
+        let store = &adapter.state.element_data;
+        let source = NodeId::new(0);
+        let destination = NodeId::new(1);
+        let live = NodeId::new(2);
+        let moved = NodeId::new(3);
+        for handle in [live, moved] {
+            drop(store.ensure_for_document(source, handle));
+            store.note_owner_document(handle, destination);
+        }
+        let mut dead = vec![source, moved];
+        for index in 4..8_196 {
+            let handle = NodeId::new(index);
+            if index % 2 == 0 {
+                drop(store.ensure_for_document(destination, handle));
+            }
+            dead.push(handle);
+        }
+        adapter.retire_nodes(&RetiredNodes::from_ids(&dead));
+        let store = &adapter.state.element_data;
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.document_for_handle(live), Some(destination));
+        assert!(store.has_for_document(destination, live));
+        assert!(!store.has(moved));
+        assert!(store.handle_documents.borrow().capacity() <= 1024);
+        assert!(store.documents.borrow()[&destination].data.capacity() <= 1024);
+        assert_eq!(store.fallback_document_scans.get(), 0);
+        adapter.retire_nodes(&RetiredNodes::from_ids(&[live]));
+        assert!(adapter.state.element_data.documents.borrow().is_empty());
+        assert!(
+            adapter
+                .state
+                .element_data
+                .handle_documents
+                .borrow()
+                .is_empty()
+        );
     }
 
     #[test]

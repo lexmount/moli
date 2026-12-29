@@ -910,6 +910,75 @@ fn unchanged_stylesheet_source_syncs_do_not_advance_generation() {
         after_redirected_linked_source
     );
 }
+
+#[test]
+fn retiring_styled_descendants_releases_only_their_style_records() {
+    let mut host = test_host();
+    let document = host.document_handle();
+    let container = host.create_element("section");
+    assert!(host.append_child(document, container));
+    let [dead, kept] = ["article", "aside"].map(|name| {
+        let handle = host.create_element(name);
+        assert!(host.append_child(container, handle));
+        handle
+    });
+    let mut engine = MoliStyleEngine::new();
+    let url = url::Url::parse("https://example.test/").unwrap();
+    let inputs = FullStyleWorldSnapshot::default();
+    for handle in [dead, kept] {
+        assert!(
+            engine
+                .computed_style_property_value(&host, &url, handle, "color", None, &inputs, None,)
+                .is_some()
+        );
+        assert!(engine.dom_adapter.has_element_data(handle));
+        assert!(
+            engine.computed_style_cache_contains_handle_for_document_for_test(document, handle)
+        );
+    }
+    engine.retire_nodes(
+        &moli_dom::native::oilpan::RetiredNodes::from_ids(&[dead]),
+        &[],
+    );
+    for (handle, present) in [(dead, false), (kept, true)] {
+        assert_eq!(engine.dom_adapter.has_element_data(handle), present);
+        assert_eq!(
+            engine.computed_style_cache_contains_handle_for_document_for_test(document, handle),
+            present
+        );
+    }
+}
+
+#[test]
+fn retiring_a_shadow_root_releases_only_its_adopted_stylesheets() {
+    let mut engine = MoliStyleEngine::new();
+    let mut host = test_host();
+    let document = host.document_handle();
+    let [dead, kept] = ["article", "section"].map(|name| {
+        let element = host.create_element(name);
+        let root = host.attach_shadow_root(element, "open").unwrap();
+        engine.set_shadow_root_adopted_style_sheet_sources_with_host(
+            &host,
+            root,
+            vec![StyloStylesheetSource::new(
+                ":host { color: blue; }".into(),
+                url::Url::parse("https://example.test/sheet.css").unwrap(),
+            )],
+        );
+        root
+    });
+    engine.retire_nodes(
+        &moli_dom::native::oilpan::RetiredNodes::from_ids(&[dead]),
+        &[dead],
+    );
+    assert_eq!(
+        engine.adopted_style_sheet_source_owner_counts_for_document_for_test(document),
+        (0, 1)
+    );
+    assert!(engine.shadow_root_has_adopted_style_sheet_sources(&host, kept));
+    assert!(!engine.shadow_root_has_adopted_style_sheet_sources(&host, dead));
+}
+
 #[test]
 fn clearing_adopted_sheets_removes_document_and_shadow_sources() {
     let mut engine = MoliStyleEngine::new();

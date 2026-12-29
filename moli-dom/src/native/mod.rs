@@ -801,6 +801,7 @@ impl NativeDom {
                 .and_then(|node| node.data_mut().as_element_mut())
             {
                 element.set_template_contents(Some(fragment));
+                self.trace_hosted_fragment(handle, fragment);
             }
         }
         handle
@@ -944,8 +945,18 @@ impl NativeDom {
             .and_then(|node| node.data_mut().as_document_mut())
         {
             document.set_associated_inert_template_document(owner_document);
+            if let Some(owner) = self.edit_owner() {
+                owner.associate(document_handle, owner_document);
+            }
         }
         owner_document
+    }
+
+    fn trace_hosted_fragment(&self, host: NativeNodeId, fragment: NativeNodeId) {
+        if let Some(owner) = self.edit_owner() {
+            owner.associate(host, fragment);
+            owner.associate(fragment, host);
+        }
     }
 
     pub fn set_document_fragment_host(

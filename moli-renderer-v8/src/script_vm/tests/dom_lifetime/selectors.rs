@@ -121,3 +121,48 @@ fn oilpan_query_selector_keeps_the_first_match_unissued_until_native_use() {
         "ok"
     );
 }
+
+#[test]
+fn foreign_pairing_resolves_facades_without_numbering_unrelated_query_results() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+            const inert = document.implementation.createHTMLDocument("inert");
+            const parsed = new DOMParser().parseFromString("<b></b>", "text/html");
+            const box = globalThis.box = document.createElement("div");
+            box.appendChild(document.createElement("u"));
+            globalThis.alias = inert.createElement("i");
+            globalThis.other = parsed.querySelector("b");
+            box.appendChild(document.adoptNode(alias));
+            box.appendChild(document.adoptNode(other));
+            const group = globalThis.group = document.createElement("div");
+            group.innerHTML = "<article><span>x</span></article>".repeat(40);
+        })()"#,
+    )
+    .unwrap();
+    let counts = |vm: &ScriptVm| vm._context_host.borrow().oilpan_number_counts_for_test();
+    let before = counts(&vm);
+    assert!(before.1 >= 120);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                const mixed = box.querySelectorAll("u, i, b");
+                if (mixed.length !== 3 || box.querySelector("i") !== alias ||
+                    mixed[1] !== alias || mixed.item(2) !== other ||
+                    box.children[1] !== alias || box.lastChild !== other) return "aliases";
+                const all = Array.from(mixed);
+                if (all[0] !== box.firstChild || all[1] !== alias || all[2] !== other)
+                    return "array";
+                const first = group.firstChild;
+                const nodes = group.querySelectorAll("article");
+                if (group.querySelector("article") !== first || first !== group.children[0] ||
+                    first !== nodes[0] || first.firstChild.textContent !== "x") return "first";
+                return nodes.length === 40 && Array.from(nodes).every((n, i) =>
+                    n === nodes[i] && n.firstChild.textContent === "x") ? "ok" : "ordinary";
+            })()"#
+        )
+        .unwrap(),
+        "ok"
+    );
+    assert_eq!(counts(&vm), before);
+}

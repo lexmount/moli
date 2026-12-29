@@ -214,6 +214,9 @@ impl DomHost {
     pub unsafe fn enter_node_heap(&mut self, owner: super::super::oilpan::Owner) {
         let store = &mut self.dom.nodes;
         assert!(store.live.is_none());
+        // Parser snapshots contain scalar IDs. Restore the non-light-tree
+        // edges only after all forward targets have a construction pin.
+        let mut associations = Vec::new();
         let chunks = std::mem::take(&mut store.chunks);
         for chunk in std::sync::Arc::unwrap_or_clone(chunks)
             .into_iter()
@@ -221,8 +224,27 @@ impl DomHost {
         {
             for node in std::sync::Arc::unwrap_or_clone(chunk) {
                 if !node.flags().retired_private() {
+                    let target = match node.data() {
+                        NodeData::Element(element) => element.template_contents(),
+                        NodeData::DocumentFragment(fragment) => fragment.host(),
+                        NodeData::Document(document) => {
+                            document.associated_inert_template_document()
+                        }
+                        _ => None,
+                    };
+                    if let Some(target) = target {
+                        associations.push((node.id(), target));
+                    }
                     owner.insert(node);
                 }
+            }
+        }
+        for (node, target) in associations {
+            owner.associate(node, target);
+        }
+        for (&host, shadow) in self.shadow_roots_by_host.get_mut() {
+            if shadow.kind.is_author() {
+                owner.associate(host, shadow.handle);
             }
         }
         store.live = Some(Box::new(super::super::oilpan::Live::new(owner)));
@@ -238,14 +260,44 @@ impl DomHost {
         self.dom.nodes.live.is_some()
     }
 
+    #[doc(hidden)]
+    pub fn node_heap_key(&self) -> Option<u64> {
+        self.dom.nodes.live.as_ref().map(|live| live.owner.key())
+    }
+
     /// A cleared weak ID no longer has an element to read for its index keys.
     /// Rebuild lazy indexes on demand instead of dereferencing dead records.
-    pub fn reap_oilpan_nodes(&mut self, dead: &super::super::oilpan::RetiredNodes) {
+    /// Return the retired shadow scopes for stylesheet cleanup.
+    pub fn reap_oilpan_nodes(
+        &mut self,
+        dead: &super::super::oilpan::RetiredNodes,
+    ) -> Vec<DomHandle> {
+        let mut retired_roots = Vec::new();
         if !dead.is_empty() {
             *self.id_index.get_mut() = None;
             *self.name_index.get_mut() = None;
             *self.element_query_index.get_mut() = Default::default();
-            *self.svg_use_candidates.get_mut() = None;
+            // Unlike the query indexes, this set drives mutation delivery
+            // and is populated when a use element is created, never lazily.
+            if let Some(candidates) = self.svg_use_candidates.get_mut() {
+                candidates.retain(|id| !dead.contains(*id));
+            }
+            // Author roots and their hosts trace one another. These maps
+            // provide lookup, not ownership. Private SVG instances have
+            // separate, explicit retirement.
+            self.shadow_hosts_by_root.get_mut().retain(|root, host| {
+                if !dead.contains(*root) {
+                    return true;
+                }
+                self.shadow_roots_by_host.get_mut().remove(host);
+                self.shadow_slot_name_indexes.get_mut().remove(root);
+                self.dom.retire_stylesheet_candidate_tree_scope(*root);
+                retired_roots.push(*root);
+                false
+            });
+            if !retired_roots.is_empty() {
+                self.update_shadow_root_binding_version(false);
+            }
             // Reaping does not change the query version. A dead collection
             // owner must not leave its last materialized results behind.
             self.live_collection_cache.get_mut().clear();
@@ -263,6 +315,7 @@ impl DomHost {
             }
             self.dom.reap_oilpan_nodes(dead);
         }
+        retired_roots
     }
 
     /// Remove the document-keyed cache entries after the owning renderer
@@ -2154,13 +2207,20 @@ impl DomHost {
         Some((root, DomMutationEffects::changed()))
     }
 
+    pub(super) fn bind_author_fragment(&mut self, host: DomHandle, root: DomHandle) {
+        self.dom.set_document_fragment_host(root, host);
+        self.dom.trace_hosted_fragment(host, root);
+        self.dom.register_stylesheet_candidate_tree_scope(root);
+    }
+
     pub(super) fn bind_shadow_root(&mut self, host: DomHandle, state: ShadowRootState) {
         let root = state.handle;
-        self.dom.set_document_fragment_host(root, host);
         let owner_document = self.node(host).and_then(Node::owner_document);
         let connected = self.is_connected(host);
         if state.kind.is_author() {
-            self.dom.register_stylesheet_candidate_tree_scope(root);
+            self.bind_author_fragment(host, root);
+        } else {
+            self.dom.set_document_fragment_host(root, host);
         }
         self.dom
             .mark_subtree_tree_scope(root, owner_document, connected, false);
@@ -2779,9 +2839,10 @@ impl DomHost {
                 continue;
             }
             if binding.kind.is_author() {
-                self.dom.register_stylesheet_candidate_tree_scope(root);
+                self.bind_author_fragment(host, root);
+            } else {
+                self.dom.set_document_fragment_host(root, host);
             }
-            self.dom.set_document_fragment_host(root, host);
             self.shadow_roots_by_host.borrow_mut().insert(
                 host,
                 ShadowRootState {

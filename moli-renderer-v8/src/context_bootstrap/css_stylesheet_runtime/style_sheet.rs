@@ -1,5 +1,6 @@
 use super::*;
 use crate::web_api_interfaces;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[cfg(test)]
 thread_local! {
@@ -178,13 +179,41 @@ pub(crate) fn adopted_style_sheet_installations_from_value<'s>(
     installations
 }
 
+// An observable array keeps its owner alive. A shared sheet must be able to
+// notify each array without keeping every shadow host that ever adopted it.
+type AdopterArrays = Rc<RefCell<HashMap<DomHandle, v8::Weak<v8::Object>>>>;
+
+#[derive(Default)]
+struct SheetAdopters(RefCell<HashMap<u64, AdopterArrays>>);
+
 fn css_style_sheet_adopted_owners<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     sheet: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Map>> {
-    get_private_value(scope, sheet, CSS_STYLE_SHEET_ADOPTED_OWNERS_SLOT)?
-        .try_cast()
-        .ok()
+    create: bool,
+) -> Option<AdopterArrays> {
+    // The wrapper lease survives replaceSync, even though its stylesheet ID changes.
+    let id = private_u64(scope, sheet, CSS_STYLE_SHEET_WRAPPER_LEASE_ID_SLOT)?;
+    let context = sheet.get_creation_context(scope)?;
+    let registry = match context.get_slot::<SheetAdopters>() {
+        Some(registry) => registry,
+        None if create => {
+            let registry = Rc::new(SheetAdopters::default());
+            let _ = context.set_slot(registry.clone());
+            registry
+        }
+        None => return None,
+    };
+    let existing = registry.0.borrow().get(&id).cloned();
+    if !create || existing.is_some() {
+        return existing;
+    }
+    let owners = AdopterArrays::default();
+    registry.0.borrow_mut().insert(id, owners.clone());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    crate::v8_finalizer::track_context_owned_v8_finalizer(scope, sheet, move || {
+        registry.0.borrow_mut().remove(&id);
+    });
+    Some(owners)
 }
 
 pub(crate) fn sync_css_style_sheet_adopted_owner_tracking<'s>(
@@ -197,7 +226,6 @@ pub(crate) fn sync_css_style_sheet_adopted_owner_tracking<'s>(
     };
     // Documents and shadow roots share the native DOM's node ID space. Keep
     // the actual array for cascade order and duplicates, but one link per owner.
-    let key = v8::Integer::new_from_unsigned(scope, owner.index_u32()).into();
     let current = v8::Set::new(scope);
     for index in 0..sheets.length() {
         let Some(sheet) = sheets
@@ -212,17 +240,15 @@ pub(crate) fn sync_css_style_sheet_adopted_owner_tracking<'s>(
             continue;
         }
         current.add(scope, sheet.into());
-        let owners = css_style_sheet_adopted_owners(scope, sheet).unwrap_or_else(|| {
-            let owners = v8::Map::new(scope);
-            set_private_value(
-                scope,
-                sheet,
-                CSS_STYLE_SHEET_ADOPTED_OWNERS_SLOT,
-                owners.into(),
-            );
-            owners
-        });
-        owners.set(scope, key, array.into());
+        if let Some(owners) = css_style_sheet_adopted_owners(scope, sheet, true) {
+            let weak = v8::Weak::new(scope, array);
+            let mut owners = owners.borrow_mut();
+            // Prune dead adopters before growing a long-lived shared sheet's table.
+            if owners.len() == owners.capacity() {
+                owners.retain(|_, array| !array.is_empty());
+            }
+            owners.insert(owner, weak);
+        }
     }
     if let Some(previous) =
         get_private_value(scope, array, ADOPTED_STYLE_SHEETS_ARRAY_TRACKED_SHEETS_SLOT)
@@ -233,9 +259,9 @@ pub(crate) fn sync_css_style_sheet_adopted_owner_tracking<'s>(
             if let Some(sheet) = previous.get_index(scope, index)
                 && current.has(scope, sheet) == Some(false)
                 && let Ok(sheet) = v8::Local::<v8::Object>::try_from(sheet)
-                && let Some(owners) = css_style_sheet_adopted_owners(scope, sheet)
+                && let Some(owners) = css_style_sheet_adopted_owners(scope, sheet, false)
             {
-                owners.delete(scope, key);
+                owners.borrow_mut().remove(&owner);
             }
         }
     }
@@ -646,26 +672,24 @@ fn sync_adopted_style_sheet_installations_for_sheet<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     sheet: v8::Local<'s, v8::Object>,
 ) {
-    let Some(owners) = css_style_sheet_adopted_owners(scope, sheet) else {
+    let Some(owners) = css_style_sheet_adopted_owners(scope, sheet, false) else {
         return;
     };
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return;
     };
-    // Only sheet mutations need a snapshot of all adopters.
-    let pairs = owners.as_array(scope);
-    for index in (0..pairs.length()).step_by(2) {
-        let Some(handle) = pairs
-            .get_index(scope, index)
-            .and_then(|key| key.uint32_value(scope))
-            .map(|index| DomHandle::new(index as usize))
-        else {
-            continue;
-        };
-        let Some(array) = pairs.get_index(scope, index + 1) else {
-            continue;
-        };
-        let installations = adopted_style_sheet_installations_from_value(scope, array);
+    // Finish the snapshot before reading any potentially reentrant array values.
+    let mut live = Vec::new();
+    owners.borrow_mut().retain(|&handle, weak| {
+        if let Some(array) = weak.to_local(scope) {
+            live.push((handle, array));
+            true
+        } else {
+            false
+        }
+    });
+    for (handle, array) in live {
+        let installations = adopted_style_sheet_installations_from_value(scope, array.into());
         let host = unsafe { &mut *host_ptr };
         if host.dom_host().node(handle).is_some_and(Node::is_document) {
             host.set_document_adopted_style_sheet_installations(handle, installations);

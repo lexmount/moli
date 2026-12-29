@@ -253,6 +253,9 @@ fn primary_child_indexed_getter(
 
     let holder = args.holder();
     if holder.get_creation_context(scope) == Some(scope.get_current_context())
+        // An adopted list still has its original holder, but reads must
+        // follow the replacement backend in the destination realm.
+        && live_view_backend(scope, holder).is_none()
         // SAFETY: This getter belongs exclusively to the template above.
         // The holder is the interceptor object even through a Proxy or a
         // prototype chain. The factory binds the view before publication.

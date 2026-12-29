@@ -113,45 +113,33 @@ impl HeapNode {
     }
 }
 
-/// The owner's first unissued descendant already has a bit in Block::unissued.
-/// For every additional binary digit of the largest group on a page, add
-/// one 256-bit plane. Single-child pages need no extra allocation.
+/// Block::unissued already counts the first descendant. Only pages with
+/// larger groups allocate a table. The parser starts a numbered branch
+/// before a group exceeds u16::MAX, so each update touches one small slot.
 #[derive(Default)]
-pub(super) struct Counts(Box<[Mask]>);
+pub(super) struct Counts(Option<Box<[u16; PAGE]>>);
 
 impl Counts {
-    fn store(&mut self, word: usize, mask: u64, value: usize) {
-        let required = (usize::BITS - value.leading_zeros()) as usize;
-        if self.0.len() < required {
-            let mut planes = vec![Mask::default(); required].into_boxed_slice();
-            planes[..self.0.len()].copy_from_slice(&self.0);
-            self.0 = planes;
-        }
-        for (shift, plane) in self.0.iter_mut().enumerate() {
-            if value & (1 << shift) == 0 {
-                plane[word] &= !mask;
-            } else {
-                plane[word] |= mask;
-            }
+    fn store(&mut self, slot: usize, value: usize) {
+        if value != 0 || self.0.is_some() {
+            let counts = self.0.get_or_insert_with(|| Box::new([0; PAGE]));
+            counts[slot] = u16::try_from(value).expect("bounded owner group");
         }
     }
 
-    fn get(&self, word: usize, mask: u64) -> usize {
-        self.0.iter().rev().fold(0, |value, plane| {
-            2 * value + usize::from(plane[word] & mask != 0)
-        })
+    fn get(&self, slot: usize) -> usize {
+        self.0
+            .as_ref()
+            .map_or(0, |counts| usize::from(counts[slot]))
     }
 
-    // Sum counts of the selected owners without looking at dead nodes.
     fn sum(&self, selected: Mask) -> usize {
-        self.0.iter().rev().fold(0, |value, plane| {
-            let hits = selected
-                .iter()
-                .zip(plane)
-                .map(|(mask, bits)| (mask & bits).count_ones() as usize)
-                .sum::<usize>();
-            2 * value + hits
-        })
+        let Some(counts) = &self.0 else {
+            return 0;
+        };
+        members(0, selected)
+            .map(|id| usize::from(counts[id.index()]))
+            .sum()
     }
 }
 
@@ -161,7 +149,7 @@ impl Block {
         if self.unissued[word] & mask == 0 {
             return 0;
         }
-        1 + self.additional_count.get(word, mask)
+        1 + self.additional_count.get(id.index() % PAGE)
     }
 
     pub(super) fn pending_deaths(&self, cleared: Mask) -> usize {
@@ -199,7 +187,7 @@ impl Arena {
             block.pending_page = true;
         }
         let (word, mask) = bit(id);
-        block.additional_count.store(word, mask, count - 1);
+        block.additional_count.store(id.index() % PAGE, count - 1);
         block.unissued[word] |= mask;
     }
 
@@ -474,35 +462,28 @@ mod count_tests {
     use super::*;
 
     #[test]
-    fn sparse_counts_grow_with_the_largest_group_and_sum_only_cleared_owners() {
+    fn single_child_pages_need_no_table_and_only_cleared_owners_are_counted() {
         let mut counts = Counts::default();
         let mut selected = Mask::default();
         let mut values = [0usize; PAGE];
         for (index, expected) in values.iter_mut().enumerate() {
             let (word, mask) = bit(DomHandle::new(index));
-            counts.store(word, mask, 0);
-            assert!(counts.0.is_empty());
+            counts.store(index, 0);
+            assert!(counts.0.is_none());
             if index % 3 != 1 {
                 selected[word] |= mask;
             }
             *expected = index;
         }
         for (index, &value) in values.iter().enumerate() {
-            let (word, mask) = bit(DomHandle::new(index));
-            counts.store(word, mask, value);
-            if index == 1 {
-                assert_eq!(std::mem::size_of_val(&*counts.0), 32);
-            }
+            counts.store(index, value);
         }
-        assert_eq!(counts.0.len(), 8);
-        for (index, replacement) in [(0, 1024), (63, 0), (64, 3), (127, 0), (255, 1)] {
-            let (word, mask) = bit(DomHandle::new(index));
-            counts.store(word, mask, replacement);
+        for (index, replacement) in [(0, 65534), (63, 0), (64, 3), (127, 0), (255, 1)] {
+            counts.store(index, replacement);
             values[index] = replacement;
         }
         for (index, &value) in values.iter().enumerate() {
-            let (word, mask) = bit(DomHandle::new(index));
-            assert_eq!(counts.get(word, mask), value);
+            assert_eq!(counts.get(index), value);
         }
         assert_eq!(
             counts.sum(selected),

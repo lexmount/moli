@@ -301,7 +301,7 @@ impl PageScriptHost {
         }
 
         let context = scope.get_current_context();
-        if self.is_primary_view_realm(scope, context)
+        if self.is_page_default_context(context)
             && let Some(graph) = &self.bridge.identity.oilpan
             && let Some((runtime, realm, owner)) = Self::inline_node_target(scope, receiver, true)
             && std::ptr::eq(runtime, self)
@@ -346,10 +346,7 @@ impl PageScriptHost {
     ) -> bool {
         let identity = &self.bridge.identity;
         let context = scope.get_current_context();
-        if identity.oilpan.is_none()
-            || crate::util::page_context_is_detached_document(context)
-            || crate::dom_parser::ForeignNodeKey::exists(scope)
-        {
+        if identity.oilpan.is_none() || crate::util::page_context_is_detached_document(context) {
             return false;
         }
         let Some(cache) = context.get_slot::<RefCell<BridgeContextWrapperCache>>() else {
@@ -445,7 +442,7 @@ impl PageScriptHost {
         let key = graph.primary_query_key.get()?;
         if key.realm != context
             || key.symbol != wrapper.get_internal_field(scope, PRIMARY_QUERY_FIELD)?
-            || !host.is_primary_view_realm(scope, context)
+            || !host.is_page_default_context(context)
         {
             return None;
         }
@@ -612,7 +609,7 @@ impl PageScriptHost {
                 let host = unsafe { &*runtime };
                 if let Some(graph) = &host.bridge.identity.oilpan
                     && graph.key == key
-                    && host.is_primary_view_realm(scope, context)
+                    && host.is_page_default_context(context)
                     && let Some(wrapper) = graph.member_wrapper(scope, context, host, node)
                 {
                     return Some((runtime, RelatedNode::Wrapper(wrapper)));

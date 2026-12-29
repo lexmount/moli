@@ -28,8 +28,6 @@ pub const CSS_STYLE_SHEET_BASE_URL_SLOT: &str = "__moliCssStyleSheetBaseUrl";
 
 pub const CSS_STYLE_SHEET_HREF_SLOT: &str = "__moliCssStyleSheetHref";
 
-pub const CSS_STYLE_SHEET_ADOPTED_OWNERS_SLOT: &str = "__moliCssStyleSheetAdoptedOwners";
-
 pub const CSS_STYLE_SHEET_ID_SLOT: &str = "__moliCssStyleSheetId";
 
 pub const CSS_STYLE_SHEET_WRAPPER_LEASE_ID_SLOT: &str = "__moliCssStyleSheetWrapperLeaseId";

@@ -578,6 +578,11 @@ impl DomHost {
             .and_then(|node| node.data_mut().as_element_mut())
         {
             element.set_template_contents(Some(shadow_root));
+            // Parser redirection changes just this outgoing edge. The
+            // ShadowRoot retains its real host, not the parser's template.
+            if let Some(owner) = self.dom.edit_owner() {
+                owner.associate(template_id, shadow_root);
+            }
         }
         if let Some(parent) = self.node(template_id).and_then(Node::parent_node) {
             let _ = self.remove_child(parent, template_id);

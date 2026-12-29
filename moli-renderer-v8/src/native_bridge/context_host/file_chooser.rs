@@ -2,6 +2,13 @@ use super::PageScriptHost;
 use crate::runtime::{RendererPendingDownloadActivation, RendererPendingFileChooserActivation};
 
 impl PageScriptHost {
+    #[cfg(feature = "devtools")]
+    pub(crate) fn finish_file_chooser(&mut self, handle: crate::document_runtime::DomHandle) {
+        self.backend_node_registry
+            .borrow_mut()
+            .finish_file_chooser(handle);
+    }
+
     pub(crate) fn record_pending_file_chooser_activation(
         &mut self,
         mut activation: RendererPendingFileChooserActivation,

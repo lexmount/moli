@@ -44,15 +44,14 @@ fn pair_foreign_node_with_live_handle_inner(
             .native_bridge_mut()
             .wrap_handle(scope, runtime_ptr, live_handle)?
     };
-    // Keep the delegate in the current handle scope until its private
-    // link is installed. The normal adoption path publishes only that JS
-    // edge. Identity-only aliases and detached snapshots can also publish
-    // an untraced numeric handle, so they still need an external root.
+    // The delegate Local protects the destination until the private edge
+    // is installed. A native factory facade keeps the delegate on its
+    // backing. Its original numeric slot belongs to the source.
+    // Identity-only aliases still publish an untraced destination number.
     let traced = attach_live_delegate
-        && foreign.is_api_wrapper()
-        && !receiver_has_detached_state(scope, foreign)
-        && unsafe { &mut *runtime_ptr }
-            .native_bridge_mut()
+        && web_api_interfaces::Node::is_instance(scope, foreign)
+        && unsafe { &*runtime_ptr }
+            .native_bridge()
             .identity
             .traces_adoption_delegate(scope, live_handle, live_wrapper);
     if !traced {
@@ -71,7 +70,7 @@ fn pair_foreign_node_with_live_handle_inner(
     if attach_live_delegate {
         // Resolve the previous host before the wrapper starts forwarding to
         // the new node. Identity-only lookups and importNode leave it alone.
-        let previous = node_runtime_and_handle_from_object(scope, foreign).ok();
+        let previous = node_runtime_and_handle_from_object_or_detached(scope, foreign).ok();
         if let Some((source, node)) = previous
             && source != runtime_ptr
             && let Some(context) = super::super::node_collection_context(scope, source, foreign)

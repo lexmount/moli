@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::HashMap,
     hash::{Hash, Hasher},
     num::NonZeroU64,
@@ -24,6 +24,7 @@ use dense_reflector_map::DenseReflectorMap;
 mod child_cursor;
 mod dense_reflector_map;
 mod oilpan;
+pub(super) use oilpan::PositionOwner;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct ReflectorId(u64);
@@ -476,9 +477,7 @@ impl LiveCollectionStore {
         cache: &mut BridgeContextWrapperCache,
         mut observed: std::collections::HashSet<u32>,
     ) {
-        cache
-            .live_collection_wrappers
-            .retain(|_, entry| !entry.collected());
+        cache.retain_live_collections(|_, entry| !entry.collected());
         self.observers.retain(|view| !view.wrapper.is_empty());
         if cache.live_collection_wrappers.len() == self.descriptors.len() {
             return;
@@ -566,6 +565,56 @@ struct BridgeContextWrapperCache {
     inline: oilpan::InlineWrappers,
     wrappers: DenseReflectorMap<BridgeCachedWrapper>,
     live_collection_wrappers: HashMap<Arc<LiveCollectionDescriptor>, BridgeCachedWrapper>,
+    transfer_views: OnceCell<HashMap<DomHandle, ViewDescriptors>>,
+}
+
+type ViewDescriptors = smallvec::SmallVec<[Arc<LiveCollectionDescriptor>; 1]>;
+
+impl BridgeContextWrapperCache {
+    // Group non-inline descriptors once per source world, only when a
+    // transfer needs them. Look up each wrapper at transfer time so that
+    // the index itself never keeps JS objects or native nodes alive.
+    fn views_for_root(&self, root: DomHandle) -> &[Arc<LiveCollectionDescriptor>] {
+        self.transfer_views
+            .get_or_init(|| {
+                let mut by_root = HashMap::<_, ViewDescriptors>::new();
+                for descriptor in self.live_collection_wrappers.keys() {
+                    by_root
+                        .entry(descriptor.root)
+                        .or_default()
+                        .push(descriptor.clone());
+                }
+                by_root
+            })
+            .get(&root)
+            .map_or(&[], |views| views.as_slice())
+    }
+
+    fn cache_live_collection(
+        &mut self,
+        descriptor: Arc<LiveCollectionDescriptor>,
+        wrapper: BridgeCachedWrapper,
+    ) {
+        // Walking the source tree can itself materialize additional views.
+        let entry = self.live_collection_wrappers.entry(descriptor);
+        if let std::collections::hash_map::Entry::Vacant(slot) = &entry
+            && let Some(index) = self.transfer_views.get_mut()
+        {
+            index
+                .entry(slot.key().root)
+                .or_default()
+                .push(slot.key().clone());
+        }
+        entry.insert_entry(wrapper);
+    }
+
+    fn retain_live_collections(
+        &mut self,
+        keep: impl FnMut(&Arc<LiveCollectionDescriptor>, &mut BridgeCachedWrapper) -> bool,
+    ) {
+        self.transfer_views.take();
+        self.live_collection_wrappers.retain(keep);
+    }
 }
 
 #[derive(Debug)]
@@ -730,10 +779,8 @@ pub(super) fn live_views_for_transfer<'s>(
             views.push((wrapper, descriptor));
         }
     }
-    for (descriptor, entry) in &cache.live_collection_wrappers {
-        if descriptor.root != root {
-            continue;
-        }
+    for descriptor in cache.views_for_root(root) {
+        let entry = &cache.live_collection_wrappers[descriptor];
         if let Some(wrapper) = entry.wrapper.to_local(scope) {
             views.push((
                 wrapper,
@@ -1206,10 +1253,7 @@ impl BridgeIdentityStore {
                 .expect("registered collection has a descriptor")
                 .clone();
             let entry = BridgeCachedWrapper::new(scope, wrapper, traced);
-            cache
-                .borrow_mut()
-                .live_collection_wrappers
-                .insert(descriptor, entry);
+            cache.borrow_mut().cache_live_collection(descriptor, entry);
         }
         v8::Integer::new_from_unsigned(scope, id).into()
     }
@@ -1223,7 +1267,7 @@ impl BridgeIdentityStore {
                 let mut cache = cache.borrow_mut();
                 cache.wrappers.retain(|_, entry| !entry.collected());
                 cache.wrappers.release_unused_capacity();
-                cache.live_collection_wrappers.retain(|descriptor, entry| {
+                cache.retain_live_collections(|descriptor, entry| {
                     if entry.collected() {
                         return false;
                     }
@@ -1274,7 +1318,7 @@ impl BridgeIdentityStore {
             entry.creation_realm.map(NonZeroU64::get) != Some(realm_token.as_u64())
                 || !entry.wrapper.is_strong()
         });
-        cache.live_collection_wrappers.retain(|_, entry| {
+        cache.retain_live_collections(|_, entry| {
             entry.creation_realm.map(NonZeroU64::get) != Some(realm_token.as_u64())
                 || !entry.wrapper.is_strong()
         });

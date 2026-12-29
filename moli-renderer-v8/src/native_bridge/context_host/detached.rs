@@ -32,7 +32,13 @@ impl PageScriptHost {
         // A registry association describes the registry of a live node.
         // It does not own that node. In particular every ordinary clone
         // can have an explicit registry, even with the document default.
-        self.dom_host().shadow_root_handle(node).is_some()
+        // Author trees are linked in both directions. Private SVG use
+        // instances retain their explicit creation/retirement contract.
+        let dom = self.dom_host();
+        dom.has_shadow_roots()
+            && ((dom.shadow_root_handle(node).is_some()
+                && dom.author_shadow_root_handle(node).is_none())
+                || (dom.is_shadow_root(node) && dom.author_shadow_root_host(node).is_none()))
     }
 
     // Called under the Oilpan index page lock. Never resolve a DOM
@@ -43,7 +49,7 @@ impl PageScriptHost {
             .is_some_and(|association| {
                 *association != crate::custom_elements::CustomElementRegistryAssociation::Null
             })
-            || self.dom_host().shadow_root_handle(node).is_some()
+            || self.oilpan_detached_owner(node)
     }
 
     pub(in crate::native_bridge) fn can_collect_detached_elements(&self) -> bool {
@@ -66,6 +72,29 @@ impl PageScriptHost {
         self.bridge.traversal.extend_detached_node_roots(&mut roots);
         self.custom_element_reactions()
             .extend_detached_node_roots(&mut roots);
+        for store in std::iter::once(&self.custom_elements)
+            .chain(self.child_custom_elements.values())
+            .chain(self.scoped_custom_elements.values())
+        {
+            store.extend_construction_roots(&mut roots);
+        }
+        // The loader survives removal through dispatch of load/error.
+        // A deferred lazy image has no work until it is made eligible.
+        for (&node, loader) in &self.image_loaders {
+            if !matches!(loader, ImageLoader::Deferred(_)) {
+                roots.insert(node);
+            }
+        }
+        for request in self
+            .pending_image_decode_requests
+            .values()
+            .chain(self.retired_image_decode_requests.values())
+        {
+            if let Some(source) = &request.source {
+                roots.insert(source.element);
+            }
+        }
+        self.svg_use_resources.extend_client_roots(&mut roots);
         self.observers.extend_detached_node_roots(&mut roots);
         self.backend_node_registry
             .borrow()
@@ -109,6 +138,22 @@ impl PageScriptHost {
     }
 
     pub(in crate::native_bridge) fn clear_retired_node_caches(&mut self, dead: &RetiredNodes) {
+        let shadow_roots = self.dom_host_mut().reap_oilpan_nodes(dead);
+        self.style_engine.retire_nodes(dead, &shadow_roots);
+        self.disconnected_shadow_roots
+            .retain(|root| !dead.contains(*root));
+        self.backend_node_registry.borrow_mut().retire_nodes(dead);
+        remove_retired(&mut self.image_loaders, dead);
+        self.image_resources.retire_nodes(dead);
+        self.canvas_resources.retire_nodes(dead);
+        for store in std::iter::once(&mut self.custom_elements)
+            .chain(self.child_custom_elements.values_mut())
+            .chain(self.scoped_custom_elements.values_mut())
+        {
+            store.retire_nodes(dead);
+        }
+        self.parser_custom_element_handoff_replacements
+            .retain(|from, to| !dead.contains(*from) && !dead.contains(*to));
         if self.observers.prune_mutation_observations(dead) {
             self.dom_host().set_mutation_observer_records_enabled(
                 self.observers.has_active_mutation_observation(),

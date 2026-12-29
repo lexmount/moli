@@ -232,21 +232,33 @@ impl PageScriptHost {
                 .records
                 .remove(&old_id)
                 .expect("live listener owns a callback");
+            let new_id = self.event_callbacks.allocate_id();
             if let StoredCallback::Node {
+                target,
                 object,
                 relevant,
                 incumbent,
                 ..
-            } = &record.callback
+            } = &mut record.callback
             {
                 let object = object
                     .to_local(scope)
                     .expect("live node traces its listeners");
-                let relevant = v8::Local::new(scope, relevant);
-                let incumbent = v8::Local::new(scope, incumbent);
-                record.callback = StoredCallback::Root(WebIdlCallbackInterface::new(
-                    scope, object, relevant, incumbent,
-                ));
+                // Install the destination edge while the old node and the
+                // callback are still rooted. A closure may capture its target.
+                if self
+                    .bridge
+                    .identity
+                    .trace_listener(scope, new_node, object, new_id)
+                {
+                    *target = new_node;
+                } else {
+                    let relevant = v8::Local::new(scope, &*relevant);
+                    let incumbent = v8::Local::new(scope, &*incumbent);
+                    record.callback = StoredCallback::Root(WebIdlCallbackInterface::new(
+                        scope, object, relevant, incumbent,
+                    ));
+                }
                 source
                     .bridge
                     .identity
@@ -257,7 +269,6 @@ impl PageScriptHost {
             record.foreign =
                 context_host_ptr_from_context_slot(record.callback.relevant_context(scope))
                     .is_none_or(|owner| !std::ptr::eq(owner, self));
-            let new_id = self.event_callbacks.allocate_id();
             self.event_callbacks.records.insert(new_id, record);
             self.bridge.abort.adopt_target_listener(
                 scope,

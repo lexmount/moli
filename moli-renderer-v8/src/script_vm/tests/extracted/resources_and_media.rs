@@ -777,6 +777,7 @@ async fn far_lazy_image_network_request_waits_for_sampled_scroll_reveal() {
 }
 #[tokio::test]
 async fn removing_pending_image_preserves_request_and_document_delay_until_event() {
+    crate::script_vm::ScriptVm::initialize_for_dom_lifetime_tests();
     let (image_url, request_rx, release_tx, server) = spawn_gated_image_resource_server(200).await;
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     loader.set_image_fetch_enabled(true);
@@ -833,6 +834,7 @@ async fn removing_pending_image_preserves_request_and_document_delay_until_event
 
     vm.eval("document.getElementById('detached-pending-image').remove()")
         .expect("pending image removal should evaluate");
+    vm.collect_at_turn_boundary_for_test();
     let after = vm
         ._context_host
         .borrow()
@@ -882,6 +884,9 @@ async fn removing_pending_image_preserves_request_and_document_delay_until_event
         Some(true),
         "the later detached image event must release its exact document delay"
     );
+    vm.collect_at_turn_boundary_for_test();
+    assert!(vm._context_host.borrow().dom_host().node(image).is_none());
+    assert!(!vm._context_host.borrow().image_resource_is_ready(image));
     server.await.expect("detached image server should finish");
 }
 #[test]
