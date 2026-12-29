@@ -250,12 +250,7 @@ pub enum LayoutInputControlKind {
 impl LayoutInputControlKind {
     pub fn from_type_attribute(value: Option<&str>) -> Self {
         use LayoutInputControlKind as Input;
-        match value
-            .map(str::trim)
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str()
-        {
+        match value.unwrap_or("").to_ascii_lowercase().as_str() {
             "button" => Input::Button,
             "checkbox" => Input::Checkbox,
             "color" => Input::Color,

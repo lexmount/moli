@@ -69,3 +69,14 @@ fn time_inputs_show_the_seconds_that_value_minimum_or_step_need() {
         assert_eq!(&**text, *expected, "{attributes}");
     }
 }
+
+#[test]
+fn a_type_with_spaces_around_it_is_a_text_input() {
+    let mut vm = realtime_vm("<!doctype html><input id=input type=' time ' value=hello>");
+    let selection = vm
+        .eval("input.focus(); input.setSelectionRange(1, 3); [input.type, input.selectionStart, input.selectionEnd].join()")
+        .unwrap();
+
+    assert_eq!(selection, "text,1,3");
+    assert_eq!(painted_texts(&mut vm), ["hello".into()]);
+}
