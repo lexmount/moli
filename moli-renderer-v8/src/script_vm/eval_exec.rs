@@ -197,6 +197,8 @@ fn execute_source_text_on_current_stack_with_completion(
     report_target: UncaughtScriptReportTarget,
     completion_mode: SourceTextScriptCompletionMode,
 ) -> RawScriptExecutionResult<SourceTextScriptCompletion> {
+    let task_timing = crate::long_task::TaskScope::begin();
+    crate::long_task::note_window_execution(scope);
     let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
     let mut scope = try_catch.init();
     if let Some(provenance) = provenance
@@ -275,6 +277,11 @@ fn execute_source_text_on_current_stack_with_completion(
             &mut scope,
             provenance.map(CompiledStringProvenance::source_url),
         )?;
+    }
+    if let Some(task) = task_timing.finish()
+        && let Some(host_ptr) = context_host_ptr_from_global_bridge(&mut scope)
+    {
+        unsafe { &mut *host_ptr }.report_long_task(&mut scope, task);
     }
     Ok(completion)
 }

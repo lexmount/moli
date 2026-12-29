@@ -179,6 +179,7 @@ mod wheel_targets;
 pub(crate) use mouse_click::common_flat_tree_ancestor;
 #[cfg(feature = "devtools")]
 pub(crate) use mouse_click::{HoverSample, MouseReleaseFollowUp};
+mod long_tasks;
 mod navigation;
 mod navigator_overrides;
 mod permissions;
