@@ -308,6 +308,7 @@ impl ScriptVm {
                 .ok_or_else(|| anyhow!("failed to allocate Function body string"))?;
             args.push(body.into());
             let function = moli_v8_util::js::pending::construct(scope, function_constructor, &args)
+                .ok()
                 .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
                 .ok_or_else(|| anyhow!("Function constructor did not return a function object"))?;
             Ok(v8::Global::new(scope, function))
@@ -324,7 +325,7 @@ impl ScriptVm {
             let function = v8::Local::new(scope, function);
             let receiver = v8::undefined(scope).into();
             let result = moli_v8_util::js::pending::call(scope, function, receiver, &[])
-                .ok_or_else(|| anyhow!("frame function call failed"))?;
+                .map_err(|_| anyhow!("frame function call failed"))?;
             Ok(result
                 .to_string(scope)
                 .map(|value| value.to_rust_string_lossy(scope))

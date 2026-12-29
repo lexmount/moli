@@ -934,7 +934,7 @@ pub(in crate::context_bootstrap) fn queue_pending_precommit_same_document_naviga
         precommit_result,
         &[on_fulfilled.into(), on_rejected.into()],
     )
-    .is_some();
+    .is_ok();
     if !queued {
         cancel_precommit_commit_attempt(scope, data);
         set_pending_precommit_commit_active(scope, navigation, data, false);
@@ -1509,7 +1509,7 @@ pub(in crate::context_bootstrap) fn settle_intercepted_same_document_navigation<
         result,
         &[on_fulfilled.into(), on_rejected.into()],
     )
-    .is_none()
+    .is_err()
     {
         cancel_intercept_settlement_attempt(scope, data);
         set_intercept_settlement_active(scope, navigation, data, false);

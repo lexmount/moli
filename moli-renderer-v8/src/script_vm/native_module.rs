@@ -1105,7 +1105,7 @@ fn script_error_value<'s>(
             )
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
             .and_then(|constructor| {
-                moli_v8_util::js::pending::construct(scope, constructor, &[message.into()])
+                moli_v8_util::js::pending::construct(scope, constructor, &[message.into()]).ok()
             })
             .map(v8::Local::<v8::Value>::from)
         }
@@ -1115,7 +1115,7 @@ fn script_error_value<'s>(
         )
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
         .and_then(|constructor| {
-            moli_v8_util::js::pending::construct(scope, constructor, &[message.into()])
+            moli_v8_util::js::pending::construct(scope, constructor, &[message.into()]).ok()
         })
         .map(v8::Local::<v8::Value>::from),
     }
@@ -1136,7 +1136,9 @@ fn script_error_prototype<'s>(
                 ORIGINAL_WEBASSEMBLY_COMPILE_ERROR_CONSTRUCTOR_SLOT,
             )
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-            moli_v8_util::js::pending::construct(scope, constructor, &[])?.into()
+            moli_v8_util::js::pending::construct(scope, constructor, &[])
+                .ok()?
+                .into()
         }
         ScriptErrorConstructorKind::WebAssemblyLinkError => {
             let constructor = captured_webassembly_error_constructor(
@@ -1144,7 +1146,9 @@ fn script_error_prototype<'s>(
                 ORIGINAL_WEBASSEMBLY_LINK_ERROR_CONSTRUCTOR_SLOT,
             )
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-            moli_v8_util::js::pending::construct(scope, constructor, &[])?.into()
+            moli_v8_util::js::pending::construct(scope, constructor, &[])
+                .ok()?
+                .into()
         }
     };
     v8::Local::<v8::Object>::try_from(error)

@@ -1242,6 +1242,7 @@ fn run_window_timer_callback(
             }
             match result {
                 crate::webidl_callback_execution::WebIdlCallbackExecutionOutcome::Returned(_)
+                | crate::webidl_callback_execution::WebIdlCallbackExecutionOutcome::Terminated
                 | crate::webidl_callback_execution::WebIdlCallbackExecutionOutcome::Unavailable => {
                     Ok(HostTimeoutRunResult::Consumed)
                 }
@@ -1339,7 +1340,7 @@ fn run_window_timer_source(
     let result = crate::resource_initiator::with_callback_anchor(&mut scope, initiator, |scope| {
         crate::script_execution::execute_compiled_script(scope, script)
     });
-    if result.is_some() {
+    if result.is_ok() || moli_v8_util::js::propagate_termination(&mut scope) {
         Ok(())
     } else {
         let exception = scope.exception();

@@ -547,7 +547,7 @@ fn element_animate_callback<'s>(
     } else {
         timeline_option
     };
-    let Some(animation) =
+    let Ok(animation) =
         moli_v8_util::js::pending::construct(scope, constructor, &[effect, timeline])
     else {
         rv.set_undefined();
@@ -636,6 +636,7 @@ fn new_keyframe_effect_for_target<'s>(
     let constructor = global_constructor_object(scope, "KeyframeEffect")
         .and_then(|constructor| v8::Local::<v8::Function>::try_from(constructor).ok())?;
     moli_v8_util::js::pending::construct(scope, constructor, &[target.into(), keyframes, options])
+        .ok()
 }
 
 fn animation_play<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local<'s, v8::Object>) {

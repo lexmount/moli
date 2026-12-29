@@ -190,5 +190,5 @@ pub fn call_object_method<'s>(
 ) -> Option<Local<'s, Value>> {
     let function = get_property(scope, object, name)?;
     let function = Local::<Function>::try_from(function).ok()?;
-    crate::js::pending::call(scope, function, object.into(), args)
+    crate::js::pending::call(scope, function, object.into(), args).ok()
 }

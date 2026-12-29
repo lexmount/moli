@@ -271,7 +271,7 @@ pub(super) fn url_search_params_for_each_callback<'s>(
             this_arg,
             &[value.into(), key.into(), object.into()],
         )
-        .is_none()
+        .is_err()
         {
             return;
         }

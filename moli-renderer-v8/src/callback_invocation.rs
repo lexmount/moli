@@ -69,8 +69,8 @@ pub(crate) fn invoke_synchronous_webidl_callback_interface<'s, R>(
                 ),
                 |scope, callback, receiver, arguments| {
                     let value = js::pending::call(scope, callback, receiver, arguments)
-                        .ok_or(Failure::Pending)?;
-                    convert_return(scope, value).ok_or(Failure::Pending)
+                        .map_err(|failure| failure.map_exception(|()| Failure::Pending))?;
+                    convert_return(scope, value).ok_or(JsFailure::Exception(Failure::Pending))
                 },
                 |scope, failure| {
                     Failure::Captured(Box::new(build_event_handler_exception_report(

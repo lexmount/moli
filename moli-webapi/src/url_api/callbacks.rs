@@ -123,8 +123,7 @@ pub(super) fn url_parse_callback<'s>(
         );
         return;
     };
-    let Some(object) =
-        moli_v8_util::js::pending::construct(scope, constructor, &[url_value.into()])
+    let Ok(object) = moli_v8_util::js::pending::construct(scope, constructor, &[url_value.into()])
     else {
         rv.set(v8::null(scope).into());
         return;

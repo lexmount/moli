@@ -215,7 +215,7 @@ fn child_window_webassembly_constructor_callback<'s>(
     } else {
         moli_v8_util::js::pending::call(scope, native_constructor, args.this().into(), &forwarded)
     };
-    let Some(value) = value else {
+    let Ok(value) = value else {
         return;
     };
     if let Ok(object) = v8::Local::<v8::Object>::try_from(value)

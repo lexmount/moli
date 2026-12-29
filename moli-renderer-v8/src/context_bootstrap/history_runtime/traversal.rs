@@ -355,7 +355,7 @@ fn queue_pending_traversal_intercept_settlement<'s>(
         result,
         &[on_fulfilled.into(), on_rejected.into()],
     )
-    .is_some()
+    .is_ok()
 }
 
 fn set_active_traversal_intercept_settlement<'s>(

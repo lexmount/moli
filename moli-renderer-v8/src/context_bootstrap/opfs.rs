@@ -2642,7 +2642,12 @@ fn build_writable_file_stream<'s>(
             return None;
         }
     };
-    initialize_writable_stream_object(scope, stream, Some(sink), 1.0, None);
+    if initialize_writable_stream_object(scope, stream, Some(sink), 1.0, None).is_err() {
+        if let Some(access_id) = access_id {
+            registry.remove_derived_access(access_id);
+        }
+        return None;
+    }
     let cleanup_registry = registry.clone();
     crate::v8_finalizer::track_context_owned_v8_finalizer(scope, stream, move || {
         if let Some(access_id) = access_id {
@@ -2726,7 +2731,10 @@ fn enqueue_file_system_writable_chunk<'s>(
         set_rejected_type_error(scope, rv, "WritableStream is locked");
         return;
     }
-    if let Some(result) = writable_stream_write_internal(scope, stream, chunk) {
+    let Ok(result) = writable_stream_write_internal(scope, stream, chunk) else {
+        return;
+    };
+    if let Some(result) = result {
         rv.set(result);
     } else {
         set_resolved_promise(scope, rv, v8::undefined(scope).into());

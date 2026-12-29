@@ -143,14 +143,17 @@ impl ScheduledTask {
                         abort.map(|(signal, ..)| signal),
                         |scope| {
                             v8::tc_scope!(let scope, scope);
-                            crate::util::call_script_visible_function(
+                            let result = crate::util::call_script_visible_function(
                                 scope,
                                 function,
                                 receiver,
                                 arguments,
                                 "Scheduler callback",
-                            )
-                            .ok_or_else(|| scope.exception())
+                            );
+                            if moli_v8_util::js::propagate_termination(scope) {
+                                return Err(moli_v8_util::js::JsFailure::Terminated);
+                            }
+                            result.map_err(|failure| failure.map_exception(|()| scope.exception()))
                         },
                     );
                     scope.remove_slot::<SchedulingState>();
@@ -168,6 +171,7 @@ impl ScheduledTask {
                     let _ = resolver.reject(scope, exception);
                 }
                 WebIdlCallbackExecutionOutcome::Failed(None)
+                | WebIdlCallbackExecutionOutcome::Terminated
                 | WebIdlCallbackExecutionOutcome::Unavailable => {}
             }
         }

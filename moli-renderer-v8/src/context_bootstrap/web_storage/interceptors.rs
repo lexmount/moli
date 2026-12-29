@@ -429,8 +429,7 @@ fn storage_prototype_index_getter_value<'s>(
             return true;
         }
         if let Ok(getter) = v8::Local::<v8::Function>::try_from(getter) {
-            if let Some(value) =
-                moli_v8_util::js::pending::call(scope, getter, receiver.into(), &[])
+            if let Ok(value) = moli_v8_util::js::pending::call(scope, getter, receiver.into(), &[])
             {
                 rv.set(value);
             }

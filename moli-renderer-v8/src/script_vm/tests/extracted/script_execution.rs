@@ -157,6 +157,36 @@ fn page_close_during_callback_lookup_skips_event_reporting_and_recovers_isolate(
 }
 
 #[test]
+fn page_close_during_writable_controller_setup_skips_start_and_recovers_isolate() {
+    let mut vm = new_parsed_test_vm("https://example.test/", "<!doctype html><body></body>");
+    let target = vm.devtools_target();
+    let closer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert!(target.close("close during WritableStream controller signal lookup"));
+    });
+    let started = Instant::now();
+    vm.exec(
+        r#"
+        globalThis.effects = [];
+        globalThis.AbortController = class {
+            get signal() { effects.push("lookup"); for (;;) {} }
+        };
+        try {
+            new WritableStream({ start() { effects.push("start"); } });
+        } catch (error) {
+            effects.push("caught");
+        }
+        effects.push("continued");
+    "#,
+        None,
+    )
+    .unwrap();
+    closer.join().unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+    assert_eq!(vm.eval("JSON.stringify(effects)").unwrap(), r#"["lookup"]"#);
+}
+
+#[test]
 fn microtask_checkpoint_watchdog_terminates_runaway_queue_and_recovers_isolate() {
     let _watchdog_timeout =
         crate::v8_execution_watchdog::V8ExecutionWatchdog::override_timeout_for_test(

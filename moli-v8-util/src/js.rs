@@ -5,13 +5,79 @@
 use std::{pin::pin, rc::Rc};
 use v8::{Context, Function, Local, Object, PinScope, Promise, Value};
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum JsFailure<E> {
     Exception(E),
     Terminated,
 }
 
+impl<E> JsFailure<E> {
+    /// Convert only ordinary exceptions, leaving termination untouched.
+    pub fn map_exception<F>(self, convert: impl FnOnce(E) -> F) -> JsFailure<F> {
+        match self {
+            Self::Exception(error) => JsFailure::Exception(convert(error)),
+            Self::Terminated => JsFailure::Terminated,
+        }
+    }
+}
+
+/// The only failure left after handling a catchable JavaScript exception.
+/// The `?` operator carries it through any caller's exception type.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Termination;
+
+impl<E> From<Termination> for JsFailure<E> {
+    fn from(_: Termination) -> Self {
+        Self::Terminated
+    }
+}
+
+/// Open an exception handler without catching termination. Use `result?`
+/// to propagate both failures, or `match js::catch(result)?` when the
+/// algorithm must turn a throw into a rejection, report or fallback.
+#[inline]
+pub fn catch<T, E>(result: Result<T, JsFailure<E>>) -> Result<Result<T, E>, Termination> {
+    match result {
+        Ok(value) => Ok(Ok(value)),
+        Err(JsFailure::Exception(error)) => Ok(Err(error)),
+        Err(JsFailure::Terminated) => Err(Termination),
+    }
+}
+
 pub type JsResult<'s, T> = Result<T, JsFailure<Local<'s, Value>>>;
+
+/// An abrupt completion whose exception (if any) belongs to V8's current
+/// handler. The unit payload carries no JS handle across a Realm boundary.
+/// A legitimate absence is represented by PendingResult<Option<T>>.
+pub type PendingResult<T> = Result<T, JsFailure<()>>;
+
+/// For native operations that cross several calls without owning a TryCatch.
+#[inline]
+pub fn check<E>(scope: &PinScope<'_, '_>) -> Result<(), JsFailure<E>> {
+    if is_stopping(scope) {
+        Err(JsFailure::Terminated)
+    } else {
+        Ok(())
+    }
+}
+
+/// Classify a failed native operation with no result. The owning handler
+/// decides how to report a non-terminating failure, with or without a JS value.
+#[inline]
+pub fn failed<T>(scope: &PinScope<'_, '_>) -> PendingResult<T> {
+    check(scope)?;
+    Err(JsFailure::Exception(()))
+}
+
+/// Hand the exception back to V8 while preserving the kind of failure for
+/// Rust callers. Use this at the point that owns JS exception propagation.
+pub fn forward<'s, T>(scope: &mut PinScope<'s, '_>, result: JsResult<'s, T>) -> PendingResult<T> {
+    result.map_err(|failure| {
+        failure.map_exception(|error| {
+            scope.throw_exception(error);
+        })
+    })
+}
 
 impl JsFailure<Local<'_, Value>> {
     /// Return a captured exception to the caller's V8 handler. Termination
@@ -138,25 +204,62 @@ pub fn then2<'s>(
     capture(scope, |scope| promise.then2(scope, fulfilled, rejected))
 }
 
+/// Web IDL Promise<T> return conversion. A fresh capability observes
+/// thenables and adopts even an existing promise from the callback Realm.
+/// Only an ordinary throw can produce a rejected promise here.
+pub fn promise_from_result<'s>(
+    scope: &mut PinScope<'s, '_>,
+    result: JsResult<'s, Option<Local<'s, Value>>>,
+) -> JsResult<'s, Local<'s, Promise>> {
+    let completion =
+        catch(result)?.map(|value| value.unwrap_or_else(|| v8::undefined(scope).into()));
+    let promise = capture(scope, |scope| pending::new_promise(scope, completion))?;
+    promise.map_err(|failure| {
+        failure.map_exception(|()| {
+            completion
+                .err()
+                .unwrap_or_else(|| v8::undefined(scope).into())
+        })
+    })
+}
+
 /// Entry points for callers that already own exception handling. Leave the
 /// exception pending for their TryCatch, including its message and stack.
 pub mod pending {
     use super::*;
 
+    // An empty V8 handle here is an abrupt completion. Only the owning
+    // handler can inspect the pending exception and its original stack.
     #[inline]
-    fn enter<T>(scope: &PinScope<'_, '_>, operation: impl FnOnce() -> Option<T>) -> Option<T> {
-        if is_stopping(scope) {
-            return None;
-        }
-        let value = operation()?;
-        (!is_stopping(scope)).then_some(value)
+    fn enter<T>(
+        scope: &PinScope<'_, '_>,
+        operation: impl FnOnce() -> Option<T>,
+    ) -> PendingResult<T> {
+        check(scope)?;
+        let value = operation();
+        check(scope)?;
+        value.ok_or(JsFailure::Exception(()))
+    }
+
+    /// A native algorithm can re-enter JS more than once, including through
+    /// nested callbacks with no return value. Its result is usable only if
+    /// the owner is still running when the algorithm returns.
+    #[inline]
+    pub fn invoke<'s, T>(
+        scope: &mut PinScope<'s, '_>,
+        operation: impl FnOnce(&mut PinScope<'s, '_>) -> PendingResult<T>,
+    ) -> PendingResult<T> {
+        check(scope)?;
+        let result = operation(scope);
+        check(scope)?;
+        result
     }
 
     pub fn get<'s>(
         scope: &PinScope<'s, '_>,
         object: Local<'_, Object>,
         key: Local<'_, Value>,
-    ) -> Option<Local<'s, Value>> {
+    ) -> PendingResult<Local<'s, Value>> {
         enter(scope, || object.get(scope, key))
     }
 
@@ -165,7 +268,7 @@ pub mod pending {
         object: Local<'_, Object>,
         key: Local<'_, Value>,
         value: Local<'_, Value>,
-    ) -> Option<bool> {
+    ) -> PendingResult<bool> {
         enter(scope, || object.set(scope, key, value))
     }
 
@@ -175,21 +278,21 @@ pub mod pending {
         function: Local<'_, Function>,
         receiver: Local<'_, Value>,
         arguments: &[Local<'_, Value>],
-    ) -> Option<Local<'s, Value>> {
+    ) -> PendingResult<Local<'s, Value>> {
         enter(scope, || function.call(scope, receiver, arguments))
     }
 
     pub fn run<'s>(
         scope: &PinScope<'s, '_>,
         script: Local<'_, v8::Script>,
-    ) -> Option<Local<'s, Value>> {
+    ) -> PendingResult<Local<'s, Value>> {
         enter(scope, || script.run(scope))
     }
 
     pub fn evaluate<'s>(
         scope: &PinScope<'s, '_>,
         module: Local<'_, v8::Module>,
-    ) -> Option<Local<'s, Value>> {
+    ) -> PendingResult<Local<'s, Value>> {
         enter(scope, || module.evaluate(scope))
     }
 
@@ -197,7 +300,7 @@ pub mod pending {
         scope: &PinScope<'s, '_>,
         constructor: Local<'_, Function>,
         arguments: &[Local<'_, Value>],
-    ) -> Option<Local<'s, Object>> {
+    ) -> PendingResult<Local<'s, Object>> {
         enter(scope, || constructor.new_instance(scope, arguments))
     }
 
@@ -205,7 +308,7 @@ pub mod pending {
         scope: &PinScope<'s, '_>,
         promise: Local<'_, Promise>,
         fulfilled: Local<'_, Function>,
-    ) -> Option<Local<'s, Promise>> {
+    ) -> PendingResult<Local<'s, Promise>> {
         enter(scope, || promise.then(scope, fulfilled))
     }
 
@@ -214,15 +317,31 @@ pub mod pending {
         promise: Local<'_, Promise>,
         fulfilled: Local<'_, Function>,
         rejected: Local<'_, Function>,
-    ) -> Option<Local<'s, Promise>> {
+    ) -> PendingResult<Local<'s, Promise>> {
         enter(scope, || promise.then2(scope, fulfilled, rejected))
+    }
+
+    /// Allocate and settle a fresh promise in the entered Realm.
+    pub fn new_promise<'s>(
+        scope: &PinScope<'s, '_>,
+        result: Result<Local<'_, Value>, Local<'_, Value>>,
+    ) -> PendingResult<Local<'s, Promise>> {
+        let resolver = enter(scope, || v8::PromiseResolver::new(scope))?;
+        let settled = match result {
+            Ok(value) => resolve(scope, resolver, value)?,
+            Err(reason) => reject(scope, resolver, reason)?,
+        };
+        if !settled {
+            return failed(scope);
+        }
+        Ok(resolver.get_promise(scope))
     }
 
     pub fn resolve(
         scope: &PinScope<'_, '_>,
         resolver: Local<'_, v8::PromiseResolver>,
         value: Local<'_, Value>,
-    ) -> Option<bool> {
+    ) -> PendingResult<bool> {
         enter(scope, || resolver.resolve(scope, value))
     }
 
@@ -230,7 +349,7 @@ pub mod pending {
         scope: &PinScope<'_, '_>,
         resolver: Local<'_, v8::PromiseResolver>,
         reason: Local<'_, Value>,
-    ) -> Option<bool> {
+    ) -> PendingResult<bool> {
         enter(scope, || resolver.reject(scope, reason))
     }
 }
@@ -245,6 +364,20 @@ mod tests {
             .unwrap()
             .run(scope)
             .unwrap()
+    }
+
+    #[test]
+    fn catching_an_exception_never_runs_the_handler_for_termination() {
+        fn recover(result: Result<Option<i32>, JsFailure<i32>>) -> PendingResult<Option<i32>> {
+            Ok(catch(result)?.unwrap_or_else(Some))
+        }
+
+        assert_eq!(recover(Ok(None)), Ok(None));
+        assert_eq!(recover(Err(JsFailure::Exception(42))), Ok(Some(42)));
+        assert_eq!(
+            recover(Err(JsFailure::Terminated)),
+            Err(JsFailure::Terminated)
+        );
     }
 
     #[test]
@@ -372,8 +505,14 @@ mod tests {
                 capture(scope, |_| panic!("unexpected reentry")),
                 Err(JsFailure::Terminated)
             ));
-            assert!(pending::call(scope, function, receiver, &[]).is_none());
-            assert!(pending::construct(scope, function, &[]).is_none());
+            assert!(matches!(
+                pending::call(scope, function, receiver, &[]),
+                Err(JsFailure::Terminated)
+            ));
+            assert!(matches!(
+                pending::construct(scope, function, &[]),
+                Err(JsFailure::Terminated)
+            ));
             assert!(matches!(
                 then2(scope, promise, function, function),
                 Err(JsFailure::Terminated)

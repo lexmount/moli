@@ -1691,7 +1691,8 @@ fn build_storage_bucket_cached_response_object<'s>(
         .get(scope, v8str(scope, "Response").into())
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
     let response_obj =
-        moli_v8_util::js::pending::construct(scope, constructor, &[body, init.into_value()])?;
+        moli_v8_util::js::pending::construct(scope, constructor, &[body, init.into_value()])
+            .ok()?;
     crate::network_host::set_response_metadata(scope, response_obj, &head.metadata);
     Some(response_obj)
 }

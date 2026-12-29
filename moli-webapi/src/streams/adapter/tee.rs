@@ -479,14 +479,14 @@ fn install_readable_stream_tee_branch_cancel_algorithm<'s>(
         TEE_BRANCH_ALGORITHM_DATA_BRANCH_INDEX,
         v8::Integer::new_from_unsigned(scope, branch_index).into(),
     );
-    let StreamOwnerPublication::Published(pull_algorithm) = build_required_stream_callback(
+    let Ok(pull_algorithm) = build_required_stream_callback(
         scope,
         v8::Function::builder(readable_stream_tee_branch_pull_callback).data(data.into()),
         "tee branch pull algorithm",
     ) else {
         return;
     };
-    let StreamOwnerPublication::Published(cancel_algorithm) = build_required_stream_callback(
+    let Ok(cancel_algorithm) = build_required_stream_callback(
         scope,
         v8::Function::builder(readable_stream_tee_branch_cancel_callback).data(data.into()),
         "tee branch cancel algorithm",
@@ -573,21 +573,21 @@ fn start_readable_default_stream_tee_read<'s>(
     let Some(original) = readable_stream_tee_original(scope, tee_state) else {
         return;
     };
-    let StreamOwnerPublication::Published(chunk_steps) = build_required_stream_callback(
+    let Ok(chunk_steps) = build_required_stream_callback(
         scope,
         v8::Function::builder(readable_default_stream_tee_chunk_steps).data(tee_state.into()),
         "default tee read chunk steps",
     ) else {
         return;
     };
-    let StreamOwnerPublication::Published(close_steps) = build_required_stream_callback(
+    let Ok(close_steps) = build_required_stream_callback(
         scope,
         v8::Function::builder(readable_default_stream_tee_close_steps).data(tee_state.into()),
         "default tee read close steps",
     ) else {
         return;
     };
-    let StreamOwnerPublication::Published(error_steps) = build_required_stream_callback(
+    let Ok(error_steps) = build_required_stream_callback(
         scope,
         v8::Function::builder(readable_stream_tee_error_steps).data(tee_state.into()),
         "default tee read error steps",
@@ -613,7 +613,7 @@ fn readable_default_stream_tee_chunk_steps<'s>(
     let data = v8::Array::new(scope, 2);
     let _ = data.set_index(scope, TEE_READ_MICROTASK_STATE_INDEX, tee_state.into());
     let _ = data.set_index(scope, TEE_READ_MICROTASK_CHUNK_INDEX, args.get(0));
-    let StreamOwnerPublication::Published(callback) = build_required_stream_callback(
+    let Ok(callback) = build_required_stream_callback(
         scope,
         v8::Function::builder(readable_default_stream_tee_chunk_microtask).data(data.into()),
         "default tee chunk microtask",
@@ -719,14 +719,18 @@ fn apply_default_tee_chunk_actions<'s>(
             .get_index(scope, STREAM_TEE_CLONE_BRANCH2_INDEX)
             .is_some_and(|value| value.boolean_value(scope));
     let second_value = if clone_branch2 {
-        match js::capture(scope, |scope| structured_clone_value(scope, value)) {
+        let Ok(cloned) = js::catch(js::capture(scope, |scope| {
+            structured_clone_value(scope, value)
+        })) else {
+            return false;
+        };
+        match cloned {
             Ok(Some(cloned)) => cloned,
-            Err(JsFailure::Terminated) => return false,
             Ok(None) => {
                 error_default_tee_clone(scope, tee_state, v8::undefined(scope).into());
                 return false;
             }
-            Err(JsFailure::Exception(error)) => {
+            Err(error) => {
                 error_default_tee_clone(scope, tee_state, error);
                 return false;
             }
@@ -746,10 +750,12 @@ fn apply_default_tee_chunk_actions<'s>(
         } else {
             value
         };
-        match enqueue_chunk(scope, stream, chunk) {
+        let Ok(result) = js::catch(enqueue_chunk(scope, stream, chunk)) else {
+            return false;
+        };
+        match result {
             Ok(()) => maybe_pull_stream(scope, stream),
             Err(EnqueueChunkError::ClosedOrErrored) => {}
-            Err(EnqueueChunkError::Terminated) => return false,
             Err(EnqueueChunkError::Strategy(error)) => {
                 error_default_readable_stream_tee(scope, tee_state, error);
                 return false;
@@ -783,8 +789,9 @@ fn error_default_tee_clone<'s>(
         STREAM_TEE_CANCEL_SETTLED_INDEX,
         v8::Boolean::new(scope, true).into(),
     );
-    let result = cancel_readable_stream(scope, original, error)
-        .unwrap_or_else(|| v8::undefined(scope).into());
+    let Ok(result) = cancel_readable_stream(scope, original, error) else {
+        return;
+    };
     resolve_pending_promise(scope, pending, result);
 }
 
@@ -827,21 +834,21 @@ fn start_readable_byte_stream_tee_read<'s>(
     let Some(branch_stream) = readable_stream_tee_branch(scope, tee_state, branch) else {
         return;
     };
-    let StreamOwnerPublication::Published(chunk_steps) = build_required_stream_callback(
+    let Ok(chunk_steps) = build_required_stream_callback(
         scope,
         v8::Function::builder(readable_byte_stream_tee_chunk_steps).data(tee_state.into()),
         "byte tee read chunk steps",
     ) else {
         return;
     };
-    let StreamOwnerPublication::Published(close_steps) = build_required_stream_callback(
+    let Ok(close_steps) = build_required_stream_callback(
         scope,
         v8::Function::builder(readable_byte_stream_tee_close_steps).data(tee_state.into()),
         "byte tee read close steps",
     ) else {
         return;
     };
-    let StreamOwnerPublication::Published(error_steps) = build_required_stream_callback(
+    let Ok(error_steps) = build_required_stream_callback(
         scope,
         v8::Function::builder(readable_stream_tee_error_steps).data(tee_state.into()),
         "byte tee read error steps",
@@ -889,7 +896,7 @@ fn readable_byte_stream_tee_chunk_steps<'s>(
     let data = v8::Array::new(scope, 2);
     let _ = data.set_index(scope, TEE_READ_MICROTASK_STATE_INDEX, tee_state.into());
     let _ = data.set_index(scope, TEE_READ_MICROTASK_CHUNK_INDEX, args.get(0));
-    let StreamOwnerPublication::Published(callback) = build_required_stream_callback(
+    let Ok(callback) = build_required_stream_callback(
         scope,
         v8::Function::builder(readable_byte_stream_tee_chunk_microtask).data(data.into()),
         "byte tee chunk microtask",
@@ -1026,7 +1033,6 @@ fn apply_byte_tee_chunk_actions<'s>(
                 match enqueue_byte_chunk(scope, stream, original_view) {
                     Ok(()) => maybe_pull_stream(scope, stream),
                     Err(EnqueueChunkError::ClosedOrErrored) => {}
-                    Err(EnqueueChunkError::Terminated) => return false,
                     Err(EnqueueChunkError::Strategy(error)) => {
                         error_readable_byte_stream_tee(scope, tee_state, error);
                         return false;
@@ -1034,15 +1040,17 @@ fn apply_byte_tee_chunk_actions<'s>(
                 }
             }
             ByteChunkAction::EnqueueClonedBytes => {
-                let chunk = super::utils::require_internal_stream_value(
-                    moli_v8_util::new_uint8_array_from_bytes(scope, bytes.to_vec()),
+                let Ok(chunk) = super::utils::require_internal_stream_value(
+                    scope,
                     "Uint8Array allocation",
                     "byte tee cloned branch chunk",
-                );
+                    |scope| moli_v8_util::new_uint8_array_from_bytes(scope, bytes.to_vec()),
+                ) else {
+                    return false;
+                };
                 match enqueue_byte_chunk(scope, stream, chunk.into()) {
                     Ok(()) => maybe_pull_stream(scope, stream),
                     Err(EnqueueChunkError::ClosedOrErrored) => {}
-                    Err(EnqueueChunkError::Terminated) => return false,
                     Err(EnqueueChunkError::Strategy(error)) => {
                         error_readable_byte_stream_tee(scope, tee_state, error);
                         return false;
@@ -1193,7 +1201,8 @@ fn resolve_readable_stream_tee_cancel_from_original<'s>(
         STREAM_TEE_CANCEL_SETTLED_INDEX,
         v8::Boolean::new(scope, true).into(),
     );
-    let cancel_result = cancel_readable_stream(scope, original, composite_reason.into())
-        .unwrap_or_else(|| v8::undefined(scope).into());
+    let Ok(cancel_result) = cancel_readable_stream(scope, original, composite_reason.into()) else {
+        return;
+    };
     resolve_pending_promise(scope, pending, cancel_result);
 }

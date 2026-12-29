@@ -31,7 +31,7 @@ pub fn get_property<'s>(
     object: Local<'_, Object>,
     key: &str,
 ) -> Option<Local<'s, Value>> {
-    crate::js::pending::get(scope, object, v8_string(scope, key)?.into())
+    crate::js::pending::get(scope, object, v8_string(scope, key)?.into()).ok()
 }
 
 pub fn get_static_property<'s>(
@@ -39,7 +39,7 @@ pub fn get_static_property<'s>(
     object: Local<'_, Object>,
     key: &'static str,
 ) -> Option<Local<'s, Value>> {
-    crate::js::pending::get(scope, object, v8str(scope, key).into())
+    crate::js::pending::get(scope, object, v8str(scope, key).into()).ok()
 }
 
 /// Reads an own real property with a static key.

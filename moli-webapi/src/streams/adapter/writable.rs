@@ -239,7 +239,7 @@ pub fn writable_stream_write_internal<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
     chunk: v8::Local<'s, v8::Value>,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> js::PendingResult<Option<v8::Local<'s, v8::Value>>> {
     writable_stream_write_with_owner(scope, stream, chunk, None, WriteInvocation::Direct)
 }
 
@@ -247,7 +247,7 @@ pub(in crate::streams::adapter) fn writable_stream_write_from_pipe<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
     chunk: v8::Local<'s, v8::Value>,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> js::PendingResult<Option<v8::Local<'s, v8::Value>>> {
     writable_stream_write_with_owner(scope, stream, chunk, None, WriteInvocation::Pipe)
 }
 
@@ -256,7 +256,7 @@ pub(in crate::streams) fn writable_stream_writer_write_internal<'s>(
     writer: v8::Local<'s, v8::Object>,
     stream: v8::Local<'s, v8::Object>,
     chunk: v8::Local<'s, v8::Value>,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> js::PendingResult<Option<v8::Local<'s, v8::Value>>> {
     writable_stream_write_with_owner(scope, stream, chunk, Some(writer), WriteInvocation::Direct)
 }
 
@@ -272,113 +272,129 @@ fn writable_stream_write_with_owner<'s>(
     chunk: v8::Local<'s, v8::Value>,
     writer: Option<v8::Local<'s, v8::Object>>,
     invocation: WriteInvocation,
-) -> Option<v8::Local<'s, v8::Value>> {
-    if writable_stream_snapshot(scope, stream).plan_internal_write_entry()
-        == InternalWriteEntryPlan::RejectStoredError
-    {
-        return writable_stream_stored_error(scope, stream)
-            .and_then(|error| rejected_promise_value(scope, error));
-    }
-    let write_size = match writable_stream_write_size(scope, stream, chunk) {
-        Ok(size) => size,
-        Err(JsFailure::Terminated) => return None,
-        Err(JsFailure::Exception(error)) => {
-            if let Some(readable) =
-                stream_slot_object(scope, stream, WRITABLE_STREAM_TARGET_READABLE_SLOT)
-                && !readable.is_null_or_undefined()
-            {
-                error_transform_stream_with_value(scope, stream, readable, error);
-            } else {
-                error_writable_stream_with_value(scope, stream, error);
-            }
-            return rejected_promise_value(scope, error);
+) -> js::PendingResult<Option<v8::Local<'s, v8::Value>>> {
+    js::pending::invoke(scope, |scope| {
+        if writable_stream_snapshot(scope, stream).plan_internal_write_entry()
+            == InternalWriteEntryPlan::RejectStoredError
+        {
+            return Ok(writable_stream_stored_error(scope, stream)
+                .and_then(|error| rejected_promise_value(scope, error)));
         }
-    };
-
-    let owner_is_current = writer.is_none_or(|writer| {
-        stream_slot_object(scope, writer, WRITABLE_STREAM_WRITER_STREAM_SLOT)
-            .is_some_and(|current| current.strict_equals(stream.into()))
-    });
-    match writable_stream_snapshot(scope, stream).plan_write_after_size(owner_is_current) {
-        WriteAfterSizePlan::Continue => {}
-        WriteAfterSizePlan::RejectReleasedWriter => {
-            let error = v8::Exception::type_error(
-                scope,
-                v8str(scope, "WritableStreamDefaultWriter lock released"),
-            );
-            return rejected_promise_value(scope, error);
-        }
-        WriteAfterSizePlan::RejectStoredError => {
-            return writable_stream_stored_error(scope, stream)
-                .and_then(|error| rejected_promise_value(scope, error));
-        }
-        WriteAfterSizePlan::RejectClosingOrClosed => {
-            let error = v8::Exception::type_error(
-                scope,
-                v8str(scope, "Cannot write to a closing or closed WritableStream"),
-            );
-            return rejected_promise_value(scope, error);
-        }
-    }
-    record_writable_stream_write_size(scope, stream, write_size);
-
-    let readable = stream_slot_object(scope, stream, WRITABLE_STREAM_TARGET_READABLE_SLOT)
-        .filter(|readable| !readable.is_null_or_undefined());
-    let sink = stream_slot_object(scope, stream, WRITABLE_STREAM_SINK_SLOT)
-        .filter(|sink| !sink.is_null_or_undefined());
-    let writable_snapshot = writable_stream_snapshot(scope, stream);
-    match writable_snapshot.plan_write_route() {
-        WriteRoutePlan::Transform => {
-            let readable = readable.expect("a transform writable must retain its readable side");
-            if matches!(invocation, WriteInvocation::Pipe) {
-                // PipeTo's read-request chunk steps already run as a
-                // microtask. Queue the Transform sink write from those steps,
-                // then let the Transform-owned continuation advance it. This
-                // preserves the source pull-settlement ordering without
-                // teaching the generic readable pipe about destination kinds.
-                let (promise, pending) = new_pending_read_promise(scope)?;
-                enqueue_pending_transform_write(scope, stream, chunk, pending, write_size);
-                schedule_transform_writable_queue_continuation(scope, stream);
-                return Some(promise.into());
-            }
-            match transform_stream_snapshot(scope, stream, readable).plan_write_admission() {
-                TransformWriteAdmissionPlan::Queue => {
-                    let (promise, pending) = new_pending_read_promise(scope)?;
-                    enqueue_pending_transform_write(scope, stream, chunk, pending, write_size);
-                    process_transform_writable_queue(scope, stream);
-                    Some(promise.into())
+        let write_size = match js::catch(writable_stream_write_size(scope, stream, chunk))? {
+            Ok(size) => size,
+            Err(error) => {
+                if let Some(readable) =
+                    stream_slot_object(scope, stream, WRITABLE_STREAM_TARGET_READABLE_SLOT)
+                    && !readable.is_null_or_undefined()
+                {
+                    error_transform_stream_with_value(scope, stream, readable, error);
+                } else {
+                    error_writable_stream_with_value(scope, stream, error);
                 }
-                TransformWriteAdmissionPlan::Run(_) => {
-                    let result = perform_transform_stream_write(
+                return Ok(rejected_promise_value(scope, error));
+            }
+        };
+
+        let owner_is_current = writer.is_none_or(|writer| {
+            stream_slot_object(scope, writer, WRITABLE_STREAM_WRITER_STREAM_SLOT)
+                .is_some_and(|current| current.strict_equals(stream.into()))
+        });
+        match writable_stream_snapshot(scope, stream).plan_write_after_size(owner_is_current) {
+            WriteAfterSizePlan::Continue => {}
+            WriteAfterSizePlan::RejectReleasedWriter => {
+                let error = v8::Exception::type_error(
+                    scope,
+                    v8str(scope, "WritableStreamDefaultWriter lock released"),
+                );
+                return Ok(rejected_promise_value(scope, error));
+            }
+            WriteAfterSizePlan::RejectStoredError => {
+                return Ok(writable_stream_stored_error(scope, stream)
+                    .and_then(|error| rejected_promise_value(scope, error)));
+            }
+            WriteAfterSizePlan::RejectClosingOrClosed => {
+                let error = v8::Exception::type_error(
+                    scope,
+                    v8str(scope, "Cannot write to a closing or closed WritableStream"),
+                );
+                return Ok(rejected_promise_value(scope, error));
+            }
+        }
+        record_writable_stream_write_size(scope, stream, write_size);
+
+        let readable = stream_slot_object(scope, stream, WRITABLE_STREAM_TARGET_READABLE_SLOT)
+            .filter(|readable| !readable.is_null_or_undefined());
+        let sink = stream_slot_object(scope, stream, WRITABLE_STREAM_SINK_SLOT)
+            .filter(|sink| !sink.is_null_or_undefined());
+        let writable_snapshot = writable_stream_snapshot(scope, stream);
+        match writable_snapshot.plan_write_route() {
+            WriteRoutePlan::Transform => {
+                let readable = readable.ok_or(JsFailure::Exception(()))?;
+                if matches!(invocation, WriteInvocation::Pipe) {
+                    // PipeTo's read-request chunk steps already run as a
+                    // microtask. Queue the Transform sink write from those steps,
+                    // then let the Transform-owned continuation advance it. This
+                    // preserves the source pull-settlement ordering without
+                    // teaching the generic readable pipe about destination kinds.
+                    let (promise, pending) = require_internal_stream_value(
                         scope,
-                        stream,
-                        readable,
-                        chunk,
-                        Some(write_size),
-                    );
-                    if result.is_none() {
-                        finish_writable_stream_write(
+                        "promise creation",
+                        "transform write",
+                        new_pending_read_promise,
+                    )?;
+                    enqueue_pending_transform_write(scope, stream, chunk, pending, write_size);
+                    schedule_transform_writable_queue_continuation(scope, stream);
+                    return Ok(Some(promise.into()));
+                }
+                match transform_stream_snapshot(scope, stream, readable).plan_write_admission() {
+                    TransformWriteAdmissionPlan::Queue => {
+                        let (promise, pending) = require_internal_stream_value(
+                            scope,
+                            "promise creation",
+                            "transform write",
+                            new_pending_read_promise,
+                        )?;
+                        enqueue_pending_transform_write(scope, stream, chunk, pending, write_size);
+                        process_transform_writable_queue(scope, stream);
+                        Ok(Some(promise.into()))
+                    }
+                    TransformWriteAdmissionPlan::Run(_) => {
+                        let result = perform_transform_stream_write(
                             scope,
                             stream,
-                            write_size,
-                            WriteCompletion::Fulfilled,
-                        );
+                            readable,
+                            chunk,
+                            Some(write_size),
+                        )?;
+                        if result.is_none() {
+                            finish_writable_stream_write(
+                                scope,
+                                stream,
+                                write_size,
+                                WriteCompletion::Fulfilled,
+                            );
+                        }
+                        Ok(result)
                     }
-                    result
                 }
             }
+            WriteRoutePlan::QueueSink => {
+                let sink = sink.ok_or(JsFailure::Exception(()))?;
+                let Some((promise, pending)) = new_pending_read_promise(scope) else {
+                    finish_writable_stream_write(
+                        scope,
+                        stream,
+                        write_size,
+                        WriteCompletion::Discarded,
+                    );
+                    return js::failed(scope);
+                };
+                enqueue_pending_writable_sink_write(scope, stream, chunk, pending, write_size);
+                process_writable_sink_write_queue(scope, stream, sink);
+                Ok(Some(promise.into()))
+            }
         }
-        WriteRoutePlan::QueueSink => {
-            let sink = sink?;
-            let Some((promise, pending)) = new_pending_read_promise(scope) else {
-                finish_writable_stream_write(scope, stream, write_size, WriteCompletion::Discarded);
-                return None;
-            };
-            enqueue_pending_writable_sink_write(scope, stream, chunk, pending, write_size);
-            process_writable_sink_write_queue(scope, stream, sink);
-            Some(promise.into())
-        }
-    }
+    })
 }
 
 fn attach_writable_sink_write_settlement_handlers<'s>(
@@ -389,7 +405,7 @@ fn attach_writable_sink_write_settlement_handlers<'s>(
     let Ok(promise) = v8::Local::<v8::Promise>::try_from(write_result) else {
         return;
     };
-    publish_required_stream_promise_reactions(
+    let _ = publish_required_stream_promise_reactions(
         scope,
         promise,
         v8::Function::builder(writable_sink_write_fulfilled_callback).data(stream.into()),
@@ -397,8 +413,7 @@ fn attach_writable_sink_write_settlement_handlers<'s>(
         v8::Function::builder(writable_sink_write_rejected_callback).data(stream.into()),
         "writable sink write rejection",
         "writable sink write",
-    )
-    .finish_at_owner_boundary();
+    );
 }
 
 fn writable_sink_write_settlement_stream<'s>(
@@ -473,33 +488,32 @@ fn process_writable_sink_write_queue<'s>(
     if is_close {
         set_pending_transform_write_kind(scope, entry, pending_write_kind_name(running).unwrap());
         let webidl_callback = writable_stream_has_webidl_algorithms(scope, stream);
-        match invoke_writable_stream_algorithm(
+        let Ok(invocation) = js::catch(invoke_writable_stream_algorithm(
             scope,
             stream,
             sink,
             WRITABLE_STREAM_ALGORITHM_SINK_CLOSE_INDEX,
             "close",
             &[],
-        ) {
+        )) else {
+            return;
+        };
+        match invocation {
             Ok(result) if webidl_callback => {
-                if let Some(promise) = normalize_stream_algorithm_result(scope, result) {
+                if let Ok(promise) = normalize_stream_algorithm_result(scope, result) {
                     attach_queued_writable_sink_close_settlement_handlers(
                         scope,
                         stream,
                         promise.into(),
                     );
-                } else {
-                    finish_running_writable_sink_close(scope, stream, None);
                 }
             }
             Ok(Some(result)) if result.is_promise() => {
                 attach_queued_writable_sink_close_settlement_handlers(scope, stream, result);
             }
             Ok(_) => finish_running_writable_sink_close(scope, stream, None),
-            Err(JsFailure::Terminated) => {}
-            Err(JsFailure::Exception(error)) => {
-                finish_running_writable_sink_close(scope, stream, Some(error))
-            }
+
+            Err(error) => finish_running_writable_sink_close(scope, stream, Some(error)),
         }
         return;
     }
@@ -511,19 +525,22 @@ fn process_writable_sink_write_queue<'s>(
         .expect("an initialized writable stream must retain its controller");
     let arguments = [chunk, controller.into()];
     let webidl_callback = writable_stream_has_webidl_algorithms(scope, stream);
-    match invoke_writable_stream_algorithm(
+    let Ok(invocation) = js::catch(invoke_writable_stream_algorithm(
         scope,
         stream,
         sink,
         WRITABLE_STREAM_ALGORITHM_SINK_WRITE_INDEX,
         "write",
         &arguments,
-    ) {
+    )) else {
+        return;
+    };
+    match invocation {
         Ok(result) if webidl_callback => {
-            if let Some(promise) = normalize_stream_algorithm_result(scope, result) {
+            if let Ok(promise) = normalize_stream_algorithm_result(scope, result) {
                 attach_writable_sink_write_settlement_handlers(scope, stream, promise.into());
-                return;
             }
+            return;
         }
         Ok(Some(result)) if result.is_promise() => {
             attach_writable_sink_write_settlement_handlers(scope, stream, result);
@@ -536,8 +553,8 @@ fn process_writable_sink_write_queue<'s>(
             }
             finish_pending_transform_write(scope, stream, entry, WriteCompletion::Fulfilled);
         }
-        Err(JsFailure::Terminated) => return,
-        Err(JsFailure::Exception(error)) => {
+
+        Err(error) => {
             let _ = dequeue_pending_transform_write(scope, stream);
             if let Some(pending) = pending {
                 reject_pending_read(scope, pending, error);
@@ -561,7 +578,7 @@ fn attach_queued_writable_sink_close_settlement_handlers<'s>(
         finish_running_writable_sink_close(scope, stream, None);
         return;
     };
-    publish_required_stream_promise_reactions(
+    let _ = publish_required_stream_promise_reactions(
         scope,
         promise,
         v8::Function::builder(queued_writable_sink_close_fulfilled_callback).data(stream.into()),
@@ -569,8 +586,7 @@ fn attach_queued_writable_sink_close_settlement_handlers<'s>(
         v8::Function::builder(queued_writable_sink_close_rejected_callback).data(stream.into()),
         "writable sink close rejection",
         "writable sink close",
-    )
-    .finish_at_owner_boundary();
+    );
 }
 
 fn queued_writable_sink_close_fulfilled_callback<'s>(
@@ -650,7 +666,7 @@ fn schedule_writable_sink_write_queue_continuation<'s>(
         WRITABLE_QUEUE_CONTINUATION_STREAM_INDEX,
         stream.into(),
     );
-    let StreamOwnerPublication::Published(callback) = build_required_stream_callback(
+    let Ok(callback) = build_required_stream_callback(
         scope,
         v8::Function::builder(writable_sink_write_queue_continuation_callback).data(data.into()),
         "writable sink queue continuation",
@@ -763,23 +779,13 @@ fn process_transform_writable_queue_inner<'s>(
     } else {
         perform_transform_stream_write(scope, writable, readable, chunk, None)
     };
-    if let Some(promise) = normalize_stream_algorithm_result(scope, result) {
-        attach_pending_transform_write_continuation(scope, writable, pending, promise);
+    let Ok(result) = result else {
         return;
-    }
-    let _ = dequeue_pending_transform_write(scope, writable);
-    if let Some(pending) = pending {
-        resolve_pending_promise(scope, pending, v8::undefined(scope).into());
-    }
-    finish_pending_transform_write(scope, writable, entry, WriteCompletion::Fulfilled);
-    if is_close {
+    };
+    let Ok(promise) = normalize_stream_algorithm_result(scope, result) else {
         return;
-    }
-    if let Some(error) = writable_stream_stored_error(scope, writable) {
-        reject_pending_transform_writes(scope, writable, error);
-        return;
-    }
-    schedule_transform_writable_queue_continuation(scope, writable);
+    };
+    attach_pending_transform_write_continuation(scope, writable, pending, promise);
 }
 
 fn schedule_transform_writable_queue_continuation<'s>(
@@ -799,7 +805,7 @@ fn schedule_transform_writable_queue_continuation<'s>(
         WRITABLE_QUEUE_CONTINUATION_STREAM_INDEX,
         writable.into(),
     );
-    let StreamOwnerPublication::Published(callback) = build_required_stream_callback(
+    let Ok(callback) = build_required_stream_callback(
         scope,
         v8::Function::builder(transform_writable_queue_continuation_callback).data(data.into()),
         "transform writable queue continuation",
@@ -838,13 +844,12 @@ fn transform_writable_queue_continuation_callback<'s>(
 pub(super) fn normalize_stream_algorithm_result<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     result: Option<v8::Local<'s, v8::Value>>,
-) -> Option<v8::Local<'s, v8::Promise>> {
+) -> js::PendingResult<v8::Local<'s, v8::Promise>> {
     let result = result.unwrap_or_else(|| v8::undefined(scope).into());
     if let Ok(promise) = v8::Local::<v8::Promise>::try_from(result) {
-        return Some(promise);
+        return Ok(promise);
     }
-    resolved_promise_value(scope, result)
-        .and_then(|promise| v8::Local::<v8::Promise>::try_from(promise).ok())
+    js::pending::new_promise(scope, Ok(result))
 }
 
 fn writable_queue_pump_state<'s>(
@@ -913,7 +918,7 @@ pub(in crate::streams) fn set_transform_stream_start_result<'s>(
         return;
     };
     let data = transform_promise_reaction_data(scope, writable, readable);
-    publish_required_stream_promise_reactions(
+    let _ = publish_required_stream_promise_reactions(
         scope,
         promise,
         v8::Function::builder(transform_start_fulfilled_callback).data(data.into()),
@@ -921,18 +926,15 @@ pub(in crate::streams) fn set_transform_stream_start_result<'s>(
         v8::Function::builder(transform_start_rejected_callback).data(data.into()),
         "transform start rejection",
         "transform start",
-    )
-    .finish_at_owner_boundary();
+    );
 }
 
 pub(in crate::streams) fn set_writable_stream_start_result<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     writable: v8::Local<'s, v8::Object>,
     result: Option<v8::Local<'s, v8::Value>>,
-) {
-    let Some(promise) = normalize_stream_algorithm_result(scope, result) else {
-        return;
-    };
+) -> js::PendingResult<()> {
+    let promise = normalize_stream_algorithm_result(scope, result)?;
     publish_required_stream_promise_reactions(
         scope,
         promise,
@@ -941,8 +943,8 @@ pub(in crate::streams) fn set_writable_stream_start_result<'s>(
         v8::Function::builder(writable_start_rejected_callback).data(writable.into()),
         "writable start rejection",
         "writable start",
-    )
-    .finish_at_owner_boundary();
+    )?;
+    Ok(())
 }
 
 fn writable_start_fulfilled_callback<'s>(
@@ -1064,8 +1066,8 @@ pub(super) fn with_transform_stream_relevant_realm<'s>(
     operation: impl FnOnce(
         &mut v8::PinScope<'s, '_>,
         v8::Local<'s, v8::Object>,
-    ) -> Option<v8::Local<'s, v8::Value>>,
-) -> Option<v8::Local<'s, v8::Value>> {
+    ) -> js::PendingResult<Option<v8::Local<'s, v8::Value>>>,
+) -> js::PendingResult<Option<v8::Local<'s, v8::Value>>> {
     let Some(relevant_context) = writable.get_creation_context(scope) else {
         return operation(scope, writable);
     };
@@ -1077,9 +1079,9 @@ pub(super) fn with_transform_stream_relevant_realm<'s>(
     let result = {
         let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
         let writable = v8::Local::new(target_scope, &writable);
-        operation(target_scope, writable).map(|value| v8::Global::new(target_scope, value))
+        operation(target_scope, writable)?.map(|value| v8::Global::new(target_scope, value))
     };
-    result.map(|value| v8::Local::new(scope, &value))
+    Ok(result.map(|value| v8::Local::new(scope, &value)))
 }
 
 fn perform_transform_stream_write<'s>(
@@ -1088,7 +1090,7 @@ fn perform_transform_stream_write<'s>(
     readable: v8::Local<'s, v8::Object>,
     chunk: v8::Local<'s, v8::Value>,
     write_size: Option<f64>,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> js::PendingResult<Option<v8::Local<'s, v8::Value>>> {
     let readable = v8::Global::new(scope, readable);
     let chunk = v8::Global::new(scope, chunk);
     with_transform_stream_relevant_realm(scope, stream, |scope, stream| {
@@ -1104,16 +1106,17 @@ fn perform_transform_stream_write_in_relevant_realm<'s>(
     readable: v8::Local<'s, v8::Object>,
     chunk: v8::Local<'s, v8::Value>,
     write_size: Option<f64>,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> js::PendingResult<Option<v8::Local<'s, v8::Value>>> {
     let algorithm =
         transform_stream_snapshot(scope, stream, readable).plan_queued_write_algorithm();
     match algorithm {
         TransformWriteAlgorithm::TextEncoder => {
-            let input = match text_encoder_stream_chunk_utf16(scope, chunk) {
+            let input = match js::catch(text_encoder_stream_chunk_utf16(scope, chunk))? {
                 Ok(input) => input,
-                Err(JsFailure::Terminated) => return None,
-                Err(JsFailure::Exception(error)) => {
-                    return reject_transform_stream_with_value(scope, stream, readable, error);
+                Err(error) => {
+                    return Ok(reject_transform_stream_with_value(
+                        scope, stream, readable, error,
+                    ));
                 }
             };
             let mut state = text_encoder_stream_state(scope, stream);
@@ -1122,58 +1125,67 @@ fn perform_transform_stream_write_in_relevant_realm<'s>(
             return enqueue_text_encoder_stream_bytes(scope, stream, readable, bytes);
         }
         TransformWriteAlgorithm::TextDecoder => {
-            let input = match webidl::convert::<webidl::AllowSharedBufferSource<'s>>(
-                scope,
-                chunk,
-                webidl::Context::argument("TextDecoderStream", 1),
-            ) {
+            let conversion = js::capture(scope, |scope| {
+                webidl::convert::<webidl::AllowSharedBufferSource<'s>>(
+                    scope,
+                    chunk,
+                    webidl::Context::argument("TextDecoderStream", 1),
+                )
+            });
+            let input = match js::forward(scope, conversion)? {
                 Ok(input) => input,
                 Err(error) => {
                     let message = v8::String::new(scope, &error.to_string())
                         .expect("Web IDL conversion error message");
                     let error = v8::Exception::type_error(scope, message);
-                    return reject_transform_stream_with_value(scope, stream, readable, error);
+                    return Ok(reject_transform_stream_with_value(
+                        scope, stream, readable, error,
+                    ));
                 }
             };
             let bytes = input.to_vec(scope);
-            return write_text_decoder_stream_chunk(scope, stream, readable, &bytes);
+            return Ok(write_text_decoder_stream_chunk(
+                scope, stream, readable, &bytes,
+            ));
         }
         TransformWriteAlgorithm::Callback => {
-            let transformer = stream_slot_object(scope, stream, WRITABLE_STREAM_TRANSFORMER_SLOT)?;
+            let transformer = stream_slot_object(scope, stream, WRITABLE_STREAM_TRANSFORMER_SLOT)
+                .ok_or(JsFailure::Exception(()))?;
             let controller = stream_slot_object(scope, stream, WRITABLE_STREAM_CONTROLLER_SLOT)
                 .unwrap_or_else(|| {
                     super::objects::new_transform_stream_controller_object(scope, readable, stream)
                 });
-            let result = match invoke_writable_stream_algorithm(
+            let result = match js::catch(invoke_writable_stream_algorithm(
                 scope,
                 stream,
                 transformer,
                 WRITABLE_STREAM_ALGORITHM_TRANSFORM_INDEX,
                 "transform",
                 &[chunk, controller.into()],
-            ) {
+            ))? {
                 Ok(result) => result,
-                Err(JsFailure::Terminated) => return None,
-                Err(JsFailure::Exception(error)) => {
-                    return rejected_promise_value(scope, error);
+                Err(error) => {
+                    return Ok(rejected_promise_value(scope, error));
                 }
             };
             if let Some(result) = result {
                 if write_size.is_none() {
-                    return normalize_stream_algorithm_result(scope, Some(result)).map(Into::into);
+                    return normalize_stream_algorithm_result(scope, Some(result))
+                        .map(|promise| Some(promise.into()));
                 }
                 return transform_write_result_promise(scope, stream, readable, result, write_size);
             }
         }
         TransformWriteAlgorithm::Identity => {}
     }
-    let value = structured_clone_value(scope, chunk).unwrap_or(chunk);
-    if let Err(JsFailure::Exception(error)) =
-        enqueue_transform_readable_chunk(scope, stream, readable, value)
-    {
-        return rejected_promise_value(scope, error);
+    let cloned = js::capture(scope, |scope| structured_clone_value(scope, chunk));
+    let value = js::forward(scope, cloned)?.unwrap_or(chunk);
+    match js::catch(enqueue_transform_readable_chunk(
+        scope, stream, readable, value,
+    ))? {
+        Ok(()) => Ok(None),
+        Err(error) => Ok(rejected_promise_value(scope, error)),
     }
-    None
 }
 
 fn transform_write_result_promise<'s>(
@@ -1182,13 +1194,13 @@ fn transform_write_result_promise<'s>(
     readable: v8::Local<'s, v8::Object>,
     result: v8::Local<'s, v8::Value>,
     write_size: Option<f64>,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> js::PendingResult<Option<v8::Local<'s, v8::Value>>> {
     let promise = normalize_stream_algorithm_result(scope, Some(result))?;
     let data = transform_promise_reaction_data(scope, stream, readable);
     if let Some(write_size) = write_size {
         let _ = data.set_index(scope, 2, v8::Number::new(scope, write_size).into());
     }
-    match publish_required_stream_promise_reactions(
+    publish_required_stream_promise_reactions(
         scope,
         promise,
         v8::Function::builder(transform_write_result_fulfilled_callback).data(data.into()),
@@ -1196,10 +1208,8 @@ fn transform_write_result_promise<'s>(
         v8::Function::builder(transform_write_result_rejected_callback).data(data.into()),
         "transform write rejection",
         "transform write",
-    ) {
-        StreamOwnerPublication::Published(promise) => Some(promise.into()),
-        StreamOwnerPublication::OwnerTerminating | StreamOwnerPublication::ExceptionPending => None,
-    }
+    )
+    .map(|promise| Some(promise.into()))
 }
 
 fn transform_write_result_fulfilled_callback<'s>(
@@ -1475,7 +1485,7 @@ fn attach_pending_transform_write_continuation<'s>(
     promise: v8::Local<'s, v8::Promise>,
 ) {
     let data = pending_transform_write_continuation_data(scope, writable, pending);
-    publish_required_stream_promise_reactions(
+    let _ = publish_required_stream_promise_reactions(
         scope,
         promise,
         v8::Function::builder(pending_transform_write_fulfilled_callback).data(data.into()),
@@ -1483,8 +1493,7 @@ fn attach_pending_transform_write_continuation<'s>(
         v8::Function::builder(pending_transform_write_rejected_callback).data(data.into()),
         "pending transform write rejection",
         "pending transform write",
-    )
-    .finish_at_owner_boundary();
+    );
 }
 
 fn pending_transform_write_continuation_data<'s>(
@@ -1623,9 +1632,8 @@ fn enqueue_transform_readable_chunk<'s>(
     readable: v8::Local<'s, v8::Object>,
     chunk: v8::Local<'s, v8::Value>,
 ) -> JsResult<'s, ()> {
-    match enqueue_chunk(scope, readable, chunk) {
+    match js::catch(enqueue_chunk(scope, readable, chunk))? {
         Ok(()) => Ok(()),
-        Err(EnqueueChunkError::Terminated) => Err(JsFailure::Terminated),
         Err(EnqueueChunkError::ClosedOrErrored) => {
             let synthesized = v8::Exception::type_error(
                 scope,
@@ -1677,19 +1685,11 @@ pub(in crate::streams) fn acquire_writable_stream_writer<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     writer: v8::Local<'s, v8::Object>,
     stream: v8::Local<'s, v8::Object>,
-) {
+) -> js::PendingResult<()> {
     assert!(
         writable_stream_current_writer(scope, stream).is_none(),
         "an unlocked WritableStream must not retain a current writer"
     );
-    set_stream_slot_value(
-        scope,
-        stream,
-        WRITABLE_STREAM_CURRENT_WRITER_SLOT,
-        writer.into(),
-    );
-    set_writable_stream_locked(scope, stream, true);
-
     let snapshot = writable_stream_snapshot(scope, stream);
     let plan = plan_writer_promise_initialization(
         snapshot.state(),
@@ -1705,14 +1705,23 @@ pub(in crate::streams) fn acquire_writable_stream_writer<'s>(
         WRITABLE_STREAM_WRITER_READY_PROMISE_SLOT,
         plan.ready(),
         stored_error,
-    );
+    )?;
     initialize_writer_promise_residence(
         scope,
         writer,
         WRITABLE_STREAM_WRITER_CLOSED_PROMISE_SLOT,
         plan.closed(),
         stored_error,
+    )?;
+    // Publish the lock only when both writer promises are available.
+    set_stream_slot_value(
+        scope,
+        stream,
+        WRITABLE_STREAM_CURRENT_WRITER_SLOT,
+        writer.into(),
     );
+    set_writable_stream_locked(scope, stream, true);
+    Ok(())
 }
 
 pub(in crate::streams) fn release_writable_stream_writer<'s>(
@@ -1780,10 +1789,8 @@ fn initialize_writer_promise_residence<'s>(
     slot: &'static str,
     state: InitialPromiseState,
     stored_error: Option<v8::Local<'s, v8::Value>>,
-) {
-    let (_, entry) = new_pending_read_promise(scope)
-        .expect("a WritableStreamDefaultWriter promise residence must be allocated");
-    set_stream_slot_value(scope, writer, slot, entry.into());
+) -> js::PendingResult<()> {
+    let entry = replace_writer_promise_with_pending(scope, writer, slot)?;
     match state {
         InitialPromiseState::Pending => {}
         InitialPromiseState::Fulfilled => {
@@ -1795,6 +1802,7 @@ fn initialize_writer_promise_residence<'s>(
             suppress_pending_read_unhandled_rejection(scope, entry);
         }
     }
+    Ok(())
 }
 
 fn writer_promise_entry<'s>(
@@ -1837,11 +1845,15 @@ fn replace_writer_promise_with_pending<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     writer: v8::Local<'s, v8::Object>,
     slot: &'static str,
-) -> v8::Local<'s, v8::Object> {
-    let (_, entry) = new_pending_read_promise(scope)
-        .expect("a required writer promise residence must be allocated");
+) -> js::PendingResult<v8::Local<'s, v8::Object>> {
+    let (_, entry) = require_internal_stream_value(
+        scope,
+        "promise creation",
+        "WritableStreamDefaultWriter",
+        new_pending_read_promise,
+    )?;
     set_stream_slot_value(scope, writer, slot, entry.into());
-    entry
+    Ok(entry)
 }
 
 fn ensure_writer_promise_rejected<'s>(
@@ -1854,7 +1866,10 @@ fn ensure_writer_promise_rejected<'s>(
         EnsureRejectedPlan::RejectCurrent => writer_promise_entry(scope, writer, slot)
             .expect("a pending writer promise must retain its residence"),
         EnsureRejectedPlan::ReplaceAndReject => {
-            replace_writer_promise_with_pending(scope, writer, slot)
+            let Ok(entry) = replace_writer_promise_with_pending(scope, writer, slot) else {
+                return;
+            };
+            entry
         }
     };
     reject_pending_read(scope, entry, reason);
@@ -1874,7 +1889,7 @@ fn ensure_current_writer_ready_pending<'s>(
         WRITABLE_STREAM_WRITER_READY_PROMISE_SLOT,
     )) == EnsurePendingPlan::ReplaceWithPending
     {
-        replace_writer_promise_with_pending(
+        let _ = replace_writer_promise_with_pending(
             scope,
             writer,
             WRITABLE_STREAM_WRITER_READY_PROMISE_SLOT,
@@ -2034,81 +2049,109 @@ fn set_writable_stream_strategy_number<'s>(
 pub(in crate::streams) fn writable_stream_close_internal<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let plan = writable_stream_snapshot(scope, stream).plan_close();
-    match plan {
-        ClosePlan::RejectAlreadyRequested => {
-            let message = v8::String::new(scope, "WritableStream close is already requested")?;
-            return rejected_promise_value(scope, v8::Exception::type_error(scope, message));
+) -> js::PendingResult<Option<v8::Local<'s, v8::Value>>> {
+    js::pending::invoke(scope, |scope| {
+        let plan = writable_stream_snapshot(scope, stream).plan_close();
+        match plan {
+            ClosePlan::RejectAlreadyRequested => {
+                let message = v8str(scope, "WritableStream close is already requested");
+                return Ok(rejected_promise_value(
+                    scope,
+                    v8::Exception::type_error(scope, message),
+                ));
+            }
+            ClosePlan::RejectTerminal => {
+                let message = v8str(scope, "Cannot close a closed or errored WritableStream");
+                return Ok(rejected_promise_value(
+                    scope,
+                    v8::Exception::type_error(scope, message),
+                ));
+            }
+            ClosePlan::RequestTransform
+            | ClosePlan::RequestAndQueueForErroring
+            | ClosePlan::RequestAndQueueSink => {}
         }
-        ClosePlan::RejectTerminal => {
-            let message =
-                v8::String::new(scope, "Cannot close a closed or errored WritableStream")?;
-            return rejected_promise_value(scope, v8::Exception::type_error(scope, message));
-        }
-        ClosePlan::RequestTransform
-        | ClosePlan::RequestAndQueueForErroring
-        | ClosePlan::RequestAndQueueSink => {}
-    }
-    set_writable_stream_close_requested(scope, stream, true);
-    resolve_current_writer_ready(scope, stream);
-    match plan {
-        ClosePlan::RequestAndQueueForErroring => {
-            let (promise, pending) = new_pending_read_promise(scope)?;
-            enqueue_pending_transform_close(scope, stream, pending);
-            let _ = advance_writable_stream_erroring(scope, stream);
-            Some(promise.into())
-        }
-        ClosePlan::RequestTransform => {
-            let readable = stream_slot_object(scope, stream, WRITABLE_STREAM_TARGET_READABLE_SLOT)?;
-            match transform_stream_snapshot(scope, stream, readable).plan_close_admission() {
-                TransformCloseAdmissionPlan::Queue => {
-                    let (promise, pending) = new_pending_read_promise(scope)?;
-                    enqueue_pending_transform_close(scope, stream, pending);
-                    process_transform_writable_queue(scope, stream);
-                    Some(promise.into())
-                }
-                TransformCloseAdmissionPlan::Run => {
-                    set_transform_close_in_flight(scope, stream, true);
-                    let result = perform_transform_stream_close(scope, stream, readable);
-                    if result.is_none() {
-                        mark_writable_stream_closed(scope, stream);
+        set_writable_stream_close_requested(scope, stream, true);
+        resolve_current_writer_ready(scope, stream);
+        let result = match plan {
+            ClosePlan::RequestAndQueueForErroring => {
+                let (promise, pending) = require_internal_stream_value(
+                    scope,
+                    "promise creation",
+                    "writable close",
+                    new_pending_read_promise,
+                )?;
+                enqueue_pending_transform_close(scope, stream, pending);
+                let _ = advance_writable_stream_erroring(scope, stream);
+                Some(promise.into())
+            }
+            ClosePlan::RequestTransform => {
+                let readable =
+                    stream_slot_object(scope, stream, WRITABLE_STREAM_TARGET_READABLE_SLOT)
+                        .ok_or(JsFailure::Exception(()))?;
+                match transform_stream_snapshot(scope, stream, readable).plan_close_admission() {
+                    TransformCloseAdmissionPlan::Queue => {
+                        let (promise, pending) = require_internal_stream_value(
+                            scope,
+                            "promise creation",
+                            "writable close",
+                            new_pending_read_promise,
+                        )?;
+                        enqueue_pending_transform_close(scope, stream, pending);
+                        process_transform_writable_queue(scope, stream);
+                        Some(promise.into())
                     }
-                    result
+                    TransformCloseAdmissionPlan::Run => {
+                        set_transform_close_in_flight(scope, stream, true);
+                        let result = perform_transform_stream_close(scope, stream, readable)?;
+                        if result.is_none() {
+                            mark_writable_stream_closed(scope, stream);
+                        }
+                        result
+                    }
                 }
             }
-        }
-        ClosePlan::RequestAndQueueSink => {
-            let (promise, pending) = new_pending_read_promise(scope)?;
-            enqueue_pending_transform_close(scope, stream, pending);
-            let sink = stream_slot_object(scope, stream, WRITABLE_STREAM_SINK_SLOT)?;
-            process_writable_sink_write_queue(scope, stream, sink);
-            Some(promise.into())
-        }
-        ClosePlan::RejectAlreadyRequested | ClosePlan::RejectTerminal => unreachable!(),
-    }
+            ClosePlan::RequestAndQueueSink => {
+                let (promise, pending) = require_internal_stream_value(
+                    scope,
+                    "promise creation",
+                    "writable close",
+                    new_pending_read_promise,
+                )?;
+                enqueue_pending_transform_close(scope, stream, pending);
+                let sink = stream_slot_object(scope, stream, WRITABLE_STREAM_SINK_SLOT)
+                    .ok_or(JsFailure::Exception(()))?;
+                process_writable_sink_write_queue(scope, stream, sink);
+                Some(promise.into())
+            }
+            ClosePlan::RejectAlreadyRequested | ClosePlan::RejectTerminal => unreachable!(),
+        };
+        Ok(result)
+    })
 }
 
 pub(in crate::streams::adapter) fn writable_stream_close_with_error_propagation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Value> {
-    match writable_stream_snapshot(scope, stream).plan_close_with_error_propagation() {
-        CloseWithErrorPropagationPlan::Resolve => {
-            resolved_promise_value(scope, v8::undefined(scope).into())
-                .expect("pipe destination close no-op must create a resolved promise")
-        }
+) -> js::PendingResult<v8::Local<'s, v8::Value>> {
+    let plan = writable_stream_snapshot(scope, stream).plan_close_with_error_propagation();
+    match plan {
         CloseWithErrorPropagationPlan::RejectStoredError => {
-            let error = writable_stream_stored_error(scope, stream)
-                .expect("an errored pipe destination must retain its stored error");
-            rejected_promise_value(scope, error)
-                .expect("pipe destination close rejection must create a promise")
+            require_stream_operation_promise(scope, "pipe destination close rejection", |scope| {
+                let error = writable_stream_stored_error(scope, stream)?;
+                rejected_promise_value(scope, error)
+            })
         }
-        CloseWithErrorPropagationPlan::Close => writable_stream_close_internal(scope, stream)
-            .unwrap_or_else(|| {
+        CloseWithErrorPropagationPlan::Resolve | CloseWithErrorPropagationPlan::Close => {
+            if matches!(plan, CloseWithErrorPropagationPlan::Close)
+                && let Some(promise) = writable_stream_close_internal(scope, stream)?
+            {
+                return Ok(promise);
+            }
+            require_stream_operation_promise(scope, "pipe destination close", |scope| {
                 resolved_promise_value(scope, v8::undefined(scope).into())
-                    .expect("synchronous pipe destination close must create a resolved promise")
-            }),
+            })
+        }
     }
 }
 
@@ -2124,8 +2167,8 @@ pub(super) fn attach_transform_writable_close_settlement<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     writable: v8::Local<'s, v8::Object>,
     finish_promise: v8::Local<'s, v8::Promise>,
-) -> Option<v8::Local<'s, v8::Value>> {
-    match publish_required_stream_promise_reactions(
+) -> js::PendingResult<Option<v8::Local<'s, v8::Value>>> {
+    publish_required_stream_promise_reactions(
         scope,
         finish_promise,
         v8::Function::builder(transform_writable_close_fulfilled_callback).data(writable.into()),
@@ -2133,10 +2176,8 @@ pub(super) fn attach_transform_writable_close_settlement<'s>(
         v8::Function::builder(transform_writable_close_rejected_callback).data(writable.into()),
         "transform writable close rejection",
         "transform writable close",
-    ) {
-        StreamOwnerPublication::Published(promise) => Some(promise.into()),
-        StreamOwnerPublication::OwnerTerminating | StreamOwnerPublication::ExceptionPending => None,
-    }
+    )
+    .map(|promise| Some(promise.into()))
 }
 
 fn transform_writable_close_fulfilled_callback<'s>(
@@ -2303,15 +2344,22 @@ fn enqueue_text_encoder_stream_bytes<'s>(
     stream: v8::Local<'s, v8::Object>,
     readable: v8::Local<'s, v8::Object>,
     bytes: Vec<u8>,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> js::PendingResult<Option<v8::Local<'s, v8::Value>>> {
     if bytes.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let bytes = new_uint8_array_from_bytes(scope, bytes)
-        .expect("TextEncoderStream output allocation must succeed");
-    match enqueue_transform_readable_chunk(scope, stream, readable, bytes.into()) {
-        Ok(()) | Err(JsFailure::Terminated) => None,
-        Err(JsFailure::Exception(error)) => rejected_promise_value(scope, error),
+    let bytes =
+        require_internal_stream_value(scope, "output allocation", "TextEncoderStream", |scope| {
+            new_uint8_array_from_bytes(scope, bytes)
+        })?;
+    match js::catch(enqueue_transform_readable_chunk(
+        scope,
+        stream,
+        readable,
+        bytes.into(),
+    ))? {
+        Ok(()) => Ok(None),
+        Err(error) => Ok(rejected_promise_value(scope, error)),
     }
 }
 
@@ -2319,7 +2367,7 @@ pub(super) fn flush_text_encoder_stream<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
     readable: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> js::PendingResult<Option<v8::Local<'s, v8::Value>>> {
     let mut state = text_encoder_stream_state(scope, stream);
     let bytes = state.flush();
     store_text_encoder_stream_state(scope, stream, &state);
@@ -2695,8 +2743,11 @@ fn run_writable_stream_abort_algorithm<'s>(
             else {
                 panic!("a transform writable must retain its readable side during abort");
             };
-            transform_stream_sink_abort_algorithm(scope, stream, readable, reason)
-                .or_else(|| resolved_promise_value(scope, v8::undefined(scope).into()))
+            let Ok(result) = transform_stream_sink_abort_algorithm(scope, stream, readable, reason)
+            else {
+                return;
+            };
+            result
         }
         WritableKind::Sink => {
             let sink = stream_slot_object(scope, stream, WRITABLE_STREAM_SINK_SLOT)
@@ -2710,18 +2761,23 @@ fn run_writable_stream_abort_algorithm<'s>(
                 "abort",
                 &[reason],
             );
+            let Ok(abort_result) = js::catch(abort_result) else {
+                return;
+            };
             match abort_result {
                 Ok(result) if webidl_callback => {
-                    normalize_stream_algorithm_result(scope, result).map(Into::into)
+                    let Ok(promise) = normalize_stream_algorithm_result(scope, result) else {
+                        return;
+                    };
+                    Some(promise.into())
                 }
                 Ok(Some(result)) if result.is_promise() => Some(result),
                 Ok(_) => resolved_promise_value(scope, v8::undefined(scope).into()),
-                Err(JsFailure::Terminated) => return,
-                Err(JsFailure::Exception(error)) => rejected_promise_value(scope, error),
+                Err(error) => rejected_promise_value(scope, error),
             }
         }
     };
-    let StreamOwnerPublication::Published(result) = super::utils::publish_required_stream_value(
+    let Ok(result) = super::utils::publish_required_stream_value(
         scope,
         result,
         "promise creation",
@@ -2735,7 +2791,7 @@ fn run_writable_stream_abort_algorithm<'s>(
     let data = v8::Array::new(scope, 2);
     let _ = data.set_index(scope, 0, stream.into());
     let _ = data.set_index(scope, 1, residence.into());
-    publish_required_stream_promise_reactions(
+    let _ = publish_required_stream_promise_reactions(
         scope,
         promise,
         v8::Function::builder(writable_abort_fulfilled_callback).data(data.into()),
@@ -2743,8 +2799,7 @@ fn run_writable_stream_abort_algorithm<'s>(
         v8::Function::builder(writable_abort_rejected_callback).data(data.into()),
         "writable abort rejection",
         "writable abort",
-    )
-    .finish_at_owner_boundary();
+    );
 }
 
 fn writable_abort_reaction_parts<'s>(

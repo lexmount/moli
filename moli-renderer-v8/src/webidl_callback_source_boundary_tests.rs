@@ -59,6 +59,48 @@ fn renderer_and_bindings_use_checked_js_entry_points() {
 }
 
 #[test]
+fn streams_leave_termination_policy_to_the_bindings() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for source in [
+        root.join("src/context_bootstrap/streams"),
+        root.join("../moli-webapi/src/streams"),
+    ] {
+        let direct = source_inventory(&source, count_stream_termination_checks);
+        assert!(
+            direct.is_empty(),
+            "propagate JS failures with ? and handle ordinary exceptions with js::catch: {direct:#?}"
+        );
+        // Only the shared invariant check may consult the owner before
+        // asserting a required internal value.
+        for (path, count) in source_inventory(&source, |text| {
+            compact_source(text).matches("js::check(").count()
+        }) {
+            assert_eq!((path.as_str(), count), ("adapter/utils.rs", 1));
+        }
+        let module = fs::read_to_string(source.with_extension("rs")).unwrap();
+        assert_eq!(count_stream_termination_checks(&module), 0);
+    }
+}
+
+fn count_stream_termination_checks(source: &str) -> usize {
+    let source = compact_source(source);
+    let production = source.split("#[cfg(test)]modtests{").next().unwrap();
+    [
+        "::Terminated",
+        ".is_execution_terminating(",
+        ".has_terminated(",
+        ".terminate_execution(",
+        ".cancel_terminate_execution(",
+        "worker_termination_requested(",
+        "js::is_stopping(",
+        "js::propagate_termination(",
+    ]
+    .iter()
+    .map(|needle| production.matches(needle).count())
+    .sum()
+}
+
+#[test]
 fn script_and_module_execution_use_the_shared_entry_points() {
     let expected = BTreeMap::from([("script_execution.rs".to_owned(), 1)]);
     assert_eq!(

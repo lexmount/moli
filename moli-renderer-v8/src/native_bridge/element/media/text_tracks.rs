@@ -2084,7 +2084,8 @@ fn build_vtt_cue<'s>(
             v8::Number::new(scope, parsed.end).into(),
             text.into(),
         ],
-    )?;
+    )
+    .ok()?;
     // Loading a native track must not invoke script-defined property setters.
     if !parsed.id.is_empty() {
         set_private_value(

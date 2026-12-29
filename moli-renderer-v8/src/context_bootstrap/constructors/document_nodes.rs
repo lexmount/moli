@@ -35,7 +35,7 @@ pub(in crate::context_bootstrap) fn document_constructor_callback<'s>(
     };
     let execution_context = unsafe { &*host_ptr }.current_realm_document_execution_context(scope);
     match call_global_bridge_method(scope, "__createDetachedDocument", &[]) {
-        Some(value) => {
+        Ok(value) => {
             if let Ok(document) = v8::Local::<v8::Object>::try_from(value)
                 && let Ok((host, handle)) =
                     crate::native_bridge::node_runtime_and_handle_from_object_or_detached(
@@ -52,7 +52,7 @@ pub(in crate::context_bootstrap) fn document_constructor_callback<'s>(
             }
             rv.set(value);
         }
-        None => rv.set_undefined(),
+        Err(_) => rv.set_undefined(),
     }
 }
 
@@ -73,8 +73,8 @@ pub(in crate::context_bootstrap) fn document_fragment_constructor_callback(
         return;
     }
     match call_global_bridge_method(scope, "__createDetachedDocumentFragment", &[]) {
-        Some(value) => rv.set(value),
-        None => rv.set_undefined(),
+        Ok(value) => rv.set(value),
+        Err(_) => rv.set_undefined(),
     }
 }
 
@@ -104,8 +104,8 @@ pub(in crate::context_bootstrap) fn text_constructor_callback<'s>(
         return;
     }
     match call_global_bridge_method(scope, "__createDetachedText", &[data]) {
-        Some(value) => rv.set(value),
-        None => rv.set_undefined(),
+        Ok(value) => rv.set(value),
+        Err(_) => rv.set_undefined(),
     }
 }
 
@@ -135,8 +135,8 @@ pub(in crate::context_bootstrap) fn comment_constructor_callback<'s>(
         return;
     }
     match call_global_bridge_method(scope, "__createDetachedComment", &[data]) {
-        Some(value) => rv.set(value),
-        None => rv.set_undefined(),
+        Ok(value) => rv.set(value),
+        Err(_) => rv.set_undefined(),
     }
 }
 
@@ -154,5 +154,5 @@ fn call_current_document_method<'s>(
     let method_key = v8_string(&scope, method_name)?;
     let method = document.get(&scope, method_key.into())?;
     let method = v8::Local::<v8::Function>::try_from(method).ok()?;
-    moli_v8_util::js::pending::call(&scope, method, document.into(), args)
+    moli_v8_util::js::pending::call(&scope, method, document.into(), args).ok()
 }

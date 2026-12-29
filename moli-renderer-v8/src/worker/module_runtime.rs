@@ -1151,10 +1151,10 @@ fn evaluate_worker_module<'s>(
         moli_v8_util::with_microtasks_policy(scope, v8::MicrotasksPolicy::Scoped, |scope| {
             crate::script_execution::evaluate_module(scope, module)
         });
-    if will_checkpoint && !scope.is_execution_terminating() {
+    if will_checkpoint && !moli_v8_util::js::is_stopping(scope) {
         crate::context_bootstrap::run_end_of_microtask_checkpoint_tasks(scope);
     }
-    value
+    value.ok()
 }
 
 fn resolve_worker_dynamic_module_import(
@@ -1758,7 +1758,7 @@ fn attach_worker_module_evaluation_reactions<'s>(
         })?;
     moli_v8_util::js::pending::then2(scope, promise, on_fulfilled, on_rejected)
         .map(|_| ())
-        .ok_or_else(|| {
+        .map_err(|_| {
             Box::new(worker_bootstrap_error(
                 scope,
                 "worker module",

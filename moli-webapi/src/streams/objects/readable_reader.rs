@@ -182,10 +182,13 @@ pub(in crate::streams) fn readable_stream_byob_reader_read_callback<'s>(
         }
         return;
     }
-    let minimum_elements = match readable_stream_byob_read_minimum(scope, &args) {
+    let Ok(result) = moli_v8_util::js::catch(readable_stream_byob_read_minimum(scope, &args))
+    else {
+        return;
+    };
+    let minimum_elements = match result {
         Ok(value) => value,
-        Err(JsFailure::Terminated) => return,
-        Err(JsFailure::Exception(reason)) => {
+        Err(reason) => {
             if let Some(promise) = rejected_promise_value(scope, reason) {
                 rv.set(promise);
             }
@@ -350,7 +353,7 @@ pub(in crate::streams) fn readable_stream_reader_cancel_callback<'s>(
         return;
     };
     let reason = parsed.reason.unwrap_or_else(|| v8::undefined(scope).into());
-    if let Some(promise) = cancel_readable_stream(scope, stream, reason) {
+    if let Ok(promise) = cancel_readable_stream(scope, stream, reason) {
         rv.set(promise);
     } else {
         rv.set_undefined();

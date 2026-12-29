@@ -958,7 +958,7 @@ fn construct_value_event_instance<'s>(
     let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
     let scope = try_catch.init();
     moli_v8_util::js::pending::construct(&scope, constructor, &[event_type.into(), init.into()])
-        .ok_or_else(|| format!("intrinsic {interface} constructor failed for a host event"))
+        .map_err(|_| format!("intrinsic {interface} constructor failed for a host event"))
 }
 
 fn normalize_public_event_record<'s>(

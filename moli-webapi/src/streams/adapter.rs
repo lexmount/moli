@@ -159,12 +159,9 @@ pub(in crate::streams) use tee::{
     TeeStartError, tee_readable_stream, tee_readable_stream_with_cloned_branch,
 };
 pub use utils::require_internal_stream_value;
-pub use utils::{
-    StreamOwnerPublication, build_required_stream_callback,
-    publish_required_stream_promise_reactions,
-};
+pub use utils::{build_required_stream_callback, publish_required_stream_promise_reactions};
 pub(in crate::streams) use utils::{
-    call_named_method, call_named_method_result, iter_result, require_stream_operation_promise,
+    call_named_method_result, iter_result, require_stream_operation_promise,
 };
 pub use utils::{new_pending_read_promise, resolve_pending_promise};
 pub(in crate::streams::adapter) use utils::{

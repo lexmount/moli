@@ -132,7 +132,7 @@ fn create_document_type_value<'s>(
         argv.push(owner_document.into());
     }
     let (bridge, method) = global_bridge_method(scope, "__createDetachedDocumentType")?;
-    moli_v8_util::js::pending::call(scope, method, bridge.into(), &argv)
+    moli_v8_util::js::pending::call(scope, method, bridge.into(), &argv).ok()
 }
 
 fn dom_implementation_create_document_type_callback<'s>(
@@ -237,7 +237,7 @@ fn create_html_document_value<'s>(
         Some(title) => vec![crate::util::v8_string_from_utf16_units(scope, &title.0)?.into()],
         None => Vec::new(),
     };
-    moli_v8_util::js::pending::call(scope, method, bridge.into(), &call_args)
+    moli_v8_util::js::pending::call(scope, method, bridge.into(), &call_args).ok()
 }
 
 fn create_document_value<'s>(
@@ -256,7 +256,7 @@ fn create_document_value<'s>(
         .unwrap_or_else(|| v8::null(scope).into());
     let argv = [namespace_uri, qualified_name, doctype];
     let (bridge, method) = global_bridge_method(scope, "__createDetachedXmlDocument")?;
-    moli_v8_util::js::pending::call(scope, method, bridge.into(), &argv)
+    moli_v8_util::js::pending::call(scope, method, bridge.into(), &argv).ok()
 }
 
 fn dom_implementation_create_document_callback<'s>(

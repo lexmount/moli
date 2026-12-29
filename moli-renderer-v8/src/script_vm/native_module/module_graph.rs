@@ -503,8 +503,11 @@ impl ScriptVm {
                     None
                 };
                 let root_module = v8::Local::new(&scope, root_module);
-                let Some(value) = crate::script_execution::evaluate_module(&mut scope, root_module)
+                let Ok(value) = crate::script_execution::evaluate_module(&mut scope, root_module)
                 else {
+                    if moli_v8_util::js::propagate_termination(&mut scope) {
+                        return Ok(Ok(None));
+                    }
                     let error = scope
                         .exception()
                         .map(|exception| {

@@ -265,13 +265,8 @@ fn invoke_stream_webidl_callback_with<'s>(
             (callbacks.invoke_traced_callback)(scope, callback.object, receiver, arguments, invoke)
         })
         .unwrap_or_else(|| {
-            if js::is_stopping(scope) {
-                Err(JsFailure::Terminated)
-            } else {
-                Err(JsFailure::Exception(stream_callback_no_longer_runnable(
-                    scope,
-                )))
-            }
+            let error = js::capture(scope, stream_callback_no_longer_runnable)?;
+            Err(JsFailure::Exception(error))
         })
 }
 
@@ -326,32 +321,9 @@ pub(in crate::streams) fn invoke_stored_stream_promise_algorithm<'s>(
         receiver,
         arguments,
         |scope, callback, receiver, arguments| {
-            let result = match js::call(scope, callback, receiver, arguments) {
-                Ok(result) => result.unwrap_or_else(|| v8::undefined(scope).into()),
-                Err(JsFailure::Terminated) => return Err(JsFailure::Terminated),
-                Err(JsFailure::Exception(error)) => {
-                    let Some(resolver) = v8::PromiseResolver::new(scope) else {
-                        return Err(JsFailure::Exception(error));
-                    };
-                    let promise = resolver.get_promise(scope);
-                    if js::capture(scope, |scope| resolver.reject(scope, error))? == Some(true) {
-                        return Ok(Some(promise.into()));
-                    }
-                    return Err(JsFailure::Exception(error));
-                }
-            };
-            // Web IDL Promise<T> conversion creates a new capability even
-            // when the callback returned a Promise. Resolving it observes
-            // thenables and preserves the adoption boundary in this Realm.
-            let Some(resolver) = v8::PromiseResolver::new(scope) else {
-                return Err(JsFailure::Exception(v8::undefined(scope).into()));
-            };
-            let promise = resolver.get_promise(scope);
-            if js::capture(scope, |scope| resolver.resolve(scope, result))? == Some(true) {
-                Ok(Some(promise.into()))
-            } else {
-                Err(JsFailure::Exception(v8::undefined(scope).into()))
-            }
+            let result = js::call(scope, callback, receiver, arguments);
+            let promise = js::promise_from_result(scope, result)?;
+            Ok(Some(promise.into()))
         },
     )
 }

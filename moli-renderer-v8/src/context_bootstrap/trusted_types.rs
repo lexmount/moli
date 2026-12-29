@@ -703,7 +703,7 @@ fn throw_eval_error(scope: &mut v8::PinScope<'_, '_>, message: &str) {
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
     {
         let message = v8_string(scope, message).unwrap_or_else(|| v8::String::empty(scope));
-        if let Some(error) =
+        if let Ok(error) =
             moli_v8_util::js::pending::construct(scope, constructor, &[message.into()])
         {
             scope.throw_exception(error.into());

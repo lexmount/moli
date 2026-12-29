@@ -476,7 +476,7 @@ mod tests {
         let scope = &mut v8::ContextScope::new(scope, context);
         let source = v8::String::new(scope, source)?;
         let script = v8::Script::compile(scope, source, None)?;
-        let value = crate::script_execution::execute_compiled_script(scope, script)?;
+        let value = crate::script_execution::execute_compiled_script(scope, script).ok()?;
         Some(value.to_string(scope)?.to_rust_string_lossy(scope))
     }
 
@@ -504,10 +504,10 @@ mod tests {
                 // outer dispatch. The inner scope must still see its expiry.
                 scope.cancel_terminate_execution();
                 assert!(V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope));
-                assert!(
-                    crate::script_execution::call_function(scope, callback, receiver, &[])
-                        .is_none()
-                );
+                assert!(matches!(
+                    crate::script_execution::call_function(scope, callback, receiver, &[]),
+                    Err(moli_v8_util::js::JsFailure::Terminated)
+                ));
                 Ok(())
             })
             .unwrap();

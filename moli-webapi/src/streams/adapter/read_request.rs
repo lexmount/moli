@@ -57,13 +57,12 @@ pub(super) fn fulfill_read_request<'s>(
     {
         let undefined = v8::undefined(scope);
         let result = js::call(scope, step, undefined.into(), &[value]);
-        super::utils::publish_required_stream_result(
+        let _ = super::utils::publish_required_stream_result(
             scope,
             result,
             "read-request step invocation",
             if done { "close steps" } else { "chunk steps" },
-        )
-        .finish_at_owner_boundary();
+        );
         return;
     }
 
@@ -83,13 +82,12 @@ pub(super) fn error_read_request<'s>(
     {
         let undefined = v8::undefined(scope);
         let result = js::call(scope, step, undefined.into(), &[reason]);
-        super::utils::publish_required_stream_result(
+        let _ = super::utils::publish_required_stream_result(
             scope,
             result,
             "read-request step invocation",
             "error steps",
-        )
-        .finish_at_owner_boundary();
+        );
         return;
     }
 

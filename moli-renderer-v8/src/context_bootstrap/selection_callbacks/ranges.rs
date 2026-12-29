@@ -319,7 +319,7 @@ fn selection_new_static_range<'s>(
         "endOffset",
         v8::Integer::new_from_unsigned(scope, end_offset).into(),
     );
-    moli_v8_util::js::pending::construct(scope, ctor, &[init.into_value()])
+    moli_v8_util::js::pending::construct(scope, ctor, &[init.into_value()]).ok()
 }
 
 pub(in crate::context_bootstrap) fn selection_add_range_callback<'s>(

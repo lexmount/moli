@@ -70,7 +70,7 @@ pub(in crate::context_bootstrap) fn image_constructor_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(image) =
+    let Ok(image) =
         moli_v8_util::js::pending::call(scope, create_element, document.into(), &[tag.into()])
     else {
         rv.set_undefined();
@@ -125,7 +125,7 @@ pub(in crate::context_bootstrap) fn audio_constructor_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(audio) =
+    let Ok(audio) =
         moli_v8_util::js::pending::call(scope, create_element, document.into(), &[tag.into()])
     else {
         rv.set_undefined();
@@ -198,7 +198,7 @@ pub(in crate::context_bootstrap) fn option_constructor_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(option) =
+    let Ok(option) =
         moli_v8_util::js::pending::call(scope, create_element, document.into(), &[tag.into()])
     else {
         rv.set_undefined();
@@ -390,7 +390,7 @@ fn html_element_constructor_construct_trap_callback<'s>(
         return;
     };
     let forwarded = [args.get(0), args.get(1), new_target.into()];
-    let Some(value) = moli_v8_util::js::pending::call(
+    let Ok(value) = moli_v8_util::js::pending::call(
         scope,
         reflect_construct,
         v8::undefined(scope).into(),

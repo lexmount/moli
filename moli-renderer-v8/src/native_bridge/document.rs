@@ -1998,7 +1998,7 @@ fn detached_method_forward<'s>(
     for index in 0..args.length() {
         forwarded.push(args.get(index));
     }
-    call_global_bridge_method(scope, helper_name, &forwarded)
+    call_global_bridge_method(scope, helper_name, &forwarded).ok()
 }
 
 pub(super) fn is_html_document(runtime: &PageScriptHost, handle: DomHandle) -> bool {
