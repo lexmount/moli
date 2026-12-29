@@ -1,6 +1,57 @@
 use super::*;
 
 #[test]
+fn scroll_snap_type_style_maps_retain_explicit_strictness() {
+    let mut vm = new_parsed_test_vm(
+        "https://scroll-snap-type.test/",
+        "<!doctype html><style>div { scroll-snap-type: inline proximity }</style><div></div><div></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const property = 'scroll-snap-type';
+                const [first, second] = document.querySelectorAll('div');
+                const rule = document.styleSheets[0].cssRules[0];
+                const map = first.attributeStyleMap;
+                const computed = first.computedStyleMap();
+                const keyword = (value, text) => value instanceof CSSKeywordValue && value.value === text;
+                const opaque = (value, text) => value.constructor === CSSStyleValue && String(value) === text;
+                const pair = rule.styleMap.get(property);
+                if (!opaque(pair, 'inline') || !opaque(computed.get(property), 'inline'))
+                    return 'rule';
+                for (const axis of ['none', 'x', 'y', 'block', 'inline', 'both']) {
+                    map.set(property, new CSSKeywordValue(axis));
+                    if (!keyword(map.get(property), axis) || !keyword(computed.get(property), axis))
+                        return axis;
+                }
+                map.set(property, pair);
+                if (!opaque(map.getAll(property)[0], 'inline') || !opaque(computed.get(property), 'inline'))
+                    return 'copy from rule';
+                second.attributeStyleMap.set(property, map.get(property));
+                if (!opaque(second.attributeStyleMap.get(property), 'inline') ||
+                    second.style.scrollSnapType !== 'inline' || getComputedStyle(first).scrollSnapType !== 'inline')
+                    return 'copy from element';
+                first.style.scrollSnapType = 'inline';
+                if (!keyword(map.get(property), 'inline') || !keyword(computed.get(property), 'inline'))
+                    return 'implicit strictness';
+                map.set(property, CSSStyleValue.parse(property, 'x mandatory'));
+                if (!opaque(map.get(property), 'x mandatory')) return 'mandatory';
+                try {
+                    map.set(property, new CSSKeywordValue('inline proximity'));
+                    return 'accepted two keywords';
+                } catch (error) {
+                    if (!(error instanceof TypeError)) throw error;
+                }
+                return first.style.scrollSnapType;
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "x mandatory");
+}
+
+#[test]
 fn paint_order_style_maps_retain_explicit_components() {
     let mut vm = new_parsed_test_vm(
         "https://css-paint-order.test/",
