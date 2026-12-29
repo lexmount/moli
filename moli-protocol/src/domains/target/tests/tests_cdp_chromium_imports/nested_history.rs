@@ -417,6 +417,59 @@ async fn check_interleaved_frames_after_parent_document_replacement() -> Result<
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn nested_history_reloads_frames_from_markup_when_the_parent_reloads() {
+    target_8mb_stack("nested-history-reload", || async {
+        tokio::task::LocalSet::new()
+            .run_until(check_parent_reload())
+            .await
+            .expect("reloading the parent should use the iframe's original src");
+    })
+    .await;
+}
+
+async fn check_parent_reload() -> Result<()> {
+    let server = SmokeFixtureServer::start().await;
+    let initial = markup_url(&server, "<!doctype html><body>initial");
+    let navigated = markup_url(&server, "<!doctype html><body>navigated");
+    let parent = markup_url(
+        &server,
+        &format!("<!doctype html><body>{}", frame(&initial, "child")),
+    );
+    for popup in [false, true] {
+        let (mut page, root) = open_root(&parent, popup, &server.url("/plain?opener")).await?;
+        let start = snapshot(&mut page, root).await?;
+        assert_eq!(start["frames"][0]["url"], initial);
+        let child = format!("{root}.frames[0]");
+        navigate(
+            &mut page,
+            &child,
+            &format!("location.href = {}", serde_json::to_string(&navigated)?),
+            &navigated,
+        )
+        .await?;
+        let before = snapshot(&mut page, root).await?;
+        assert_eq!(
+            before["length"],
+            start["length"].as_u64().unwrap() + 1,
+            "popup={popup}"
+        );
+        assert_eq!(before["frames"][0]["url"], navigated);
+
+        // The URL stays the same. Wait for the new document's load marker.
+        page.evaluate(&format!("delete {root}.document.body.dataset.loaded"))
+            .await?;
+        navigate(&mut page, root, "location.reload()", &parent).await?;
+        let after = snapshot(&mut page, root).await?;
+        assert_eq!(after["length"], before["length"], "popup={popup}");
+        assert_eq!(after["frames"][0]["url"], initial, "popup={popup}");
+        if popup {
+            page.evaluate("testPopup.close(); true").await?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn nested_history_retains_children_of_a_script_created_parent_navigable() -> Result<()> {
     tokio::task::LocalSet::new()
         .run_until(check_children_of_a_script_created_parent_navigable())

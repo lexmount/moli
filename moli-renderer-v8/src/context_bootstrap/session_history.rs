@@ -102,6 +102,21 @@ pub(super) fn restore<'s>(
     };
     let host = unsafe { &mut *host_ptr };
     let binding = binding(scope, host, owner);
+    let root = binding.popup.map_or(
+        OwnerDispatchScope::Top,
+        OwnerDispatchScope::LightweightPopup,
+    );
+    // A reload reuses the document's history ID. Its parser must load frames
+    // from markup even when their names and positions match the old frames.
+    if seed
+        .activation
+        .as_ref()
+        .and_then(|activation| activation.navigation_type.as_deref())
+        == Some("reload")
+    {
+        host.nested_history_store(root)
+            .forget_children_of(&snapshot.document_id);
+    }
     let history = host.session_histories.get_mut(binding.popup);
     if binding.context == SessionHistoryContextId::ROOT
         && let Some(snapshot) = &seed.session_history.traversable
@@ -139,10 +154,6 @@ pub(super) fn restore<'s>(
         {
             super::session_history_traversal::finish_entry(scope, owner, Some(&entry.key));
         }
-        let root = binding.popup.map_or(
-            OwnerDispatchScope::Top,
-            OwnerDispatchScope::LightweightPopup,
-        );
         unsafe { &mut *host_ptr }.remember_nested_histories(root);
         return;
     }
@@ -175,10 +186,6 @@ pub(super) fn restore<'s>(
     if let Some(update) = update {
         publish(scope, owner, update);
     }
-    let root = binding.popup.map_or(
-        OwnerDispatchScope::Top,
-        OwnerDispatchScope::LightweightPopup,
-    );
     unsafe { &mut *host_ptr }.remember_nested_histories(root);
 }
 

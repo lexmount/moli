@@ -64,6 +64,12 @@ impl NestedHistoryStore {
         self.records.lock().remove(identity);
     }
 
+    pub(crate) fn forget_children_of(&self, parent: &NavigationHistoryDocumentId) {
+        self.records
+            .lock()
+            .retain(|identity, _| &identity.parent != parent);
+    }
+
     pub(crate) fn prune(
         &self,
         history: &JointSessionHistory,
