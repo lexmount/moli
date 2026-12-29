@@ -274,23 +274,29 @@ impl NativeDom {
         root: NativeNodeId,
         include_root: bool,
     ) -> impl Iterator<Item = NativeNodeId> + '_ {
-        let first = self.node(root).and_then(|node| {
-            if include_root {
-                Some(root)
-            } else {
-                node.first_child()
+        self.light_subtree_nodes(root, include_root).map(Node::id)
+    }
+
+    pub(super) fn light_subtree_nodes(
+        &self,
+        root: NativeNodeId,
+        include_root: bool,
+    ) -> impl Iterator<Item = &Node> {
+        let first = if include_root {
+            Some(root)
+        } else {
+            self.first_child(root)
+        };
+        std::iter::successors(first.and_then(|id| self.node(id)), move |&node| {
+            if let Some(child) = node.first_child() {
+                return self.node(child);
             }
-        });
-        std::iter::successors(first, move |&handle| {
-            if let Some(child) = self.first_child(handle) {
-                return Some(child);
-            }
-            let mut current = handle;
-            while current != root {
-                if let Some(sibling) = self.next_sibling(current) {
-                    return Some(sibling);
+            let mut current = node;
+            while current.id() != root {
+                if let Some(sibling) = current.next_sibling() {
+                    return self.node(sibling);
                 }
-                current = self.parent_node(current)?;
+                current = self.node(current.parent_node()?)?;
             }
             None
         })
@@ -303,11 +309,11 @@ impl NativeDom {
         mut predicate: impl FnMut(&Element, NativeNodeId) -> bool,
     ) -> Vec<NativeNodeId> {
         let mut out = Vec::new();
-        for handle in self.light_subtree_handles(root, include_root) {
-            if let Some(element) = self.node(handle).and_then(Node::as_element)
-                && predicate(element, handle)
+        for node in self.light_subtree_nodes(root, include_root) {
+            if let Some(element) = node.as_element()
+                && predicate(element, node.id())
             {
-                out.push(handle);
+                out.push(node.id());
             }
         }
         out

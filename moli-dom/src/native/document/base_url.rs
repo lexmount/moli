@@ -159,14 +159,11 @@ impl NativeDom {
         None
     }
 
-    pub(crate) fn is_base_state_owner(&self, node_id: NativeNodeId) -> bool {
-        self.node(node_id)
-            .and_then(Node::as_element)
-            .is_some_and(|element| {
-                element.is_html_element("base")
-                    && (element.attribute("href").is_some()
-                        || element.attribute("target").is_some())
-            })
+    pub(crate) fn is_base_state_owner(node: &Node) -> bool {
+        node.as_element().is_some_and(|element| {
+            element.is_html_element("base")
+                && (element.attribute("href").is_some() || element.attribute("target").is_some())
+        })
     }
 
     pub(crate) fn base_element_attribute_owner_document(

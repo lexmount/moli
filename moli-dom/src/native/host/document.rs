@@ -3043,31 +3043,28 @@ impl DomHost {
         self.shadow_slots_with_name(shadow_root, slot_name)
     }
 
-    pub(super) fn subtree_removal_context(&self, root: DomHandle) -> SubtreeRemovalContext {
-        let mut context = SubtreeRemovalContext::default();
-        let mut stack = vec![root];
-        while let Some(handle) = stack.pop() {
-            if let Some(element) = self.node(handle).and_then(Node::as_element) {
-                if element.popover_open() {
-                    context.open_popovers.push(handle);
-                }
-                if element.is_html_element("slot")
-                    && let Some(shadow_root) = self.containing_shadow_root(handle)
-                {
-                    context.shadow_slots.push((
-                        shadow_root,
-                        handle,
-                        self.slot_element_name(handle),
-                        self.assigned_nodes_for_slot_with_options(handle, false),
-                    ));
-                }
-            }
-            if self.shadow_root_handle(handle).is_some() {
-                context.shadow_hosts.push(handle);
-            }
-            stack.extend(self.child_handles_reversed(handle));
+    pub(super) fn record_removal_context(
+        &self,
+        context: &mut SubtreeRemovalContext,
+        handle: DomHandle,
+        element: &Element,
+    ) {
+        if element.popover_open() {
+            context.open_popovers.push(handle);
         }
-        context
+        if element.is_html_element("slot")
+            && let Some(shadow_root) = self.containing_shadow_root(handle)
+        {
+            context.shadow_slots.push((
+                shadow_root,
+                handle,
+                self.slot_element_name(handle),
+                self.assigned_nodes_for_slot_with_options(handle, false),
+            ));
+        }
+        if self.shadow_root_handle(handle).is_some() {
+            context.shadow_hosts.push(handle);
+        }
     }
 
     fn shadow_tree_slots_in_subtrees(&self, roots: &[DomHandle]) -> Vec<ShadowTreeSlotSnapshot> {

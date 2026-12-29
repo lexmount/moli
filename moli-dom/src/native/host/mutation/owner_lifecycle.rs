@@ -5,7 +5,7 @@ use crate::native::{NativeDom, NativeNodeId, Node};
 enum StylesheetCandidateRegistryMutation {
     None,
     Register,
-    Unregister,
+    Unregister { parent: NativeNodeId },
 }
 
 #[derive(Default)]
@@ -26,7 +26,6 @@ impl OwnerLifecycleChanges {
 
 struct OwnerLifecycleTraversal {
     registry_mutation: StylesheetCandidateRegistryMutation,
-    candidate_tree_scope: Option<NativeNodeId>,
     collect_stylesheet_owners: bool,
     detect_base_state_owner: bool,
     // Internal detach/insert phases of a validated moveBefore() operation.
@@ -37,13 +36,11 @@ struct OwnerLifecycleTraversal {
 impl OwnerLifecycleTraversal {
     fn new(
         registry_mutation: StylesheetCandidateRegistryMutation,
-        candidate_tree_scope: Option<NativeNodeId>,
         collect_stylesheet_owners: bool,
         detect_base_state_owner: bool,
     ) -> Self {
         Self {
             registry_mutation,
-            candidate_tree_scope,
             collect_stylesheet_owners,
             detect_base_state_owner,
             is_atomic_move: false,
@@ -177,14 +174,11 @@ impl NativeDom {
         commit_candidate_registration: bool,
         is_atomic_move: bool,
     ) -> Option<OwnerLifecycleChanges> {
-        if !self.can_have_children(parent)
+        let parent_type = self.node(parent)?.node_type();
+        let child_node = self.node(child)?;
+        if !Self::can_insert_child_type(parent_type, child_node.node_type())
             || self.is_host_including_inclusive_ancestor(child, parent)
         {
-            return None;
-        }
-        let parent_type = self.node(parent)?.node_type();
-        let child_type = self.node(child)?.node_type();
-        if !Self::can_insert_child_type(parent_type, child_type) {
             return None;
         }
         if let Some(reference) = reference_child {
@@ -198,7 +192,6 @@ impl NativeDom {
                 reference_child = self.next_sibling(child);
             }
         }
-        let child_node = self.node(child)?;
         if let Some(fragment) = child_node.data().as_document_fragment() {
             let fragment_children = self.child_ids(child).collect::<Vec<_>>();
             let all_children_are_insertable = fragment_children.iter().all(|fragment_child| {
@@ -234,13 +227,8 @@ impl NativeDom {
                 }
                 changes
             };
-            if commit_candidate_registration
-                && let Some(tree_scope) = self.stylesheet_candidate_tree_scope_for_node(parent)
-            {
-                self.register_stylesheet_candidates(
-                    tree_scope,
-                    changes.stylesheet_candidates.registered(),
-                );
+            if commit_candidate_registration {
+                self.register_stylesheet_candidates(changes.stylesheet_candidates.registered());
             }
             if commit_candidate_registration
                 && changes.contains_base_state_owner
@@ -286,19 +274,29 @@ impl NativeDom {
                 })
         );
 
-        let mut changes =
-            self.detach_from_parent_with_owner_lifecycle_changes(child, is_atomic_move);
-
-        self.link_child_before(parent, child, reference_child);
-
-        let owner_document = if self.node(parent).and_then(Node::as_document).is_some() {
+        let target = self.node(parent).expect("validated insertion parent");
+        let owner_document = if target.is_document() {
             Some(parent)
         } else {
-            self.node(parent).and_then(Node::owner_document)
+            target.owner_document()
         };
-        let parent_connected = self
-            .node(parent)
-            .is_some_and(|node| node.flags().connected());
+        let parent_connected = target.is_connected();
+        if parent_connected
+            && let Some(from) = self.parent_node(child)
+            && let Some(document) = owner_document
+            && self.can_relink_in_document(child, document)
+        {
+            // Resolve the insertion gap *after* closing the old one. This
+            // also covers re-insertion immediately before the next sibling.
+            self.unlink_from_neighbors(from, child);
+            self.link_child_before(parent, child, reference_child);
+            return OwnerLifecycleChanges::default();
+        }
+
+        let mut changes =
+            self.detach_from_parent_with_owner_lifecycle_changes(child, is_atomic_move);
+        self.link_child_before(parent, child, reference_child);
+
         let inserted_changes = self.retarget_subtree_and_register_stylesheet_candidates(
             child,
             owner_document,
@@ -316,6 +314,24 @@ impl NativeDom {
             self.process_base_element(document, false);
         }
         changes
+    }
+
+    // Only skip the two lifecycle walks when all light descendants already
+    // have their final state and none has removal or insertion work. The
+    // host still publishes both mutations, including for a same-parent move.
+    fn can_relink_in_document(&self, root: NativeNodeId, document: NativeNodeId) -> bool {
+        self.light_subtree_nodes(root, true).all(|node| {
+            node.is_connected()
+                && node.flags().in_document_tree()
+                && node.owner_document() == Some(document)
+                && !Self::is_stylesheet_candidate(node)
+                && !Self::is_base_state_owner(node)
+                && !node.is_html_element_named("meta")
+                && !node.is_html_element_named("img")
+                && !node
+                    .as_element()
+                    .is_some_and(|element| element.dialog_modal())
+        })
     }
 
     // Structural operations only. The caller validates the insertion and
@@ -372,9 +388,12 @@ impl NativeDom {
         }
     }
 
-    fn unlink_child(&mut self, parent: NativeNodeId, child: NativeNodeId) {
-        let previous = self.previous_sibling(child);
-        let next = self.next_sibling(child);
+    // The caller either clears the child's links or overwrites all three
+    // during relinking. No script or callbacks run between these operations.
+    fn unlink_from_neighbors(&mut self, parent: NativeNodeId, child: NativeNodeId) {
+        let node = self.node(child).expect("child must exist");
+        let previous = node.prev_sibling();
+        let next = node.next_sibling();
 
         if let Some(previous) = previous {
             self.node_mut(previous)
@@ -395,10 +414,6 @@ impl NativeDom {
                 .expect("parent must exist")
                 .set_last_child(previous);
         }
-
-        self.node_mut(child)
-            .expect("child must exist")
-            .clear_tree_links();
     }
 
     pub(crate) fn remove_child_with_stylesheet_candidate_changes(
@@ -442,23 +457,32 @@ impl NativeDom {
         let Some(parent) = self.parent_node(child) else {
             return OwnerLifecycleChanges::default();
         };
-        let old_tree_scope = self.stylesheet_candidate_tree_scope_for_node(child);
         let owner_document = self.node(child).and_then(Node::owner_document);
-        let base_document = self.document_tree_owner(child);
-        self.unlink_child(parent, child);
-        let changes = self.retarget_subtree_and_unregister_stylesheet_candidates(
-            child,
+        self.unlink_from_neighbors(parent, child);
+        self.node_mut(child)
+            .expect("child must exist")
+            .clear_tree_links();
+        let mut traversal = OwnerLifecycleTraversal::new(
+            StylesheetCandidateRegistryMutation::Unregister { parent },
+            false,
+            true,
+        );
+        traversal.is_atomic_move = is_atomic_move;
+        self.retarget_owner_lifecycle_subtrees(
+            &[child],
             owner_document,
             false,
             false,
-            old_tree_scope,
-            base_document.is_some(),
-            is_atomic_move,
+            &mut traversal,
         );
-        if changes.contains_base_state_owner
-            && let Some(document) = base_document
-        {
-            self.process_base_element(document, false);
+        let mut changes = traversal.changes;
+        self.unregister_stylesheet_candidates(changes.stylesheet_candidates.unregistered());
+        if changes.contains_base_state_owner {
+            if let Some(document) = self.document_tree_owner(parent) {
+                self.process_base_element(document, false);
+            } else {
+                changes.contains_base_state_owner = false;
+            }
         }
         changes
     }
@@ -470,12 +494,8 @@ impl NativeDom {
         connected: bool,
         in_document_tree: bool,
     ) -> Vec<NativeNodeId> {
-        let mut traversal = OwnerLifecycleTraversal::new(
-            StylesheetCandidateRegistryMutation::None,
-            None,
-            true,
-            false,
-        );
+        let mut traversal =
+            OwnerLifecycleTraversal::new(StylesheetCandidateRegistryMutation::None, true, false);
         self.retarget_owner_lifecycle_subtrees(
             &[node_id],
             owner_document,
@@ -493,12 +513,8 @@ impl NativeDom {
         connected: bool,
         in_document_tree: bool,
     ) {
-        let mut traversal = OwnerLifecycleTraversal::new(
-            StylesheetCandidateRegistryMutation::None,
-            None,
-            false,
-            false,
-        );
+        let mut traversal =
+            OwnerLifecycleTraversal::new(StylesheetCandidateRegistryMutation::None, false, false);
         self.retarget_owner_lifecycle_subtrees(
             &[node_id],
             owner_document,
@@ -536,12 +552,11 @@ impl NativeDom {
         commit_registration: bool,
         detect_base_state_owner: bool,
     ) -> OwnerLifecycleChanges {
-        let tree_scope = self.stylesheet_candidate_tree_scope_for_node(roots[0]);
-        let mutation = tree_scope
-            .map(|_| StylesheetCandidateRegistryMutation::Register)
-            .unwrap_or(StylesheetCandidateRegistryMutation::None);
-        let mut traversal =
-            OwnerLifecycleTraversal::new(mutation, tree_scope, false, detect_base_state_owner);
+        let mut traversal = OwnerLifecycleTraversal::new(
+            StylesheetCandidateRegistryMutation::Register,
+            false,
+            detect_base_state_owner,
+        );
         self.retarget_owner_lifecycle_subtrees(
             roots,
             owner_document,
@@ -549,42 +564,9 @@ impl NativeDom {
             in_document_tree,
             &mut traversal,
         );
-        if commit_registration && let Some(tree_scope) = tree_scope {
+        if commit_registration {
             self.register_stylesheet_candidates(
-                tree_scope,
                 traversal.changes.stylesheet_candidates.registered(),
-            );
-        }
-        traversal.changes
-    }
-
-    fn retarget_subtree_and_unregister_stylesheet_candidates(
-        &mut self,
-        root: NativeNodeId,
-        owner_document: Option<NativeNodeId>,
-        connected: bool,
-        in_document_tree: bool,
-        old_tree_scope: Option<NativeNodeId>,
-        detect_base_state_owner: bool,
-        is_atomic_move: bool,
-    ) -> OwnerLifecycleChanges {
-        let mutation = old_tree_scope
-            .map(|_| StylesheetCandidateRegistryMutation::Unregister)
-            .unwrap_or(StylesheetCandidateRegistryMutation::None);
-        let mut traversal =
-            OwnerLifecycleTraversal::new(mutation, old_tree_scope, false, detect_base_state_owner);
-        traversal.is_atomic_move = is_atomic_move;
-        self.retarget_owner_lifecycle_subtrees(
-            &[root],
-            owner_document,
-            connected,
-            in_document_tree,
-            &mut traversal,
-        );
-        if let Some(tree_scope) = old_tree_scope {
-            self.unregister_stylesheet_candidates(
-                tree_scope,
-                traversal.changes.stylesheet_candidates.unregistered(),
             );
         }
         traversal.changes
@@ -598,15 +580,22 @@ impl NativeDom {
         in_document_tree: bool,
         traversal: &mut OwnerLifecycleTraversal,
     ) {
-        // Drain each subtree before taking the next root. Leaf-only walks
-        // never need to allocate a stack, even for a multi-root fragment.
-        let mut roots = roots
+        // Only candidates need a scope. All roots share a destination,
+        // and the old parent stays in the source scope after unlinking.
+        let scope = std::cell::OnceCell::new();
+        // Drain each subtree before taking the next fragment root.
+        let mut remaining_roots = roots
             .iter()
             .map(|&root| (root, owner_document, connected, in_document_tree, true));
+        // An element with text or any single-child chain needs no heap stack.
+        let mut next = None;
         let mut stack = Vec::new();
         while let Some((handle, owner_document, connected, in_document_tree, track_candidates)) =
-            stack.pop().or_else(|| roots.next())
+            next.take()
+                .or_else(|| stack.pop())
+                .or_else(|| remaining_roots.next())
         {
+            let current = self.node(handle).expect("node must exist");
             let registry_mutation = if track_candidates {
                 traversal.registry_mutation
             } else {
@@ -614,23 +603,26 @@ impl NativeDom {
             };
             let maintains_candidates = traversal.collect_stylesheet_owners
                 || !matches!(registry_mutation, StylesheetCandidateRegistryMutation::None);
-            let is_candidate = maintains_candidates && self.is_stylesheet_candidate(handle);
+            let is_candidate = maintains_candidates && Self::is_stylesheet_candidate(current);
             if is_candidate {
                 if traversal.collect_stylesheet_owners {
                     traversal.changes.stylesheet_owners.push(handle);
                 }
+                let scope_for = |anchor| {
+                    *scope.get_or_init(|| self.stylesheet_candidate_tree_scope_for_node(anchor))
+                };
                 match registry_mutation {
                     StylesheetCandidateRegistryMutation::None => {}
                     StylesheetCandidateRegistryMutation::Register => {
-                        if let Some(tree_scope) = traversal.candidate_tree_scope {
+                        if let Some(tree_scope) = scope_for(roots[0]) {
                             traversal
                                 .changes
                                 .stylesheet_candidates
                                 .record_registered(handle, tree_scope);
                         }
                     }
-                    StylesheetCandidateRegistryMutation::Unregister => {
-                        if let Some(tree_scope) = traversal.candidate_tree_scope {
+                    StylesheetCandidateRegistryMutation::Unregister { parent } => {
+                        if let Some(tree_scope) = scope_for(parent) {
                             traversal
                                 .changes
                                 .stylesheet_candidates
@@ -641,29 +633,34 @@ impl NativeDom {
             }
             if track_candidates
                 && traversal.detect_base_state_owner
-                && self.is_base_state_owner(handle)
+                && Self::is_base_state_owner(current)
             {
                 traversal.changes.contains_base_state_owner = true;
             }
-            let adopted_contents = (self.node(handle).and_then(Node::owner_document)
-                != owner_document)
+            let changes_document = current.owner_document() != owner_document;
+            let adopted_contents = changes_document
                 .then(|| self.template_contents_fragment(handle))
                 .flatten();
-            if !traversal.is_atomic_move
-                && self.node(handle).is_some_and(|node| {
-                    node.flags().connected()
-                        && (!connected || node.owner_document() != owner_document)
-                })
-            {
-                // Removal ends the modal opening but leaves the open attribute intact.
-                // Remove its entry from the old Document before changing ownership.
+            let close_modal = !traversal.is_atomic_move
+                && current.is_connected()
+                && (!connected || changes_document)
+                && current
+                    .as_element()
+                    .is_some_and(|element| element.dialog_modal());
+            let deliver_meta = matches!(
+                traversal.registry_mutation,
+                StylesheetCandidateRegistryMutation::Register
+            ) && current.is_html_element_named("meta");
+            let changes_state = changes_document
+                || current.is_connected() != connected
+                || current.flags().in_document_tree() != in_document_tree;
+            // Save IDs only. A mutable borrow below may detach a COW chunk.
+            let mut child = current.last_child();
+            if close_modal {
+                // Remove the modal opening from the old document before adoption.
                 self.set_dialog_modal(handle, false);
             }
-            let current = self.node(handle).expect("node must exist");
-            if current.owner_document() != owner_document
-                || current.is_connected() != connected
-                || current.flags().in_document_tree() != in_document_tree
-            {
+            if changes_state {
                 let node = self.node_mut(handle).expect("node must exist");
                 if connected
                     && !node.is_connected()
@@ -675,26 +672,29 @@ impl NativeDom {
             }
             // Deliver metadata after installing its actual Document ancestry,
             // including windowless documents whose connected flag is false.
-            if matches!(
-                traversal.registry_mutation,
-                StylesheetCandidateRegistryMutation::Register
-            ) {
+            if deliver_meta {
                 self.process_meta_referrer(handle);
             }
-            stack.extend(self.child_ids_reversed(handle).map(|child| {
-                (
-                    child,
+            let mut push = |item| {
+                if let Some(pending) = next.replace(item) {
+                    stack.push(pending);
+                }
+            };
+            while let Some(id) = child {
+                push((
+                    id,
                     owner_document,
                     connected,
                     in_document_tree,
                     track_candidates,
-                )
-            }));
+                ));
+                child = self.previous_sibling(id);
+            }
             if let Some(document) = owner_document
                 && let Some(contents) = adopted_contents
             {
                 let document = self.appropriate_template_contents_owner_document(document);
-                stack.push((contents, Some(document), false, false, false));
+                push((contents, Some(document), false, false, false));
             }
         }
     }

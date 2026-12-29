@@ -185,12 +185,12 @@ impl NativeDom {
 
     pub(super) fn register_stylesheet_candidates(
         &mut self,
-        tree_scope: NativeNodeId,
         new_candidates: &[StylesheetCandidateTransition],
     ) {
         let Some(first_candidate) = new_candidates.first().copied() else {
             return;
         };
+        let tree_scope = first_candidate.tree_scope();
         debug_assert!(
             new_candidates
                 .iter()
@@ -223,12 +223,12 @@ impl NativeDom {
 
     pub(super) fn unregister_stylesheet_candidates(
         &mut self,
-        tree_scope: NativeNodeId,
         removed_candidates: &[StylesheetCandidateTransition],
     ) {
         let Some(first_candidate) = removed_candidates.first().copied() else {
             return;
         };
+        let tree_scope = first_candidate.tree_scope();
         debug_assert!(
             removed_candidates
                 .iter()
@@ -297,12 +297,10 @@ impl NativeDom {
                 .contains_key(&handle)
     }
 
-    pub(super) fn is_stylesheet_candidate(&self, handle: NativeNodeId) -> bool {
-        self.node(handle)
-            .and_then(Node::as_element)
-            .is_some_and(|element| {
-                element.is_html_element("link") || element.is_inline_style_element()
-            })
+    pub(super) fn is_stylesheet_candidate(node: &Node) -> bool {
+        node.as_element().is_some_and(|element| {
+            element.is_html_element("link") || element.is_inline_style_element()
+        })
     }
 
     fn handle_precedes(&self, left: NativeNodeId, right: NativeNodeId) -> bool {
