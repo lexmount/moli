@@ -21,6 +21,49 @@ mod interfaces {
     }
 }
 
+#[test]
+fn shared_signature_requires_two_registered_leaf_types_and_a_matching_field() {
+    mod pair {
+        crate::declare_web_api_catalog! {
+            First;
+            Second;
+        }
+    }
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let scope = pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let pair = [pair::First::DESCRIPTOR, pair::Second::DESCRIPTOR];
+    let [first, second] = pair.map(|interface| {
+        let template = interface.illegal_constructor_template(scope);
+        register_web_api_constructor(scope, interface, template).unwrap();
+        template
+    });
+    let prototype = first.prototype_template(scope);
+    super::register_shared_receiver(scope, first, pair);
+    assert!(super::shared_prototype_signature(scope, pair, prototype).is_none());
+    crate::enable_web_api_signatures(scope);
+    super::register_shared_receiver(scope, first, pair);
+    assert!(super::shared_prototype_signature(scope, pair, prototype).is_some());
+    assert!(
+        super::shared_prototype_signature(scope, pair, second.prototype_template(scope)).is_none()
+    );
+    super::register_shared_receiver(scope, second, pair);
+    let a = first.instance_template(scope).new_instance(scope).unwrap();
+    let b = second.instance_template(scope).new_instance(scope).unwrap();
+    assert!(super::signed_shared_instance(scope, a, pair).is_none());
+    pair[0].initialize(scope, a).unwrap();
+    pair[1].initialize(scope, b).unwrap();
+    for (object, interface) in [(a, pair[0]), (b, pair[1])] {
+        let instance = super::signed_shared_instance(scope, object, pair).unwrap();
+        assert_eq!(instance.ty().name(), interface.name());
+    }
+    assert!(a.set_internal_field(0, b.get_internal_field(scope, 0).unwrap()));
+    assert!(super::signed_shared_instance(scope, a, pair).is_none());
+}
+
 fn read<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,

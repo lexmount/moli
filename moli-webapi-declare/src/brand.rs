@@ -88,6 +88,7 @@ impl<'s> WebApiInstance<'s> {
 
     /// Resolve a member shared by multiple interfaces. Read the native target
     /// and type once, even when only the last interface accepts the receiver.
+    #[inline]
     pub fn resolve_any(
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
@@ -241,6 +242,97 @@ pub fn prototype_signature<'s>(
     (owner.prototype_template(scope) == prototype).then(|| v8::Signature::new(scope, owner))
 }
 
+/// Link two otherwise unrelated root templates to a private V8 parent for
+/// shared methods. Call once per constructor before installing its members.
+/// The embedder must omit this parent from the public prototype chain.
+pub fn register_shared_receiver<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    owner: v8::Local<'s, v8::FunctionTemplate>,
+    interfaces: [WebApiInterfaceDescriptor; 2],
+) {
+    let Some([id, other]) = shared_ids(scope, interfaces, owner.prototype_template(scope)) else {
+        return;
+    };
+    let registry = registry(scope);
+    let mut registry = registry.borrow_mut();
+    let parents = &mut registry.shared_parents;
+    if parents.contains_key(&[id, other]) {
+        return;
+    }
+    let parent = match parents.get(&[other, id]) {
+        Some(root) => v8::Local::new(scope, root),
+        None => v8::FunctionTemplate::new(scope, crate::illegal_constructor_callback),
+    };
+    owner.inherit(parent);
+    parents.insert([id, other], v8::Global::new(scope, parent));
+}
+
+// Key by the installing interface first, so only a template that actually
+// inherited the private parent can select its signed adapter.
+fn shared_ids<'s>(
+    scope: &v8::PinScope<'s, '_, ()>,
+    [a, b]: [WebApiInterfaceDescriptor; 2],
+    prototype: v8::Local<'s, v8::ObjectTemplate>,
+) -> Option<[usize; 2]> {
+    let (catalog, first) = a.static_identity()?;
+    let second = b.index_in(catalog)?;
+    if first == second
+        || [first, second].iter().any(|&id| {
+            let entry = &catalog.entries[id];
+            entry.parent.is_some() || entry.end != id + 1
+        })
+    {
+        return None;
+    }
+    let matches = |interface| {
+        signature_owner(scope, interface, true)
+            .is_some_and(|owner| owner.prototype_template(scope) == prototype)
+    };
+    if matches(a) {
+        Some([first, second])
+    } else {
+        matches(b).then_some([second, first])
+    }
+}
+
+pub fn shared_prototype_signature<'s>(
+    scope: &v8::PinScope<'s, '_, ()>,
+    interfaces: [WebApiInterfaceDescriptor; 2],
+    prototype: v8::Local<'s, v8::ObjectTemplate>,
+) -> Option<v8::Local<'s, v8::Signature>> {
+    let ids = shared_ids(scope, interfaces, prototype)?;
+    let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
+    let root = registry.shared_parents.get(&ids)?;
+    Some(v8::Signature::new(scope, v8::Local::new(scope, root)))
+}
+
+/// A shared signature proves membership in the pair. Check the committed
+/// concrete identity as well, including during partial initialization.
+#[inline(always)]
+pub fn signed_shared_instance<'s>(
+    scope: &v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    [a, b]: [WebApiInterfaceDescriptor; 2],
+) -> Option<WebApiInstance<'s>> {
+    let (catalog, first) = a.static_identity()?;
+    let second = b.index_in(catalog)?;
+    let id = read_id(scope, target)?;
+    if id != first && id != second {
+        return None;
+    }
+    let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
+    let [owner] = registry.constructors.get(id)?.exact.as_slice() else {
+        return None;
+    };
+    v8::Local::new(scope, owner)
+        .has_instance(target.into())
+        .then_some(WebApiInstance {
+            target,
+            ty: InstanceType::Catalog(catalog),
+            id,
+        })
+}
+
 // Only valid in the paired signed adapter. V8 already checked the template,
 // but the factory may not yet have committed the object's identity.
 // Keep the expected ID constant and let target-only getters drop the metadata.
@@ -290,6 +382,7 @@ fn owns_signed_subtype(
 
 struct TypeRegistry {
     signatures: bool,
+    shared_parents: HashMap<[usize; 2], v8::Global<v8::FunctionTemplate>>,
     proxy_key: v8::Global<v8::Private>,
     types: RegisteredTypes,
     families: Vec<(usize, v8::Global<v8::FunctionTemplate>)>,
@@ -450,6 +543,7 @@ fn registry(scope: &mut v8::PinScope<'_, '_, ()>) -> Rc<RefCell<TypeRegistry>> {
     let proxy_key = v8::Private::new(scope, None);
     let registry = Rc::new(RefCell::new(TypeRegistry {
         signatures: false,
+        shared_parents: HashMap::new(),
         proxy_key: v8::Global::new(scope, proxy_key),
         families: Vec::new(),
         shells: OnceCell::new(),

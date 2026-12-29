@@ -154,11 +154,23 @@ pub(crate) fn native_webgl_enabled() -> bool {
     }
 }
 
+pub(super) const WEBGL_CONTEXTS: [moli_webapi_declare::WebApiInterfaceDescriptor; 2] = [
+    web_api_interfaces::WebGLRenderingContext::DESCRIPTOR,
+    web_api_interfaces::WebGL2RenderingContext::DESCRIPTOR,
+];
+
 pub(super) fn install_canvas_template_bindings<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::FunctionTemplate>,
     interface_name: &str,
 ) {
+    if matches!(
+        interface_name,
+        "WebGLRenderingContext" | "WebGL2RenderingContext"
+    ) && !native_webgl_enabled()
+    {
+        moli_webapi_declare::register_shared_receiver(scope, template, WEBGL_CONTEXTS);
+    }
     webgl::install_template_bindings(scope, template, interface_name);
     match interface_name {
         "CanvasPattern" => pattern::install(scope, template),

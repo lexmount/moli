@@ -13,7 +13,18 @@
     };
   }
 
+  function webglCall(kind) {
+    return workload(() => new OffscreenCanvas(4, 4).getContext(kind), gl => {
+      let live = 0;
+      for (let i = 0; i < count; ++i) live += gl.isContextLost() === false;
+      if (live !== count) throw Error(kind + '.isContextLost()');
+      return live;
+    }, 'calls');
+  }
+
   const cases = {
+    webglCall: webglCall('webgl'),
+    webgl2Call: webglCall('webgl2'),
     unitRead: workload(
       () => Array.from({length: 128}, (_, i) => CSS.px(i)),
       values => {

@@ -862,6 +862,85 @@ fn worker_factories_preserve_indexed_lists_and_plain_file_reader_events() {
 }
 
 #[test]
+fn worker_webgl_contexts_share_operations_but_keep_separate_prototypes() {
+    if crate::context_bootstrap::canvas::native_webgl_enabled() {
+        return;
+    }
+    in_each_worker(|scope, realm| {
+        use moli_webapi::webgl::{build_webgl_context_object, build_webgl2_context_object};
+        let (first, second) = if realm == super::RealmKind::SharedWorker {
+            let second = build_webgl2_context_object(scope).unwrap();
+            (build_webgl_context_object(scope).unwrap(), second)
+        } else {
+            (
+                build_webgl_context_object(scope).unwrap(),
+                build_webgl2_context_object(scope).unwrap(),
+            )
+        };
+        let registry =
+            super::template_registry::ExposedInterfaceTemplateRegistry::current(scope).unwrap();
+        let contexts = super::super::canvas::WEBGL_CONTEXTS;
+        for context in contexts {
+            let id = registry.id_by_name(context.name()).unwrap();
+            let template = registry.ready_template(scope, id).unwrap();
+            assert!(
+                moli_webapi_declare::__private::shared_prototype_signature(
+                    scope,
+                    contexts,
+                    template.prototype_template(scope)
+                )
+                .is_some(),
+                "{realm:?} {}",
+                context.name()
+            );
+        }
+        let global = scope.get_current_context().global(scope);
+        for (name, object) in [("gl", first), ("gl2", second)] {
+            global
+                .set(scope, v8str(scope, name).into(), object.into())
+                .unwrap();
+        }
+        let script = v8str(
+            scope,
+            r#"(() => {
+            const one = WebGLRenderingContext.prototype, two = WebGL2RenderingContext.prototype;
+            if (Object.getPrototypeOf(WebGLRenderingContext) !== Function.prototype ||
+                Object.getPrototypeOf(WebGL2RenderingContext) !== Function.prototype ||
+                Object.getPrototypeOf(one) !== Object.prototype ||
+                Object.getPrototypeOf(two) !== Object.prototype ||
+                Object.getPrototypeOf(gl) !== one || Object.getPrototypeOf(gl2) !== two ||
+                gl instanceof WebGL2RenderingContext || gl2 instanceof WebGLRenderingContext)
+                return 'prototypes';
+            Object.setPrototypeOf(gl2, null);
+            one.scissor.call(gl2, 0, 0, -1, 0);
+            two.scissor.call(gl, 0, 0, -1, 0);
+            if (one.getError.call(gl2) !== 0x501 || two.getError.call(gl) !== 0x501)
+                return 'cross-version receivers';
+            if (one.getParameter.call(gl, 0x0d33) !== 4096 ||
+                one.getParameter.call(gl2, 0x0d33) !== 8192)
+                return 'versioned query';
+            two.blendColor.call(gl, 2, 0, 0, 1);
+            one.blendColor.call(gl2, 2, 0, 0, 1);
+            if (one.getParameter.call(gl, 0x8005)[0] !== 1 ||
+                one.getParameter.call(gl2, 0x8005)[0] !== 2)
+                return 'versioned state';
+            let effects = 0;
+            const input = {valueOf() { ++effects; return 1; }};
+            for (const receiver of [Object.create(one), new Proxy(gl, {}), {}]) {
+                try { one.scissor.call(receiver, input, 0, 1, 1); return 'accepted'; }
+                catch (e) { if (!(e instanceof TypeError) || effects) return 'conversion'; }
+            }
+            try { two.createVertexArray.call(gl); return 'WebGL 2 only'; }
+            catch (e) { return e instanceof TypeError ? 'ok' : String(e); }
+        })()"#,
+        );
+        let script = v8::Script::compile(scope, script, None).unwrap();
+        let result = crate::script_execution::execute_compiled_script(scope, script).unwrap();
+        assert_eq!(result.to_rust_string_lossy(scope), "ok", "{realm:?}");
+    });
+}
+
+#[test]
 fn worker_css_namespace_exposes_only_typed_om_factories() {
     in_each_worker(|scope, realm| {
         let source = v8str(

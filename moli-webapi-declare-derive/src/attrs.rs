@@ -474,7 +474,9 @@ pub(crate) fn parse_function_template_attrs(
         })?;
     }
     parsed.uses_interface_receiver = receiver.is_none() && parsed.interface.is_some();
-    if parsed.signature && !parsed.uses_interface_receiver {
+    let shared = matches!(&receiver, Some(ReceiverOverride::Checked(ReceiverAttr::Interfaces(types)))
+        if types.len() == 2 && parsed.interface.is_some());
+    if parsed.signature && !parsed.uses_interface_receiver && !shared {
         return Err(Error::new_spanned(
             &attrs[0],
             "signature requires the declared interface receiver",

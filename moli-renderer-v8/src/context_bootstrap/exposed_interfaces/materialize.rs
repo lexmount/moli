@@ -344,6 +344,21 @@ fn materialize_uninitialized_interface<'s>(
                 metadata.name
             ));
         }
+    } else if matches!(
+        metadata.name,
+        "WebGLRenderingContext" | "WebGL2RenderingContext"
+    ) && registry.profile() != super::metadata::TemplateBuildProfile::Window
+        && !super::super::canvas::native_webgl_enabled()
+    {
+        // The shared native parent accepts common operations on either
+        // context. Both public prototypes still inherit Object.prototype.
+        let object_prototype = v8::Object::new(scope).get_prototype(scope).unwrap();
+        if !constructor_prototype
+            .set_prototype(scope, object_prototype)
+            .unwrap_or(false)
+        {
+            return Err(anyhow!("failed to link `{}.prototype`", metadata.name));
+        }
     }
 
     finish_materialized_interface(
