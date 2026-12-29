@@ -123,6 +123,33 @@ fn eval_csp_checks_string_sources_after_type_discrimination() {
         "42"
     );
 }
+#[test]
+fn meta_csp_waits_for_a_detached_head_to_enter_the_document() {
+    let mut vm = new_parsed_test_vm("https://detached-head-csp.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const head = document.createElement("head");
+  const meta = document.createElement("meta");
+  meta.httpEquiv = "Content-Security-Policy";
+  meta.content = "style-src 'none'";
+  head.append(meta);
+  function addStyle() {
+    const style = document.createElement("style");
+    style.textContent = "body { color: red }";
+    document.head.append(style);
+    return style.sheet !== null;
+  }
+  const before = addStyle();
+  document.head.replaceWith(head);
+  return [before, addStyle()].join(",");
+})()
+"#,
+        )
+        .expect("detached head CSP probe should evaluate");
+    assert_eq!(result, "true,false");
+}
 #[tokio::test]
 async fn child_eval_uses_child_document_csp_without_restricting_parent() {
     for policy in ["script-src 'none'", "require-trusted-types-for 'script'"] {
