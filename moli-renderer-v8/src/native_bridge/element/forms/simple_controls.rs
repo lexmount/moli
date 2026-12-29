@@ -8,7 +8,8 @@ use crate::native_bridge::element::{html_element_getter_receiver, html_element_s
 use crate::native_bridge::set_wrapped_handle_or_null_for_receiver;
 use crate::util::v8_string_from_utf16_units;
 use moli_dom::forms::{
-    MeterElementValues, ProgressElementValues, meter_element_values, progress_element_values,
+    InputStepDirection, MeterElementValues, ProgressElementValues, meter_element_values,
+    progress_element_values,
 };
 
 fn button_getter_receiver<'s>(
@@ -1152,6 +1153,16 @@ pub(in crate::native_bridge::element) fn is_dialog_command(command: &str) -> boo
     matches!(command, "close" | "request-close" | "show-modal")
 }
 
+pub(in crate::native_bridge::element) fn number_step_direction(
+    command: &str,
+) -> Option<InputStepDirection> {
+    match command {
+        "step-up" => Some(InputStepDirection::Up),
+        "step-down" => Some(InputStepDirection::Down),
+        _ => None,
+    }
+}
+
 pub(in crate::native_bridge::element) fn normalized_button_command(
     runtime: &PageScriptHost,
     handle: DomHandle,
@@ -1163,7 +1174,10 @@ pub(in crate::native_bridge::element) fn normalized_button_command(
         return value;
     }
     value.make_ascii_lowercase();
-    if popover_command_action(&value).is_some() || is_dialog_command(&value) {
+    if popover_command_action(&value).is_some()
+        || is_dialog_command(&value)
+        || number_step_direction(&value).is_some()
+    {
         return value;
     }
     String::new()
