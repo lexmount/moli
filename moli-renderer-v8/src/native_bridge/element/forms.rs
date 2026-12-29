@@ -133,6 +133,7 @@ pub(in crate::native_bridge) use self::form_element::{
     form_no_validate_getter_function, form_no_validate_setter_function,
 };
 pub(crate) use self::form_element::{form_control_elements, form_data_control_elements};
+pub(in crate::native_bridge::element) use self::input::apply_input_step;
 #[cfg(feature = "devtools")]
 pub(crate) use self::input::cache_input_files_from_selected_files;
 pub(crate) use self::input::input_files_for_object;
@@ -228,7 +229,7 @@ pub(in crate::native_bridge) use self::simple_controls::{
     progress_value_getter_function, progress_value_setter_function,
 };
 pub(in crate::native_bridge::element) use self::simple_controls::{
-    is_dialog_command, normalized_button_command, popover_command_action,
+    is_dialog_command, normalized_button_command, number_step_direction, popover_command_action,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use self::submission::perform_implicit_submission_from_control;

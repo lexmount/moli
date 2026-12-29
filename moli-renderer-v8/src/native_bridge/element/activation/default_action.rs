@@ -29,8 +29,9 @@ use moli_page_types::NavigationHistoryMutation;
 
 use super::super::super::PageScriptHost;
 use super::super::forms::{
-    FormAssociatedResetCallbackTiming, dispatch_form_reset_event, is_dialog_command,
-    normalized_button_command, popover_command_action, reset_form_default_action,
+    FormAssociatedResetCallbackTiming, apply_input_step, dispatch_form_reset_event,
+    is_dialog_command, normalized_button_command, number_step_direction, popover_command_action,
+    reset_form_default_action,
 };
 use super::super::url_attributes::parsed_hyperlink_url;
 use super::super::{
@@ -1465,6 +1466,19 @@ fn dispatch_button_command_event_if_needed(
     if is_dialog_command(&command) && !runtime.dom_host().is_html_element_named(target, "dialog") {
         return true;
     }
+    let step = number_step_direction(&command);
+    let is_number = |runtime: &PageScriptHost| {
+        runtime
+            .dom_host()
+            .node(target)
+            .and_then(Node::as_element)
+            .is_some_and(|element| {
+                element.is_html_input() && element.input_type() == InputType::Number
+            })
+    };
+    if step.is_some() && !is_number(runtime) {
+        return true;
+    }
     let popover_action = popover_command_action(&command);
     // A listener can add or remove the popover attribute during dispatch.
     // Only the default action needs a live popover.
@@ -1483,9 +1497,24 @@ fn dispatch_button_command_event_if_needed(
     let Some(event) = construct_command_event(scope, &command, source.into()) else {
         return popover_action.is_some();
     };
-    if dispatch_public_event(scope, runtime_ptr, target, event).allows_default()
-        && let Some(action) = popover_action
-    {
+    if !dispatch_public_event(scope, runtime_ptr, target, event).allows_default() {
+        return true;
+    }
+    if let Some(direction) = step {
+        // Command listeners can change the target type, mutability, or step.
+        let runtime = unsafe { &mut *runtime_ptr };
+        if runtime.dom_host().is_connected(target)
+            && is_number(runtime)
+            && runtime
+                .dom_host()
+                .get_attribute(target, "readonly")
+                .is_none()
+            && !is_disabled_form_control(runtime, target)
+        {
+            // No allowed step means no default action.
+            let _ = apply_input_step(runtime, target, direction, 1.0);
+        }
+    } else if let Some(action) = popover_action {
         let runtime = unsafe { &*runtime_ptr };
         if runtime.dom_host().is_connected(target)
             && super::super::popover::effective_popover_state(runtime, target).is_some()
