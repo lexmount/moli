@@ -695,4 +695,24 @@ mod tests {
             "<p:root xmlns:p=\"urn:element\" xmlns=\"urn:declared\"><child xmlns=\"\"/></p:root>",
         );
     }
+
+    #[test]
+    fn xml_serializer_xlink_attributes_cannot_rebind_the_element_prefix() {
+        let mut host = xml_host();
+        let root = host.create_element_with_parts(Some("urn:element"), Some("p"), "root");
+        assert!(host.set_attribute_ns(
+            root,
+            Some("http://www.w3.org/1999/xlink"),
+            Some("p"),
+            "href",
+            "target"
+        ));
+        assert_eq!(
+            serialize_native_handle(&host, root),
+            concat!(
+                "<p:root xmlns:p=\"urn:element\" ",
+                "xmlns:ns1=\"http://www.w3.org/1999/xlink\" ns1:href=\"target\"/>"
+            ),
+        );
+    }
 }
