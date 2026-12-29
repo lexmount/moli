@@ -557,7 +557,14 @@ fn scanned_stylesheet_admission_uses_processed_meta_csp() {
                 );
                 assert!(dom_host.set_attribute(meta, "http-equiv", "content-security-policy"));
                 assert!(dom_host.set_attribute(meta, "content", "style-src 'none'"));
-                assert!(dom_host.append_child(body, meta));
+                let head = dom_host.create_parser_element_without_attributes(
+                    "head".to_owned(),
+                    "http://www.w3.org/1999/xhtml".to_owned(),
+                    None,
+                );
+                let html = dom_host.parent_node(body).expect("the body has a parent");
+                assert!(dom_host.insert_before(html, head, Some(body)));
+                assert!(dom_host.append_child(head, meta));
                 meta
             };
             page_vm

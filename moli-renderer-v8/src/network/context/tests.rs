@@ -167,6 +167,28 @@ async fn admitted_load_can_start_after_its_document_authority_was_transferred_an
 }
 
 #[test]
+fn sandboxed_fetch_context_keeps_urls_but_uses_an_opaque_origin() {
+    let url = "https://example.test/document";
+    let context = context(1, url).with_sandboxed_origin(true);
+    assert_eq!(context.document_url().as_str(), url);
+    assert_eq!(context.base_url().as_str(), url);
+    assert_eq!(context.origin(), "null");
+    assert!(context.request_origin().is_opaque());
+    let environment = context.subresource_environment(context.base_url().clone(), None);
+    assert!(
+        !environment
+            .request_origin
+            .same_origin_url(context.document_url())
+    );
+    let replacement = context.for_document_open(
+        WindowDocumentOwner::Frame(owner(2)),
+        environment.document_url,
+        environment.base_url,
+    );
+    assert!(replacement.request_origin().is_opaque());
+}
+
+#[test]
 fn synthetic_document_context_preserves_its_inherited_origin() {
     let document_url = Url::parse("about:blank").expect("about:blank URL");
     let base_url = Url::parse("https://creator.test/base/").expect("creator base URL");
@@ -368,6 +390,7 @@ async fn registry_replaces_future_transport_without_rebinding_existing_loads() {
             authority.fetch_context().document_url(),
             None,
         ),
+        None,
     );
     authority.bind_object_url_access_key(key);
     let existing_load = authority

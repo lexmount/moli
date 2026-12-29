@@ -1525,9 +1525,9 @@ impl PageVm {
                 )
                 .with_content_security_policy_bypass(bypass_content_security_policy)
             });
-        let origin = inherited
-            .map(|environment| environment.origin().to_owned())
-            .unwrap_or_else(|| moli_url::origin_ascii_serialization(final_url));
+        let origin = policy
+            .sandbox
+            .document_origin(final_url, inherited.map(|environment| environment.origin()));
         let transition = self
             .vm()
             .initial_window_transition_for_commit(&origin, &policy, inherited)?;

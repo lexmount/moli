@@ -111,25 +111,45 @@ pub(crate) fn reset_canvas_like_backing_store<'s>(
         remove_html_canvas_pixels(scope, canvas);
         return;
     };
-    let Some(len) = canvas_byte_len(width, height) else {
+    if install_blank_bitmap(scope, canvas, width, height).is_none() {
         remove_html_canvas_pixels(scope, canvas);
-        return;
-    };
-    let Some(bytes) = new_uint8_clamped_array_from_bytes(scope, vec![0; len]) else {
-        remove_html_canvas_pixels(scope, canvas);
-        return;
-    };
-    set_private_value(scope, canvas, CANVAS_BACKING_STORE_SLOT, bytes.into());
-    if let Some(storage) = CanvasPixels::from_view(scope, bytes, width, height) {
-        crate::context_bootstrap::media_streams::note_canvas_write(
-            scope,
-            canvas,
-            storage.width,
-            storage.height,
-            || Some(storage.pixels_copy()),
-        );
-        replace_html_canvas_pixels(scope, canvas, storage);
     }
+}
+
+fn install_blank_bitmap<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    canvas: v8::Local<'s, v8::Object>,
+    width: u32,
+    height: u32,
+) -> Option<()> {
+    let len = canvas_byte_len(width, height)?;
+    let bytes = new_uint8_clamped_array_from_bytes(scope, vec![0; len])?;
+    let storage = CanvasPixels::from_view(scope, bytes, width, height)?;
+    set_private_value(scope, canvas, CANVAS_BACKING_STORE_SLOT, bytes.into());
+    publish_canvas_write(scope, canvas, storage);
+    Some(())
+}
+
+/// Transfer the 2D buffer without copying its pixels or resetting drawing state.
+pub(super) fn transfer_canvas_bitmap<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    canvas: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let (width, height) = canvas_like_dimensions(scope, canvas)?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let data = ensure_canvas_like_backing_store(scope, canvas)?.buffer(scope)?;
+    let origin_clean = canvas_like_origin_clean(scope, canvas);
+    let bitmap = moli_webapi::image_bitmap::build_image_bitmap_from_rgba(
+        scope,
+        width,
+        height,
+        data,
+        origin_clean,
+    )?;
+    install_blank_bitmap(scope, canvas, width, height)?;
+    Some(bitmap)
 }
 
 pub(super) fn canvas_2d_context<'s>(
@@ -269,6 +289,15 @@ where
     if !origin_clean {
         set_canvas_like_origin_clean(scope, canvas, false);
     }
+    publish_canvas_write(scope, canvas, storage);
+    true
+}
+
+fn publish_canvas_write<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    canvas: v8::Local<'s, v8::Object>,
+    storage: CanvasPixels,
+) {
     // Capture may only sample after the taint state of this write is known.
     crate::context_bootstrap::media_streams::note_canvas_write(
         scope,
@@ -278,7 +307,6 @@ where
         || Some(storage.pixels_copy()),
     );
     replace_html_canvas_pixels(scope, canvas, storage);
-    true
 }
 
 /// Private, fixed-size canvas storage. Only immutable snapshots leave the

@@ -105,8 +105,9 @@ pub(in crate::native_bridge) use image_decodes::reject_image_decode;
 mod image_loads;
 mod image_resources;
 pub(crate) use image_resources::{
-    CanvasImageSize, CssImageDecodeCompletion, CssImagePaintSnapshot, CssImageResourceAdmission,
-    CssImageResourceRequestIdentity, ImageResponseDescriptor, ScannedImagePreloadAdmission,
+    CanvasImageSize, CanvasReadback, CssImageDecodeCompletion, CssImagePaintSnapshot,
+    CssImageResourceAdmission, CssImageResourceRequestIdentity, ImageResponseDescriptor,
+    ScannedImagePreloadAdmission,
 };
 mod indexed_db_tasks;
 mod interaction_batch;
@@ -1191,6 +1192,7 @@ pub(crate) struct PageScriptHost {
     form_past_named_items: HashMap<(DomHandle, String), DomHandle>,
     constructing_form_data_forms: Vec<DomHandle>,
     active_form_submission_forms: Vec<DomHandle>,
+    active_dialog_request_closes: HashSet<DomHandle>,
     pending_form_submission_child_targets: HashMap<DomHandle, Vec<DomHandle>>,
     active_image_submitter_coordinate: Option<(DomHandle, u32, u32)>,
     current_inline_script_stack: Vec<DomHandle>,

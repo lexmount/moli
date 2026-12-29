@@ -5,7 +5,7 @@ mod gamepad;
 mod geolocation;
 use moli_webapi::media_capabilities;
 mod media_devices;
-mod media_session;
+pub(super) mod media_session;
 mod navigator;
 mod navigator_subobjects;
 use moli_webapi::media_capabilities::promises;

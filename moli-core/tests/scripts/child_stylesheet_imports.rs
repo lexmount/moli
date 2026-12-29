@@ -680,7 +680,8 @@ async fn fragment_csp_installs_all_meta_before_attributes_then_stylesheets() -> 
               else events.push([e.target.id, e.originalPolicy]);
             });
           });
-          document.body.innerHTML = `<section>
+          const container = document.head.appendChild(document.createElement('div'));
+          container.innerHTML = `<section>
             <i id="first" style="color:red"></i>
             <meta http-equiv="Content-Security-Policy" content="style-src 'none'">
             <style id="sheet">i { color:green }</style>

@@ -1925,6 +1925,16 @@ impl MetaCspProcessing {
         if node.owner_document() != Some(document) || !element.is_meta_csp_candidate() {
             return;
         }
+        // A detached head also has an owner document. Wait until it enters
+        // that document's tree before consuming the meta's delivery.
+        let head_root =
+            std::iter::successors(node.parent_node(), |&parent| dom.parent_node(parent))
+                .find(|&parent| dom.is_html_element_named(parent, "head"))
+                .and_then(|head| dom.root_node_handle(head));
+        if head_root != Some(document) {
+            return;
+        }
+
         // A bypassed or empty policy still consumes this element's delivery.
         if !self.processed.insert(handle) || bypass {
             return;
@@ -2623,7 +2633,9 @@ mod tests {
         let next = host.create_element("meta");
         assert!(host.set_attribute(next, "http-equiv", "Content-Security-Policy"));
         assert!(host.set_attribute(next, "content", "style-src 'self'"));
-        assert!(host.append_child(other, next));
+        let other_head = host.create_element("head");
+        assert!(host.append_child(other, other_head));
+        assert!(host.append_child(other_head, next));
         assert_eq!(
             runtime
                 .meta_content_security_policies_for_document(other)
@@ -2633,7 +2645,8 @@ mod tests {
         assert_eq!(check(&runtime).len(), 1);
         assert_eq!(scans(&runtime), 2);
 
-        assert!(runtime.dom_host_mut().append_child(body, next));
+        let head = runtime.dom_host().document_head_handle().unwrap();
+        assert!(runtime.dom_host_mut().append_child(head, next));
         let violations = check(&runtime);
         assert_eq!(violations.len(), 2);
         assert_eq!(violations[1].original_policy, "style-src 'self'");
@@ -2723,11 +2736,19 @@ mod tests {
             "content",
             "require-trusted-types-for 'script'"
         ));
+        let child_head = runtime.dom_host_mut().create_element("head");
+        assert_eq!(
+            runtime
+                .dom_host_mut()
+                .adopt_node(child_document, child_head),
+            Some(child_head)
+        );
         assert!(
             runtime
                 .dom_host_mut()
-                .append_child(child_document, child_meta)
+                .append_child(child_document, child_head)
         );
+        assert!(runtime.dom_host_mut().append_child(child_head, child_meta));
         let reporting_endpoints = ContentSecurityPolicyReportingEndpoints::default();
 
         assert!(
@@ -2773,6 +2794,31 @@ mod tests {
     }
 
     #[test]
+    fn a_meta_csp_applies_only_inside_a_head() {
+        let mut runtime = runtime_for_html(
+            r#"<!doctype html><title>page</title><body>
+            <div><meta http-equiv="Content-Security-Policy" content="img-src 'none'"></div>"#,
+        );
+        let document = runtime.document_handle();
+        let count = |runtime: &DocumentRuntime| {
+            runtime
+                .meta_content_security_policies_for_document(document)
+                .len()
+        };
+        assert_eq!(count(&runtime), 0);
+
+        // Chromium processes it when it gets into a head later.
+        let find = |runtime: &DocumentRuntime, name| {
+            runtime
+                .dom_host()
+                .html_elements_by_local_name_in_document_tree_order(document, name)[0]
+        };
+        let (head, meta) = (find(&runtime, "head"), find(&runtime, "meta"));
+        assert!(runtime.dom_host_mut().append_child(head, meta));
+        assert_eq!(count(&runtime), 1);
+    }
+
+    #[test]
     fn child_image_meta_csp_uses_own_reporting_endpoints() {
         let mut runtime = runtime_for_html(
             r#"<!doctype html>
@@ -2798,11 +2844,19 @@ mod tests {
             "content",
             "img-src 'none'; report-to csp; report-uri /ignored-meta-report"
         ));
+        let child_head = runtime.dom_host_mut().create_element("head");
+        assert_eq!(
+            runtime
+                .dom_host_mut()
+                .adopt_node(child_document, child_head),
+            Some(child_head)
+        );
         assert!(
             runtime
                 .dom_host_mut()
-                .append_child(child_document, child_meta)
+                .append_child(child_document, child_head)
         );
+        assert!(runtime.dom_host_mut().append_child(child_head, child_meta));
 
         let child_url = Url::parse("https://child.example.test/page").unwrap();
         let request_url = child_url.join("image.png").unwrap();
