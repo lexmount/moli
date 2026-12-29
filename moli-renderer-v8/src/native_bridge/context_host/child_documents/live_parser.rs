@@ -127,7 +127,7 @@ enum ParserProgress {
     /// Every parser-owned input frame is empty, but an explicitly open parser
     /// remains resident for a later `document.write()` or `document.close()`.
     WaitingForInput,
-    /// The next segment of a buffered document has its own Networking task.
+    /// The next buffered segment or response chunk has its own Networking task.
     QueuedInputTurn,
     /// The parser queued a parser-blocking classic script and must be saved until
     /// that script completes or reports source failure.
@@ -299,32 +299,67 @@ impl PageScriptHost {
     fn queue_child_parser_input_turn(
         &mut self,
         child_handle: DomHandle,
+        document_handle: DomHandle,
         parser: &mut DocumentParserSession,
     ) -> bool {
-        if parser.lifetime() != DocumentParserLifetime::Finite
-            || !parser
-                .html_stream_handle()
-                .is_some_and(|stream| stream.borrow().next_input_is_end_segment())
-        {
+        if parser.lifetime() != DocumentParserLifetime::Finite {
             return false;
         }
         let Some(owner) = self.current_child_document_task_owner(child_handle) else {
             return false;
         };
+        let needs_read = parser.input_is_empty();
+        if needs_read {
+            // Do not put an extra networking task between the final input and
+            // EOF. Script errors and posted messages can otherwise run before
+            // the parser has even observed a completed response.
+            self.receive_child_document_input(
+                child_handle,
+                owner.document_owner(),
+                document_handle,
+                parser,
+            );
+            if !parser.input_is_empty()
+                || !self
+                    .child_document_parsers
+                    .bodies
+                    .contains_key(&owner.document_owner())
+            {
+                return false;
+            }
+        } else if !parser
+            .html_stream_handle()
+            .is_some_and(|stream| stream.borrow().next_input_is_end_segment())
+        {
+            return false;
+        }
         let Some(realm) =
             self.request_child_frame_realm_materialization_for_owner(child_handle, owner)
         else {
             return false;
         };
         let permit = parser.suspend(ParserSuspensionCause::ChildInputBoundary);
-        if self.route_child_document_lifecycle_action(
-            FrameDocumentLifecycleAction::ContinueParser {
-                child_handle,
-                owner,
-                permit,
-            },
-            realm.realm_id(),
-        ) {
+        let action = FrameDocumentLifecycleAction::ContinueParser {
+            child_handle,
+            owner,
+            permit,
+        };
+        if needs_read {
+            let sender = self.page_child_frame_task_sender().clone();
+            self.child_document_parsers
+                .bodies
+                .get_mut(&owner.document_owner())
+                .expect("active child response")
+                .request_input(
+                    sender,
+                    crate::page_task_queue::RendererPageChildDocumentLifecycleTarget::new(
+                        action,
+                        realm.realm_id(),
+                    ),
+                );
+            return true;
+        }
+        if self.route_child_document_lifecycle_action(action, realm.realm_id()) {
             return true;
         }
         // A closed route cannot own the rest of this parser.
@@ -381,15 +416,15 @@ impl PageScriptHost {
                     unreachable!("child parser preparation was resolved before dispatch")
                 }
                 LiveDocumentParserStepOutcome::InputBoundary => {
+                    if self.queue_child_parser_input_turn(child_handle, document_handle, parser) {
+                        return ParserProgress::QueuedInputTurn;
+                    }
                     if parser.input_is_empty() {
                         return if parser.finishes_on_empty_input() {
                             ParserProgress::ReadyToFinish
                         } else {
                             ParserProgress::WaitingForInput
                         };
-                    }
-                    if self.queue_child_parser_input_turn(child_handle, parser) {
-                        return ParserProgress::QueuedInputTurn;
                     }
                     // Draining one insertion frame restores its parent input
                     // inside the same feed and still reports an input
@@ -1370,7 +1405,7 @@ impl PageScriptHost {
         document_handle
     }
 
-    pub(in crate::native_bridge::context_host) fn start_live_child_document_parser(
+    pub(super) fn start_live_child_document_parser(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         child_handle: DomHandle,
@@ -1382,9 +1417,10 @@ impl PageScriptHost {
         is_xml_document: bool,
         content_type: Option<&str>,
         image_document: Option<&crate::navigation_document::NavigationImageDocument>,
+        body: Option<Box<super::response_body::PendingChildDocumentBody>>,
     ) -> ChildLiveDocumentParserStartResult {
         let owner = FrameDocumentOwner::new(owner_local_window_id, owner_document_id);
-        self.child_document_parsers.clear(owner);
+        self.clear_child_document_parser(owner);
         let mut parser = if is_xml_document {
             DocumentParserSession::start_finite_live_xml_document(document_url, document_handle)
         } else if content_type.is_some_and(moli_web_mime::is_text_document_mime) {
@@ -1415,7 +1451,11 @@ impl PageScriptHost {
         } else {
             parser.queue_arrived_chunk(markup.to_owned());
         }
-        parser.declare_eof();
+        if let Some(body) = body {
+            self.child_document_parsers.bodies.insert(owner, body);
+        } else {
+            parser.declare_eof();
+        }
         let outcome = self.drive_live_child_document_parser(
             scope,
             child_handle,
@@ -1462,13 +1502,13 @@ impl PageScriptHost {
             .frame_owner_store
             .child_document_owner_is_current(child_handle, owner)
         {
-            self.child_document_parsers.clear(owner);
+            self.clear_child_document_parser(owner);
             return FrameDocumentClassicParserResumeApplication::skipped(
                 FrameDocumentClassicParserResumeSkipReason::StaleDocumentOwner,
             );
         }
         let Some(snapshot) = self.frame_owner_current_child_snapshot(child_handle) else {
-            self.child_document_parsers.clear(owner);
+            self.clear_child_document_parser(owner);
             return FrameDocumentClassicParserResumeApplication::skipped(
                 FrameDocumentClassicParserResumeSkipReason::MissingCurrentChildSnapshot,
             );
@@ -1527,6 +1567,7 @@ impl PageScriptHost {
             }
         }
         let document_handle = snapshot.document_handle;
+        self.receive_child_document_input(child_handle, owner, document_handle, &mut entry);
         let outcome =
             self.drive_live_child_document_parser(scope, child_handle, document_handle, &mut entry);
         match outcome {

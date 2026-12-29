@@ -37,6 +37,7 @@ pub(in crate::native_bridge::context_host) struct ChildDocumentWindowCommit {
     creation_kind: DocumentCreationKind,
     local_window_transition: FrameDocumentLocalWindowTransition,
     document_network: Option<crate::protocol_types::ChildFrameDocumentNetworkActivitySnapshot>,
+    body: Option<Box<super::response_body::PendingChildDocumentBody>>,
     reserved_client: Option<crate::runtime::RendererReservedServiceWorkerClient>,
 }
 
@@ -53,7 +54,9 @@ impl ChildDocumentWindowCommit {
         mut self,
         network: Option<crate::protocol_types::ChildFrameDocumentNetworkActivitySnapshot>,
         reserved_client: Option<crate::runtime::RendererReservedServiceWorkerClient>,
+        body: Option<Box<super::response_body::PendingChildDocumentBody>>,
     ) -> Self {
+        self.body = body;
         self.document_network = network;
         self.reserved_client = reserved_client;
         self
@@ -141,6 +144,7 @@ impl PageScriptHost {
             creation_kind,
             local_window_transition,
             document_network: None,
+            body: None,
             reserved_client: None,
         }
     }
@@ -236,6 +240,7 @@ impl PageScriptHost {
         let referrer_policy = self
             .child_browsing_context_referrer_policy_for_document_handle(document_handle)
             .map(str::to_owned);
+        let body = window_commit.body.take();
         let document_network = window_commit.document_network.take();
         let reserved_client = window_commit.reserved_client.take();
         let owner_transition = self.commit_child_document_owner(
@@ -287,6 +292,7 @@ impl PageScriptHost {
             is_xml_document,
             snapshot.content_type.as_deref(),
             snapshot.content.image(),
+            body,
         );
         Some(ChildDocumentInstallResult {
             initial_classic_ready_work: parser_start.initial_classic_ready_work,

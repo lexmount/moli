@@ -600,6 +600,10 @@ impl ChildBrowsingContextEntry {
         self.cached_snapshot.as_ref()
     }
 
+    pub(super) fn cached_snapshot_mut(&mut self) -> Option<&mut ChildBrowsingContextSnapshot> {
+        self.cached_snapshot.as_mut()
+    }
+
     pub(super) fn has_cached_snapshot(&self) -> bool {
         self.cached_snapshot.is_some()
     }

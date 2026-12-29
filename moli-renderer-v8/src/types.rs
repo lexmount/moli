@@ -2323,8 +2323,24 @@ impl ChildModulepreloadFetchCompletion {
     }
 }
 
+/// Transfer only bytes and the inherited fallback across the resource task
+/// boundary. The HTML encoding prescanner belongs to the parser thread.
+#[derive(Debug)]
+pub(super) struct ChildDocumentBodyStream {
+    pub(super) body: crate::network::ResourceInterceptionBody,
+    pub(super) prefix: Vec<u8>,
+    pub(super) fallback: Option<String>,
+}
+
+impl Drop for ChildDocumentBodyStream {
+    fn drop(&mut self) {
+        self.body.cancel_unfinished();
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct LoadedChildDocument {
+    pub(super) body_stream: Option<Box<ChildDocumentBodyStream>>,
     pub(super) response_status: Option<u16>,
     pub(super) cross_origin_redirect: bool,
     pub(super) response_links: crate::response_links::DocumentResponseLinks,
@@ -2366,6 +2382,7 @@ impl ChildDocumentLoadOutcome {
         >,
     ) -> Self {
         Self::BlockedResponse(Box::new(LoadedChildDocument {
+            body_stream: None,
             cross_origin_redirect: false,
             response_status: None,
             final_url,

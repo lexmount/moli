@@ -3213,6 +3213,7 @@ impl PageScriptHost {
             | LocalChildDocumentPreparation::Historical(snapshot) => {
                 let snapshot = *snapshot;
                 let loaded = LoadedChildDocument {
+                    body_stream: None,
                     cross_origin_redirect: false,
                     response_status: snapshot.response_status,
                     response_links: Default::default(),
@@ -3314,6 +3315,7 @@ impl PageScriptHost {
                     &head.final_url,
                 );
                 let loaded = LoadedChildDocument {
+                    body_stream: None,
                     cross_origin_redirect: !moli_url::same_origin(&target_url, &head.final_url)
                         || head.redirect_chain.iter().any(|redirect| {
                             !moli_url::same_origin(&redirect.from_url, &redirect.to_url)

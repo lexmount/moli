@@ -1483,21 +1483,25 @@ pub(crate) fn emit_child_document_navigation_network_background_events(
     timestamp: f64,
     network: &moli_core::page::ChildFrameDocumentNetworkSnapshot,
 ) {
+    use moli_page_types::ChildFrameDocumentNetworkPhase as Phase;
+
     let Ok(request_url) = Url::parse(&network.request_url) else {
         return;
     };
     let Ok(final_url) = Url::parse(&network.final_url) else {
         return;
     };
+    let is_head = matches!(network.phase, Phase::Complete | Phase::ResponseStarted);
     // A Fetch pause already published this navigation's initial request.
-    let (announced_by_fetch_pause, announced_redirects) = conn
-        .runtime_session_owner_slot_mut_for_owner(owner)
-        .map_or((false, 0), |runtime_slot| {
-            let announced = runtime_slot.request_was_announced_by_fetch_pause(request_id);
-            let redirects = runtime_slot.fetch_pause_announced_redirects(request_id);
-            runtime_slot.clear_fetch_pause_announced_request_id(request_id);
+    let (announced_by_fetch_pause, announced_redirects) =
+        if is_head && let Some(slot) = conn.runtime_session_owner_slot_mut_for_owner(owner) {
+            let announced = slot.request_was_announced_by_fetch_pause(request_id);
+            let redirects = slot.fetch_pause_announced_redirects(request_id);
+            slot.clear_fetch_pause_announced_request_id(request_id);
             (announced, redirects)
-        });
+        } else {
+            (false, 0)
+        };
     let session_ids = conn.network_event_session_ids_for_owner(owner);
     if session_ids.is_empty() {
         return;
@@ -1511,62 +1515,76 @@ pub(crate) fn emit_child_document_navigation_network_background_events(
         timestamp,
     };
     let mut output = MainDocumentProgressOutputTarget::background_events(out);
-    if !announced_by_fetch_pause {
-        output.emit_event(MainDocumentNavigationProgressEvent::RequestWillBeSent {
-            target: target.clone(),
-            url: request_url,
-            method: network.request_method.clone(),
-            request_body: network.request_body.clone(),
-            request_headers: network.request_headers.clone(),
-            load_metadata: network.request_load_metadata,
-            request_initiator_type: SubresourceRequestInitiatorType::Parser,
-            redirect_response: Box::new(None),
-            redirect_has_extra_info: false,
-            cookie_access_report: None,
-        });
-    }
-    let observations = DocumentNetworkObservations::Snapshot {
-        redirects: &network.redirect_chain,
-        final_response: network.network_response_extra_info.as_deref(),
-    };
-    for event in document_hop_progress_events(
-        target.clone(),
-        announced_redirects,
-        &network.request_headers,
-        None,
-        None,
-        &network.redirect_chain,
-        observations,
-        network.network_response_extra_info.is_some(),
-    ) {
-        output.emit_event(event);
-    }
-    let has_extra_info = network.network_response_extra_info.is_some();
-    output.emit_event(observations.response_event(
-        target.clone(),
-        network.redirect_chain.len(),
-        DocumentNetworkResponse {
-            final_url: &final_url,
-            mime_type: None,
-            status: network.status,
-            headers: &network.response_headers,
-            cookie_set_reports: &[],
-            from_cache: network.from_cache,
-            network_metadata: network.network_metadata.clone(),
-            encoded_data_length: 0,
-        },
-        has_extra_info,
-        has_extra_info,
-        has_extra_info,
-    ));
-    if !matches!(network.status, 204 | 205)
-        && moli_web_mime::response_headers_indicate_attachment_download(&network.response_headers)
-    {
+    if let Phase::BodyFailed(error_text) = &network.phase {
         output.emit_event(MainDocumentNavigationProgressEvent::LoadingFailed {
             target,
-            error_text: moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned(),
+            error_text: error_text.clone(),
         });
         return;
+    }
+    if is_head {
+        if !announced_by_fetch_pause {
+            output.emit_event(MainDocumentNavigationProgressEvent::RequestWillBeSent {
+                target: target.clone(),
+                url: request_url,
+                method: network.request_method.clone(),
+                request_body: network.request_body.clone(),
+                request_headers: network.request_headers.clone(),
+                load_metadata: network.request_load_metadata,
+                request_initiator_type: SubresourceRequestInitiatorType::Parser,
+                redirect_response: Box::new(None),
+                redirect_has_extra_info: false,
+                cookie_access_report: None,
+            });
+        }
+        let observations = DocumentNetworkObservations::Snapshot {
+            redirects: &network.redirect_chain,
+            final_response: network.network_response_extra_info.as_deref(),
+        };
+        for event in document_hop_progress_events(
+            target.clone(),
+            announced_redirects,
+            &network.request_headers,
+            None,
+            None,
+            &network.redirect_chain,
+            observations,
+            network.network_response_extra_info.is_some(),
+        ) {
+            output.emit_event(event);
+        }
+        let has_extra_info = network.network_response_extra_info.is_some();
+        output.emit_event(observations.response_event(
+            target.clone(),
+            network.redirect_chain.len(),
+            DocumentNetworkResponse {
+                final_url: &final_url,
+                mime_type: None,
+                status: network.status,
+                headers: &network.response_headers,
+                cookie_set_reports: &[],
+                from_cache: network.from_cache,
+                network_metadata: network.network_metadata.clone(),
+                encoded_data_length: 0,
+            },
+            has_extra_info,
+            has_extra_info,
+            has_extra_info,
+        ));
+        if !matches!(network.status, 204 | 205)
+            && moli_web_mime::response_headers_indicate_attachment_download(
+                &network.response_headers,
+            )
+        {
+            output.emit_event(MainDocumentNavigationProgressEvent::LoadingFailed {
+                target,
+                error_text: moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned(),
+            });
+            return;
+        }
+        if network.phase == Phase::ResponseStarted {
+            return;
+        }
     }
     record_child_document_response_body(
         conn,

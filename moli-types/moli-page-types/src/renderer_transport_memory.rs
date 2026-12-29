@@ -21,6 +21,10 @@ impl ChildFrameDocumentNetworkSnapshot {
                     .as_ref()
                     .map_or(0, |timing| std::mem::size_of_val(timing.as_ref())),
             )
+            .saturating_add(match &self.phase {
+                ChildFrameDocumentNetworkPhase::BodyFailed(error) => string_charge(error),
+                _ => 0,
+            })
             .saturating_add(headers_charge(&self.request_headers))
             .saturating_add(headers_charge(&self.response_headers))
             .saturating_add(self.network_metadata.retained_bytes())

@@ -12,6 +12,8 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 #[derive(Default)]
 pub(in crate::native_bridge::context_host) struct ChildDocumentParserStore {
     sessions: HashMap<FrameDocumentOwner, DocumentParserSession>,
+    pub(super) bodies:
+        HashMap<FrameDocumentOwner, Box<super::response_body::PendingChildDocumentBody>>,
     // A finite parser is owned by its driver while running. Expose only its
     // insertion capability for synchronous callbacks, until that step unwinds.
     active: Rc<RefCell<Vec<(FrameDocumentOwner, ParserInsertionHandle)>>>,

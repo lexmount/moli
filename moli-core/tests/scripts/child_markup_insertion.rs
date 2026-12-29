@@ -35,6 +35,91 @@ async fn evaluate_child_markup_probe(body: &str) -> Result<serde_json::Value> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn child_parser_runs_before_eof_and_decodes_a_split_character() -> Result<()> {
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::{TcpListener, TcpStream},
+    };
+
+    async fn request(listener: &TcpListener, path: &str) -> Result<TcpStream> {
+        let (stream, _) = listener.accept().await?;
+        let mut stream = BufReader::new(stream);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            anyhow::ensure!(stream.read_line(&mut headers).await? > 0);
+        }
+        anyhow::ensure!(headers.starts_with(&format!("GET {path} HTTP/")));
+        Ok(stream.into_inner())
+    }
+
+    const PREFIX: &[u8] =
+        b"<!doctype html><body><script>parent.postMessage('ready','*')</script><p>first\xf0\x9f";
+    const TAIL: &[u8] = b"\xa6\x8a-last</p>";
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        request(&listener, "/").await?.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<!doctype html><body>",
+        ).await?;
+        let mut child = request(&listener, "/child").await?;
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            PREFIX.len() + TAIL.len(),
+        );
+        child.write_all(head.as_bytes()).await?;
+        child.write_all(PREFIX).await?;
+        // Only the parent observing the first parsing task releases the tail.
+        request(&listener, "/seen")
+            .await?
+            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .await?;
+        child.write_all(TAIL).await?;
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let browser = Browser::new(AppConfig::default())?;
+    let mut page = browser.fetch(&format!("http://{address}/")).await?;
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        page.evaluate_runtime_expression_with_await_async(
+            r#"new Promise(resolve => {
+                const frame = document.createElement('iframe');
+                let first, node;
+                window.addEventListener('message', e => {
+                    if (e.source !== frame.contentWindow || e.data !== 'ready') return;
+                    const doc = frame.contentDocument;
+                    node = doc.querySelector('p').firstChild;
+                    first = [doc.readyState, node.data, performance.getEntriesByName(frame.src).length];
+                    fetch('/seen');
+                });
+                frame.onload = () => {
+                    const doc = frame.contentDocument;
+                    const timing = performance.getEntriesByName(frame.src)[0];
+                    resolve(JSON.stringify([first, doc.readyState, node.data,
+                        node === doc.querySelector('p').firstChild, timing?.decodedBodySize]));
+                };
+                frame.src = '/child';
+                document.body.appendChild(frame);
+            })"#,
+            true,
+        ),
+    ).await??;
+    server.await??;
+    let actual: serde_json::Value = serde_json::from_str(result["value"].as_str().unwrap())?;
+    assert_eq!(
+        actual,
+        serde_json::json!([
+            ["loading", "first", 0],
+            "complete",
+            "first🦊-last",
+            true,
+            PREFIX.len() + TAIL.len()
+        ])
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn child_parser_allows_posted_messages_between_buffered_html_segments() -> Result<()> {
     let result = evaluate_child_markup_probe(
         r#"

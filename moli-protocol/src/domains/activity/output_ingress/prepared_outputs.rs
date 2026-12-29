@@ -324,7 +324,7 @@ impl PreparedProtocolOutputs {
                         conn,
                         owner,
                         source_document,
-                        event,
+                        *event,
                     )
                     .append_to_child_frame_output_sink(&mut prepared);
             }

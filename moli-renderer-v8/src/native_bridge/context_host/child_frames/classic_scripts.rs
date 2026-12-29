@@ -1827,7 +1827,7 @@ impl PageScriptHost {
                 ?permit,
                 "dropping child parser script with a stale parser suspension permit"
             );
-            self.child_document_parsers.clear(owner);
+            self.clear_child_document_parser(owner);
             return FrameDocumentClassicPrepareApplication::dropped(
                 FrameDocumentClassicPrepareDropReason::StaleParserSuspension,
             );
@@ -2066,7 +2066,7 @@ impl PageScriptHost {
             .frame_owner_current_child_snapshot(child_handle)
             .and_then(|snapshot| snapshot.realm_id);
         if current_realm_id != Some(expected_realm_id) {
-            self.child_document_parsers.clear(owner);
+            self.clear_child_document_parser(owner);
             return FrameDocumentClassicParserResumeApplication::skipped(
                 FrameDocumentClassicParserResumeSkipReason::StaleRealm,
             );

@@ -1123,6 +1123,7 @@ pub(super) fn stale_loaded_completion(
         ChildDocumentLoadNetworkAttribution::new(frame_id.to_owned(), None, loader_id),
         Ok(ChildDocumentLoadOutcome::Loaded(Box::new(
             LoadedChildDocument {
+                body_stream: None,
                 cross_origin_redirect: false,
                 response_status: None,
                 response_links: Default::default(),
@@ -1132,6 +1133,7 @@ pub(super) fn stale_loaded_completion(
                 character_set: "UTF-8".to_owned(),
                 content: "<!doctype html>".to_owned().into(),
                 document_network: Some(crate::protocol_types::ChildFrameDocumentNetworkSnapshot {
+                    phase: Default::default(),
                     request_url: request_url.to_owned(),
                     request_method: "GET".to_owned(),
                     request_headers: Vec::new(),

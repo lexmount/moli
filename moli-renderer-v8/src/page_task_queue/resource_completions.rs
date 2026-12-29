@@ -1222,6 +1222,7 @@ mod tests {
             moli_dom::NodeId::new(7),
             Ok(ChildDocumentLoadOutcome::Loaded(Box::new(
                 LoadedChildDocument {
+                    body_stream: None,
                     cross_origin_redirect: false,
                     response_status: None,
                     response_links: Default::default(),
@@ -1250,6 +1251,7 @@ mod tests {
             ),
             Ok(PopupDocumentLoadOutcome::Loaded(Box::new(
                 NavigationMainResource::without_request_observation(LoadedChildDocument {
+                    body_stream: None,
                     cross_origin_redirect: false,
                     response_status: None,
                     response_links: Default::default(),

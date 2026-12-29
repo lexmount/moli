@@ -78,6 +78,7 @@ fn loaded_popup_completion(
         target,
         Ok(PopupDocumentLoadOutcome::Loaded(Box::new(
             NavigationMainResource::without_request_observation(LoadedChildDocument {
+                body_stream: None,
                 cross_origin_redirect: false,
                 response_status: None,
                 response_links: Default::default(),

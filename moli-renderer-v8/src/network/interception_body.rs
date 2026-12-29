@@ -1,6 +1,6 @@
 use std::{io, ops::Range, pin::Pin, sync::Arc};
 
-use futures_util::{Stream, StreamExt};
+use futures_util::{FutureExt, Stream, StreamExt};
 
 use anyhow::{Result, anyhow, ensure};
 use moli_fetch::{FetchCancelHandle, StreamingRawResponse};
@@ -374,6 +374,31 @@ impl ResourceInterceptionBody {
         }
     }
 
+    /// Consume an already available terminal without yielding the Page. An
+    /// empty open channel is not EOF. Only poll the transport after its last
+    /// published chunk and any captured read-ahead have both been delivered.
+    pub(crate) fn try_finish_at(&self, offset: usize) -> Option<Result<()>> {
+        let mut state = self.state.try_lock().ok()?;
+        if self.captured.try_lock()?.len() != offset {
+            return None;
+        }
+        match &*state {
+            BodyState::Complete => Some(Ok(())),
+            BodyState::Failed(error) => Some(Err(anyhow!(error.clone()))),
+            BodyState::Receiving {
+                transport: BodyTransport::Network(response),
+                pending,
+            } if pending.is_empty() && response.body_chunk_stream_is_exhausted() => {
+                // With the body exhausted only the cancellation-safe completion
+                // receiver can still be pending. Reuse the normal capture seal.
+                self.receive(&mut state, 0)
+                    .now_or_never()
+                    .map(|result| result.map(|chunk| debug_assert!(chunk.is_none())))
+            }
+            _ => None,
+        }
+    }
+
     /// Returns available bytes without waiting for EOF. Only a read beyond the
     /// currently captured prefix waits for the next body chunk or terminal.
     pub async fn read_chunk(&self, offset: usize, size: usize) -> Result<(Vec<u8>, bool)> {
@@ -655,6 +680,45 @@ mod tests {
             body.finish_capture(4).materialize_bytes().unwrap(),
             [0, 0xff, 0x80, b'x']
         );
+    }
+
+    #[tokio::test]
+    async fn ready_document_eof_requires_all_bytes_and_the_transport_result() {
+        for failed in [false, true] {
+            let (chunks, body_rx) = mpsc::channel(1);
+            let (complete, completion_rx) = oneshot::channel();
+            let response = StreamingRawResponse::new(
+                "https://capture.test/document".parse().unwrap(),
+                200,
+                Vec::new(),
+                None,
+                Vec::new(),
+                false,
+                Vec::new(),
+                body_rx,
+                FetchCancelHandle::new(),
+                completion_rx,
+            );
+            let body = ResourceInterceptionBody::new(response, None);
+            assert!(body.try_finish_at(0).is_none());
+            chunks.try_send(b"first".to_vec()).unwrap();
+            drop(chunks);
+            assert!(body.try_finish_at(0).is_none());
+            assert_eq!(body.read_chunk(0, 2).await.unwrap().0, b"fi");
+            assert!(body.try_finish_at(2).is_none());
+            assert_eq!(body.read_chunk(2, 3).await.unwrap().0, b"rst");
+            assert!(body.try_finish_at(5).is_none());
+            complete
+                .send(if failed {
+                    Err(anyhow!("broken body"))
+                } else {
+                    Ok(())
+                })
+                .unwrap();
+            assert!(body.try_finish_at(2).is_none());
+            assert_eq!(body.try_finish_at(5).unwrap().is_err(), failed);
+            assert_eq!(body.capture(5).await.is_err(), failed);
+        }
     }
 
     #[tokio::test]

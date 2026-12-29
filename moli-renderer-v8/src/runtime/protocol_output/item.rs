@@ -54,7 +54,7 @@ pub enum RendererOwnerAction {
     },
     ChildFrameDocumentNetwork {
         source_document: RendererDocumentLifecycleIdentity,
-        event: ChildFrameDocumentNetworkActivitySnapshot,
+        event: Box<ChildFrameDocumentNetworkActivitySnapshot>,
     },
     /// The new Document is installed, before its parser can attach child Frames.
     ChildFrameCommit {

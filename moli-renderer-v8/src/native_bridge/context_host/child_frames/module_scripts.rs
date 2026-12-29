@@ -134,7 +134,7 @@ impl PageScriptHost {
             .remove_document(document_owner);
         let _ = self.retire_child_document_script_ready_tasks_for_owner(owner);
         let _ = self.frame_parser_classic_scripts.remove(document_owner);
-        self.child_document_parsers.clear(document_owner);
+        self.clear_child_document_parser(document_owner);
         self.pending_child_modulepreload_work_awaiting_realm
             .retain(|task| task.child_handle() != handle || task.owner() != owner);
         self.discard_child_parser_preloads(handle, Some(owner));

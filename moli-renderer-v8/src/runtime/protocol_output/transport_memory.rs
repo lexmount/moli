@@ -277,16 +277,7 @@ fn owner_action_transport_charge_bytes(action: &RendererOwnerAction) -> usize {
         .map(string_charge)
         .sum(),
         RendererOwnerAction::ChildFrameDocumentNetwork { event, .. } => {
-            string_charge(&event.frame_id)
-                .saturating_add(
-                    event
-                        .parent_frame_id
-                        .as_deref()
-                        .map(string_charge)
-                        .unwrap_or(0),
-                )
-                .saturating_add(string_charge(&event.loader_id))
-                .saturating_add(child_frame_document_network_charge(&event.snapshot))
+            child_frame_document_network_charge(event)
         }
         RendererOwnerAction::ChildFrameCommit { event, .. }
         | RendererOwnerAction::ChildFrameLoad { event, .. } => [
@@ -304,10 +295,7 @@ fn owner_action_transport_charge_bytes(action: &RendererOwnerAction) -> usize {
             RendererOwnerAction::ChildFrameCommit {
                 document_network: Some(network),
                 ..
-            } => string_charge(&network.frame_id)
-                .saturating_add(network.parent_frame_id.as_deref().map_or(0, string_charge))
-                .saturating_add(string_charge(&network.loader_id))
-                .saturating_add(child_frame_document_network_charge(&network.snapshot)),
+            } => child_frame_document_network_charge(network),
             _ => 0,
         }),
         RendererOwnerAction::SameDocumentNavigation(event) => {
@@ -375,9 +363,13 @@ fn owner_action_transport_charge_bytes(action: &RendererOwnerAction) -> usize {
 use crate::protocol_types::transport_headers_charge_bytes as headers_charge;
 
 fn child_frame_document_network_charge(
-    snapshot: &crate::protocol_types::ChildFrameDocumentNetworkSnapshot,
+    event: &crate::protocol_types::ChildFrameDocumentNetworkActivitySnapshot,
 ) -> usize {
-    snapshot.renderer_transport_charge_bytes()
+    std::mem::size_of_val(event)
+        .saturating_add(string_charge(&event.frame_id))
+        .saturating_add(event.parent_frame_id.as_deref().map_or(0, string_charge))
+        .saturating_add(string_charge(&event.loader_id))
+        .saturating_add(event.snapshot.renderer_transport_charge_bytes())
 }
 
 fn runtime_inspector_message_transport_charge_bytes(
