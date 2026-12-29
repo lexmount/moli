@@ -55,31 +55,31 @@ struct BeforeUnloadEventTemplateAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::PopStateEvent, enumerable)]
 struct PopStateEventTemplateDeclaration {
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "state"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "state"))]
     state: (),
-    #[webapi(accessor_property = "hasUAVisualTransition", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "hasUAVisualTransition"))]
+    #[webapi(accessor_property = "hasUAVisualTransition", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "hasUAVisualTransition"))]
     has_ua_visual_transition: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::PageTransitionEvent, enumerable)]
 struct PageTransitionEventTemplateDeclaration {
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "persisted"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "persisted"))]
     persisted: (),
 }
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ContentVisibilityAutoStateChangeEvent, enumerable)]
 struct ContentVisibilityAutoStateChangeEventTemplateDeclaration {
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "skipped"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "skipped"))]
     skipped: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HashChangeEvent, enumerable)]
 struct HashChangeEventTemplateAccessorsDeclaration {
-    #[webapi(accessor_property = "oldURL", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "oldURL"))]
+    #[webapi(accessor_property = "oldURL", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "oldURL"))]
     old_url: (),
-    #[webapi(accessor_property = "newURL", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "newURL"))]
+    #[webapi(accessor_property = "newURL", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "newURL"))]
     new_url: (),
 }
 
@@ -93,82 +93,82 @@ struct CustomEventTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SecurityPolicyViolationEvent, enumerable)]
 struct SecurityPolicyViolationEventTemplateAccessorsDeclaration {
-    #[webapi(accessor_property = "documentURI", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "documentURI"))]
+    #[webapi(accessor_property = "documentURI", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "documentURI"))]
     document_uri: (),
 
-    #[webapi(accessor_property = "referrer", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "referrer"))]
+    #[webapi(accessor_property = "referrer", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "referrer"))]
     referrer: (),
 
-    #[webapi(accessor_property = "blockedURI", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "blockedURI"))]
+    #[webapi(accessor_property = "blockedURI", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "blockedURI"))]
     blocked_uri: (),
 
-    #[webapi(accessor_property = "effectiveDirective", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "effectiveDirective"))]
+    #[webapi(accessor_property = "effectiveDirective", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "effectiveDirective"))]
     effective_directive: (),
 
-    #[webapi(accessor_property = "violatedDirective", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "violatedDirective"))]
+    #[webapi(accessor_property = "violatedDirective", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "violatedDirective"))]
     violated_directive: (),
 
-    #[webapi(accessor_property = "originalPolicy", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "originalPolicy"))]
+    #[webapi(accessor_property = "originalPolicy", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "originalPolicy"))]
     original_policy: (),
 
-    #[webapi(accessor_property = "sourceFile", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "sourceFile"))]
+    #[webapi(accessor_property = "sourceFile", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "sourceFile"))]
     source_file: (),
 
-    #[webapi(accessor_property = "sample", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "sample"))]
+    #[webapi(accessor_property = "sample", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "sample"))]
     sample: (),
 
-    #[webapi(accessor_property = "disposition", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "disposition"))]
+    #[webapi(accessor_property = "disposition", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "disposition"))]
     disposition: (),
 
-    #[webapi(accessor_property = "statusCode", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "statusCode"))]
+    #[webapi(accessor_property = "statusCode", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "statusCode"))]
     status_code: (),
 
-    #[webapi(accessor_property = "lineNumber", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "lineNumber"))]
+    #[webapi(accessor_property = "lineNumber", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "lineNumber"))]
     line_number: (),
 
-    #[webapi(accessor_property = "columnNumber", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "columnNumber"))]
+    #[webapi(accessor_property = "columnNumber", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "columnNumber"))]
     column_number: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ErrorEvent, enumerable)]
 struct ErrorEventTemplateAccessorsDeclaration {
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "message"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "message"))]
     message: (),
 
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "filename"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "filename"))]
     filename: (),
 
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "lineno"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "lineno"))]
     lineno: (),
 
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "colno"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "colno"))]
     colno: (),
 
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "error"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "error"))]
     error: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CommandEvent, enumerable)]
 struct CommandEventTemplateAccessorsDeclaration {
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "source"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "source"))]
     source: (),
 
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "command"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "command"))]
     command: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ToggleEvent, enumerable)]
 struct ToggleEventTemplateAccessorsDeclaration {
-    #[webapi(accessor_property = "oldState", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "oldState"))]
+    #[webapi(accessor_property = "oldState", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "oldState"))]
     old_state: (),
 
-    #[webapi(accessor_property = "newState", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "newState"))]
+    #[webapi(accessor_property = "newState", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "newState"))]
     new_state: (),
 
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "source"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "source"))]
     source: (),
 }
 
@@ -177,7 +177,7 @@ struct ToggleEventTemplateAccessorsDeclaration {
 struct ClipboardEventTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "clipboardData",
-        getter = clipboard_event_clipboard_data_getter_function
+        resolved_getter = clipboard_event_clipboard_data_getter_function
     )]
     clipboard_data: (),
 }
@@ -185,19 +185,19 @@ struct ClipboardEventTemplateAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::InterestEvent, enumerable)]
 struct InterestEventTemplateDeclaration {
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "source"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "source"))]
     source: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ClipboardChangeEvent, enumerable)]
 struct ClipboardChangeEventTemplateAccessorsDeclaration {
-    #[webapi(accessor_property, getter = clipboard_change_event_types_getter_function)]
+    #[webapi(accessor_property, resolved_getter = clipboard_change_event_types_getter_function)]
     types: (),
 
     #[webapi(
         accessor_property = "changeId",
-        getter = clipboard_change_event_change_id_getter_function
+        resolved_getter = clipboard_change_event_change_id_getter_function
     )]
     change_id: (),
 }
@@ -246,15 +246,15 @@ pub fn template_declaration(interface: &str) -> Option<EventTemplateDeclaration>
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::MessageEvent, enumerable)]
 struct MessageEventTemplateMethodsDeclaration {
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "data"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "data"))]
     data: (),
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "origin"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "origin"))]
     origin: (),
-    #[webapi(accessor_property = "lastEventId", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "lastEventId"))]
+    #[webapi(accessor_property = "lastEventId", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "lastEventId"))]
     last_event_id: (),
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "source"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "source"))]
     source: (),
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "ports"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "ports"))]
     ports: (),
 
     #[webapi(method = "initMessageEvent", length = 1, callback = message_event_init_callback)]
@@ -264,15 +264,15 @@ struct MessageEventTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::StorageEvent, enumerable)]
 struct StorageEventTemplateMethodsDeclaration {
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "key"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "key"))]
     key: (),
-    #[webapi(accessor_property = "oldValue", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "oldValue"))]
+    #[webapi(accessor_property = "oldValue", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "oldValue"))]
     old_value: (),
-    #[webapi(accessor_property = "newValue", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "newValue"))]
+    #[webapi(accessor_property = "newValue", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "newValue"))]
     new_value: (),
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "url"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "url"))]
     url: (),
-    #[webapi(accessor_property = "storageArea", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "storageArea"))]
+    #[webapi(accessor_property = "storageArea", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "storageArea"))]
     storage_area: (),
 
     #[webapi(

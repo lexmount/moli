@@ -1,4 +1,4 @@
-use super::storage::{form_data_entries, form_data_is_object};
+use super::storage::form_data_entries;
 use super::*;
 use crate::blob;
 use crate::webidl::WebIdlError;
@@ -8,12 +8,12 @@ const FORM_DATA_MULTIPART_BOUNDARY_PREFIX: &str = "----MoliFormDataBoundary";
 
 pub(crate) fn form_data_request_body<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
 ) -> Result<Option<(Vec<u8>, String)>, WebIdlError> {
-    if !form_data_is_object(scope, object) {
+    if !instance.implements(scope, web_api_interfaces::FormData::DESCRIPTOR) {
         return Ok(None);
     }
-    let entries = form_data_entries(scope, object);
+    let entries = form_data_entries(scope, instance.target());
     Ok(Some(form_data_entries_multipart_body(
         scope,
         &entries,

@@ -1,5 +1,9 @@
 use super::*;
+use crate::native_bridge::named_access::{
+    LegacyNamedAccessKind, document_all_named_item_handles, html_element_name_attribute_is_exposed,
+};
 use indexmap::IndexSet;
+use std::rc::Rc;
 
 pub(in crate::native_bridge::collections) fn callback_arg_live_collection_kind(
     scope: &mut v8::PinScope<'_, '_>,
@@ -30,8 +34,8 @@ pub(in crate::native_bridge::collections) fn callback_arg_live_collection_kind(
 pub(in crate::native_bridge::collections) fn live_collection_descriptor_from_object(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
-) -> std::result::Result<(*mut PageScriptHost, LiveCollectionDescriptor), String> {
-    let runtime_ptr = runtime_ptr_from_object(scope, object)?;
+) -> std::result::Result<(*mut PageScriptHost, Rc<LiveCollectionDescriptor>), String> {
+    let runtime_ptr = wrapper_runtime_ptr(scope, object)?;
     let collection_id = object_collection_id(scope, object)?;
     let descriptor = unsafe { &mut *runtime_ptr }
         .native_bridge_mut()
@@ -41,43 +45,47 @@ pub(in crate::native_bridge::collections) fn live_collection_descriptor_from_obj
     Ok((runtime_ptr, descriptor))
 }
 
-pub(in crate::native_bridge::collections) fn static_handle_collection_id_from_object<'s>(
+pub(super) fn static_node_list_length<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    holder: v8::Local<'s, v8::Object>,
+) -> usize {
+    let length = builders::static_collection_length_from_internal_field(scope, holder)
+        .expect("static NodeList holds its original length");
+    v8::Local::<v8::Uint32>::try_from(length)
+        .expect("NodeList length is a u32")
+        .value() as usize
+}
+
+/// Copy one ID or clone the shared slice before any code can reenter JS.
+pub(super) fn read_static_node_list<'s, R>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
-) -> std::result::Result<(*mut PageScriptHost, u32), String> {
-    let runtime_ptr = runtime_ptr_from_object(scope, object)?;
-    let value = object
-        .get_internal_field(scope, STATIC_HANDLE_COLLECTION_ID_INTERNAL_FIELD)
-        .ok_or_else(|| "static handle collection missing id field".to_owned())?;
-    let value = v8::Local::<v8::Value>::try_from(value)
-        .map_err(|_| "static handle collection id field had invalid type".to_owned())?;
-    let number = value
-        .number_value(scope)
-        .ok_or_else(|| "static handle collection id was not numeric".to_owned())?;
-    if !number.is_finite() || number < 0.0 || number.fract() != 0.0 {
-        return Err("static handle collection id was invalid".to_owned());
-    }
-    let collection_id = number as u32;
-    Ok((runtime_ptr, collection_id))
+    inline: impl FnOnce(&[DomHandle]) -> R,
+    read: impl FnOnce(&std::sync::Arc<[DomHandle]>) -> R,
+) -> Option<(*mut PageScriptHost, R)> {
+    let payload = object.get_internal_field(scope, builders::STATIC_NODE_LIST_PAYLOAD_FIELD)?;
+    let id = v8::Local::<v8::Uint32>::try_from(payload).ok()?.value();
+    let runtime = wrapper_runtime_ptr(scope, object).ok()?;
+    let result = match static_node_list_length(scope, object) {
+        0 => inline(&[]),
+        1 => inline(&[DomHandle::new(id as usize)]),
+        _ => {
+            let store = unsafe { &mut *runtime }
+                .native_bridge_mut()
+                .static_handle_collection_store();
+            read(store.borrow().handles(id)?)
+        }
+    };
+    Some((runtime, result))
 }
 
-pub(in crate::native_bridge::collections) fn static_handle_collection_len(
-    runtime_ptr: *mut PageScriptHost,
-    collection_id: u32,
-) -> Option<usize> {
-    unsafe { &mut *runtime_ptr }
-        .native_bridge_mut()
-        .static_handle_collection_len(collection_id)
-}
-
-pub(in crate::native_bridge::collections) fn static_handle_collection_handle_at(
-    runtime_ptr: *mut PageScriptHost,
-    collection_id: u32,
+pub(super) fn static_node_list_item<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
     index: usize,
-) -> Option<DomHandle> {
-    unsafe { &mut *runtime_ptr }
-        .native_bridge_mut()
-        .static_handle_collection_handle_at(collection_id, index)
+) -> Option<(*mut PageScriptHost, Option<DomHandle>)> {
+    let item = |nodes: &[DomHandle]| nodes.get(index).copied();
+    read_static_node_list(scope, object, item, |nodes| item(nodes))
 }
 
 pub(in crate::native_bridge::collections) fn object_collection_id(
@@ -92,61 +100,110 @@ pub(in crate::native_bridge::collections) fn object_collection_id(
         .map_err(|_| "live collection descriptor field had invalid type".to_owned())
 }
 
-pub(in crate::native_bridge::collections) fn named_item_matches(
-    host: &PageScriptHost,
-    descriptor: &LiveCollectionDescriptor,
-    key: &str,
-) -> Vec<DomHandle> {
-    if !matches!(
+pub(super) fn live_collection_has_named_properties(descriptor: &LiveCollectionDescriptor) -> bool {
+    matches!(
         descriptor.collection_kind,
         CollectionKind::HtmlCollection
+            | CollectionKind::HtmlAllCollection
             | CollectionKind::FormControlsCollection
             | CollectionKind::OptionsCollection
-    ) {
-        return Vec::new();
-    }
+    )
+}
 
-    descriptor
-        .resolve(host)
-        .iter()
-        .copied()
-        .filter(|handle| {
-            host.dom_host()
-                .node(*handle)
-                .and_then(Node::as_element)
-                .is_some_and(|element| element.matches_named_item_key(key))
-        })
-        .collect()
+pub(super) fn matching_items<'a>(
+    host: &'a PageScriptHost,
+    descriptor: &'a LiveCollectionDescriptor,
+    key: &'a str,
+) -> impl Iterator<Item = DomHandle> + 'a {
+    descriptor.iter(host).filter(move |handle| {
+        #[cfg(test)]
+        NAMED_ITEM_INSPECTIONS.set(NAMED_ITEM_INSPECTIONS.get() + 1);
+        host.dom_host()
+            .node(*handle)
+            .and_then(Node::as_element)
+            .is_some_and(|element| element.matches_named_item_key(key))
+    })
+}
+
+pub(super) fn named_item_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    descriptor: &LiveCollectionDescriptor,
+    key: String,
+    interface: CollectionKind,
+) -> Option<v8::Local<'s, v8::Value>> {
+    // A borrowed HTMLCollection.namedItem always returns the first hit.
+    let single = if interface == CollectionKind::HtmlAllCollection {
+        let host = unsafe { &*runtime_ptr };
+        let handles = document_all_named_item_handles(host.dom_host(), descriptor.root, &key);
+        match handles.as_slice() {
+            [] => return None,
+            [only] => Some(*only),
+            _ => None,
+        }
+    } else {
+        let host = unsafe { &*runtime_ptr };
+        let mut matches = matching_items(host, descriptor, &key);
+        let first = matches.next()?;
+        if interface == CollectionKind::FormControlsCollection && matches.next().is_some() {
+            None
+        } else {
+            Some(first)
+        }
+    };
+    if let Some(handle) = single {
+        return wrapped_handle_value(scope, runtime_ptr, handle);
+    }
+    let (collection_kind, query_kind) = if interface == CollectionKind::HtmlAllCollection {
+        (
+            CollectionKind::HtmlCollection,
+            LiveCollectionQueryKind::DocumentAllNamedItems,
+        )
+    } else {
+        (
+            CollectionKind::RadioNodeList,
+            LiveCollectionQueryKind::FormControlsByName,
+        )
+    };
+    let group = LiveCollectionDescriptor {
+        collection_kind,
+        query_kind,
+        root: descriptor.root,
+        query: Some(key),
+        include_root: false,
+        tag_name_html_document: None,
+        resolution_cache: Default::default(),
+    };
+    Some(builders::new_live_collection_wrapper(scope, runtime_ptr, group).into())
 }
 
 pub(in crate::native_bridge::collections) fn named_item_property_names(
     host: &PageScriptHost,
     descriptor: &LiveCollectionDescriptor,
 ) -> Vec<String> {
-    if !matches!(
-        descriptor.collection_kind,
-        CollectionKind::HtmlCollection
-            | CollectionKind::FormControlsCollection
-            | CollectionKind::OptionsCollection
-    ) {
+    if !live_collection_has_named_properties(descriptor) {
         return Vec::new();
     }
 
     let mut names = IndexSet::new();
-    for handle in descriptor.resolve(host).iter().copied() {
+    for handle in descriptor.iter(host) {
         let Some(element) = host.dom_host().node(handle).and_then(Node::as_element) else {
             continue;
         };
+        let expose_name = element.namespace() == "http://www.w3.org/1999/xhtml"
+            && (descriptor.collection_kind != CollectionKind::HtmlAllCollection
+                || html_element_name_attribute_is_exposed(
+                    element.local_name(),
+                    LegacyNamedAccessKind::DocumentAll,
+                ));
         for value in [
             element.id(),
-            (element.namespace() == "http://www.w3.org/1999/xhtml")
-                .then(|| element.name_attribute())
-                .flatten(),
+            element.name_attribute().filter(|_| expose_name),
         ]
         .into_iter()
         .flatten()
         {
-            if value == "length" || is_array_index_property_name(value) {
+            if value.is_empty() || value == "length" || is_array_index_property_name(value) {
                 continue;
             }
             names.insert(value.to_owned());

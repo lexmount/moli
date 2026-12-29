@@ -22,6 +22,10 @@ pub(in crate::native_bridge) fn update_iframe_snapshot_navigation(
         return;
     }
 
+    if !runtime.child_browsing_context_is_live(handle) {
+        return;
+    }
+
     // Writing the same src still starts a navigation, including from the
     // child Window's or owner element's load callback.
     let navigation_target = iframe_navigation_target(runtime, handle);

@@ -26,6 +26,19 @@ use crate::util::v8str;
 
 pub(crate) type DocumentContentSecurityPolicyViolation = ContentSecurityPolicyUrlViolation;
 
+type SharedMetaPolicies = Arc<parking_lot::RwLock<Vec<ContentSecurityPolicy>>>;
+
+#[derive(Debug, Default)]
+pub(super) struct MetaCspProcessing {
+    scanned_generation: Option<u64>,
+    #[cfg(test)]
+    scans: usize,
+    processed: HashSet<DomHandle>,
+    // In-flight stylesheet fetches continue to observe new deliveries for
+    // this Document, including across document.open().
+    delivered: SharedMetaPolicies,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DocumentSubresourceCspKind {
     Image,
@@ -121,9 +134,12 @@ impl DocumentConnectPolicySnapshot {
         )
     }
 
-    pub(crate) fn from_policy_container(policy: &DocumentPolicyContainer) -> Self {
+    pub(crate) fn from_policy_container(
+        policy: &DocumentPolicyContainer,
+        meta: impl IntoIterator<Item = ContentSecurityPolicy>,
+    ) -> Self {
         let mut enforce_policies = policy.response_content_security_policies.clone();
-        enforce_policies.extend(policy.document_content_security_policies.iter().cloned());
+        enforce_policies.extend(meta);
         Self {
             enforce_policies,
             report_only_policies: policy
@@ -194,7 +210,6 @@ impl DocumentPolicyContainer {
                 crate::cross_origin_isolation::response_headers_enable_cross_origin_isolation(
                     final_url, headers,
                 ),
-            document_content_security_policies: response_content_security_policies.clone(),
             sandbox,
             response_content_security_policies,
             response_content_security_report_only_policies:
@@ -248,7 +263,6 @@ impl DocumentPolicyContainer {
     }
 
     pub(crate) fn clear_content_security_policy_for_bypass(&mut self) {
-        self.document_content_security_policies.clear();
         self.response_content_security_policies.clear();
         self.response_content_security_report_only_policies.clear();
         self.content_security_reporting_endpoints = Default::default();
@@ -264,49 +278,37 @@ impl DocumentPolicyContainer {
 }
 
 impl DocumentRuntime {
-    #[inline]
-    pub(super) fn apply_style_csp_mutation_followups<'s>(
+    /// A completed inert tree has no per-insertion runtime callbacks. Install
+    /// its meta policies before deciding on any style in the document.
+    pub(super) fn initialize_inert_document_style_policy(
         &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
         host_ptr: *mut PageScriptHost,
-        attribute_mutations: &[super::mutation_commands::InlineStyleAttributeCspMutation],
-        connected_roots: &[DomHandle],
-        stylesheet_owner_changes: &[crate::dom::native::DomStylesheetOwnerChange],
+        document: DomHandle,
+        roots: &[DomHandle],
     ) {
-        if attribute_mutations.is_empty()
-            && connected_roots.is_empty()
-            && stylesheet_owner_changes.is_empty()
-        {
-            return;
-        }
-        self.apply_nonempty_style_csp_mutation_followups(
-            scope,
-            host_ptr,
-            attribute_mutations,
-            connected_roots,
-            stylesheet_owner_changes,
-        );
+        self.document_meta_csp(document);
+        self.apply_style_csp_mutation_followups(host_ptr, std::iter::empty(), &[], roots, &[]);
     }
 
-    fn apply_nonempty_style_csp_mutation_followups<'s>(
+    /// Apply native style effects before resource admission or script.
+    /// A Window realm is needed only to deliver the queued violations.
+    pub(super) fn apply_style_csp_mutation_followups(
         &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
         host_ptr: *mut PageScriptHost,
-        attribute_mutations: &[super::mutation_commands::InlineStyleAttributeCspMutation],
+        attribute_targets: impl Iterator<Item = DomHandle>,
+        inserted_meta_elements: &[DomHandle],
         connected_roots: &[DomHandle],
         stylesheet_owner_changes: &[crate::dom::native::DomStylesheetOwnerChange],
     ) {
-        self.process_connected_meta_content_security_policies(connected_roots);
-        let mut checked_attributes = HashSet::new();
-        for mutation in attribute_mutations {
-            let target = mutation.target();
-            checked_attributes.insert(target);
-            self.apply_inline_style_attribute_csp_check(
-                scope,
-                host_ptr,
-                target,
-                mutation.new_value(),
-            );
+        // Install every meta before the first style decision, even when it
+        // follows that style in the inserted fragment.
+        for &handle in inserted_meta_elements {
+            if let Some(document) = self.dom_host.owner_document_handle(handle) {
+                self.process_meta_content_security_policy_handle(document, handle);
+            }
+        }
+        for target in attribute_targets {
+            self.admit_inline_style_attribute(host_ptr, target);
         }
 
         let mut stylesheet_owners = Vec::new();
@@ -344,46 +346,28 @@ impl DocumentRuntime {
                 stylesheet_owners.push(owner);
             }
         }
-        for &root in connected_roots {
-            let mut stack = vec![root];
-            while let Some(handle) = stack.pop() {
-                if self.dom_host.node(handle).is_some_and(Node::is_element) {
-                    if !checked_attributes.contains(&handle)
-                        && unsafe { &*host_ptr }.element_inline_style_csp_state(handle)
-                            == crate::style_engine::InlineStyleCspState::Unchecked
-                        && let Some(source) = self.dom_host.get_attribute(handle, "style")
-                    {
-                        checked_attributes.insert(handle);
-                        self.apply_inline_style_attribute_csp_check(
-                            scope,
-                            host_ptr,
-                            handle,
-                            Some(&source),
-                        );
-                    }
-                    if (self.dom_host.is_inline_style_sheet_owner(handle)
-                        || self.dom_host.is_html_element_named(handle, "link"))
-                        && !stylesheet_owners.contains(&handle)
-                    {
-                        stylesheet_owners.push(handle);
-                    }
-                }
-                if let Some(shadow_root) = self.dom_host.shadow_root_handle(handle) {
-                    stack.push(shadow_root);
-                }
-                let mut child = self.dom_host.first_child(handle);
-                while let Some(current) = child {
-                    stack.push(current);
-                    child = self.dom_host.next_sibling(current);
+
+        // Visit each root in insertion order, then its light children last to
+        // first, then its shadow tree (including newly reconciled SVG uses).
+        let mut roots = connected_roots.iter().copied();
+        let mut stack = Vec::new();
+        while let Some(handle) = stack.pop().or_else(|| roots.next()) {
+            if let Some(element) = self.dom_host.node(handle).and_then(Node::as_element) {
+                let is_sheet = element.is_inline_style_element() || element.is_html_element("link");
+                self.admit_inline_style_attribute(host_ptr, handle);
+                if is_sheet && !stylesheet_owners.contains(&handle) {
+                    stylesheet_owners.push(handle);
                 }
             }
+            stack.extend(self.dom_host.shadow_root_handle(handle));
+            stack.extend(self.dom_host.child_handles(handle));
         }
 
         for owner in stylesheet_owners {
             if self.dom_host.is_inline_style_sheet_owner(owner) {
-                self.apply_inline_style_element_csp_check(scope, host_ptr, owner);
+                self.apply_inline_style_element_csp_check(host_ptr, owner);
             } else {
-                self.apply_link_style_element_csp_check(scope, host_ptr, owner);
+                self.apply_link_style_element_csp_check(host_ptr, owner);
             }
         }
     }
@@ -408,47 +392,79 @@ impl DocumentRuntime {
             .is_blocked()
     }
 
-    fn apply_inline_style_attribute_csp_check<'s>(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        host_ptr: *mut PageScriptHost,
-        target: DomHandle,
-        source: Option<&str>,
-    ) {
-        let Some(source) = source else {
-            unsafe { &mut *host_ptr }.set_element_inline_style_csp_state(
-                target,
-                crate::style_engine::InlineStyleCspState::Unchecked,
-            );
+    fn admit_inline_style_attribute(&mut self, host_ptr: *mut PageScriptHost, target: DomHandle) {
+        let Some(attribute) = self
+            .dom_host
+            .dom()
+            .find_attribute(target, "style")
+            .filter(|attribute| attribute.style_needs_admission())
+        else {
             return;
         };
-        let (report_only_violations, enforced_violations) = self
-            .inline_source_csp_check(
+        let host = unsafe { &*host_ptr };
+        let Some(policy) = host.policy_for_node(target) else {
+            // An ownerless node can acquire a policy when it is connected.
+            return;
+        };
+        let (reported, enforced) = self
+            .inline_source_csp_check_for_document(
+                policy.document_handle,
+                &policy.document_url,
+                &policy.policy_container.response_content_security_policies,
+                &policy
+                    .policy_container
+                    .response_content_security_report_only_policies,
+                &policy.policy_container.content_security_reporting_endpoints,
                 ContentSecurityPolicyNonUrlKind::DocumentInlineStyleAttribute,
-                source,
+                attribute.value(),
             )
             .into_violations();
-        unsafe { &mut *host_ptr }.set_element_inline_style_csp_state(
-            target,
-            if !enforced_violations.is_empty() {
-                crate::style_engine::InlineStyleCspState::BlockedAttribute
-            } else {
-                crate::style_engine::InlineStyleCspState::AllowedAttribute
-            },
-        );
-        for violation in report_only_violations
-            .into_iter()
-            .chain(enforced_violations)
+        let dispatch_scope = policy.owner;
+        if self
+            .dom_host
+            .finish_inline_style_admission(target, enforced.is_empty())
+            && !enforced.is_empty()
         {
-            self.queue_content_security_policy_violation_event_for_element_best_effort(
-                scope, host_ptr, target, &violation,
+            unsafe { &mut *host_ptr }.note_element_inline_style_subtree_activity(target);
+        }
+        self.queue_style_violations(
+            host_ptr,
+            dispatch_scope,
+            target,
+            reported.into_iter().chain(enforced),
+        );
+    }
+
+    fn queue_style_violations(
+        &mut self,
+        host_ptr: *mut PageScriptHost,
+        owner: crate::native_bridge::OwnerDispatchScope,
+        target: DomHandle,
+        violations: impl Iterator<Item = DocumentContentSecurityPolicyViolation>,
+    ) {
+        let mut violations = violations.peekable();
+        if violations.peek().is_none() {
+            return;
+        }
+        let host = unsafe { &*host_ptr };
+        let Some((root, window)) = host
+            .current_main_document_task_owner()
+            .zip(host.current_window_document_task_target_for_dispatch_scope(owner))
+        else {
+            return;
+        };
+        for violation in violations {
+            self.enqueue_content_security_policy_violation_event_task(
+                crate::page_task_queue::ContentSecurityPolicyViolationEventTask::for_window(
+                    root, window, violation,
+                )
+                .with_element(target),
             );
         }
     }
 
-    pub(crate) fn apply_inline_style_element_csp_check<'s>(
+    fn apply_inline_style_element_csp_check(
         &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
         host_ptr: *mut PageScriptHost,
         owner: DomHandle,
     ) {
@@ -465,38 +481,43 @@ impl DocumentRuntime {
         let is_declarative_css_module =
             super::stylesheet_runtime::is_declarative_css_module_style_element(element);
         let host = unsafe { &*host_ptr };
-        let Some(policy_owner) = host.owner_dispatch_scope_for_node(owner) else {
+        let Some(policy) = host.policy_for_node(owner) else {
             return;
         };
-        let Some(style_check) = host.inline_style_element_csp_check_for_owner(
-            policy_owner,
-            &source,
-            ContentSecurityPolicyStyleElementRequest {
-                nonce: nonce.as_deref(),
-            },
-        ) else {
-            return;
-        };
-        let (style_report_only_violations, style_enforced_violations) =
-            style_check.into_violations();
+        let (style_report_only_violations, style_enforced_violations) = self
+            .inline_style_element_csp_check_for_document(
+                policy.document_handle,
+                &policy.document_url,
+                policy.policy_container,
+                &source,
+                ContentSecurityPolicyStyleElementRequest {
+                    nonce: nonce.as_deref(),
+                },
+            )
+            .into_violations();
         let (script_report_only_violations, script_enforced_violations) =
             if is_declarative_css_module {
                 // A declarative CSS module is not a script element and carries no
                 // creator-script trust to propagate through `strict-dynamic`.
                 // Use the parser-inserted request shape even when script created.
-                let Some(check) = host.inline_script_element_csp_check_for_owner(
-                    policy_owner,
+                self.inline_script_element_csp_check_for_document(
+                    policy.document_handle,
+                    &policy.document_url,
+                    &policy.policy_container.response_content_security_policies,
+                    &policy
+                        .policy_container
+                        .response_content_security_report_only_policies,
+                    &policy.policy_container.content_security_reporting_endpoints,
                     &source,
                     ContentSecurityPolicyScriptElementRequest::parser_inserted_with_nonce(
                         nonce.as_deref(),
                     ),
-                ) else {
-                    return;
-                };
-                check.into_violations()
+                )
+                .into_violations()
             } else {
                 (Vec::new(), Vec::new())
             };
+        let dispatch_scope = policy.owner;
         self.set_stylesheet_owner_csp_disposition(
             host_ptr,
             owner,
@@ -504,21 +525,20 @@ impl DocumentRuntime {
                 !style_enforced_violations.is_empty() || !script_enforced_violations.is_empty(),
             ),
         );
-        for violation in style_report_only_violations
-            .into_iter()
-            .chain(style_enforced_violations)
-            .chain(script_report_only_violations)
-            .chain(script_enforced_violations)
-        {
-            self.queue_content_security_policy_violation_event_for_element_best_effort(
-                scope, host_ptr, owner, &violation,
-            );
-        }
+        self.queue_style_violations(
+            host_ptr,
+            dispatch_scope,
+            owner,
+            style_report_only_violations
+                .into_iter()
+                .chain(style_enforced_violations)
+                .chain(script_report_only_violations)
+                .chain(script_enforced_violations),
+        );
     }
 
-    fn apply_link_style_element_csp_check<'s>(
+    fn apply_link_style_element_csp_check(
         &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
         host_ptr: *mut PageScriptHost,
         owner: DomHandle,
     ) {
@@ -550,27 +570,42 @@ impl DocumentRuntime {
             );
             return;
         };
+        let Some(policy) = unsafe { &*host_ptr }.policy_for_node(owner) else {
+            return;
+        };
+        // The child stylesheet fetcher admits the initial request and its
+        // redirects together, and owns the reports for that request.
+        if matches!(
+            policy.owner,
+            crate::native_bridge::OwnerDispatchScope::Child(_)
+        ) {
+            return;
+        }
         let (report_only_violation, enforced_violation) = self
-            .style_element_request_csp_check(
+            .style_element_request_csp_check_for_document(
+                policy.document_handle,
+                &policy.document_url,
+                policy.policy_container,
                 &request_url,
                 ContentSecurityPolicyStyleElementRequest {
                     nonce: nonce.as_deref(),
                 },
             )
             .into_violations();
+        let dispatch_scope = policy.owner;
         self.set_stylesheet_owner_csp_disposition(
             host_ptr,
             owner,
             super::StylesheetOwnerCspDisposition::from_blocked(enforced_violation.is_some()),
         );
-        for violation in [report_only_violation, enforced_violation]
-            .into_iter()
-            .flatten()
-        {
-            self.queue_content_security_policy_violation_event_for_element_best_effort(
-                scope, host_ptr, owner, &violation,
-            );
-        }
+        self.queue_style_violations(
+            host_ptr,
+            dispatch_scope,
+            owner,
+            [report_only_violation, enforced_violation]
+                .into_iter()
+                .flatten(),
+        );
     }
 
     pub(crate) fn document_policy_container(&self) -> &DocumentPolicyContainer {
@@ -604,12 +639,6 @@ impl DocumentRuntime {
         self.bypass_content_security_policy
     }
 
-    pub(crate) fn document_content_security_policies(&self) -> &[ContentSecurityPolicy] {
-        self.policy_container
-            .document_content_security_policies
-            .as_slice()
-    }
-
     #[cfg(test)]
     pub(crate) fn set_response_content_security_policies(&mut self, policies: &[String]) {
         self.policy_container.response_content_security_policies = policies
@@ -623,10 +652,6 @@ impl DocumentRuntime {
             DocumentSandboxPolicy::from_response_content_security_policies(
                 &self.policy_container.response_content_security_policies,
             );
-    }
-
-    pub(crate) fn response_content_security_policies(&self) -> &[ContentSecurityPolicy] {
-        &self.policy_container.response_content_security_policies
     }
 
     #[cfg(test)]
@@ -686,26 +711,12 @@ impl DocumentRuntime {
         self.policy_container.sandbox
     }
 
-    pub(crate) fn response_content_security_report_only_policies(
-        &self,
-    ) -> &[ContentSecurityPolicy] {
-        &self
-            .policy_container
-            .response_content_security_report_only_policies
-    }
-
     #[cfg(test)]
     pub(crate) fn set_content_security_reporting_endpoints(
         &mut self,
         endpoints: ContentSecurityPolicyReportingEndpoints,
     ) {
         self.policy_container.content_security_reporting_endpoints = endpoints;
-    }
-
-    pub(crate) fn content_security_reporting_endpoints(
-        &self,
-    ) -> &ContentSecurityPolicyReportingEndpoints {
-        &self.policy_container.content_security_reporting_endpoints
     }
 
     #[cfg(test)]
@@ -862,10 +873,7 @@ impl DocumentRuntime {
             &container.response_content_security_policies,
             &container.content_security_reporting_endpoints,
         );
-        if let Some(document) = document_handle {
-            self.meta_content_security_policies_for_document(document);
-        }
-        let meta_policies = self.delivered_meta_content_security_policies.clone();
+        let meta_policies = document_handle.map(|document| self.document_meta_csp(document));
         let reporting_endpoints = container.content_security_reporting_endpoints.clone();
         let report = document_response_content_security_policies(
             &container.response_content_security_report_only_policies,
@@ -879,10 +887,8 @@ impl DocumentRuntime {
         let policy_url = origin_url.unwrap_or_else(|| document_url.clone());
         crate::content_security_policy::StylesheetFetchCspContext::new(move || {
             let mut enforce = enforce.clone();
-            if let Some(document) = document_handle
-                && let Some(meta_policies) = meta_policies.read().get(&document)
-            {
-                enforce.extend(meta_policies.iter().cloned().map(|policy| {
+            if let Some(meta_policies) = &meta_policies {
+                enforce.extend(meta_policies.read().iter().cloned().map(|policy| {
                     DocumentContentSecurityPolicy {
                         policy,
                         report_uri_enabled: false,
@@ -969,51 +975,6 @@ impl DocumentRuntime {
         )
     }
 
-    pub(crate) fn service_worker_registration_csp_check_for_document(
-        &self,
-        document_handle: Option<DomHandle>,
-        document_url: &Url,
-        document_origin: Option<&Url>,
-        policy_container: &DocumentPolicyContainer,
-        script_url: &Url,
-    ) -> DocumentContentSecurityPolicyCheck {
-        if self.bypass_content_security_policy() {
-            return DocumentContentSecurityPolicyCheck {
-                report_only_violation: None,
-                enforced_violation: None,
-            };
-        }
-        let policies = self.document_content_security_policies_for_optional_document(
-            document_handle,
-            &policy_container.response_content_security_policies,
-            &policy_container.content_security_reporting_endpoints,
-        );
-        let kind = ContentSecurityPolicyResourceKind::WorkerConstructor;
-        let redirect = ContentSecurityPolicyRedirectStatus::NoRedirect;
-        let enforced_violation = document_url_policy_violation_from_document_policies(
-            policies,
-            document_url,
-            document_origin,
-            script_url,
-            kind,
-            redirect,
-            ContentSecurityPolicyDisposition::Enforce,
-        );
-        let report_only_violation = document_url_policy_violation(
-            &policy_container.response_content_security_report_only_policies,
-            &policy_container.content_security_reporting_endpoints,
-            document_url,
-            script_url,
-            kind,
-            redirect,
-            ContentSecurityPolicyDisposition::Report,
-        );
-        DocumentContentSecurityPolicyCheck {
-            report_only_violation,
-            enforced_violation,
-        }
-    }
-
     pub(crate) fn document_subresource_csp_check(
         &self,
         request_url: &Url,
@@ -1063,24 +1024,6 @@ impl DocumentRuntime {
             report_only_violation,
             enforced_violation,
         }
-    }
-
-    pub(crate) fn inline_source_csp_check(
-        &self,
-        kind: ContentSecurityPolicyNonUrlKind,
-        source: &str,
-    ) -> DocumentContentSecurityPolicyCheck<Vec<DocumentContentSecurityPolicyViolation>> {
-        self.inline_source_csp_check_for_document(
-            Some(self.document_handle()),
-            self.document_url(),
-            &self.policy_container.response_content_security_policies,
-            &self
-                .policy_container
-                .response_content_security_report_only_policies,
-            &self.policy_container.content_security_reporting_endpoints,
-            kind,
-            source,
-        )
     }
 
     pub(crate) fn inline_style_element_csp_check_for_document(
@@ -1133,11 +1076,27 @@ impl DocumentRuntime {
         request_url: &Url,
         request: ContentSecurityPolicyStyleElementRequest<'_>,
     ) -> DocumentContentSecurityPolicyCheck {
-        let document_url = self.document_url();
-        let enforced_policies = self.document_content_security_policies_for_optional_document(
+        self.style_element_request_csp_check_for_document(
             Some(self.document_handle()),
-            &self.policy_container.response_content_security_policies,
-            &self.policy_container.content_security_reporting_endpoints,
+            self.document_url(),
+            &self.policy_container,
+            request_url,
+            request,
+        )
+    }
+
+    fn style_element_request_csp_check_for_document(
+        &self,
+        document_handle: Option<DomHandle>,
+        document_url: &Url,
+        policy: &DocumentPolicyContainer,
+        request_url: &Url,
+        request: ContentSecurityPolicyStyleElementRequest<'_>,
+    ) -> DocumentContentSecurityPolicyCheck {
+        let enforced_policies = self.document_content_security_policies_for_optional_document(
+            document_handle,
+            &policy.response_content_security_policies,
+            &policy.content_security_reporting_endpoints,
         );
         let enforced_violation = document_style_element_url_policy_violation_from_document_policies(
             &enforced_policies,
@@ -1148,10 +1107,8 @@ impl DocumentRuntime {
             request,
         );
         let report_only_policies = document_response_content_security_policies(
-            &self
-                .policy_container
-                .response_content_security_report_only_policies,
-            &self.policy_container.content_security_reporting_endpoints,
+            &policy.response_content_security_report_only_policies,
+            &policy.content_security_reporting_endpoints,
         );
         let report_only_violation =
             document_style_element_url_policy_violation_from_document_policies(
@@ -1259,29 +1216,35 @@ impl DocumentRuntime {
         kind: ContentSecurityPolicyNonUrlKind,
         source: &str,
     ) -> DocumentContentSecurityPolicyCheck<Vec<DocumentContentSecurityPolicyViolation>> {
-        let enforced_policies = self.document_content_security_policies_for_optional_document(
-            document_handle,
-            response_policies,
-            response_reporting_endpoints,
-        );
-        let enforced_violation = document_inline_source_policy_violations_from_document_policies(
-            enforced_policies,
-            document_url,
-            kind,
-            source,
-            ContentSecurityPolicyDisposition::Enforce,
-        );
-        let report_only_policies = document_response_content_security_policies(
-            response_report_only_policies,
-            response_reporting_endpoints,
-        );
-        let report_only_violation = document_inline_source_policy_violations_from_document_policies(
-            report_only_policies,
-            document_url,
-            kind,
-            source,
-            ContentSecurityPolicyDisposition::Report,
-        );
+        // Borrow the committed headers and the already delivered meta policies.
+        // Only the source and its violations are specific to each attribute.
+        let meta = document_handle.map(|document| self.document_meta_csp(document));
+        let check = |policy: &ContentSecurityPolicy, disposition| {
+            content_security_policy_inline_source_violation_with_disposition_and_reporting_endpoints(
+                policy,
+                document_url,
+                kind,
+                source,
+                disposition,
+                response_reporting_endpoints,
+            )
+        };
+        let enforce = |policy: &ContentSecurityPolicy| {
+            check(policy, ContentSecurityPolicyDisposition::Enforce)
+        };
+        let mut enforced_violation: Vec<_> = response_policies.iter().filter_map(enforce).collect();
+        if let Some(meta) = meta {
+            enforced_violation.extend(meta.read().iter().filter_map(enforce).map(
+                |mut violation| {
+                    violation.report_uri_endpoints.clear();
+                    violation
+                },
+            ));
+        }
+        let report_only_violation = response_report_only_policies
+            .iter()
+            .filter_map(|policy| check(policy, ContentSecurityPolicyDisposition::Report))
+            .collect();
         DocumentContentSecurityPolicyCheck {
             report_only_violation,
             enforced_violation,
@@ -1499,46 +1462,6 @@ impl DocumentRuntime {
             document_url,
             request_url,
             ContentSecurityPolicyRedirectStatus::NoRedirect,
-            ContentSecurityPolicyDisposition::Report,
-        )
-    }
-
-    pub(crate) fn inline_script_csp_violation_for_document(
-        &self,
-        document_handle: Option<DomHandle>,
-        document_url: &Url,
-        response_policies: &[ContentSecurityPolicy],
-        response_reporting_endpoints: &ContentSecurityPolicyReportingEndpoints,
-    ) -> Option<DocumentContentSecurityPolicyViolation> {
-        let policies = self.document_content_security_policies_for_optional_document(
-            document_handle,
-            response_policies,
-            response_reporting_endpoints,
-        );
-        document_non_url_policy_violation_from_document_policies(
-            policies,
-            document_url,
-            ContentSecurityPolicyNonUrlKind::DocumentInlineScript,
-            None,
-            ContentSecurityPolicyDisposition::Enforce,
-        )
-    }
-
-    pub(crate) fn inline_script_csp_report_only_violation_for_document(
-        &self,
-        document_url: &Url,
-        response_report_only_policies: &[ContentSecurityPolicy],
-        response_reporting_endpoints: &ContentSecurityPolicyReportingEndpoints,
-    ) -> Option<DocumentContentSecurityPolicyViolation> {
-        let policies = document_response_content_security_policies(
-            response_report_only_policies,
-            response_reporting_endpoints,
-        );
-        document_non_url_policy_violation_from_document_policies(
-            policies,
-            document_url,
-            ContentSecurityPolicyNonUrlKind::DocumentInlineScript,
-            None,
             ContentSecurityPolicyDisposition::Report,
         )
     }
@@ -1819,53 +1742,25 @@ impl DocumentRuntime {
         let document_owner = host
             .current_main_document_task_owner()
             .ok_or_else(|| anyhow::anyhow!("main CSP violation document owner is unavailable"))?;
-        if send_report
-            && let Some(element) = target
-            && let Some(owner) = host.owner_dispatch_scope_for_node(element)
-            && !matches!(owner, crate::native_bridge::OwnerDispatchScope::Top)
-        {
-            let window_target = host
-                .current_window_document_task_target_for_dispatch_scope(owner)
-                .ok_or_else(|| {
-                    anyhow::anyhow!("element CSP violation document owner is unavailable")
-                })?;
-            // Parser admission cannot run author code. Reuse the queued exact
-            // Window target so a retired child cannot receive this event later.
-            self.enqueue_content_security_policy_violation_event_task(
-                crate::page_task_queue::ContentSecurityPolicyViolationEventTask::for_window(
-                    document_owner,
-                    window_target,
-                    violation.clone(),
-                ),
-            );
-            return Ok(());
-        }
         self.record_content_security_policy_inspector_issue(target, violation);
         if send_report {
-            let fields = ContentSecurityPolicyViolationEventFields::from(violation);
             crate::network_host::send_content_security_policy_reports_for_window(
                 scope,
                 host,
-                document_owner,
-                None,
-                &fields,
-                &violation.report_uri_endpoints,
-                &violation.report_to_endpoints,
+                crate::native_bridge::WindowDocumentTaskTarget::new(
+                    crate::native_bridge::WindowDocumentOwner::Frame(document_owner),
+                    crate::native_bridge::OwnerDispatchScope::Top,
+                ),
+                violation,
             );
         }
-        let event_task = match target {
-            Some(target) => {
-                crate::page_task_queue::ContentSecurityPolicyViolationEventTask::for_element(
-                    document_owner,
-                    target,
-                    violation.clone(),
-                )
-            }
-            None => crate::page_task_queue::ContentSecurityPolicyViolationEventTask::new(
-                document_owner,
-                violation.clone(),
-            ),
-        };
+        let mut event_task = crate::page_task_queue::ContentSecurityPolicyViolationEventTask::new(
+            document_owner,
+            violation.clone(),
+        );
+        if let Some(element) = target {
+            event_task = event_task.with_element(element);
+        }
         self.enqueue_content_security_policy_violation_event_task(event_task);
         Ok(())
     }
@@ -1888,19 +1783,16 @@ impl DocumentRuntime {
         }
     }
 
-    pub(crate) fn dispatch_content_security_policy_violation_event_page_task<'s>(
+    pub(crate) fn dispatch_csp_violation_in_document<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         host_ptr: *mut PageScriptHost,
-        task: &crate::page_task_queue::ContentSecurityPolicyViolationEventTask,
+        document: DomHandle,
+        element: Option<DomHandle>,
+        violation: &DocumentContentSecurityPolicyViolation,
     ) -> anyhow::Result<()> {
-        if unsafe { &*host_ptr }.current_main_document_task_owner() != Some(task.owner()) {
-            return Ok(());
-        }
-        let violation = task.violation();
-        let document = self.document_handle();
         // The element can leave the violation's document while the event is queued.
-        let target = task.target().filter(|&target| {
+        let target = element.filter(|&target| {
             self.dom_host.owner_document_handle(target) == Some(document)
                 && self.dom_host.is_connected_to_document(target)
         });
@@ -1937,8 +1829,10 @@ impl DocumentRuntime {
         );
         if let Some(handle) = document_handle {
             policies.extend(
-                self.meta_content_security_policies_for_document(handle)
-                    .into_iter()
+                self.document_meta_csp(handle)
+                    .read()
+                    .iter()
+                    .cloned()
                     .map(|policy| DocumentContentSecurityPolicy {
                         policy,
                         report_uri_enabled: false,
@@ -1953,42 +1847,26 @@ impl DocumentRuntime {
         &self,
         document_handle: DomHandle,
     ) -> Vec<ContentSecurityPolicy> {
-        let candidates = self
-            .dom_host
-            .html_elements_by_local_name_in_document_tree_order(document_handle, "meta")
-            .into_iter();
-        for handle in candidates {
-            self.process_meta_content_security_policy_handle(document_handle, handle);
-        }
-        self.delivered_meta_content_security_policies
-            .read()
-            .get(&document_handle)
-            .cloned()
-            .unwrap_or_default()
+        self.document_meta_csp(document_handle).read().clone()
+    }
+
+    fn document_meta_csp(&self, document: DomHandle) -> SharedMetaPolicies {
+        let mut states = self.meta_csp_processing.borrow_mut();
+        let state = states.entry(document).or_default();
+        state.scan_if_needed(
+            &self.dom_host,
+            document,
+            self.bypass_content_security_policy,
+        );
+        state.delivered.clone()
     }
 
     pub(crate) fn reset_meta_content_security_policy_processing_for_document(
         &self,
         document: DomHandle,
     ) {
-        // Opening a new input stream retains this Document's installed policies
-        // and the shared policy source used by its existing local workers.
-        self.processed_meta_content_security_policy_handles
-            .borrow_mut()
-            .retain(|(owner, _)| *owner != document);
-    }
-
-    pub(crate) fn process_connected_meta_content_security_policies(&self, roots: &[DomHandle]) {
-        for &root in roots {
-            let mut stack = vec![root];
-            while let Some(handle) = stack.pop() {
-                if self.dom_host.is_html_element_named(handle, "meta")
-                    && let Some(document) = self.dom_host.owner_document_handle(handle)
-                {
-                    self.process_meta_content_security_policy_handle(document, handle);
-                }
-                stack.extend(self.dom_host.child_handles(handle));
-            }
+        if let Some(state) = self.meta_csp_processing.borrow_mut().get_mut(&document) {
+            state.reset();
         }
     }
 
@@ -1996,55 +1874,79 @@ impl DocumentRuntime {
         self.process_meta_content_security_policy_handle(self.document_handle(), handle);
     }
 
-    fn process_meta_content_security_policy_handle(
-        &self,
-        document_handle: DomHandle,
-        handle: DomHandle,
-    ) {
-        if self.dom_host.owner_document_handle(handle) != Some(document_handle)
-            || self
-                .processed_meta_content_security_policy_handles
-                .borrow()
-                .contains(&(document_handle, handle))
-        {
-            return;
-        }
-        let policy = {
-            let Some(element) = self
-                .dom_host
-                .node(handle)
-                .and_then(|node| node.as_element())
-            else {
-                return;
-            };
-            if element.namespace() != "http://www.w3.org/1999/xhtml"
-                || !element.local_name().eq_ignore_ascii_case("meta")
-                || !element
-                    .attribute("http-equiv")
-                    .is_some_and(|value| value.eq_ignore_ascii_case("content-security-policy"))
-            {
-                return;
-            }
-            element
-                .attribute("content")
-                .map(str::trim_ascii)
-                .filter(|content| !content.is_empty())
-                .map(str::to_owned)
-        };
-        if !self
-            .processed_meta_content_security_policy_handles
+    fn process_meta_content_security_policy_handle(&self, document: DomHandle, handle: DomHandle) {
+        self.meta_csp_processing
             .borrow_mut()
-            .insert((document_handle, handle))
-            || self.bypass_content_security_policy
-        {
+            .entry(document)
+            .or_default()
+            .deliver(
+                &self.dom_host,
+                document,
+                handle,
+                self.bypass_content_security_policy,
+            );
+    }
+}
+
+impl MetaCspProcessing {
+    fn reset(&mut self) {
+        // document.open() keeps the installed policies and their shared source.
+        self.processed.clear();
+        self.scanned_generation = None;
+    }
+
+    // Parser and insertion delivery may precede this lookup. Only a full
+    // tree-order lookup also covers prebuilt DOMs and later http-equiv edits.
+    fn scan_if_needed(&mut self, dom: &DomHost, document: DomHandle, bypass: bool) {
+        let Some(node) = dom.node(document).and_then(Node::as_document) else {
+            return;
+        };
+        let generation = node.meta_csp_generation();
+        if self.scanned_generation == Some(generation) {
             return;
         }
-        if let Some(policy) = policy {
-            self.delivered_meta_content_security_policies
+        for handle in dom.html_elements_by_local_name_in_document_tree_order(document, "meta") {
+            self.deliver(dom, document, handle, bypass);
+        }
+        self.scanned_generation = Some(generation);
+        #[cfg(test)]
+        {
+            self.scans += 1;
+        }
+    }
+
+    fn deliver(&mut self, dom: &DomHost, document: DomHandle, handle: DomHandle, bypass: bool) {
+        let Some(node) = dom.node(handle) else {
+            return;
+        };
+        let Some(element) = node.as_element() else {
+            return;
+        };
+        if node.owner_document() != Some(document) || !element.is_meta_csp_candidate() {
+            return;
+        }
+        // A detached head also has an owner document. Wait until it enters
+        // that document's tree before consuming the meta's delivery.
+        let head_root =
+            std::iter::successors(node.parent_node(), |&parent| dom.parent_node(parent))
+                .find(|&parent| dom.is_html_element_named(parent, "head"))
+                .and_then(|head| dom.root_node_handle(head));
+        if head_root != Some(document) {
+            return;
+        }
+
+        // A bypassed or empty policy still consumes this element's delivery.
+        if !self.processed.insert(handle) || bypass {
+            return;
+        }
+        if let Some(policy) = element
+            .attribute("content")
+            .map(str::trim_ascii)
+            .filter(|content| !content.is_empty())
+        {
+            self.delivered
                 .write()
-                .entry(document_handle)
-                .or_default()
-                .push(ContentSecurityPolicy::from_meta(policy));
+                .push(ContentSecurityPolicy::from_meta(policy.to_owned()));
         }
     }
 }
@@ -2337,27 +2239,6 @@ fn document_non_url_policy_violation_from_document_policies(
     })
 }
 
-fn document_inline_source_policy_violations_from_document_policies(
-    policies: Vec<DocumentContentSecurityPolicy>,
-    document_url: &Url,
-    kind: ContentSecurityPolicyNonUrlKind,
-    source: &str,
-    disposition: ContentSecurityPolicyDisposition,
-) -> Vec<DocumentContentSecurityPolicyViolation> {
-    policies.into_iter().filter_map(|policy| {
-        let mut violation = content_security_policy_inline_source_violation_with_disposition_and_reporting_endpoints(
-            &policy.policy,
-            document_url,
-            kind,
-            source,
-            disposition,
-            &policy.reporting_endpoints,
-        )?;
-        apply_document_policy_reporting_flags(&mut violation, &policy);
-        Some(violation)
-    }).collect()
-}
-
 fn document_inline_script_element_policy_violations_from_document_policies(
     policies: Vec<DocumentContentSecurityPolicy>,
     document_url: &Url,
@@ -2487,7 +2368,7 @@ pub(crate) fn document_content_security_policy_error_message(
     )
 }
 
-pub(crate) fn create_content_security_policy_violation_event<'s>(
+fn create_content_security_policy_violation_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     current_target: v8::Local<'s, v8::Value>,
     target: v8::Local<'s, v8::Value>,
@@ -2693,6 +2574,109 @@ mod tests {
     }
 
     #[test]
+    fn inline_style_checks_scan_meta_once_per_document_generation() {
+        let mut runtime =
+            runtime_for_html(r#"<!doctype html><meta content="style-src-attr 'none'"><body>"#);
+        let document = runtime.document_handle();
+        let meta = runtime
+            .dom_host()
+            .html_elements_by_local_name_in_document_tree_order(document, "meta")[0];
+        let check = |runtime: &DocumentRuntime| {
+            runtime
+                .inline_source_csp_check_for_document(
+                    Some(document),
+                    runtime.document_url(),
+                    &[],
+                    &[],
+                    &ContentSecurityPolicyReportingEndpoints::default(),
+                    ContentSecurityPolicyNonUrlKind::DocumentInlineStyleAttribute,
+                    "color:red",
+                )
+                .into_violations()
+                .1
+        };
+        let scans =
+            |runtime: &DocumentRuntime| runtime.meta_csp_processing.borrow()[&document].scans;
+
+        let body = runtime.dom_host().document_body_handle().unwrap();
+        for _ in 0..64 {
+            let host = runtime.dom_host_mut();
+            let element = host.create_element("div");
+            assert!(host.set_attribute(element, "style", "color:red"));
+            assert!(host.append_child(body, element));
+            assert!(check(&runtime).is_empty());
+        }
+        assert_eq!(scans(&runtime), 1);
+
+        let host = runtime.dom_host_mut();
+        let description = host.create_element("meta");
+        assert!(host.append_child(body, description));
+        assert!(host.set_attribute(description, "http-equiv", "refresh"));
+        assert!(host.set_attribute(description, "content", "10"));
+        assert!(check(&runtime).is_empty());
+        assert_eq!(scans(&runtime), 1);
+
+        // An existing meta can become a candidate without being reinserted.
+        assert!(runtime.dom_host_mut().set_attribute_ns(
+            meta,
+            None,
+            None,
+            "http-equiv",
+            "Content-Security-Policy"
+        ));
+        assert_eq!(check(&runtime)[0].original_policy, "style-src-attr 'none'");
+        assert_eq!(check(&runtime).len(), 1);
+        assert_eq!(scans(&runtime), 2);
+
+        let host = runtime.dom_host_mut();
+        let other = host.create_detached_html_document();
+        let next = host.create_element("meta");
+        assert!(host.set_attribute(next, "http-equiv", "Content-Security-Policy"));
+        assert!(host.set_attribute(next, "content", "style-src 'self'"));
+        let other_head = host.create_element("head");
+        assert!(host.append_child(other, other_head));
+        assert!(host.append_child(other_head, next));
+        assert_eq!(
+            runtime
+                .meta_content_security_policies_for_document(other)
+                .len(),
+            1
+        );
+        assert_eq!(check(&runtime).len(), 1);
+        assert_eq!(scans(&runtime), 2);
+
+        let head = runtime.dom_host().document_head_handle().unwrap();
+        assert!(runtime.dom_host_mut().append_child(head, next));
+        let violations = check(&runtime);
+        assert_eq!(violations.len(), 2);
+        assert_eq!(violations[1].original_policy, "style-src 'self'");
+        assert_eq!(scans(&runtime), 3);
+    }
+
+    #[test]
+    fn empty_meta_csp_consumes_delivery_but_unread_meta_uses_latest_content() {
+        let mut runtime =
+            runtime_for_html("<!doctype html><meta http-equiv=Content-Security-Policy><meta>");
+        let document = runtime.document_handle();
+        let metas = runtime
+            .dom_host()
+            .html_elements_by_local_name_in_document_tree_order(document, "meta");
+        let policies = |runtime: &DocumentRuntime| {
+            runtime.meta_content_security_policies_for_document(document)
+        };
+        assert!(policies(&runtime).is_empty());
+
+        let host = runtime.dom_host_mut();
+        assert!(host.set_attribute(metas[0], "content", "style-src 'none'"));
+        assert!(host.set_attribute(metas[1], "http-equiv", "Content-Security-Policy"));
+        assert!(host.set_attribute(metas[1], "content", "style-src 'self'"));
+        let delivered = policies(&runtime);
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].as_str(), "style-src 'self'");
+        assert_eq!(runtime.meta_csp_processing.borrow()[&document].scans, 2);
+    }
+
+    #[test]
     fn delivered_meta_csp_policy_ignores_later_content_attribute_changes() {
         let mut runtime = runtime_for_html(
             r#"<!doctype html>
@@ -2752,11 +2736,19 @@ mod tests {
             "content",
             "require-trusted-types-for 'script'"
         ));
+        let child_head = runtime.dom_host_mut().create_element("head");
+        assert_eq!(
+            runtime
+                .dom_host_mut()
+                .adopt_node(child_document, child_head),
+            Some(child_head)
+        );
         assert!(
             runtime
                 .dom_host_mut()
-                .append_child(child_document, child_meta)
+                .append_child(child_document, child_head)
         );
+        assert!(runtime.dom_host_mut().append_child(child_head, child_meta));
         let reporting_endpoints = ContentSecurityPolicyReportingEndpoints::default();
 
         assert!(
@@ -2802,6 +2794,31 @@ mod tests {
     }
 
     #[test]
+    fn a_meta_csp_applies_only_inside_a_head() {
+        let mut runtime = runtime_for_html(
+            r#"<!doctype html><title>page</title><body>
+            <div><meta http-equiv="Content-Security-Policy" content="img-src 'none'"></div>"#,
+        );
+        let document = runtime.document_handle();
+        let count = |runtime: &DocumentRuntime| {
+            runtime
+                .meta_content_security_policies_for_document(document)
+                .len()
+        };
+        assert_eq!(count(&runtime), 0);
+
+        // Chromium processes it when it gets into a head later.
+        let find = |runtime: &DocumentRuntime, name| {
+            runtime
+                .dom_host()
+                .html_elements_by_local_name_in_document_tree_order(document, name)[0]
+        };
+        let (head, meta) = (find(&runtime, "head"), find(&runtime, "meta"));
+        assert!(runtime.dom_host_mut().append_child(head, meta));
+        assert_eq!(count(&runtime), 1);
+    }
+
+    #[test]
     fn child_image_meta_csp_uses_own_reporting_endpoints() {
         let mut runtime = runtime_for_html(
             r#"<!doctype html>
@@ -2827,11 +2844,19 @@ mod tests {
             "content",
             "img-src 'none'; report-to csp; report-uri /ignored-meta-report"
         ));
+        let child_head = runtime.dom_host_mut().create_element("head");
+        assert_eq!(
+            runtime
+                .dom_host_mut()
+                .adopt_node(child_document, child_head),
+            Some(child_head)
+        );
         assert!(
             runtime
                 .dom_host_mut()
-                .append_child(child_document, child_meta)
+                .append_child(child_document, child_head)
         );
+        assert!(runtime.dom_host_mut().append_child(child_head, child_meta));
 
         let child_url = Url::parse("https://child.example.test/page").unwrap();
         let request_url = child_url.join("image.png").unwrap();
@@ -3204,14 +3229,20 @@ mod tests {
         let mut runtime = runtime_with_response_csp("script-src 'none'; report-to csp");
         runtime.set_content_security_reporting_endpoints(reporting_endpoints());
 
-        let inline = runtime
-            .inline_script_csp_violation_for_document(
+        let (_, inline) = runtime
+            .inline_script_element_csp_check_for_document(
                 Some(runtime.document_handle()),
                 runtime.document_url(),
                 &["script-src 'none'; report-to csp".into()],
+                &[],
                 &reporting_endpoints(),
+                "run()",
+                ContentSecurityPolicyScriptElementRequest::default(),
             )
-            .expect("inline script should violate script-src none");
+            .into_violations();
+        let [inline] = inline.as_slice() else {
+            panic!("expected one inline script violation");
+        };
         let wasm = runtime
             .wasm_eval_csp_violation()
             .expect("wasm eval should violate script-src none");
@@ -3427,31 +3458,26 @@ mod tests {
     fn csp_response_header_blocks_child_inline_scripts_without_unsafe_inline() {
         let runtime = runtime_for_html("<!doctype html>");
         let document_url = Url::parse("https://example.test/popup.html").unwrap();
-        let blocking_policies = vec!["script-src 'self'".into()];
-        let allowing_policies = vec!["script-src 'unsafe-inline'".into()];
-        let reporting_endpoints = ContentSecurityPolicyReportingEndpoints::default();
-
-        let violation = runtime
-            .inline_script_csp_violation_for_document(
-                None,
-                &document_url,
-                &blocking_policies,
-                &reporting_endpoints,
-            )
-            .expect("child response CSP should block inline script without unsafe-inline");
-
-        assert_eq!(violation.effective_directive, "script-src-elem");
-        assert_eq!(violation.blocked_uri, "inline");
-        assert!(
+        let check = |policies: &[ContentSecurityPolicy]| {
             runtime
-                .inline_script_csp_violation_for_document(
+                .inline_script_element_csp_check_for_document(
                     None,
                     &document_url,
-                    &allowing_policies,
-                    &reporting_endpoints,
+                    policies,
+                    &[],
+                    &ContentSecurityPolicyReportingEndpoints::default(),
+                    "run()",
+                    ContentSecurityPolicyScriptElementRequest::default(),
                 )
-                .is_none()
-        );
+                .into_violations()
+                .1
+        };
+
+        let blocked = check(&["script-src 'self'".into()]);
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].effective_directive, "script-src-elem");
+        assert_eq!(blocked[0].blocked_uri, "inline");
+        assert!(check(&["script-src 'unsafe-inline'".into()]).is_empty());
     }
 
     #[test]
@@ -3493,6 +3519,35 @@ mod tests {
     }
 
     #[test]
+    fn connect_snapshot_includes_each_delivered_policy_once() {
+        let url = Url::parse("https://example.test/page").unwrap();
+        let header = (
+            "Content-Security-Policy".to_owned(),
+            b"connect-src 'self'".to_vec(),
+        );
+        let policy = DocumentPolicyContainer::from_navigation_response_headers(
+            &[header.clone(), header],
+            &url,
+        );
+        let snapshot = DocumentConnectPolicySnapshot::from_policy_container(
+            &policy,
+            ["connect-src 'none'".into()],
+        );
+        assert_eq!(
+            snapshot
+                .enforce_policies
+                .iter()
+                .map(|policy| policy.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "connect-src 'self'",
+                "connect-src 'self'",
+                "connect-src 'none'"
+            ],
+        );
+    }
+
+    #[test]
     fn navigation_response_headers_build_one_complete_document_policy_container() {
         let final_url = Url::parse("https://example.test/page").unwrap();
         let headers: Vec<(String, Vec<u8>)> = vec![
@@ -3522,10 +3577,6 @@ mod tests {
         let policy =
             DocumentPolicyContainer::from_navigation_response_headers(&headers, &final_url);
 
-        assert_eq!(
-            policy.document_content_security_policies,
-            policy.response_content_security_policies
-        );
         assert_eq!(
             policy
                 .response_content_security_policies

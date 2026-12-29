@@ -1,7 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    fs::{self, File},
+    fs::File,
     io,
     path::{Path, PathBuf},
     rc::Rc,
@@ -11,15 +11,14 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use moli_core::{
     download::{
-        DownloadBody, content_length_from_headers, download_request, filename_from_headers,
-        filename_from_url, sanitize_filename,
+        DownloadBody, DownloadName, content_length_from_headers, download_request,
+        filename_from_headers, filename_from_url, sanitize_filename,
     },
     network::{NavigationInterception, ResourceRequestClient},
     page::RendererPendingDownloadActivation,
 };
 use moli_fetch::FetchCancelHandle;
 use serde::{Deserialize, Serialize};
-use tempfile::TempPath;
 use tokio::{
     sync::{mpsc, watch},
     task::JoinHandle,
@@ -335,54 +334,35 @@ impl Downloads {
         body: DownloadBody,
         cancel: &FetchCancelHandle,
     ) -> Result<(PathBuf, u64)> {
-        let directory = self.directory.clone();
-        let temporary = tokio::task::spawn_blocking(move || {
-            fs::create_dir_all(&directory).context("Create the download folder")?;
-            tempfile::Builder::new()
-                .prefix(".molio-")
-                .suffix(".crdownload")
-                .tempfile_in(directory)
-                .context("Create the temporary download file")
-        })
-        .await??;
-        let (file, temp_path) = temporary.into_parts();
-        let mut writer = tokio::fs::File::from_std(file);
-        let transport_cancel = body.cancellation_handle();
         let received = Cell::new(0);
-        let result = {
-            let transfer = body.write_to(&mut writer, |bytes| received.set(bytes));
-            tokio::pin!(transfer);
-            let mut progress = tokio::time::interval(Duration::from_millis(125));
-            progress.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut reported = 0;
-            loop {
-                tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => break Err(anyhow::anyhow!("Download canceled")),
-                    result = &mut transfer => break result,
-                    _ = progress.tick() => {
-                        let bytes = received.get();
-                        if bytes != reported {
-                            self.update(id, |entry| entry.received = bytes);
-                            reported = bytes;
-                        }
+        let transfer = body.save_to(
+            &self.directory,
+            DownloadName::Suggested(name),
+            cancel,
+            |bytes| received.set(bytes),
+        );
+        tokio::pin!(transfer);
+        let mut progress = tokio::time::interval(Duration::from_millis(125));
+        progress.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut reported = 0;
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut transfer => {
+                    if result.is_err() {
+                        self.update(id, |entry| entry.received = received.get());
+                    }
+                    return result;
+                }
+                _ = progress.tick() => {
+                    let bytes = received.get();
+                    if bytes != reported {
+                        self.update(id, |entry| entry.received = bytes);
+                        reported = bytes;
                     }
                 }
             }
-        };
-        if result.is_err() {
-            transport_cancel.cancel();
-            use tokio::io::AsyncWriteExt as _;
-            let _ = writer.flush().await;
-            self.update(id, |entry| entry.received = received.get());
         }
-        let bytes = result?;
-        drop(writer);
-        ensure!(!cancel.is_cancelled(), "Download canceled");
-        let directory = self.directory.clone();
-        let path = tokio::task::spawn_blocking(move || persist_file(temp_path, &directory, &name))
-            .await??;
-        Ok((path, bytes))
     }
 
     fn update(&self, id: u64, change: impl FnOnce(&mut Download)) {
@@ -430,35 +410,6 @@ fn download_source(url: &Url) -> String {
         },
         origin => origin.to_owned(),
     }
-}
-
-fn persist_file(mut temp: TempPath, directory: &Path, name: &str) -> Result<PathBuf> {
-    let file = Path::new(name);
-    let stem = file
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or(name);
-    let extension = file
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(|ext| format!(".{ext}"))
-        .unwrap_or_default();
-    for number in 0.. {
-        let path = if number == 0 {
-            directory.join(name)
-        } else {
-            let suffix = format!(" ({number})");
-            let limit = 255usize.saturating_sub(suffix.len() + extension.len());
-            let stem = &stem[..stem.floor_char_boundary(limit)];
-            directory.join(format!("{stem}{suffix}{extension}"))
-        };
-        match temp.persist_noclobber(&path) {
-            Ok(()) => return Ok(path),
-            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => temp = error.path,
-            Err(error) => return Err(error.error).context("Save the finished download"),
-        }
-    }
-    unreachable!()
 }
 
 fn load_history(path: &Path) -> Vec<Download> {

@@ -3,6 +3,12 @@ use crate::interfaces as web_api_interfaces;
 use moli_file_api::{BlobLineEndings, normalize_blob_line_endings_with_native_ending};
 use moli_webidl as webidl;
 
+// Large ArrayBuffers can use anonymous mappings, but a snapshot in a Vec
+// goes through the process allocator. Stay below PartitionAlloc's direct-map
+// limit, where oversized allocations abort instead of returning an error.
+// This bounds a single buffer copy, not a Blob assembled from shared parts.
+const MAX_BUFFER_PART_BYTES: usize = 1 << 30;
+
 pub(crate) struct BlobParts<'s>(Vec<BlobPart<'s>>);
 
 enum BlobPart<'s> {
@@ -52,7 +58,16 @@ impl<'s> BlobParts<'s> {
                     })?;
                     bytes.push(data);
                 }
-                BlobPart::Buffer(source) => bytes.push(source.to_vec(scope).into()),
+                BlobPart::Buffer(source) => {
+                    // Later argument conversions may have detached this buffer.
+                    if source.byte_length() > MAX_BUFFER_PART_BYTES {
+                        moli_v8_util::throw_range_error(scope, "Blob buffer part is too large.");
+                        return Err(webidl::WebIdlError::pending_exception(
+                            webidl::Context::member("BlobPart", "value"),
+                        ));
+                    }
+                    bytes.push(source.to_vec(scope).into());
+                }
                 BlobPart::Text(text) => bytes.push(
                     normalize_blob_line_endings_with_native_ending(
                         &text,

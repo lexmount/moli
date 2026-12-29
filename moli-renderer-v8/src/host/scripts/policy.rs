@@ -96,8 +96,24 @@ impl ScriptEventPolicy {
         }
     }
 
-    pub(super) fn task_dispatch_policy(self, kind: ScriptEventKind) -> ScriptEventDispatchPolicy {
-        self.dispatch_policy(kind)
+    pub(super) fn dispatches(self, kind: ScriptEventKind) -> bool {
+        matches!(
+            self.dispatch_policy(kind),
+            ScriptEventDispatchPolicy::Dispatch
+        )
+    }
+}
+
+impl ScriptEventKind {
+    /// Prepared elements with no main-world wrapper still follow the same
+    /// inline/external event policy.
+    pub(crate) fn should_dispatch_for(self, script: &crate::planning::PreparedScript) -> bool {
+        ScriptEventPolicy::for_script(
+            script.kind,
+            script.source_kind,
+            ScriptHostEventSubject::unknown(),
+        )
+        .dispatches(self)
     }
 }
 

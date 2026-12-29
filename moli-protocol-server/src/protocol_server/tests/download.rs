@@ -734,34 +734,43 @@ async fn websocket_cdp_page_download_events_do_not_require_browser_events_enable
 
 #[tokio::test]
 async fn websocket_cdp_plain_anchor_attachment_download_keeps_document() {
-    check_plain_anchor_attachment_download_keeps_document(0, None, false).await;
+    check_plain_anchor_download_keeps_document(0, None, false, None).await;
+}
+
+#[tokio::test]
+async fn websocket_cdp_plain_anchor_binary_download_keeps_document() {
+    for mime in ["application/octet-stream", "application/pdf"] {
+        check_plain_anchor_download_keeps_document(0, None, false, Some(mime)).await;
+    }
 }
 
 #[tokio::test]
 async fn websocket_cdp_child_frame_attachment_download_keeps_document() {
     for depth in [1, 2] {
-        check_plain_anchor_attachment_download_keeps_document(depth, None, false).await;
+        check_plain_anchor_download_keeps_document(depth, None, false, None).await;
     }
 }
 
 #[tokio::test]
 async fn websocket_cdp_child_frame_download_begins_before_body_with_fetch_interception() {
     for stage in [None, Some("Request"), Some("Response")] {
-        check_plain_anchor_attachment_download_keeps_document(2, stage, true).await;
+        check_plain_anchor_download_keeps_document(2, stage, true, None).await;
     }
 }
 
-async fn check_plain_anchor_attachment_download_keeps_document(
+async fn check_plain_anchor_download_keeps_document(
     depth: usize,
     stage: Option<&str>,
     gated: bool,
+    inline_mime: Option<&'static str>,
 ) {
     let body_gate = gated.then(|| Arc::new(tokio::sync::Notify::new()));
-    let (fixture_addr, fixture_server, download_requests) = spawn_plain_attachment_fixture_server(
+    let (fixture_addr, fixture_server, download_requests) = spawn_plain_download_fixture_server(
         "download-body",
         Duration::ZERO,
         depth,
         body_gate.clone(),
+        inline_mime,
     )
     .await;
     let download_root = std::env::temp_dir().join(format!(
@@ -1014,7 +1023,7 @@ async fn check_plain_anchor_attachment_download_keeps_document(
     assert_eq!(
         download_requests.load(std::sync::atomic::Ordering::SeqCst),
         1,
-        "the prefetched attachment must not be fetched a second time"
+        "the download must not be fetched a second time"
     );
 
     let request = click_messages
@@ -1023,7 +1032,7 @@ async fn check_plain_anchor_attachment_download_keeps_document(
             message["method"] == "Network.requestWillBeSent"
                 && message["params"]["request"]["url"] == format!("http://{fixture_addr}/download")
         })
-        .expect("attachment navigation should publish its Document request");
+        .expect("download navigation should publish its Document request");
     assert_eq!(request["params"]["frameId"], source_frame_id);
     let request_id = &request["params"]["requestId"];
     let terminals = click_messages
@@ -1078,7 +1087,7 @@ async fn check_plain_anchor_attachment_download_keeps_document(
         click_messages
             .iter()
             .all(|message| message["method"] != "Page.frameNavigated"),
-        "an attachment must not commit a replacement Document: {click_messages:?}"
+        "a download must not commit a replacement Document: {click_messages:?}"
     );
 
     let _ = std::fs::remove_dir_all(&download_root);

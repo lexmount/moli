@@ -152,7 +152,9 @@ impl RenderRuntimeOwner {
                     .max_blocking_threads(
                         crate::tokio_blocking_budget::tokio_blocking_thread_budget(),
                     )
-                    .enable_all();
+                    // The renderer receives network events through channels.
+                    // Avoid allocating a separate I/O poller for every page.
+                    .enable_time();
                 let runtime = match runtime_builder.build_local(LocalOptions::default()) {
                     Ok(runtime) => runtime,
                     Err(error) => {

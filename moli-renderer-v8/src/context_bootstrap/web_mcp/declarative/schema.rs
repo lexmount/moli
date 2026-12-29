@@ -39,12 +39,17 @@ pub(super) fn parameter_controls(
 pub(super) fn input_schema(
     host: &PageScriptHost,
     form: DomHandle,
+    labels: &mut Vec<DomHandle>,
     pattern_is_usable: impl FnMut(&str) -> bool,
 ) -> String {
     moli_webmcp::input_schema(
         host.dom_host(),
         parameter_controls(host, form_control_elements(host, form)),
-        |control| control_label_handles(host, control),
+        |control| {
+            let handles = control_label_handles(host, control);
+            labels.extend_from_slice(&handles);
+            handles
+        },
         pattern_is_usable,
     )
 }

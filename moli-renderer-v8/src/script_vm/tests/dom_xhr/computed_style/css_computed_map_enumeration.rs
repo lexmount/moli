@@ -149,3 +149,43 @@ fn computed_map_presence_tracks_empty_and_non_inheriting_properties() {
     "#).unwrap();
     assert_eq!(result, "111110/110100");
 }
+
+#[test]
+fn style_map_size_tracks_compact_all_rules_and_animated_custom_names() {
+    let mut vm = new_parsed_test_vm(
+        "https://style-map-count.test/",
+        "<!doctype html><style>p { all: initial; --rule: yes }</style><p></p>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+    const el = document.querySelector('p');
+    const rule = document.styleSheets[0].cssRules[0];
+    const inline = el.attributeStyleMap, declared = rule.styleMap, computed = el.computedStyleMap();
+    function check(map, expected) {
+        const size = map.size;
+        const keys = [...map.keys()];
+        if (size !== keys.length || size !== expected) throw Error([size, keys.length, expected]);
+    }
+    el.style.cssText = 'all: unset; --x: 1';
+    check(inline, el.style.length);
+    check(declared, rule.style.length);
+    rule.style.cssText = 'margin-top: 1px';
+    check(declared, 1);
+    inline.clear();
+    check(inline, 0);
+    const initial = computed.size;
+    const animation = el.animate({'--animated': ['a', 'b']}, 1000);
+    animation.pause();
+    animation.currentTime = 500;
+    check(computed, initial + 1);
+    animation.cancel();
+    check(computed, initial);
+    return true;
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}

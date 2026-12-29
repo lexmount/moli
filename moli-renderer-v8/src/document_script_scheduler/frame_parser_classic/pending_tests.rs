@@ -23,8 +23,8 @@ use crate::{
         FrameDocumentClassicScriptScheduling, FrameDocumentClassicScriptSourceLoadClient,
         FrameDocumentClassicScriptSourceLoadCompletionAction,
         FrameDocumentClassicScriptSourceLoadOwner, FrameDocumentClassicScriptSourceLoadRequest,
-        FrameDocumentOwner, FrameDocumentScriptElementEvent, FrameDocumentScriptElementEventKind,
-        FrameDocumentTaskOwner, FrameRealmId, FrameRequestId, FrameSchedulerLaneId, LocalWindowId,
+        FrameDocumentOwner, FrameDocumentScriptElementEvent, FrameDocumentTaskOwner, FrameRealmId,
+        FrameRequestId, FrameSchedulerLaneId, LocalWindowId, ScriptEventKind,
     },
     parser_script::{
         action::ParserPendingClassicScriptNotification,
@@ -378,7 +378,7 @@ fn child_pending_classic_source_failure_finishes_with_error_event() {
             child_handle,
             owner,
             script_handle,
-            kind: FrameDocumentScriptElementEventKind::Error,
+            kind: ScriptEventKind::Error,
         })
     );
     assert!(queue.is_complete());
@@ -474,7 +474,7 @@ fn child_pending_external_classic_finish_queues_load_event_before_complete() {
                 child_handle,
                 owner,
                 script_handle,
-                kind: FrameDocumentScriptElementEventKind::Load,
+                kind: ScriptEventKind::Load,
             },),
         ))
     );
@@ -546,7 +546,7 @@ fn child_pending_ready_script_ignores_stale_execution_owner() {
                 child_handle,
                 owner,
                 script_handle,
-                kind: FrameDocumentScriptElementEventKind::Load,
+                kind: ScriptEventKind::Load,
             },),
         ))
     );
@@ -671,7 +671,7 @@ fn child_pending_finish_ignores_stale_execution_owner() {
                 child_handle,
                 owner,
                 script_handle,
-                kind: FrameDocumentScriptElementEventKind::Load,
+                kind: ScriptEventKind::Load,
             },),
         ))
     );
@@ -1031,7 +1031,7 @@ fn child_pending_external_source_result_notifies_source_failure() {
             child_handle,
             owner,
             script_handle,
-            kind: FrameDocumentScriptElementEventKind::Error,
+            kind: ScriptEventKind::Error,
         })
     );
 }
@@ -1128,7 +1128,7 @@ fn child_parser_blocking_external_script_blocks_following_inline_script() {
                 child_handle,
                 owner,
                 script_handle: external_script_handle,
-                kind: FrameDocumentScriptElementEventKind::Load,
+                kind: ScriptEventKind::Load,
             },),
         ))
     );
@@ -1193,7 +1193,7 @@ fn child_pending_finish_with_wrong_script_handle_keeps_executing_script() {
                 child_handle,
                 owner,
                 script_handle,
-                kind: FrameDocumentScriptElementEventKind::Load,
+                kind: ScriptEventKind::Load,
             },),
         ))
     );

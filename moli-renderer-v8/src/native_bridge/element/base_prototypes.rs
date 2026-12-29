@@ -33,6 +33,7 @@ pub(in crate::native_bridge) const BODY_LEGACY_PROTOTYPE_ACCESSORS: &[&str] = &[
 pub(super) struct ElementPrototypeReflectionDeclaration {
     #[webapi(
         accessor_property = "elementTiming",
+        enumerable,
         getter = dom_string_reflection_getter_function,
         setter = dom_string_reflection_setter_function,
         data = DomStringReflection::ElementTiming
@@ -100,13 +101,13 @@ pub(super) struct ElementPrototypeReflectionDeclaration {
         getter = element_custom_element_registry_getter_function
     )]
     custom_element_registry: (),
-    #[webapi(method, enumerable, callback = node_scroll_to_callback)]
+    #[webapi(method, enumerable, resolved_callback = node_scroll_to_callback, returns_promise)]
     scroll: (),
-    #[webapi(method = "scrollTo", enumerable, callback = node_scroll_to_callback)]
+    #[webapi(method = "scrollTo", enumerable, resolved_callback = node_scroll_to_callback, returns_promise)]
     scroll_to: (),
-    #[webapi(method = "scrollBy", enumerable, callback = node_scroll_by_callback)]
+    #[webapi(method = "scrollBy", enumerable, resolved_callback = node_scroll_by_callback, returns_promise)]
     scroll_by: (),
-    #[webapi(method = "scrollIntoView", enumerable, callback = node_scroll_into_view_callback)]
+    #[webapi(method = "scrollIntoView", enumerable, resolved_callback = node_scroll_into_view_callback, returns_promise)]
     scroll_into_view: (),
     #[webapi(method, length = 1, enumerable, callback = node_matches_callback)]
     matches: (),
@@ -171,11 +172,6 @@ pub(super) struct ElementPrototypeReflectionDeclaration {
         callback = element_attach_shadow_callback
     )]
     attach_shadow: (),
-    #[webapi(
-        method = "attachInternals",
-        callback = element_attach_internals_callback
-    )]
-    attach_internals: (),
     #[webapi(method = "getHTML", enumerable, callback = node_get_html_callback)]
     get_html: (),
     #[webapi(method = "setHTMLUnsafe", enumerable, length = 1, callback = node_set_html_unsafe_callback)]
@@ -185,6 +181,14 @@ pub(super) struct ElementPrototypeReflectionDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Element)]
 pub(super) struct ElementPrototypeQueryAndAttributeMethodsDeclaration {
+    #[webapi(
+        accessor_property = "onsearch",
+        enumerable,
+        getter = node_event_handler_getter_function,
+        setter = node_event_handler_setter_function,
+        data = v8str(scope, "onsearch")
+    )]
+    onsearch: (),
     #[webapi(
         method,
         length = 0,
@@ -283,6 +287,30 @@ pub(super) struct ElementPrototypeQueryAndAttributeMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Element, enumerable)]
 pub(super) struct ExtendedElementPrototypeMethodsDeclaration {
+    #[webapi(
+        accessor_property = "onbeforecopy",
+        enumerable,
+        getter = node_event_handler_getter_function,
+        setter = node_event_handler_setter_function,
+        data = v8str(scope, "onbeforecopy")
+    )]
+    onbeforecopy: (),
+    #[webapi(
+        accessor_property = "onbeforecut",
+        enumerable,
+        getter = node_event_handler_getter_function,
+        setter = node_event_handler_setter_function,
+        data = v8str(scope, "onbeforecut")
+    )]
+    onbeforecut: (),
+    #[webapi(
+        accessor_property = "onbeforepaste",
+        enumerable,
+        getter = node_event_handler_getter_function,
+        setter = node_event_handler_setter_function,
+        data = v8str(scope, "onbeforepaste")
+    )]
+    onbeforepaste: (),
     #[webapi(method, length = 1, callback = node_get_attribute_node_callback)]
     get_attribute_node: (),
     #[webapi(
@@ -874,6 +902,13 @@ pub(super) struct HtmlElementStandardPrototypeDeclaration {
     )]
     inert: (),
     #[webapi(
+        accessor_property = "focusGroupRow",
+        enumerable,
+        resolved_getter = global_attributes::focus_group_row_getter,
+        resolved_setter = global_attributes::focus_group_row_setter
+    )]
+    focus_group_row: (),
+    #[webapi(
         accessor_property = "accessKey",
         enumerable,
         getter = node_access_key_getter_function,
@@ -922,6 +957,13 @@ pub(super) struct HtmlElementStandardPrototypeDeclaration {
     )]
     enter_key_hint: (),
     #[webapi(
+        accessor_property = "virtualKeyboardPolicy",
+        enumerable,
+        resolved_getter = global_attributes::virtual_keyboard_policy_getter,
+        resolved_setter = global_attributes::virtual_keyboard_policy_setter
+    )]
+    virtual_keyboard_policy: (),
+    #[webapi(
         accessor_property = "isContentEditable",
         enumerable,
         getter = node_is_content_editable_getter_function
@@ -948,6 +990,8 @@ pub(super) struct HtmlElementStandardPrototypeDeclaration {
         setter = node_outer_text_setter_function
     )]
     outer_text: (),
+    #[webapi(method = "attachInternals", enumerable, callback = element_attach_internals_callback)]
+    attach_internals: (),
 }
 
 #[derive(WebApiFunctionTemplate)]

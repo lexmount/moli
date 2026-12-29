@@ -5,7 +5,8 @@ use moli_layout::{
 };
 use std::time::Instant;
 use style::{
-    matching::StyleChange, properties::ComputedValues, servo::restyle_damage::ServoRestyleDamage,
+    matching::StyleChange, properties::ComputedValues, selector_parser::PseudoElement,
+    servo::restyle_damage::ServoRestyleDamage,
 };
 
 use crate::{
@@ -399,10 +400,11 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
                 read.computed_values()
                     .filter(|primary| primary.clone_display().is_list_item())
                     .and_then(|primary| {
-                        read.pseudo_computed_values("marker").filter(|marker| {
-                            marker_style_decision(&primary, marker)
-                                != MarkerStyleDecision::Suppressed
-                        })
+                        read.pseudo_computed_values(&PseudoElement::Marker)
+                            .filter(|marker| {
+                                marker_style_decision(&primary, marker)
+                                    != MarkerStyleDecision::Suppressed
+                            })
                     })
             }
         };
@@ -448,10 +450,12 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
             coverage.lazy_pseudo_owners.insert(node);
         }
         let computed = match &mut self.reads {
-            LayoutStyleReads::Retained(pass) => pass.pseudo_style(node, "placeholder"),
-            LayoutStyleReads::Animated(observation) => {
-                observation.read(node).pseudo_computed_values("placeholder")
+            LayoutStyleReads::Retained(pass) => {
+                pass.pseudo_style(node, &PseudoElement::Placeholder)
             }
+            LayoutStyleReads::Animated(observation) => observation
+                .read(node)
+                .pseudo_computed_values(&PseudoElement::Placeholder),
         };
         Ok(computed.map(|computed| {
             ResolvedLayoutPseudoStyle::new(ResolvedLayoutStyle::from_stylo(computed))
@@ -467,10 +471,12 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
             coverage.lazy_pseudo_owners.insert(node);
         }
         let content = match &mut self.reads {
-            LayoutStyleReads::Retained(pass) => pass.pseudo_style(node, "details-content"),
+            LayoutStyleReads::Retained(pass) => {
+                pass.pseudo_style(node, &PseudoElement::DetailsContent)
+            }
             LayoutStyleReads::Animated(observation) => observation
                 .read(node)
-                .pseudo_computed_values("details-content"),
+                .pseudo_computed_values(&PseudoElement::DetailsContent),
         }?;
         let collapsed = crate::style_engine::hides_contents(&content);
         let mut style = ResolvedLayoutStyle::from_stylo(content);
@@ -872,12 +878,13 @@ mod tests {
 
         for contexts in [1, 0] {
             with_layout_styles(&host, document, viewport, None, None, |resolver| {
-                for (target, expected) in [(shallow, "47px"), (deep, "31px"), (shallow, "47px")] {
+                for (target, expected) in [(shallow, 47.0), (deep, 31.0), (shallow, 47.0)] {
                     let style = resolver
                         .retained_pass_for_test()
                         .element_styles(target)
                         .unwrap();
-                    assert_eq!(style.property_value("font-size").as_deref(), Some(expected));
+                    let size = &style.computed_values_ref().get_font().font_size;
+                    assert_eq!(size.computed_size.0.px(), expected);
                 }
                 assert!(resolver.placeholder_style(input).unwrap().is_some());
             });

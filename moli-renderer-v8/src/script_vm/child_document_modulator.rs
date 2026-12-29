@@ -232,7 +232,8 @@ impl ScriptVm {
             let (retired_isolated_world_count, rebound_isolated_world_count) =
                 self.finish_document_context_transition(prepared_context_transition);
             let retired_modulator_count = if execution_context_retired {
-                self.child_document_modulator_store
+                self.document_runtime
+                    .child_document_modulator_store
                     .remove_execution_context(retired_owner.local_window_id)
             } else {
                 0
@@ -427,6 +428,7 @@ impl ScriptVm {
             return FrameDocumentModuleTerminalQueueFollowup::none();
         };
         let tasks = self
+            .document_runtime
             .child_document_modulator_store
             .take_ready_document_modulator_terminal_batches(task_owner, realm_id);
         self.push_child_module_terminal_batch_to_frame_lane(tasks)
@@ -443,7 +445,8 @@ impl ScriptVm {
             .borrow()
             .current_child_module_route_task_owner(document_owner, realm_id)
         else {
-            self.child_document_modulator_store
+            self.document_runtime
+                .child_document_modulator_store
                 .restore_document_modulator_without_owner_events(
                     document_owner,
                     realm_id,
@@ -452,6 +455,7 @@ impl ScriptVm {
             return FrameDocumentModuleTerminalQueueFollowup::none();
         };
         let tasks = self
+            .document_runtime
             .child_document_modulator_store
             .restore_document_modulator(task_owner, realm_id, document_modulator);
         self.push_child_module_terminal_batch_to_frame_lane(tasks)
@@ -464,6 +468,7 @@ impl ScriptVm {
         operation: impl FnOnce(&mut Self, &mut NativeDocumentModulator) -> R,
     ) -> Option<R> {
         let mut document_modulator = self
+            .document_runtime
             .child_document_modulator_store
             .take_current_document_modulator(document_owner, realm_id)?;
         let result = operation(self, &mut document_modulator);
@@ -476,7 +481,8 @@ impl ScriptVm {
         owner: FrameDocumentOwner,
         realm_id: FrameRealmId,
     ) {
-        self.child_document_modulator_store
+        self.document_runtime
+            .child_document_modulator_store
             .ensure_document_modulator(owner, realm_id);
     }
 
@@ -510,6 +516,7 @@ impl ScriptVm {
         operation: impl FnOnce(&mut Self, &mut NativeDocumentModulator) -> Result<R, ModuleLoadError>,
     ) -> Result<R, ModuleLoadError> {
         let Some(mut document_modulator) = self
+            .document_runtime
             .child_document_modulator_store
             .take_current_document_modulator(document_owner, realm_id)
         else {
@@ -581,7 +588,8 @@ impl ScriptVm {
         key: ModuleMapKey,
         client: FrameDocumentParserRootModuleClient,
     ) -> FrameDocumentModuleClientReservation {
-        self.child_document_modulator_store
+        self.document_runtime
+            .child_document_modulator_store
             .reserve_parser_root_module_client(owner, realm_id, key, client)
     }
 
@@ -593,6 +601,7 @@ impl ScriptVm {
         result: Result<ModuleGraphFetchedSource, String>,
     ) -> FrameDocumentModuleTerminalQueueFollowup {
         let tasks = self
+            .document_runtime
             .child_document_modulator_store
             .finish_parser_root_module_fetch(owner, realm_id, request_key, result);
         self.push_child_module_terminal_batch_to_frame_lane(tasks)
@@ -613,9 +622,10 @@ impl ScriptVm {
         parent_key: ModuleMapKey,
         requests: Vec<ModuleRequestRecord>,
         effective_fetch_metadata: ModuleFetchMetadata,
-        load_delay_token: crate::frame_owner_model::DocumentLoadDelayTokenId,
+        load_delay: crate::frame_owner_model::DocumentLoadDelay,
     ) -> ModuleTreeId {
-        self.child_document_modulator_store
+        self.document_runtime
+            .child_document_modulator_store
             .record_compiled_parser_root(
                 owner,
                 realm_id,
@@ -628,7 +638,7 @@ impl ScriptVm {
                 parent_key,
                 requests,
                 effective_fetch_metadata,
-                load_delay_token,
+                load_delay,
             )
     }
 
@@ -638,7 +648,8 @@ impl ScriptVm {
         realm_id: FrameRealmId,
         root_entry: ModuleEntryId,
     ) -> bool {
-        self.child_document_modulator_store
+        self.document_runtime
+            .child_document_modulator_store
             .mark_module_graph_evaluated(owner.document_owner(), realm_id, root_entry)
     }
 
@@ -648,7 +659,8 @@ impl ScriptVm {
         realm_id: FrameRealmId,
         tree_id: ModuleTreeId,
     ) -> Option<NativeParserModuleTreeJobResume> {
-        self.child_document_modulator_store
+        self.document_runtime
+            .child_document_modulator_store
             .take_parser_module_tree_job(owner, realm_id, tree_id)
     }
 
@@ -656,7 +668,8 @@ impl ScriptVm {
         &mut self,
         resume: NativeParserModuleTreeJobResume,
     ) {
-        self.child_document_modulator_store
+        self.document_runtime
+            .child_document_modulator_store
             .restore_parser_module_tree_job(resume);
     }
 
@@ -665,7 +678,8 @@ impl ScriptVm {
         resume: &mut NativeParserModuleTreeJobResume,
         fetches: Vec<NativeModuleGraphFetchRequest>,
     ) -> Result<Vec<FrameDocumentModuleDependencyFetchTask>, ModuleLoadError> {
-        self.child_document_modulator_store
+        self.document_runtime
+            .child_document_modulator_store
             .record_parser_module_tree_fetches(resume, fetches)
     }
 
@@ -685,6 +699,7 @@ impl ScriptVm {
             self.dispatch_module_fetch_csp_violations(task.fetch_request().csp_context());
         }
         let tasks = self
+            .document_runtime
             .child_document_modulator_store
             .finish_parser_module_dependency_fetch(owner, realm_id, task, result);
         self.route_child_module_terminal_tasks_to_page_source(tasks)
@@ -696,7 +711,8 @@ impl ScriptVm {
         realm_id: FrameRealmId,
         load_id: u64,
     ) -> Option<ChildDynamicModuleInflightFetch> {
-        self.child_document_modulator_store
+        self.document_runtime
+            .child_document_modulator_store
             .take_inflight_dynamic_module_import_fetch(owner, realm_id, load_id)
     }
 
@@ -710,6 +726,7 @@ impl ScriptVm {
         missing_message: &'static str,
     ) -> DynamicModuleFetchFinish {
         let Some(mut document_modulator) = self
+            .document_runtime
             .child_document_modulator_store
             .take_current_document_modulator(owner, realm_id)
         else {
@@ -742,6 +759,7 @@ impl ScriptVm {
         missing_message: &'static str,
     ) -> DynamicModuleFetchFinish {
         let Some(mut document_modulator) = self
+            .document_runtime
             .child_document_modulator_store
             .take_current_document_modulator(owner, realm_id)
         else {
@@ -773,6 +791,7 @@ impl ScriptVm {
     ) -> FrameDocumentDynamicImportTerminalClientFinishResult {
         let tree_client = client.token();
         let Some(joined) = self
+            .document_runtime
             .child_document_modulator_store
             .take_joined_dynamic_module_import_fetch(owner, realm_id, tree_client)
         else {
@@ -798,18 +817,21 @@ impl ScriptVm {
             key,
             "child dynamic import joined fetch has no current document modulator",
         );
-        self.child_document_modulator_store
+        self.document_runtime
+            .child_document_modulator_store
             .dynamic_import_fetch_finish_to_terminal_client_finish_result(owner, realm_id, finish)
     }
 
     pub(super) fn has_pending_child_dynamic_module_import(&self) -> bool {
-        self.child_document_modulator_store
+        self.document_runtime
+            .child_document_modulator_store
             .has_pending_dynamic_module_import()
     }
 
     #[cfg(test)]
     pub(super) fn has_inflight_child_dynamic_module_import_fetch(&self) -> bool {
-        self.child_document_modulator_store
+        self.document_runtime
+            .child_document_modulator_store
             .has_inflight_dynamic_module_import_fetch()
     }
 }

@@ -13,7 +13,7 @@ fn install_rectangles(scope: &mut v8::PinScope<'_, '_>) {
         (interfaces::DOMRectReadOnly::DESCRIPTOR, readonly),
         (interfaces::DOMRect::DESCRIPTOR, mutable),
     ] {
-        interface.register(scope).unwrap();
+        moli_webapi_declare::register_web_api_constructor(scope, interface, template).unwrap();
         template.set_class_name(v8str(scope, interface.name()));
         template.read_only_prototype();
         dom_rect::install_dom_rect_template_bindings(scope, template, interface.name());

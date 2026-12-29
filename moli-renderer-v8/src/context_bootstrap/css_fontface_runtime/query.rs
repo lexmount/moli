@@ -1,12 +1,12 @@
 use super::storage::font_face_set_faces_array;
 use crate::util::serialize_v8_iter_array;
 
-mod selection;
+use moli_css_parse::{FontLoadQuery, FontSelectionCapabilities};
 
 struct Candidate<'s> {
     face: v8::Local<'s, v8::Value>,
     descriptor: std::sync::Arc<moli_layout::WebFontFace>,
-    selection: selection::Selection,
+    selection: FontSelectionCapabilities,
 }
 
 pub(super) fn font_face_set_matching_faces_array<'s>(
@@ -15,15 +15,13 @@ pub(super) fn font_face_set_matching_faces_array<'s>(
     query: &str,
     text: &str,
 ) -> Option<v8::Local<'s, v8::Array>> {
-    if !moli_css_parse::font_load_query_is_valid(query) {
-        return None;
-    }
-    // System font shorthands are valid queries, but Stylo's Servo configuration
-    // does not expose their platform families for matching authored faces.
-    let Some(query) = moli_css_parse::parse_font_shorthand(query) else {
+    let FontLoadQuery::Authored {
+        families,
+        selection: requested,
+    } = moli_css_parse::parse_font_load_query(query)?
+    else {
         return serialize_v8_iter_array(scope, std::iter::empty::<v8::Local<'s, v8::Value>>());
     };
-    let requested = selection::Selection::new(&query.weight, &query.stretch, &query.style);
     let faces = font_face_set_faces_array(scope, object)?;
     let mut candidates = Vec::new();
     for index in 0..faces.length() {
@@ -48,7 +46,7 @@ pub(super) fn font_face_set_matching_faces_array<'s>(
     }
     let text = text.chars().collect::<Vec<_>>();
     let mut matching = Vec::new();
-    for family in query.families {
+    for family in families {
         let moli_css_parse::CssFontFamily::Named(family) = family else {
             continue;
         };

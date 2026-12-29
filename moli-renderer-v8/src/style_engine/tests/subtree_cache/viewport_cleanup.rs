@@ -1,4 +1,5 @@
 use super::*;
+use style::selector_parser::PseudoElement;
 
 #[test]
 fn viewport_resize_recascades_cached_viewport_units_without_media_match_changes() {
@@ -306,8 +307,14 @@ fn viewport_resize_propagates_through_inheritance_variables_pseudos_and_nested_s
     assert_eq!(read(parent, "font-size", None, large), "16px");
     assert_eq!(read(child, "font-size", None, large), "32px");
     assert_eq!(read(child, "padding-left", None, large), "100px");
-    assert_eq!(read(pseudo_target, "width", Some("before"), large), "100px");
-    assert_eq!(read(pseudo_target, "height", Some("before"), large), "80px");
+    assert_eq!(
+        read(pseudo_target, "width", Some(&PseudoElement::Before), large),
+        "100px"
+    );
+    assert_eq!(
+        read(pseudo_target, "height", Some(&PseudoElement::Before), large),
+        "80px"
+    );
     assert_eq!(read(outer_target, "width", None, large), "200px");
     assert_eq!(read(inner_target, "height", None, large), "120px");
     let child_before = retained_primary_style_for_test(&engine, &host, child).unwrap();
@@ -331,8 +338,14 @@ fn viewport_resize_propagates_through_inheritance_variables_pseudos_and_nested_s
         "50px",
         "a viewport unit substituted through an inherited custom property must recascade",
     );
-    assert_eq!(read(pseudo_target, "width", Some("before"), small), "50px");
-    assert_eq!(read(pseudo_target, "height", Some("before"), small), "40px");
+    assert_eq!(
+        read(pseudo_target, "width", Some(&PseudoElement::Before), small),
+        "50px"
+    );
+    assert_eq!(
+        read(pseudo_target, "height", Some(&PseudoElement::Before), small),
+        "40px"
+    );
     assert_eq!(read(outer_target, "width", None, small), "100px");
     assert_eq!(read(inner_target, "height", None, small), "60px");
     let child_after = retained_primary_style_for_test(&engine, &host, child).unwrap();
@@ -385,7 +398,7 @@ fn device_changes_keep_media_sheets_installed_and_flush_only_affected_tree_scope
             ".document-target { color: rgb(7, 8, 9); }".into(),
             document_url.clone(),
         )
-        .with_owner_media_text("(max-width: 600px)"),
+        .with_owner_media_text("(max-width: 600px)", style::context::QuirksMode::NoQuirks),
     );
     inputs.shadow_stylesheet_sources.push((
         first_root,
@@ -397,7 +410,7 @@ fn device_changes_keep_media_sheets_installed_and_flush_only_affected_tree_scope
             .with_source_id(Some(StyleSourceId::shadow_root_adopted_style_sheet(
                 first_root, 71,
             )))
-            .with_owner_media_text("(max-width: 600px)"),
+            .with_owner_media_text("(max-width: 600px)", style::context::QuirksMode::NoQuirks),
         ],
     ));
     inputs.shadow_stylesheet_sources.push((
@@ -411,7 +424,7 @@ fn device_changes_keep_media_sheets_installed_and_flush_only_affected_tree_scope
                 second_root,
                 72,
             )))
-            .with_owner_media_text("(min-width: 100px)"),
+            .with_owner_media_text("(min-width: 100px)", style::context::QuirksMode::NoQuirks),
         ],
     ));
 
@@ -1065,11 +1078,6 @@ fn retired_document_world_releases_heavy_state_without_losing_its_generation_bar
     assert!(
         engine
             .stylesheet_resource_snapshot_for_document(document)
-            .is_none()
-    );
-    assert!(
-        engine
-            .retained_stylesheet_query_snapshot_for_document(document)
             .is_none()
     );
     assert_eq!(engine.active_document_style_world_count_for_test(), 0);

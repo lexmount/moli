@@ -86,7 +86,6 @@ use self::state::{ParseTimeDriverState, ParseTimeOwner, PendingParsingBlockingWa
 pub use self::streaming::ExternalRawDocumentBodyStream;
 pub(super) use self::streaming::{
     StreamingHtmlPageCreationResult, StreamingNavigationPageCreationResult,
-    response_headers_indicate_download,
 };
 pub(super) use self::streaming_residence::PendingStreamingPhaseOneContinuation;
 pub(super) use self::wait::{PhaseOneResidenceAdmission, PhaseOneRestoreRequirement};
@@ -733,6 +732,7 @@ mod tests {
         resource_type_hint: moli_fetch::RequestResourceType,
     ) -> BufferedScriptPreloadRequest {
         BufferedScriptPreloadRequest {
+            media: None,
             url: script.url.clone(),
             initiator_url: script.initiator_url.clone(),
             kind_hint: script.kind,

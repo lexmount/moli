@@ -22,10 +22,7 @@ pub(super) fn new_view_transition_type_set<'s>(
         let value = v8_string(scope, value)?;
         set.add(scope, value.into())?;
     }
-    let object = v8::Object::new(scope);
-    if object.set_prototype(scope, prototype.into()) != Some(true) {
-        return None;
-    }
+    let object = moli_webapi_declare::web_api_object_with_prototype(scope, prototype.into());
     web_api_interfaces::ViewTransitionTypeSet::DESCRIPTOR
         .initialize(scope, object)
         .ok()?;

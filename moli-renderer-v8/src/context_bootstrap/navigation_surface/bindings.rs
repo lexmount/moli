@@ -24,7 +24,7 @@ struct HistoryTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Navigation, enumerable)]
 struct NavigationTemplateMethodsDeclaration {
-    #[webapi(method, length = 2, callback = navigation_navigate_callback)]
+    #[webapi(method, length = 1, callback = navigation_navigate_callback)]
     navigate: (),
 
     #[webapi(method, length = 0, callback = navigation_back_callback)]

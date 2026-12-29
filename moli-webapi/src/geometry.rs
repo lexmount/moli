@@ -835,6 +835,21 @@ pub fn build_svg_point_object_with_coordinates<'s>(
     object
 }
 
+pub fn is_svg_point<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    point: v8::Local<'s, v8::Object>,
+) -> bool {
+    get_private_value(scope, point, DOM_POINT_RESTRICTED_NUMBER_SLOT)
+        .is_some_and(|value| value.is_true())
+}
+
+pub fn svg_point_is_read_only<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    point: v8::Local<'s, v8::Object>,
+) -> bool {
+    get_private_value(scope, point, DOM_POINT_READ_ONLY_SLOT).is_some_and(|value| value.is_true())
+}
+
 pub fn set_svg_point_read_only<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     point: v8::Local<'s, v8::Object>,
@@ -969,9 +984,7 @@ fn dom_point_setter_callback<'s>(
     let point = instance.target();
 
     let context = webidl::Context::member("DOMPoint", slot);
-    let value = if get_private_value(scope, point, DOM_POINT_RESTRICTED_NUMBER_SLOT)
-        .is_some_and(|value| value.boolean_value(scope))
-    {
+    let value = if is_svg_point(scope, point) {
         match webidl::convert::<webidl::Double>(scope, args.get(0), context) {
             Ok(value) => value.0,
             Err(error) => {
@@ -985,9 +998,7 @@ fn dom_point_setter_callback<'s>(
         };
         value
     };
-    if get_private_value(scope, point, DOM_POINT_READ_ONLY_SLOT)
-        .is_some_and(|value| value.boolean_value(scope))
-    {
+    if svg_point_is_read_only(scope, point) {
         embedding::throw_dom_exception_value(
             scope,
             "The SVG point is read-only.",

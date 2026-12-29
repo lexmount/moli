@@ -1363,7 +1363,6 @@ pub(super) fn frame_owner_content_window_getter_function<'s>(
         return;
     }
     let runtime = unsafe { &mut *runtime_ptr };
-    runtime.refresh_child_browsing_context(scope, handle);
     let exposes_same_origin_wrapper = runtime.frame_owner_can_access_content_document(handle);
     let window = if exposes_same_origin_wrapper {
         runtime.child_browsing_context_window_wrapper(scope, handle)
@@ -2004,6 +2003,35 @@ pub(super) struct HtmlFrameElementLegacyPrototypeDeclaration {
     content_window: (),
 }
 
+fn iframe_allow_payment_request_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    reflection::boolean_attribute_property_getter_from_object_or_detached(
+        scope,
+        instance.target(),
+        "allowpaymentrequest",
+        rv,
+    );
+}
+
+fn iframe_allow_payment_request_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    reflection::set_boolean_attribute_property_on_object_or_detached(
+        scope,
+        instance.target(),
+        "allowpaymentrequest",
+        args.get(0),
+    );
+    rv.set_undefined();
+}
+
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLIFrameElement, enumerable)]
 pub(super) struct HtmlIFrameElementPrototypeDeclaration {
@@ -2059,6 +2087,12 @@ pub(super) struct HtmlIFrameElementPrototypeDeclaration {
         setter = node_allow_fullscreen_setter_function
     )]
     allow_fullscreen: (),
+    #[webapi(
+        accessor_property = "allowPaymentRequest",
+        resolved_getter = iframe_allow_payment_request_getter,
+        resolved_setter = iframe_allow_payment_request_setter
+    )]
+    allow_payment_request: (),
     #[webapi(
         accessor_property,
         getter = node_credentialless_getter_function,
@@ -2349,8 +2383,10 @@ pub(super) struct HtmlDialogElementPrototypeDeclaration {
     show: (),
     #[webapi(method, length = 0, callback = dialog_show_modal_callback)]
     show_modal: (),
-    #[webapi(method, length = 1, callback = dialog_close_callback)]
+    #[webapi(method, length = 0, callback = dialog_close_callback)]
     close: (),
+    #[webapi(method, length = 0, callback = dialog_request_close_callback)]
+    request_close: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -2440,6 +2476,13 @@ pub(super) struct HtmlAreaElementReferrerPolicyPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLAreaElement, enumerable)]
 pub(super) struct HtmlAreaElementPrototypeDeclaration {
+    #[webapi(
+        accessor_property = "windowFeatures",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::AreaWindowFeatures
+    )]
+    window_features: (),
     #[webapi(
         accessor_property,
         getter = html_alt_getter_function,

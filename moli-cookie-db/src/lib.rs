@@ -16,6 +16,7 @@ mod codec;
 struct Key {
     partition: Vec<u8>,
     domain: String,
+    host_only: bool,
     path: String,
     name: String,
 }
@@ -24,6 +25,7 @@ impl From<StoredCookieIdentity> for Key {
         Self {
             partition: codec::partition_bytes(key.partition_key.as_ref()),
             domain: key.domain,
+            host_only: key.host_only,
             path: key.path,
             name: key.name,
         }
@@ -68,7 +70,7 @@ impl Batch {
             match change {
                 Change::Put(cookie) => codec::upsert(connection, key, cookie)?,
                 Change::Delete => {
-                    connection.execute("DELETE FROM cookies WHERE partition_key=?1 AND domain=?2 AND path=?3 AND name=?4",params![key.partition,key.domain,key.path,key.name])?;
+                    connection.execute("DELETE FROM cookies WHERE partition_key=?1 AND domain=?2 AND path=?3 AND name=?4 AND host_only=?5",params![key.partition,key.domain,key.path,key.name,key.host_only])?;
                 }
             }
         }

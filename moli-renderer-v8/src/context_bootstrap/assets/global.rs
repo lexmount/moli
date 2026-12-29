@@ -57,10 +57,14 @@ impl ContextBootstrapAssets {
         // cross-origin Location surface before the child realm exists.
         let cross_origin_window_global_template =
             v8::ObjectTemplate::new_from_template(scope, window_template);
+        // V8's global proxy uses a separate ObjectTemplate and does not
+        // inherit the field count of Window's ordinary instance template.
+        assert!(cross_origin_window_global_template.set_internal_field_count(1));
         crate::native_bridge::install_child_window_proxy_access_check_handlers(
             cross_origin_window_global_template,
         );
         let global_template = v8::ObjectTemplate::new_from_template(scope, window_template);
+        assert!(global_template.set_internal_field_count(1));
         crate::native_bridge::install_child_window_proxy_access_check_handlers(global_template);
         install_window_own_template_bindings(scope, global_template);
         // Only full same-origin globals use these callbacks. Lightweight

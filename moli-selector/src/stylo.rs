@@ -1,15 +1,15 @@
 use selectors::{Element as SelectorsElement, matching::MatchingContext};
 use style::{
-    dom::TDocument,
     dom_apis::{
-        MayUseInvalidation, QueryAll, QueryFirst, element_closest, element_matches, query_selector,
+        MayUseInvalidation, QueryAll, QueryFirst, QuerySelectorAllResult, SelectorQuery,
+        element_closest, element_matches, query_selector,
     },
     shared_lock::SharedRwLock,
 };
 
 use crate::{
+    SelectorError,
     dom::{NodeId, native::DomHost},
-    selector::SelectorError,
 };
 
 mod atoms;
@@ -26,38 +26,13 @@ pub use invalidation::{
 };
 pub use layout_context::{StyloLayoutThreadGuard, layout_style_context};
 pub use presentation::attribute_affects_presentational_hints;
-use query::{QueryDocument, QueryElement, QueryNode};
-#[cfg(test)]
-pub(crate) use selector_parse::validate_supports_selector_list;
-pub(crate) use selector_parse::{
-    ParsedDomApiSelectorList, normalize_nested_style_rule_selector_list_with_namespaces,
-    normalize_scope_end_selector_list, normalize_scope_selector_list,
-    normalize_scope_style_rule_selector_list_with_namespaces, parse_dom_api_selector_list,
-    parse_dom_api_selector_list_for_url, validate_style_rule_selector_list,
-    validate_style_rule_selector_list_with_namespaces,
-    validate_supports_selector_condition_argument,
-};
+use query::{QueryElement, QueryNode};
+pub(crate) use selector_parse::parse_dom_api_selector_list;
 pub use style_traversal::{
     InlineStyleSnapshot, QueryContainerSizes, ShadowCascadeMap, StyloDocument, StyloDomHostBinding,
     StyloDomStyleAdapter, StyloElement, StyloElementDataStore, StyloNode, StyloShadowRoot,
     StyloStylePath, computed_style_references_attribute,
 };
-
-/// Query-only `DomHost` wrapper around Stylo `dom_apis`.
-///
-/// This intentionally provides only the subset of `TNode` / `TElement` /
-/// `TDocument` / `TShadowRoot` required to make DOM query APIs work. Style,
-/// layout and animation-related hooks are implemented conservatively.
-#[derive(Debug, Clone)]
-pub(super) struct StyloDomApiAdapter {
-    shared_lock: SharedRwLock,
-}
-
-impl Default for StyloDomApiAdapter {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 impl Default for StyloDomStyleAdapter {
     fn default() -> Self {
@@ -65,150 +40,81 @@ impl Default for StyloDomStyleAdapter {
     }
 }
 
-impl StyloDomApiAdapter {
-    pub(super) fn new() -> Self {
+/// One read-only DOM API call. Stylo's nodes borrow the same atoms for the
+/// duration of the call, and only native handles escape it.
+pub(super) struct DomQuery<'a> {
+    host: &'a DomHost,
+    shared_lock: SharedRwLock,
+    atom_cache: QueryAtomCache,
+}
+
+impl<'a> DomQuery<'a> {
+    pub(super) fn new(host: &'a DomHost) -> Self {
         Self {
-            shared_lock: SharedRwLock::new(),
+            host,
+            shared_lock: SharedRwLock::read_only(),
+            atom_cache: QueryAtomCache::default(),
         }
     }
 
-    fn document<'a>(
-        &'a self,
-        host: &'a DomHost,
-        atom_cache: &'a QueryAtomCache,
-    ) -> QueryDocument<'a> {
-        QueryDocument::new(
-            host,
-            host.document_handle(),
+    fn node(&self, handle: NodeId) -> Option<QueryNode<'_>> {
+        self.host.node(handle)?;
+        Some(QueryNode::new(
+            self.host,
+            handle,
             &self.shared_lock,
             None,
-            atom_cache,
-        )
+            &self.atom_cache,
+        ))
     }
 
-    fn node<'a>(
-        &'a self,
-        host: &'a DomHost,
-        handle: NodeId,
-        atom_cache: &'a QueryAtomCache,
-    ) -> Option<QueryNode<'a>> {
-        host.node(handle)
-            .map(|_| QueryNode::new(host, handle, &self.shared_lock, None, atom_cache))
+    fn element(&self, handle: NodeId) -> Option<QueryElement<'_>> {
+        self.node(handle)?.as_element()
     }
 
-    pub(super) fn query_selector_all(
-        &self,
-        host: &DomHost,
-        selector: &str,
-    ) -> Result<Vec<NodeId>, SelectorError> {
-        let atom_cache = QueryAtomCache::default();
-        let selector_list = match parse_dom_api_selector_list(host, selector)? {
-            ParsedDomApiSelectorList::EmptyKnownPseudoElement => return Ok(Vec::new()),
-            ParsedDomApiSelectorList::Parsed(selector_list) => selector_list,
-        };
-        let mut results =
-            <QueryAll as style::dom_apis::SelectorQuery<QueryElement<'_>>>::Output::default();
-        query_selector::<QueryElement<'_>, QueryAll>(
-            self.document(host, &atom_cache).as_node(),
-            &selector_list,
-            &mut results,
-            MayUseInvalidation::No,
-        );
-        Ok(results.into_iter().map(QueryElement::handle).collect())
-    }
-
-    pub(super) fn query_selector_all_in(
-        &self,
-        host: &DomHost,
+    fn query<'q, Q>(
+        &'q self,
         root: NodeId,
         selector: &str,
-    ) -> Result<Vec<NodeId>, SelectorError> {
-        if host.node(root).is_none() {
-            return Ok(Vec::new());
+        results: &mut Q::Output,
+    ) -> Result<(), SelectorError>
+    where
+        Q: SelectorQuery<QueryElement<'q>>,
+    {
+        let Some(root) = self.node(root) else {
+            return Ok(());
+        };
+        if let Some(list) = parse_dom_api_selector_list(selector)? {
+            query_selector::<QueryElement<'_>, Q>(root, &list, results, MayUseInvalidation::No);
         }
-        let atom_cache = QueryAtomCache::default();
-        let selector_list = match parse_dom_api_selector_list(host, selector)? {
-            ParsedDomApiSelectorList::EmptyKnownPseudoElement => return Ok(Vec::new()),
-            ParsedDomApiSelectorList::Parsed(selector_list) => selector_list,
-        };
-        let Some(root) = self.node(host, root, &atom_cache) else {
-            return Ok(Vec::new());
-        };
-        let mut results =
-            <QueryAll as style::dom_apis::SelectorQuery<QueryElement<'_>>>::Output::default();
-        query_selector::<QueryElement<'_>, QueryAll>(
-            root,
-            &selector_list,
-            &mut results,
-            MayUseInvalidation::No,
-        );
-        Ok(results.into_iter().map(QueryElement::handle).collect())
+        Ok(())
     }
 
     pub(super) fn query_selector(
         &self,
-        host: &DomHost,
-        selector: &str,
-    ) -> Result<Option<NodeId>, SelectorError> {
-        let atom_cache = QueryAtomCache::default();
-        let selector_list = match parse_dom_api_selector_list(host, selector)? {
-            ParsedDomApiSelectorList::EmptyKnownPseudoElement => return Ok(None),
-            ParsedDomApiSelectorList::Parsed(selector_list) => selector_list,
-        };
-        let mut result =
-            <QueryFirst as style::dom_apis::SelectorQuery<QueryElement<'_>>>::Output::default();
-        query_selector::<QueryElement<'_>, QueryFirst>(
-            self.document(host, &atom_cache).as_node(),
-            &selector_list,
-            &mut result,
-            MayUseInvalidation::No,
-        );
-        Ok(result.map(QueryElement::handle))
-    }
-
-    pub(super) fn query_selector_in(
-        &self,
-        host: &DomHost,
         root: NodeId,
         selector: &str,
     ) -> Result<Option<NodeId>, SelectorError> {
-        if host.node(root).is_none() {
-            return Ok(None);
-        }
-        let atom_cache = QueryAtomCache::default();
-        let selector_list = match parse_dom_api_selector_list(host, selector)? {
-            ParsedDomApiSelectorList::EmptyKnownPseudoElement => return Ok(None),
-            ParsedDomApiSelectorList::Parsed(selector_list) => selector_list,
-        };
-        let Some(root) = self.node(host, root, &atom_cache) else {
-            return Ok(None);
-        };
-        let mut result =
-            <QueryFirst as style::dom_apis::SelectorQuery<QueryElement<'_>>>::Output::default();
-        query_selector::<QueryElement<'_>, QueryFirst>(
-            root,
-            &selector_list,
-            &mut result,
-            MayUseInvalidation::No,
-        );
-        Ok(result.map(QueryElement::handle))
+        let mut first = None;
+        self.query::<QueryFirst>(root, selector, &mut first)?;
+        Ok(first.map(QueryElement::handle))
     }
 
-    pub(super) fn matches(
+    pub(super) fn query_selector_all(
         &self,
-        host: &DomHost,
-        handle: NodeId,
+        root: NodeId,
         selector: &str,
-    ) -> Result<bool, SelectorError> {
-        let atom_cache = QueryAtomCache::default();
-        let selector_list = match parse_dom_api_selector_list(host, selector)? {
-            ParsedDomApiSelectorList::EmptyKnownPseudoElement => return Ok(false),
-            ParsedDomApiSelectorList::Parsed(selector_list) => selector_list,
+    ) -> Result<Vec<NodeId>, SelectorError> {
+        let mut all = QuerySelectorAllResult::new();
+        self.query::<QueryAll>(root, selector, &mut all)?;
+        Ok(all.into_iter().map(QueryElement::handle).collect())
+    }
+
+    pub(super) fn matches(&self, handle: NodeId, selector: &str) -> Result<bool, SelectorError> {
+        let Some(selector_list) = parse_dom_api_selector_list(selector)? else {
+            return Ok(false);
         };
-        let Some(element) = self
-            .node(host, handle, &atom_cache)
-            .and_then(QueryNode::as_element)
-        else {
+        let Some(element) = self.element(handle) else {
             return Ok(false);
         };
         Ok(element_matches(
@@ -220,26 +126,17 @@ impl StyloDomApiAdapter {
 
     pub(super) fn matches_with_scope(
         &self,
-        host: &DomHost,
         handle: NodeId,
         selector: &str,
         scope_root: NodeId,
     ) -> Result<bool, SelectorError> {
-        let selector_list = match parse_dom_api_selector_list(host, selector)? {
-            ParsedDomApiSelectorList::EmptyKnownPseudoElement => return Ok(false),
-            ParsedDomApiSelectorList::Parsed(selector_list) => selector_list,
-        };
-        let atom_cache = QueryAtomCache::default();
-        let Some(element) = self
-            .node(host, handle, &atom_cache)
-            .and_then(QueryNode::as_element)
-        else {
+        let Some(selector_list) = parse_dom_api_selector_list(selector)? else {
             return Ok(false);
         };
-        let Some(scope_element) = self
-            .node(host, scope_root, &atom_cache)
-            .and_then(QueryNode::as_element)
-        else {
+        let Some(element) = self.element(handle) else {
+            return Ok(false);
+        };
+        let Some(scope_element) = self.element(scope_root) else {
             return Ok(false);
         };
         let mut selector_caches = selectors::matching::SelectorCaches::default();
@@ -262,24 +159,55 @@ impl StyloDomApiAdapter {
 
     pub(super) fn closest(
         &self,
-        host: &DomHost,
         handle: NodeId,
         selector: &str,
     ) -> Result<Option<NodeId>, SelectorError> {
-        let atom_cache = QueryAtomCache::default();
-        let selector_list = match parse_dom_api_selector_list(host, selector)? {
-            ParsedDomApiSelectorList::EmptyKnownPseudoElement => return Ok(None),
-            ParsedDomApiSelectorList::Parsed(selector_list) => selector_list,
+        let Some(selector_list) = parse_dom_api_selector_list(selector)? else {
+            return Ok(None);
         };
-        let Some(element) = self
-            .node(host, handle, &atom_cache)
-            .and_then(QueryNode::as_element)
-        else {
+        let Some(element) = self.element(handle) else {
             return Ok(None);
         };
         Ok(
             element_closest(element, &selector_list, element.read_quirks_mode())
                 .map(QueryElement::handle),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DomQuery;
+    use crate::dom::native::{DomHost, NativeDom};
+
+    #[test]
+    fn query_selector_on_a_document_ends_its_walk_at_the_first_match() {
+        let url = url::Url::parse("https://example.test/").unwrap();
+        let mut host = DomHost::from_dom(NativeDom::new_html(url));
+        host.reset_html_document_shell();
+        let document = host.document_handle();
+        let body = host.document_body_handle().unwrap();
+        let first = host.create_element("p");
+        let later = host.create_element("aside");
+        let last = host.create_element("p");
+        for child in [first, later, last] {
+            assert!(host.append_child(body, child));
+        }
+
+        // Stylo reads each candidate's local name for a type selector. Only a
+        // walk past the first <p> can put "aside" in this query's atom cache.
+        for selector in ["p", "body > p"] {
+            let one = DomQuery::new(&host);
+            assert_eq!(one.query_selector(document, selector).unwrap(), Some(first));
+            assert!(one.atom_cache.contains_local_name("p"));
+            assert!(!one.atom_cache.contains_local_name("aside"));
+
+            let all = DomQuery::new(&host);
+            assert_eq!(
+                all.query_selector_all(document, selector).unwrap(),
+                [first, last]
+            );
+            assert!(all.atom_cache.contains_local_name("aside"));
+        }
     }
 }

@@ -105,8 +105,9 @@ pub(in crate::native_bridge) use image_decodes::reject_image_decode;
 mod image_loads;
 mod image_resources;
 pub(crate) use image_resources::{
-    CanvasImageSize, CssImageDecodeCompletion, CssImagePaintSnapshot, CssImageResourceAdmission,
-    CssImageResourceRequestIdentity, ImageResponseDescriptor, ScannedImagePreloadAdmission,
+    CanvasImageSize, CanvasReadback, CssImageDecodeCompletion, CssImagePaintSnapshot,
+    CssImageResourceAdmission, CssImageResourceRequestIdentity, ImageResponseDescriptor,
+    ScannedImagePreloadAdmission,
 };
 mod indexed_db_tasks;
 mod interaction_batch;
@@ -188,6 +189,7 @@ mod range_records;
 mod resource_loading;
 mod resource_timing;
 mod storage_tasks;
+mod value_ranges;
 pub(crate) use resource_timing::ResourceTimingBufferId;
 mod rendering_updates;
 pub(crate) use rendering_updates::PostParseAutofocusAdmission;
@@ -197,7 +199,7 @@ mod security_policy;
 
 mod selection_records;
 mod service_workers;
-pub(crate) use service_workers::{ServiceWorkerWindowOwner, ServiceWorkerWindowRequestContext};
+pub(crate) use service_workers::ServiceWorkerWindowRequestContext;
 mod document_execution_context;
 mod font_face_loads;
 mod shared_workers;
@@ -980,6 +982,7 @@ pub(crate) struct PageScriptHost {
     #[cfg(test)]
     bridge_ref_count: Rc<Cell<usize>>,
     range_record_registry: range_records::RangeRecordRegistry,
+    value_ranges: value_ranges::ValueRanges,
     selection_record_registry: selection_records::SelectionRecordRegistry,
     custom_elements: CustomElementStore,
     custom_element_reactions: CustomElementReactionCoordinator,
@@ -1119,6 +1122,10 @@ pub(crate) struct PageScriptHost {
     resource_timing_buffers: SharedResourceTimingBufferRegistry,
     pending_font_face_loads: HashMap<u64, font_face_loads::PendingFontFaceLoad>,
     next_webcrypto_task_id: crate::page_task_queue::RendererPageWebCryptoTaskId,
+    pub(crate) crash_reports: HashMap<
+        RuntimeObservableContextToken,
+        crate::context_bootstrap::crash_report::CrashReportBuffer,
+    >,
     #[cfg(feature = "audio-ext")]
     pub(crate) window_audio: HashMap<
         RuntimeObservableContextToken,
@@ -1185,6 +1192,7 @@ pub(crate) struct PageScriptHost {
     form_past_named_items: HashMap<(DomHandle, String), DomHandle>,
     constructing_form_data_forms: Vec<DomHandle>,
     active_form_submission_forms: Vec<DomHandle>,
+    active_dialog_request_closes: HashSet<DomHandle>,
     pending_form_submission_child_targets: HashMap<DomHandle, Vec<DomHandle>>,
     active_image_submitter_coordinate: Option<(DomHandle, u32, u32)>,
     current_inline_script_stack: Vec<DomHandle>,
@@ -1279,8 +1287,6 @@ pub(crate) struct PageScriptHost {
     style_world_document_scope_materializations: Cell<u64>,
     #[cfg(test)]
     style_world_shadow_scope_materializations: Cell<u64>,
-    #[cfg(test)]
-    stylo_computed_style_property_reads: Cell<u64>,
     #[cfg(test)]
     style_observation_environment_resolutions: Cell<u64>,
     retained_document_runtime: Option<Box<DocumentRuntime>>,

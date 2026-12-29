@@ -24,7 +24,10 @@ pub(super) fn in_realm<'s>(
         return Some(window.into());
     }
     let scope = &mut v8::ContextScope::new(scope, context);
-    let wrapper = if web_api_interfaces::AbortSignal::is_instance(scope, object) {
+    let Some(instance) = moli_webapi_declare::WebApiInstance::from_object(scope, object) else {
+        return Some(value);
+    };
+    let wrapper = if instance.implements(scope, web_api_interfaces::AbortSignal::DESCRIPTOR) {
         let wrapper = abort_signal::new_signal(scope)?;
         if !crate::native_bridge::abort::bind_signal_wrapper(scope, object, wrapper) {
             return None;
@@ -33,9 +36,11 @@ pub(super) fn in_realm<'s>(
         shared_event_targets::bind_shared_target(scope, object, object);
         shared_event_targets::bind_shared_target(scope, wrapper, object);
         wrapper
-    } else if web_api_interfaces::FormData::is_instance(scope, object) {
+    } else if instance.implements(scope, web_api_interfaces::MediaMetadata::DESCRIPTOR) {
+        moli_webapi::media_metadata::world_wrapper(scope, object)?
+    } else if instance.implements(scope, web_api_interfaces::FormData::DESCRIPTOR) {
         form_data_runtime::new_world_wrapper(scope)?
-    } else if web_api_interfaces::Node::is_instance(scope, object) {
+    } else if instance.implements(scope, web_api_interfaces::Node::DESCRIPTOR) {
         let (host_ptr, handle) =
             crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, object)
                 .ok()?;
@@ -43,9 +48,9 @@ pub(super) fn in_realm<'s>(
             scope, host_ptr, handle,
         )
         .map(Into::into);
-    } else if web_api_interfaces::Blob::is_instance(scope, object) {
+    } else if instance.implements(scope, web_api_interfaces::Blob::DESCRIPTOR) {
         let wrapper = crate::blob::world_wrapper(scope, object)?;
-        if web_api_interfaces::File::is_instance(scope, object) {
+        if instance.implements(scope, web_api_interfaces::File::DESCRIPTOR) {
             super::file_api::bind_file_world_wrapper(scope, object, wrapper)?;
         }
         wrapper

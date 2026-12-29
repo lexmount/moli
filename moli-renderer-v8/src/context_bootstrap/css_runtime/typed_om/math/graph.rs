@@ -25,7 +25,7 @@ impl Budget {
     }
 }
 
-pub(super) fn read_unit<'s>(
+pub(in crate::context_bootstrap::css_runtime::typed_om) fn read_unit<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<Unit> {
@@ -41,7 +41,7 @@ pub(super) fn bind_unit<'s>(
     unit: Unit,
 ) -> v8::Local<'s, v8::Object> {
     let scope = &mut v8::ContextScope::new(scope, realm);
-    values::unit_value(scope, unit.value, unit.unit)
+    values::unit_value(scope, unit.value, &unit.unit)
 }
 
 fn intern<'s>(

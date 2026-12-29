@@ -37,7 +37,7 @@ use super::{
     DocumentStyleWorld, DomHandle, DomHost, MarkerStyleDecision, MoliStyleEngine,
     StyloAnonymousBoxKind, StyloComputedStyleSnapshot, child_restyle_scope, document_quirks_mode,
     marker_style_decision, populate_inline_style_attribute_for_resolution, record_screen_restyle,
-    stylo_pseudo_element_for_computed_style, with_cached_pseudo_style,
+    with_cached_pseudo_style,
 };
 
 /// One binding and stylesheet read scope for a stable document world. Create
@@ -479,12 +479,11 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
     pub(crate) fn pseudo_style(
         &mut self,
         handle: DomHandle,
-        pseudo: &str,
+        pseudo: &PseudoElement,
     ) -> Option<ServoArc<ComputedValues>> {
-        let pseudo = stylo_pseudo_element_for_computed_style(pseudo)?;
         let element = self.prepare(handle)?;
         let primary = element.borrow_data()?.styles.primary().clone();
-        self.lazy_pseudo_style(handle, element, &pseudo, &primary)
+        self.lazy_pseudo_style(handle, element, pseudo, &primary)
     }
 
     pub(crate) fn marker_for_generation(
@@ -668,15 +667,15 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
                     child_hint |= data.hint.propagate(&context.shared.traversal_flags);
                     child_hint
                 });
-                let child_hint = if previous.get_primary().is_some() {
-                    child_restyle_scope(child_hint)
-                } else {
-                    RestyleHint::recascade_subtree()
+                let styles = previous.get_primary().zip(data.styles.get_primary());
+                let child_hint = match styles {
+                    Some((old, new)) if element.unmeasured_container_size_changed(old, new) => {
+                        RestyleHint::restyle_subtree()
+                    }
+                    Some(_) => child_restyle_scope(child_hint),
+                    None => RestyleHint::recascade_subtree(),
                 };
-                let displays = previous
-                    .get_primary()
-                    .zip(data.styles.get_primary())
-                    .map(|(old, new)| (old.clone_display(), new.clone_display()));
+                let displays = styles.map(|(old, new)| (old.clone_display(), new.clone_display()));
                 let descendants =
                     std::cell::LazyCell::new(|| self.restyles_children(handle, child_hint));
                 world

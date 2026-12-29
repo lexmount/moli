@@ -46,6 +46,22 @@ mod tests {
     }
 
     #[test]
+    fn dom_matrix_checks_dependencies_before_constant_folding() {
+        for text in [
+            "scale(sign(1em))",
+            "rotate(calc(sign(1em) * 60deg))",
+            "translateX(calc(20px / 0))",
+            "translateX(calc(0px / 0))",
+            "perspective(0)",
+            "perspective(0px)",
+        ] {
+            assert!(parse_dom_matrix_value(text).is_none(), "{text}");
+        }
+        assert!(parse_dom_matrix_value("scale(sign(1px))").is_some());
+        assert!(parse_dom_matrix_value("perspective(0.1px)").is_some());
+    }
+
+    #[test]
     fn parses_css_transform_list_into_product_matrix() {
         let matrix = parse_dom_matrix_value("translateX(10px) scale(2) rotate(90deg)").unwrap();
 
@@ -190,5 +206,43 @@ mod tests {
     fn parsing_accepts_an_empty_string_but_rejects_only_whitespace() {
         assert!(parse_dom_matrix_value("").is_some());
         assert!(parse_dom_matrix_value(" ").is_none());
+    }
+
+    #[test]
+    fn dom_matrix_none_is_a_single_css_token() {
+        for text in [r"n\6f ne", " /* before */ NONE /* after */"] {
+            assert_eq!(
+                parse_dom_matrix_value(text),
+                Some(DomMatrixComponents::identity())
+            );
+        }
+        for text in [
+            "n/**/one",
+            "none scale(2)",
+            "/**/",
+            "\u{a0}none",
+            "translate(10%)",
+            "translate(1em)",
+        ] {
+            assert!(parse_dom_matrix_value(text).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn dom_matrix_native_math_and_precise_number_literals_coexist() {
+        let matrix = parse_dom_matrix_value(
+            "matrix(1.0000000001,0,0,1,0,0) translateX(calc(1in + 2px)) scale(1.0000000002)",
+        )
+        .unwrap();
+        assert_eq!(matrix.m11, 1.0000000001 * 1.0000000002);
+        assert_close(matrix.m41, 98.0 * 1.0000000001);
+        let skew = parse_dom_matrix_value("skew(45deg, 45deg)").unwrap();
+        assert_close(skew.m12, 1.);
+        assert_close(skew.m21, 1.);
+        assert_eq!(
+            parse_dom_matrix_value("scale(calc(2 + 3))").unwrap().m11,
+            5.
+        );
+        assert!(parse_dom_matrix_value("translate(10px 20px, 30px)").is_none());
     }
 }

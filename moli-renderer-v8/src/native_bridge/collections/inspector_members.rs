@@ -26,6 +26,7 @@ pub(in crate::native_bridge) fn store_collection_snapshot<'s>(
 
 enum InspectorCollectionMembers<'s> {
     Handles(*mut PageScriptHost, Rc<[DomHandle]>),
+    Snapshot(*mut PageScriptHost, std::sync::Arc<[DomHandle]>),
     Objects(v8::Local<'s, v8::Array>),
 }
 
@@ -44,15 +45,13 @@ fn collection_members_for_inspector<'s>(
         return Some(InspectorCollectionMembers::Objects(snapshot));
     }
     if let Ok((runtime, query)) = live_collection_descriptor_from_object(scope, object) {
-        let handles = query.resolve(unsafe { &*runtime });
+        let handles = query.snapshot(unsafe { &*runtime });
         return Some(InspectorCollectionMembers::Handles(runtime, handles));
     }
-    if let Ok((runtime, id)) = static_handle_collection_id_from_object(scope, object) {
-        let store = unsafe { &mut *runtime }
-            .native_bridge_mut()
-            .static_handle_collection_store();
-        let handles = store.borrow().handles(id)?;
-        return Some(InspectorCollectionMembers::Handles(runtime, handles));
+    if let Some((runtime, handles)) =
+        read_static_node_list(scope, object, |nodes| nodes.into(), Clone::clone)
+    {
+        return Some(InspectorCollectionMembers::Snapshot(runtime, handles));
     }
     if let Some(handles) = get_private_value(scope, object, DETACHED_NATIVE_NODE_LIST_HANDLES_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
@@ -97,22 +96,10 @@ fn serialize_members<'s>(
     parameters: Option<v8::Local<'s, v8::Object>>,
 ) -> Option<v8::Local<'s, v8::Array>> {
     let options = NodeSerialization::read(scope, parameters);
-    let entries = match collection_members_for_inspector(scope, object)? {
-        InspectorCollectionMembers::Handles(runtime_ptr, handles) => {
-            let mut entries = Vec::with_capacity(handles.len());
-            for &handle in handles.iter() {
-                let node = serialize_tree_with_options(
-                    scope,
-                    TreeNodeReference {
-                        runtime_ptr,
-                        handle,
-                    },
-                    options,
-                )?;
-                entries.push(remote_node(scope, node).into());
-            }
-            entries
-        }
+    let members = collection_members_for_inspector(scope, object)?;
+    let (runtime_ptr, handles): (_, &[DomHandle]) = match &members {
+        InspectorCollectionMembers::Handles(runtime, handles) => (*runtime, handles),
+        InspectorCollectionMembers::Snapshot(runtime, handles) => (*runtime, handles),
         InspectorCollectionMembers::Objects(objects) => {
             let mut entries = Vec::with_capacity(objects.length() as usize);
             for index in 0..objects.length() {
@@ -121,8 +108,20 @@ fn serialize_members<'s>(
                 let node = serialize_node_with_options(scope, object, options)?;
                 entries.push(remote_node(scope, node).into());
             }
-            entries
+            return Some(v8::Array::new_with_elements(scope, &entries));
         }
     };
+    let mut entries = Vec::with_capacity(handles.len());
+    for &handle in handles {
+        let node = serialize_tree_with_options(
+            scope,
+            TreeNodeReference {
+                runtime_ptr,
+                handle,
+            },
+            options,
+        )?;
+        entries.push(remote_node(scope, node).into());
+    }
     Some(v8::Array::new_with_elements(scope, &entries))
 }

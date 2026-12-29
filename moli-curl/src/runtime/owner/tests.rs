@@ -93,7 +93,7 @@ fn completion_starts_queued_job(per_origin: bool) {
         max_host_active: per_origin.then(|| NonZeroUsize::new(1).unwrap()),
         ..CurlMultiRuntimeConfig::default()
     };
-    let multi = make_runtime_multi(&config);
+    let multi = make_runtime_multi(&config).unwrap();
     let (command_tx, command_rx) = crossbeam_channel::unbounded();
     let (completion_tx, completed) = crossbeam_channel::unbounded();
     let (_websocket_tx, websocket_rx) = CurlWebSocketConnector::channel();

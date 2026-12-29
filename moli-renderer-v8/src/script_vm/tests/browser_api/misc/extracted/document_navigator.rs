@@ -111,6 +111,32 @@ fn dom_point_accessors_use_private_slots_and_reject_forged_receivers() {
         r#"{"initialOwnSlots":"","before":"7:8:9:10:{\"x\":7,\"y\":8,\"z\":9,\"w\":10}","afterSetter":"11:12:13:14:{\"x\":11,\"y\":12,\"z\":13,\"w\":14}:","afterSpoof":"11:12:13:14:{\"x\":11,\"y\":12,\"z\":13,\"w\":14}:__moliDomPointBrand,__moliDomPointW,__moliDomPointX,__moliDomPointY,__moliDomPointZ","fakeResults":"TypeError,TypeError,TypeError,TypeError,TypeError,TypeError","fakeSlots":"__moliDomPointBrand,__moliDomPointW,__moliDomPointX,__moliDomPointY,__moliDomPointZ","descriptors":"x:function:get x:0:function:set x:1:true:true:false;y:function:get y:0:function:set y:1:true:true:false;z:function:get z:0:function:set z:1:true:true:false;w:function:get w:0:function:set w:1:true:true:false"}"#
     );
 }
+
+#[test]
+fn document_open_accepts_inherited_opaque_origins() {
+    let mut vm = new_parsed_test_vm("about:blank", "<!doctype html><body>opaque");
+    assert_eq!(
+        vm.eval(
+            r#"
+(() => {
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  const documents = [frame.contentDocument,
+    document.implementation.createHTMLDocument('opaque'),
+    new DOMParser().parseFromString('<p>opaque</p>', 'text/html')];
+  for (const doc of documents) {
+    if (doc.open() !== doc) throw new Error('open return value');
+    doc.write('<p>allowed</p>'); doc.close();
+    if (doc.body.textContent !== 'allowed') throw new Error('inherited opaque origin rejected');
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
 #[test]
 fn stale_popover_element_matches_false_after_document_open_replacement() {
     let mut vm = new_storage_test_vm("https://popover-document-open.test/");

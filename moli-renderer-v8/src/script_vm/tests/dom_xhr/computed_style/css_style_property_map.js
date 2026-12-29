@@ -18,6 +18,18 @@
   for (const [style, map] of [...elements.map(el => [el.style, el.attributeStyleMap]), [rule.style, rule.styleMap]]) {
     equal(map instanceof StylePropertyMap, true, 'mutable brand');
     equal(map instanceof StylePropertyMapReadOnly, true, 'base brand');
+    map.set('-WEBKIT-USER-SELECT', 'none');
+    equal(style.removeProperty('User-Select'), 'none', 'remove through the canonical name');
+    style.setProperty('USER-SELECT', 'text');
+    map.delete('-webkit-user-select');
+    equal(style.userSelect, '', 'delete through an alias');
+    map.set('--Mixed', 'first');
+    style.setProperty('--mixed', 'second');
+    equal(style.removeProperty('--Mixed'), 'first', 'remove only the matching case');
+    equal(String(map.get('--mixed')), 'second', 'custom property spelling survives mutation');
+    map.delete('--mixed');
+    raises(() => map.set('--', 'invalid'));
+    raises(() => map.set(' user-select ', 'none'));
     style.cssText = '--first: auto; width: 10px; transition-duration: 1s, 2s;';
     equal([...map.keys()].join('|'), '--first|width|transition-duration', 'declaration order');
     equal(map.size, 3, 'declaration count');
@@ -64,6 +76,14 @@
     equal(snapshot.length, 3, 'append reads the live declaration after argument conversions');
     equal(snapshot[0].value, exact, 'preserve precise existing units');
     equal(snapshot[1].unit, 'ms', 'preserve parsed list units');
+    equal(snapshot[2].unit, 's', 'restore the previous unit after a change');
+    style.transitionDuration = '2ms, 2ms, 3s';
+    for (const values of [map.getAll('transition-duration'), CSSStyleValue.parseAll('transition-duration', style.transitionDuration)]) {
+      equal(values[0] === values[1], false, 'equal units get distinct wrappers');
+      values[0].value = 9;
+      equal(values.map(String).join('|'), '9ms|2ms|3s', 'mutating a list item leaves adjacent units intact');
+    }
+    equal(map.getAll('transition-duration')[0].value, 2, 'a later read returns a fresh value');
     map.set('transition-duration', 'inherit');
     raises(() => map.append('transition-duration', CSS.s(2)));
     equal(style.transitionDuration, 'inherit', 'CSS-wide append is atomic');
@@ -78,6 +98,11 @@
     map.set('width', CSS.px(Number.MAX_VALUE));
     equal(map.get('width').value, Number.MAX_VALUE, 'finite overflow preserves double');
     equal(CSS.supports('width', style.width), true, 'finite overflow serializes valid CSS');
+    const infinity = CSS.px(Number.MAX_VALUE).mul(2);
+    map.set('width', infinity);
+    equal(style.width, 'calc(infinity * 1px)', 'infinite unit writes a calculation');
+    map.set('width', infinity.mul(0));
+    equal(style.width, 'calc(NaN * 1px)', 'NaN unit writes a calculation');
     map.set('transition-duration', '1s/*', '2s');
     map.append('transition-duration', 'calc(3s', '4s');
     equal(map.getAll('transition-duration').map(v => v.to('s').value).join('|'), '1|2|3|4', 'independent CSS argument boundaries');
@@ -106,6 +131,45 @@
     equal(map.get('--x') instanceof CSSUnparsedValue, true, 'unparsed custom');
     map.set('width', new CSSUnparsedValue(['var(--value, 2px)']));
     equal(map.get('width') instanceof CSSUnparsedValue, true, 'unparsed standard');
+    const ref = new CSSVariableReferenceValue('--ref');
+    const unparsed = new CSSUnparsedValue([ref]);
+    ref.toString = unparsed.toString = () => { throw Error('author serialization'); };
+    for (const name of ['width', 'margin', '--x', 'all']) {
+      ref.variable = '--a b';
+      map.set(name, unparsed);
+      equal(style.getPropertyValue(name), String.raw`var(--a\ b)`, 'reference ' + name);
+      ref.variable = '--updated';
+      equal(style.getPropertyValue(name), String.raw`var(--a\ b)`, 'snapshot ' + name);
+      map.set(name, unparsed);
+      equal(style.getPropertyValue(name), 'var(--updated)', 'live reference ' + name);
+      map.delete(name);
+    }
+    ref.variable = '--';
+    raises(() => map.set('width', unparsed));
+    unparsed[0] = 'var(--token)';
+    map.set('width', unparsed);
+    equal(style.width, 'var(--token)', 'replacement with text');
+    const fallback = new CSSUnparsedValue([]);
+    unparsed[0] = new CSSVariableReferenceValue('--size', fallback);
+    map.set('width', unparsed);
+    equal(style.width, 'var(--size,)', 'explicit empty fallback');
+    fallback[0] = '5px';
+    map.set('width', unparsed);
+    equal(style.width, 'var(--size,5px)', 'edited fallback');
+    fallback[0] = unparsed[0];
+    raises(() => map.set('width', unparsed));
+    equal(style.width, 'var(--size,5px)', 'cyclic write is atomic');
+    fallback[0] = '6px';
+    map.set('width', unparsed);
+    equal(style.width, 'var(--size,6px)', 'repaired fallback');
+    map.set('width', new CSSUnparsedValue(['var(', '--token', ')']));
+    equal(style.width, 'var(--token)', 'reference spanning string fragments');
+    const beforeUnparsed = style.cssText;
+    for (const property of ['width', '--x']) {
+      const pending = new CSSUnparsedValue(['var(--size, 2px)']);
+      raises(() => map.set(property, pending, CSS.px(1)));
+      equal(style.cssText, beforeUnparsed, 'failed multi-value write preserves ' + property);
+    }
     style.setProperty('width', '9px', 'important');
     map.set('width', '11px');
     equal(style.getPropertyPriority('width'), '', 'typed write removes important');
@@ -126,6 +190,14 @@
     equal(style.cssText, '', 'clear declaration');
     equal(map.size, 0, 'clear size');
     equal([...map].length, 0, 'empty iterator');
+    style.setProperty('all', 'initial', 'important');
+    const beforeAll = style.cssText;
+    raises(() => map.set('all', CSS.px(1)));
+    equal(style.cssText, beforeAll, 'failed all write preserves the declaration');
+    equal(style.getPropertyPriority('all'), 'important', 'failed all write preserves priority');
+    map.set('all', new CSSKeywordValue('inherit'));
+    equal(style.getPropertyPriority('all'), '', 'typed all write resets priority');
+    equal(style.getPropertyValue('all'), 'inherit', 'all replacement');
     style.cssText = 'all: initial';
     equal(map.has('transition-duration'), false, 'all stays compact');
     equal(map.get('margin'), undefined, 'all does not synthesize margin');
@@ -157,6 +229,11 @@
   const marker = {};
   try { map.set('width', {toString() {throw marker;}}); throw new Error('missing conversion exception'); }
   catch (e) { equal(e, marker, 'conversion exception identity'); }
+  map.set('width', CSS.percent(12.5));
+  try { map.set({toString() {throw marker;}}, CSS.percent(1)); throw new Error('missing property exception'); }
+  catch (e) { equal(e, marker, 'property conversion exception identity'); }
+  equal(map.get('width').unit, 'percent', 'failed conversion preserves unit');
+  equal(map.get('width').value, 12.5, 'failed conversion preserves value');
   raises(() => other.StylePropertyMap.prototype.set.call({}, 'width', '1px'), other.TypeError);
   raises(() => other.StylePropertyMap.prototype.set.call(map, 'width', '1s'), other.TypeError);
   const foreign = other.document.createElement('div');
@@ -171,6 +248,15 @@
   const freshSheet = new CSSStyleSheet(); freshSheet.replaceSync('p { width: 1px; }');
   const foreignRuleGetter = Object.getOwnPropertyDescriptor(other.CSSStyleRule.prototype, 'styleMap').get;
   equal(Object.getPrototypeOf(foreignRuleGetter.call(freshSheet.cssRules[0])), StylePropertyMap.prototype, 'borrowed rule getter owner realm');
+  foreign.style.width = 'calc(1px + 2em)';
+  const sum = StylePropertyMapReadOnly.prototype.get.call(foreign.attributeStyleMap, 'width');
+  equal(Object.getPrototypeOf(sum), other.CSSMathSum.prototype, 'borrowed calculation realm');
+  equal(Object.getPrototypeOf(sum.values), other.CSSNumericArray.prototype, 'operand array realm');
+  equal(Object.getPrototypeOf(sum.values[0]), other.CSSUnitValue.prototype, 'operand realm');
+  const terms = value => Array.from(value.values, term => term.value + term.unit).sort().join(',');
+  equal(terms(sum), '1px,2em', 'declared calculation terms');
+  sum.values[0].value = 99;
+  equal(terms(foreign.attributeStyleMap.get('width')), '1px,2em', 'independent calculation snapshot');
   const NativeMap = StylePropertyMap, NativeUnit = CSSUnitValue;
   try {
     globalThis.StylePropertyMap = globalThis.CSSUnitValue = function() {throw marker;};
@@ -196,5 +282,123 @@
   const changes = records.takeRecords(); records.disconnect();
   equal(changes.length, 1, 'one attribute mutation'); equal(changes[0].oldValue, old, 'attribute old value');
   equal(String(new CSSKeywordValue('1px')), '\\31 px', 'identifier serialization');
+
+  // Specified and computed maps can expose different objects for the same declaration.
+  const node = document.body.appendChild(document.createElement('div'));
+  const declared = node.attributeStyleMap;
+  const computed = node.computedStyleMap();
+  const target = document.createElement('div');
+  const dest = target.attributeStyleMap;
+  node.style.cssText = 'color: rgb(1 2 3); border-top-color: currentColor; column-rule: 2px solid green; transition-property: width';
+  equal(declared.get('border-top-color').value, 'currentcolor', 'specified border color');
+  const border = computed.get('border-top-color');
+  equal(border.constructor, CSSStyleValue, 'computed color type');
+  equal(String(border), 'rgb(1, 2, 3)', 'computed border color');
+  node.style.color = 'blue';
+  declared.set('border-top-color', border);
+  equal(node.style.borderTopColor, 'rgb(1, 2, 3)', 'color snapshot survives a foreground change');
+  equal(declared.get('transition-property').constructor, CSSStyleValue, 'specified transition');
+  equal(computed.get('transition-property').value, 'width', 'computed transition');
+  const ruleWidth = declared.get('column-rule-width');
+  equal(ruleWidth.constructor, CSSStyleValue, 'shorthand column rule width');
+  equal(String(ruleWidth), '2px', 'shorthand column rule text');
+  declared.set('column-rule-width', CSS.px(2));
+  equal(declared.get('column-rule-width').value, 2, 'specified column rule');
+  equal(computed.get('column-rule-width').constructor, CSSStyleValue, 'computed column rule');
+  declared.set('shape-image-threshold', CSS.number(0.25));
+  raises(() => declared.set('shape-image-threshold', CSS.percent(50)));
+  equal(declared.get('shape-image-threshold').value, 0.25, 'invalid threshold is atomic');
+
+  for (const [name, value] of [
+    ['writing-mode', 'sideways-lr'], ['break-after', 'recto'], ['font-variant-caps', 'all-small-caps'],
+    ['touch-action', 'pan-down'], ['pointer-events', 'bounding-box'], ['display', 'math']
+  ]) {
+    declared.set(name, new CSSKeywordValue(value));
+    equal(declared.get(name).value, value, name);
+  }
+  node.style.removeProperty('writing-mode');
+  equal(getComputedStyle(node).display, 'inline', 'HTML math fallback');
+  node.style.touchAction = 'pan-right pan-left';
+  equal(declared.get('touch-action').value, 'pan-down', 'invalid pan combination');
+
+  document.body.attributeStyleMap.set('speak', new CSSKeywordValue('never'));
+  equal(computed.get('speak').value, 'never', 'inherited speech');
+  node.style.speak = 'always';
+  equal(computed.get('speak').value, 'always', 'local speech');
+  declared.delete('speak');
+  equal(computed.get('speak').value, 'never', 'speech after deletion');
+
+  node.style.cssText = 'font-size: 12px';
+  declared.set('column-height', CSS.em(2));
+  equal(declared.get('column-height').unit, 'em', 'specified column height');
+  equal(String(computed.get('column-height')), '24px', 'computed column height');
+  node.style.columns = '2 / 10px';
+  equal(declared.get('column-height').value, 10, 'columns slash');
+  declared.set('column-wrap', new CSSKeywordValue('wrap'));
+  node.style.columns = '3';
+  for (const name of ['column-height', 'column-wrap']) equal(declared.get(name).value, 'auto', name + ' reset');
+
+  declared.set('border-image-repeat', new CSSKeywordValue('round'));
+  equal(declared.get('border-image-repeat').value, 'round', 'repeat keyword');
+  equal(computed.get('border-image-repeat').constructor, CSSStyleValue, 'computed repeat pair');
+  node.style.borderImageRepeat = 'round';
+  equal(declared.get('border-image-repeat').constructor, CSSStyleValue, 'same text clears keyword origin');
+  equal(String(declared.get('border-image-repeat')), 'round', 'repeat text');
+  declared.set('border-image-repeat', 'round space');
+  equal(String(declared.get('border-image-repeat')), 'round space', 'repeat pair');
+
+  declared.set('vertical-align', CSS.px(1.00000000001));
+  equal(declared.get('vertical-align').value, 1.00000000001, 'shift precision');
+  declared.set('vertical-align', CSS.percent(25));
+  equal(computed.get('vertical-align').unit, 'percent', 'computed shift');
+  node.style.baselineShift = 'super';
+  equal(declared.get('vertical-align').value, 'super', 'shift after longhand mutation');
+  declared.set('vertical-align', 'middle 3px');
+  equal(declared.get('vertical-align').constructor, CSSStyleValue, 'compound alignment');
+  equal(String(declared.get('vertical-align')), 'middle 3px', 'alignment text');
+
+  for (const value of ['repeat(3, 80px) / auto-flow', 'auto-flow dense / repeat(auto-fit, 20px)']) {
+    declared.set('grid', value);
+    equal(declared.has('grid'), true, 'grid shorthand present');
+    dest.set('grid', declared.get('grid'));
+    equal(String(dest.get('grid')), value, 'grid writeback');
+  }
+  dest.set('grid-template-rows', '1px');
+  equal(dest.has('grid'), false, 'conflicting template axis');
+  for (const name of ['filter', 'backdrop-filter']) {
+    declared.set(name, CSSStyleValue.parse(name, 'url(filters.svg#fx) blur(2px)'));
+    const text = String(declared.get(name));
+    equal(text.includes('filters.svg#fx') && text.endsWith(' blur(2px)'), true, name + ' list');
+    equal(CSS.supports(name, 'url(a), blur(2px)'), false, name + ' separator');
+  }
+
+  node.style.zoom = '50%';
+  const zoom = computed.get('zoom');
+  equal(zoom.constructor, CSSStyleValue, 'computed zoom is a property snapshot');
+  declared.delete('zoom');
+  dest.set('zoom', zoom);
+  equal(target.style.zoom, '0.5', 'computed zoom writeback');
+  raises(() => dest.set('zoom', CSS.number(1)));
+
+  equal(CSS.supports('grid-auto-rows', '-0fr'), true, 'signed zero flexible track');
+  equal(CSS.supports('grid-auto-rows', '-1e-46fr'), false, 'negative flexible track underflow');
+
+  const term = CSS.px(5);
+  declared.set('width', new CSSMathSum(term, CSS.percent(10)));
+  term.value = 42;
+  const snapshotSum = declared.get('width');
+  equal(snapshotSum.values[0].value, 5, 'math input is a snapshot');
+  snapshotSum.values[0].value = 17;
+  equal(declared.get('width').values[0].value, 5, 'fresh math operands on each read');
+
+  node.style.textIndent = 'each-line 5em hanging';
+  const indent = declared.get('text-indent');
+  equal(indent.constructor, CSSStyleValue, 'specified indent');
+  equal(String(indent), '5em hanging each-line', 'indent flags');
+  dest.set('text-indent', indent);
+  equal(target.style.textIndent, node.style.textIndent, 'indent writeback');
+  equal(computed.get('text-indent').constructor, CSSStyleValue, 'computed indent');
+  declared.set('text-indent', CSS.px(5));
+  equal(declared.get('text-indent').value, 5, 'scalar indent');
   return true;
 })()

@@ -223,6 +223,22 @@ fn detached_document_write_preserves_existing_noscript_text() {
 }
 
 #[test]
+fn document_stream_methods_follow_receivers_across_frame_retirement() {
+    let mut vm = new_storage_test_vm("https://document-stream-receivers.test/page.html");
+    vm.eval(
+        "document.appendChild(document.createElement('html')).appendChild(document.createElement('body'));",
+    )
+    .expect("the shared browser fixture needs an initial page body");
+    let fixture = include_str!("../../../../../tests/fixtures/document-stream-receivers.js");
+    let result = vm
+        .eval(&format!("JSON.stringify({fixture})"))
+        .expect("document stream receiver regression probe");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["checks"], 171);
+}
+
+#[test]
 fn obsolete_document_and_window_event_methods_are_branded_noops() {
     let mut vm = new_storage_test_vm("https://obsolete-noop-methods.test/");
 
@@ -1966,6 +1982,18 @@ fn offline_html_documents_parse_and_serialize_noscript_with_scripting_disabled()
 }
 
 #[test]
+fn document_clones_preserve_internal_metadata_and_base_urls() {
+    let mut vm = new_storage_test_vm("https://document-clone-metadata.test/path/page.html");
+    let fixture = include_str!("../../../../../tests/fixtures/document-clone-metadata.js");
+    let result = vm
+        .eval(&format!("JSON.stringify(({fixture})())"))
+        .expect("Document clone metadata probe should evaluate");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["checks"], 377);
+}
+
+#[test]
 fn detached_document_clones_keep_native_metadata_without_a_synthetic_shell() {
     let mut vm = new_storage_test_vm("https://document-clone-metadata.test/path/page.html");
     let result = vm
@@ -1996,6 +2024,22 @@ fn detached_document_clones_keep_native_metadata_without_a_synthetic_shell() {
         result,
         r#"[[0,"html","BackCompat","BackCompat",true,true,true],[0,"root","CSS1Compat","CSS1Compat",true,true,true]]"#
     );
+}
+
+#[test]
+fn windowless_document_writes_retain_nodes_and_the_tree_builder_insertion_point() {
+    let mut vm = new_storage_test_vm("https://windowless-document-stream.test/page.html");
+    vm.eval(
+        "document.appendChild(document.createElement('html')).appendChild(document.createElement('body'));",
+    )
+    .expect("the shared browser fixture needs an initial page body");
+    let fixture = include_str!("../../../../../tests/fixtures/windowless-document-stream.js");
+    let result = vm
+        .eval(&format!("JSON.stringify({fixture})"))
+        .expect("windowless document stream regression probe");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["checks"], 180);
 }
 
 #[test]
@@ -2056,4 +2100,33 @@ fn rendered_text_replacements_keep_utf16_and_apply_legacy_null_conversion() {
         })()
     "##).unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn domparser_preserves_the_requested_xml_content_type() {
+    let mut vm = new_storage_test_vm("https://domparser-xml-content-type.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parser = new DOMParser();
+  return JSON.stringify([
+    "text/xml",
+    "application/xml",
+    "application/xhtml+xml",
+    "image/svg+xml"
+  ].map(contentType => {
+    const valid = parser.parseFromString("<root/>", contentType);
+    return [valid.contentType, parser.parseFromString('<span x:test="testing">1</span>', contentType).contentType];
+  }));
+})()
+"#,
+        )
+        .expect("DOMParser XML content type probe should evaluate");
+
+    assert_eq!(
+        result,
+        r#"[["text/xml","text/xml"],["application/xml","application/xml"],["application/xhtml+xml","application/xhtml+xml"],["image/svg+xml","image/svg+xml"]]"#
+    );
 }

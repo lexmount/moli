@@ -282,47 +282,36 @@ impl CookieStore {
             return Err(CookieError::SecureOverlay);
         }
 
+        let cookie_domain = cookie
+            .domain
+            .as_cow()
+            .ok_or(CookieError::UnspecifiedDomain)?
+            .into_owned();
+        let cookie_path = String::from(&cookie.path);
+        let cookie_key = CookieKey::for_cookie(&cookie);
+        let observed = self.observer.is_some();
+        let existing_creation = if let Some(old_cookie) =
+            self.get_exact_mut(&cookie_domain, &cookie_path, &cookie_key)
         {
-            let cookie_domain = cookie
-                .domain
-                .as_cow()
-                .ok_or(CookieError::UnspecifiedDomain)?;
-            let observed = self.observer.is_some();
-            if let Some(old_cookie) = self.get_mut_with_partition_key(
-                &cookie_domain,
-                &cookie.path,
-                cookie.name(),
-                cookie.partition_key(),
-            ) {
-                if old_cookie.http_only().unwrap_or(false)
-                    && context.source == CookieAccessSource::Document
-                {
-                    return Err(CookieError::NonHttpScheme);
-                } else if cookie.is_expired() {
-                    let key = observed.then(|| CookieStoreKey::for_cookie(old_cookie));
-                    old_cookie.expire();
-                    if let Some(key) = key {
-                        self.notify(CookieStoreMutation::Delete(key));
-                    }
-                    return Ok((StoreAction::ExpiredExisting, effective_same_site(&cookie)));
+            if old_cookie.http_only().unwrap_or(false)
+                && context.source == CookieAccessSource::Document
+            {
+                return Err(CookieError::NonHttpScheme);
+            } else if cookie.is_expired() {
+                let key = observed.then(|| CookieStoreKey::for_cookie(old_cookie));
+                old_cookie.expire();
+                if let Some(key) = key {
+                    self.notify(CookieStoreMutation::Delete(key));
                 }
+                return Ok((StoreAction::ExpiredExisting, effective_same_site(&cookie)));
             }
-        }
+            Some((old_cookie.creation_index(), old_cookie.creation_time()))
+        } else {
+            None
+        };
 
         if !cookie.is_expired() {
             let mut cookie = cookie;
-            let cookie_domain = String::from(&cookie.domain);
-            let cookie_path = String::from(&cookie.path);
-            let cookie_name = cookie.name().to_owned();
-            let cookie_key = CookieKey::for_cookie(&cookie);
-            let existing_creation = self
-                .get_with_partition_key(
-                    &cookie_domain,
-                    &cookie_path,
-                    &cookie_name,
-                    cookie.partition_key(),
-                )
-                .map(|existing| (existing.creation_index(), existing.creation_time()));
             let replacing_existing = existing_creation.is_some();
             if !self.make_room_for_cookie(
                 &cookie_domain,
@@ -348,12 +337,7 @@ impl CookieStore {
                         // Expired tombstones should not count as an in-place replacement. Remove any
                         // stale entry for this key before inserting so quota checks and store actions
                         // treat the new cookie as a fresh live entry.
-                        let _ = self.remove_with_partition_key(
-                            &cookie_domain,
-                            &cookie_path,
-                            &cookie_name,
-                            cookie.partition_key(),
-                        );
+                        self.remove_exact(&cookie_domain, &cookie_path, &cookie_key);
                         self.bump_creation_index()
                     };
                 cookie.set_creation_index(creation_index);

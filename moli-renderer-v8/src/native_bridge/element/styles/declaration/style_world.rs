@@ -147,15 +147,6 @@ pub(super) fn prepare_style_world_update(
     }
 }
 
-pub(super) fn stylesheet_query_fallback(
-    runtime: &PageScriptHost,
-    key: &StyleObservationKey,
-    context: StyleComputationContext,
-    environment: StyloStyleEnvironment,
-) -> Rc<FullStyleWorldSnapshot> {
-    complete_style_world_snapshot(runtime, key, context, environment)
-}
-
 pub(super) fn stylo_style_environment(
     runtime: &PageScriptHost,
     document: Option<DomHandle>,
@@ -371,6 +362,9 @@ pub(super) fn active_stylesheet_handles(
                 && stylesheet_owner_type_is_supported(element)
         })
         .collect::<Vec<_>>();
+    if !runtime.dom_host().node(root).is_some_and(Node::is_document) {
+        return handles;
+    }
     let title = |handle: DomHandle| {
         runtime
             .dom_host()
@@ -393,11 +387,18 @@ pub(super) fn active_stylesheet_handles(
 fn stylesheet_source(runtime: &PageScriptHost, handle: DomHandle) -> StyloStylesheetSource {
     let media = runtime
         .dom_host()
-        .get_attribute(handle, "media")
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute("media"))
         .unwrap_or_default();
+    let mode = if media.is_empty() {
+        style::context::QuirksMode::NoQuirks
+    } else {
+        quirks_mode(runtime, runtime.dom_host().owner_document_handle(handle))
+    };
     let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
         return StyloStylesheetSource::new(String::new(), style_base_url(runtime, handle))
-            .with_owner_media_text(&media);
+            .with_owner_media_text(media, mode);
     };
     if element.is_html_element("link") {
         return runtime
@@ -409,7 +410,7 @@ fn stylesheet_source(runtime: &PageScriptHost, handle: DomHandle) -> StyloStyles
                 runtime.dom_host(),
                 handle,
             ))
-            .with_owner_media_text(&media);
+            .with_owner_media_text(media, mode);
     }
     if element.is_inline_style_element() {
         let dom = runtime.dom_host();
@@ -425,11 +426,11 @@ fn stylesheet_source(runtime: &PageScriptHost, handle: DomHandle) -> StyloStyles
         if let Some(source) = source {
             return source
                 .with_source_id(StyleSourceId::owner_style_sheet(dom, handle))
-                .with_owner_media_text(&media);
+                .with_owner_media_text(media, mode);
         }
     }
     StyloStylesheetSource::new(String::new(), style_base_url(runtime, handle))
-        .with_owner_media_text(&media)
+        .with_owner_media_text(media, mode)
 }
 
 fn link_stylesheet_is_enabled(element: &crate::dom::native::Element) -> bool {

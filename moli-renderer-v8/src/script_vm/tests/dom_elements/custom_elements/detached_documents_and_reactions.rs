@@ -1126,6 +1126,34 @@ fn form_associated_custom_element_form_data_value_preserves_entry_list_snapshot(
 }
 
 #[test]
+fn scoped_form_callbacks_run_after_inserting_into_a_previously_quiet_document() {
+    let mut vm = new_storage_html_test_vm("https://scoped-form-insertion.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          document.body.innerHTML = '<form id="owner"><fieldset disabled></fieldset></form>';
+          const log = [];
+          const registry = new CustomElementRegistry();
+          registry.define("scoped-control", class extends HTMLElement {
+            static formAssociated = true;
+            constructor() { super(); this.attachInternals(); }
+            formAssociatedCallback(form) { log.push(form.id); }
+            formDisabledCallback(value) { log.push(String(value)); }
+          });
+          const control = document.createElement("scoped-control", {
+            customElementRegistry: registry
+          });
+          document.querySelector("fieldset").appendChild(control);
+          return log.join("|");
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "owner|true");
+}
+
+#[test]
 fn form_associated_callbacks_distinguish_detached_insertion_from_connected_upgrade() {
     let mut vm = new_storage_test_vm("https://face-reaction-order.test/");
 
@@ -2639,4 +2667,47 @@ fn template_shadow_root_getters_distinguish_strings_and_presence() {
         })()
     "##).unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn custom_element_registry_marker_changes_deliver_attribute_reactions() {
+    let mut vm = new_storage_html_test_vm("https://example.com/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const attribute = "customelementregistry";
+              const reactions = [];
+              customElements.define("registry-marker-probe", class extends HTMLElement {
+                static observedAttributes = [attribute];
+                attributeChangedCallback(name, oldValue, newValue) {
+                  reactions.push([name, oldValue, newValue]);
+                }
+              });
+              const dynamic = document.createElement("registry-marker-probe");
+              const defaultValue = dynamic.htmlCustomElementRegistry;
+              dynamic.htmlCustomElementRegistry = "named";
+              const container = document.createElement("div");
+              container.setHTMLUnsafe(
+                "<div customelementregistry='named'><span customelementregistry></span></div>"
+              );
+              const root = container.firstElementChild;
+              const originalValue = root.htmlCustomElementRegistry;
+              return JSON.stringify({defaultValue, reactions, originalValue,
+                dynamicUsesDefault: dynamic.customElementRegistry === customElements
+              });
+            })()
+            "#,
+        )
+        .expect("custom element registry marker probe should evaluate");
+
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result).unwrap(),
+        serde_json::json!({
+            "defaultValue": "",
+            "reactions": [["customelementregistry", null, "named"]],
+            "originalValue": "named",
+            "dynamicUsesDefault": true,
+        })
+    );
 }

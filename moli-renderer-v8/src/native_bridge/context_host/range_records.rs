@@ -733,17 +733,25 @@ impl PageScriptHost {
     ) {
         let runtime = self.document_runtime;
         let dom_host = unsafe { &*runtime }.dom_host();
+        // Composed endpoints can be in a different tree from the associated
+        // Range. Update them even when no live Range touches this text node.
+        self.selection_record_registry
+            .update_composed_for_character_data_edit(
+                dom_host,
+                target,
+                edit_offset,
+                removed_count,
+                inserted_count,
+            );
         let ids = self
             .range_record_registry
             .live_record_ids_for_boundary_container(scope, target);
         if ids.is_empty() {
             return;
         }
-        let selection_links = self.selection_record_registry.linked_range_boundaries(
-            dom_host,
-            &self.range_record_registry,
-            true,
-        );
+        let selection_links = self
+            .selection_record_registry
+            .linked_range_boundaries(dom_host, &self.range_record_registry);
         self.range_record_registry.update_for_character_data_edit(
             dom_host,
             &ids,
@@ -772,16 +780,11 @@ impl PageScriptHost {
         let ids = self
             .range_record_registry
             .live_record_ids_for_child_removal(scope, dom_host, removed_child);
-        if ids.is_empty() {
-            return;
-        }
-        // Composed removal boundaries have their own shadow-including
-        // rescoping step. Synchronize only the observable endpoints here.
-        let selection_links = self.selection_record_registry.linked_range_boundaries(
-            dom_host,
-            &self.range_record_registry,
-            false,
-        );
+        // Observable endpoints follow DOM-tree Range boundaries; composed
+        // endpoints additionally rescope across removed shadow hosts below.
+        let selection_links = self
+            .selection_record_registry
+            .linked_range_boundaries(dom_host, &self.range_record_registry);
         self.range_record_registry.update_for_child_removal(
             dom_host,
             &ids,
@@ -795,6 +798,13 @@ impl PageScriptHost {
             &self.range_record_registry,
             selection_links,
         );
+        self.selection_record_registry.update_for_child_removal(
+            dom_host,
+            parent,
+            removed_child,
+            index,
+            previous_sibling,
+        );
     }
 
     pub(crate) fn update_live_range_records_for_text_split(
@@ -806,17 +816,17 @@ impl PageScriptHost {
     ) {
         let runtime = self.document_runtime;
         let dom_host = unsafe { &*runtime }.dom_host();
+        self.selection_record_registry
+            .update_composed_for_text_split(dom_host, original, new_text, offset);
         let ids = self
             .range_record_registry
             .live_record_ids_for_text_split(scope, dom_host, original);
         if ids.is_empty() {
             return;
         }
-        let selection_links = self.selection_record_registry.linked_range_boundaries(
-            dom_host,
-            &self.range_record_registry,
-            true,
-        );
+        let selection_links = self
+            .selection_record_registry
+            .linked_range_boundaries(dom_host, &self.range_record_registry);
         self.range_record_registry
             .update_for_text_split(dom_host, &ids, original, new_text, offset);
         self.selection_record_registry.sync_linked_range_boundaries(

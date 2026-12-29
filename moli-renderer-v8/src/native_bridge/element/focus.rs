@@ -9,7 +9,7 @@ use super::forms::{
 };
 use super::geometry::{read_element_metrics, scroll_node_into_view_if_needed};
 use super::rendered_state::{ElementBoxState, ElementRenderedState, ElementRenderedStyle};
-use super::styles::{StyleMode, StyleObservation, style_property_value};
+use super::styles::{ComputedStyleRead, StyleObservation};
 use super::{
     construct_element_focus_event, construct_interest_event, dispatch_popover_show_events,
     dispatch_public_event, resolved_reflected_element_attribute_handle,
@@ -20,6 +20,13 @@ use crate::document_runtime::DomHandle;
 use crate::runtime::RendererDomFocusOutcome;
 use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
 use crate::util::{node_wrapper_from_handle, v8_string};
+use style::{
+    computed_values::{flex_direction::T as FlexDirection, reading_flow::T as ReadingFlowMode},
+    values::{
+        computed::Overflow,
+        specified::box_::{Display, DisplayInside},
+    },
+};
 
 use crate::webidl;
 use moli_webapi::dom_options::FocusOptions;
@@ -41,16 +48,6 @@ struct SequentialFocusEntry {
 enum FocusSelection {
     Initialize,
     Preserve,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ReadingFlowMode {
-    SourceOrder,
-    GridOrder,
-    GridRows,
-    GridColumns,
-    FlexFlow,
-    FlexVisual,
 }
 
 pub(crate) fn is_disabled_form_control(runtime: &PageScriptHost, handle: DomHandle) -> bool {
@@ -260,26 +257,13 @@ fn focus_target_is_available(runtime: &PageScriptHost, handle: DomHandle) -> boo
             .is_some_and(|style| style.visibility_visible)
 }
 
-fn overflow_makes_scroll_container(value: &str) -> bool {
-    matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "auto" | "scroll"
-    )
-}
-
 fn element_is_scrollable(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    let scrolls_x = overflow_makes_scroll_container(&style_property_value(
-        runtime,
-        handle,
-        StyleMode::Computed,
-        "overflow-x",
-    ));
-    let scrolls_y = overflow_makes_scroll_container(&style_property_value(
-        runtime,
-        handle,
-        StyleMode::Computed,
-        "overflow-y",
-    ));
+    let Some(style) = ComputedStyleRead::new(runtime, handle).computed_values() else {
+        return false;
+    };
+    // Programmatic scrolling of overflow:hidden does not make a box tabbable.
+    let scrolls_x = matches!(style.clone_overflow_x(), Overflow::Auto | Overflow::Scroll);
+    let scrolls_y = matches!(style.clone_overflow_y(), Overflow::Auto | Overflow::Scroll);
     if !scrolls_x && !scrolls_y {
         return false;
     }
@@ -1055,12 +1039,13 @@ fn collect_sequential_focus_entries(
     if sequential_tab_index(runtime, handle, active).is_some() {
         push_focus_entry(runtime, handle, vec![handle], entries, order);
     }
-    if reading_flow_mode(runtime, handle).is_some() {
+    if let Some(mode) = reading_flow_mode(runtime, handle) {
         push_focus_entry_with_tab_index(
             0,
-            sequential_focus_order_for_reading_flow_container(
+            sequential_focus_order_for_reading_flow_items(
                 runtime,
                 handle,
+                mode,
                 runtime.dom_host().child_handles(handle).collect(),
                 active,
             ),
@@ -1116,21 +1101,6 @@ fn push_focus_entry_with_tab_index(
     *order += 1;
 }
 
-fn sequential_focus_order_for_reading_flow_container(
-    runtime: &PageScriptHost,
-    container: DomHandle,
-    children: Vec<DomHandle>,
-    active: Option<DomHandle>,
-) -> Vec<DomHandle> {
-    let Some(mode) = reading_flow_mode(runtime, container) else {
-        return sequential_focus_order_for_children(runtime, children, active);
-    };
-    reading_flow_item_groups(runtime, container, mode, children, active)
-        .into_iter()
-        .flat_map(|(_, handles)| handles)
-        .collect()
-}
-
 fn sequential_focus_order_for_reading_flow_items(
     runtime: &PageScriptHost,
     container: DomHandle,
@@ -1152,9 +1122,9 @@ fn reading_flow_item_groups(
     active: Option<DomHandle>,
 ) -> Vec<((i32, i32, i32, usize), Vec<DomHandle>)> {
     let reverse_tree_order = mode == ReadingFlowMode::FlexVisual
-        && style_property_value(runtime, container, StyleMode::Computed, "flex-direction")
-            .trim()
-            .eq_ignore_ascii_case("row-reverse");
+        && ComputedStyleRead::new(runtime, container)
+            .computed_values()
+            .is_some_and(|style| style.clone_flex_direction() == FlexDirection::RowReverse);
     let mut groups = children
         .into_iter()
         .enumerate()
@@ -1174,9 +1144,29 @@ fn reading_flow_item_group(
     reverse_tree_order: bool,
     active: Option<DomHandle>,
 ) -> Vec<((i32, i32, i32, usize), Vec<DomHandle>)> {
-    if computed_display(runtime, child) != "contents" {
+    let read = ComputedStyleRead::new(runtime, child);
+    if !read.display().is_contents() {
+        let style = read.computed_values();
+        let (position_group, reading_order, layout_order) =
+            style.as_deref().map_or((0, 0, 0), |style| {
+                let order = if mode == ReadingFlowMode::SourceOrder {
+                    0
+                } else {
+                    style.clone_order()
+                };
+                (
+                    i32::from(style.clone_position().is_absolutely_positioned()),
+                    style.clone_reading_order(),
+                    order,
+                )
+            });
+        let order = if reverse_tree_order {
+            usize::MAX - tree_order
+        } else {
+            tree_order
+        };
         return vec![(
-            reading_flow_child_order_key(runtime, child, mode, tree_order, reverse_tree_order),
+            (position_group, reading_order, layout_order, order),
             sequential_focus_order_for_children(runtime, vec![child], active),
         )];
     }
@@ -1202,67 +1192,21 @@ fn reading_flow_item_group(
     vec![(key, handles)]
 }
 
-fn reading_flow_child_order_key(
-    runtime: &PageScriptHost,
-    child: DomHandle,
-    mode: ReadingFlowMode,
-    tree_order: usize,
-    reverse_tree_order: bool,
-) -> (i32, i32, i32, usize) {
-    let position_group = match style_property_value(runtime, child, StyleMode::Computed, "position")
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "absolute" | "fixed" => 1,
-        _ => 0,
-    };
-    let reading_order = style_integer_property(runtime, child, "reading-order").unwrap_or(0);
-    let layout_order = match mode {
-        ReadingFlowMode::SourceOrder => 0,
-        _ => style_integer_property(runtime, child, "order").unwrap_or(0),
-    };
-    let order = if reverse_tree_order {
-        usize::MAX - tree_order
-    } else {
-        tree_order
-    };
-    (position_group, reading_order, layout_order, order)
-}
-
 fn reading_flow_mode(runtime: &PageScriptHost, handle: DomHandle) -> Option<ReadingFlowMode> {
-    let display = computed_display(runtime, handle);
-    let mode = match style_property_value(runtime, handle, StyleMode::Computed, "reading-flow")
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "source-order" if display != "inline" => ReadingFlowMode::SourceOrder,
-        "grid-order" if display.contains("grid") => ReadingFlowMode::GridOrder,
-        "grid-rows" if display.contains("grid") => ReadingFlowMode::GridRows,
-        "grid-columns" if display.contains("grid") => ReadingFlowMode::GridColumns,
-        "flex-flow" if display.contains("flex") => ReadingFlowMode::FlexFlow,
-        "flex-visual" if display.contains("flex") => ReadingFlowMode::FlexVisual,
-        _ => return None,
+    let style = ComputedStyleRead::new(runtime, handle).computed_values()?;
+    let display = style.clone_display();
+    let mode = style.clone_reading_flow();
+    let applies = match mode {
+        ReadingFlowMode::Normal => false,
+        ReadingFlowMode::SourceOrder => display != Display::Inline,
+        ReadingFlowMode::GridOrder | ReadingFlowMode::GridRows | ReadingFlowMode::GridColumns => {
+            display.inside() == DisplayInside::Grid
+        }
+        ReadingFlowMode::FlexFlow | ReadingFlowMode::FlexVisual => {
+            display.inside() == DisplayInside::Flex
+        }
     };
-    Some(mode)
-}
-
-fn computed_display(runtime: &PageScriptHost, handle: DomHandle) -> String {
-    style_property_value(runtime, handle, StyleMode::Computed, "display")
-        .trim()
-        .to_ascii_lowercase()
-}
-
-fn style_integer_property(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-) -> Option<i32> {
-    style_property_value(runtime, handle, StyleMode::Computed, property)
-        .trim()
-        .parse::<i32>()
-        .ok()
+    applies.then_some(mode)
 }
 
 fn slot_focus_scope_tab_index(runtime: &PageScriptHost, handle: DomHandle) -> Option<i32> {
@@ -1276,10 +1220,8 @@ fn slot_focus_scope_tab_index(runtime: &PageScriptHost, handle: DomHandle) -> Op
 }
 
 fn slot_generates_focusable_box(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    !matches!(
-        computed_display(runtime, handle).as_str(),
-        "none" | "contents"
-    )
+    let display = ComputedStyleRead::new(runtime, handle).display();
+    !display.is_none() && !display.is_contents()
 }
 
 fn sequential_tab_index(

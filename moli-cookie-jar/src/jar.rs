@@ -13,8 +13,8 @@ use std::borrow::Cow;
 
 use cookie_store::{
     CanonicalCookieInput, CookieDeleteFilter, CookieExpiration, CookiePartitionMatch, CookieStore,
-    CookieStoreLimits, HttpRequestType, InsertContext, QueryContext, SameSite, SameSiteContext,
-    SameSiteRequestContext,
+    CookieStoreKey, CookieStoreLimits, HttpRequestType, InsertContext, QueryContext, SameSite,
+    SameSiteContext, SameSiteRequestContext,
 };
 use moli_site::{public_suffix_list, same_site_urls};
 use url::Url;
@@ -293,16 +293,16 @@ impl BrowserCookieStore {
                 return report;
             }
         } else {
-            self.full_core.remove_with_partition_key(
-                &cookie.domain,
-                &cookie.path,
-                &cookie.name,
-                cookie
+            self.full_core.remove_key(CookieStoreKey {
+                domain: cookie.domain,
+                host_only: cookie.host_only,
+                path: cookie.path,
+                name: cookie.name,
+                partition_key: cookie
                     .partition_key
                     .as_ref()
-                    .map(core_partition_key_from_stored)
-                    .as_ref(),
-            );
+                    .map(core_partition_key_from_stored),
+            });
             self.bump_document_cookie_generation();
             return StoredCookieSetReport {
                 status: StoredCookieSetStatus::Accepted(cookie_store::StoreAction::ExpiredExisting),
@@ -324,27 +324,9 @@ impl BrowserCookieStore {
 
     /// Removes expired cookies and advances the document-cookie generation.
     pub fn purge_expired(&mut self) {
-        let expired = self
-            .full_core
-            .iter_any()
-            .filter(|cookie| cookie.is_expired())
-            .map(|cookie| {
-                (
-                    String::from(&cookie.domain),
-                    String::from(&cookie.path),
-                    cookie.name().to_owned(),
-                    cookie.partition_key().cloned(),
-                )
-            })
-            .collect::<Vec<_>>();
-        if expired.is_empty() {
-            return;
+        if self.full_core.remove_where(|cookie| cookie.is_expired()) > 0 {
+            self.bump_document_cookie_generation();
         }
-        for (domain, path, name, partition_key) in expired {
-            self.full_core
-                .remove_with_partition_key(&domain, &path, &name, partition_key.as_ref());
-        }
-        self.bump_document_cookie_generation();
     }
 
     /// Returns all unexpired cookies projected into stable Moli DTOs.
@@ -368,27 +350,9 @@ impl BrowserCookieStore {
         mut matches: impl FnMut(&StoredCookie) -> bool,
     ) -> usize {
         self.purge_expired();
-        let keys = self
-            .full_core
-            .iter_unexpired()
-            .filter(|cookie| matches(&super::model::stored_cookie_from_core(cookie)))
-            .map(|cookie| {
-                (
-                    String::from(&cookie.domain),
-                    String::from(&cookie.path),
-                    cookie.name().to_owned(),
-                    cookie.partition_key().cloned(),
-                )
-            })
-            .collect::<Vec<_>>();
-        let mut removed = 0;
-        for (domain, path, name, partition_key) in keys {
-            removed += usize::from(
-                self.full_core
-                    .remove_with_partition_key(&domain, &path, &name, partition_key.as_ref())
-                    .is_some(),
-            );
-        }
+        let removed = self.full_core.remove_where(|cookie| {
+            !cookie.is_expired() && matches(&super::model::stored_cookie_from_core(cookie))
+        });
         if removed > 0 {
             self.bump_document_cookie_generation();
         }

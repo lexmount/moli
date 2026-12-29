@@ -81,16 +81,7 @@ impl DomHost {
         debug_assert!(!self.shadow_roots_by_host.borrow().values().any(|root| {
             matches!(&root.kind, ShadowRootKind::SvgUse(binding) if binding.source_document == document)
         }));
-        let range = document.index()..resource.allocations_end;
-        self.dom.retire_stylesheet_candidate_tree_scope(document);
-        self.document_layout_versions.borrow_mut().remove(&document);
-        self.document_tree_scope_versions
-            .borrow_mut()
-            .remove(&document);
-        self.child_browsing_context_host_candidates
-            .borrow_mut()
-            .retain(|handle| !range.contains(&handle.index()));
-        self.retire_private_nodes(&range.map(DomHandle::new).collect::<Vec<_>>());
+        self.retire_private_document(document, resource.allocations_end);
     }
 
     pub fn svg_use_source_for_node(&self, node: DomHandle) -> Option<(DomHandle, DomHandle)> {

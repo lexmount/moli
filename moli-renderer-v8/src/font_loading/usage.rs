@@ -13,6 +13,7 @@ use moli_layout::{
 use style::{
     computed_values::{list_style_position::T as MarkerPosition, position::T as Position},
     properties::ComputedValues,
+    selector_parser::PseudoElement,
     servo_arc::Arc,
     values::{
         computed::{Content, ContentItem, Float},
@@ -215,7 +216,8 @@ pub(crate) fn collect_font_uses(
                 TextTransform::from(style.clone_text_transform().case()),
             );
             let text_style = if is_placeholder {
-                read.pseudo_computed_values("placeholder").unwrap_or(style)
+                read.pseudo_computed_values(&PseudoElement::Placeholder)
+                    .unwrap_or(style)
             } else {
                 style
             };
@@ -232,7 +234,7 @@ pub(crate) fn collect_font_uses(
         let marker = style
             .clone_display()
             .is_list_item()
-            .then(|| read.pseudo_computed_values("marker"))
+            .then(|| read.pseudo_computed_values(&PseudoElement::Marker))
             .flatten();
         let marker_separate = style.clone_list_style_position() == MarkerPosition::Outside;
         // Outside markers have their own text context, so an unrelated font

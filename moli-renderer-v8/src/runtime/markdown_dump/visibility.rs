@@ -7,9 +7,12 @@ use crate::dom::forms::InputType;
 use crate::dom::native::NativeNodeId;
 use crate::runtime::page_surface::RendererContentStripOptions;
 
-use super::live_dom::MarkdownSource;
+use super::{
+    Element,
+    live_dom::{ChildNodes, MarkdownSource},
+};
 
-pub(super) use crate::native_bridge::element::ComputedStyleExportValues as ExportStyle;
+use crate::native_bridge::element::ComputedStyleExportValues as ExportStyle;
 use style::{
     computed_values::visibility::T as Visibility,
     values::{
@@ -19,8 +22,6 @@ use style::{
 };
 
 /// Read the current page's computed visibility without mutating the live DOM.
-/// Explicit disclosure content remains useful in a document dump, even while
-/// its tab or section is closed. Other non-rendered UI is not document text.
 pub(super) struct MarkdownDom<'a, D: MarkdownSource> {
     dom: &'a D,
     suppressed: HashSet<NativeNodeId>,
@@ -29,138 +30,93 @@ pub(super) struct MarkdownDom<'a, D: MarkdownSource> {
     inline_boundaries: HashSet<NativeNodeId>,
     superscripts: HashSet<NativeNodeId>,
     subscripts: HashSet<NativeNodeId>,
-    attribute_overrides: HashMap<NativeNodeId, HashMap<String, String>>,
-    unchecked_controls: HashSet<NativeNodeId>,
+    // A missing entry reads the live attribute. An explicit None hides it.
+    attribute_overrides: HashMap<NativeNodeId, HashMap<&'static str, Option<String>>>,
+    frame_roots: HashMap<NativeNodeId, NativeNodeId>,
     fragment_links: bool,
     strip: RendererContentStripOptions,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum VisibilityMode {
-    Normal,
-    RootVeil,
-    DisclosureVeil,
-    Hidden,
-}
-
 impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
-    pub(super) fn new(
-        dom: &'a D,
-        styles: impl IntoIterator<Item = (NativeNodeId, ExportStyle)>,
-        base_url: Option<&Url>,
-        strip: RendererContentStripOptions,
-    ) -> Self {
-        // The caller supplies element styles in DOM pre-order. Inherited state
-        // below is computed once, after the parent has been visited.
-        let styles: Vec<_> = styles.into_iter().collect();
-        let document_element = dom.native().document_element_node_id();
-        let body = dom.native().body_node_id();
-        let document_visibility_is_hidden = styles.iter().any(|(node, values)| {
-            (Some(*node) == document_element || Some(*node) == body)
-                && matches!(
-                    values.visibility,
-                    Some(Visibility::Hidden | Visibility::Collapse)
-                )
-        });
-        let fragment_links = styles.iter().any(|(node, _)| {
-            Dom::attribute(dom, *node, "href").is_some_and(|href| {
+    pub(super) fn new(dom: &'a D, strip: RendererContentStripOptions) -> Self {
+        Self {
+            dom,
+            suppressed: HashSet::new(),
+            invisible: HashSet::new(),
+            blocks: HashSet::new(),
+            inline_boundaries: HashSet::new(),
+            superscripts: HashSet::new(),
+            subscripts: HashSet::new(),
+            attribute_overrides: HashMap::new(),
+            frame_roots: HashMap::new(),
+            fragment_links: false,
+            strip,
+        }
+    }
+
+    pub(super) fn apply_document(
+        &mut self,
+        document: NativeNodeId,
+        elements: &[Element],
+        styles: &[ExportStyle],
+        frames: &HashMap<NativeNodeId, NativeNodeId>,
+    ) {
+        let dom = self.dom;
+        let base_url = dom
+            .native()
+            .node(document)
+            .and_then(|node| node.as_document())
+            .map(|doc| doc.base_url());
+        self.fragment_links |= elements.iter().any(|element| {
+            dom.attribute(element.node, "href").is_some_and(|href| {
                 href.strip_prefix('#')
                     .is_some_and(|fragment| !fragment.is_empty())
             })
         });
-        let mut disclosures = HashSet::new();
-        let mut targets = HashMap::new();
-        for (node, _) in &styles {
-            if let Some(id) = Dom::attribute(dom, *node, "id") {
-                targets.entry(id).or_insert(*node);
-            }
-        }
-        for (node, _) in &styles {
-            if (Dom::attribute(dom, *node, "aria-expanded").is_some()
-                || Dom::attribute(dom, *node, "role").is_some_and(|role| has_role(role, "tab")))
-                && !Dom::attribute(dom, *node, "aria-haspopup").is_some_and(has_popup)
-                && let Some(controlled) = Dom::attribute(dom, *node, "aria-controls")
+        let mut skip_children = vec![false; elements.len()];
+        for (i, &Element { node, parent }) in elements.iter().enumerate() {
+            let values = &styles[i];
+            let NodeKind::Element(tag) = dom.node_kind(node) else {
+                unreachable!()
+            };
+            let native = dom.native().node(node);
+            let collapsed_row = values.visibility == Some(Visibility::Collapse)
+                && matches!(tag, "tr" | "thead" | "tbody" | "tfoot");
+            if parent.is_some_and(|p| skip_children[p])
+                || values.display == Some(Display::None)
+                || collapsed_row
+                || native.is_some_and(|node| {
+                    super::super::content_filter::should_strip_node(node, self.strip)
+                })
             {
-                disclosures.extend(
-                    controlled
-                        .split_ascii_whitespace()
-                        .filter(|id| target_is_disclosure(dom, &targets, id)),
-                );
+                self.suppressed.insert(node);
+                skip_children[i] = true;
+                continue;
             }
-        }
-        let mut disclosure_roots: HashSet<_> = disclosures
-            .iter()
-            .filter_map(|id| targets.get(id).copied())
-            .collect();
-        disclosure_roots.extend(styles.iter().filter_map(|(node, _)| {
-            let panel =
-                Dom::attribute(dom, *node, "role").is_some_and(|role| has_role(role, "tabpanel"));
-            let searchable = Dom::attribute(dom, *node, "hidden")
-                .is_some_and(|value| value.eq_ignore_ascii_case("until-found"));
-            ((panel || searchable) && content_context(dom, *node)).then_some(*node)
-        }));
-        let hidden_nodes: HashSet<_> = styles
-            .iter()
-            .filter_map(|(node, values)| {
-                (values.display == Some(Display::None) || values.hides_contents).then_some(*node)
-            })
-            .collect();
-        let mut disclosure_paths = HashSet::new();
-        for &target in &disclosure_roots {
-            let mut chain = Vec::new();
-            let mut current = dom.parent_node(target);
-            while let Some(node) = current {
-                chain.push(node);
-                current = dom.parent_node(node);
-            }
-            if let Some(last_hidden) = chain.iter().rposition(|node| hidden_nodes.contains(node)) {
-                disclosure_paths.extend(chain.into_iter().take(last_hidden + 1));
-            }
-        }
-        let mut suppressed = HashSet::new();
-        let mut invisible = HashSet::new();
-        let mut blocks = HashSet::new();
-        let mut inline_boundaries = HashSet::new();
-        let mut superscripts = HashSet::new();
-        let mut subscripts = HashSet::new();
-        let mut attribute_overrides = HashMap::new();
-        let mut unchecked_controls = HashSet::new();
-        let mut visibility_modes = HashMap::new();
-        let mut source_regions = HashSet::new();
-        let mut hidden_contents = HashSet::new();
-        // Flex/grid item flow is determined by the parent, while absolute and
-        // floating descendants do not introduce document paragraphs.
-        let item_blocks: HashMap<_, _> = styles
-            .iter()
-            .filter_map(|(node, values)| {
-                let blocks = match values.display? {
-                    Display::Flex | Display::InlineFlex => values.flex_column,
-                    Display::Grid => true,
-                    Display::InlineGrid => false,
-                    _ => return None,
-                };
-                Some((*node, blocks))
-            })
-            .collect();
-        let node_order: Vec<_> = styles.iter().map(|(node, _)| *node).collect();
-        for (node, values) in styles {
-            debug_assert!(
-                dom.parent_node(node).is_none_or(|parent| {
-                    !matches!(Dom::node_kind(dom, parent), NodeKind::Element(_))
-                        || visibility_modes.contains_key(&parent)
-                }),
-                "document export requires parent-before-child styles"
-            );
-            // A visible preformatted block is source text. Collapsible line spans
-            // belong to that source; hidden outer blocks remain excluded.
-            let in_source = dom
-                .parent_node(node)
-                .is_some_and(|parent| source_regions.contains(&parent));
 
-            if matches!(
-                Dom::node_kind(dom, node),
-                NodeKind::Element("input" | "textarea")
-            ) && let Some(element) = dom.native().node(node).and_then(|node| node.as_element())
+            // HTML uses content-visibility for find-in-page content. Keep
+            // that element searchable without unlocking any ancestor.
+            let element = native.and_then(|node| node.as_element());
+            skip_children[i] = values.hides_contents
+                && !element.is_some_and(|element| {
+                    element.is_html_element(tag)
+                        && element
+                            .attribute("hidden")
+                            .is_some_and(|value| value.eq_ignore_ascii_case("until-found"))
+                });
+            // Computed visibility already includes inheritance across slots.
+            // A child may explicitly restore visibility.
+            if skip_children[i]
+                || matches!(
+                    values.visibility,
+                    Some(Visibility::Hidden | Visibility::Collapse)
+                )
+            {
+                self.invisible.insert(node);
+            }
+
+            if matches!(tag, "input" | "textarea")
+                && let Some(element) = element
             {
                 // A clean textarea gets its default from child text, not the
                 // control-state slot (which is initially empty). Once dirty,
@@ -171,100 +127,20 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                     matches!(element.input_type(), InputType::Range | InputType::Color)
                         && element.attribute("value").is_none_or(str::is_empty);
                 if (element.is_html_input() && !authored_control) || element.input_value_dirty() {
-                    attribute_overrides
-                        .entry(node)
-                        .or_insert_with(HashMap::new)
-                        .insert("value".to_owned(), element.input_value());
+                    self.override_attribute(node, "value", Some(element.input_value()));
                 }
-                if matches!(Dom::node_kind(dom, node), NodeKind::Element("input"))
-                    && element.checked()
-                {
-                    attribute_overrides
-                        .entry(node)
-                        .or_insert_with(HashMap::new)
-                        .insert("checked".to_owned(), String::new());
-                } else if matches!(Dom::node_kind(dom, node), NodeKind::Element("input")) {
-                    unchecked_controls.insert(node);
+                if tag == "input" && (element.checked() || element.attribute("checked").is_some()) {
+                    self.override_attribute(node, "checked", element.checked().then(String::new));
                 }
             }
-            let disclosure_root = disclosure_roots.contains(&node);
-            let disclosure_path = disclosure_paths.contains(&node);
-            let hides_contents =
-                values.hides_contents && !in_source && !disclosure_root && !disclosure_path;
-            if hides_contents {
-                // A content-visibility lock hides descendants, not the element's
-                // own box. Keep structural cells so their columns remain intact.
-                hidden_contents.insert(node);
-                invisible.insert(node);
-            }
-            let parent_is_disclosure_path = dom
-                .parent_node(node)
-                .is_some_and(|parent| disclosure_paths.contains(&parent));
-            if disclosure_path {
-                invisible.insert(node);
-            }
-            let document_root = Some(node) == document_element || Some(node) == body;
-            let parent_visibility = dom
-                .parent_node(node)
-                .and_then(|parent| visibility_modes.get(&parent).copied())
-                .unwrap_or(VisibilityMode::Normal);
-            let hidden = matches!(
-                values.visibility,
-                Some(Visibility::Hidden | Visibility::Collapse)
-            );
-            let visibility_mode = if in_source {
-                VisibilityMode::Normal
-            } else if document_root && document_visibility_is_hidden && hidden {
-                VisibilityMode::RootVeil
-            } else if disclosure_root && hidden {
-                VisibilityMode::DisclosureVeil
-            } else if !values.own_visibility {
-                // Inherited visibility follows the same distributed parent
-                // as traversal, including across a slot assignment.
-                parent_visibility
-            } else if values.visibility == Some(Visibility::Visible) {
-                VisibilityMode::Normal
-            } else if hidden {
-                VisibilityMode::Hidden
-            } else {
-                parent_visibility
-            };
-            visibility_modes.insert(node, visibility_mode);
-            let collapsed_table_part = values.visibility == Some(Visibility::Collapse)
-                && matches!(
-                    Dom::node_kind(dom, node),
-                    NodeKind::Element("tr" | "thead" | "tbody" | "tfoot")
-                );
-            if collapsed_table_part
-                || (values.display == Some(Display::None)
-                    && !in_source
-                    && !disclosure_root
-                    && !disclosure_path)
-                || (parent_is_disclosure_path && !disclosure_root && !disclosure_path)
-                || dom.parent_node(node).is_some_and(|parent| {
-                    suppressed.contains(&parent) || hidden_contents.contains(&parent)
-                }) && !disclosure_root
-                    && !disclosure_path
-            {
-                suppressed.insert(node);
-            }
-            if !suppressed.contains(&node)
-                && !hides_contents
-                && visibility_mode != VisibilityMode::Hidden
-                && (in_source || matches!(Dom::node_kind(dom, node), NodeKind::Element("pre")))
-            {
-                source_regions.insert(node);
-            }
-            let parent_item = dom
-                .parent_node(node)
-                .and_then(|parent| item_blocks.get(&parent).copied());
+            let parent_item = parent.and_then(|p| item_blocks(&styles[p]));
             let out_of_flow = values.positioned || (parent_item.is_none() && values.floated);
             let item_block = if values.positioned { None } else { parent_item };
             if let Some(block) = item_block {
                 if block {
-                    blocks.insert(node);
+                    self.blocks.insert(node);
                 } else {
-                    inline_boundaries.insert(node);
+                    self.inline_boundaries.insert(node);
                 }
             } else if !out_of_flow
                 && let Some(display) = values.original_display.or(values.display)
@@ -275,29 +151,23 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                     && display != Display::WebkitInlineBox
                 {
                     // Atomic inline glyph wrappers do not invent word spaces.
-                    if matches!(
-                        Dom::node_kind(dom, node),
-                        NodeKind::Element("input" | "textarea" | "select" | "button")
-                    ) || display.is_list_item()
+                    if matches!(tag, "input" | "textarea" | "select" | "button")
+                        || display.is_list_item()
                     {
-                        inline_boundaries.insert(node);
+                        self.inline_boundaries.insert(node);
                     }
                 } else {
-                    blocks.insert(node);
+                    self.blocks.insert(node);
                 }
             }
-            if matches!(Dom::node_kind(dom, node), NodeKind::Element("span")) {
+            if tag == "span" {
                 if values.baseline_shift == Some(BaselineShiftKeyword::Super) {
-                    superscripts.insert(node);
+                    self.superscripts.insert(node);
                 } else if values.baseline_shift == Some(BaselineShiftKeyword::Sub) {
-                    subscripts.insert(node);
+                    self.subscripts.insert(node);
                 }
             }
             if let Some(base_url) = base_url {
-                let tag = match Dom::node_kind(dom, node) {
-                    NodeKind::Element(tag) => tag,
-                    _ => "",
-                };
                 for name in moli_html2md::resource_url_attributes(tag) {
                     let Some(value) = Dom::attribute(dom, node, name)
                         .map(str::trim)
@@ -305,59 +175,69 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                     else {
                         continue;
                     };
+                    // A source makes the converter emit a media link instead
+                    // of traversing the embedded document, including for lazy
+                    // source attributes. Mask it in this export only.
+                    if frames.contains_key(&node) {
+                        self.override_attribute(node, name, None);
+                        continue;
+                    }
                     let resolved = if matches!(name, "srcset" | "data-srcset") {
                         resolve_srcset(base_url, value)
                     } else {
                         base_url.join(value).ok().map(|url| url.to_string())
                     };
                     if let Some(url) = resolved {
-                        attribute_overrides
-                            .entry(node)
-                            .or_insert_with(HashMap::new)
-                            .insert(name.to_owned(), url);
+                        self.override_attribute(node, name, Some(url));
                     }
                 }
             }
-            if visibility_mode == VisibilityMode::Hidden && !disclosure_root && !disclosure_path {
-                invisible.insert(node);
-            }
         }
-        // Invisible cells still occupy columns. A wholly invisible table/list
-        // has no structure to export, unless a descendant restores visibility.
-        let mut visible_subtrees = HashSet::new();
-        for node in node_order.iter().copied().rev() {
-            if suppressed.contains(&node) {
+        // An invisible cell still occupies a column. Omit a whole table
+        // or list only if none of its descendants are visible.
+        let mut visible_subtrees = vec![false; elements.len()];
+        for (i, &Element { node, parent }) in elements.iter().enumerate().rev() {
+            if self.suppressed.contains(&node) {
                 continue;
             }
-            if !invisible.contains(&node) || visible_subtrees.contains(&node) {
-                if let Some(parent) = dom.parent_node(node) {
-                    visible_subtrees.insert(parent);
+            if !self.invisible.contains(&node) || visible_subtrees[i] {
+                if let Some(parent) = parent {
+                    visible_subtrees[parent] = true;
                 }
             } else if matches!(
-                Dom::node_kind(dom, node),
+                dom.node_kind(node),
                 NodeKind::Element("table" | "ul" | "ol" | "dl")
             ) {
-                suppressed.insert(node);
+                self.suppressed.insert(node);
             }
         }
-        suppressed.extend(node_order.into_iter().filter(|node| {
-            dom.native()
-                .node(*node)
-                .is_some_and(|node| super::super::content_filter::should_strip_node(node, strip))
-        }));
-        Self {
-            dom,
-            suppressed,
-            invisible,
-            blocks,
-            inline_boundaries,
-            superscripts,
-            subscripts,
-            attribute_overrides,
-            unchecked_controls,
-            fragment_links,
-            strip,
+    }
+
+    pub(super) fn attach_frame(&mut self, owner: NativeNodeId, child: NativeNodeId) -> bool {
+        if self.suppressed.contains(&owner) || self.invisible.contains(&owner) {
+            return false;
         }
+        // Use the same conversion root as a standalone document. Keep the
+        // actual owner for its position, anchors and outer layout.
+        let root = self
+            .dom
+            .native()
+            .document_body_handle_for_document(child)
+            .unwrap_or(child);
+        self.frame_roots.insert(owner, root);
+        true
+    }
+
+    pub(super) fn override_attribute(
+        &mut self,
+        node: NativeNodeId,
+        name: &'static str,
+        value: Option<String>,
+    ) {
+        self.attribute_overrides
+            .entry(node)
+            .or_default()
+            .insert(name, value);
     }
 
     fn next_retained(&self, mut node: Option<NativeNodeId>) -> Option<NativeNodeId> {
@@ -371,62 +251,14 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
     }
 }
 
-fn content_context(dom: &impl MarkdownSource, mut node: NativeNodeId) -> bool {
-    loop {
-        if matches!(
-            Dom::node_kind(dom, node),
-            NodeKind::Element("nav" | "header" | "footer" | "dialog")
-        ) || Dom::attribute(dom, node, "popover").is_some()
-            || Dom::attribute(dom, node, "role").is_some_and(|role| {
-                [
-                    "navigation",
-                    "banner",
-                    "contentinfo",
-                    "menu",
-                    "dialog",
-                    "alertdialog",
-                ]
-                .iter()
-                .any(|excluded| has_role(role, excluded))
-            })
-        {
-            return false;
-        }
-        let Some(parent) = dom.parent_node(node) else {
-            return true;
-        };
-        node = parent;
+// Flex/grid item flow is determined by the parent.
+fn item_blocks(style: &ExportStyle) -> Option<bool> {
+    match style.display? {
+        Display::Flex | Display::InlineFlex => Some(style.flex_column),
+        Display::Grid => Some(true),
+        Display::InlineGrid => Some(false),
+        _ => None,
     }
-}
-
-fn target_is_disclosure(
-    dom: &impl MarkdownSource,
-    targets: &HashMap<&str, NativeNodeId>,
-    id: &str,
-) -> bool {
-    targets.get(id).is_some_and(|&target| {
-        content_context(dom, target)
-            && (matches!(
-                Dom::node_kind(dom, target),
-                NodeKind::Element("section" | "article" | "details")
-            ) || Dom::attribute(dom, target, "role").is_some_and(|role| {
-                ["tabpanel", "region"]
-                    .iter()
-                    .any(|value| has_role(role, value))
-            }))
-    })
-}
-
-fn has_popup(value: &str) -> bool {
-    ["true", "menu", "listbox", "tree", "grid", "dialog"]
-        .iter()
-        .any(|popup| value.eq_ignore_ascii_case(popup))
-}
-
-fn has_role(value: &str, expected: &str) -> bool {
-    value
-        .split_ascii_whitespace()
-        .any(|token| token.eq_ignore_ascii_case(expected))
 }
 
 fn resolve_srcset(base_url: &Url, value: &str) -> Option<String> {
@@ -495,7 +327,10 @@ impl<D: MarkdownSource> Dom for MarkdownDom<'_, D> {
     }
 
     fn first_child(&self, node: Self::NodeId) -> Option<Self::NodeId> {
-        self.next_retained(self.dom.first_child(node))
+        self.frame_roots.get(&node).copied().map_or_else(
+            || self.next_retained(self.dom.first_child(node)),
+            |root| (!self.suppressed.contains(&root)).then_some(root),
+        )
     }
 
     fn next_sibling(&self, node: Self::NodeId) -> Option<Self::NodeId> {
@@ -503,30 +338,32 @@ impl<D: MarkdownSource> Dom for MarkdownDom<'_, D> {
     }
 
     fn children(&self, node: Self::NodeId) -> impl Iterator<Item = Self::NodeId> {
-        self.dom
-            .children(node)
-            .filter(|node| !self.suppressed.contains(node))
+        let children = match self.frame_roots.get(&node) {
+            Some(&root) => ChildNodes::Projected(std::iter::once(root)),
+            None => ChildNodes::Native(self.dom.children(node)),
+        };
+        children.filter(|node| !self.suppressed.contains(node))
     }
 
     fn attribute(&self, node: Self::NodeId, name: &str) -> Option<&str> {
-        if (name == "checked" && self.unchecked_controls.contains(&node))
-            || (self.strip.css && name == "style")
-            || (self.strip.js && name.starts_with("on"))
-        {
+        if (self.strip.css && name == "style") || (self.strip.js && name.starts_with("on")) {
             return None;
         }
-        self.attribute_overrides
+        match self
+            .attribute_overrides
             .get(&node)
-            .and_then(|attributes| attributes.get(name))
-            .map(String::as_str)
-            .or_else(|| Dom::attribute(self.dom, node, name))
+            .and_then(|attrs| attrs.get(name))
+        {
+            Some(value) => value.as_deref(),
+            None => Dom::attribute(self.dom, node, name),
+        }
     }
 
     fn control_value(&self, node: Self::NodeId) -> Option<&str> {
         self.attribute_overrides
             .get(&node)
             .and_then(|attributes| attributes.get("value"))
-            .map(String::as_str)
+            .and_then(Option::as_deref)
     }
 
     fn has_block_layout(&self, node: Self::NodeId) -> bool {

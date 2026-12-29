@@ -634,11 +634,6 @@ enum DynamicModuleImportEvaluationStart {
     },
 }
 
-pub(crate) enum RuntimeModuleScriptGraphStart {
-    NotModuleScript,
-    Started(NativeModuleOwnerActions),
-}
-
 impl NativeDynamicModuleEvaluation {
     pub(crate) fn into_parts(
         self,

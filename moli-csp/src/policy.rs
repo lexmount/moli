@@ -92,6 +92,10 @@ impl ContentSecurityPolicy {
     }
 
     pub(crate) fn report_uri_endpoints(&self) -> Option<&[String]> {
+        // Meta policies cannot supply report-uri, even when inherited by a worker.
+        if self.0.policy.source == PolicySource::Meta {
+            return Some(&[]);
+        }
         self.0.report_uri_endpoints.as_deref()
     }
 

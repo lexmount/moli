@@ -151,75 +151,64 @@ where
         }
     }
 
-    /// Measure the border-box width selected by CSS fit-content sizing.
-    ///
-    /// Taffy's block and flex absolute-layout paths use the same two intrinsic
-    /// measurements internally. Moli also needs the operation at the
-    /// IFC seam, where an out-of-flow placeholder is owned by Parley and the
-    /// positioned box cannot remain a normal child of Taffy's numeric tree.
-    pub(crate) fn measure_fit_content_width(
+    /// Measure min/max-content on the child's inline axis. The orthogonal
+    /// axis keeps its original constraint for both probes.
+    fn fit_atomic_inline_size(
         &mut self,
         child: LayoutBoxId,
         inputs: LayoutInput,
-        available_width: f32,
+        available: f32,
     ) -> f32 {
-        let intrinsic_input = |width| LayoutInput {
-            known_dimensions_are_definite: Size {
-                width: true,
-                height: true,
-            },
-            available_space: Size {
-                width,
-                height: inputs.available_space.height,
-            },
-            run_mode: RunMode::ComputeSize,
-            sizing_purpose: SizingPurpose::IntrinsicContribution,
-            axis: RequestedAxis::Horizontal,
-            ..inputs
+        let mode = self.boxes[child].style.writing_mode();
+        let axis = mode.inline_axis();
+        let mut measure = |limit| {
+            let mut space = mode.to_logical(inputs.available_space);
+            space.inline_size = limit;
+            self.compute_child_size(
+                child.to_taffy(),
+                LayoutInput {
+                    available_space: mode.to_physical(space),
+                    run_mode: RunMode::ComputeSize,
+                    sizing_purpose: SizingPurpose::IntrinsicContribution,
+                    axis: RequestedAxis::from(axis),
+                    ..inputs
+                },
+            )
+            .size
+            .get_abs(axis)
         };
-        let min_content = self
-            .compute_child_size(
-                child.to_taffy(),
-                intrinsic_input(AvailableSpace::MinContent),
-            )
-            .size
-            .width;
-        let max_content = self
-            .compute_child_size(
-                child.to_taffy(),
-                intrinsic_input(AvailableSpace::MaxContent),
-            )
-            .size
-            .width;
-
-        available_width.max(0.0).max(min_content).min(max_content)
+        let min = measure(AvailableSpace::MinContent);
+        let max = measure(AvailableSpace::MaxContent);
+        available.max(0.0).max(min).min(max)
     }
 
-    /// Lay out one non-replaced atomic inline-level box.
+    /// Lay out one atomic inline-level box.
     ///
-    /// CSS 2.2 §10.3.9 defines an auto-width inline-block as fit-content:
+    /// An inline-block with automatic inline size uses fit-content:
     /// `min(max(min-content, available), max-content)`. A single Taffy call
     /// with definite available space cannot express that contract for an
     /// inline-block containing block-level children: the auto-width child
     /// block legitimately stretches and makes the outer contribution equal to
     /// the whole line. Measure both intrinsic constraints first, then perform
-    /// the final child layout with the selected border-box width.
+    /// the final child layout with the selected border-box inline size.
     pub(crate) fn compute_atomic_inline_layout(
         &mut self,
         child: LayoutBoxId,
         mut inputs: LayoutInput,
-        horizontal_margin: f32,
+        margins: taffy::Rect<f32>,
         needs_baseline: bool,
         measured_sizes: Option<&mut MeasuredSizes>,
     ) -> LayoutOutput {
         let layout_box = &self.boxes[child];
-        let preferred_width = layout_box.style.numeric().size().width;
+        let mode = layout_box.style.writing_mode();
+        let axis = mode.inline_axis();
+        let preferred = layout_box.style.numeric().size().get_abs(axis);
         let is_replaced = layout_box.is_replaced();
         let resolves_ratio_block_size = !is_replaced
             && layout_box.style.display() == LayoutDisplay::InlineBlock
-            && layout_box.style.writing_mode() == WritingMode::HorizontalTb;
+            && mode.is_horizontal();
         let uses_fit_content = !is_replaced
-            && (preferred_width.is_auto() || preferred_width.is_fit_content())
+            && (preferred.is_auto() || preferred.is_fit_content())
             && matches!(
                 layout_box.style.display(),
                 LayoutDisplay::InlineBlock
@@ -228,40 +217,26 @@ where
                     | LayoutDisplay::InlineListItem
                     | LayoutDisplay::InlineTable
             );
-        if uses_fit_content
-            && let AvailableSpace::Definite(available_width) = inputs.available_space.width
-        {
-            let intrinsic_inputs = LayoutInput {
-                known_dimensions: Size::NONE,
-                known_dimensions_are_definite: Size {
-                    width: true,
-                    height: true,
-                },
-                ..inputs
-            };
-            let fit_content = self.measure_fit_content_width(
+        let mut space = mode.to_logical(inputs.available_space);
+        if uses_fit_content && let AvailableSpace::Definite(available) = space.inline_size {
+            let mut known = mode.to_logical(inputs.known_dimensions);
+            known.inline_size = Some(self.fit_atomic_inline_size(
                 child,
-                intrinsic_inputs,
-                available_width - horizontal_margin,
-            );
-            inputs.known_dimensions.width = Some(fit_content);
-            inputs.known_dimensions_are_definite.width = true;
-            inputs.known_dimensions_are_definite.height |= inputs.known_dimensions.height.is_none();
-        } else if !uses_fit_content
-            && !is_replaced
-            && inputs.sizing_mode == SizingMode::InherentSize
-            && inputs.known_dimensions.width.is_none()
-        {
-            // The IFC owns an atomic inline's preferred intrinsic width just
-            // as Taffy's block parent owns its children's sizing keywords.
-            // A definite line width must not turn min-content into fit-content.
-            inputs.available_space.width = if preferred_width.is_min_content() {
+                inputs,
+                available - margins.grid_axis_sum(axis),
+            ));
+            inputs.known_dimensions = mode.to_physical(known);
+        } else if !is_replaced && inputs.sizing_mode == SizingMode::InherentSize {
+            // The IFC owns intrinsic keywords just as a block parent does.
+            // A definite line length must not turn min-content into fit-content.
+            space.inline_size = if preferred.is_min_content() {
                 AvailableSpace::MinContent
-            } else if preferred_width.is_max_content() {
+            } else if preferred.is_max_content() {
                 AvailableSpace::MaxContent
             } else {
-                inputs.available_space.width
+                space.inline_size
             };
+            inputs.available_space = mode.to_physical(space);
         }
 
         if resolves_ratio_block_size {

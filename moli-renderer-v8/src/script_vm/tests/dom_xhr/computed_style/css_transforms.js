@@ -79,6 +79,16 @@
     check(!perspective.is2D && perspective.length instanceof CSSKeywordValue, 'perspective keyword');
     matrix(perspective.toMatrix(), new DOMMatrix());
     throws(() => perspective.length = 'auto');
+    const transform = new CSSTransformValue([perspective]);
+    const style = document.createElement('div').attributeStyleMap;
+    perspective.length.value = 'auto';
+    throws(() => perspective.toMatrix());
+    throws(() => style.set('transform', transform));
+    check(!style.has('transform'), 'invalid keyword leaves style untouched');
+    perspective.length.value = 'NoNe';
+    matrix(transform.toMatrix(), new DOMMatrix());
+    style.set('transform', transform);
+    check(style.has('transform'), 'keyword restored through the same object');
     check(String(new CSSPerspective(CSS.px(-1))) === 'perspective(calc(-1px))', 'negative perspective serialization');
 
     const source = new DOMMatrix([1, 2, 3, 4, 5, 6]);

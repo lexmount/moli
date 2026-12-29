@@ -125,9 +125,11 @@ impl PageScriptHost {
                     child,
                     document_base_url,
                 );
-                let Some(snapshot) = self
-                    .detached_child_browsing_context_snapshot_markup(&bootstrap, document_base_url)
-                else {
+                let Some(snapshot) = self.detached_child_browsing_context_snapshot_markup(
+                    &bootstrap,
+                    document_base_url,
+                    &parent_scope,
+                ) else {
                     continue;
                 };
                 let security_origin_inherited =
@@ -272,12 +274,15 @@ impl PageScriptHost {
             handle,
             &url,
             security_origin_inherited,
-            parent_scope,
+            parent_scope.clone(),
         );
         let storage_key = storage_scope.storage_key().serialized_storage_key();
         let frame_id = format!("{parent_frame_id}/child-{ordinal}");
-        let snapshot =
-            self.detached_child_browsing_context_snapshot_markup(&bootstrap, document_base_url);
+        let snapshot = self.detached_child_browsing_context_snapshot_markup(
+            &bootstrap,
+            document_base_url,
+            &parent_scope,
+        );
         let content_type = snapshot
             .as_ref()
             .and_then(|snapshot| snapshot.content_type.as_deref())
@@ -376,6 +381,7 @@ impl PageScriptHost {
         &mut self,
         bootstrap: &ChildBrowsingContextBootstrap,
         document_base_url: &Url,
+        parent_scope: &WebStorageScope,
     ) -> Option<ChildBrowsingContextSnapshot> {
         match bootstrap {
             ChildBrowsingContextBootstrap::AboutBlank => Some(
@@ -384,9 +390,21 @@ impl PageScriptHost {
             ChildBrowsingContextBootstrap::Srcdoc { base_url, markup } => Some(
                 ChildBrowsingContextSnapshot::srcdoc(base_url.clone(), markup.clone()),
             ),
-            ChildBrowsingContextBootstrap::Url(url) => self
-                .materialize_local_child_snapshot_for_url(url)
-                .map(|snapshot| self.apply_page_csp_bypass_to_child_snapshot(snapshot)),
+            ChildBrowsingContextBootstrap::Url(url) => {
+                // This markup never became a Document, so it has no opaque
+                // origin that could own an object URL.
+                let key = crate::blob::ObjectUrlAccessKey::new(
+                    self.browser_context_runtime().storage_partition_identity(),
+                    parent_scope.storage_key().clone(),
+                    None,
+                );
+                self.materialize_local_child_snapshot_for_url(
+                    url,
+                    None,
+                    crate::network_host::LocalUrlAccess::Resource(Some(&key)),
+                )
+                .map(|snapshot| self.apply_page_csp_bypass_to_child_snapshot(snapshot))
+            }
             ChildBrowsingContextBootstrap::Request(_) => None,
         }
     }

@@ -24,8 +24,8 @@ pub(super) const XHR_PROGRESS_STATE_SLOT: &str = "__lmXhrProgressState";
 pub(crate) const XHR_WITH_CREDENTIALS_SLOT: &str = "__lmXhrWithCredentials";
 const XHR_EXECUTION_CONTEXT_BINDING_SLOT: &str = "__lmXhrExecutionContextBinding";
 
-const XHR_STATE_FIELD_INDEX: usize = 0;
-const XHR_UPLOAD_FIELD_INDEX: usize = 1;
+const XHR_STATE_FIELD_INDEX: usize = 1;
+const XHR_UPLOAD_FIELD_INDEX: usize = 2;
 
 #[derive(Default, WebApiObject)]
 #[webapi(plain)]
@@ -112,7 +112,7 @@ pub(crate) fn configure_xml_http_request_instance_template<'s>(
     template: v8::Local<'s, v8::FunctionTemplate>,
 ) {
     let instance = template.instance_template(scope);
-    let _ = instance.set_internal_field_count(2);
+    let _ = instance.set_internal_field_count(3);
 }
 
 pub(crate) fn initialize_xml_http_request_instance(

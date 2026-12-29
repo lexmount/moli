@@ -131,6 +131,10 @@ impl ScriptVm {
         let context_ptr = is_source_text
             .then(|| self.frame_realm_context_ptr(realm_id))
             .transpose()?;
+        let _ignore_writes = self
+            ._context_host
+            .borrow()
+            .ignore_destructive_writes_for_frame_script(&job);
         let current_script_token = if is_source_text {
             self._context_host
                 .borrow_mut()

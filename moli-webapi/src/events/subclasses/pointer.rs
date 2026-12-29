@@ -3,7 +3,6 @@ use moli_webapi_declare::WebApiObject;
 
 use crate::events::modifiers::EventModifierInit;
 use crate::interfaces as web_api_interfaces;
-use moli_v8_util::throw_type_error;
 use moli_webidl as webidl;
 
 mod native;
@@ -519,48 +518,43 @@ fn pointer_event_sequence_copy<'s>(
     v8::Array::new_with_elements(scope, &entries)
 }
 
-fn pointer_event_sequence_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-    slot: &'static str,
-    method: &'static str,
-) {
-    if super::event_subclass_kind(scope, args.this()) != Some(EventSubclassKind::PointerEvent) {
-        throw_type_error(
-            scope,
-            &format!("Failed to execute '{method}' on 'PointerEvent': Illegal invocation"),
-        );
-        return;
-    }
-    rv.set(pointer_event_sequence_copy(scope, args.this(), slot).into());
-}
-
 pub fn pointer_event_get_coalesced_events_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'_, v8::Value>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    pointer_event_sequence_callback(
-        scope,
-        args,
-        rv,
-        POINTER_EVENT_COALESCED_EVENTS_SLOT,
-        "getCoalescedEvents",
+    let Some(context) = instance.target().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    rv.set(
+        pointer_event_sequence_copy(
+            scope,
+            instance.target(),
+            POINTER_EVENT_COALESCED_EVENTS_SLOT,
+        )
+        .into(),
     );
 }
 
 pub fn pointer_event_get_predicted_events_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'_, v8::Value>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    pointer_event_sequence_callback(
-        scope,
-        args,
-        rv,
-        POINTER_EVENT_PREDICTED_EVENTS_SLOT,
-        "getPredictedEvents",
+    let Some(context) = instance.target().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    rv.set(
+        pointer_event_sequence_copy(
+            scope,
+            instance.target(),
+            POINTER_EVENT_PREDICTED_EVENTS_SLOT,
+        )
+        .into(),
     );
 }
 

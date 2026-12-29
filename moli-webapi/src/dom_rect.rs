@@ -333,9 +333,9 @@ fn initialize_rectangle<'s>(
     let object = declaration
         .bind_or_initialize(scope, receiver)
         .expect("rectangle declaration should initialize object");
-    if object.internal_field_count() == values.len() {
+    if object.internal_field_count() == 1 + values.len() {
         for (index, value) in values.into_iter().enumerate() {
-            object.set_internal_field(index, v8::Number::new(scope, value).into());
+            object.set_internal_field(1 + index, v8::Number::new(scope, value).into());
         }
     } else {
         // Standalone embedders without a realm resolver allocate ordinary
@@ -364,7 +364,7 @@ pub fn install_dom_rect_template_bindings<'s>(
         assert!(
             template
                 .instance_template(scope)
-                .set_internal_field_count(RECT_FIELDS.len())
+                .set_internal_field_count(1 + RECT_FIELDS.len())
         );
     }
     let prototype = template.prototype_template(scope);
@@ -496,7 +496,7 @@ fn dom_rect_setter_callback<'s>(
         }
     };
     let value = v8::Number::new(scope, value);
-    if !receiver.set_internal_field(slot as usize, value.into()) {
+    if !receiver.set_internal_field(1 + slot as usize, value.into()) {
         set_private_value(scope, receiver, slot.key(), value.into());
     }
     rv.set_undefined();
@@ -600,7 +600,7 @@ impl RectField {
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
     ) -> Option<v8::Local<'s, v8::Value>> {
-        if let Some(value) = object.get_internal_field(scope, self as usize) {
+        if let Some(value) = object.get_internal_field(scope, 1 + self as usize) {
             return v8::Local::<v8::Value>::try_from(value).ok();
         }
         get_private_value(scope, object, self.key())
