@@ -179,46 +179,98 @@ fn read_id<'s>(scope: &v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) 
 // The caller also guarantees that all legitimate receivers are allocated
 // from this template, including in other realms. Never infer that from a
 // prototype or a public constructor.
-pub fn getter_signature<'s>(
+pub fn receiver_signature<'s>(
     scope: &v8::PinScope<'s, '_, ()>,
     interface: WebApiInterfaceDescriptor,
     owner: v8::Local<'s, v8::FunctionTemplate>,
 ) -> Option<v8::Local<'s, v8::Signature>> {
+    let registered = signature_owner(scope, interface, false)?;
+    (registered == owner).then(|| v8::Signature::new(scope, owner))
+}
+
+fn signature_owner<'s>(
+    scope: &v8::PinScope<'s, '_, ()>,
+    interface: WebApiInterfaceDescriptor,
+    managed: bool,
+) -> Option<v8::Local<'s, v8::FunctionTemplate>> {
     let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
+    if managed && !registry.signatures {
+        return None;
+    }
     let catalog = registry.types.catalog?;
     let id = interface.index_in(catalog)?;
     let [registered] = registry.constructors.get(id)?.exact.as_slice() else {
         return None;
     };
-    if *registered != owner
-        || catalog.entries[id].end != id + 1
+    // Only a managed installer guarantees the complete V8 inheritance
+    // chain. Dynamic extensions are outside that guarantee.
+    let end = catalog.entries[id].end;
+    if (!managed && end != id + 1)
         || registry
             .types
             .entries
             .iter()
-            .any(|ty| ty.parent == Some(id))
+            .any(|ty| ty.parent.is_some_and(|p| (id..end).contains(&p)))
     {
         return None;
     }
-    Some(v8::Signature::new(scope, owner))
+    Some(v8::Local::new(scope, registered))
+}
+
+/// Permit audited declarations to use signatures in this isolate. Enable
+/// only after catalog installation, when all realms share templates with
+/// Web IDL inheritance and every valid receiver of a selected member comes
+/// from that hierarchy. Generic shells and native proxies do not qualify.
+pub fn enable_web_api_signatures<C>(scope: &mut v8::PinScope<'_, '_, C>) {
+    if let Some(registry) = scope.get_slot::<Rc<RefCell<TypeRegistry>>>() {
+        registry.borrow_mut().signatures = true;
+    }
+}
+
+// Never infer ownership from a JS constructor or an interface name. Private
+// templates can install the same declaration on a different prototype.
+pub fn prototype_signature<'s>(
+    scope: &v8::PinScope<'s, '_, ()>,
+    interface: WebApiInterfaceDescriptor,
+    prototype: v8::Local<'s, v8::ObjectTemplate>,
+) -> Option<v8::Local<'s, v8::Signature>> {
+    let owner = signature_owner(scope, interface, true)?;
+    (owner.prototype_template(scope) == prototype).then(|| v8::Signature::new(scope, owner))
 }
 
 // Only valid in the paired signed adapter. V8 already checked the template,
 // but the factory may not yet have committed the object's identity.
 #[inline]
-pub fn has_initialized_type<'s>(
+pub fn signed_instance<'s>(
     scope: &v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    target: v8::Local<'s, v8::Object>,
     interface: WebApiInterfaceDescriptor,
-) -> bool {
+) -> Option<WebApiInstance<'s>> {
     #[cfg(test)]
     signature_tests::SIGNED.update(|n| n + 1);
-    interface
-        .static_index()
-        .is_some_and(|id| read_id(scope, object) == Some(id))
+    let (catalog, expected) = interface.static_identity()?;
+    let id = read_id(scope, target)?;
+    if id != expected {
+        // A base signature does not prove the concrete subtype. Reuse the
+        // ordinary ownership check with the ID we already read, including
+        // rejection of a sibling template carrying another child's ID.
+        if !catalog.implements(id, expected) {
+            return None;
+        }
+        let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?;
+        if !registry.borrow().owns_field(scope, target, id) {
+            return None;
+        }
+    }
+    Some(WebApiInstance {
+        target,
+        ty: InstanceType::Catalog(catalog),
+        id,
+    })
 }
 
 struct TypeRegistry {
+    signatures: bool,
     proxy_key: v8::Global<v8::Private>,
     types: RegisteredTypes,
     families: Vec<(usize, v8::Global<v8::FunctionTemplate>)>,
@@ -378,6 +430,7 @@ fn registry(scope: &mut v8::PinScope<'_, '_, ()>) -> Rc<RefCell<TypeRegistry>> {
     }
     let proxy_key = v8::Private::new(scope, None);
     let registry = Rc::new(RefCell::new(TypeRegistry {
+        signatures: false,
         proxy_key: v8::Global::new(scope, proxy_key),
         families: Vec::new(),
         shells: OnceCell::new(),

@@ -21,7 +21,7 @@ struct FontFaceTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FontFaceSet, enumerable)]
+#[webapi(interface = web_api_interfaces::FontFaceSet, enumerable, signature)]
 struct FontFaceSetTemplateMethodsDeclaration {
     #[webapi(method, length = 1, resolved_callback = font_face_set_add_callback)]
     add: (),

@@ -139,7 +139,7 @@ struct BlobEventPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WebGLContextEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::WebGLContextEvent, enumerable, signature)]
 struct WebGlContextEventPrototypeDeclaration {
     #[webapi(accessor_property, getter = payload_getter, data = v8str(scope, STATUS_MESSAGE_SLOT))]
     status_message: (),

@@ -116,14 +116,14 @@ pub(crate) use path2d::path_2d_constructor_callback;
 pub(crate) use pattern::canvas_context_create_pattern_callback;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WebGLRenderingContext, enumerable)]
+#[webapi(interface = web_api_interfaces::WebGLRenderingContext, enumerable, signature)]
 struct WebGlCanvasDeclaration {
     #[webapi(accessor_property, resolved_getter = canvas_context_owner_getter)]
     canvas: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WebGL2RenderingContext, enumerable)]
+#[webapi(interface = web_api_interfaces::WebGL2RenderingContext, enumerable, signature)]
 struct WebGl2CanvasDeclaration {
     #[webapi(accessor_property, resolved_getter = canvas_context_owner_getter)]
     canvas: (),
@@ -185,6 +185,9 @@ pub(super) fn install_canvas_template_bindings<'s>(
         }
         "ImageBitmap" => {
             image_bitmap::install_image_bitmap_template_bindings(scope, template);
+        }
+        "TextMetrics" => {
+            moli_webapi::text_metrics::install_text_metrics_template_bindings(scope, template);
         }
         _ => {}
     }

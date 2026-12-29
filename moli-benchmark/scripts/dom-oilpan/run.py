@@ -39,6 +39,7 @@ GROUPS = (
     "paths",
     "bindings",
     "text_metrics",
+    "signatures",
     "structure",
     "list_access",
     "documents",

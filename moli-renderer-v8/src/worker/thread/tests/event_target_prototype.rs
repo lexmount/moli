@@ -164,3 +164,39 @@ async fn service_worker_dispatch_survives_navigator_materialization_in_an_earlie
         Err("service worker waitUntil promise rejected".to_owned())
     );
 }
+
+#[tokio::test]
+async fn worker_factories_accept_borrowed_performance_signal_and_port_members() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        r#"
+        const descriptor = (ctor, name) => Object.getOwnPropertyDescriptor(ctor.prototype, name);
+        const now = Performance.prototype.now;
+        const priority = descriptor(TaskSignal, 'priority').get;
+        const aborted = descriptor(AbortSignal, 'aborted').get;
+        const handler = descriptor(MessagePort, 'onmessage');
+        const upload = new XMLHttpRequest().upload;
+        const {signal} = new TaskController();
+        const {port1, port2} = new MessageChannel();
+        const listener = () => {};
+        handler.set.call(port1, listener);
+        upload.onprogress = listener;
+        postMessage([
+            Number.isFinite(now.call(performance)),
+            priority.call(signal), aborted.call(signal), handler.get.call(port1) === listener,
+            upload.onprogress === listener
+        ]);
+        port1.close();
+        port2.close();
+        close();
+        "#
+        .into(),
+        "https://worker-factories.test/worker.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    let result: serde_json::Value = serde_json::from_str(&expect_post_json(message)).unwrap();
+    assert_eq!(
+        result,
+        serde_json::json!([true, "user-visible", false, true, true])
+    );
+}

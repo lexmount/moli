@@ -16,7 +16,7 @@ pub use storage::url_search_params_request_body;
 pub use template::build_url_search_params_constructor_template;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::URLSearchParams, enumerable)]
+#[webapi(interface = web_api_interfaces::URLSearchParams, enumerable, signature)]
 struct UrlSearchParamsPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = callbacks::url_search_params_size_getter_callback, enumerable)]
     size: (),

@@ -1805,7 +1805,7 @@ struct WebGlRenderingContextTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WebGL2RenderingContext, enumerable)]
+#[webapi(interface = web_api_interfaces::WebGL2RenderingContext, enumerable, signature)]
 struct WebGl2RenderingContextTemplateDeclaration {
     #[webapi(method = "texImage3D", length = 10, callback = texture_upload::tex_image_3d)]
     tex_image_3d: (),

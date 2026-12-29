@@ -75,7 +75,7 @@ struct MatchResult<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::URLPattern, constructor_callback = constructor, constructor_length = 0, enumerable)]
+#[webapi(interface = web_api_interfaces::URLPattern, constructor_callback = constructor, constructor_length = 0, enumerable, signature)]
 struct PatternTemplate {
     #[webapi(method, resolved_callback = test, length = 0)]
     test: (),

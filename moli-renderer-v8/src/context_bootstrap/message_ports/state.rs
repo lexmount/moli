@@ -125,11 +125,8 @@ impl MessagePortRealmBinding {
 }
 
 #[derive(WebApiObject)]
-#[webapi(prototype = "Object", interface = web_api_interfaces::MessagePort)]
+#[webapi(interface = web_api_interfaces::MessagePort, require_prototype)]
 struct MessagePortObjectDeclaration<'scope> {
-    #[webapi(prototype)]
-    prototype: v8::Local<'scope, v8::Object>,
-
     #[webapi(slot = MESSAGE_PORT_ID_SLOT)]
     port_id: v8::Local<'scope, v8::Value>,
 
@@ -152,7 +149,7 @@ struct MessagePortObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MessagePort, enumerable)]
+#[webapi(interface = web_api_interfaces::MessagePort, enumerable, signature)]
 struct MessagePortPrototypeDeclaration {
     #[webapi(method, length = 1, resolved_callback = message_port_post_message_callback)]
     post_message: (),
@@ -224,7 +221,11 @@ fn new_message_port_wrapper<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     port_id: Option<MessagePortId>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let port = message_port_object_declaration(scope, port_id)?
+    let port_id = match port_id {
+        Some(port_id) => v8::BigInt::new_from_u64(scope, port_id).into(),
+        None => v8::undefined(scope).into(),
+    };
+    let port = MessagePortObjectDeclaration::new(port_id)
         .bind(scope)
         .ok()?;
     // Event listeners belong to the JS EventTarget, independently of the
@@ -232,22 +233,6 @@ fn new_message_port_wrapper<'s>(
     initialize_simple_event_target(scope, port);
 
     Some(port)
-}
-
-fn message_port_object_declaration<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    port_id: Option<MessagePortId>,
-) -> Option<MessagePortObjectDeclaration<'s>> {
-    let prototype = super::super::exposed_interfaces::ensure_intrinsic_interface_prototype(
-        scope,
-        "MessagePort",
-    )
-    .ok()?;
-    let port_id = match port_id {
-        Some(port_id) => v8::BigInt::new_from_u64(scope, port_id).into(),
-        None => v8::undefined(scope).into(),
-    };
-    Some(MessagePortObjectDeclaration::new(prototype, port_id))
 }
 
 pub(crate) fn message_port_id_from_object<'s>(

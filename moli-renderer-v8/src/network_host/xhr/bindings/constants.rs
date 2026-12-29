@@ -9,7 +9,7 @@ use moli_webapi::interface_constants::XmlHttpRequestConstantsDeclaration;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::XMLHttpRequest, enumerable)]
+#[webapi(interface = web_api_interfaces::XMLHttpRequest, enumerable, signature)]
 struct XmlHttpRequestPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, getter = xhr_number_getter, data = callback_data_index_value(scope, 0))]
     ready_state: (),
@@ -63,7 +63,7 @@ struct XmlHttpRequestResponseXmlAccessorDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::XMLHttpRequestEventTarget, enumerable)]
+#[webapi(interface = web_api_interfaces::XMLHttpRequestEventTarget, enumerable, signature)]
 struct XmlHttpRequestEventTargetPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, getter = xhr_value_getter, setter = xhr_value_setter, data = callback_data_index_value(scope, 12))]
     onload: (),

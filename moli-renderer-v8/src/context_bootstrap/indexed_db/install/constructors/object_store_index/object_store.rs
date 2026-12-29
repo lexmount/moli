@@ -4,7 +4,7 @@ use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::IDBObjectStore, enumerable)]
+#[webapi(interface = web_api_interfaces::IDBObjectStore, enumerable, signature)]
 struct IdbObjectStorePrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = idb_schema_attribute_getter, resolved_setter = idb_object_store_name_setter, data = v8str(scope, SCHEMA_NAME_SLOT))]
     name: (),

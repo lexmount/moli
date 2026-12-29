@@ -224,7 +224,7 @@ impl PerformanceResourceTimingJsonSnapshotDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PerformanceEntry)]
+#[webapi(interface = web_api_interfaces::PerformanceEntry, signature)]
 struct PerformanceEntryPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
@@ -271,7 +271,7 @@ struct PerformanceEntryPrototypeAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PerformanceEntry, enumerable)]
+#[webapi(interface = web_api_interfaces::PerformanceEntry, enumerable, signature)]
 struct PerformanceEntryPrototypeMethodsDeclaration {
     #[webapi(
         method,
@@ -286,7 +286,7 @@ macro_rules! declare_entry_detail {
     ($($declaration:ident => $owner:ident),+ $(,)?) => {
         $(
             #[derive(WebApiFunctionTemplate)]
-            #[webapi(interface = web_api_interfaces::$owner)]
+            #[webapi(interface = web_api_interfaces::$owner, signature)]
             struct $declaration {
                 #[webapi(
                     accessor_property,
@@ -307,7 +307,7 @@ declare_entry_detail! {
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
-    interface = web_api_interfaces::PerformanceResourceTiming)]
+    interface = web_api_interfaces::PerformanceResourceTiming, signature)]
 struct PerformanceResourceTimingPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
@@ -469,6 +469,7 @@ struct PerformanceResourceTimingPrototypeAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::PerformanceResourceTiming,
+    signature,
     enumerable)]
 struct PerformanceResourceTimingPrototypeMethodsDeclaration {
     #[webapi(

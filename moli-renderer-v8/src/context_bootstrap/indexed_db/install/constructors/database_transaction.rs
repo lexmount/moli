@@ -8,7 +8,7 @@ use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::IDBDatabase, enumerable)]
+#[webapi(interface = web_api_interfaces::IDBDatabase, enumerable, signature)]
 struct IdbDatabasePrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = idb_database_name_getter)]
     name: (),
@@ -27,7 +27,7 @@ struct IdbDatabasePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::IDBTransaction, enumerable)]
+#[webapi(interface = web_api_interfaces::IDBTransaction, enumerable, signature)]
 struct IdbTransactionPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = idb_transaction_db_getter)]
     db: (),

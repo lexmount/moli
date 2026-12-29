@@ -74,14 +74,14 @@ struct ReportSnapshotDeclaration<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ReportBody, enumerable)]
+#[webapi(interface = web_api_interfaces::ReportBody, enumerable, signature)]
 struct ReportBodyPrototypeDeclaration {
     #[webapi(method = "toJSON", length = 0, resolved_callback = body_to_json)]
     to_json: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSPViolationReportBody, enumerable)]
+#[webapi(interface = web_api_interfaces::CSPViolationReportBody, enumerable, signature)]
 struct CspViolationReportBodyPrototypeDeclaration {
     #[webapi(accessor_property = "documentURL", resolved_getter = body_attribute, data = crate::util::v8str(scope, "documentURL"))]
     document_url: (),
@@ -110,7 +110,7 @@ struct CspViolationReportBodyPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PermissionsPolicyViolationReportBody, enumerable)]
+#[webapi(interface = web_api_interfaces::PermissionsPolicyViolationReportBody, enumerable, signature)]
 struct PermissionsPolicyViolationReportBodyPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = body_attribute, data = crate::util::v8str(scope, "featureId"))]
     feature_id: (),

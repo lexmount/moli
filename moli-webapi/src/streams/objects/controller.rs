@@ -61,7 +61,7 @@ struct WritableStreamControllerObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ReadableStreamDefaultController, enumerable)]
+#[webapi(interface = web_api_interfaces::ReadableStreamDefaultController, enumerable, signature)]
 struct ReadableStreamDefaultControllerPrototypeDeclaration {
     #[webapi(method, length = 0, resolved_callback = readable_stream_controller_enqueue_callback)]
     enqueue: (),
@@ -89,7 +89,7 @@ struct ReadableByteStreamControllerPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TransformStreamDefaultController, enumerable)]
+#[webapi(interface = web_api_interfaces::TransformStreamDefaultController, enumerable, signature)]
 struct TransformStreamDefaultControllerPrototypeDeclaration {
     #[webapi(method, length = 0, resolved_callback = readable_stream_controller_enqueue_callback)]
     enqueue: (),
@@ -102,7 +102,7 @@ struct TransformStreamDefaultControllerPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WritableStreamDefaultController, enumerable)]
+#[webapi(interface = web_api_interfaces::WritableStreamDefaultController, enumerable, signature)]
 struct WritableStreamControllerPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = writable_stream_controller_signal_getter)]
     signal: (),

@@ -22,7 +22,7 @@ struct ImageBitmapObjectDeclaration {
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ImageBitmap, enumerable)]
+#[webapi(interface = web_api_interfaces::ImageBitmap, enumerable, signature)]
 struct ImageBitmapPrototypeDeclaration {
     #[webapi(
         accessor_property,

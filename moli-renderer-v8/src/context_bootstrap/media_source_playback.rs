@@ -51,7 +51,7 @@ struct SourcePrototype {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SourceBuffer, enumerable)]
+#[webapi(interface = web_api_interfaces::SourceBuffer, enumerable, signature)]
 struct BufferPrototype {
     #[webapi(accessor_property, resolved_getter = updating)]
     updating: (),
