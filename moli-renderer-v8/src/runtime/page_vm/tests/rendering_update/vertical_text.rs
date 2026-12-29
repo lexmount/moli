@@ -229,6 +229,99 @@ async fn vertical_atomic_inlines_share_text_columns_and_keep_physical_dimensions
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn layout_containment_hides_the_baseline_without_moving_the_inner_text() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/contained-lines")?,
+        );
+        let vm = page.vm_mut();
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        let failures = vm.eval(r#"(() => {
+            document.body.innerHTML = '<div><span>A</span><i>X</i><span>Z</span></div>';
+            const line = document.body.firstChild;
+            const [a, box, z] = line.children;
+            const range = document.createRange();
+            range.selectNodeContents(box);
+            const failures = [];
+            for (const mode of ['vertical-rl', 'vertical-lr', 'horizontal-tb']) {
+                line.style.cssText = 'font:16px/24px monospace;inline-size:120px;writing-mode:' + mode;
+                const axis = mode === 'horizontal-tb' ? 'top' : 'left';
+                const offset = node => node.getBoundingClientRect()[axis] - box.getBoundingClientRect()[axis];
+                for (const display of ['inline-block', 'inline-flex', 'inline-grid']) {
+                    box.style.cssText = 'font-style:normal;width:56px;height:32px;display:' + display;
+                    const inner = offset(range);
+                    const aligned = offset(a) === inner && offset(z) === inner;
+                    box.style.contain = 'layout';
+                    const isolated = offset(range) === inner && offset(a) === offset(z) && offset(a) !== inner;
+                    box.style.contain = 'none';
+                    if (!aligned || !isolated || offset(z) !== inner) failures.push(mode + '/' + display);
+                }
+            }
+            return failures.join(',');
+        })()"#)?;
+        assert_eq!(failures, "");
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("contained text must not set the surrounding line's baseline");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn vertical_baselines_follow_placed_items_before_relative_positioning() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/item-baselines")?,
+        );
+        let vm = page.vm_mut();
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        let failures = vm.eval(
+            r#"(() => {
+            document.body.innerHTML = `
+              <style>
+                div { inline-size:190px; font:16px/24px monospace }
+                i { font-style:normal; inline-size:50px; block-size:88px }
+                i span { flex:none; inline-size:32px; line-height:20px }
+                i span + span { line-height:32px }
+              </style>
+              <div><span>A</span><i><span>X</span><span>Y</span></i><span>Z</span></div>`;
+            const line = document.querySelector('div');
+            const [a, box, z] = line.children;
+            const range = document.createRange();
+            const x = node => node.getBoundingClientRect().left;
+            const failures = [];
+            for (const mode of ['vertical-rl', 'vertical-lr']) {
+                line.style.writingMode = mode;
+                for (const [style, source] of [
+                    ['display:inline-flex;flex-wrap:wrap', 0],
+                    ['display:inline-flex;flex-wrap:wrap-reverse', 1],
+                    ['display:inline-flex;flex-direction:row-reverse', 1],
+                    ['display:inline-grid', 1],
+                ]) {
+                    box.style.cssText = style;
+                    box.firstChild.style.gridRow = '2';
+                    box.lastChild.style.gridRow = '1';
+                    const item = box.children[source];
+                    range.selectNodeContents(item);
+                    const aligned = x(a) === x(range) && x(z) === x(range);
+                    item.style.position = 'relative';
+                    item.style.left = '6px';
+                    if (!aligned || x(range) - x(a) !== 6) failures.push(mode + '/' + style);
+                    item.style.position = 'static';
+                }
+            }
+            return failures.join(',');
+        })()"#,
+        )?;
+        assert_eq!(failures, "");
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("flex lines and occupied grid rows must determine the baseline");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn vertical_mixed_text_reshapes_only_the_upright_runs() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
