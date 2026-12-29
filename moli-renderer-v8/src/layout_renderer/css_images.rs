@@ -5,7 +5,9 @@ use moli_layout::{
     LayoutCssImageReference, LayoutNamespace, computed_css_image_urls,
     html_display_contents_is_none,
 };
-use style::{properties::ComputedValues, values::computed::Content};
+use style::{
+    properties::ComputedValues, selector_parser::PseudoElement, values::computed::Content,
+};
 
 use super::layout_style_read_scope;
 use crate::{
@@ -64,7 +66,7 @@ pub(crate) fn rendered_css_images(
 
             let hides_details_content = host.is_html_element_named(element, "details")
                 && pass
-                    .pseudo_style(element, "details-content")
+                    .pseudo_style(element, &PseudoElement::DetailsContent)
                     .is_some_and(|content| {
                         content.clone_display().is_none() || hides_contents(&content)
                     });
