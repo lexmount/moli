@@ -600,15 +600,24 @@ fn intrinsic_width_parent_keeps_float_grid_constraints_in_vertical_writing_modes
     let mut body = String::from("<!doctype html><body>");
     for mode in ["horizontal-tb", "vertical-rl", "vertical-lr"] {
         for keyword in ["min-content", "max-content"] {
-            body.push_str(&format!("<section style='writing-mode:{mode}'><div style='width:{keyword};height:{keyword}'><div id='grid-{mode}-{keyword}' style='display:grid;float:left;grid-template-columns:minmax(100px,200px);grid-template-rows:minmax(50px,100px)'></div></div></section>"));
+            body.push_str(&format!("<section style='writing-mode:{mode}'><div id='parent-{mode}-{keyword}' style='width:{keyword};height:{keyword}'><div id='grid-{mode}-{keyword}' style='display:grid;float:left;grid-template-columns:minmax(100px,200px);grid-template-rows:minmax(50px,100px)'></div></div></section>"));
         }
     }
     let value = run_layout(&body, GEOMETRY, false)?;
-    for mode in ["horizontal-tb", "vertical-rl", "vertical-lr"] {
-        for (keyword, width) in [("min-content", 100.0), ("max-content", 200.0)] {
-            let id = format!("grid-{mode}-{keyword}");
-            assert_dimension(&value, &id, "width", width);
-            assert_dimension(&value, &id, "height", 100.0);
+    for (mode, inline, block) in [
+        ("horizontal-tb", "width", "height"),
+        ("vertical-rl", "height", "width"),
+        ("vertical-lr", "height", "width"),
+    ] {
+        for (keyword, inline_size) in [("min-content", 100.0), ("max-content", 200.0)] {
+            let grid = format!("grid-{mode}-{keyword}");
+            let parent = format!("parent-{mode}-{keyword}");
+            // The float contributes to the parent's intrinsic inline size,
+            // but it stays outside the parent's normal block flow.
+            assert_dimension(&value, &grid, inline, inline_size);
+            assert_dimension(&value, &grid, block, 100.0);
+            assert_dimension(&value, &parent, inline, inline_size);
+            assert_dimension(&value, &parent, block, 0.0);
         }
     }
     Ok(())

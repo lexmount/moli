@@ -196,9 +196,9 @@ vertical:getComputedStyle(document.getElementById('vertical')).gridTemplateColum
                 "areaRepeat": "20px 20px 20px 20px 20px 0px 0px 0px",
                 "fractional": "33.3281px 33.3281px 33.3281px",
                 "zoomed": "25px 75px",
-                "vertical": "1fr 3fr",
+                "vertical": "75px 225px",
             }),
-            "resolved horizontal Grid longhands must expose used tracks while preserving expanded line names, without publishing physical-axis values for vertical Grid",
+            "resolved Grid longhands must expose used tracks in the grid's writing mode and preserve expanded line names",
         );
 
         page_vm
