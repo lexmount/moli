@@ -58,6 +58,10 @@ pub(super) fn image_source_snapshot<'s>(
     } else if web_api_interfaces::HTMLCanvasElement::is_instance(scope, source)
         || web_api_interfaces::OffscreenCanvas::is_instance(scope, source)
     {
+        #[cfg(feature = "webgpu")]
+        if !super::offscreen::require_attached_canvas(scope, source) {
+            return None;
+        }
         (
             canvas_like_pixels_copy(scope, source)?,
             canvas_like_origin_clean(scope, source),
