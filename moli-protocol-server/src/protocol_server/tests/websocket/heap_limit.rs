@@ -328,3 +328,66 @@ async fn websocket_worker_microtasks_after_a_full_heap_do_not_run() {
     clients.assert_peer_answers(10).await;
     abort_test_cdp_server(clients.server).await;
 }
+
+/// Nobody resumes the worker: it has to end although it still waits for the
+/// debugger.
+#[tokio::test]
+async fn websocket_paused_worker_with_a_full_heap_reports_an_error() {
+    let Some(mut clients) = TwoClients::start_with_small_heaps(
+        "websocket_paused_worker_with_a_full_heap_reports_an_error",
+    )
+    .await
+    else {
+        return;
+    };
+
+    clients
+        .start_on_faulty_page(
+            10,
+            "Target.setAutoAttach",
+            json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}),
+        )
+        .await;
+    recv_until_id(&mut clients.faulty, 10).await;
+    clients
+        .start_on_faulty_page(
+            11,
+            "Runtime.evaluate",
+            json!({
+                "expression": "new Promise(resolve => { \
+                    globalThis.worker = new Worker(URL.createObjectURL(new Blob(['postMessage(0)']))); \
+                    worker.onmessage = () => resolve('the worker has started'); \
+                    worker.onerror = event => { event.preventDefault(); resolve(event.message); }; \
+                })",
+                "awaitPromise": true,
+                "returnByValue": true,
+            }),
+        )
+        .await;
+    let messages = recv_until_match(&mut clients.faulty, |message| {
+        message["method"] == "Target.attachedToTarget"
+            && message["params"]["targetInfo"]["type"] == "worker"
+    })
+    .await;
+    let attached = messages.last().unwrap();
+    assert_eq!(attached["params"]["waitingForDebugger"], true, "{attached}");
+    let worker_session = attached["params"]["sessionId"].as_str().unwrap();
+
+    send_cdp_command_without_wait(
+        &mut clients.faulty,
+        12,
+        "Runtime.evaluate",
+        Some(worker_session),
+        json!({"expression": format!("(() => {{ {FILL_THE_HEAP} }})()")}),
+    )
+    .await;
+    let messages = recv_until_id(&mut clients.faulty, 11).await;
+    assert_eq!(
+        messages.last().unwrap()["result"]["result"]["value"],
+        "The worker ran out of memory",
+        "{messages:?}"
+    );
+
+    clients.assert_peer_answers(10).await;
+    abort_test_cdp_server(clients.server).await;
+}

@@ -1009,6 +1009,11 @@ async fn run_worker_pre_bootstrap_debugger_pause(
     inspector_task_runner: &WorkerInspectorTaskRunner,
 ) -> bool {
     loop {
+        // Inspector can run scripts before the bootstrap.
+        if worker_isolate.is_heap_exhausted() {
+            return false;
+        }
+
         if inspector_task_runner.take_resume_requested() {
             return true;
         }
