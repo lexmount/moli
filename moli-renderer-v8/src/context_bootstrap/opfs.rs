@@ -483,15 +483,15 @@ struct FileSystemWritableFileStreamObjectDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FileSystemWritableFileStream, enumerable)]
+#[webapi(interface = web_api_interfaces::FileSystemWritableFileStream, enumerable, signature)]
 struct FileSystemWritableFileStreamPrototypeDeclaration {
     #[webapi(accessor_property, getter = file_system_writable_mode_getter_callback)]
     mode: (),
-    #[webapi(method, length = 1, callback = file_system_writable_write_callback)]
+    #[webapi(method, length = 1, signature = false, callback = file_system_writable_write_callback)]
     write: (),
-    #[webapi(method, length = 1, callback = file_system_writable_seek_callback)]
+    #[webapi(method, length = 1, signature = false, callback = file_system_writable_seek_callback)]
     seek: (),
-    #[webapi(method, length = 1, callback = file_system_writable_truncate_callback)]
+    #[webapi(method, length = 1, signature = false, callback = file_system_writable_truncate_callback)]
     truncate: (),
 }
 

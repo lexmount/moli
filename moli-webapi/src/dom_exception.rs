@@ -89,6 +89,7 @@ struct DomErrorObjectDeclaration<'scope> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::DOMException,
+    signature,
     intrinsic_prototype_parent = v8::Intrinsic::ErrorPrototype
 )]
 struct DomExceptionPrototypeAccessorsDeclaration {

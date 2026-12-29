@@ -60,7 +60,7 @@ macro_rules! math_classes {
             }
 
             #[derive(WebApiFunctionTemplate)]
-            #[webapi(interface = web_api_interfaces::$interface, enumerable)]
+            #[webapi(interface = web_api_interfaces::$interface, enumerable, signature)]
             struct $prototype {
                 $(#[webapi(accessor_property, getter = $getter)] $name: (),)+
             }
@@ -92,7 +92,7 @@ math_classes! {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSNumericValue, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSNumericValue, enumerable, signature)]
 struct NumericPrototype {
     #[webapi(method, callback = operations::add_callback, length = 0)]
     add: (),
@@ -117,7 +117,7 @@ struct NumericPrototype {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSMathValue, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSMathValue, enumerable, signature)]
 struct MathPrototype {
     #[webapi(accessor_property, getter = operator_getter)]
     operator: (),

@@ -85,13 +85,13 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_specified<'s>(
         components.push(from_operation(scope, op, factory)?.into());
     }
     let components = v8::Array::new_with_elements(scope, &components);
-    let template = moli_webapi_declare::web_api_object_template(scope, 1);
-    indexed::install(template);
-    let object = template.new_instance(scope)?;
-    TransformValueDeclaration::new(components)
-        .bind_into(scope, object)
-        .expect("CSSTransformValue should bind");
-    Some(object)
+    web_api_interfaces::CSSTransformValue::DESCRIPTOR
+        .bind_indexed(
+            scope,
+            TransformValueDeclaration::new(components),
+            indexed::install,
+        )
+        .ok()
 }
 
 pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_native_component<'s>(

@@ -1,6 +1,40 @@
 use super::*;
 
 #[tokio::test]
+async fn worker_stream_and_exception_factories_preserve_native_receivers() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        r#"
+        let controller;
+        new ReadableStream({type: 'bytes', start(c) { controller = c; }});
+        const stream = new TransformStream();
+        const copy = structuredClone(stream, {transfer: [stream]});
+        const error = structuredClone(new DOMException('oops', 'DataError'));
+        postMessage({
+            controller: [controller.desiredSize, controller.byobRequest === null],
+            streams: [stream.readable.locked, copy.readable instanceof ReadableStream,
+                      copy.writable instanceof WritableStream],
+            strategies: [new CountQueuingStrategy({highWaterMark: 2}).highWaterMark,
+                         new ByteLengthQueuingStrategy({highWaterMark: 4}).size({byteLength: 3})],
+            errors: [error.name, error.message, new QuotaExceededError('full').message]
+        });
+        close();
+        "#
+        .into(),
+        "https://stream-receivers.test/worker.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    let observed: serde_json::Value = serde_json::from_str(&expect_post_json(message)).unwrap();
+    assert_eq!(
+        observed,
+        serde_json::json!({
+            "controller": [0, true], "streams": [true, true, true],
+            "strategies": [2, 3], "errors": ["DataError", "oops", "full"]
+        })
+    );
+}
+
+#[tokio::test]
 async fn worker_compression_streams_roundtrip_all_formats() {
     ensure_v8();
     let mut handle = spawn_worker(

@@ -35,7 +35,7 @@ struct CountQueuingStrategyObjectDeclaration {}
 struct ByteLengthQueuingStrategyObjectDeclaration {}
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CountQueuingStrategy, enumerable)]
+#[webapi(interface = web_api_interfaces::CountQueuingStrategy, enumerable, signature)]
 struct CountQueuingStrategyPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = count_queuing_strategy_high_water_mark_getter)]
     high_water_mark: (),
@@ -44,7 +44,7 @@ struct CountQueuingStrategyPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ByteLengthQueuingStrategy, enumerable)]
+#[webapi(interface = web_api_interfaces::ByteLengthQueuingStrategy, enumerable, signature)]
 struct ByteLengthQueuingStrategyPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = byte_length_queuing_strategy_high_water_mark_getter)]
     high_water_mark: (),
