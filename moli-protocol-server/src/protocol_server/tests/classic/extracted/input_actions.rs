@@ -1344,6 +1344,8 @@ async fn webdriver_classic_send_keys_form_control_cases_ported_from_chromium_wpt
         <input id="input-insert" value="a">
         <textarea id="textarea-insert">a</textarea>
         <input id="disabled-text" disabled>
+        <input id="hidden-text" hidden>
+        <textarea id="no-display" style="display:none"></textarea>
         <input id="date" type="date">
         "#,
     );
@@ -1504,13 +1506,20 @@ async fn webdriver_classic_send_keys_form_control_cases_ported_from_chromium_wpt
         json!({ "value": "2000-01-01" })
     );
 
-    let (disabled_status, disabled_response) =
-        send_keys_status(app.clone(), session_id, "#disabled-text", "blocked").await;
-    assert_eq!(disabled_status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        disabled_response["value"]["error"],
-        json!("element not interactable")
-    );
+    // webdriver/tests/classic/element_send_keys/interactability.py
+    for selector in ["#disabled-text", "#hidden-text", "#no-display"] {
+        let (status, response) =
+            send_keys_status(app.clone(), session_id, selector, "blocked").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{selector}: {response}");
+        assert_eq!(
+            response["value"]["error"],
+            json!("element not interactable")
+        );
+        assert_eq!(
+            property_value(app.clone(), session_id, selector).await,
+            json!({ "value": "" })
+        );
+    }
 }
 #[tokio::test]
 async fn webdriver_classic_file_input_send_keys_sets_selected_files() {

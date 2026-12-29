@@ -15,7 +15,8 @@ pub fn classic_error_from_devtools_error(error: DevToolsError) -> ClassicError {
             ClassicErrorCode::StaleElementReference
         }
         DevToolsErrorKind::Unsupported => ClassicErrorCode::UnsupportedOperation,
-        DevToolsErrorKind::NoSuchHistoryEntry
+        DevToolsErrorKind::NoLayoutObject
+        | DevToolsErrorKind::NoSuchHistoryEntry
         | DevToolsErrorKind::NoSuchNetworkCollector
         | DevToolsErrorKind::NoSuchNetworkData
         | DevToolsErrorKind::NoSuchRequest

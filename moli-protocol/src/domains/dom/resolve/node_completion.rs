@@ -483,7 +483,7 @@ pub(super) fn complete_scroll_into_view_result(
             "Node is detached from document",
         )),
         Ok(RendererScrollIntoViewResult::NodeDoesNotHaveLayoutObject) => Err(DevToolsError::new(
-            DevToolsErrorKind::Internal,
+            DevToolsErrorKind::NoLayoutObject,
             "Node does not have a layout object",
         )),
         Err(error) => Err(DevToolsError::new(

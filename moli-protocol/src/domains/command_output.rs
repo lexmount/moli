@@ -2020,7 +2020,7 @@ fn cdp_error_code_from_devtools_error(error: &DevToolsError) -> i32 {
         DevToolsErrorKind::InvalidArgument | DevToolsErrorKind::InvalidSelector => -32602,
         DevToolsErrorKind::NoSuchAlert => -32602,
         DevToolsErrorKind::NoSuchHandle => -32000,
-        DevToolsErrorKind::NoSuchHistoryEntry => -32000,
+        DevToolsErrorKind::NoLayoutObject | DevToolsErrorKind::NoSuchHistoryEntry => -32000,
         DevToolsErrorKind::NoSuchNode => -32000,
         DevToolsErrorKind::NoSuchNetworkCollector | DevToolsErrorKind::NoSuchNetworkData => -32000,
         DevToolsErrorKind::NoSuchRequest => -32000,
@@ -2056,6 +2056,9 @@ pub(crate) fn devtools_error_from_cdp_error_parts(
         Some(-32001) => DevToolsErrorKind::NoSuchSession,
         Some(-31998) => DevToolsErrorKind::NoSuchTarget,
         Some(-32000) if message == "UnsupportedDevToolsCommand" => DevToolsErrorKind::Unsupported,
+        Some(-32000) if message == "Node does not have a layout object" => {
+            DevToolsErrorKind::NoLayoutObject
+        }
         Some(-32000)
             if message == "NoSuchHistoryEntry"
                 || message == "Navigation history entry not found" =>
