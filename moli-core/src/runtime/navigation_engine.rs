@@ -671,12 +671,20 @@ impl NavigationEngine {
         config: NavigationRuntimeConfig,
         partition: StoragePartitionState,
     ) -> Self {
+        Self::try_new_with_owned_partition(config, partition)
+            .expect("initialize standalone navigation engine")
+    }
+
+    pub fn try_new_with_owned_partition(
+        config: NavigationRuntimeConfig,
+        partition: StoragePartitionState,
+    ) -> Result<Self> {
         let partition = Arc::new(partition);
-        let resource_runtime = BrowserResourceRuntimeOwner::with_disk_pool(
+        let resource_runtime = BrowserResourceRuntimeOwner::try_with_disk_pool(
             config.fetch_config(),
             partition.cookie_store(),
             partition.disk_pool(),
-        );
+        )?;
         let browser_context_owner =
             RendererBrowserContextRuntime::new_owned_with_service_worker_resource_store_and_browser_resource_runtime(
                 partition.renderer_service_worker_storage(),
@@ -690,7 +698,6 @@ impl NavigationEngine {
             Some((browser_context_owner, partition)),
             None,
         )
-        .expect("standalone browser context owner must remain live during construction")
     }
 
     pub fn new_with_fetch_config_and_browser_context_access(
@@ -1041,8 +1048,11 @@ impl NavigationEngine {
         let pool = current.disk_pool();
         // Release the lookup handle before reaping retired transports.
         drop(current);
-        let registration =
-            BrowserResourceRuntimeOwner::with_disk_pool(&self.fetch_config, cookie_store, pool);
+        let registration = BrowserResourceRuntimeOwner::try_with_disk_pool(
+            &self.fetch_config,
+            cookie_store,
+            pool,
+        )?;
         let runtime = self
             .browser_context_access
             .replace_owned(registration)
