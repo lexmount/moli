@@ -1573,7 +1573,6 @@ scroll-to-text-fragment/same-document-tests.html
 selection/shadow-dom/tentative/Selection-getComposedRanges-range-update.html
 service-workers/cache-storage/cache-keys-attributes-for-service-worker.https.html
 service-workers/cache-storage/sandboxed-iframes.https.html
-service-workers/service-worker/add-routes.https.html
 service-workers/service-worker/client-navigate.https.html
 service-workers/service-worker/controlled-dedicatedworker-postMessage.https.html
 service-workers/service-worker/controlled-iframe-postMessage.https.html
@@ -1604,11 +1603,7 @@ service-workers/service-worker/resource-timing-fetch-variants.https.html
 service-workers/service-worker/sandboxed-iframe-navigator-serviceworker.https.html
 service-workers/service-worker/secure-context.https.html
 service-workers/service-worker/srcdoc-iframe.https.html
-service-workers/service-worker/static-router-fetch-event.https.html
-service-workers/service-worker/static-router-main-resource.https.html
 service-workers/service-worker/static-router-no-fetch-handler.https.html
-service-workers/service-worker/static-router-request-destination.https.html
-service-workers/service-worker/static-router-subresource.https.html
 service-workers/service-worker/windowclient-ancestorOrigins.sub.https.html
 service-workers/service-worker/worker-interception.https.html
 service-workers/service-worker/xhr-response-url.https.html
