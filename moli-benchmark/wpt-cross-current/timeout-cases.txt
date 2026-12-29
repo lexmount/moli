@@ -45,7 +45,6 @@ html/editing/the-hidden-attribute/beforematch-element-removal-002.html
 html/interaction/focus/the-autofocus-attribute/document-with-fragment-valid.html
 html/semantics/embedded-content/the-img-element/decode/image-decode-iframe.html
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-resolution-order.html
-infrastructure/assumptions/allowed-to-play.html
 infrastructure/expected-fail/timeout.html
 navigation-api/navigation-methods/return-value/traverseTo-detach-cross-document-before-navigate-event.html
 payment-method-basic-card/apply_the_modifiers.html

@@ -9831,6 +9831,7 @@ inert/inert-with-modal-dialog-001.html
 inert/inert-with-modal-dialog-002.html
 inert/inert-with-modal-dialog-003.html
 inert/nested-inert-unfocusable.html
+infrastructure/assumptions/allowed-to-play.html
 infrastructure/assumptions/cookie.html
 infrastructure/assumptions/document-fonts-ready.html
 infrastructure/assumptions/html-elements.html
