@@ -11,13 +11,13 @@ use moli_layout::{
     text_is_ignorable_in_anonymous_run,
 };
 use style::{
-    computed_values::{list_style_position::T as MarkerPosition, position::T as Position},
+    computed_values::list_style_position::T as MarkerPosition,
     properties::ComputedValues,
     selector_parser::PseudoElement,
     servo_arc::Arc,
     values::{
-        computed::{Content, ContentItem, Float},
-        specified::box_::{DisplayInside, DisplayOutside},
+        computed::{Content, ContentItem},
+        specified::box_::DisplayOutside,
     },
 };
 
@@ -310,56 +310,36 @@ impl TextCollector<'_> {
         replaced: bool,
         separate: bool,
     ) -> Option<TextContext> {
-        let anonymous_role = if replaced {
-            AnonymousInlineRunRole::MixedFlow
-        } else {
-            match LayoutDisplay::from(style) {
+        if !separate {
+            let display = style.clone_display();
+            let in_parent_flow = self.context.anonymous_role == AnonymousInlineRunRole::MixedFlow
+                && !style.clone_position().is_absolutely_positioned()
+                && !style.clone_float().is_floating();
+            if display.is_contents() || (in_parent_flow && !replaced && display.is_inline_flow()) {
+                return None;
+            }
+            // A box ends CRLF pairing even when spaces collapse across it.
+            self.context.carriage_return = false;
+            if in_parent_flow {
+                if display.outside() == DisplayOutside::Inline {
+                    self.flush_space();
+                    self.context.line_has_content = true;
+                } else {
+                    self.break_text();
+                }
+            }
+        }
+
+        self.finish_anonymous_run();
+        let parent = std::mem::take(&mut self.context);
+        if !replaced {
+            self.context.anonymous_role = match LayoutDisplay::from(style) {
                 LayoutDisplay::Flex | LayoutDisplay::InlineFlex => AnonymousInlineRunRole::FlexItem,
                 LayoutDisplay::Grid | LayoutDisplay::InlineGrid => AnonymousInlineRunRole::GridItem,
                 _ => AnonymousInlineRunRole::MixedFlow,
-            }
-        };
-        if separate {
-            self.finish_anonymous_run();
-            let saved = std::mem::take(&mut self.context);
-            self.context.anonymous_role = anonymous_role;
-            return Some(saved);
+            };
         }
-        let display = style.clone_display();
-        let out_of_flow = matches!(style.clone_position(), Position::Absolute | Position::Fixed);
-        let floated = style.clone_float() != Float::None;
-        // Contents never introduces a principal box, including when position
-        // or float is specified. Its text stays in the parent's direct run.
-        if display.is_contents()
-            || (!replaced
-                && !out_of_flow
-                && !floated
-                && display.outside() == DisplayOutside::Inline
-                && display.inside() == DisplayInside::Flow
-                && self.context.anonymous_role == AnonymousInlineRunRole::MixedFlow)
-        {
-            return None;
-        }
-        // A principal box terminates a direct-text item, including an empty,
-        // replaced or out-of-flow box. Contents nodes stay transparent above.
-        self.finish_anonymous_run();
-        // The CR has already contributed a normalized newline. An object
-        // ends CRLF pairing before saving the surrounding text context.
-        self.context.carriage_return = false;
-        if !out_of_flow
-            && !floated
-            && self.context.anonymous_role == AnonymousInlineRunRole::MixedFlow
-        {
-            if display.outside() == DisplayOutside::Inline {
-                self.flush_space();
-                self.context.line_has_content = true;
-            } else {
-                self.break_text();
-            }
-        }
-        let saved = std::mem::take(&mut self.context);
-        self.context.anonymous_role = anonymous_role;
-        Some(saved)
+        Some(parent)
     }
 
     fn restore(&mut self, context: TextContext) {
