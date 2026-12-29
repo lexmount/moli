@@ -2488,10 +2488,12 @@ impl PageScriptHost {
         let dom_host = self.dom_host() as *const _;
         self.style_engine
             .invalidate_focus_state_changes(unsafe { &*dom_host }, changes);
+        // Moving DOM focus from a customizable select into its picker
+        // keeps :focus-within even during the intervening blur events.
         if let Some(select) = self.dom_host().open_select_picker()
             && changes
                 .iter()
-                .any(|change| change.element == select && change.was_focused == Some(true))
+                .any(|change| change.element == select && change.was_focus_within == Some(true))
         {
             self.hide_select_picker();
         }

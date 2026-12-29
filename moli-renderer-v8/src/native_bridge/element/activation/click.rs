@@ -125,7 +125,7 @@ pub(in crate::native_bridge) fn select_show_picker_callback(
     }
     let runtime = unsafe { &mut *runtime_ptr };
     runtime.consume_transient_user_activation(owner);
-    runtime.show_select_picker(handle);
+    PageScriptHost::show_select_picker(scope, runtime_ptr, handle);
     rv.set_undefined();
 }
 

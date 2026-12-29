@@ -65,7 +65,7 @@ use crate::native_bridge::element::{
     construct_touch_event_with_points, construct_wheel_event_for_target,
     contenteditable_editing_host, dispatch_click_event, dispatch_public_event,
     dispatch_selectstart, drag_start_frame_input_surface_hit_test, draggable_source_at_point,
-    input_surface_hit_test, is_disabled_form_control, is_focusable,
+    focus_target_is_available, input_surface_hit_test, is_disabled_form_control, is_focusable,
     light_dismiss_dialogs_for_pointer_event, light_dismiss_popovers_for_pointer_event,
     observable_caret_position, observable_input_hit_test, perform_auxiliary_link_default_action,
     perform_clipboard_key_default_action, perform_drop_default_action,
@@ -671,6 +671,37 @@ fn select_navigation_target(
     }
 }
 
+fn focus_on_primary_press(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    target: DomHandle,
+) {
+    let runtime = unsafe { &mut *runtime_ptr };
+    if let Some(open) = runtime.dom_host().open_select_picker() {
+        if target != open && runtime.dom_host().shadow_including_contains(open, target) {
+            // An option press focuses it. Activation decides whether to close.
+            perform_mouse_focus_default_action(scope, runtime_ptr, target);
+            return;
+        }
+        runtime.hide_select_picker();
+        if open == target {
+            perform_mouse_focus_default_action(scope, runtime_ptr, target);
+            return;
+        }
+    }
+
+    // An option receives the initial focus directly in a custom picker.
+    if runtime.can_open_select_picker(target) && runtime.uses_base_select_picker(target) {
+        runtime.set_pointer_focus(true);
+        PageScriptHost::show_select_picker(scope, runtime_ptr, target);
+        return;
+    }
+    perform_mouse_focus_default_action(scope, runtime_ptr, target);
+    if unsafe { &*runtime_ptr }.active_element_handle() == Some(target) {
+        PageScriptHost::show_select_picker(scope, runtime_ptr, target);
+    }
+}
+
 fn select_keydown(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -679,9 +710,17 @@ fn select_keydown(
     modifiers: InputModifiers,
 ) -> bool {
     let runtime = unsafe { &mut *runtime_ptr };
-    let picker = runtime.dom_host().open_select_picker();
+    let open = runtime.dom_host().open_select_picker();
+    let native_picker = open.filter(|&select| !runtime.uses_base_select_picker(select));
     let alt = modifiers.contains(InputModifiers::ALT);
-    let select = if let Some(select) = picker {
+    if let Some(select) = open
+        && native_picker.is_none()
+        && matches!(key, "escape" | "tab")
+    {
+        PageScriptHost::close_base_select_picker(scope, runtime_ptr, select);
+        return true;
+    }
+    let select = if let Some(select) = native_picker {
         // Close before firing events so listeners observe the committed state.
         // Escape accepts the highlight without clicking or closing the dialog.
         if matches!(key, "escape" | "enter" | "tab") {
@@ -699,7 +738,7 @@ fn select_keydown(
             return true;
         }
         select
-    } else if let Some(select) = runtime.base_select_listbox_for_option(handle) {
+    } else if let Some(select) = runtime.focusable_option_select(handle) {
         if modifiers != InputModifiers::NONE
             || runtime.active_element_handle() != Some(handle)
             || !is_focusable(runtime, handle)
@@ -707,7 +746,13 @@ fn select_keydown(
             return false;
         }
         if is_space_key(key) || key == "enter" {
-            activate_handle_via_keyboard(scope, runtime_ptr, handle, modifiers.bits());
+            if open == Some(select) {
+                // The input and change events run while the popup is still open.
+                pick_select_option_from_keyboard(scope, runtime_ptr, select, handle);
+                PageScriptHost::close_base_select_picker(scope, runtime_ptr, select);
+            } else {
+                activate_handle_via_keyboard(scope, runtime_ptr, handle, modifiers.bits());
+            }
             return true;
         }
         select
@@ -722,7 +767,15 @@ fn select_keydown(
             return false;
         }
         if is_space_key(key) || key == "f4" || (alt && matches!(key, "arrowdown" | "arrowup")) {
-            return runtime.show_select_picker(handle);
+            return PageScriptHost::show_select_picker(scope, runtime_ptr, handle);
+        }
+        if key == "enter"
+            && modifiers == InputModifiers::NONE
+            && runtime.uses_base_select_picker(handle)
+        {
+            // Enter never submits the form from a customizable select.
+            return cfg!(target_os = "macos")
+                || PageScriptHost::show_select_picker(scope, runtime_ptr, handle);
         }
         if modifiers != InputModifiers::NONE {
             return false;
@@ -747,7 +800,7 @@ fn select_keydown(
                 SelectNavigation::Previous
             }
         }
-        _ if picker.is_some() && key.chars().count() == 1 => {
+        _ if native_picker.is_some() && key.chars().count() == 1 => {
             if let Some(option) = runtime.select_type_ahead_target(select, key) {
                 runtime.dom_host().highlight_select_picker_option(option);
             }
@@ -755,17 +808,21 @@ fn select_keydown(
         }
         _ => return false,
     };
-    let option_focused = picker.is_none() && select != handle;
+    let option_focused = native_picker.is_none() && select != handle;
     let highlighted = if option_focused {
         Some(handle)
     } else {
         runtime.dom_host().select_picker_highlight()
     };
+    // A closed custom picker keeps focus on the select. Its options must
+    // still be visible to participate in keyboard navigation.
+    let closed_custom = open.is_none() && runtime.uses_base_select_picker(select);
     let enabled = |&option: &DomHandle| {
         if option_focused {
             is_focusable(runtime, option)
         } else {
             !option_is_disabled(runtime, option)
+                && (!closed_custom || focus_target_is_available(runtime, option))
         }
     };
     if let Some(option) =
@@ -773,7 +830,7 @@ fn select_keydown(
     {
         if option_focused {
             update_focus(scope, runtime_ptr, Some(option));
-        } else if picker.is_some() {
+        } else if native_picker.is_some() {
             runtime.dom_host().highlight_select_picker_option(option);
         } else {
             pick_select_option_from_keyboard(scope, runtime_ptr, select, option);
@@ -2762,11 +2819,14 @@ impl ScriptVm {
                         };
                         unsafe { &mut *runtime_ptr }
                             .track_control_range_for_mouse_focus(focus_target);
-                        perform_mouse_focus_default_action(scope, runtime_ptr, focus_target);
+                        if button == 0 {
+                            focus_on_primary_press(scope, runtime_ptr, focus_target);
+                        } else {
+                            perform_mouse_focus_default_action(scope, runtime_ptr, focus_target);
+                        }
                         let untouched_range =
                             unsafe { &mut *runtime_ptr }.take_untouched_control_range();
                         if button == 0 {
-                            unsafe { &mut *runtime_ptr }.select_picker_mouse_down(focus_target);
                             if unsafe { &mut *runtime_ptr }.begin_range_drag(focus_target) {
                                 gesture = Some(RangeInput);
                                 let point = position.for_target(runtime(), focus_target, None);
@@ -4404,7 +4464,7 @@ impl ScriptVm {
                         pick_select_option_from_keyboard(scope, runtime_ptr, handle, option);
                         return Ok(input_dispatch_outcome(true));
                     }
-                    if let Some(select) = runtime.base_select_listbox_for_option(handle)
+                    if let Some(select) = runtime.focusable_option_select(handle)
                         && is_focusable(runtime, handle)
                         && let Some(option) = runtime.select_type_ahead_target(select, text)
                     {

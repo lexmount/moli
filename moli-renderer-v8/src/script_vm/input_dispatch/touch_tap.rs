@@ -224,8 +224,7 @@ pub(super) fn dispatch_touch_tap_activation(
             && touch_tap_is_live(unsafe { &*runtime_ptr }, tap)
             && press_document.contains(unsafe { &*runtime_ptr }, pressed)
         {
-            perform_mouse_focus_default_action(scope, runtime_ptr, hit.handle);
-            unsafe { &mut *runtime_ptr }.select_picker_mouse_down(hit.handle);
+            focus_on_primary_press(scope, runtime_ptr, hit.handle);
         }
         // Removing the pressed node cancels its click, but the live document
         // still gets a mouseup at the current hit.

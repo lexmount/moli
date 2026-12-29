@@ -1341,11 +1341,11 @@ fn perform_click_default_action(
                 );
                 // A label forwards a click without a press on the control.
                 // Its listeners may cancel activation or move focus away.
-                if source.is_trusted() && outcome.handled {
-                    let runtime = unsafe { &mut *runtime_ptr };
-                    if runtime.active_element_handle() == Some(control) {
-                        runtime.show_select_picker(control);
-                    }
+                if source.is_trusted()
+                    && outcome.handled
+                    && unsafe { &*runtime_ptr }.active_element_handle() == Some(control)
+                {
+                    PageScriptHost::show_select_picker(scope, runtime_ptr, control);
                 }
                 return (outcome.pending_download, outcome.pending_file_chooser);
             }
@@ -1489,6 +1489,10 @@ fn perform_option_click_default_action(
     let Some(select) = runtime.dom_host().dom().element(select_handle) else {
         return false;
     };
+    let base_picker = runtime.uses_base_select_picker(select_handle);
+    if base_picker && !source.is_trusted() {
+        return true;
+    }
     let is_multiple = select.has_attribute("multiple");
     // A plain mouse click replaces the selection in a native multiple
     // listbox, but toggles only the clicked option with base appearance.
@@ -1507,7 +1511,10 @@ fn perform_option_click_default_action(
         && select_display_size(select) != 1;
     let changed = {
         let runtime = unsafe { &mut *runtime_ptr };
-        if source.is_trusted() && runtime.dom_host().open_select_picker() == Some(select_handle) {
+        if source.is_trusted()
+            && !base_picker
+            && runtime.dom_host().open_select_picker() == Some(select_handle)
+        {
             runtime.hide_select_picker();
         }
         let was_selected = runtime
@@ -1536,6 +1543,9 @@ fn perform_option_click_default_action(
         if let Some(event) = construct_simple_event(scope, "change", true, false, false) {
             let _ = dispatch_public_event(scope, runtime_ptr, select_handle, event);
         }
+    }
+    if base_picker {
+        PageScriptHost::close_base_select_picker(scope, runtime_ptr, select_handle);
     }
     true
 }

@@ -1,5 +1,5 @@
 use super::{DomHandle, PageScriptHost};
-use crate::native_bridge::element::{is_focusable, update_focus};
+use crate::native_bridge::element::{focus_target_is_available, is_focusable, update_focus};
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
@@ -58,6 +58,7 @@ impl PageScriptHost {
         let cycle = search.push(&key, Instant::now());
         let prefix = search.prefix.clone();
 
+        let closed_custom = !in_listbox && self.uses_base_select_picker(select);
         let host = self.dom_host();
         let options = host.select_option_elements(select);
         let current = if in_listbox {
@@ -88,6 +89,7 @@ impl PageScriptHost {
             let mut label = folded(label.trim_start());
             prefix.chars().all(|ch| label.next() == Some(ch))
                 && (!in_listbox || is_focusable(self, id))
+                && (!closed_custom || focus_target_is_available(self, id))
         })
     }
 

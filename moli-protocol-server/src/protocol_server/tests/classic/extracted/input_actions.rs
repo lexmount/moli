@@ -1346,6 +1346,8 @@ async fn webdriver_classic_send_keys_form_control_cases_ported_from_chromium_wpt
         <input id="disabled-text" disabled>
         <input id="hidden-text" hidden>
         <textarea id="no-display" style="display:none"></textarea>
+        <style>select, select::picker(select) { appearance: base-select; }</style>
+        <select id="picker"><option id="one">one</option><option id="two">two</option></select>
         <input id="date" type="date">
         "#,
     );
@@ -1520,6 +1522,32 @@ async fn webdriver_classic_send_keys_form_control_cases_ported_from_chromium_wpt
             json!({ "value": "" })
         );
     }
+
+    // select-keyboard-behavior.optional.html sends each key to the active
+    // element, including options in an open customizable picker.
+    send_keys(app.clone(), session_id, "#picker", " ").await;
+    assert_eq!(
+        active_element_id(app.clone(), session_id).await,
+        json!({ "value": "one" })
+    );
+    send_keys(app.clone(), session_id, "#one", "\u{e015}").await;
+    assert_eq!(
+        active_element_id(app.clone(), session_id).await,
+        json!({ "value": "two" })
+    );
+    assert_eq!(
+        property_value(app.clone(), session_id, "#picker").await,
+        json!({ "value": "one" })
+    );
+    send_keys(app.clone(), session_id, "#two", "\u{e007}").await;
+    assert_eq!(
+        active_element_id(app.clone(), session_id).await,
+        json!({ "value": "picker" })
+    );
+    assert_eq!(
+        property_value(app, session_id, "#picker").await,
+        json!({ "value": "two" })
+    );
 }
 #[tokio::test]
 async fn webdriver_classic_file_input_send_keys_sets_selected_files() {

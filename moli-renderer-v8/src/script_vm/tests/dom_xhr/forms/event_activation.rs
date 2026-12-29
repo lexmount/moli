@@ -1027,6 +1027,44 @@ fn select_picker_opens_after_uncanceled_label_activation() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn label_activation_opens_the_base_select_picker_and_focuses_the_selected_option() {
+    let mut vm = new_rendered_test_vm(
+        "https://select-label.test/",
+        r#"<!doctype html><style>
+          select, select::picker(select) { appearance: base-select }
+          label { display: block; width: 100px; height: 40px }
+        </style><label for="menu">Name</label>
+        <select id="menu"><button>Choose</button>
+          <option>one</option><option selected>two</option>
+        </select>"#,
+    );
+    vm.eval(
+        r#"
+        const label = document.querySelector('label');
+        const menu = label.control;
+        const opened = () => menu.matches(':open');
+        label.click();
+        menu.addEventListener('click', e => e.preventDefault(), {once:true});
+    "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("opened()").unwrap(), "false");
+    for expected in ["false", "true"] {
+        for event in ["mousedown", "mouseup"] {
+            vm.dispatch_mouse_event_at_point(25.0, 20.0, event, 0, None, 0.0, 0.0)
+                .unwrap();
+        }
+        assert_eq!(vm.eval("opened()").unwrap(), expected);
+    }
+    assert_eq!(
+        vm.eval("document.activeElement === menu.options[1] && menu.value === 'two'")
+            .unwrap(),
+        "true"
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn select_picker_opens_on_uncanceled_primary_press_and_dismisses_outside() {
     let mut vm = new_rendered_test_vm(
         "https://select-press.test/",
@@ -1111,6 +1149,101 @@ fn select_picker_commits_once_and_handles_escape_before_dialog() {
         vm.eval("document.activeElement.localName").unwrap(),
         "button"
     );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn base_select_picker_navigates_without_committing_and_restores_focus() {
+    let mut vm = new_rendered_test_vm(
+        "https://select-picker.test/",
+        r#"<!doctype html><style>select, select::picker(select) { appearance:base-select }</style>
+        <select id="menu"><button>Choose</button>
+        <option id="one">one</option><option id="two" selected>two</option>
+        <optgroup disabled><option>blocked</option></optgroup><option hidden>hidden</option>
+        <option id="three">three</option></select><button id="after">After</button>"#,
+    );
+    vm.eval(r#"
+        const state = () => [menu.matches(':open'), document.activeElement.id, menu.value].join(',');
+        const events = [];
+        for (const type of ['input', 'change'])
+            menu.addEventListener(type, () => events.push(type + ':' + state()));
+        menu.focus();
+        menu.addEventListener('keydown', e => e.preventDefault(), {once:true});
+    "#).unwrap();
+    for (key, expected) in [
+        (" ", "false,menu,two"),
+        (" ", "true,two,two"),
+        ("ArrowDown", "true,three,two"),
+        ("ArrowUp", "true,two,two"),
+        ("Home", "true,one,two"),
+        ("Escape", "false,menu,two"),
+        (" ", "true,two,two"),
+        ("End", "true,three,two"),
+        ("Enter", "false,menu,three"),
+        (" ", "true,three,three"),
+        ("ArrowUp", "true,two,three"),
+        ("Tab", "false,menu,three"),
+    ] {
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("state()").unwrap(), expected, "{key}");
+    }
+    assert_eq!(
+        vm.eval("events.join('|')").unwrap(),
+        "input:true,three,three|change:true,three,three"
+    );
+    // Closed pickers retain the select's normal arrow navigation.
+    vm.dispatch_key_event("keydown", "ArrowUp", "ArrowUp", "", 0, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("state()").unwrap(), "false,menu,two");
+    vm.dispatch_key_event("keydown", "h", "KeyH", "h", 0, false, true)
+        .unwrap();
+    assert_eq!(vm.eval("state()").unwrap(), "false,menu,two");
+    vm.dispatch_key_event("keydown", " ", "Space", "", 0, false, false)
+        .unwrap();
+    vm.eval("one.focus(); menu.addEventListener('input', () => after.focus())")
+        .unwrap();
+    vm.dispatch_key_event("keydown", "Enter", "Enter", "", 0, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("state()").unwrap(), "false,after,one");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn base_select_picker_press_focuses_an_option_only_when_the_picker_opts_in() {
+    let mut vm = new_rendered_test_vm(
+        "https://select-picker.test/",
+        r#"<!doctype html><style>
+        select { appearance:base-select; position:absolute; left:10px; top:10px; width:100px; height:40px }
+        .custom::picker(select) { appearance:base-select }
+        </style><select id="menu" class="custom">
+        <option disabled selected>disabled</option><option id="alpha">alpha</option><option id="bravo">bravo</option>
+        </select>"#,
+    );
+    vm.eval(r#"
+        const state = () => [menu.matches(':open'), document.activeElement.id, menu.value].join(',');
+        const focused = [];
+        menu.addEventListener('focusin', e => focused.push(e.target.id));
+    "#).unwrap();
+    for event in ["mousedown", "mouseup"] {
+        vm.dispatch_mouse_event_at_point(25.0, 25.0, event, 0, None, 0.0, 0.0)
+            .unwrap();
+    }
+    assert_eq!(vm.eval("focused.join(',')").unwrap(), "alpha");
+    assert_eq!(
+        vm.eval("bravo.click(); state()").unwrap(),
+        "true,alpha,disabled"
+    );
+    vm.dispatch_key_event("keydown", "b", "KeyB", "b", 0, false, true)
+        .unwrap();
+    assert_eq!(vm.eval("state()").unwrap(), "true,bravo,disabled");
+    vm.dispatch_key_event("keydown", "Escape", "Escape", "", 0, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("state()").unwrap(), "false,menu,disabled");
+    vm.eval("menu.className = ''").unwrap();
+    vm.dispatch_key_event("keydown", " ", "Space", "", 0, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("state()").unwrap(), "true,menu,disabled");
 }
 
 #[cfg(feature = "devtools")]

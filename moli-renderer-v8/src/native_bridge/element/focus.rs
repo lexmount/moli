@@ -79,7 +79,7 @@ pub(crate) fn is_focusable(runtime: &PageScriptHost, handle: DomHandle) -> bool 
     if dom.is_html_element_named(handle, "select") && runtime.is_base_select_listbox(handle) {
         return false;
     }
-    if let Some(select) = runtime.base_select_listbox_for_option(handle) {
+    if let Some(select) = runtime.focusable_option_select(handle) {
         return !is_disabled_form_control(runtime, select);
     }
     support == FocusSupport::Supported || element_is_scrollable(runtime, handle)
@@ -101,6 +101,14 @@ fn listbox_tab_stop(
     {
         return Some(option);
     }
+    initial_select_option(runtime, select)
+}
+
+pub(crate) fn initial_select_option(
+    runtime: &PageScriptHost,
+    select: DomHandle,
+) -> Option<DomHandle> {
+    let host = runtime.dom_host();
     let available = |&option: &DomHandle| is_focusable(runtime, option);
     host.select_selected_option_elements(select)
         .into_iter()
@@ -150,7 +158,7 @@ fn can_focus_target(runtime: &PageScriptHost, target: FocusTarget) -> bool {
     }
 }
 
-fn focus_target_is_available(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+pub(crate) fn focus_target_is_available(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     let dom = runtime.dom_host();
     if dom.is_inert_in_document(handle)
         || std::iter::successors(Some(handle), |&node| dom.flat_tree_parent(node))
