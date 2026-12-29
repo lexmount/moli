@@ -1592,14 +1592,9 @@ service-workers/service-worker/local-url-inherit-controller.https.html
 service-workers/service-worker/multipart-image.https.html
 service-workers/service-worker/navigate-window.https.html
 service-workers/service-worker/navigation-redirect-resolution.https.html
-service-workers/service-worker/navigation-timing-extended.https.html
-service-workers/service-worker/navigation-timing-sizes.https.html
-service-workers/service-worker/navigation-timing.https.html
 service-workers/service-worker/next-hop-protocol.https.html
 service-workers/service-worker/opaque-script.https.html
-service-workers/service-worker/performance-timeline.https.html
 service-workers/service-worker/referrer-policy-header.https.html
-service-workers/service-worker/resource-timing-fetch-variants.https.html
 service-workers/service-worker/sandboxed-iframe-navigator-serviceworker.https.html
 service-workers/service-worker/secure-context.https.html
 service-workers/service-worker/srcdoc-iframe.https.html

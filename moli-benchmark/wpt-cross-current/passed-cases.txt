@@ -10753,10 +10753,14 @@ service-workers/service-worker/navigation-preload/get-state.https.html
 service-workers/service-worker/navigation-preload/navigationPreload.https.html
 service-workers/service-worker/navigation-preload/samesite-iframe.https.html
 service-workers/service-worker/navigation-redirect-to-http.https.html
+service-workers/service-worker/navigation-timing-extended.https.html
+service-workers/service-worker/navigation-timing-sizes.https.html
+service-workers/service-worker/navigation-timing.https.html
 service-workers/service-worker/nested-blob-url-workers.https.html
 service-workers/service-worker/onactivate-script-error.https.html
 service-workers/service-worker/oninstall-script-error.https.html
 service-workers/service-worker/opaque-response-preloaded.https.html
+service-workers/service-worker/performance-timeline.https.html
 service-workers/service-worker/postmessage-blob-url.https.html
 service-workers/service-worker/postmessage-from-waiting-serviceworker.https.html
 service-workers/service-worker/postmessage-msgport-to-client.https.html
@@ -10779,6 +10783,7 @@ service-workers/service-worker/registration-script-url.https.html
 service-workers/service-worker/registration-service-worker-attributes.https.html
 service-workers/service-worker/rejections.https.html
 service-workers/service-worker/request-end-to-end.https.html
+service-workers/service-worker/resource-timing-fetch-variants.https.html
 service-workers/service-worker/respond-with-body-accessed-response.https.html
 service-workers/service-worker/serviceworker-message-event-historical.https.html
 service-workers/service-worker/serviceworkerobject-scripturl.https.html
