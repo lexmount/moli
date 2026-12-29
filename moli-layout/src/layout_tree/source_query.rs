@@ -283,6 +283,36 @@ where
         ))
     }
 
+    /// A clamped margin box cannot supply its trailing margin.
+    pub fn used_vertical_margins_for_source(&self, source: N) -> Option<(f32, f32)> {
+        let (_, item) = self.principal_box_for_source(source)?;
+        item.css_sizing?;
+        if item.margin_box.height == 0.0 {
+            return None;
+        }
+        let unzoom = CssomAbsoluteZoom::new(item.effective_zoom);
+        Some((
+            unzoom.scalar(item.border_box.y - item.margin_box.y),
+            unzoom.scalar(item.margin_box.bottom() - item.border_box.bottom()),
+        ))
+    }
+
+    /// Percentages on grid items use the inline size of their grid area.
+    /// The layout already resolved this basis, including any implicit tracks.
+    pub fn used_padding_for_source(&self, source: N) -> Option<LayoutUsedInsets> {
+        let (_, item) = self.principal_box_for_source(source)?;
+        item.css_sizing?;
+        let unzoom = CssomAbsoluteZoom::new(item.effective_zoom);
+        let outer = item.padding_box;
+        let inner = item.content_box;
+        Some(LayoutUsedInsets {
+            left: unzoom.scalar(inner.x - outer.x),
+            right: unzoom.scalar(outer.right() - inner.right()),
+            top: unzoom.scalar(inner.y - outer.y),
+            bottom: unzoom.scalar(outer.bottom() - inner.bottom()),
+        })
+    }
+
     /// Derives all applicable sizing boxes in one pass. A batch consumer may
     /// collect this into an operation-local lookup; no index is retained by
     /// the frozen tree, and no DOM or style input is consulted.
