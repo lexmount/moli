@@ -329,11 +329,8 @@ impl SharedScannedImagePreloadLoad {
                         crate::network_host::image_response_descriptor_from_parkable(
                             response,
                             &encoded.payload,
+                            super::CanvasReadback::for_direct_response(&request_url, response),
                         )
-                        .map(|descriptor| {
-                            // Scanned preloads use the network directly.
-                            descriptor.with_canvas_readback(&request_url, response, true)
-                        })
                     })
             })
             .flatten();
@@ -637,7 +634,7 @@ mod tests {
             .expect("the exact element should claim the decoded preload");
         let encoded = outcome.encoded().unwrap();
         let mut descriptor = outcome.resource.as_ref().unwrap().descriptor.clone();
-        descriptor.readable_from_request_origin = false;
+        descriptor.readback = crate::native_bridge::CanvasReadback::Tainted;
         drop(claimed);
         drop(outcome);
         drop(load);

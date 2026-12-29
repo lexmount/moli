@@ -9,9 +9,7 @@ use crate::{
 };
 use moli_file_api::BlobData;
 use moli_image::RgbaImage;
-pub(super) use moli_webapi::image_bitmap::{
-    build_image_bitmap_object, install_image_bitmap_template_bindings,
-};
+pub(super) use moli_webapi::image_bitmap::install_image_bitmap_template_bindings;
 
 #[derive(webidl::WebIdlEnum)]
 enum ColorSpaceConversion {
@@ -163,11 +161,9 @@ pub(crate) fn window_create_image_bitmap_callback<'s>(
 
     let result = {
         v8::tc_scope!(let tc, scope);
-        let pixels = if video_frame {
-            moli_webapi::video_frame::rendered_pixels(tc, source)
-        } else if image_data {
+        let bitmap = if image_data {
             moli_webapi::image_data::image_data_clone_payload_from_object(tc, source)
-                .map(|data| (data.bytes, data.width, data.height))
+                .and_then(|data| bitmap_from_rgba(tc, data.bytes, data.width, data.height, true))
         } else {
             let size = if image_element {
                 (options.resize_width != Some(0) && options.resize_height != Some(0)).then_some(
@@ -179,11 +175,8 @@ pub(crate) fn window_create_image_bitmap_callback<'s>(
             } else {
                 Some(CanvasImageSize::NaturalPixels)
             };
-            size.and_then(|size| super::image_source::image_source_pixels(tc, source, size))
-                .filter(|&(_, width, height)| width > 0 && height > 0)
+            size.and_then(|size| bitmap_from_source(tc, source, size))
         };
-        let bitmap =
-            pixels.and_then(|(pixels, width, height)| bitmap_from_rgba(tc, pixels, width, height));
         bitmap.ok_or_else(|| {
             tc.exception().unwrap_or_else(|| {
                 new_dom_exception_value(
@@ -200,14 +193,40 @@ pub(crate) fn window_create_image_bitmap_callback<'s>(
     };
 }
 
+// Creating a bitmap preserves the source's origin-clean flag. Reading its
+// pixels back from a canvas is where that flag is enforced.
+pub(super) fn bitmap_from_source<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    source: v8::Local<'s, v8::Object>,
+    size: CanvasImageSize,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let (image, origin_clean) = super::image_source::image_source_snapshot(scope, source, size)?;
+    if image.width == 0 || image.height == 0 {
+        return None;
+    }
+    let RgbaImage {
+        rgba,
+        width,
+        height,
+    } = image.into_image();
+    bitmap_from_rgba(scope, rgba, width, height, origin_clean)
+}
+
 fn bitmap_from_rgba<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     pixels: Vec<u8>,
     width: u32,
     height: u32,
+    origin_clean: bool,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let data = crate::blob::array_buffer_from_bytes(scope, pixels)?;
-    moli_webapi::image_bitmap::build_image_bitmap_from_rgba(scope, width, height, data)
+    moli_webapi::image_bitmap::build_image_bitmap_from_rgba(
+        scope,
+        width,
+        height,
+        data,
+        origin_clean,
+    )
 }
 
 pub(crate) fn create_image_bitmap_from_blob<'s>(
@@ -254,7 +273,7 @@ pub(in crate::context_bootstrap) fn settle_blob_bitmap<'s>(
     image: Option<RgbaImage>,
 ) {
     if let Some(image) = image
-        && let Some(bitmap) = bitmap_from_rgba(scope, image.rgba, image.width, image.height)
+        && let Some(bitmap) = bitmap_from_rgba(scope, image.rgba, image.width, image.height, true)
     {
         let _ = resolver.resolve(scope, bitmap.into());
     } else {
