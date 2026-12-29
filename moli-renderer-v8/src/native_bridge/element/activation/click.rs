@@ -1,5 +1,5 @@
 use super::super::super::{
-    document,
+    OwnerDispatchScope, PageScriptHost, document,
     node::{
         node_runtime_and_handle_from_args, node_runtime_and_handle_from_args_or_detached,
         throw_incompatible_method_receiver,
@@ -11,6 +11,7 @@ use super::super::rendered_state::{ElementBoxState, ElementRenderedState};
 use super::default_action::{
     activate_handle_via_synthetic_click, perform_file_chooser_default_action,
 };
+use crate::document_runtime::DomHandle;
 use crate::dom::{forms::InputType, native::Node};
 
 pub(in crate::native_bridge) fn node_click_callback<'s>(
@@ -43,21 +44,19 @@ pub(in crate::native_bridge) fn input_show_picker_callback(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    let Some(input_type) = runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .map(|element| element.input_type())
-    else {
+    let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
         throw_incompatible_method_receiver(scope, "HTMLInputElement", "showPicker");
         return;
     };
-    if is_disabled_form_control(runtime, handle) {
+    let input_type = element.input_type();
+    if is_disabled_form_control(runtime, handle)
+        || (input_type.supports_readonly() && element.has_attribute("readonly"))
+    {
         throw_dom_exception(
             scope,
             "InvalidStateError",
             11,
-            "showPicker() cannot be used on disabled controls.",
+            "showPicker() requires a mutable input.",
         );
         return;
     }
@@ -72,6 +71,11 @@ pub(in crate::native_bridge) fn input_show_picker_callback(
         );
         return;
     }
+    let Some(owner) = require_picker_activation(scope, runtime, handle) else {
+        return;
+    };
+    // Activation is consumed even when the input type has no picker UI.
+    unsafe { &mut *runtime_ptr }.consume_transient_user_activation(owner);
     if let Some(file_chooser) = perform_file_chooser_default_action(scope, runtime_ptr, handle) {
         unsafe { &mut *runtime_ptr }.record_pending_file_chooser_activation(file_chooser);
     }
@@ -107,16 +111,7 @@ pub(in crate::native_bridge) fn select_show_picker_callback(
         );
         return;
     }
-    let Some(owner) = runtime
-        .owner_dispatch_scope_for_node(handle)
-        .filter(|owner| runtime.scope_has_transient_user_activation(*owner))
-    else {
-        throw_dom_exception(
-            scope,
-            "NotAllowedError",
-            0,
-            "showPicker() requires transient user activation.",
-        );
+    let Some(owner) = require_picker_activation(scope, runtime, handle) else {
         return;
     };
     if ElementRenderedState::read(runtime, handle).box_state() != ElementBoxState::Box {
@@ -132,10 +127,26 @@ pub(in crate::native_bridge) fn select_show_picker_callback(
     rv.set_undefined();
 }
 
-fn picker_is_cross_origin_with_top(
-    runtime: &super::super::super::PageScriptHost,
-    handle: crate::document_runtime::DomHandle,
-) -> bool {
+fn require_picker_activation(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> Option<OwnerDispatchScope> {
+    let owner = runtime
+        .owner_dispatch_scope_for_node(handle)
+        .filter(|owner| runtime.scope_has_transient_user_activation(*owner));
+    if owner.is_none() {
+        throw_dom_exception(
+            scope,
+            "NotAllowedError",
+            0,
+            "showPicker() requires transient user activation.",
+        );
+    }
+    owner
+}
+
+fn picker_is_cross_origin_with_top(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     let Some(owner_document) = runtime
         .dom_host()
         .node(handle)
