@@ -1,5 +1,34 @@
 use super::{rule_operations::*, *};
 
+// A group forwards its parent selector until a nested style rule starts
+// another selector context. Use Stylo's child lists for grouping rules.
+fn group_has_declarations_for_parent(rule: &CssRule, lock: &SharedRwLock) -> bool {
+    if matches!(
+        rule,
+        CssRule::Style(_) | CssRule::Import(_) | CssRule::Page(_)
+    ) {
+        return false;
+    }
+    let guard = lock.read();
+    let mut pending: smallvec::SmallVec<[_; 4]> = smallvec::smallvec![rule.children(&guard).iter()];
+    while let Some(children) = pending.last_mut() {
+        match children.next() {
+            None => {
+                pending.pop();
+            }
+            Some(CssRule::NestedDeclarations(_)) => return true,
+            Some(CssRule::Style(_) | CssRule::Import(_) | CssRule::Page(_)) => {}
+            Some(child) => {
+                let nested = child.children(&guard);
+                if !nested.is_empty() {
+                    pending.push(nested.iter());
+                }
+            }
+        }
+    }
+    false
+}
+
 impl LiveStylesheet {
     pub(crate) fn insert_rule(
         &self,
@@ -745,8 +774,21 @@ impl LiveStylesheet {
         }
     }
 
-    fn note_exact_rule_mutations(&self, mutations: Vec<LiveStylesheetRuleMutation>) {
+    fn note_exact_rule_mutations(&self, mut mutations: Vec<LiveStylesheetRuleMutation>) {
         debug_assert!(!mutations.is_empty());
+        // One edit can remove and insert a group at the same position. Both
+        // changes share the same enclosing selector. Notify it only once and
+        // keep the group changes for their own nested selectors.
+        if let Some(owner) = mutations.iter().find_map(|change| {
+            if change.ancestors.is_empty()
+                || !group_has_declarations_for_parent(&change.rule, &self.stylesheet.shared_lock)
+            {
+                return None;
+            }
+            Self::declaration_owner_change(&change.ancestors)
+        }) {
+            mutations.push(owner);
+        }
         self.note_contents_mutation();
         let generation = self.cascade_generation();
         let mut batches = self.cascade_mutations.lock();
@@ -755,6 +797,31 @@ impl LiveStylesheet {
             .expect("a cascade mutation must publish one journal batch");
         debug_assert_eq!(batch.generation, generation);
         batch.mutation = LiveStylesheetCascadeMutation::Rules(mutations);
+    }
+
+    fn rule_mutation_for_cascade(
+        rule: CssRule,
+        ancestors: Vec<CssRule>,
+        change_kind: RuleChangeKind,
+    ) -> LiveStylesheetRuleMutation {
+        // A CSSNestedDeclarations rule has no selector of its own.
+        if matches!(rule, CssRule::NestedDeclarations(_))
+            && let Some(owner) = Self::declaration_owner_change(&ancestors)
+        {
+            return owner;
+        }
+        LiveStylesheetRuleMutation::new(rule, ancestors, change_kind)
+    }
+
+    fn declaration_owner_change(ancestors: &[CssRule]) -> Option<LiveStylesheetRuleMutation> {
+        let index = ancestors
+            .iter()
+            .rposition(|rule| matches!(rule, CssRule::Style(_)))?;
+        Some(LiveStylesheetRuleMutation::new(
+            ancestors[index].clone(),
+            ancestors[..index].to_vec(),
+            RuleChangeKind::StyleRuleDeclarations,
+        ))
     }
 
     fn rule_mutation_at_path(
@@ -784,29 +851,6 @@ impl LiveStylesheet {
             self.css_rule_ancestors_at_path(parent_path)?,
             change_kind,
         ))
-    }
-
-    fn rule_mutation_for_cascade(
-        rule: CssRule,
-        ancestors: Vec<CssRule>,
-        change_kind: RuleChangeKind,
-    ) -> LiveStylesheetRuleMutation {
-        if matches!(&rule, CssRule::NestedDeclarations(_))
-            && let Some(style_index) = ancestors
-                .iter()
-                .rposition(|ancestor| matches!(ancestor, CssRule::Style(_)))
-        {
-            // Nested declarations inherit their selector from the nearest
-            // enclosing style rule. Stylo therefore does not collect ordinary
-            // element invalidations from the declaration rule itself. Report
-            // the effective declaration change on that selector-bearing rule.
-            return LiveStylesheetRuleMutation::new(
-                ancestors[style_index].clone(),
-                ancestors[..style_index].to_vec(),
-                RuleChangeKind::StyleRuleDeclarations,
-            );
-        }
-        LiveStylesheetRuleMutation::new(rule, ancestors, change_kind)
     }
 
     fn css_rule_ancestors_at_path(&self, path: &[usize]) -> Option<Vec<CssRule>> {
