@@ -267,24 +267,22 @@ impl RendererOwnerHandle {
         };
         let renderer_output_predecessor = renderer_output_cursor
             .map(|cursor| entry.page_vm().declare_renderer_output_fence(cursor));
-        self.restore_live_page_entry(token, entry);
         if let Some(output) = concrete_output {
             self.publish_renderer_output(output);
         }
-        let completion = match page_state_result {
-            Ok(page_state) => match RendererCommandTurnOutput::new(
+        // Restoring the entry can retire a closing Page and seal its journal.
+        // Settle the current command's response after its output prefix and
+        // before returning the entry to the owner.
+        let completion = page_state_result.and_then(|page_state| {
+            RendererCommandTurnOutput::new(
                 reply,
                 page_state,
                 runtime_command_output,
                 post_response_continuation,
                 renderer_output_predecessor.clone(),
-            ) {
-                Ok(output) => Ok(output),
-                Err(error) => Err(error),
-            },
-            Err(error) => Err(error),
-        };
-        match (completion, runtime_session_response) {
+            )
+        });
+        let outcome = match (completion, runtime_session_response) {
             (Ok(mut output), Some(publication)) => {
                 match publication.commit(renderer_output_predecessor) {
                     Ok(Some(settlement)) => {
@@ -330,7 +328,9 @@ impl RendererOwnerHandle {
                 Ok(RendererOwnerReply::AsyncPageCommandRan(Box::new(output))).into()
             }
             (Err(error), None) => Err(error).into(),
-        }
+        };
+        self.restore_live_page_entry(token, entry);
+        outcome
     }
 
     pub(super) fn merge_pending_download_into_reply(
