@@ -66,8 +66,13 @@ uv run python scripts/dom-oilpan/run.py --groups signatures \
 ```
 
 Each probe creates its receivers before the timer starts. The WebGL probes
-call `isContextLost()` on one live context per version. The other probes
-rotate through 128 receivers. Compare reads of
+call `isContextLost()` on one live context per version. `canvasAlpha` reads
+`globalAlpha` from an offscreen 2D context. `eventDispatch` dispatches one
+reusable event on a target with no listeners. `paramsIteration` creates a
+fresh key iterator for every four calls to `next()`, including the final
+call that reports completion.
+
+The other probes rotate through 128 receivers. Compare reads of `Event.type`,
 `CSSUnitValue.value` and `CountQueuingStrategy.highWaterMark`, a direct
 `DOMPoint.x` read and write, the getter from `DOMPointReadOnly` borrowed
 by a `DOMPoint`, and `URLSearchParams.has()`. Each loop does 262,144
