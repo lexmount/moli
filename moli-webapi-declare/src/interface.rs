@@ -116,6 +116,13 @@ impl WebApiInterfaceDescriptor {
         }
     }
 
+    pub(crate) const fn static_index(self) -> Option<usize> {
+        match self.0 {
+            Descriptor::Static(_, id) => Some(id),
+            Descriptor::Dynamic(..) => None,
+        }
+    }
+
     /// Register the full ancestry even in a realm without exposed constructors.
     /// Each edge is validated before following it; repeated metadata is cheap,
     /// and invalid cyclic native descriptors fail rather than looping forever.

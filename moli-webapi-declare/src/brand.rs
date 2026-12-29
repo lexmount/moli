@@ -6,6 +6,9 @@ use std::{
 
 use crate::{BindError, StaticInterfaceCatalog, WebApiInterfaceDescriptor, v8};
 
+#[cfg(test)]
+mod signature_tests;
+
 /// The primary Web IDL interface of a native platform object.
 ///
 /// Names come from Rust declarations, never from JavaScript constructors or
@@ -102,6 +105,8 @@ impl<'s> WebApiInstance<'s> {
         object: v8::Local<'s, v8::Object>,
         expected: WebApiInterfaceDescriptor,
     ) -> Option<Self> {
+        #[cfg(test)]
+        signature_tests::RESOLVED.update(|n| n + 1);
         Self::resolve_matching(scope, object, |types, id| {
             types.implements_descriptor(id, expected)
         })
@@ -164,6 +169,54 @@ struct TypeEntry {
 // Only our native templates reserve the first field. An unrelated V8
 // embedder can store the same number in a field of its own.
 const TYPE_ID: usize = 0;
+
+#[inline]
+fn read_id<'s>(scope: &v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) -> Option<usize> {
+    let value = object.get_internal_field(scope, TYPE_ID)?;
+    Some(v8::Local::<v8::Uint32>::try_from(value).ok()?.value() as usize)
+}
+
+// The caller also guarantees that all legitimate receivers are allocated
+// from this template, including in other realms. Never infer that from a
+// prototype or a public constructor.
+pub fn getter_signature<'s>(
+    scope: &v8::PinScope<'s, '_, ()>,
+    interface: WebApiInterfaceDescriptor,
+    owner: v8::Local<'s, v8::FunctionTemplate>,
+) -> Option<v8::Local<'s, v8::Signature>> {
+    let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
+    let catalog = registry.types.catalog?;
+    let id = interface.index_in(catalog)?;
+    let [registered] = registry.constructors.get(id)?.exact.as_slice() else {
+        return None;
+    };
+    if *registered != owner
+        || catalog.entries[id].end != id + 1
+        || registry
+            .types
+            .entries
+            .iter()
+            .any(|ty| ty.parent == Some(id))
+    {
+        return None;
+    }
+    Some(v8::Signature::new(scope, owner))
+}
+
+// Only valid in the paired signed adapter. V8 already checked the template,
+// but the factory may not yet have committed the object's identity.
+#[inline]
+pub fn has_initialized_type<'s>(
+    scope: &v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    interface: WebApiInterfaceDescriptor,
+) -> bool {
+    #[cfg(test)]
+    signature_tests::SIGNED.update(|n| n + 1);
+    interface
+        .static_index()
+        .is_some_and(|id| read_id(scope, object) == Some(id))
+}
 
 struct TypeRegistry {
     proxy_key: v8::Global<v8::Private>,
@@ -608,8 +661,7 @@ impl TypeRegistry {
     ) -> Option<usize> {
         // The number alone never confers identity. Verify the native template
         // before using it as a type, even if the JS prototype was replaced.
-        let value = object.get_internal_field(scope, TYPE_ID)?;
-        let id = v8::Local::<v8::Uint32>::try_from(value).ok()?.value() as usize;
+        let id = read_id(scope, object)?;
         (id < self.types.len() && self.owns_field(scope, object, id)).then_some(id)
     }
 }

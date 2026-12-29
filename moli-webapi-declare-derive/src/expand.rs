@@ -157,6 +157,7 @@ pub(crate) fn expand_webapi_function_template(
         attrs.rename_all,
         FieldDefaults {
             receiver: attrs.receiver.as_ref(),
+            uses_interface_receiver: attrs.uses_interface_receiver,
             receiver_access_check: attrs.receiver_access_check,
             enumerable: attrs.default_enumerable,
             ..FieldDefaults::default()
@@ -217,6 +218,47 @@ pub(crate) fn expand_webapi_function_template(
         template_methods,
         prototype_methods,
     } = template_fields;
+    let prototype_body = quote! {
+        #initialize_prototype_to_string_tag
+        #(#prototype_methods)*
+    };
+    let (initialize_registered, initialize_prototype) = if fields
+        .iter()
+        .any(|f| f.attrs.signature_getter)
+    {
+        let interface = attrs.interface.as_ref().expect("validated signature owner");
+        (
+            quote! {
+                /// Use only when every legitimate receiver across realms comes from this template.
+                pub fn initialize_registered_prototype<'s>(
+                    scope: &mut ::moli_webapi_declare::v8::PinScope<'s, '_, ()>,
+                    owner: ::moli_webapi_declare::v8::Local<'s, ::moli_webapi_declare::v8::FunctionTemplate>,
+                ) {
+                    let signature = ::moli_webapi_declare::__private::getter_signature(
+                        scope, #interface::DESCRIPTOR, owner,
+                    );
+                    Self::__webapi_install_prototype(scope, owner.prototype_template(scope), signature);
+                }
+
+                fn __webapi_install_prototype<'s>(
+                    scope: &mut ::moli_webapi_declare::v8::PinScope<'s, '_, ()>,
+                    prototype: ::moli_webapi_declare::v8::Local<'s, ::moli_webapi_declare::v8::ObjectTemplate>,
+                    __webapi_signature: ::std::option::Option<::moli_webapi_declare::v8::Local<'s, ::moli_webapi_declare::v8::Signature>>,
+                ) {
+                    #prototype_body
+                }
+            },
+            quote!(Self::__webapi_install_prototype(scope, prototype, ::std::option::Option::None);),
+        )
+    } else {
+        (
+            quote!(),
+            quote! {
+                let __webapi_signature = ::std::option::Option::<::moli_webapi_declare::v8::Local<'s, ::moli_webapi_declare::v8::Signature>>::None;
+                #prototype_body
+            },
+        )
+    };
 
     Ok(quote! {
         impl #impl_generics #struct_name #ty_generics #where_clause {
@@ -250,12 +292,12 @@ pub(crate) fn expand_webapi_function_template(
                 #(#template_methods)*
             }
 
+            #initialize_registered
             pub fn initialize_prototype_template<'s>(
                 scope: &mut ::moli_webapi_declare::v8::PinScope<'s, '_, ()>,
                 prototype: ::moli_webapi_declare::v8::Local<'s, ::moli_webapi_declare::v8::ObjectTemplate>,
             ) {
-                #initialize_prototype_to_string_tag
-                #(#prototype_methods)*
+                #initialize_prototype
             }
         }
 
@@ -374,6 +416,7 @@ pub(crate) fn expand_webapi_object(input: DeriveInput) -> Result<proc_macro2::To
         attrs.rename_all,
         FieldDefaults {
             receiver: attrs.receiver.as_ref(),
+            uses_interface_receiver: false,
             receiver_access_check: attrs.receiver_access_check,
             data_properties: attrs.default_data_properties,
             enumerable: attrs.default_enumerable,
@@ -637,7 +680,7 @@ fn flush_template_accessors(
         let accessors = std::mem::take(accessors);
         output.push(quote! {
             ::moli_webapi_declare::__private::install_function_template_accessors(
-                scope, prototype, const { &[#(#accessors),*] },
+                scope, prototype, __webapi_signature, const { &[#(#accessors),*] },
             );
         });
     }
@@ -674,6 +717,13 @@ fn static_template_accessor(
             "`accessor_property` field requires #[webapi(getter = path)]",
         )
     })?;
+    let signed_getter = match expand_signed_getter(attrs) {
+        Some(callback) => {
+            let mapping = callback_mappings.map(callback);
+            quote!(::std::option::Option::Some(#mapping))
+        }
+        None => quote!(::std::option::Option::None),
+    };
     let getter = callback_mappings.map(expand_callback(getter, attrs, false));
     let setter = match attrs.setter.as_ref() {
         Some(setter) => {
@@ -693,6 +743,7 @@ fn static_template_accessor(
             getter_name: #getter_name,
             setter_name: #setter_name,
             getter: #getter,
+            signed_getter: #signed_getter,
             setter: #setter,
             enumerable: #enumerable,
             readonly: #readonly,
@@ -996,6 +1047,16 @@ fn expand_function_template_accessor_property_field(
             "`accessor_property` field requires #[webapi(getter = path)]",
         ));
     };
+    let signed_getter = match expand_signed_getter(attrs) {
+        Some(callback) => quote! {
+            __webapi_signature.map(|signature| (signature,
+                ::moli_webapi_declare::v8::MapFnTo::<
+                    ::moli_webapi_declare::v8::FunctionCallback,
+                >::map_fn_to(#callback)
+            ))
+        },
+        None => quote!(::std::option::Option::None),
+    };
     let attributes = property_attributes(attrs);
     let field_read = field
         .ident
@@ -1016,6 +1077,7 @@ fn expand_function_template_accessor_property_field(
             prototype,
             __webapi_property_key,
             __webapi_getter,
+            #signed_getter,
             __webapi_setter,
             #attributes,
         );
@@ -1675,6 +1737,32 @@ fn resolve_interfaces(
     }
 }
 
+fn expand_signed_getter(attrs: &FieldAttrs) -> Option<proc_macro2::TokenStream> {
+    if !attrs.signature_getter {
+        return None;
+    }
+    let Some(ReceiverAttr::Interfaces(interfaces)) = &attrs.receiver else {
+        unreachable!("validated signature owner")
+    };
+    let interface = &interfaces[0];
+    let getter = attrs.getter.as_ref()?;
+    Some(quote! {{
+        fn __webapi_signed_getter<'s>(
+            scope: &mut ::moli_webapi_declare::v8::PinScope<'s, '_>,
+            args: ::moli_webapi_declare::v8::FunctionCallbackArguments<'s>,
+            rv: ::moli_webapi_declare::v8::ReturnValue<'s>,
+        ) {
+            let receiver = args.this();
+            if !::moli_webapi_declare::__private::has_initialized_type(scope, receiver, #interface::DESCRIPTOR) {
+                ::moli_webapi_declare::__private::throw_illegal_invocation(scope);
+                return;
+            }
+            #getter(scope, receiver, args, rv);
+        }
+        __webapi_signed_getter
+    }})
+}
+
 fn expand_callback(
     callback: &MemberCallback,
     attrs: &crate::attrs::FieldAttrs,
@@ -1697,13 +1785,14 @@ fn expand_callback(
     let (receiver_check, receiver_arg) = match &attrs.receiver {
         Some(ReceiverAttr::Interfaces(interfaces)) if callback.resolved => {
             let resolve = resolve_interfaces(interfaces, quote!(scope), quote!(args.this()));
+            let target = (attrs.signature_getter && !is_setter).then(|| quote!(.target()));
             (
                 quote! {
                     let Some(__webapi_receiver) = #resolve else {
                         #illegal_invocation
                     };
                 },
-                quote!(__webapi_receiver,),
+                quote!(__webapi_receiver #target,),
             )
         }
         Some(receiver) => {
@@ -2122,6 +2211,55 @@ fn named_fields(data: &Data) -> Result<Vec<Field>, Error> {
 #[cfg(test)]
 mod tests {
     use super::{expand_webapi_function_template, expand_webapi_object};
+
+    #[test]
+    fn signature_getters_require_a_synchronous_interface_receiver() {
+        for (declaration, field) in [
+            ("name = \"Sample\"", "accessor_property"),
+            (
+                "interface = Sample, receiver = [Sample, Other]",
+                "accessor_property",
+            ),
+            (
+                "interface = Sample, receiver_access_check",
+                "accessor_property",
+            ),
+            ("interface = Sample", "accessor_property, receiver = false"),
+            (
+                "interface = Sample",
+                "accessor_property, receiver = predicate",
+            ),
+            (
+                "interface = Sample",
+                "accessor_property, receiver = [Other]",
+            ),
+            ("interface = Sample", "accessor_property, returns_promise"),
+            (
+                "interface = Sample",
+                "accessor_property, access_policy = check",
+            ),
+            ("interface = Sample", "native_data_property"),
+            ("interface = Sample", "method, callback = call"),
+        ] {
+            let input = format!(
+                "#[webapi({declaration})] struct D {{ #[webapi({field}, signature_getter = read)] x: () }}"
+            );
+            let error =
+                expand_webapi_function_template(syn::parse_str(&input).unwrap()).unwrap_err();
+            assert!(
+                error.to_string().contains("signature_getter"),
+                "{input}: {error}"
+            );
+        }
+        let object = syn::parse_quote! {
+            #[webapi(interface = Sample)]
+            struct Object {
+                #[webapi(accessor_property, signature_getter = read)]
+                value: (),
+            }
+        };
+        assert!(expand_webapi_object(object).is_err());
+    }
 
     #[test]
     fn shared_receiver_uses_a_single_resolution_for_all_declared_interfaces() {

@@ -26,10 +26,13 @@
       phases: Object.fromEntries(Object.entries(phases).map(([k,v]) => [k,v / repeats]))};
   }
   let repeats = 1;
+  const warmupMs = [];
   for (let i = 0; i < warmups; ++i) {
     const {ms} = time(repeats);
+    warmupMs.push(ms);
     if (!test.setup) repeats = Math.min(32, Math.max(1, Math.ceil(minimumMs / Math.max(0.05, ms))));
   }
   const times = Array.from({length: samples}, () => time(repeats));
-  return {times, repeats, checksum, count: test.count, unit: test.unit};
+  return {times, repeats, checksum, count: test.count, unit: test.unit,
+    warmupMs, preparation: test.preparation};
 })

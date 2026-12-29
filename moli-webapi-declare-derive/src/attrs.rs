@@ -135,6 +135,7 @@ pub(crate) struct ObjectAttrs {
 #[derive(Default)]
 pub(crate) struct FunctionTemplateAttrs {
     pub(crate) interface: Option<Path>,
+    pub(crate) uses_interface_receiver: bool,
     pub(crate) receiver: Option<ReceiverAttr>,
     pub(crate) receiver_access_check: bool,
     pub(crate) name: Option<LitStr>,
@@ -213,6 +214,7 @@ impl ReceiverAccessCheck {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct FieldDefaults<'a> {
     pub(crate) receiver: Option<&'a ReceiverAttr>,
+    pub(crate) uses_interface_receiver: bool,
     pub(crate) receiver_access_check: bool,
     pub(crate) data_properties: bool,
     pub(crate) enumerable: bool,
@@ -234,6 +236,7 @@ pub(crate) struct FieldAttrs {
     pub(crate) length: Option<i32>,
     pub(crate) callback: Option<MemberCallback>,
     pub(crate) getter: Option<MemberCallback>,
+    pub(crate) signature_getter: bool,
     pub(crate) getter_value: Option<Expr>,
     pub(crate) setter: Option<MemberCallback>,
     pub(crate) data: Option<Expr>,
@@ -463,6 +466,7 @@ pub(crate) fn parse_function_template_attrs(
             Err(meta.error("unsupported #[webapi(...)] function template attribute"))
         })?;
     }
+    parsed.uses_interface_receiver = receiver.is_none() && parsed.interface.is_some();
     parsed.receiver = resolve_receiver(receiver, || {
         parsed
             .interface
@@ -658,10 +662,14 @@ pub(crate) fn parse_field_attrs_with_defaults(
                 }
                 return Ok(());
             }
-            if meta.path.is_ident("getter") || meta.path.is_ident("resolved_getter") {
+            if meta.path.is_ident("getter")
+                || meta.path.is_ident("resolved_getter")
+                || meta.path.is_ident("signature_getter")
+            {
+                parsed.signature_getter = meta.path.is_ident("signature_getter");
                 let callback = MemberCallback {
                     path: meta.value()?.parse()?,
-                    resolved: meta.path.is_ident("resolved_getter"),
+                    resolved: meta.path.is_ident("resolved_getter") || parsed.signature_getter,
                 };
                 if parsed.getter.replace(callback).is_some() {
                     return Err(meta.error("field getter can only be specified once"));
@@ -741,6 +749,16 @@ pub(crate) fn parse_field_attrs_with_defaults(
         )
     {
         parsed.enumerable = true;
+    }
+    if parsed.signature_getter
+        && (!defaults.uses_interface_receiver
+            || receiver.is_some()
+            || !matches!(parsed.kind, FieldKind::AccessorProperty))
+    {
+        return Err(Error::new(
+            field.span(),
+            "signature_getter requires a template accessor with the declared interface receiver",
+        ));
     }
     if matches!(parsed.kind, FieldKind::Method | FieldKind::AccessorProperty) {
         parsed.receiver = resolve_receiver(receiver, || defaults.receiver.cloned());
@@ -823,6 +841,19 @@ pub(crate) fn parse_field_attrs_with_defaults(
         && parsed.getter_value.is_none()
     {
         parsed.receiver_access_check = Some(ReceiverAccessCheck::All);
+    }
+    if parsed.signature_getter
+        && (parsed.returns_promise
+            || parsed.access_policy.is_some()
+            || parsed
+                .receiver_access_check
+                .unwrap_or_default()
+                .checks_getter())
+    {
+        return Err(Error::new(
+            field.span(),
+            "signature_getter requires a synchronous getter without access checks",
+        ));
     }
     if matches!(parsed.kind, FieldKind::Method)
         && matches!(

@@ -1336,17 +1336,31 @@ fn canvas_text_metrics_uses_the_context_realm() {
               const local = childContext.measureText.call(localContext, 'Hello');
               const foreign = localContext.measureText.call(childContext, 'Hello');
               const getter = Object.getOwnPropertyDescriptor(TextMetrics.prototype, 'width').get;
-              return [
+              const childGetter = Object.getOwnPropertyDescriptor(child.TextMetrics.prototype, 'width').get;
+              const width = foreign.width;
+              const checks = [
                 Object.getPrototypeOf(local) === TextMetrics.prototype,
                 Object.getPrototypeOf(foreign) === child.TextMetrics.prototype,
-                getter.call(foreign) === foreign.width,
-                foreign.width > 0
-              ].join('|');
+                getter.call(foreign) === width, width > 0,
+                Reflect.get(child.TextMetrics.prototype, 'width', local) === local.width
+              ];
+              try {
+                childGetter.call(Object.create(child.TextMetrics.prototype));
+                return 'accepted forged receiver';
+              } catch (error) {
+                checks.push(error instanceof child.TypeError && !(error instanceof TypeError));
+              }
+              child.TextMetrics = function () { throw Error('author constructor'); };
+              checks.push(childContext.measureText('Hello').width === width);
+              Object.setPrototypeOf(foreign, null);
+              frame.remove();
+              checks.push(getter.call(foreign) === width, childGetter.call(foreign) === width);
+              return checks.every(Boolean) ? 'ok' : checks.join('|');
             })()
             "#,
         )
         .expect("TextMetrics should use the canvas context's realm");
-    assert_eq!(result, "true|true|true|true");
+    assert_eq!(result, "ok");
 }
 
 #[cfg(feature = "devtools")]
@@ -6185,6 +6199,10 @@ fn registered_text_metrics_keep_their_measured_width_and_bounds() {
             r###"(() => {
         const width = wide.width;
         if (!(width > emptyView.width) || metricsView.width !== width) return 'width';
+        const proto = TextMetrics.prototype;
+        const getter = Object.getOwnPropertyDescriptor(proto, 'width').get;
+        if (getter.call(metricsView) !== width ||
+            Reflect.get(proto, 'width', emptyView) !== empty.width) return 'borrowed';
         for (const key of ['actualBoundingBoxAscent','actualBoundingBoxDescent']) {
             if (metricsView[key] !== wide[key] || emptyView[key] !== empty[key]) return key;
         }

@@ -2471,7 +2471,14 @@ async fn worker_offscreen_canvas_exposes_webgl_identity_consistently() {
         const gl = canvas.getContext("webgl");
         const debugInfo = gl.getExtension("WEBGL_debug_renderer_info");
         const twoDimensional = new OffscreenCanvas(1, 1).getContext("2d");
+        const metrics = twoDimensional.measureText("Hello");
+        const width = Object.getOwnPropertyDescriptor(TextMetrics.prototype, "width").get;
+        const rejected = [Object.create(metrics), new Proxy(metrics, {})].every(value => {
+            try { width.call(value); return false; }
+            catch (error) { return error instanceof TypeError; }
+        });
         postMessage({
+            textMetrics: rejected && metrics.width > 0 && width.call(metrics) === metrics.width,
             offscreenCanvas: typeof OffscreenCanvas,
             offscreen2d: typeof OffscreenCanvasRenderingContext2D,
             webgl: typeof WebGLRenderingContext,
@@ -2506,7 +2513,7 @@ async fn worker_offscreen_canvas_exposes_webgl_identity_consistently() {
         serde_json::json!({
             "offscreenCanvas":"function", "offscreen2d":"function", "webgl":"function",
             "webgl2":"function", "extensionGlobal":"undefined", "contextInstance":true,
-            "twoDimensionalInstance":true
+            "twoDimensionalInstance":true, "textMetrics":true
         })
     );
 }

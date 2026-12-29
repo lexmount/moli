@@ -38,6 +38,7 @@ GROUPS = (
     "transfer",
     "paths",
     "bindings",
+    "text_metrics",
     "structure",
     "list_access",
     "documents",
@@ -68,9 +69,10 @@ async def page(binary, chrome, *, logs=None):
                         raise RuntimeError(event)
                 return response["result"]
 
-            async def evaluate(expr):
+            async def evaluate(expr, *, await_promise=False):
                 reply = await command(
-                    "Runtime.evaluate", {"expression": expr, "returnByValue": True}
+                    "Runtime.evaluate",
+                    {"expression": expr, "returnByValue": True, "awaitPromise": await_promise},
                 )
                 if "exceptionDetails" in reply:
                     raise RuntimeError(reply["exceptionDetails"])
@@ -99,23 +101,30 @@ def source(group):
 
 async def discover(engine, groups):
     cases = {}
+    one_shot = set()
+    workers = set()
     for group in groups:
         async with page(*engine) as (_, evaluate):
-            names = await evaluate(f"Object.keys({source(group)})")
-            for name in names:
+            entries = await evaluate(
+                f"Object.entries({source(group)}).map(([k, t]) => [k, !!t.once, !!t.worker])"
+            )
+            for name, once, worker in entries:
                 if name in cases or not re.fullmatch("[A-Za-z][A-Za-z0-9_]*", name):
                     raise ValueError(f"invalid or duplicate case {name}")
                 cases[name] = group
-    return cases
+                if once:
+                    one_shot.add(name)
+                if worker:
+                    workers.add(name)
+    return cases, one_shot, workers
 
 
-async def sample(engine, group, name, args, label, trial):
+async def sample(engine, group, name, args, label, trial, worker):
     async with page(*engine) as (command, evaluate):
         version = (await command("Browser.getVersion"))["product"]
-        await evaluate(
-            f"globalThis.bench = ({source(group)})[{json.dumps(name)}]; void 0"
-        )
+        case = f"({source(group)})[{json.dumps(name)}]"
         if args.profile:
+            await evaluate(f"globalThis.bench = {case}; void 0")
             await evaluate("bench.setup?.(); bench.run()")
             await command("Profiler.enable")
             await command("Profiler.setSamplingInterval", {"interval": 250})
@@ -132,9 +141,10 @@ async def sample(engine, group, name, args, label, trial):
             path = args.out / f"{label}-{name}-{trial}.cpuprofile"
             path.write_text(json.dumps(profile))
             return None
-        observed = await evaluate(
-            f"{source('measure')}(bench, {args.warmups}, {args.samples}, {args.minimum_ms})"
-        )
+        measure = f"{source('measure')}({case}, {args.warmups}, {args.samples}, {args.minimum_ms})"
+        if worker:
+            measure = f"{source('worker')}({json.dumps(measure)})"
+        observed = await evaluate(measure, await_promise=worker)
         durations = [t["ms"] for t in observed["times"]]
         phases = [t for entry in observed["times"] for t in entry["phases"].values()]
         if (
@@ -242,22 +252,23 @@ async def main():
     ):
         parser.error("invalid sampling parameters")
     engines, hashes = resolve_engines(args, parser)
-    catalog = await discover(next(iter(engines.values())), args.groups)
+    catalog, one_shot, workers = await discover(next(iter(engines.values())), args.groups)
     cases = args.cases or list(catalog)
     if len(cases) != len(set(cases)):
         parser.error("each case can appear only once")
     if unknown := set(cases).difference(catalog):
         parser.error(f"unknown cases {sorted(unknown)}")
     if args.profile:
-        if args.cases and any(catalog[name] == "index" for name in cases):
-            parser.error("cannot repeatedly profile a one-shot index probe")
-        cases = [name for name in cases if catalog[name] != "index"]
+        unsupported = one_shot | workers
+        if args.cases and unsupported.intersection(cases):
+            parser.error("the page profiler requires a repeatable main-thread probe")
+        cases = [name for name in cases if name not in unsupported]
         if not cases:
             parser.error("select a repeatable benchmark for profiling")
     args.out.mkdir(parents=True, exist_ok=True)
     sources = {
         group: hashlib.sha256(source(group).encode()).hexdigest()
-        for group in sorted({*args.groups, "measure"})
+        for group in sorted({*args.groups, "measure", "worker"})
     }
     metadata = dict(
         sha256=hashes,
@@ -281,7 +292,7 @@ async def main():
                 shift = (trial + i) % len(order)
                 for label in order[shift:] + order[:shift]:
                     row = await sample(
-                        engines[label], catalog[name], name, args, label, trial + 1
+                        engines[label], catalog[name], name, args, label, trial + 1, name in workers
                     )
                     if row:
                         rows.append(row)
