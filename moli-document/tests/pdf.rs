@@ -222,6 +222,22 @@ fn cyclic_structure_and_dangling_references_have_bounded_fallback() {
 }
 
 #[test]
+fn brotli_compressed_page_content_extracts_as_text() {
+    use std::io::Write;
+
+    let data = fixture(&["BT /F 12 Tf (Shared Brotli) Tj ET"], |doc, pages| {
+        let id = doc.get_page_contents(pages[0])[0];
+        let stream = doc.get_object_mut(id).unwrap().as_stream_mut().unwrap();
+        let mut encoder = brotlic::CompressorWriter::new(Vec::new());
+        encoder.write_all(&stream.content).unwrap();
+        stream.set_content(encoder.into_inner().unwrap());
+        stream.dict.set("Filter", "BrotliDecode");
+        None
+    });
+    assert_eq!(extract(&data), "Shared Brotli");
+}
+
+#[test]
 fn textless_invalid_and_over_limit_inputs_are_errors() {
     for data in [
         fixture(&[""], |_, _| None),

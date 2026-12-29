@@ -13,7 +13,7 @@ hayro-cmap = { version = "0.1.2", default-features = false }
 hayro-postscript = "0.2.0"
 kurbo = "0.13.1"
 livre-font-data = "0.1.0"
-lopdf = { version = "0.45.0", default-features = false }
+lopdf.workspace = true
 moli-html2md = { path = "../moli-html2md" }
 roxmltree = { version = "0.21.2", default-features = false, features = ["std"] }
 url = "2.5.7"
