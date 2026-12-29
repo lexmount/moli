@@ -101,6 +101,8 @@ mod host_environment;
 mod host_loads;
 mod html_serialization;
 mod image_decodes;
+#[cfg(feature = "devtools")]
+mod select_type_ahead;
 pub(in crate::native_bridge) use image_decodes::reject_image_decode;
 mod image_loads;
 mod image_resources;
@@ -1244,6 +1246,8 @@ pub(crate) struct PageScriptHost {
     focused_window: PendingWindowMessageEndpoint,
     focused_window_notified: bool,
     focus_change_epoch: u64,
+    #[cfg(feature = "devtools")]
+    select_type_ahead: Option<Box<select_type_ahead::SelectTypeAhead>>,
     /// The target policy remains available even when the current Document
     /// loader has been retired. Documents and dedicated Workers share its
     /// live interception eligibility, without local fallback values.

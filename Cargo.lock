@@ -6127,6 +6127,7 @@ dependencies = [
  "tokio",
  "tracing",
  "typed-num",
+ "unicode-normalization",
  "unicode-segmentation",
  "url",
  "urlpattern",
