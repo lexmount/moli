@@ -47,7 +47,7 @@ impl ExposedInterfaceTemplateEntry {
 
 pub(in crate::context_bootstrap) struct ExposedInterfaceTemplateRegistry {
     metadata: ExposedInterfaceMetadataTable,
-    specs: Vec<ConstructorSpec>,
+    specs: &'static [ConstructorSpec],
     profile: TemplateBuildProfile,
     templates: Vec<ExposedInterfaceTemplateEntry>,
 }
@@ -55,10 +55,10 @@ pub(in crate::context_bootstrap) struct ExposedInterfaceTemplateRegistry {
 impl ExposedInterfaceTemplateRegistry {
     pub(in crate::context_bootstrap) fn install<C>(
         scope: &mut v8::PinScope<'_, '_, C>,
-        specs: Vec<ConstructorSpec>,
+        specs: &'static [ConstructorSpec],
         profile: TemplateBuildProfile,
     ) -> Result<Rc<Self>> {
-        let metadata = ExposedInterfaceMetadataTable::from_constructor_specs(&specs)?;
+        let metadata = ExposedInterfaceMetadataTable::from_constructor_specs(specs)?;
         crate::web_api_interfaces::CATALOG
             .install(scope, specs.iter().map(|spec| spec.interface))?;
         let templates = (0..metadata.len())

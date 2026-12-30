@@ -618,7 +618,7 @@ mod tests {
     #[test]
     fn shell_encoded_video_chunk_uses_the_expected_exposure_and_lazy_policy() {
         let table = ExposedInterfaceMetadataTable::from_constructor_specs(
-            &crate::context_bootstrap::specs::constructor_specs(),
+            crate::context_bootstrap::specs::constructor_specs(),
         )
         .expect("shell exposure metadata");
         for name in ["EncodedVideoChunk"] {
@@ -667,7 +667,7 @@ mod tests {
     #[test]
     fn shell_video_codecs_uses_the_expected_exposure_and_lazy_policy() {
         let table = ExposedInterfaceMetadataTable::from_constructor_specs(
-            &crate::context_bootstrap::specs::constructor_specs(),
+            crate::context_bootstrap::specs::constructor_specs(),
         )
         .expect("shell exposure metadata");
         for name in ["VideoDecoder", "VideoEncoder"] {
@@ -739,7 +739,7 @@ mod tests {
     #[test]
     fn shell_media_recorder_uses_the_expected_exposure_and_lazy_policy() {
         let table = ExposedInterfaceMetadataTable::from_constructor_specs(
-            &crate::context_bootstrap::specs::constructor_specs(),
+            crate::context_bootstrap::specs::constructor_specs(),
         )
         .expect("shell exposure metadata");
         for name in ["MediaRecorder"] {
@@ -871,7 +871,7 @@ mod tests {
     #[test]
     fn shell_speech_events_uses_the_expected_exposure_and_lazy_policy() {
         let table = ExposedInterfaceMetadataTable::from_constructor_specs(
-            &crate::context_bootstrap::specs::constructor_specs(),
+            crate::context_bootstrap::specs::constructor_specs(),
         )
         .expect("shell exposure metadata");
         for name in ["SpeechSynthesisEvent", "SpeechSynthesisErrorEvent"] {

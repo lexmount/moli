@@ -102,7 +102,7 @@ type StreamConstructor =
     for<'s, 'i> fn(&mut v8::PinScope<'s, 'i, ()>) -> v8::Local<'s, v8::FunctionTemplate>;
 
 impl StreamInterfaceSpec {
-    pub fn has_constructor(&self) -> bool {
+    pub const fn has_constructor(&self) -> bool {
         self.constructor.is_some()
     }
 }
@@ -259,7 +259,7 @@ struct ReadableStreamConstructorDeclaration {
     from: (),
 }
 
-pub fn interface_specs() -> &'static [StreamInterfaceSpec] {
+pub const fn interface_specs() -> &'static [StreamInterfaceSpec] {
     STREAM_INTERFACE_SPECS
 }
 
