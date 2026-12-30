@@ -13,6 +13,60 @@ fn siblings() -> Fixture {
 }
 
 #[test]
+fn sparse_insert_and_remove_publish_the_current_principals_and_budget() {
+    let request = request(true)
+        .with_scroll_projection(true)
+        .with_screen_paint(true);
+    let mut services = DocumentLayoutServices::default();
+    // Exercise crossing the small-tree limit, reusing spare slots and growing
+    // a full index. The extra siblings are outside the edited boundary.
+    for extra in [2, 4, 8] {
+        let mut before = Fixture::panel(false);
+        before.children.get_mut(&2).unwrap().extend(8..8 + extra);
+        let mut inserted = before.clone();
+        inserted.children.get_mut(&3).unwrap().push(5);
+        inserted.set_size(5, 28., 20.);
+        let mut previous = before.cold(&mut services, request);
+        for (from, to, present) in [(&before, &inserted, true), (&inserted, &before, false)] {
+            let prepared = prepare_layout_pass_reusing(
+                to,
+                &mut to.styles_since(from),
+                request,
+                previous.take_retained_layout(),
+                Some(&[LayoutSourceChange::Node(3)]),
+            )
+            .unwrap();
+            let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
+            let mut tree = previous.into_tree();
+            let pass = finish_measured_screen_layout_pass(
+                measured,
+                to,
+                &mut NoEmbeddedFrames,
+                crate::InlineSvgConsumers::default(),
+                |visit| visit(&tree),
+            )
+            .unwrap();
+            let Err(patch) = pass.into_update() else {
+                panic!("expected a sparse publication for extra={extra}, present={present}");
+            };
+            let budget = patch.retention_metrics(&tree).unwrap();
+            assert_eq!(tree.principal_box_for_source(5).is_some(), !present);
+            previous = patch.commit(&mut tree).unwrap();
+            assert_eq!(previous.retention_metrics(), budget);
+            assert_eq!(previous.principal_box_for_source(5).is_some(), present);
+            for b in &previous.boxes {
+                if let Some(source) = b.principal_source {
+                    assert_eq!(
+                        previous.principal_box_for_source(source).unwrap().1.id,
+                        b.id
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn document_resize_patches_geometry_without_a_numeric_boundary() {
     let mut services = DocumentLayoutServices::default();
     // Geometry-only requests start without an index and seed it on the
