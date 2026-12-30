@@ -180,6 +180,39 @@ fn repeated_html_canvas_context_requests_still_convert_object_options() {
 }
 
 #[test]
+fn solid_rectangles_overwrite_only_fully_covered_pixels() {
+    check(
+        r#"
+        const pixel = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data).join();
+        ctx.fillRect(0, 0, 6, 4);
+        ctx.beginPath();
+        ctx.rect(4, 3, 1, 1);
+        ctx.setTransform(-2, 0, 0, 1, 3, 1);
+        ctx.fillStyle = '#1248af';
+        ctx.fillRect(2, 2, -2, -2);
+        ctx.resetTransform();
+        if (pixel(0, 1) !== '18,72,175,255' || pixel(2, 2) !== pixel(0, 1)) return 'fill';
+        if (pixel(3, 2) !== '0,0,0,255' || pixel(1, 3) !== pixel(3, 2)) return 'bounds';
+        ctx.fillStyle = '#fff';
+        ctx.fill();
+        if (pixel(4, 3) !== '255,255,255,255' || pixel(0, 1) !== '18,72,175,255') return 'path';
+        ctx.fillRect(5.5, 0, 1, 1);
+        ctx.globalAlpha = 0.5;
+        ctx.fillRect(5, 1, 1, 1);
+        for (const y of [0, 1]) {
+            const [r, g, b, a] = ctx.getImageData(5, y, 1, 1).data;
+            if (r < 127 || r > 128 || g !== r || b !== r || a !== 255) return 'coverage';
+        }
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = 'copy';
+        ctx.fillRect(0, 0, 1, 1);
+        return pixel(0, 0) === '255,255,255,255' && pixel(1, 1) === '0,0,0,0' ? 'ok' : 'copy';
+        "#,
+        "ok",
+    );
+}
+
+#[test]
 fn canvas_context_identity_ignores_expandos_and_nested_acquisition() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm.eval(r###"

@@ -746,15 +746,15 @@ pub(crate) fn canvas_context_fill_rect_callback<'s>(
     let paint = context_paint(scope, context, StyleSlot::Fill, transform);
     // Axis-aligned rectangles with whole-pixel edges have uniform coverage.
     // Fractional edges and non-axis-aligned shapes still need antialiasing.
-    if let Some(pattern) = &paint.pattern
-        && let [_, 0.0, 0.0, _, _, _] = transform.coefficients
+    if let [_, 0.0, 0.0, _, _, _] = transform.coefficients
+        && paint.can_fill_rows()
     {
         let bounds = kurbo::Affine::new(transform.coefficients).transform_rect_bbox(
             kurbo::Rect::from_origin_size((parsed.x, parsed.y), (parsed.width, parsed.height))
                 .abs(),
         );
         if bounds.is_finite() && bounds == bounds.round() {
-            let alpha = clamp_unit_f32(paint.ink.alpha);
+            let rgba = paint.ink.components().map(clamp_unit_f32);
             with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
                 let surface = kurbo::Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
                 composite_canvas_region(
@@ -763,7 +763,11 @@ pub(crate) fn canvas_context_fill_rect_callback<'s>(
                     surface.intersect(bounds),
                     paint.operation,
                     |x, y, dst| {
-                        pattern.composite_row(dst, x, y, paint.operation, |_| alpha);
+                        if let Some(pattern) = &paint.pattern {
+                            pattern.composite_row(dst, x, y, paint.operation, |_| rgba[3]);
+                        } else {
+                            dst.fill(rgba);
+                        }
                     },
                 );
             });
@@ -1513,6 +1517,19 @@ struct CanvasPaint {
     ink: PaintColor,
     pattern: Option<moli_canvas::PatternSampler>,
     operation: CompositeOperation,
+}
+
+impl CanvasPaint {
+    // An opaque source-over fill replaces the whole destination pixel. Keep
+    // sub-byte colors on the rasterizer's own color quantization path.
+    fn can_fill_rows(&self) -> bool {
+        self.pattern.is_some()
+            || (self.operation == CompositeOperation::SourceOver
+                && self.ink.alpha == 1.0
+                && [self.ink.red, self.ink.green, self.ink.blue]
+                    .into_iter()
+                    .all(|c| (c * 255.0).fract() == 0.0))
+    }
 }
 
 fn context_paint<'s>(
