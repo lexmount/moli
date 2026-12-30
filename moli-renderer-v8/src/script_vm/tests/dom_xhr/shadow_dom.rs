@@ -7139,3 +7139,31 @@ fn has_slotted_follows_manual_assignment_without_tree_mutation() {
         .unwrap();
     assert_eq!(result, "[false,true,false]");
 }
+
+#[test]
+fn a_shadow_stylesheet_has_no_title_after_attribute_updates() {
+    let mut vm = new_parsed_test_vm(
+        "https://a-shadow-stylesheet-has.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const host = document.body.appendChild(document.createElement('div'));
+          const root = host.attachShadow({mode: 'open'});
+          const style = document.createElement('style');
+          style.title = 'first';
+          root.append(style);
+          const sheet = style.sheet;
+          const before = sheet.title;
+          style.title = 'second';
+          const renamed = sheet.title;
+          style.removeAttribute('title');
+          return [before, renamed, sheet.title];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[null,null,null]");
+}
