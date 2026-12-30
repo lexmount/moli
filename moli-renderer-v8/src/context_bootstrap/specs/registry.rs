@@ -5,6 +5,7 @@ use crate::context_bootstrap::css_runtime::{
 };
 use crate::web_api_interfaces;
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
 const CONSTRUCTOR_SPECS_BEFORE_TYPED_OM: &[ConstructorSpec] = &[
     ConstructorSpec {
@@ -1934,6 +1935,13 @@ const CONSTRUCTOR_SPECS_AFTER_STREAMS: &[ConstructorSpec] = &[
 ];
 
 pub(in crate::context_bootstrap) fn constructor_specs() -> Vec<ConstructorSpec> {
+    // Only the immutable Rust descriptors are shared. Each isolate owns its
+    // registry and V8 templates, without repeating the name deduplication.
+    static SPECS: LazyLock<Vec<ConstructorSpec>> = LazyLock::new(build_constructor_specs);
+    SPECS.clone()
+}
+
+fn build_constructor_specs() -> Vec<ConstructorSpec> {
     let mut seen = HashSet::new();
     let gpu = moli_webapi::webgpu::INTERFACES
         .iter()
