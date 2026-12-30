@@ -620,6 +620,70 @@ fn interest_invokers_require_a_button_or_a_current_hyperlink() {
 }
 
 #[test]
+fn canceled_or_interrupted_interest_does_not_activate_or_report_a_loss() {
+    let mut vm = new_parsed_test_vm(
+        "https://interest-cancellation.test/",
+        "<!doctype html><button id=show interestfor=tip>Show</button><div id=tip popover=hint></div><div id=other popover=hint></div>",
+    );
+    vm.eval(
+        r##"
+(() => {
+  const invoker = document.getElementById("show");
+  const tip = document.getElementById("tip");
+  const other = document.getElementById("other");
+  const log = [];
+  for (const target of [tip, other]) {
+    for (const type of ["interest", "beforetoggle", "loseinterest"])
+      target.addEventListener(type, event => log.push(target.id + ":" + event.type));
+  }
+  const focusAndBlur = () => {
+    invoker.focus({focusVisible: true});
+    invoker.blur();
+  };
+  const expectNoActivation = (expected = "tip:interest") => {
+    if (log.join() !== expected || tip.matches(":popover-open") ||
+        other.matches(":popover-open")) throw Error(JSON.stringify(log));
+    log.length = 0;
+  };
+  let canceled;
+  tip.addEventListener("interest", event => {
+    event.preventDefault();
+    canceled = event;
+  }, {once: true});
+  focusAndBlur();
+  if (!canceled?.isTrusted || !canceled.cancelable || !canceled.defaultPrevented ||
+      canceled.source !== invoker || new InterestEvent("interest").cancelable)
+    throw Error("unexpected interest flags");
+  expectNoActivation();
+
+  tip.addEventListener("interest", () => { invoker.interestForElement = other; }, {once: true});
+  focusAndBlur();
+  expectNoActivation();
+  invoker.interestForElement = tip;
+  tip.addEventListener("interest", () => invoker.blur(), {once: true});
+  focusAndBlur();
+  expectNoActivation();
+
+  tip.addEventListener("interest", () => {
+    invoker.blur();
+    tip.addEventListener("interest", event => event.preventDefault(), {once: true});
+    invoker.focus({focusVisible: true});
+  }, {once: true});
+  focusAndBlur();
+  expectNoActivation("tip:interest,tip:interest");
+
+  invoker.focus({focusVisible: true});
+  if (!tip.matches(":popover-open")) throw Error("next focus failed to open the popover");
+  invoker.blur();
+  if (log.slice(0, 3).join() !== "tip:interest,tip:beforetoggle,tip:loseinterest")
+    throw Error(JSON.stringify(log));
+})()
+"##,
+    )
+    .expect("only an accepted interest can open a popover or be lost on blur");
+}
+
+#[test]
 fn ping_lists_preserve_raw_tokens_and_distinguish_attribute_namespaces() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm.eval(r###"

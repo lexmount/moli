@@ -1108,6 +1108,7 @@ fn clear_element_focus_and_dispatch_blur(
 ) -> Option<DomHandle> {
     let runtime = unsafe { &mut *runtime_ptr };
     let document = runtime.dom_host().owner_document_handle(previous);
+    let interest_target = document.and_then(|doc| runtime.take_focus_interest(doc));
     runtime.clear_element_focus(next);
     runtime.set_focused_viewport_document(document);
     dispatch_pending_text_control_change_if_needed(scope, runtime_ptr, previous);
@@ -1146,7 +1147,11 @@ fn clear_element_focus_and_dispatch_blur(
     if unsafe { &*runtime_ptr }.active_element_handle().is_some() {
         next = None;
     }
-    dispatch_interest_event_if_needed(scope, runtime_ptr, previous, "loseinterest");
+    if let Some(target) = interest_target
+        && interest_for_element_target(runtime_ptr, previous) == Some(target)
+    {
+        dispatch_interest_event(scope, runtime_ptr, previous, target, "loseinterest");
+    }
     next
 }
 
@@ -1190,11 +1195,13 @@ fn dispatch_element_focus_events(
     if !still_focused() {
         return false;
     }
-    if let Some(target) =
-        dispatch_interest_event_if_needed(scope, runtime_ptr, next_handle, "interest")
-        && still_focused()
-    {
-        show_interest_popover_if_needed(scope, runtime_ptr, next_handle, target);
+    if let Some(document) = document {
+        gain_interest_if_needed(
+            scope,
+            runtime_ptr,
+            next_handle,
+            InterestTrigger::Focus(document),
+        );
     }
     if !still_focused() {
         return false;
@@ -1204,17 +1211,60 @@ fn dispatch_element_focus_events(
     true
 }
 
-fn dispatch_interest_event_if_needed(
+fn dispatch_interest_event(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     source_handle: DomHandle,
+    target: DomHandle,
     event_type: &str,
-) -> Option<DomHandle> {
-    let target = interest_for_element_target(runtime_ptr, source_handle)?;
-    let source = node_wrapper_from_handle(scope, source_handle)?;
-    let event = construct_interest_event(scope, event_type, source.into())?;
-    let _ = dispatch_public_event(scope, runtime_ptr, target, event);
-    Some(target)
+) -> bool {
+    let Some(source) = node_wrapper_from_handle(scope, source_handle) else {
+        return false;
+    };
+    let Some(event) = construct_interest_event(scope, event_type, source.into()) else {
+        return false;
+    };
+    dispatch_public_event(scope, runtime_ptr, target, event).allows_default()
+}
+
+enum InterestTrigger {
+    Focus(DomHandle),
+    Hover,
+}
+
+fn gain_interest_if_needed(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    source_handle: DomHandle,
+    trigger: InterestTrigger,
+) {
+    let Some(target) = interest_for_element_target(runtime_ptr, source_handle) else {
+        return;
+    };
+    let focus = match trigger {
+        InterestTrigger::Focus(document) => Some((
+            document,
+            unsafe { &*runtime_ptr }.focus_change_epoch(document),
+        )),
+        InterestTrigger::Hover => None,
+    };
+    // An interest listener can cancel, retarget the invoker, or move focus
+    // away and back before this dispatch returns.
+    if !dispatch_interest_event(scope, runtime_ptr, source_handle, target, "interest")
+        || interest_for_element_target(runtime_ptr, source_handle) != Some(target)
+    {
+        return;
+    }
+    if let Some((document, epoch)) = focus {
+        let runtime = unsafe { &mut *runtime_ptr };
+        if runtime.active_element_handle() != Some(source_handle)
+            || runtime.focus_changed_since(document, epoch)
+        {
+            return;
+        }
+        runtime.record_focus_interest(document, target);
+    }
+    dispatch_popover_show_events(scope, runtime_ptr, target, source_handle);
 }
 
 pub(crate) fn perform_hover_interest_default_action_for_dispatched_event(
@@ -1222,12 +1272,7 @@ pub(crate) fn perform_hover_interest_default_action_for_dispatched_event(
     runtime_ptr: *mut PageScriptHost,
     source_handle: DomHandle,
 ) {
-    let Some(target) =
-        dispatch_interest_event_if_needed(scope, runtime_ptr, source_handle, "interest")
-    else {
-        return;
-    };
-    show_interest_popover_if_needed(scope, runtime_ptr, source_handle, target);
+    gain_interest_if_needed(scope, runtime_ptr, source_handle, InterestTrigger::Hover);
 }
 
 pub(crate) fn perform_access_key_default_action_for_dispatched_event(
@@ -2050,18 +2095,6 @@ fn event_string_property(
         .map(|value| value.to_rust_string_lossy(scope))
 }
 
-fn show_interest_popover_if_needed(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    source_handle: DomHandle,
-    target: DomHandle,
-) {
-    let runtime = unsafe { &*runtime_ptr };
-    if runtime.dom_host().node(target).is_some() {
-        dispatch_popover_show_events(scope, runtime_ptr, target, source_handle);
-    }
-}
-
 fn interest_for_element_target(
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
@@ -2074,7 +2107,8 @@ fn interest_for_element_target(
         return None;
     }
     let target = resolved_reflected_element_attribute_handle(runtime, handle, "interestfor")?;
-    (!is_disabled_form_control(runtime, handle)).then_some(target)
+    (runtime.dom_host().is_connected(handle) && !is_disabled_form_control(runtime, handle))
+        .then_some(target)
 }
 
 pub(crate) fn focus_element(

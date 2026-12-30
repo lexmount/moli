@@ -27,6 +27,7 @@ pub(crate) use navigation::SequentialFocusStartingPoint;
 #[derive(Default)]
 pub(super) struct DocumentFocusChangeState {
     focused_area: Option<FocusTarget>,
+    focus_interest_target: Option<DomHandle>,
     group_memory: std::collections::HashMap<DomHandle, FocusTarget>,
     sequential_starting_point: Option<SequentialFocusStartingPoint>,
     #[cfg(feature = "devtools")]
@@ -513,6 +514,26 @@ impl PageScriptHost {
             .is_some_and(|state| state.epoch != epoch)
     }
 
+    pub(in crate::native_bridge) fn record_focus_interest(
+        &mut self,
+        document: DomHandle,
+        target: DomHandle,
+    ) {
+        if let Some(state) = self.document_focus_changes.get_mut(&document) {
+            state.focus_interest_target = Some(target);
+        }
+    }
+
+    pub(in crate::native_bridge) fn take_focus_interest(
+        &mut self,
+        document: DomHandle,
+    ) -> Option<DomHandle> {
+        self.document_focus_changes
+            .get_mut(&document)?
+            .focus_interest_target
+            .take()
+    }
+
     pub(crate) fn note_document_focused_area(
         &mut self,
         document: DomHandle,
@@ -527,6 +548,11 @@ impl PageScriptHost {
             state.sequential_starting_point = Some(SequentialFocusStartingPoint::Target(area));
         }
         if state.focused_area != area {
+            // Blur consumes the old target after the focused area is cleared.
+            // A new focus must never inherit interest from an earlier one.
+            if area.is_some() {
+                state.focus_interest_target = None;
+            }
             state.focused_area = area;
             #[cfg(feature = "devtools")]
             {
