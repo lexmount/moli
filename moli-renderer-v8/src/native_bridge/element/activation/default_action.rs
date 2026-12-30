@@ -2070,7 +2070,7 @@ pub(crate) fn scroll_to_url_fragment_or_top(
 }
 
 /// Follows a fragment that was scrolled to before. A `<details>` that was closed since
-/// stays closed, so this runs no script.
+/// stays closed, as in Chrome.
 pub(crate) fn scroll_to_moved_url_fragment(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,

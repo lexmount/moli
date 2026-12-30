@@ -780,6 +780,14 @@ impl PageScriptHost {
             "applied document-owned child complete transition"
         );
         self.apply_child_document_initial_scroll(scope, child_handle);
+        // The scroll can start a lazy image. If a policy blocks it, a script runs at once
+        // and can open a new document.
+        if !self
+            .frame_owner_store
+            .child_document_task_owner_is_current(child_handle, action.owner())
+        {
+            return FrameDocumentLifecycleTaskEffect::ConsumedWithoutEvent;
+        }
         self.publish_child_document_readiness(scope, child_handle, DocumentReadyState::Complete)
     }
 

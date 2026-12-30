@@ -440,9 +440,10 @@ async fn a_frame_goes_to_its_fragment_after_parsing_and_again_at_load_if_nothing
         (
             "target moves after its details element is closed",
             "#f",
-            "afterParsing(() => { fold.open = false; f.style.top = '1500px' })",
+            "position = () => fold.open ? scrollY : -scrollY;
+             afterParsing(() => { fold.open = false; f.style.top = '1500px' })",
             1200,
-            1200,
+            -1200,
         ),
         (
             "target added after parsing",
@@ -483,6 +484,50 @@ async fn a_frame_goes_to_its_fragment_after_parsing_and_again_at_load_if_nothing
         let expected = format!("interactive {after_parsing} complete {at_load}");
         assert_eq!(traces[name], expected, "{name}");
     }
+
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_document_opened_by_a_script_during_the_scroll_at_load_stays_loading() -> Result<()> {
+    // Following the target starts the lazy image, which the policy blocks.
+    let frame = "<!doctype html>
+        <meta http-equiv=Content-Security-Policy content=\"img-src 'none'\">
+        <style>* { margin:0 } body { height:12000px } p, img { position:absolute }</style>
+        <p id=c style='top:1000px'>c</p>
+        <img src=/blocked.png loading=lazy width=10 height=10 style='top:10000px'>
+        <iframe src='/wait-until-very-slow-data'></iframe>
+        <script>
+          document.addEventListener('securitypolicyviolation', () => {
+            document.open();
+            document.write('<p>new</p>');
+            setTimeout(() => {
+              parent.postMessage(document.readyState + ' ' + document.body.textContent, '*');
+              document.close();
+            }, 50);
+          });
+          document.addEventListener('DOMContentLoaded', () => setTimeout(() => {
+            c.style.top = '10000px';
+          }));
+        </script>";
+    let server = FixtureServer::spawn().await?;
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let source = server.url(&markup_path(frame)).replace('&', "&amp;");
+    let markup = format!(
+        "<!doctype html><script>onmessage = event => {{ window.result = event.data }}</script>
+         <iframe src=\"{source}#c\" style='width:400px; height:220px'></iframe>"
+    );
+
+    let mut page = browser.fetch(&server.url(&markup_path(&markup))).await?;
+    browser
+        .wait_for_script_truthy(&mut page, "window.result", Duration::from_secs(20))
+        .await?;
+    let result = page
+        .evaluate_runtime_expression_async("window.result")
+        .await?;
+    assert_eq!(result["value"], "loading new");
 
     server.shutdown().await;
     Ok(())
