@@ -273,6 +273,7 @@ fn reset_box_geometry<N>(layout_box: &mut crate::LayoutBox<N>, preserve_unrounde
     if !preserve_unrounded {
         layout_box.unrounded_layout = Layout::with_order(0);
         layout_box.positioning_area.set(None);
+        layout_box.relative_height_is_definite = false;
     }
     layout_box.final_layout = Layout::with_order(0);
 }
@@ -1988,6 +1989,10 @@ where
             inputs
         };
 
+        let accepting_layout = inputs.run_mode == RunMode::PerformLayout
+            && measured_sizes.is_none()
+            && !self.measure_baselines;
+
         if inline_formatting_context {
             return self.compute_inline_formatting_context(
                 id,
@@ -2000,6 +2005,9 @@ where
         let full_measurement =
             needs_complete_measurement && inputs.run_mode == RunMode::ComputeSize;
         if display.is_grid_container() {
+            if accepting_layout {
+                self.boxes[id].relative_height_is_definite = true;
+            }
             return self.layout_grid(id, inputs, full_measurement, measured_sizes);
         }
 
@@ -2019,6 +2027,11 @@ where
         // Pseudo elements retain their own box kind. Dispatch by computed
         // display so they use the same algorithm as principal boxes.
         if display.is_flex_container() {
+            if accepting_layout {
+                self.boxes[id].relative_height_is_definite =
+                    inputs.known_dimensions.height.is_some()
+                        || block_relative_height_is_definite(self, id, inputs);
+            }
             return compute_flexbox_layout(self, node_id, inputs);
         }
         if kind.is_table_wrapper() {
@@ -2029,14 +2042,26 @@ where
             return output;
         }
         if display.is_table() {
+            if accepting_layout {
+                self.boxes[id].relative_height_is_definite =
+                    block_relative_height_is_definite(self, id, inputs);
+            }
             return compute_block_layout(self, node_id, inputs, block_context);
         }
 
         match kind {
             LayoutBoxKind::PrincipalFlex | LayoutBoxKind::PrincipalInlineFlex => {
+                if accepting_layout {
+                    self.boxes[id].relative_height_is_definite =
+                        inputs.known_dimensions.height.is_some()
+                            || block_relative_height_is_definite(self, id, inputs);
+                }
                 compute_flexbox_layout(self, node_id, inputs)
             }
             LayoutBoxKind::PrincipalGrid | LayoutBoxKind::PrincipalInlineGrid => {
+                if accepting_layout {
+                    self.boxes[id].relative_height_is_definite = true;
+                }
                 compute_grid_layout(self, node_id, inputs)
             }
             LayoutBoxKind::PrincipalBlock
@@ -2061,6 +2086,10 @@ where
             | LayoutBoxKind::AnonymousTableRowGroup
             | LayoutBoxKind::AnonymousTableRow
             | LayoutBoxKind::AnonymousTableCell => {
+                if accepting_layout {
+                    self.boxes[id].relative_height_is_definite =
+                        block_relative_height_is_definite(self, id, inputs);
+                }
                 compute_block_layout(self, node_id, inputs, block_context)
             }
             LayoutBoxKind::PrincipalInline
@@ -2431,6 +2460,7 @@ where
                 );
                 inline_context.fragments = fragments;
                 inline_context.relative_height_is_definite = relative_height_is_definite;
+                self.boxes[id].relative_height_is_definite = relative_height_is_definite;
                 inline_context.line_placements = measurement
                     .line_placements
                     .take()
@@ -3411,6 +3441,130 @@ impl InlineMeasurement {
             floated.location.y += offset;
         }
     }
+}
+
+/// Mirror Taffy block layout's vertical percentage-basis definiteness for
+/// relatively positioned children (`percentage_basis_dimensions.height.is_some()`).
+fn block_relative_height_is_definite<N: Copy + Debug + Eq + Hash>(
+    world: &LayoutWorld<N>,
+    id: LayoutBoxId,
+    inputs: LayoutInput,
+) -> bool {
+    if inputs.known_dimensions.height.is_some() {
+        return inputs.known_dimensions_are_definite.height;
+    }
+    if inputs.sizing_mode != SizingMode::InherentSize {
+        return false;
+    }
+    let layout_box = &world.boxes[id];
+    let style = layout_box.style.numeric();
+    let parent_inline_basis = inputs
+        .parent_writing_mode
+        .to_logical(inputs.parent_size)
+        .inline_size;
+    let padding = style
+        .padding()
+        .resolve_or_zero(parent_inline_basis, resolve_stylo_calc_value);
+    let border = style
+        .border()
+        .resolve_or_zero(parent_inline_basis, resolve_stylo_calc_value);
+    let padding_border_size = (padding + border).sum_axes();
+    let box_sizing_adjustment = if style.box_sizing() == BoxSizing::ContentBox {
+        padding_border_size
+    } else {
+        Size::ZERO
+    };
+    let raw_size = style.size();
+    let resolved_size = raw_size
+        .maybe_resolve(inputs.parent_size, resolve_stylo_calc_value)
+        .maybe_add(box_sizing_adjustment);
+    if resolved_size.height.is_some() {
+        return true;
+    }
+    let min_size = style
+        .min_size()
+        .maybe_resolve(inputs.parent_size, resolve_stylo_calc_value)
+        .maybe_add(box_sizing_adjustment);
+    let max_size = style
+        .max_size()
+        .maybe_resolve(inputs.parent_size, resolve_stylo_calc_value)
+        .maybe_add(box_sizing_adjustment);
+    if matches!((min_size.height, max_size.height), (Some(min), Some(max)) if max <= min) {
+        return true;
+    }
+    let Some(aspect_ratio) = layout_box.resolved_aspect_ratio() else {
+        return false;
+    };
+    if raw_size.height.is_auto() {
+        let transferred_min = min_size
+            .width
+            .and_then(|width| {
+                Size {
+                    width: Some(width),
+                    height: None,
+                }
+                .maybe_apply_aspect_ratio_with_box_sizing(
+                    Some(aspect_ratio),
+                    BoxSizing::BorderBox,
+                    padding_border_size,
+                )
+                .height
+            })
+            .map(|transferred| {
+                max_size
+                    .height
+                    .map_or(transferred, |max| transferred.min(max))
+            });
+        let used_min = match (min_size.height, transferred_min) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        let transferred_max = max_size.width.and_then(|width| {
+            Size {
+                width: Some(width),
+                height: None,
+            }
+            .maybe_apply_aspect_ratio_with_box_sizing(
+                Some(aspect_ratio),
+                BoxSizing::BorderBox,
+                padding_border_size,
+            )
+            .height
+        });
+        let used_max = match (max_size.height, transferred_max) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+        .map(|max| used_min.map_or(max, |min| max.max(min)));
+        if matches!((used_min, used_max), (Some(min), Some(max)) if max <= min) {
+            return true;
+        }
+    }
+    let width_is_definite = if inputs.known_dimensions.width.is_some() {
+        inputs.known_dimensions_are_definite.width
+    } else {
+        resolved_size.width.is_some()
+            || matches!((min_size.width, max_size.width), (Some(min), Some(max)) if max <= min)
+    };
+    if !width_is_definite {
+        return false;
+    }
+    let width = inputs
+        .known_dimensions
+        .width
+        .or(resolved_size.width)
+        .or(min_size.width);
+    Size {
+        width,
+        height: None,
+    }
+    .maybe_apply_aspect_ratio_with_box_sizing(
+        Some(aspect_ratio),
+        BoxSizing::BorderBox,
+        padding_border_size,
+    )
+    .height
+    .is_some()
 }
 
 /// Returns the offset for one block-axis alignment subject.

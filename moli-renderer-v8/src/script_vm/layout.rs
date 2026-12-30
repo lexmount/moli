@@ -960,21 +960,9 @@ impl ScriptVm {
             return Ok(None);
         }
         self.compose_layout_quads_to_top(document, &mut quads)?;
-        let Some(rect) = quads
-            .into_iter()
-            .map(moli_layout::LayoutQuad::bounding_rect)
-            .reduce(moli_layout::LayoutRect::union)
-        else {
-            return Ok(None);
-        };
-        Ok(Some(ClientRect {
-            left: f64::from(rect.x),
-            top: f64::from(rect.y),
-            right: f64::from(rect.right()),
-            bottom: f64::from(rect.bottom()),
-            width: f64::from(rect.width),
-            height: f64::from(rect.height),
-        }))
+        Ok(crate::native_bridge::element::bounding_client_rect(
+            quads.into_iter().map(ClientRect::from),
+        ))
     }
 
     #[cfg(feature = "devtools")]

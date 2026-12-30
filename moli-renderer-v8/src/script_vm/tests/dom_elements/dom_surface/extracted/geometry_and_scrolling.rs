@@ -1535,3 +1535,294 @@ fn the_contents_of_a_text_area_start_at_its_top() {
         );
     }
 }
+
+#[test]
+fn split_inline_cssom_offsets_and_bounding_rects_match_chromium() {
+    use moli_page_types::LayoutPolicy;
+
+    let markup = r##"<!doctype html><html><head><style>
+        html, body { margin: 0; padding: 0; font: 16px/20px sans-serif }
+    </style></head><body>
+        <a id="a1" href="#a1"><div style="width:120px;height:20px">Block child</div></a>
+        <a id="a2" href="#a2"><div style="display:flex;width:120px;height:20px"><span>x</span><span>y</span></div></a>
+        <a id="a3" href="#a3">before<div style="width:100px;height:20px">block</div>after</a>
+        <a id="a4" href="#a4">
+          <div style="display:grid;width:120px;height:20px"><span>g</span></div>
+        </a>
+        <a id="empty" href="#empty"></a>
+        <div id="scroller" style="width:300px;height:40px;overflow:auto;padding-left:20px">
+          <div style="height:30px"></div>
+          <a id="in_scroller" href="#s"><div style="width:120px;height:20px">inside</div></a>
+          <div style="height:100px"></div>
+        </div>
+    </body></html>"##;
+
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        let mut vm = new_parsed_test_vm("https://split-inline-2760.test/", markup);
+        vm.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
+            inner_width: 800,
+            inner_height: 600,
+            device_pixel_ratio: 1.0,
+            ..Default::default()
+        }))
+        .unwrap();
+        vm.set_layout_policy(policy);
+        let result: serde_json::Value = serde_json::from_str(
+            &vm.eval(
+                r#"JSON.stringify((() => {
+                    const measure = id => {
+                        const el = document.getElementById(id);
+                        const r = el.getBoundingClientRect();
+                        return {
+                            ow: el.offsetWidth,
+                            oh: el.offsetHeight,
+                            ol: el.offsetLeft,
+                            ot: el.offsetTop,
+                            x: Math.round(r.x),
+                            y: Math.round(r.y),
+                            w: Math.round(r.width),
+                            h: Math.round(r.height),
+                            rectCount: el.getClientRects().length,
+                        };
+                    };
+                    return {
+                        a1: measure('a1'),
+                        a2: measure('a2'),
+                        a3: measure('a3'),
+                        a4: measure('a4'),
+                        empty: measure('empty'),
+                        inScroller: measure('in_scroller'),
+                    };
+                })())"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(result["a1"]["ow"], 800, "{policy:?}: {result}");
+        assert_eq!(result["a1"]["oh"], 20, "{policy:?}: {result}");
+        assert_eq!(result["a1"]["w"], 800, "{policy:?}: {result}");
+        assert_eq!(result["a1"]["h"], 20, "{policy:?}: {result}");
+
+        // #a2 has a zero-width trailing continuation sharing #a3's line;
+        // getBoundingClientRect must skip empty (width == 0) rects when a
+        // non-empty rect exists, keeping height = 20 while offsetWidth = 800.
+        assert_eq!(result["a2"]["ow"], 800, "{policy:?}: {result}");
+        assert!(
+            result["a2"]["oh"].as_i64().unwrap() >= 20,
+            "{policy:?}: {result}"
+        );
+        assert_eq!(result["a2"]["w"], 800, "{policy:?}: {result}");
+        assert_eq!(result["a2"]["h"], 20, "{policy:?}: {result}");
+
+        // #a3 preserves mixed inline + block + inline geometry across all 3 boxes.
+        assert_eq!(result["a3"]["ow"], 800, "{policy:?}: {result}");
+        assert_eq!(result["a3"]["w"], 800, "{policy:?}: {result}");
+        assert!(
+            result["a3"]["oh"].as_i64().unwrap() > 40,
+            "{policy:?}: {result}"
+        );
+        assert!(
+            result["a3"]["h"].as_i64().unwrap() > 40,
+            "{policy:?}: {result}"
+        );
+        assert_eq!(result["a3"]["rectCount"], 3, "{policy:?}: {result}");
+
+        // #a4 (whitespace around grid block child) reports containing-block-wide wrapper.
+        assert_eq!(result["a4"]["ow"], 800, "{policy:?}: {result}");
+        assert_eq!(result["a4"]["w"], 800, "{policy:?}: {result}");
+        assert_eq!(result["a4"]["h"], 20, "{policy:?}: {result}");
+
+        // Negative control: empty non-split inline stays zero-width with 1 client rect.
+        assert_eq!(result["empty"]["ow"], 0, "{policy:?}: {result}");
+        assert_eq!(result["empty"]["w"], 0, "{policy:?}: {result}");
+        assert_eq!(result["empty"]["rectCount"], 1, "{policy:?}: {result}");
+
+        // Scrolled container: anonymous block wrapper uses container content width (300px)
+        // at content-box x=20 and moves by the scroll offset when scrolled.
+        assert_eq!(result["inScroller"]["ow"], 300, "{policy:?}: {result}");
+        assert_eq!(result["inScroller"]["w"], 300, "{policy:?}: {result}");
+        assert_eq!(result["inScroller"]["x"], 20, "{policy:?}: {result}");
+
+        if policy == LayoutPolicy::Realtime {
+            let before_y = result["inScroller"]["y"].as_i64().unwrap();
+            let after_y: i64 = vm
+                .eval("scroller.scrollTop = 25; Math.round(in_scroller.getBoundingClientRect().y)")
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert_eq!(
+                after_y,
+                before_y - 25,
+                "wrapper must track local container scroll"
+            );
+        }
+    }
+}
+
+#[test]
+fn split_inline_positioned_children_and_bounding_rect_consumers_match_chromium() {
+    use moli_page_types::LayoutPolicy;
+
+    let markup = r##"<!doctype html><html><head><style>
+        html, body { margin: 0; padding: 0; font: 16px/20px sans-serif }
+    </style></head><body>
+        <div style="width:300px">
+          <a id="rel_pos">before<div style="position:relative;top:50px;left:25px;width:120px;height:20px">relb</div>after</a>
+          <a id="rel_neg">before<div style="position:relative;top:-30px;width:120px;height:20px">reln</div>after</a>
+          <a id="rel_pct_auto"><div style="position:relative;top:50%;width:120px;height:20px">auto</div></a>
+        </div>
+        <div style="width:300px;height:100px">
+          <a id="rel_pct_def"><div style="position:relative;top:50%;width:120px;height:20px">def</div></a>
+        </div>
+        <div id="sc_sticky" style="width:300px;height:60px;overflow:auto">
+          <div style="height:30px"></div>
+          <a id="sc_sticky_a"><div style="position:sticky;top:5px;width:120px;height:20px">st</div></a>
+          <div style="height:200px"></div>
+        </div>
+        <div id="siv_scroller" style="width:300px;height:40px;overflow:auto">
+          <div style="height:100px"></div>
+          <a id="siv_a2" href="#a2"><div style="display:flex;width:120px;height:20px"><span>x</span><span>y</span></div></a>
+          <a id="siv_a3" href="#a3">before<div style="width:100px;height:20px">b</div>after</a>
+          <div style="height:200px"></div>
+        </div>
+        <a id="io_a2" href="#io2"><div style="display:flex;width:120px;height:20px"><span>x</span><span>y</span></div></a>
+        <a id="io_a3" href="#io3">before<div style="width:100px;height:20px">b</div>after</a>
+    </body></html>"##;
+
+    let mut vm = new_parsed_test_vm("https://split-inline-consumers-2760.test/", markup);
+    vm.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
+        inner_width: 800,
+        inner_height: 600,
+        device_pixel_ratio: 1.0,
+        ..Default::default()
+    }))
+    .unwrap();
+    vm.set_layout_policy(LayoutPolicy::Lazy);
+    publish_layout_for_test(&mut vm);
+    vm.eval(
+        r#"(() => {
+            window.__ioRect = null;
+            window.__ioObserver = new IntersectionObserver(entries => {
+                const b = entries[0].boundingClientRect;
+                window.__ioRect = [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)];
+            });
+            window.__ioObserver.observe(document.getElementById('io_a2'));
+        })()"#,
+    )
+    .unwrap();
+    let io_rect: serde_json::Value =
+        serde_json::from_str(&vm.eval("JSON.stringify(window.__ioRect)").unwrap()).unwrap();
+
+    vm.set_layout_policy(LayoutPolicy::Realtime);
+    publish_layout_for_test(&mut vm);
+
+    let result: serde_json::Value = serde_json::from_str(
+        &vm.eval(
+            r#"JSON.stringify((() => {
+                const rectsOf = id => [...document.getElementById(id).getClientRects()]
+                    .filter(r => r.width > 0 && r.height > 0)
+                    .map(r => [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]);
+                const bboxOf = id => {
+                    const b = document.getElementById(id).getBoundingClientRect();
+                    return [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)];
+                };
+
+                // Sticky split inline after scrolling scrollTop = 50
+                const sc = document.getElementById('sc_sticky');
+                const scTop = Math.round(sc.getBoundingClientRect().y);
+                sc.scrollTop = 50;
+                const stickyBbox = bboxOf('sc_sticky_a');
+
+                // scrollIntoView on #siv_a2 (which has a 0x16 trailing continuation sharing #siv_a3's line)
+                const sivSc = document.getElementById('siv_scroller');
+                const sivA2 = document.getElementById('siv_a2');
+                sivA2.scrollIntoView({ block: 'end' });
+                const sivEnd = Math.round(sivSc.scrollTop);
+                sivA2.scrollIntoView({ block: 'center' });
+                const sivCenter = Math.round(sivSc.scrollTop);
+
+                // Range.getBoundingClientRect on #io_a2
+                const range = document.createRange();
+                range.selectNode(document.getElementById('io_a2'));
+                const rb = range.getBoundingClientRect();
+                const rangeBbox = [Math.round(rb.x), Math.round(rb.y), Math.round(rb.width), Math.round(rb.height)];
+
+                return {
+                    relPosRects: rectsOf('rel_pos'),
+                    relPosBbox: bboxOf('rel_pos'),
+                    relPosOh: document.getElementById('rel_pos').offsetHeight,
+                    relNegRects: rectsOf('rel_neg'),
+                    relNegBbox: bboxOf('rel_neg'),
+                    relNegOh: document.getElementById('rel_neg').offsetHeight,
+                    relPctAutoBbox: bboxOf('rel_pct_auto'),
+                    relPctDefBbox: bboxOf('rel_pct_def'),
+                    relPctDefParentY: Math.round(document.getElementById('rel_pct_def').parentElement.getBoundingClientRect().y),
+                    scTop,
+                    stickyBbox,
+                    sivEnd,
+                    sivCenter,
+                    ioA2Bbox: bboxOf('io_a2'),
+                    rangeBbox,
+                };
+            })())"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Relative positive & negative offsets do not shift/reorder the anonymous block wrapper.
+    let pos_rects = result["relPosRects"].as_array().unwrap();
+    assert_eq!(pos_rects.len(), 3, "{result}");
+    assert!(
+        pos_rects[0][1].as_i64().unwrap() < pos_rects[1][1].as_i64().unwrap()
+            && pos_rects[1][1].as_i64().unwrap() < pos_rects[2][1].as_i64().unwrap(),
+        "positive relative child must keep wrapper in flow order: {result}"
+    );
+    assert_eq!(
+        result["relPosBbox"][3], result["relPosOh"],
+        "bbox height and offsetHeight match normal flow span: {result}"
+    );
+    assert!(
+        result["relPosOh"].as_i64().unwrap() < 70,
+        "relative top:50px must not inflate split inline height: {result}"
+    );
+
+    let neg_rects = result["relNegRects"].as_array().unwrap();
+    assert_eq!(neg_rects.len(), 3, "{result}");
+    assert!(
+        neg_rects[0][1].as_i64().unwrap() < neg_rects[1][1].as_i64().unwrap()
+            && neg_rects[1][1].as_i64().unwrap() < neg_rects[2][1].as_i64().unwrap(),
+        "negative relative child must keep wrapper in flow order: {result}"
+    );
+    assert_eq!(
+        result["relNegBbox"][3], result["relNegOh"],
+        "negative relative offset must not inflate height: {result}"
+    );
+
+    // Percentage top:50% resolves to 0 in auto-height CB and is removed in definite-height CB.
+    assert_eq!(result["relPctAutoBbox"][2], 300, "{result}");
+    assert_eq!(result["relPctAutoBbox"][3], 20, "{result}");
+    assert_eq!(
+        result["relPctDefBbox"][1], result["relPctDefParentY"],
+        "definite-height CB percentage top:50% must not shift wrapper: {result}"
+    );
+
+    // Sticky split inline wrapper stays at scrolled flow position (scTop + 30 - 50 = scTop - 20).
+    let sc_top = result["scTop"].as_i64().unwrap();
+    assert_eq!(result["stickyBbox"][1], sc_top - 20, "{result}");
+    assert_eq!(result["stickyBbox"][2], 300, "{result}");
+    assert_eq!(result["stickyBbox"][3], 20, "{result}");
+
+    // scrollIntoView ignores trailing 0x16 continuation (100px spacer + 20px box in 40px scroller):
+    // end -> 120 - 40 = 80, center -> 100 - 10 = 90.
+    assert_eq!(result["sivEnd"], 80, "{result}");
+    assert_eq!(result["sivCenter"], 90, "{result}");
+
+    // Range.getBoundingClientRect ignores trailing 0x16 continuation.
+    assert_eq!(result["rangeBbox"], result["ioA2Bbox"], "{result}");
+    assert_eq!(result["ioA2Bbox"][3], 20, "{result}");
+
+    // IntersectionObserver entry.boundingClientRect ignores trailing 0x16 continuation.
+    assert_eq!(io_rect, result["ioA2Bbox"], "io={io_rect}, result={result}");
+}

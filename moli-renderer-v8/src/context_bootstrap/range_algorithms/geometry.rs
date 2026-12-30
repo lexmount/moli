@@ -205,7 +205,7 @@ fn bounding_range_rect(rects: &[ClientRect]) -> ClientRect {
     let mut non_empty = rects
         .iter()
         .copied()
-        .filter(|rect| rect.width != 0.0 || rect.height != 0.0);
+        .filter(|rect| rect.width > 0.0 && rect.height > 0.0);
     let Some(mut bounds) = non_empty.next() else {
         return first;
     };

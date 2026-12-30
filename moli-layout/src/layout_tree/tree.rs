@@ -286,6 +286,10 @@ pub struct FrozenLayoutTree<N> {
     /// Geometry for a split inline can span more than one physical box.
     /// Only those sources need an explicit order for their CSSOM fragments.
     pub(crate) split_inline_boxes: HashMap<N, Vec<LayoutOutputBoxId>>,
+    /// Normal-flow border-box origins relative to the containing block's
+    /// unshifted border-box origin for promoted split-inline block children,
+    /// with `position: relative` and `position: sticky` offsets removed.
+    pub(crate) split_inline_flow_origins: HashMap<LayoutOutputBoxId, LayoutPoint>,
     pub(crate) image_sources: Vec<N>,
     /// Source/box relationships for `display: contents` nodes, which own no
     /// principal box but can still nominate rendered descendants for scroll.
@@ -754,10 +758,17 @@ where
     }
 
     pub(crate) fn split_inline_allocations(&self) -> usize {
-        self.split_inline_boxes.values().fold(
-            allocation::<(N, Vec<LayoutOutputBoxId>)>(self.split_inline_boxes.capacity()),
-            |bytes, boxes| bytes.saturating_add(allocation::<LayoutOutputBoxId>(boxes.capacity())),
-        )
+        self.split_inline_boxes
+            .values()
+            .fold(
+                allocation::<(N, Vec<LayoutOutputBoxId>)>(self.split_inline_boxes.capacity()),
+                |bytes, boxes| {
+                    bytes.saturating_add(allocation::<LayoutOutputBoxId>(boxes.capacity()))
+                },
+            )
+            .saturating_add(allocation::<(LayoutOutputBoxId, LayoutPoint)>(
+                self.split_inline_flow_origins.capacity(),
+            ))
     }
 
     pub fn retention_metrics(&self) -> LayoutTreeRetentionMetrics {
@@ -959,6 +970,7 @@ where
             inline_box_models,
             scrollbar_controls: Vec::new(),
             split_inline_boxes: HashMap::new(),
+            split_inline_flow_origins: HashMap::new(),
             image_sources: Vec::new(),
             scroll_proxy_links,
             object_geometry: Vec::new(),

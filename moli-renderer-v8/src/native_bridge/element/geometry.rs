@@ -10,6 +10,8 @@ mod scroll_into_view;
 
 pub use client_rect::ClientRect;
 #[cfg(feature = "devtools")]
+pub(crate) use client_rect::bounding_client_rect;
+#[cfg(feature = "devtools")]
 pub(crate) use hit_test::observable_deep_hit_test;
 #[cfg(feature = "devtools")]
 pub(crate) use hit_test::observable_input_hit_test;

@@ -8,7 +8,7 @@ use moli_layout::{
 };
 
 use super::super::styles::StyleObservation;
-use super::client_rect::{ClientRect, union_client_rect, zero_client_rect};
+use super::client_rect::{ClientRect, bounding_client_rect, zero_client_rect};
 use super::mock::{answer_queries as answer_mock_queries, answer_query as answer_mock_query};
 use crate::{
     document_runtime::DomHandle,
@@ -158,9 +158,7 @@ pub(crate) fn read_bounding_client_rect(
     runtime: &PageScriptHost,
     source: DomHandle,
 ) -> Result<ClientRect, LayoutError> {
-    Ok(read_client_rects(runtime, source)?
-        .reduce(union_client_rect)
-        .unwrap_or_else(zero_client_rect))
+    Ok(bounding_client_rect(read_client_rects(runtime, source)?).unwrap_or_else(zero_client_rect))
 }
 
 pub(crate) fn read_box_model(

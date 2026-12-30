@@ -2130,4 +2130,4 @@ pub(in crate::native_bridge::element) fn resolved_reflected_element_attribute_ha
 }
 
 #[cfg(feature = "devtools")]
-pub(crate) use geometry::read_client_rects;
+pub(crate) use geometry::{bounding_client_rect, read_client_rects};
