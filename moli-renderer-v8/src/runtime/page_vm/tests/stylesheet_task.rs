@@ -3364,6 +3364,177 @@ async fn the_images_before_load_are_selected_after_the_imports_of_a_linked_style
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn the_images_before_load_are_requested_after_a_parsed_stylesheet_in_the_body() {
+    run_page_vm_async_test(async move {
+        let mut fixture =
+            LateStylesheetFixture::start("i { display: none !important }", |origin| {
+                format!(
+                    "<!doctype html><style>
+                         i {{ display: block; background: url({origin}/hidden.png) }}
+                         p {{ background: url({origin}/shown.png) }}
+                     </style><body><i></i><p></p>
+                     <link id=late rel=stylesheet href=/late.css>"
+                )
+            })
+            .await?;
+        let inputs = [parser_captured_stylesheet_input_for_test(
+            &fixture.page_vm,
+            "late",
+        )];
+        note_parser_captured_stylesheet_inputs_for_test(&mut fixture.page_vm, &inputs);
+        // A stylesheet that a script adds to the body does not defer them.
+        let silent_origin = fixture.silent_origin.clone();
+        fixture.page_vm.vm_mut().eval(&format!(
+            "const added = document.createElement('link');
+             added.rel = 'stylesheet';
+             added.href = '{silent_origin}/added.css';
+             document.body.append(added);"
+        ))?;
+
+        fixture.finish_parsing().await?;
+
+        assert!(fixture.requested_images().is_empty());
+
+        fixture.receive_stylesheet().await?;
+
+        assert_eq!(fixture.requested_images(), ["/shown.png"]);
+        fixture.stylesheet_server.await?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("the images should be requested after the stylesheet");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_script_that_activates_a_parsed_link_in_the_body_leaves_its_images_to_the_next_frame() {
+    run_page_vm_async_test(async move {
+        let mut fixture =
+            LateStylesheetFixture::start("i { display: block !important }", |origin| {
+                format!(
+                    "<!doctype html><style>
+                         i {{ display: none; background: url({origin}/hidden.png) }}
+                         p {{ background: url({origin}/shown.png) }}
+                     </style><body><i></i><p></p><link id=late rel=stylesheet>"
+                )
+            })
+            .await?;
+        fixture.page_vm.vm_mut().eval(
+            "document.addEventListener('DOMContentLoaded', () => {
+                 document.getElementById('late').href = '/late.css';
+             });",
+        )?;
+
+        fixture.finish_parsing().await?;
+
+        assert_eq!(fixture.requested_images(), ["/shown.png"]);
+
+        fixture.receive_stylesheet().await?;
+
+        assert_eq!(fixture.requested_images(), ["/shown.png"]);
+        fixture.stylesheet_server.await?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("the stylesheet should arrive");
+}
+
+/// A parsed page with a slow `/late.css`. No frame runs, so only the selection
+/// before `load` can request an image.
+struct LateStylesheetFixture {
+    page_vm: PageVm,
+    wake_rx: tokio::sync::mpsc::UnboundedReceiver<crate::page_task_queue::RendererOwnerWake>,
+    loader: crate::network::ResourceRequestClientOwner,
+    stylesheet_server: JoinHandle<()>,
+    // Accepts connections in its backlog and never answers them.
+    _silent_server: std::net::TcpListener,
+    silent_origin: String,
+}
+
+impl LateStylesheetFixture {
+    async fn start(css: &str, html: impl FnOnce(&str) -> String) -> anyhow::Result<Self> {
+        let (base_url, stylesheet_server) = spawn_path_response_http_server(vec![(
+            "/late.css",
+            "HTTP/1.1 200 OK",
+            css.to_owned(),
+            Duration::from_millis(100),
+        )])
+        .await;
+        let silent_server = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let silent_origin = format!("http://{}", silent_server.local_addr()?);
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        loader.set_optional_resource_fetch_mask(
+            crate::protocol_types::OptionalResourceFetchMask::IMAGE,
+        );
+        let (mut page_vm, _resource_source, wake_rx) = page_vm_with_bound_task_sources_for_html(
+            &loader,
+            Url::parse(&format!("{base_url}/page.html"))?,
+            &html(&silent_origin),
+        );
+        page_vm
+            .vm_mut()
+            .set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+
+        Ok(Self {
+            page_vm,
+            wake_rx,
+            loader,
+            stylesheet_server,
+            _silent_server: silent_server,
+            silent_origin,
+        })
+    }
+
+    /// Runs up to the end of `DOMContentLoaded`.
+    async fn finish_parsing(&mut self) -> anyhow::Result<()> {
+        self.page_vm
+            .vm_mut()
+            .prime_document_lifecycle_and_publish_stylesheets();
+        super::rendering_update::dispatch_main_document_domcontentloaded_for_rendering_test(
+            &mut self.page_vm,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn receive_stylesheet(&mut self) -> anyhow::Result<()> {
+        wait_for_stylesheet_source(&mut self.wake_rx, RendererOwnerWakeSource::NetworkingTask)
+            .await;
+        assert!(
+            self.page_vm
+                .run_exact_selected_page_task_for_test(
+                    PageSelectedTaskTestSelector::StylesheetCompletion,
+                    &self.loader,
+                )
+                .await?,
+            "the stylesheet should arrive"
+        );
+        let event = take_next_link_element_event_task_for_test(&mut self.page_vm)
+            .expect("the link should be ready");
+        self.page_vm
+            .run_claimed_dom_manipulation_task_through_selected_dispatcher_for_test(
+                crate::page_task_queue::RendererPageDomManipulationTask::ConnectedStyleEvent(event),
+                &self.loader,
+            )
+            .await?;
+        Ok(())
+    }
+
+    fn requested_images(&self) -> Vec<String> {
+        let (_, _, _, _, urls) = self
+            .page_vm
+            .vm()
+            .css_image_resource_observability_for_test();
+        urls.iter()
+            .map(|url| {
+                url.strip_prefix(&self.silent_origin)
+                    .unwrap_or(url)
+                    .to_owned()
+            })
+            .collect()
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn removing_pending_parser_blocking_link_releases_parser_without_an_event() {
     run_page_vm_async_test(async move {
         let (base_url, server) = spawn_path_response_http_server(vec![(

@@ -105,6 +105,7 @@ pub(crate) struct DocumentStyleLoadEventBinding {
     owner: FrameDocumentTaskOwner,
     element: DomHandle,
     load_delay_token: Option<DocumentLoadDelayTokenId>,
+    was_found_in_body: bool,
 }
 
 impl DocumentStyleLoadEventBinding {
@@ -117,6 +118,14 @@ impl DocumentStyleLoadEventBinding {
             owner,
             element,
             load_delay_token,
+            was_found_in_body: false,
+        }
+    }
+
+    pub(crate) fn with_found_in_body(self, was_found_in_body: bool) -> Self {
+        Self {
+            was_found_in_body,
+            ..self
         }
     }
 
@@ -130,6 +139,12 @@ impl DocumentStyleLoadEventBinding {
 
     pub(crate) fn load_delay_token(self) -> Option<DocumentLoadDelayTokenId> {
         self.load_delay_token
+    }
+
+    /// Whether the parser, not a script, started this load, for an element that
+    /// was in the body.
+    pub(crate) fn was_found_in_body(self) -> bool {
+        self.was_found_in_body
     }
 
     #[cfg(test)]

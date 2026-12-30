@@ -194,13 +194,24 @@ impl NativeModulepreloadLinkFetchOutcome {
 /// between those phases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConnectedStyleLoadEventPlan {
-    LoadDelaying { element: DomHandle },
-    NonBlockingLink { element: DomHandle },
+    LoadDelaying {
+        element: DomHandle,
+        was_found_in_body: bool,
+    },
+    NonBlockingLink {
+        element: DomHandle,
+    },
 }
 
 impl ConnectedStyleLoadEventPlan {
-    pub(in crate::document_runtime) fn load_delaying(element: DomHandle) -> Self {
-        Self::LoadDelaying { element }
+    pub(in crate::document_runtime) fn load_delaying(
+        element: DomHandle,
+        was_found_in_body: bool,
+    ) -> Self {
+        Self::LoadDelaying {
+            element,
+            was_found_in_body,
+        }
     }
 
     pub(in crate::document_runtime) fn non_blocking_link(element: DomHandle) -> Self {
@@ -229,7 +240,7 @@ impl ConnectedStyleLoadEventAdmission {
         match (self, plan) {
             (
                 Self::LoadDelaying(binding),
-                ConnectedStyleLoadEventPlan::LoadDelaying { element },
+                ConnectedStyleLoadEventPlan::LoadDelaying { element, .. },
             ) => binding.element() == element,
             (
                 Self::NonBlockingLink(owner),

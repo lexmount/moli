@@ -20,19 +20,6 @@ pub(crate) struct RevokedStylesheetLoads {
 }
 
 impl PageScriptHost {
-    pub(crate) fn parser_found_in_body(&self, stylesheet_owner: DomHandle) -> bool {
-        let dom_host = self.dom_host();
-        let is_parser_created = dom_host
-            .node(stylesheet_owner)
-            .is_some_and(|node| node.flags().parser_created());
-
-        is_parser_created
-            && dom_host
-                .owner_document_handle(stylesheet_owner)
-                .and_then(|document| dom_host.document_body_handle_for_document(document))
-                .is_some_and(|body| dom_host.dom().is_ancestor(body, stylesheet_owner))
-    }
-
     pub(crate) fn stylesheet_task_owner_for_node(
         &self,
         element: DomHandle,
@@ -64,8 +51,13 @@ impl PageScriptHost {
         plan: ConnectedStyleLoadEventPlan,
     ) -> Option<ConnectedStyleLoadEventAdmission> {
         match plan {
-            ConnectedStyleLoadEventPlan::LoadDelaying { element } => {
-                let binding = self.accept_current_style_load_event(element)?;
+            ConnectedStyleLoadEventPlan::LoadDelaying {
+                element,
+                was_found_in_body,
+            } => {
+                let binding = self
+                    .accept_current_style_load_event(element)?
+                    .with_found_in_body(was_found_in_body);
                 Some(ConnectedStyleLoadEventAdmission::LoadDelaying(binding))
             }
             ConnectedStyleLoadEventPlan::NonBlockingLink { element } => {
@@ -91,12 +83,12 @@ impl PageScriptHost {
         self.frame_owner_store.style_load_event_is_current(binding)
     }
 
-    pub(crate) fn is_last_style_load_after_domcontentloaded(
+    pub(crate) fn is_style_load_after_domcontentloaded(
         &self,
         binding: DocumentStyleLoadEventBinding,
     ) -> bool {
         self.frame_owner_store
-            .is_last_style_load_after_domcontentloaded(binding)
+            .is_style_load_after_domcontentloaded(binding)
     }
 
     pub(crate) fn settle_style_load_event(
@@ -113,7 +105,7 @@ impl PageScriptHost {
         let mut revoked = RevokedStylesheetLoads::default();
         for binding in bindings {
             let owner = binding.owner();
-            let is_last_late_stylesheet = self.is_last_style_load_after_domcontentloaded(binding);
+            let is_late_stylesheet = self.is_style_load_after_domcontentloaded(binding);
             if !self.settle_style_load_event(binding).settled() {
                 continue;
             }
@@ -121,7 +113,7 @@ impl PageScriptHost {
             if !revoked.changed_documents.contains(&owner) {
                 revoked.changed_documents.push(owner);
             }
-            if is_last_late_stylesheet {
+            if is_late_stylesheet {
                 revoked
                     .documents_without_late_stylesheet
                     .extend(self.document_handle_of_task_owner(owner));

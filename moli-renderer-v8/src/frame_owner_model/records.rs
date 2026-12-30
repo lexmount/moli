@@ -1325,12 +1325,12 @@ impl DocumentLifecycleRecord {
         self.blockers.has_reason(reason)
     }
 
-    pub(super) fn is_last_style_load_after_domcontentloaded(
+    pub(super) fn is_style_load_after_domcontentloaded(
         &self,
         token: DocumentLoadDelayTokenId,
     ) -> bool {
         self.readiness == Some(DocumentReadinessState::DomContentLoaded)
-            && self.blockers.is_last_style_load(token)
+            && self.owns_load_delay(token, DocumentLoadDelayReason::StyleLoadEvent)
     }
 
     pub(super) fn is_complete(&self) -> bool {

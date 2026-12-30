@@ -164,14 +164,8 @@ impl ScriptVm {
         ready: crate::document_runtime::ReadyConnectedStyleLoad,
     ) -> (bool, PageConnectedStyleLoadDelayEffect) {
         let binding = ready.load_event_binding();
-        // The event handlers can move the element.
-        let was_found_in_body = self
-            ._context_host
-            .borrow()
-            .parser_found_in_body(ready.owner());
-
         let dispatched = self.dispatch_connected_style_load(ready);
-        if was_found_in_body && let Some(binding) = binding {
+        if let Some(binding) = binding.filter(|binding| binding.was_found_in_body()) {
             self.request_css_images_of_late_stylesheet(binding);
         }
 
@@ -188,7 +182,7 @@ impl ScriptVm {
     ) {
         let document = {
             let host = self._context_host.borrow();
-            host.is_last_style_load_after_domcontentloaded(binding)
+            host.is_style_load_after_domcontentloaded(binding)
                 .then(|| host.document_handle_of_task_owner(binding.owner()))
                 .flatten()
         };
