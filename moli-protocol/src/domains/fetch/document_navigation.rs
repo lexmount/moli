@@ -223,8 +223,9 @@ pub(super) fn fulfill_navigation_response(
             error,
         );
     }
-    let plan = continue_navigation_response(conn, transfer, None, None)
-        .expect("fulfillment supplies a replacement body");
+    let Ok(plan) = continue_navigation_response(conn, transfer, None, None) else {
+        unreachable!("fulfillment supplies a replacement body");
+    };
     accept_navigation_action(plan)
 }
 
