@@ -530,9 +530,6 @@ impl PageScriptHost {
                             .as_ref()
                             .map(|entry| entry.pending_stylesheet_resource_timing.clone())
                             .unwrap_or_default(),
-                        pending_reload_scroll: existing
-                            .as_ref()
-                            .and_then(|entry| entry.pending_reload_scroll),
                         pending_document_load_id: existing.as_ref().and_then(|entry| {
                             entry.pending_document_load_id_for_refresh(attribute_bootstrap_changed)
                         }),

@@ -50,7 +50,6 @@ use super::targets::{
     form_navigation_target_document, named_iframe_target_handle_for_navigation,
     navigate_hyperlink_source_browsing_context, navigate_hyperlink_target_browsing_context,
     navigate_target_browsing_context, queue_top_level_location_navigation,
-    urls_equal_ignoring_fragment,
 };
 
 fn call_node_contains(
@@ -2017,7 +2016,7 @@ fn anchor_default_navigation_yields_to_pending_child_navigation(
         .child_browsing_context_document_handle(target_handle)
         .map(|document| runtime.document_url_for_handle(document))
         .is_some_and(|current| {
-            url.fragment().is_some() && urls_equal_ignoring_fragment(&current, &url)
+            url.fragment().is_some() && moli_url::equal_ignoring_fragment(&current, &url)
         })
 }
 

@@ -53,6 +53,7 @@ pub struct NavigationHistorySerializedEntry {
     pub history_state: Option<moli_history::SerializedScriptValue>,
     pub navigation_state: Option<moli_history::SerializedScriptValue>,
     pub scroll_restoration: moli_history::ScrollRestoration,
+    pub scroll_offset: Option<moli_history::ScrollOffset>,
     pub referrer_policy: Option<String>,
     pub document_id: NavigationHistoryDocumentId,
     pub history_index: u32,
@@ -331,6 +332,7 @@ pub fn apply_child_browsing_context_javascript_url_navigation_to_entry_seed(
     let next_document_id = NavigationHistoryDocumentId::allocate();
     let mut next_entry = previous_entry.clone();
     next_entry.document_id = next_document_id;
+    next_entry.scroll_offset = None;
     next_entry.id = NavigationHistoryEntryId::allocate();
     if let Some(existing) = seed
         .entries
@@ -486,6 +488,7 @@ fn navigation_history_entry(
         history_state: None,
         navigation_state: None,
         scroll_restoration: Default::default(),
+        scroll_offset: None,
         referrer_policy: None,
         document_id,
         history_index,

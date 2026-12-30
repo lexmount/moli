@@ -786,19 +786,26 @@ impl PageScriptHost {
         let Some(document) = self.child_browsing_context_document_handle(child) else {
             return;
         };
-        let Some(entry) = self.child_browsing_contexts.get_mut(&child) else {
+        let Some(entry) = self.child_browsing_contexts.get(&child) else {
             return;
         };
-        if let Some((x, y)) = entry.pending_reload_scroll.take() {
+        let automatic = entry.automatic_scroll_restoration();
+        if !automatic && entry.performance_navigation_type() == "traverse" {
+            return;
+        }
+        // A live anchor is visible to load handlers. Without one, the
+        // viewport can already be restored before dispatching load.
+        if automatic
+            && let Some(offset) = entry.document_scroll_offset()
+            && self.dom_host().document_target_element(document).is_none()
+        {
+            let (x, y) = offset.coordinates();
             self.scroll_window_endpoint_to(
                 scope,
                 PendingWindowMessageEndpoint::ChildWindow(child),
                 x,
                 y,
             );
-            return;
-        }
-        if entry.performance_navigation_type() == "traverse" {
             return;
         }
         let url = self.document_url_for_handle(document);
@@ -876,6 +883,11 @@ impl PageScriptHost {
         let execution_context_owner = crate::native_bridge::WindowExecutionContextOwner::Frame(
             action.owner().local_window_id,
         );
+        // Save against the outgoing entry before the pending cursor takes over.
+        let (x, y) = crate::context_bootstrap::window_scroll_position(scope, window);
+        if let Some(entry) = self.child_browsing_contexts.get_mut(&handle) {
+            entry.save_outgoing_scroll(x, y);
+        }
         dispatch_beforeunload_for_runtime_owner(scope, window);
         dispatch_pagehide_for_runtime_owner(scope, window);
         let finished = self

@@ -64,7 +64,6 @@ pub(super) struct ChildBrowsingContextEntry {
     pub(super) pending_stylesheet_resource_timing:
         Vec<crate::context_bootstrap::ResourcePerformanceEntry>,
     pending_document_load_id: Option<u64>,
-    pub(super) pending_reload_scroll: Option<(f64, f64)>,
     classic_script_document_state: classic_scripts::ChildClassicScriptDocumentState,
     document_domain_override: Rc<RefCell<Option<String>>>,
     credentialless: bool,
@@ -135,7 +134,6 @@ impl ChildBrowsingContextEntry {
         self.clear_script_execution_state();
         self.clear_document_domain_override();
         self.pending_stylesheet_resource_timing.clear();
-        self.pending_reload_scroll = None;
     }
 
     pub(super) fn document_domain_override(&self) -> Option<String> {
@@ -626,25 +624,12 @@ impl ChildBrowsingContextEntry {
             // An accepted traversal owns the destination and activation. State
             // updates in the outgoing Document only refresh its retained entry;
             // they cannot replace the pending destination with the live cursor.
-            if let Some(updated) = entry_seed
-                .entries
-                .iter()
-                .find(|entry| entry.history_index == entry_seed.current_index)
-            {
-                let refresh = |entry: &mut NavigationHistorySerializedEntry| {
+            if let Some(updated) = child_navigation_current_entry(&entry_seed) {
+                self.update_retained_entry(|entry| {
                     if entry.key == updated.key && entry.document_id == updated.document_id {
                         *entry = updated.clone();
                     }
-                };
-                for entry in &mut self.navigation_entry_seed.entries {
-                    refresh(entry);
-                }
-                if let Some(activation) = &mut self.navigation_entry_seed.activation {
-                    refresh(&mut activation.entry);
-                    if let Some(from) = &mut activation.from {
-                        refresh(from);
-                    }
-                }
+                });
             }
         } else {
             self.navigation_entry_seed = entry_seed.clone();
@@ -718,6 +703,7 @@ impl ChildBrowsingContextEntry {
                 history_state: None,
                 navigation_state: None,
                 scroll_restoration: Default::default(),
+                scroll_offset: None,
                 referrer_policy: None,
                 document_id: NavigationHistoryDocumentId::allocate(),
                 history_index: 1,
@@ -788,14 +774,45 @@ impl ChildBrowsingContextEntry {
         })
     }
 
-    pub(super) fn restores_scroll_on_reload(&self) -> bool {
-        self.committed_navigation_entry_seed
-            .activation
-            .as_ref()
-            .is_some_and(|activation| {
-                activation.navigation_type.as_deref() == Some("reload")
-                    && activation.entry.scroll_restoration == moli_history::ScrollRestoration::Auto
-            })
+    fn update_retained_entry(&mut self, update: impl Fn(&mut NavigationHistorySerializedEntry)) {
+        for entry in &mut self.navigation_entry_seed.entries {
+            update(entry);
+        }
+        if let Some(activation) = &mut self.navigation_entry_seed.activation {
+            update(&mut activation.entry);
+            if let Some(from) = &mut activation.from {
+                update(from);
+            }
+        }
+    }
+
+    pub(super) fn save_outgoing_scroll(&mut self, x: f64, y: f64) {
+        let Some(current) = child_navigation_current_entry(&self.committed_navigation_entry_seed)
+        else {
+            return;
+        };
+        // The first Window projection converts internal entry ids to UUIDs.
+        // Match the outgoing document's slot in both copies of this history.
+        let document = current.document_id.clone();
+        let index = current.history_index;
+        self.update_retained_entry(|entry| {
+            if entry.document_id == document && entry.history_index == index {
+                entry.scroll_offset = Some(moli_history::ScrollOffset::new(x, y));
+            }
+        });
+    }
+
+    pub(super) fn automatic_scroll_restoration(&self) -> bool {
+        child_navigation_current_entry(&self.committed_navigation_entry_seed)
+            .is_some_and(|entry| entry.scroll_restoration == moli_history::ScrollRestoration::Auto)
+    }
+
+    pub(super) fn document_scroll_offset(&self) -> Option<moli_history::ScrollOffset> {
+        let activation = self.committed_navigation_entry_seed.activation.as_ref()?;
+        match activation.navigation_type.as_deref()? {
+            "reload" | "traverse" => activation.entry.scroll_offset,
+            _ => None,
+        }
     }
 
     pub(super) fn performance_navigation_type(&self) -> &'static str {
