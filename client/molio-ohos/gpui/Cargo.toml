@@ -1,0 +1,42 @@
+[package]
+name = "molio-ohos-gpui"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+name = "gpui_demo"
+crate-type = ["cdylib"]
+doctest = false
+test = false
+
+[dependencies]
+serde_json = "1"
+url = "2"
+unicode-segmentation = "1"
+image = { version = "0.25", default-features = false }
+anyhow = "1"
+gpui-ohos = { package = "gpui-ce-ohos", git = "https://github.com/lexmount/gpui-ce", rev = "58839dc2d371b1a1031525dde7005b2a54c4ef14", default-features = false }
+gpui_platform = { package = "gpui_ce_platform", git = "https://github.com/lexmount/gpui-ce", rev = "58839dc2d371b1a1031525dde7005b2a54c4ef14", features = ["wayland", "x11"] }
+log = "0.4"
+ohos-hilog-binding = { version = "0.2.6", features = ["log"] }
+napi-derive-ohos = "=1.2.0"
+napi-ohos = "=1.2.0"
+openharmony-ability = "1.0.0-beta.8"
+openharmony-ability-derive = "1.0.0-beta.7"
+openharmony-ability-plugin-permission = "1.0.0-beta.8"
+
+[features]
+default = ["api-26"]
+native-vsync = ["gpui-ohos/native-vsync"]
+native-input = ["gpui-ohos/native-input"]
+api-19 = ["gpui-ohos/api-19"]
+api-26 = ["gpui-ohos/api-26"]
+
+[build-dependencies]
+napi-build-ohos = "=1.2.0"
+
+[workspace]
+resolver = "2"
