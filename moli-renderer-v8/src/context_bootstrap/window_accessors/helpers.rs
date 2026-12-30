@@ -111,17 +111,28 @@ pub(in crate::context_bootstrap) fn window_current_dispatch_scope<'s>(
         .then(|| identity.dispatch_scope())
 }
 
-pub(in crate::context_bootstrap) fn realtime_scroll_root<'s>(
+pub(in crate::context_bootstrap) fn window_current_document<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
 ) -> Option<(*mut PageScriptHost, crate::document_runtime::DomHandle)> {
     let ptr = window_host_ptr(scope, window)?;
     let host = unsafe { &*ptr };
+    let owner = window_current_dispatch_scope(scope, window, host)?;
+
+    host.window_document_handle_for_dispatch_scope(owner)
+        .map(|document| (ptr, document))
+}
+
+pub(in crate::context_bootstrap) fn realtime_scroll_root<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    window: v8::Local<'s, v8::Object>,
+) -> Option<(*mut PageScriptHost, crate::document_runtime::DomHandle)> {
+    let (ptr, document) = window_current_document(scope, window)?;
+    let host = unsafe { &*ptr };
     if !host.layout_policy().is_realtime() {
         return None;
     }
-    let owner = window_current_dispatch_scope(scope, window, host)?;
-    let document = host.window_document_handle_for_dispatch_scope(owner)?;
+
     let root = host
         .dom_host()
         .dom()

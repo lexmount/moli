@@ -15,6 +15,8 @@ use tokio::sync::mpsc;
 mod browser;
 #[path = "../../molio/src/downloads.rs"]
 mod downloads;
+#[path = "../../molio/src/favicon.rs"]
+mod favicon;
 mod model;
 mod tab;
 mod touch;

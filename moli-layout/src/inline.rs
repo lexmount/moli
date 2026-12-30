@@ -4014,11 +4014,10 @@ impl InlineNormalizer {
         vertical_align: InlineVerticalAlign,
     ) {
         self.flush_pending_carriage_return();
-        // Floats separate pending whitespace runs, but only an in-flow
-        // atomic box makes subsequent whitespace non-leading.
-        if matches!(role, InlineObjectRole::Atomic | InlineObjectRole::Float) {
+        // Only an atomic inline contributes content to the surrounding line.
+        if role == InlineObjectRole::Atomic {
             self.flush_pending();
-            self.line_has_content |= role == InlineObjectRole::Atomic;
+            self.line_has_content = true;
         }
         self.items
             .push(InlineLogicalItem::Object(self.objects.len()));
@@ -4151,17 +4150,17 @@ mod tests {
     }
 
     #[test]
-    fn carriage_returns_separate_space_styles_at_atomic_and_float_objects() {
+    fn only_atomic_inlines_split_collapsible_whitespace() {
         let root = LayoutBoxId::from_index(0);
         let prefix = LayoutBoxId::from_index(1);
         let object = LayoutBoxId::from_index(2);
         let tail = LayoutBoxId::from_index(3);
-        for (role, expected, tail_spaces) in [
-            (InlineObjectRole::Atomic, "a  b", 1),
-            (InlineObjectRole::Float, "a  b", 1),
-            (InlineObjectRole::OutOfFlow, "a b", 0),
-            (InlineObjectRole::StartEdge, "a b", 0),
-            (InlineObjectRole::EndEdge, "a b", 0),
+        for (role, expected, lf_range) in [
+            (InlineObjectRole::Atomic, "a  b", 2..3),
+            (InlineObjectRole::Float, "a b", 1..2),
+            (InlineObjectRole::OutOfFlow, "a b", 1..2),
+            (InlineObjectRole::StartEdge, "a b", 1..2),
+            (InlineObjectRole::EndEdge, "a b", 1..2),
         ] {
             let mut normalizer = InlineNormalizer::new(root);
             normalizer.push_text(
@@ -4186,16 +4185,11 @@ mod tests {
             );
             let input = normalizer.finish();
             assert_eq!(input.text, expected, "{role:?}");
-            assert_eq!(
-                input
-                    .spans
-                    .iter()
-                    .filter(|unit| unit.style_box == tail
-                        && &input.text[unit.output_range.clone()] == " ")
-                    .count(),
-                tail_spaces,
-                "{role:?}"
-            );
+            // The surviving space keeps the CR's style and precedes the object.
+            assert_eq!(input.spans[1].style_box, prefix, "{role:?}");
+            assert_eq!(input.objects[0].0, 2, "{role:?}");
+            assert_eq!(input.source_map[2].box_id, tail, "{role:?}");
+            assert_eq!(input.source_map[2].output_range, lf_range, "{role:?}");
         }
     }
 

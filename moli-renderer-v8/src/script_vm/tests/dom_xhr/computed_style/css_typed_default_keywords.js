@@ -27,6 +27,7 @@ JSON.stringify((() => {
     ['font-variation-settings', 'normal', '"wght" 400'],
     ['font-variant-alternates', 'normal', 'swash(foo)'],
     ['font-language-override', 'normal', '"ENG"'],
+    ['transition-property', 'none', 'width'],
     ['will-change', 'auto', 'scroll-position'],
   ];
   const connected = document.createElement('div'); document.body.append(connected);
@@ -91,16 +92,9 @@ JSON.stringify((() => {
       connected.style.cssText = property + ': ' + expected;
       keyword(connected.computedStyleMap().getAll(property), expected, property + ': computed keyword');
       connected.style.cssText = property + ': ' + unsupported;
-      opaque(connected.computedStyleMap().getAll(property), null, property + ': computed unsupported');
+      if (property === 'transition-property') keyword(connected.computedStyleMap().getAll(property), 'width', property + ': computed property name');
+      else opaque(connected.computedStyleMap().getAll(property), null, property + ': computed unsupported');
     } catch (e) { failures.push(property + ': computed: ' + e); }
-  }
-  for (const source of ['contents', 'transform', 'opacity, transform', 'future-property']) {
-    try {
-      const parsed = CSSStyleValue.parse('will-change', source);
-      opaque([parsed], source, source + ': will-change parsing');
-      connected.attributeStyleMap.set('will-change', parsed);
-      opaque(connected.computedStyleMap().getAll('will-change'), source, source + ': computed will-change');
-    } catch (e) { failures.push(source + ': will-change: ' + e); }
   }
   for (const [source, name] of [
     ['none', 'none'], ['all', 'all'], ['width', 'width'], ['WIDTH', 'width'],
@@ -119,6 +113,14 @@ JSON.stringify((() => {
       connected.style.cssText = 'transition-property: ' + source;
       opaque(connected.computedStyleMap().getAll('transition-property'), connected.style.getPropertyValue('transition-property'), source + ': computed opaque list');
     } catch (e) { failures.push(source + ': computed list: ' + e); }
+  }
+  for (const source of ['contents', 'transform', 'opacity, transform', 'future-property']) {
+    try {
+      const parsed = CSSStyleValue.parse('will-change', source);
+      opaque([parsed], source, source + ': will-change parsing');
+      connected.attributeStyleMap.set('will-change', parsed);
+      opaque(connected.computedStyleMap().getAll('will-change'), source, source + ': computed will-change');
+    } catch (e) { failures.push(source + ': will-change: ' + e); }
   }
   try {
     connected.attributeStyleMap.set('counter-reset', 'none');

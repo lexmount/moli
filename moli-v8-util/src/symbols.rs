@@ -58,12 +58,25 @@ pub fn private_key<'s>(scope: &mut PinScope<'s, '_>, name: &str) -> Option<Local
 pub trait CachedPrivateSlot: Sized + 'static {
     const NAME: &'static str;
 
+    /// Resolve the symbol once for a read followed by a write in the same scope.
+    #[inline]
+    fn key<'s>(scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Private>> {
+        if let Some(key) = scope.get_slot::<CachedKey<Self>>() {
+            // End the slot borrow before any property access can reenter V8.
+            return Some(Local::new(scope, &key.0));
+        }
+        let key = private_key(scope, Self::NAME)?;
+        let cached = CachedKey::<Self>(Global::new(scope, key), PhantomData);
+        scope.set_slot(cached);
+        Some(key)
+    }
+
     #[inline]
     fn get<'s>(
         scope: &mut PinScope<'s, '_>,
         object: Local<'s, Object>,
     ) -> Option<Local<'s, v8::Value>> {
-        let key = cached_key::<Self>(scope)?;
+        let key = Self::key(scope)?;
         let value = object.get_private(scope, key)?;
         (!value.is_undefined()).then_some(value)
     }
@@ -78,27 +91,13 @@ pub trait CachedPrivateSlot: Sized + 'static {
 
     #[inline]
     fn set(scope: &mut PinScope<'_, '_>, object: Local<'_, Object>, value: Local<'_, v8::Value>) {
-        if let Some(key) = cached_key::<Self>(scope) {
+        if let Some(key) = Self::key(scope) {
             let _ = object.set_private(scope, key, value);
         }
     }
 }
 
 struct CachedKey<S>(Global<Private>, PhantomData<S>);
-
-#[inline]
-fn cached_key<'s, S: CachedPrivateSlot>(
-    scope: &mut PinScope<'s, '_>,
-) -> Option<Local<'s, Private>> {
-    if let Some(key) = scope.get_slot::<CachedKey<S>>() {
-        // End the slot borrow before any property access can reenter V8.
-        return Some(Local::new(scope, &key.0));
-    }
-    let key = private_key(scope, S::NAME)?;
-    let cached = CachedKey::<S>(Global::new(scope, key), PhantomData);
-    scope.set_slot(cached);
-    Some(key)
-}
 
 pub fn set_private_value(
     scope: &mut PinScope<'_, '_>,
@@ -204,7 +203,7 @@ mod tests {
         let context = v8::Context::new(scope, Default::default());
         let scope = &mut v8::ContextScope::new(scope, context);
         let key = private_key(scope, TestSlot::NAME).unwrap();
-        assert_eq!(cached_key::<TestSlot>(scope), Some(key));
+        assert_eq!(TestSlot::key(scope), Some(key));
     }
 
     #[test]

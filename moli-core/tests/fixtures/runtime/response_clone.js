@@ -126,6 +126,22 @@ async function runResponseCloneProbe(scenario, url) {
       check(await response.text() === await clone.text(), name + ': body data');
       check(response.bodyUsed === (body !== null) && clone.bodyUsed === (body !== null), name + ': consumption state');
     }
+    class DerivedResponse extends NativeResponse {}
+    check(Object.getPrototypeOf(new DerivedResponse('subclass').clone()) === NativeResponse.prototype, 'clone is a base Response');
+    if (typeof document === 'object') {
+      const iframe = document.createElement('iframe');
+      const loaded = new Promise(resolve => { iframe.onload = resolve; });
+      iframe.srcdoc = '<!doctype html><script>self.response = new Response(new ReadableStream({start(c) { c.enqueue(new Uint8Array([65,66])); c.close(); }}));<\/script>';
+      document.body.appendChild(iframe);
+      await loaded;
+      const foreign = iframe.contentWindow;
+      const clone = NativeResponse.prototype.clone.call(foreign.response);
+      check(Object.getPrototypeOf(clone) === foreign.Response.prototype, 'borrowed clone uses response realm');
+      check(clone.headers instanceof foreign.Headers, 'clone headers use response realm');
+      check(clone.body instanceof foreign.ReadableStream, 'clone body uses response realm');
+      check(await clone.text() === 'AB' && await foreign.response.text() === 'AB', 'cross-realm clone bytes');
+      iframe.remove();
+    }
   } else {
     throw new Error('unknown clone scenario ' + scenario);
   }

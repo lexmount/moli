@@ -58,6 +58,10 @@ use moli_webapi::picture_in_picture;
 mod picture_in_picture_tests;
 #[cfg(test)]
 pub(crate) use picture_in_picture_tests::closed_window_for_test as closed_picture_in_picture_window_for_test;
+mod video_playback_quality;
+pub(crate) use video_playback_quality::{
+    get_video_playback_quality, new_snapshot as new_video_playback_quality,
+};
 pub(crate) mod web_mcp;
 pub(crate) use history_runtime::state::bind_isolated_window_history_owner;
 mod idle_detection;
@@ -137,7 +141,7 @@ mod navigation_traversal_execution;
 mod navigation_traversal_plan;
 mod navigation_window;
 pub(crate) use navigation_bootstrap::window_location_for_holder;
-pub(crate) use navigation_window::runtime_window_dispatch_scope;
+pub(crate) use navigation_window::{runtime_window_dispatch_scope, should_dispatch_hash_change};
 mod navigator_runtime;
 mod platform_object_worlds;
 mod session_history;

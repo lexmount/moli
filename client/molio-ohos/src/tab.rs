@@ -191,8 +191,17 @@ impl TabWorker {
             edit_sequence: 0,
         };
 
+        // Dropping the future cancels the previous document's icon request.
+        let mut icon_urls = None;
+        let mut icon: std::pin::Pin<
+            Box<dyn std::future::Future<Output = Option<crate::favicon::Icon>>>,
+        > = Box::pin(pending());
         loop {
             tokio::select! {
+                result = &mut icon => {
+                    icon=Box::pin(pending());
+                    self.update(|state|state.favicon=result.map(|img|(img.width(),img.height(),img.into_raw())));
+                }
                 change = navigation_updates.changed() => {
                     change?;
                     let next = navigation_updates.borrow_and_update().clone();
@@ -206,8 +215,16 @@ impl TabWorker {
                             tab.editor = None;
                             tab.editor_token += 1;
                         }
+                        let refresh_icon = document_changed || icon_urls.as_ref()!=Some(&navigation.favicon_urls);
+                        if refresh_icon {
+                            icon_urls=Some(navigation.favicon_urls.clone());
+                            let browser=browser.clone();
+                            let nav=navigation.clone();
+                            icon=Box::pin(async move {crate::favicon::load(&browser,&nav).await});
+                        }
                         let url = navigation.url.to_string();
                         self.update(|state| {
+                            if refresh_icon { state.favicon=None; }
                             state.url.clone_from(&url);
                             state.title.clone_from(&navigation.title);
                             state.can_go_back = navigation.can_go_back;

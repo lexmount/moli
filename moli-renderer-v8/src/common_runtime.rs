@@ -52,7 +52,7 @@ impl CommonRuntimeState {
     /// Native components for an explicit target Realm. Borrowed methods must
     /// resolve the receiver's owner rather than the method's current Context.
     pub(crate) fn from_context(context: v8::Local<'_, v8::Context>) -> Option<Rc<Self>> {
-        let binding = context.get_slot::<CommonRuntimeBinding>()?;
+        let binding = CommonRuntimeBinding::installed(context)?;
         let (runtime, _) = binding.resolve_owner(context)?;
         Some(runtime)
     }
@@ -78,6 +78,10 @@ pub(crate) struct CommonRuntimeBinding {
     owner: RuntimeOwner,
 }
 
+// Only the Context holds this registration. Callbacks can retain the inner
+// binding after teardown, but that must not keep the registration alive.
+struct InstalledBinding(Rc<CommonRuntimeBinding>);
+
 enum RuntimeOwner {
     Window {
         host_ptr: *mut PageScriptHost,
@@ -102,7 +106,7 @@ impl CommonRuntimeBinding {
         host_ptr: *mut PageScriptHost,
         lifecycle: &Rc<Cell<ContextHostLifecycle>>,
     ) {
-        if let Some(existing) = context.get_slot::<Self>() {
+        if let Some(existing) = Self::installed(context) {
             assert!(
                 Weak::ptr_eq(&existing.common, &Rc::downgrade(common))
                     && matches!(existing.owner, RuntimeOwner::Window { host_ptr: installed, .. } if installed == host_ptr),
@@ -110,15 +114,15 @@ impl CommonRuntimeBinding {
             );
             return;
         }
-        moli_v8_util::js::install_termination_check(context, Self::owner_terminating);
         TextCodecStore::install(context, &common.text_codecs);
-        let previous = context.set_slot(Rc::new(Self {
+        let previous = Self {
             common: Rc::downgrade(common),
             owner: RuntimeOwner::Window {
                 host_ptr,
                 lifecycle: Rc::downgrade(lifecycle),
             },
-        }));
+        }
+        .install(context);
         debug_assert!(previous.is_none());
     }
 
@@ -133,15 +137,15 @@ impl CommonRuntimeBinding {
                 Arc::clone(&state.termination_requested),
             )
         };
-        moli_v8_util::js::install_termination_check(context, Self::owner_terminating);
         TextCodecStore::install(context, &common.text_codecs);
-        let previous = context.set_slot(Rc::new(Self {
+        let previous = Self {
             common: Rc::downgrade(&common),
             owner: RuntimeOwner::Worker {
                 state: Rc::downgrade(state),
                 termination_requested,
             },
-        }));
+        }
+        .install(context);
         assert!(
             previous.is_none(),
             "a Worker Context must have one common runtime binding"
@@ -155,7 +159,7 @@ impl CommonRuntimeBinding {
         scope: &mut v8::PinScope<'_, '_>,
     ) -> Option<(Rc<Self>, RuntimeExecutionContext)> {
         let context = scope.get_current_context();
-        let binding = context.get_slot::<Self>()?;
+        let binding = Self::installed(context)?;
         let (_, owner) = binding.resolve_owner(context)?;
         Some((binding, owner))
     }
@@ -168,8 +172,11 @@ impl CommonRuntimeBinding {
         &self,
         context: v8::Local<'_, v8::Context>,
     ) -> Option<(Rc<CommonRuntimeState>, RuntimeExecutionContext)> {
-        let runtime = self.runtime()?;
-        let owner = match &self.owner {
+        Some((self.runtime()?, self.live_owner(context)?))
+    }
+
+    fn live_owner(&self, context: v8::Local<'_, v8::Context>) -> Option<RuntimeExecutionContext> {
+        match &self.owner {
             RuntimeOwner::Window {
                 host_ptr,
                 lifecycle,
@@ -179,26 +186,32 @@ impl CommonRuntimeBinding {
                 {
                     return None;
                 }
-                RuntimeExecutionContext::Window(*host_ptr)
+                Some(RuntimeExecutionContext::Window(*host_ptr))
             }
+            // No state is borrowed or retained for a liveness check. A
+            // caller that needs the Worker still upgrades its own reference.
             RuntimeOwner::Worker { state, .. } => {
-                state.upgrade()?;
-                RuntimeExecutionContext::Worker
+                (state.strong_count() != 0).then_some(RuntimeExecutionContext::Worker)
             }
-        };
-        Some((runtime, owner))
+        }
     }
 
     pub(crate) fn execution_context(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
     ) -> Option<RuntimeExecutionContext> {
-        let context = scope.get_current_context();
-        let installed = context.get_slot::<Self>()?;
-        if !std::ptr::eq(self, installed.as_ref()) {
+        self.execution_context_in(scope.get_current_context())
+    }
+
+    fn execution_context_in(
+        &self,
+        context: v8::Local<'_, v8::Context>,
+    ) -> Option<RuntimeExecutionContext> {
+        let installed = context.get_slot::<InstalledBinding>()?;
+        if !std::ptr::eq(self, installed.0.as_ref()) || self.common.strong_count() == 0 {
             return None;
         }
-        self.resolve_owner(context).map(|(_, owner)| owner)
+        self.live_owner(context)
     }
 
     /// Recheck the exact Context and owner immediately before author code.
@@ -208,13 +221,14 @@ impl CommonRuntimeBinding {
         &self,
         scope: &mut v8::PinScope<'_, '_>,
     ) -> Option<RuntimeExecutionContext> {
-        let context = self.execution_context(scope)?;
-        (!self.should_stop(scope)).then_some(context)
+        let context = scope.get_current_context();
+        let owner = self.execution_context_in(context)?;
+        (!self.should_stop(context)).then_some(owner)
     }
 
-    fn should_stop(&self, scope: &v8::PinScope<'_, '_>) -> bool {
+    fn should_stop(&self, context: v8::Local<'_, v8::Context>) -> bool {
         match &self.owner {
-            RuntimeOwner::Window { .. } => crate::script_vm::page_close_termination_active(scope),
+            RuntimeOwner::Window { .. } => crate::script_vm::page_close_termination_active(context),
             RuntimeOwner::Worker {
                 termination_requested,
                 ..
@@ -222,11 +236,25 @@ impl CommonRuntimeBinding {
         }
     }
 
-    fn owner_terminating(scope: &v8::PinScope<'_, '_>) -> bool {
-        let context = scope.get_current_context();
-        context.get_slot::<Self>().is_none_or(|binding| {
-            binding.should_stop(scope) || binding.resolve_owner(context).is_none()
-        })
+    #[inline]
+    pub(crate) fn installed(context: v8::Local<'_, v8::Context>) -> Option<Rc<Self>> {
+        Some(Rc::clone(&context.get_slot::<InstalledBinding>()?.0))
+    }
+
+    fn install(self, context: v8::Local<'_, v8::Context>) -> Option<Rc<InstalledBinding>> {
+        let registration = Rc::new(InstalledBinding(Rc::new(self)));
+        // A Context is bound once. The check runs on entry and exit of every
+        // native call. Reuse the binding without caching permission to execute.
+        let owner = Rc::downgrade(&registration);
+        moli_v8_util::js::install_termination_check_with_context(context, move |_, context| {
+            owner.upgrade().is_none_or(|installed| {
+                let binding = &installed.0;
+                binding.should_stop(context)
+                    || binding.common.strong_count() == 0
+                    || binding.live_owner(context).is_none()
+            })
+        });
+        context.set_slot(registration)
     }
 
     pub(crate) fn window_host_ptr(&self) -> Option<*mut PageScriptHost> {
@@ -306,6 +334,12 @@ mod tests {
             assert!(!Rc::ptr_eq(&binding, &first_binding));
             assert!(first_binding.execution_context(scope).is_none());
             assert!(first_binding.callback_execution_context(scope).is_none());
+            assert!(!moli_v8_util::js::is_stopping(scope));
+            // Retaining a callback's binding cannot authorize a detached Context.
+            drop(second.remove_slot::<InstalledBinding>());
+            assert!(binding.runtime().is_some());
+            assert!(binding.callback_execution_context(scope).is_none());
+            assert!(moli_v8_util::js::is_stopping(scope));
         }
         {
             let scope = &mut v8::ContextScope::new(scope, other);
@@ -328,6 +362,7 @@ mod tests {
         assert!(CommonRuntimeBinding::from_scope(scope).is_none());
         assert!(first_binding.runtime().is_none());
         assert!(first_binding.callback_execution_context(scope).is_none());
+        assert!(moli_v8_util::js::is_stopping(scope));
     }
 
     #[test]

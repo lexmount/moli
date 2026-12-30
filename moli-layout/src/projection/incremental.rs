@@ -44,6 +44,7 @@ pub(super) struct FragmentPatch {
     pub(super) svg: Vec<crate::pass::InlineSvgViewport>,
     scroll_revision: u64,
     boxes: usize,
+    replacement_principals: Option<PrincipalBoxIndex>,
     fragments: FragmentEdit,
     registrations: HashMap<usize, Vec<LayoutFragmentId>>,
     models: usize,
@@ -173,6 +174,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             svg,
             scroll_revision: previous.scroll_projection.as_ref()?.scroll_revision,
             boxes: prefix,
+            replacement_principals: previous.principal_boxes.replacement(prefix, world.len()),
             fragments,
             registrations: HashMap::new(),
             models,
@@ -556,6 +558,13 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
         result.estimated_geometry_bytes = result
             .estimated_geometry_bytes
             .saturating_add(self.patch.geometry.retained_bytes)
+            .saturating_add(
+                self.patch
+                    .replacement_principals
+                    .as_ref()
+                    .unwrap_or(&tree.principal_boxes)
+                    .allocation_size(),
+            )
             .saturating_add_signed(
                 self.patch
                     .fragments
@@ -662,7 +671,18 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
             b.svg_layout = old.svg_layout;
             *old = b;
         }
+        // stage_records verified that every edited prefix box kept its source.
+        let start = if let Some(replacement) = patch.replacement_principals {
+            tree.principal_boxes = replacement;
+            0
+        } else {
+            tree.principal_boxes = std::mem::take(&mut previous.principal_boxes);
+            tree.principal_boxes
+                .remove_tail(&previous.boxes[patch.boxes..]);
+            patch.boxes
+        };
         replace_tail(&mut previous.boxes, patch.boxes, &mut tree.boxes);
+        tree.principal_boxes.extend(&tree.boxes, start);
         tree.adopt_viewports(previous, patch.svg, patch.geometry.resized_frames);
         patch
             .fragments

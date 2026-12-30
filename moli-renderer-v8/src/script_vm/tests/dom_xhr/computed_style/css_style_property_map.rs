@@ -37,6 +37,19 @@ fn image_rendering_keywords_survive_typed_om_and_inheritance() {
 }
 
 #[test]
+fn computed_vertical_align_preserves_zero_and_compound_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-vertical-align.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm
+        .eval(include_str!("css_typed_vertical_align.js"))
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+}
+
+#[test]
 fn css_style_property_maps_reify_builtin_font_palettes() {
     let mut vm = new_parsed_test_vm(
         "https://css-font-palette.test/",
@@ -107,6 +120,15 @@ fn css_style_property_maps_reify_single_grid_line_identifiers() {
         )
         .expect("grid lines should expose auto and standalone names as identifiers");
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn css_style_property_maps_preserve_typed_column_rules_until_css_replaces_them() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-column-rules.test/",
+        "<!doctype html><style>.test {}</style><div></div>",
+    );
+    assert_eq!(vm.eval(include_str!("css_column_rules.js")).unwrap(), "ok");
 }
 
 #[test]
@@ -362,7 +384,8 @@ fn typed_default_keywords_and_compound_values_retain_their_category() {
         .unwrap();
     let result: serde_json::Value = serde_json::from_str(&result).unwrap();
     assert_eq!(result["failures"], serde_json::json!([]));
-    assert_eq!(result["checks"], 3788);
+    assert_eq!(result["checks"], 4206);
+    assert_eq!(result["cases"].as_array().map(Vec::len), Some(750));
 }
 
 #[test]
@@ -374,7 +397,7 @@ fn step_easings_distinguish_specified_keywords_from_computed_functions() {
     let result = vm.eval(include_str!("css_typed_easings.js")).unwrap();
     let result: serde_json::Value = serde_json::from_str(&result).unwrap();
     assert_eq!(result["failures"], serde_json::json!([]));
-    assert_eq!(result["checks"], 1047);
+    assert_eq!(result["checks"], 1385);
 }
 
 #[test]
@@ -388,7 +411,7 @@ fn css_style_property_maps_reject_numeric_shorthand_writes_atomically() {
         .unwrap();
     let result: serde_json::Value = serde_json::from_str(&result).unwrap();
     assert_eq!(result["failures"], serde_json::json!([]));
-    assert_eq!(result["checks"], 689);
+    assert_eq!(result["checks"], 725);
 }
 
 #[test]
@@ -505,4 +528,181 @@ fn css_style_property_maps_round_trip_grid_auto_flow_with_repeated_tracks() {
         )
         .expect("grid should keep repeated tracks across inline and rule style maps");
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn break_keywords_round_trip_without_extending_page_break_shorthands() {
+    let mut vm = new_parsed_test_vm("https://break.test/", "<!doctype html><div></div>");
+    let result = vm.eval(r#"
+            (() => {
+                const target = document.querySelector('div');
+                const avoids = ['avoid-page', 'avoid-column', 'avoid-region'];
+                const breaks = ['column', 'recto', 'verso', 'region'];
+                for (const suffix of ['before', 'after', 'inside']) {
+                    const prop = 'break-' + suffix;
+                    const legacy = 'page-' + prop;
+                    const inside = suffix === 'inside';
+                    for (const value of [...avoids, ...breaks]) {
+                        if (inside && breaks.includes(value)) {
+                            if (CSS.supports(prop, value)) return prop + ' accepted ' + value;
+                            continue;
+                        }
+                        const parsed = CSSStyleValue.parse(prop, value.toUpperCase());
+                        if (!(parsed instanceof CSSKeywordValue) || parsed.value !== value)
+                            return prop + ' parsed ' + parsed;
+                        target.attributeStyleMap.set(prop, new CSSKeywordValue(value));
+                        for (const map of [target.attributeStyleMap, target.computedStyleMap()]) {
+                            const keyword = map.get(prop);
+                            if (!(keyword instanceof CSSKeywordValue) || keyword.value !== value)
+                                return prop + ' read ' + keyword + ' for ' + value;
+                        }
+                        if (CSS.supports(legacy, value) || target.style.getPropertyValue(legacy) !== '')
+                            return legacy + ' exposed ' + value;
+                        target.style.setProperty(legacy, value);
+                        if (target.style.getPropertyValue(prop) !== value)
+                            return legacy + ' overwrote ' + value;
+                    }
+                    target.style.setProperty(legacy, 'always');
+                    if (inside) {
+                        if (CSS.supports(legacy, 'always')) return legacy + ' accepted always';
+                    } else if (target.style.getPropertyValue(prop) !== 'page' ||
+                               target.style.getPropertyValue(legacy) !== 'always') {
+                        return legacy + ' lost always';
+                    }
+                }
+                return 'ok';
+            })()
+            "#).expect("evaluate CSS break values");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn scroll_snap_type_style_maps_retain_explicit_strictness() {
+    let mut vm = new_parsed_test_vm(
+        "https://scroll-snap-type.test/",
+        "<!doctype html><style>div { scroll-snap-type: inline proximity }</style><div></div><div></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const property = 'scroll-snap-type';
+                const [first, second] = document.querySelectorAll('div');
+                const rule = document.styleSheets[0].cssRules[0];
+                const map = first.attributeStyleMap;
+                const computed = first.computedStyleMap();
+                const keyword = (value, text) => value instanceof CSSKeywordValue && value.value === text;
+                const opaque = (value, text) => value.constructor === CSSStyleValue && String(value) === text;
+                const pair = rule.styleMap.get(property);
+                if (!opaque(pair, 'inline') || !opaque(computed.get(property), 'inline'))
+                    return 'rule';
+                for (const axis of ['none', 'x', 'y', 'block', 'inline', 'both']) {
+                    map.set(property, new CSSKeywordValue(axis));
+                    if (!keyword(map.get(property), axis) || !keyword(computed.get(property), axis))
+                        return axis;
+                }
+                map.set(property, pair);
+                if (!opaque(map.getAll(property)[0], 'inline') || !opaque(computed.get(property), 'inline'))
+                    return 'copy from rule';
+                second.attributeStyleMap.set(property, map.get(property));
+                if (!opaque(second.attributeStyleMap.get(property), 'inline') ||
+                    second.style.scrollSnapType !== 'inline' || getComputedStyle(first).scrollSnapType !== 'inline')
+                    return 'copy from element';
+                first.style.scrollSnapType = 'inline';
+                if (!keyword(map.get(property), 'inline') || !keyword(computed.get(property), 'inline'))
+                    return 'implicit strictness';
+                map.set(property, CSSStyleValue.parse(property, 'x mandatory'));
+                if (!opaque(map.get(property), 'x mandatory')) return 'mandatory';
+                try {
+                    map.set(property, new CSSKeywordValue('inline proximity'));
+                    return 'accepted two keywords';
+                } catch (error) {
+                    if (!(error instanceof TypeError)) throw error;
+                }
+                return first.style.scrollSnapType;
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "x mandatory");
+}
+
+#[test]
+fn overflow_clip_margin_style_maps_preserve_box_length_and_pair() {
+    let mut vm = new_parsed_test_vm(
+        "https://overflow-clip-margin.test/",
+        "<!doctype html><style>div { overflow-clip-margin: padding-box 0px }</style><div></div><div></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const property = 'overflow-clip-margin';
+                const [first, second] = document.querySelectorAll('div');
+                const map = first.attributeStyleMap;
+                const computed = first.computedStyleMap();
+                const pair = document.styleSheets[0].cssRules[0].styleMap.get(property);
+                const opaque = (value, text) => value.constructor === CSSStyleValue && String(value) === text;
+                const padding = value => value instanceof CSSKeywordValue && value.value === 'padding-box';
+                const pixels = (value, number) =>
+                    value instanceof CSSUnitValue && value.unit === 'px' && value.value === number;
+                if (!opaque(pair, '0px') || !opaque(computed.get(property), '0px')) return 'rule';
+                map.set(property, new CSSKeywordValue('padding-box'));
+                if (!padding(map.get(property)) || !padding(computed.get(property)) ||
+                    first.style.getPropertyValue(property) !== '0px') return 'box';
+                map.set(property, CSS.px(0));
+                if (!pixels(map.get(property), 0) || !pixels(computed.get(property), 0)) return 'length';
+                map.set(property, pair);
+                if (!opaque(map.getAll(property)[0], '0px') || !opaque(computed.get(property), '0px'))
+                    return 'copy from rule';
+                const other = second.attributeStyleMap;
+                other.set(property, CSSStyleValue.parse(property, '0px border-box'));
+                if (!opaque(other.get(property), 'border-box')) return 'reverse order';
+                map.set(property, CSS.px(-4));
+                if (!pixels(map.get(property), -4) || !pixels(computed.get(property), -4)) return 'signed';
+                first.style.setProperty(property, 'calc(1px - 3px)');
+                if (!pixels(computed.get(property), -2)) return 'calculation';
+                try {
+                    map.set(property, CSS.percent(5));
+                    return 'accepted percentage';
+                } catch (error) {
+                    if (!(error instanceof TypeError)) throw error;
+                }
+                return getComputedStyle(first).getPropertyValue(property);
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "-2px");
+}
+
+#[test]
+fn css_style_property_maps_preserve_angle_operands_until_computation() {
+    let mut vm = new_parsed_test_vm("https://typed-angles.test/", "<!doctype html><body>");
+    assert_eq!(
+        vm.eval(
+            r#"
+(() => {
+  const el = document.body.appendChild(document.createElement("div"));
+  const map = el.attributeStyleMap;
+  const property = "offset-rotate";
+  for (const input of [
+    CSS.rad(3.14),
+    new CSSMathSum(CSS.rad(0), CSS.deg(0)),
+    new CSSMathSum(CSS.turn(0.25), CSS.grad(25), CSS.rad(0.5)),
+  ]) {
+    const expected = input.to("deg").value;
+    map.set(property, input);
+    const computed = el.computedStyleMap().get(property);
+    if (computed.unit !== "deg" || !(Math.abs(computed.value - expected) <= 1e-5))
+      throw new Error("wrong computed angle for " + input + ": " + computed.value);
+    if (!map.get(property).equals(input)) throw new Error("lost angle operands for " + input);
+  }
+  return true;
+})()
+"#,
+        )
+        .unwrap(),
+        "true"
+    );
 }

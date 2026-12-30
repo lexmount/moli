@@ -154,11 +154,7 @@ fn mutate_history_object<'s>(
         return;
     };
     let can_rewrite = if initial_empty {
-        let mut current = current_url.clone();
-        let mut next = url.clone();
-        current.set_fragment(None);
-        next.set_fragment(None);
-        current == next
+        moli_url::equal_ignoring_fragment(&current_url, &url)
     } else {
         moli_url::same_origin(&url, &current_url)
     };
@@ -312,7 +308,6 @@ fn mutate_history_object<'s>(
                 scope,
                 navigation,
                 navigate_outcome.as_ref().and_then(|outcome| outcome.signal),
-                None,
             );
         }
     }

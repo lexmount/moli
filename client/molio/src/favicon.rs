@@ -1,7 +1,16 @@
-use std::{io::Cursor, sync::Arc};
+use std::io::Cursor;
+#[cfg(not(target_env = "ohos"))]
+use std::sync::Arc;
 
+#[cfg(not(target_env = "ohos"))]
 use gpui::RenderImage;
-use image::{Frame, ImageFormat, ImageReader, Limits, RgbaImage};
+#[cfg(not(target_env = "ohos"))]
+use image::Frame;
+#[cfg(not(target_env = "ohos"))]
+pub type Icon = Arc<RenderImage>;
+#[cfg(target_env = "ohos")]
+pub type Icon = RgbaImage;
+use image::{ImageFormat, ImageReader, Limits, RgbaImage};
 use moli_core::{RendererViewportNavigation, network::ResourceRequestClient, runtime::Browser};
 use moli_fetch::{
     BrowserRequestMetadata, FetchCancelHandle, Request, RequestCredentialsMode, RequestMode,
@@ -15,10 +24,7 @@ const ICON_PIXELS: u32 = 32;
 const MAX_ICON_DIMENSION: u32 = 4096;
 const MAX_ICON_BYTES: usize = 2 * 1024 * 1024;
 
-pub async fn load(
-    browser: &Browser,
-    navigation: &RendererViewportNavigation,
-) -> Option<Arc<RenderImage>> {
+pub async fn load(browser: &Browser, navigation: &RendererViewportNavigation) -> Option<Icon> {
     // The browser fetches icons outside the Document loader. Keep this tab's
     // emulated preference local to its icon requests.
     let client = browser
@@ -69,11 +75,11 @@ async fn fetch_icon(
     Ok((bytes, final_url))
 }
 
-fn decode(bytes: &[u8], url: Url) -> Option<Arc<RenderImage>> {
+fn decode(bytes: &[u8], url: Url) -> Option<Icon> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
-    let mut image = match reader.format() {
+    let image = match reader.format() {
         Some(ImageFormat::WebP) => decode_webp_icon(bytes)?,
         Some(_) => {
             let mut limits = Limits::default();
@@ -89,10 +95,18 @@ fn decode(bytes: &[u8], url: Url) -> Option<Arc<RenderImage>> {
         }
         None => rasterize_svg(bytes, url)?,
     };
-    for pixel in image.pixels_mut() {
-        pixel.0.swap(0, 2);
+    #[cfg(target_env = "ohos")]
+    {
+        Some(image)
     }
-    Some(Arc::new(RenderImage::new([Frame::new(image)])))
+    #[cfg(not(target_env = "ohos"))]
+    {
+        let mut image = image;
+        for pixel in image.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        Some(Arc::new(RenderImage::new([Frame::new(image)])))
+    }
 }
 
 fn decode_webp_icon(bytes: &[u8]) -> Option<RgbaImage> {
@@ -133,7 +147,7 @@ fn rasterize_svg(bytes: &[u8], url: Url) -> Option<RgbaImage> {
     RgbaImage::from_raw(width, height, raster.rgba)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_env = "ohos")))]
 mod tests {
     use super::*;
 

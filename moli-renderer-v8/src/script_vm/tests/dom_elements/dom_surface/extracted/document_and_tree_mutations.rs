@@ -166,6 +166,17 @@ fn static_nodelist_length_preserves_brand_live_queries_and_author_overrides() {
   const detached = document.implementation.createHTMLDocument('');
   const snapshot = detached.querySelectorAll('body');
   check(getLength.call(snapshot) === 1 && snapshot.item(0) === detached.body, 'detached snapshot');
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  const child = frame.contentWindow;
+  const childLength = Object.getOwnPropertyDescriptor(child.NodeList.prototype, 'length').get;
+  const childNodes = child.document.querySelectorAll('html');
+  const childRoot = child.document.documentElement;
+  check(getLength.call(childNodes) === 1, 'borrowed parent getter');
+  check(childLength.call(document.querySelectorAll('iframe')) === 1, 'borrowed child getter');
+  Object.setPrototypeOf(childNodes, null);
+  check(NodeList.prototype.item.call(childNodes, 0) === childRoot, 'borrowed item across realms');
+  check(rejects(childRoot.children), 'child HTMLCollection');
+  frame.remove();
   const nodes = document.querySelectorAll('span');
   Object.defineProperty(NodeList.prototype, 'length', {get() { return 23; }, configurable: true});
   check(readLength(nodes) === 23000 && getLength.call(nodes) === 0, 'interface prototype override');

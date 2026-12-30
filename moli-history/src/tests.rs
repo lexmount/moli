@@ -58,12 +58,26 @@ fn replacement_preserves_forward_history_and_retained_old_entry() {
 fn scroll_restoration_is_inherited_then_restored_per_entry() {
     let mut history = WindowHistory::new(vec![entry("first")], 0);
     history.set_scroll_restoration(ScrollRestoration::Manual);
-    history.push(entry("second"));
+    let second = entry("second");
+    second.borrow_mut().document = history.current_entry().unwrap().borrow().document.clone();
+    history.push(second);
     assert_eq!(history.scroll_restoration(), ScrollRestoration::Manual);
     history.set_scroll_restoration(ScrollRestoration::Auto);
     history.set_current_index(0);
     assert_eq!(history.scroll_restoration(), ScrollRestoration::Manual);
     history.set_current_index(1);
+    assert_eq!(history.scroll_restoration(), ScrollRestoration::Auto);
+}
+
+#[test]
+fn cross_document_push_and_replace_start_with_automatic_scroll_restoration() {
+    let mut history = WindowHistory::new(vec![entry("first")], 0);
+    history.set_scroll_restoration(ScrollRestoration::Manual);
+    history.push(entry("second"));
+    assert_eq!(history.scroll_restoration(), ScrollRestoration::Auto);
+    history.set_current_index(0);
+    assert_eq!(history.scroll_restoration(), ScrollRestoration::Manual);
+    history.replace(entry("new"));
     assert_eq!(history.scroll_restoration(), ScrollRestoration::Auto);
 }
 

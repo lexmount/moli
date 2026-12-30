@@ -1,18 +1,12 @@
 pub use crate::callback::{
-    invoke_promise_callback, invoke_web_api_constructor, throw_illegal_invocation,
+    invoke_member_callback, invoke_promise_callback, invoke_web_api_constructor,
+    throw_illegal_invocation,
 };
 pub use moli_v8_util::{global_constructor_prototype, v8_string, v8str};
 
-/// Wrap a function item so generic callbacks can still refer to the enclosing
-/// type parameters. Both the item and its native V8 adapter are zero-sized.
-pub fn checked_callback<F>(
-    callback: F,
-) -> impl Copy
-+ for<'s, 'i> Fn(
-    &mut v8::PinScope<'s, 'i>,
-    v8::FunctionCallbackArguments<'s>,
-    v8::ReturnValue<'s>,
-)
+/// Give the generated closure the V8 callback lifetimes while keeping
+/// its zero-sized type for MapFnTo.
+pub fn member_adapter<F>(callback: F) -> F
 where
     F: Copy
         + for<'s, 'i> Fn(
@@ -21,9 +15,7 @@ where
             v8::ReturnValue<'s>,
         ),
 {
-    move |scope, args, rv| {
-        moli_v8_util::js::invoke_native(scope, |scope| callback(scope, args, rv));
-    }
+    callback
 }
 
 /// Complete description of one function installed by

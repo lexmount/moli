@@ -20,7 +20,7 @@ fn child_context_for_element(vm: &mut ScriptVm, element_id: &str) -> i64 {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn cross_origin_named_children_use_the_parent_origin_and_first_document_tree_match() {
+async fn cross_origin_named_children_respect_the_reader_and_first_document_tree_match() {
     const PARENT: &str = "parent.named-children.test";
     const OBSERVER: &str = "observer.named-children.test";
     const FOREIGN: &str = "foreign.named-children.test";
@@ -100,7 +100,13 @@ async fn cross_origin_named_children_use_the_parent_origin_and_first_document_tr
         ];
         JSON.stringify({
           foreign: namedAccess('foreign'),
-          observerOrigin: namedAccess('observerOrigin'),
+          self: namedAccess('observer'),
+          sibling: [
+            probe(() => parent.observerOrigin === parent[2]),
+            probe(() => parent.frames['observerOrigin'].document === parent[2].document),
+            probe(() => Object.getOwnPropertyDescriptor(parent, 'observerOrigin').value === parent[2]),
+            probe(() => 'observerOrigin' in parent)
+          ],
           duplicate: namedAccess('duplicate'),
           allowed: top.allowed === top[3],
           descriptor: Object.getOwnPropertyDescriptor(top, 'allowed').value === top[3],
@@ -111,7 +117,8 @@ async fn cross_origin_named_children_use_the_parent_origin_and_first_document_tr
         serde_json::from_str::<serde_json::Value>(&result).unwrap(),
         serde_json::json!({
             "foreign": ["SecurityError", "SecurityError", "SecurityError"],
-            "observerOrigin": ["SecurityError", "SecurityError", "SecurityError"],
+            "self": ["SecurityError", "SecurityError", "SecurityError"],
+            "sibling": [true, true, true, "SecurityError"],
             "duplicate": ["SecurityError", "SecurityError", "SecurityError"],
             "allowed": true,
             "descriptor": true,
@@ -119,10 +126,26 @@ async fn cross_origin_named_children_use_the_parent_origin_and_first_document_tr
         })
     );
     assert_eq!(
-        vm.eval("window.foreign === undefined && window.duplicate === undefined")
+        vm.eval("window.foreign === undefined && window.observerOrigin === undefined && window.duplicate === undefined")
             .unwrap(),
         "true"
     );
+
+    // A name set by the embedded document alone must stay private.
+    let sibling = child_context_for_element(&mut vm, "observer-origin-frame");
+    vm.eval_in_child_default_context(sibling, "window.name = 'renamed'")
+        .unwrap();
+    for name in ["observerOrigin", "renamed"] {
+        assert_eq!(
+            vm.eval_in_child_default_context(
+                observer,
+                &format!("JSON.stringify(namedAccess('{name}'))")
+            )
+            .unwrap(),
+            r#"["SecurityError","SecurityError","SecurityError"]"#,
+            "{name}"
+        );
+    }
 
     // The receiver may itself be a child Window. Its own child inherits that
     // Window's origin, which differs from the top-level caller's origin.

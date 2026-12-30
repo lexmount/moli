@@ -1,10 +1,12 @@
 mod address;
 mod address_target;
 mod browser;
+mod chrome;
 mod cli;
 mod devtools;
 mod download_page;
 mod downloads;
+mod edit_command;
 mod favicon;
 mod host;
 mod icons;
@@ -24,13 +26,7 @@ use tokio::sync::oneshot;
 
 use crate::{browser::BrowserWindow, cli::Cli, host::BrowserHost};
 
-#[cfg(windows)]
-#[global_allocator]
-static ALLOCATOR: moli_v8_init::allocator::Allocator = moli_v8_init::allocator::Allocator;
-
 fn main() -> anyhow::Result<()> {
-    // SAFETY: the app owns startup, before WebGL, GPUI or any engine worker.
-    let cache = unsafe { moli_v8_init::allocator::acquire_at_startup()? };
     moli_webgl::enable();
     let cli = Cli::parse();
     if moli_trace::cpu_profile_enabled() {
@@ -52,10 +48,7 @@ fn main() -> anyhow::Result<()> {
     let (host, host_events) = BrowserHost::start_with_debugging(
         cli.profile_dir,
         cli.max_fps,
-        Some(host::AppTasks {
-            quit_on_signal,
-            cache,
-        }),
+        Some(quit_on_signal),
         cli.remote_debugging_port,
         local_file_policy,
     )?;

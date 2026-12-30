@@ -52,5 +52,22 @@
     try { el.attributeStyleMap.set(property, make()); } catch(e) { error = e.name; }
     check(error === null && el.style.getPropertyValue(property) !== '', property + ':valid numeric longhand', {error, cssText: el.style.cssText});
   }
+  for (const owner of ['inline', 'rule']) {
+    const el = document.createElement('div');
+    const map = owner === 'inline' ? el.attributeStyleMap : sheet.cssRules[0].styleMap;
+    for (const input of [CSS.px(0), CSS.percent(0), new CSSMathSum(CSS.px(0), CSS.em(0)),
+      new CSSMathSum(CSS.percent(0), CSS.percent(0)), new CSSKeywordValue('baseline'), new CSSKeywordValue('inherit')]) {
+      let error = null, output = null;
+      try { map.set('vertical-align', input); output = map.get('vertical-align'); } catch(e) { error = e.name; }
+      check(error === null, owner + ':vertical-align:valid scalar accepted', {input: String(input), error});
+      check(output && output.constructor.name === input.constructor.name,
+        owner + ':vertical-align:scalar type preserved', {input: input.constructor.name, output: output && output.constructor.name});
+      const parsed = CSSStyleValue.parse('vertical-align', String(input));
+      const equivalentScalar = input instanceof CSSMathSum && parsed instanceof CSSUnitValue &&
+        input.to(parsed.unit).value === parsed.value;
+      check(parsed.constructor.name === input.constructor.name || equivalentScalar,
+        owner + ':vertical-align:parsed scalar type preserved', {input: String(input), parsed: String(parsed), type: parsed.constructor.name});
+    }
+  }
   return JSON.stringify(result);
 })()

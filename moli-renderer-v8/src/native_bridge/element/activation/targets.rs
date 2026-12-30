@@ -4,14 +4,14 @@ use crate::{
         LocationNavigationKind, dispatch_cross_document_navigation_navigate_event_for_window,
         dispatch_top_level_navigation_event_with_source_element,
         navigate_location_object_with_source_element, runtime_window_dispatch_scope,
-        sandbox_blocks_ancestor_or_top_navigation_from_source,
+        sandbox_blocks_ancestor_or_top_navigation_from_source, window_location_for_holder,
     },
     document_runtime::{DocumentPolicyContainer, DomHandle},
     native_bridge::context_host::{
         ChildBrowsingContextNavigationRequest, LocationNavigationSource,
     },
     runtime::RendererNavigationInitiator,
-    util::v8str,
+    util::{node_wrapper_from_handle, v8str},
 };
 use moli_page_types::NavigationHistoryMutation;
 
@@ -557,6 +557,19 @@ pub(super) fn navigate_hyperlink_source_browsing_context(
     match dispatch_scope {
         crate::native_bridge::OwnerDispatchScope::Top => false,
         crate::native_bridge::OwnerDispatchScope::Child(handle) => {
+            let source_element = node_wrapper_from_handle(scope, source_handle);
+            if let Ok(target) = url::Url::parse(resolved_url)
+                && navigate_child_to_current_url(
+                    scope,
+                    runtime_ptr,
+                    handle,
+                    &target,
+                    source_element,
+                )
+            {
+                return true;
+            }
+
             let runtime = unsafe { &mut *runtime_ptr };
             let queued =
                 runtime.navigate_child_browsing_context_to_url(scope, handle, resolved_url);
@@ -751,11 +764,10 @@ pub(in crate::native_bridge) fn navigate_hyperlink_target_browsing_context<'s>(
         } else {
             NavigationHistoryMutation::Push
         };
-        if url.fragment().is_some() && urls_refer_to_same_document(runtime.document_url(), &url) {
-            let Some(location) = target_window
-                .get(scope, v8str(scope, "location").into())
-                .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-            else {
+        if url.fragment().is_some()
+            && moli_url::equal_ignoring_fragment(runtime.document_url(), &url)
+        {
+            let Some(location) = window_location_for_holder(scope, target_window) else {
                 return false;
             };
             let kind = match history {
@@ -876,6 +888,74 @@ pub(in crate::native_bridge) fn navigate_named_iframe_target_from_document<'s>(
     )
 }
 
+/// Route fragment changes and exact repeats through the frame's Location.
+/// Repeating a URL without a fragment replaces the entry but loads a new document.
+fn navigate_child_to_current_url<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    frame: DomHandle,
+    target: &url::Url,
+    source_element: Option<v8::Local<'s, v8::Object>>,
+) -> bool {
+    let runtime = unsafe { &*runtime_ptr };
+    let Some(current) = runtime.child_browsing_context_current_url(frame) else {
+        return false;
+    };
+    let kind = if &current == target {
+        LocationNavigationKind::Replace
+    } else if target.fragment().is_some() && moli_url::equal_ignoring_fragment(&current, target) {
+        LocationNavigationKind::Assign
+    } else {
+        return false;
+    };
+    let Some(window) = runtime.existing_child_browsing_context_window_wrapper(scope, frame) else {
+        return false;
+    };
+    let Some(context) = window.get_creation_context(scope) else {
+        return false;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let Some(location) = window_location_for_holder(scope, window) else {
+        return false;
+    };
+    navigate_location_object_with_source_element(
+        scope,
+        location,
+        kind,
+        Some(target.to_string()),
+        source_element,
+    );
+    true
+}
+
+fn dispatch_iframe_navigate_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime: &PageScriptHost,
+    frame: DomHandle,
+    target: &url::Url,
+    source_element: Option<v8::Local<'s, v8::Object>>,
+) -> bool {
+    let same_origin = moli_url::same_origin(runtime.document_url(), target)
+        && runtime.child_browsing_context_is_same_origin_with_top(frame);
+    let same_document = runtime
+        .child_browsing_context_current_url(frame)
+        .is_some_and(|current| moli_url::equal_ignoring_fragment(&current, target));
+    if !same_origin && !same_document {
+        return true;
+    }
+    let Some(window) = runtime.existing_child_browsing_context_window_wrapper(scope, frame) else {
+        return true;
+    };
+    dispatch_cross_document_navigation_navigate_event_for_window(
+        scope,
+        window,
+        target.as_str(),
+        source_element,
+        false,
+        None,
+    )
+}
+
 pub(crate) fn navigate_iframe_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -884,30 +964,15 @@ pub(crate) fn navigate_iframe_target<'s>(
     source_document: Option<DomHandle>,
     source_element: Option<v8::Local<'s, v8::Object>>,
 ) -> bool {
+    let Ok(target) = url::Url::parse(resolved_url) else {
+        return false;
+    };
+    if navigate_child_to_current_url(scope, runtime_ptr, target_iframe, &target, source_element) {
+        return true;
+    }
+
     let runtime = unsafe { &mut *runtime_ptr };
-    let target_url = url::Url::parse(resolved_url).ok();
-    let target_is_same_origin_with_top = target_url
-        .as_ref()
-        .is_some_and(|url| moli_url::same_origin(runtime.document_url(), url));
-    let target_is_same_document_with_child = target_url.as_ref().is_some_and(|url| {
-        runtime
-            .child_browsing_context_current_url(target_iframe)
-            .is_some_and(|current| urls_refer_to_same_document(&current, url))
-    });
-    if ((target_is_same_origin_with_top
-        && runtime.child_browsing_context_is_same_origin_with_top(target_iframe))
-        || target_is_same_document_with_child)
-        && let Some(window) =
-            runtime.existing_child_browsing_context_window_wrapper(scope, target_iframe)
-        && !dispatch_cross_document_navigation_navigate_event_for_window(
-            scope,
-            window,
-            resolved_url,
-            source_element,
-            false,
-            None,
-        )
-    {
+    if !dispatch_iframe_navigate_event(scope, runtime, target_iframe, &target, source_element) {
         return true;
     }
     let queued = runtime.navigate_child_browsing_context_to_url(scope, target_iframe, resolved_url);
@@ -933,24 +998,7 @@ pub(in crate::native_bridge) fn queue_deferred_named_iframe_target_navigation_fr
     )?;
     let runtime = unsafe { &mut *runtime_ptr };
     let target_url = url::Url::parse(resolved_url).ok()?;
-    let target_is_same_origin_with_top = moli_url::same_origin(runtime.document_url(), &target_url);
-    let target_is_same_document_with_child = runtime
-        .child_browsing_context_current_url(target_iframe)
-        .is_some_and(|current| urls_refer_to_same_document(&current, &target_url));
-    if ((target_is_same_origin_with_top
-        && runtime.child_browsing_context_is_same_origin_with_top(target_iframe))
-        || target_is_same_document_with_child)
-        && let Some(window) =
-            runtime.existing_child_browsing_context_window_wrapper(scope, target_iframe)
-        && !dispatch_cross_document_navigation_navigate_event_for_window(
-            scope,
-            window,
-            resolved_url,
-            None,
-            false,
-            None,
-        )
-    {
+    if !dispatch_iframe_navigate_event(scope, runtime, target_iframe, &target_url, None) {
         return Some(target_iframe);
     }
     let queued = if target_url.scheme() == "file" {
@@ -976,14 +1024,6 @@ pub(in crate::native_bridge) fn queue_deferred_named_iframe_target_navigation_fr
         runtime.set_pending_child_navigation_download_source(target_iframe, document);
     }
     queued.then_some(target_iframe)
-}
-
-fn urls_refer_to_same_document(current: &url::Url, target: &url::Url) -> bool {
-    let mut current = current.clone();
-    current.set_fragment(None);
-    let mut target = target.clone();
-    target.set_fragment(None);
-    current == target
 }
 
 pub(in crate::native_bridge) fn queue_deferred_named_iframe_target_request(

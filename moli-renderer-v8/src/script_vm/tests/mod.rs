@@ -2440,6 +2440,7 @@ mod svg_text_position_native_receivers;
 mod observer_receivers;
 mod offline_audio_context_interfaces;
 mod offline_audio_float;
+mod performance_receivers;
 mod periodic_wave_interfaces;
 mod post_parse;
 
@@ -2474,11 +2475,13 @@ mod location_own_native_receivers;
 mod svg_filter_interfaces;
 mod svg_geometry_methods;
 mod svg_geometry_receivers;
+mod svg_geometry_units;
 mod svg_length_validation;
 
 mod svg_image_aspect_ratio_receivers;
 
 mod svg_number_validation;
+mod svg_redraw_methods;
 mod svg_root_factory_receivers;
 mod svg_switch_mpath_interfaces;
 mod svg_value_factories;
@@ -2496,6 +2499,7 @@ mod idb_database_native_receivers;
 
 mod internal_state_visibility;
 mod video_color_space;
+mod video_playback_quality;
 mod wave_shaper_interfaces;
 mod web_lock_interface_exposure_interfaces;
 mod webgl_interfaces;
@@ -2585,6 +2589,7 @@ mod native_request_url_provenance;
 mod window_promise_method_receivers;
 mod window_sync_method_receivers;
 
+mod rectangle_receivers;
 mod svg_legacy_rectangle_contracts;
 
 mod indexed_db_prototype_handlers;

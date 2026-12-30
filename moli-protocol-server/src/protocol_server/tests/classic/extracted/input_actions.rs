@@ -957,6 +957,69 @@ async fn webdriver_classic_send_keys_focuses_without_pointer_events() {
 }
 
 #[tokio::test]
+async fn webdriver_classic_send_keys_preserves_the_selection_in_a_nested_editor() {
+    let app = build_router(test_state());
+    let session = classic_request_json(app.clone(), Method::POST, "/session").await;
+    let session_id = session["value"]["sessionId"].as_str().expect("session id");
+    let page = classic_data_url(
+        r#"<!doctype html>
+        <div id="outer" contenteditable><div contenteditable="false"><div id="inner" contenteditable="plaintext-only"><p>abc</p></div><input></div></div>
+        <script>
+          document.getElementById('inner').focus();
+          const text = document.querySelector('p').firstChild;
+          getSelection().setBaseAndExtent(text, 1, text, 2);
+          window.events = [];
+          document.addEventListener('beforeinput', e => events.push([e.target.id, e.inputType]));
+        </script>"#,
+    );
+    let response = classic_request_json_with_body(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/url"),
+        json!({ "url": page }),
+    )
+    .await;
+    assert_eq!(response, json!({ "value": null }));
+    let outer = classic_find_css_element_id(app.clone(), session_id, "#outer").await;
+    let send = format!("/session/{session_id}/element/{outer}/value");
+    let execute = format!("/session/{session_id}/execute/sync");
+    let response =
+        classic_request_json_with_body(app.clone(), Method::POST, &send, json!({ "text": "z" }))
+            .await;
+    assert_eq!(response, json!({ "value": null }));
+    let observed = classic_request_json_with_body(
+        app.clone(), Method::POST, &execute,
+        json!({"script": "return [document.activeElement.id, document.querySelector('p').innerHTML, window.events];", "args": []}),
+    ).await;
+    assert_eq!(
+        observed["value"],
+        json!(["inner", "azc", [["inner", "insertText"]]])
+    );
+
+    // A focused form control inside the same subtree must not capture the keys.
+    classic_request_json_with_body(
+        app.clone(),
+        Method::POST,
+        &execute,
+        json!({"script": "document.querySelector('input').focus();", "args": []}),
+    )
+    .await;
+    let response =
+        classic_request_json_with_body(app.clone(), Method::POST, &send, json!({ "text": "x" }))
+            .await;
+    assert_eq!(response, json!({ "value": null }));
+    let observed = classic_request_json_with_body(
+        app.clone(), Method::POST, &execute,
+        json!({"script": "return [document.activeElement.id, document.querySelector('input').value, window.events.at(-1)];", "args": []}),
+    ).await;
+    assert_eq!(
+        observed["value"],
+        json!(["outer", "", ["outer", "insertText"]])
+    );
+    classic_request_json(app, Method::DELETE, &format!("/session/{session_id}")).await;
+}
+
+#[tokio::test]
 async fn webdriver_classic_send_keys_targets_the_focused_editable_descendant() {
     let app = build_router(test_state());
     let session = classic_request_json(app.clone(), Method::POST, "/session").await;

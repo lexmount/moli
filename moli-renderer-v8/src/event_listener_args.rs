@@ -9,6 +9,11 @@ pub(crate) struct EventType(DomStringValue);
 
 impl EventType {
     pub(crate) fn from_v8(scope: &v8::PinScope<'_, '_>, value: v8::Local<'_, v8::String>) -> Self {
+        // Latin-1 has no unpaired surrogates. Copy it straight to the UTF-8
+        // view without allocating a temporary UTF-16 buffer for each listener.
+        if value.is_onebyte() {
+            return Self(value.to_rust_string_lossy(scope).into());
+        }
         let mut units = vec![0; value.length()];
         value.write_v2(scope, 0, &mut units, v8::WriteFlags::empty());
         Self(DomStringValue::from_utf16(&units))
@@ -24,8 +29,8 @@ impl<'s> webidl::WebIdlConverter<'s> for EventType {
         context: webidl::Context,
         options: &Self::Options,
     ) -> Result<Self, webidl::WebIdlError> {
-        webidl::DomString16::convert(scope, value, context, options)
-            .map(|value| Self(DomStringValue::from_utf16(&value.0)))
+        let text = v8::Local::<v8::String>::convert(scope, value, context, options)?;
+        Ok(Self::from_v8(scope, text))
     }
 }
 

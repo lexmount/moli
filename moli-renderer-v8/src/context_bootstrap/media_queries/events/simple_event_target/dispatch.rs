@@ -429,6 +429,6 @@ fn apply_handler_return_value<'s>(
     }) && state.boolean(scope, "cancelable")
         && !state.flags(scope).passive()
     {
-        set_event_default_prevented(scope, state.event);
+        set_event_default_prevented(scope, state);
     }
 }

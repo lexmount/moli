@@ -120,7 +120,7 @@ pub(crate) fn initialize_xml_http_request_instance(
     xhr: v8::Local<'_, v8::Object>,
     execution_context: Option<&crate::native_bridge::WindowExecutionContextBinding>,
 ) {
-    let xhr = local_object_in_scope(scope, xhr);
+    let xhr = v8::Local::new(scope, xhr);
     crate::context_bootstrap::initialize_simple_event_target(scope, xhr);
     let state = XmlHttpRequestStateDeclaration::default()
         .bind(scope)
@@ -252,7 +252,6 @@ pub(crate) fn xhr_execution_context_binding(
     if !host.window_execution_context_owner_is_current(owner, dispatch_scope) {
         return None;
     }
-    let xhr = local_object_in_scope(scope, xhr);
     let context = xhr.get_creation_context(scope)?;
     let context_global = v8::Global::new(scope, context);
     let realm_token = {
@@ -276,7 +275,6 @@ pub(crate) fn xhr_state_value<'s>(
     xhr: v8::Local<'_, v8::Object>,
     key: &str,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    let xhr = local_object_in_scope(scope, xhr);
     let state = xhr_state_object(scope, xhr)?;
     get_private_value(scope, state, key)
 }
@@ -313,7 +311,6 @@ pub(crate) fn set_xhr_state_string(
     key: &str,
     value: &str,
 ) {
-    let xhr = local_object_in_scope(scope, xhr);
     let Some(state) = xhr_state_object(scope, xhr) else {
         return;
     };
@@ -328,7 +325,6 @@ pub(crate) fn set_xhr_state_number(
     key: &str,
     value: f64,
 ) {
-    let xhr = local_object_in_scope(scope, xhr);
     let Some(state) = xhr_state_object(scope, xhr) else {
         return;
     };
@@ -342,7 +338,6 @@ pub(crate) fn set_xhr_state_bool(
     key: &str,
     value: bool,
 ) {
-    let xhr = local_object_in_scope(scope, xhr);
     let Some(state) = xhr_state_object(scope, xhr) else {
         return;
     };
@@ -356,8 +351,6 @@ pub(crate) fn set_xhr_state_value(
     key: &str,
     value: v8::Local<'_, v8::Value>,
 ) {
-    let xhr = local_object_in_scope(scope, xhr);
-    let value = local_value_in_scope(scope, value);
     let Some(state) = xhr_state_object(scope, xhr) else {
         return;
     };
@@ -377,31 +370,14 @@ pub(crate) fn xhr_upload_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     xhr: v8::Local<'_, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let xhr = local_object_in_scope(scope, xhr);
     xhr.get_internal_field(scope, XHR_UPLOAD_FIELD_INDEX)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
 }
 
 fn xhr_state_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    xhr: v8::Local<'s, v8::Object>,
+    xhr: v8::Local<'_, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     xhr.get_internal_field(scope, XHR_STATE_FIELD_INDEX)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-}
-
-fn local_object_in_scope<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'_, v8::Object>,
-) -> v8::Local<'s, v8::Object> {
-    let global = v8::Global::new(scope, object);
-    v8::Local::new(scope, global)
-}
-
-fn local_value_in_scope<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: v8::Local<'_, v8::Value>,
-) -> v8::Local<'s, v8::Value> {
-    let global = v8::Global::new(scope, value);
-    v8::Local::new(scope, global)
 }

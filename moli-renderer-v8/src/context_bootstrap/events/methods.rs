@@ -1,11 +1,8 @@
 use super::*;
 use moli_webapi::events::state::EventState;
 
-pub(crate) fn set_event_default_prevented(
-    scope: &mut v8::PinScope<'_, '_>,
-    event: v8::Local<'_, v8::Object>,
-) {
-    let event = super::base::event_backing(scope, event);
+pub(crate) fn set_event_default_prevented(scope: &mut v8::PinScope<'_, '_>, state: EventState<'_>) {
+    let event = state.backing();
     let key = v8str(scope, "defaultPrevented");
     let value = v8::Boolean::new(scope, true).into();
     let _ = event.define_own_property(scope, key.into(), value, Default::default());
@@ -19,7 +16,7 @@ pub(in crate::context_bootstrap) fn event_prevent_default_callback<'s>(
 ) {
     let state = EventState::new(scope, instance.target());
     if state.boolean(scope, "cancelable") && !state.flags(scope).passive() {
-        set_event_default_prevented(scope, state.event);
+        set_event_default_prevented(scope, state);
     }
 }
 
@@ -55,7 +52,7 @@ pub(in crate::context_bootstrap) fn event_return_value_setter_function<'s>(
     {
         return;
     }
-    set_event_default_prevented(scope, state.event);
+    set_event_default_prevented(scope, state);
 }
 
 pub(in crate::context_bootstrap) fn event_cancel_bubble_getter_function<'s>(

@@ -338,6 +338,18 @@ pub fn element_send_keys_prepare_target_command(
             if (!doc.hasFocus() && documentTarget) {
                 doc.defaultView.focus();
             }
+            // Focusing an outer editor would discard the live selection in a
+            // nested editing host separated by a non-editable ancestor.
+            const isEditingHost = element =>
+                element?.isContentEditable && !element.parentElement?.isContentEditable;
+            if (!wasFocused && doc.hasFocus() && isEditingHost(this) &&
+                isEditingHost(activeElement) && this.contains(activeElement) && !this.matches(':disabled')) {
+                const selection = doc.getSelection();
+                if (selection && activeElement.contains(selection.anchorNode) &&
+                    activeElement.contains(selection.focusNode)) {
+                    return 'dispatch-keys';
+                }
+            }
             if (!wasFocused || !doc.hasFocus()) {
                 if (typeof this.focus === 'function') {
                     this.focus({ preventScroll: true });

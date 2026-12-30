@@ -1,8 +1,8 @@
 use crate::interfaces as web_api_interfaces;
 use crate::webgl_values as interfaces;
 use moli_v8_util::{
-    callback_data_index_value, callback_data_item, get_private_value, set_private_value,
-    throw_type_error, v8_string, v8str,
+    CachedPrivateSlot, callback_data_index_value, callback_data_item, get_private_value,
+    set_private_value, throw_type_error, v8_string, v8str,
 };
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, WebApiValue};
 use moli_webidl as webidl;
@@ -976,22 +976,26 @@ pub fn webgl_get_attrib_location_callback(
     rv.set(v8::Integer::new(scope, 0).into());
 }
 
+struct WebGlError;
+impl CachedPrivateSlot for WebGlError {
+    const NAME: &'static str = WEBGL_ERROR_SLOT;
+}
+
 pub fn webgl_get_error_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(error) = get_private_value(scope, args.this(), WEBGL_ERROR_SLOT) else {
+    let context = args.this();
+    if let Some(key) = WebGlError::key(scope)
+        && let Some(error) = context.get_private(scope, key)
+        && !error.is_undefined()
+    {
+        rv.set(error);
+        let _ = context.set_private(scope, key, v8::Integer::new(scope, 0).into());
+    } else {
         throw_type_error(scope, "Illegal invocation");
-        return;
-    };
-    rv.set(error);
-    set_private_value(
-        scope,
-        args.this(),
-        WEBGL_ERROR_SLOT,
-        v8::Integer::new(scope, 0).into(),
-    );
+    }
 }
 
 fn set_webgl_error<'s>(
@@ -999,14 +1003,14 @@ fn set_webgl_error<'s>(
     context: v8::Local<'s, v8::Object>,
     error: u32,
 ) {
-    if get_private_value(scope, context, WEBGL_ERROR_SLOT)
-        .and_then(|value| value.uint32_value(scope))
-        == Some(0)
+    if let Some(key) = WebGlError::key(scope)
+        && let Some(value) = context.get_private(scope, key)
+        && !value.is_undefined()
+        && value.uint32_value(scope) == Some(0)
     {
-        set_private_value(
+        let _ = context.set_private(
             scope,
-            context,
-            WEBGL_ERROR_SLOT,
+            key,
             v8::Integer::new_from_unsigned(scope, error).into(),
         );
     }
@@ -1319,11 +1323,11 @@ impl Default for WebGlContextAttributes {
 }
 
 pub fn webgl_is_context_lost_callback(
-    scope: &mut v8::PinScope<'_, '_>,
+    _scope: &mut v8::PinScope<'_, '_>,
     _args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set(v8::Boolean::new(scope, false).into());
+    rv.set_bool(false);
 }
 
 pub fn webgl_get_shader_precision_format_callback(

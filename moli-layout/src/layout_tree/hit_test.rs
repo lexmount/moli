@@ -425,10 +425,7 @@ where
         point: LayoutPoint,
         value: &str,
     ) -> Option<LayoutTextControlCaret> {
-        let control = self
-            .boxes
-            .iter()
-            .find(|layout_box| layout_box.principal_source == Some(source))?;
+        let control = self.local_principal_box_for_source(source)?;
         let (_, owner, line_index, line_start, local_point) = self
             .boxes
             .iter()
