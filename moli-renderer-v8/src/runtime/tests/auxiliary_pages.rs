@@ -758,6 +758,10 @@ async fn abandoning_auxiliary_adoption_retires_only_the_reserved_page() {
     let activations = popup_activations_for_page(&publications, &page);
     assert_eq!(activations.len(), 1);
     let pending = activations[0].pending_auxiliary_page().unwrap();
+    let description = format!("{pending:?}");
+    assert!(description.contains(&format!("{:?}", pending.page_reservation())));
+    assert!(description.contains(&format!("popup_id: {}", pending.popup_id())));
+    assert!(!description.contains("JsRuntimeInner"));
     let retained = pending.clone();
     drop(activations);
     drop(publications);

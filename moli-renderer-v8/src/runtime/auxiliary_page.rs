@@ -3,12 +3,11 @@ use super::*;
 /// The renderer has already created this exact initial Page synchronously.
 /// Protocol adoption consumes its reservation without constructing a second
 /// Document or transferring any V8 handle between threads.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct RendererPendingAuxiliaryPage {
     inner: Arc<PendingAuxiliaryPageReservation>,
 }
 
-#[derive(Debug)]
 struct PendingAuxiliaryPageReservation {
     reservation: RendererPageReservationToken,
     popup_id: u64,
@@ -21,6 +20,16 @@ impl Drop for PendingAuxiliaryPageReservation {
         // Cancellation is owner-local and idempotent after adoption. No V8
         // handles or PageVm destructors run on the protocol thread.
         self.runtime.cancel_pending_auxiliary_page(self.reservation);
+    }
+}
+
+impl std::fmt::Debug for RendererPendingAuxiliaryPage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Report the same identity as PartialEq without walking the runtime or its output journal.
+        f.debug_struct("RendererPendingAuxiliaryPage")
+            .field("reservation", &self.page_reservation())
+            .field("popup_id", &self.popup_id())
+            .finish_non_exhaustive()
     }
 }
 
