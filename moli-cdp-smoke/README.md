@@ -1251,13 +1251,17 @@ MOLI_INSPECTOR_ROUTING_SCENARIOS=raw_cdp_dedicated_worker_active_javascript_inte
 ```
 
 The capture scenarios issue screenshot, MHTML, and DOM snapshot requests
-while a load handler is running a loop. The interrupt case waits 11 seconds
-to detect a server that cuts off slow captures at 10 seconds. It then
-interrupts the script and checks the replies against their original IDs.
-The close case checks that the browser connection survives target teardown.
-The session may detach without replying to pending captures. Any reply
-observed through 200 ms after the browser probe must report target closure
-on the original session, at most once per request ID.
+while JavaScript blocks the renderer. The interrupt case runs
+`Runtime.evaluate` with a 30-second timeout on another session. A load handler's
+8-second watchdog would end the wait early. All three requests must stay pending
+for 11 seconds to catch a server imposing a 10-second capture deadline.
+The client then interrupts the evaluation and verifies the termination
+and capture replies by session and command ID.
+
+The close case blocks a load handler and checks that the browser connection
+survives target teardown. The session may detach without replying to
+pending captures. Any reply observed through 200 ms after the browser probe
+must report target closure on the original session, at most once per request ID.
 
 The Chromium 147 IO catalog exercised by the complete group is:
 

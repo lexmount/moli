@@ -411,21 +411,33 @@ async def _capture_after_client_timeout(
 ) -> None:
     await _reset_witness(fixture)
     session = page.primary_session_id
-    script = """addEventListener('load', () => {
+    script = """{
         const xhr = new XMLHttpRequest();
         xhr.open('GET', '/inspector-routing-witness/entered', false);
         xhr.send();
         for (;;) {}
-    });"""
-    install = await client.send(
-        "Page.addScriptToEvaluateOnNewDocument", {"source": script}, session_id=session
-    )
-    await client.recv_until_id(install, timeout=5)
+    }"""
+    evaluation = None
     try:
-        nav = await client.send(
-            "Page.navigate", {"url": f"{fixture}/plain?blocked-load"}, session_id=session
-        )
-        await client.recv_until_id(nav, timeout=5)
+        if close_target:
+            install = await client.send(
+                "Page.addScriptToEvaluateOnNewDocument",
+                {"source": f"addEventListener('load', () => {script});"},
+                session_id=session,
+            )
+            await client.recv_until_id(install, timeout=5)
+            nav = await client.send(
+                "Page.navigate", {"url": f"{fixture}/plain?blocked-load"}, session_id=session
+            )
+            await client.recv_until_id(nav, timeout=5)
+        else:
+            # A load handler has an 8s lifecycle budget. Block from a second
+            # session so the capture session can exercise the full 11s wait.
+            evaluation = await client.send(
+                "Runtime.evaluate",
+                {"expression": script, "timeout": 30_000},
+                session_id=page.attached_session_id,
+            )
         await _wait_for_witness(fixture, expected_count=1)
         captures = {
             await client.send(method, params, session_id=session): (method, field)
@@ -439,10 +451,12 @@ async def _capture_after_client_timeout(
         # screenshot deadline. Closing only needs captures to be in flight.
         budget = 0.2 if close_target else 11.0
         for message in await _recv_for(client, budget):
+            if evaluation is not None and message.get("id") == evaluation:
+                raise SmokeError(f"Blocking evaluation ended before interrupt: {message}")
             if message.get("id") in captures:
                 method, _ = captures[message["id"]]
                 outcome = message.get("error", "success")
-                raise SmokeError(f"{method} replied during blocked load: {outcome}")
+                raise SmokeError(f"{method} replied while the renderer was blocked: {outcome}")
 
         if close_target:
             action = "Target.closeTarget"
@@ -482,7 +496,17 @@ async def _capture_after_client_timeout(
         else:
             action = "Runtime.terminateExecution"
             interrupt = await client.send(action, session_id=session)
-            replies, _ = await _recv_responses(client, {*captures, interrupt}, timeout=5)
+            assert evaluation is not None
+            replies, _ = await _recv_responses(
+                client, {*captures, interrupt, evaluation}, timeout=5
+            )
+            stopped = replies[evaluation]
+            assert_equal(stopped.get("sessionId"), page.attached_session_id, "evaluation session")
+            assert_equal(
+                stopped.get("error"),
+                {"code": -32000, "message": "Execution was terminated"},
+                "interrupted evaluation",
+            )
             assert_equal(replies[interrupt].get("result"), {}, action)
             for request_id, (method, field) in captures.items():
                 reply = replies[request_id]
@@ -501,7 +525,11 @@ async def _capture_after_client_timeout(
         results,
         "raw_cdp_capture_timeout_close" if close_target else "raw_cdp_capture_timeout_interrupt",
         contract=f"Captures stay pending through the client deadline and {action} remains usable.",
-        source="Chromium CDP with a non-yielding load handler",
+        source=(
+            "Chromium CDP with a non-yielding load handler"
+            if close_target
+            else "Chromium CDP with a pending Runtime.evaluate on another session"
+        ),
         commands=[method for method, _ in captures.values()] + [action],
         observed={"clientTimeoutSeconds": budget},
     )
