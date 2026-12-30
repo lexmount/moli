@@ -272,21 +272,6 @@ fn install_context<'s, const VERSION: u8>(
         fun.set_class_name(key);
         proto.set(key.into(), fun.into());
     }
-    for name in [
-        "drawingBufferWidth",
-        "drawingBufferHeight",
-        "drawingBufferColorSpace",
-        "unpackColorSpace",
-    ] {
-        let key = v8str(scope, name);
-        let accessor =
-            || member(v8::FunctionTemplate::builder(attribute::<VERSION>)).data(key.into());
-        let get = accessor().build(scope);
-        let set = name
-            .ends_with("ColorSpace")
-            .then(|| accessor().length(1).build(scope));
-        proto.set_accessor_property(key.into(), Some(get), set, v8::PropertyAttribute::NONE);
-    }
     for &(name, val) in moli_webgl::WEBGL
         .iter()
         .chain(moli_webgl::WEBGL2.iter().filter(|_| VERSION == 2))
@@ -305,32 +290,13 @@ fn install_context<'s, const VERSION: u8>(
     }
 }
 
-fn attribute<'s, const VERSION: u8>(
+pub(super) fn drawing_buffer_dimensions<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s>,
-) {
-    let Some(state) = state(scope, args.this()).filter(|s| s.cfg.get().version == VERSION) else {
-        return throw_type_error(scope, "Illegal invocation");
-    };
-    let key = args.data().to_rust_string_lossy(scope);
+    ctx: v8::Local<'s, v8::Object>,
+) -> Option<(u32, u32)> {
+    let state = state(scope, ctx)?;
     let cfg = state.cfg.get();
-    // EGL backs an empty canvas with a one-pixel pbuffer.
-    let extent = |n: u32| {
-        if state.client.borrow().lost() {
-            0
-        } else {
-            n.max(1)
-        }
-    };
-    match key.as_str() {
-        "drawingBufferWidth" => rv.set_uint32(extent(cfg.width)),
-        "drawingBufferHeight" => rv.set_uint32(extent(cfg.height)),
-        _ if args.length() == 0 => rv.set(v8str(scope, "srgb").into()),
-        _ => {
-            let _ = args.get(0).to_string(scope);
-        }
-    }
+    (!state.client.borrow().lost()).then_some((cfg.width, cfg.height))
 }
 
 fn queue_canvas_task<'s>(

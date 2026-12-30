@@ -74,6 +74,12 @@ receiver's own WebGL version. For example, `webgl2BindWorker` runs in a
 dedicated worker. The runner skips unavailable WebGL versions in Chromium.
 Explicitly selecting an unsupported case reports an error.
 
+The WebGL 2 color probes measure `drawingBufferColorSpace` on builds with
+and without the WebGL 1 binding. `webgl2ColorDefault` reads the initial
+`srgb` value, `webgl2ColorRead` reads a previously assigned `display-p3`,
+and `webgl2ColorWrite` alternates between the two. Append `Worker` to
+each name to run the same probe in a dedicated worker.
+
 `canvasAlpha` reads
 `globalAlpha` from an offscreen 2D context. `eventDispatch` dispatches one
 reusable event on a target with no listeners. `paramsIteration` creates a

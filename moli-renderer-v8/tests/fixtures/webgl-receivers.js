@@ -29,6 +29,31 @@
       try { proto.scissor.call(receiver, input, 0, 1, 1); return 'accepted'; }
       catch (e) { if (!(e instanceof TypeError) || conversions) return 'conversion'; }
     }
+
+    for (const name of ['drawingBufferColorSpace', 'unpackColorSpace']) {
+      const sibling = name === 'drawingBufferColorSpace' ? 'unpackColorSpace' : 'drawingBufferColorSpace';
+      const {get, set} = Object.getOwnPropertyDescriptor(proto, name);
+      if (get.length !== 0 || set.length !== 1 || context[name] !== 'srgb')
+        return name + ' default';
+      let calls = 0;
+      const p3 = { [Symbol.toPrimitive](hint) { ++calls; return hint === 'string' ? 'display-p3' : ''; } };
+      if (set.call(context, p3) !== undefined || calls !== 1) return name + ' conversion';
+      context[name] = 'unknown';
+      context[name] = 'SRGB';
+      if (get.call(context, input) !== 'display-p3' || conversions ||
+          other[name] !== 'srgb' || context[sibling] !== 'srgb')
+        return name + ' state';
+      const marker = { toString() { throw marker; } };
+      try { context[name] = marker; return name + ' swallowed exception'; }
+      catch (e) { if (e !== marker) return name + ' replaced exception'; }
+      for (const value of [Symbol(), 'rec2020', 'srgb-linear']) {
+        try { context[name] = value; return name + ' accepted ' + String(value); }
+        catch (e) { if (!(e instanceof TypeError)) return name + ' wrong exception'; }
+      }
+      if (context[name] !== 'display-p3') return name + ' overwritten';
+      context[name] = 'srgb';
+      if (context[name] !== 'srgb') return name + ' reset';
+    }
   }
 
   // The original functions still work on their own receivers after detaching both prototypes.
