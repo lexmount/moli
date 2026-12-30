@@ -1,7 +1,7 @@
-# Use the bundled LLD for cross-crate optimization in Linux x64 packages.
-# Limit imported bodies so small helpers inline without copying larger ones.
+# Limit ThinLTO imports while keeping the small V8 callback and handle
+# helpers inlineable. Recheck these calls when upgrading V8 or LLVM.
 [target.x86_64-unknown-linux-gnu]
-rustflags = ["-Clinker-plugin-lto", "-C", "link-arg=-Wl,-mllvm,-import-instr-limit=28"]
+rustflags = ["-C", "link-arg=-Wl,-mllvm,-import-instr-limit=28"]
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu", any(target_arch = "x86_64", target_arch = "aarch64")))']
 rustflags = ["-C", "force-unwind-tables=no"]
