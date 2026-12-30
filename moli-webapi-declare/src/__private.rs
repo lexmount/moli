@@ -1,6 +1,6 @@
 pub use crate::brand::{
-    plain_instance, prototype_signature, receiver_signature, shared_prototype_signature,
-    signed_instance, signed_shared_instance,
+    plain_instance, prototype_signature, shared_prototype_signature, signed_instance,
+    signed_shared_instance,
 };
 pub use crate::callback::{
     invoke_member_callback, invoke_promise_callback, invoke_web_api_constructor,
@@ -155,7 +155,7 @@ pub fn build_object_function<'s>(
     signed: Option<(crate::WebApiInterfaceDescriptor, v8::FunctionCallback)>,
 ) -> Option<v8::Local<'s, v8::Function>> {
     let signed = signed.and_then(|(interface, adapter)| {
-        let owner = crate::brand::signature_owner(scope, interface, true)?;
+        let owner = crate::brand::signature_owner(scope, interface)?;
         Some(InstalledCallback {
             callback: adapter,
             signature: Some(v8::Signature::new(scope, owner)),

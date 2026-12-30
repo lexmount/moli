@@ -260,11 +260,6 @@
 //! receivers also require the ordinary field ownership check to preserve their concrete identity.
 //! Ambiguous templates and isolate-local numbering disable signatures.
 //!
-//! For a getter that only needs the checked target, `signature_getter = read`
-//! passes a `v8::Local<v8::Object>` after the scope. Its declaration can also
-//! explicitly opt in with `initialize_registered_prototype(scope, owner)`
-//! after registering the constructor under the same conditions.
-//!
 //! Custom native predicates have signature
 //! `fn(&mut v8::PinScope, v8::Local<v8::Object>) -> bool`. Use them for checks
 //! that require a different native brand or additional native resource state.
@@ -389,10 +384,11 @@ macro_rules! web_api_constructor {
 
 pub use brand::{
     WebApiInstance, WebApiObjectTemplate, WebApiType, enable_web_api_signatures,
-    implements_interface, initialize_web_api_object, register_plain_receiver,
-    register_shared_receiver, register_web_api_constructor, register_web_api_interfaces,
-    register_web_api_proxy, register_web_api_type_field, web_api_object, web_api_object_target,
-    web_api_object_template, web_api_object_type, web_api_object_with_prototype,
+    has_shared_receiver_parent, implements_interface, initialize_web_api_object,
+    register_plain_receiver, register_shared_receiver, register_web_api_constructor,
+    register_web_api_interfaces, register_web_api_proxy, register_web_api_type_field,
+    web_api_object, web_api_object_target, web_api_object_template, web_api_object_type,
+    web_api_object_with_prototype,
 };
 
 pub use cross_origin::{

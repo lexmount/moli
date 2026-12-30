@@ -120,6 +120,24 @@ async def discover(engine, groups):
     return cases, one_shot, workers
 
 
+async def unsupported_webgl_cases(chromium, cases):
+    probes = [name for name in cases if name.startswith("webgl")]
+    if not probes:
+        return set()
+    # Chromium rejects borrowing methods across the two WebGL versions.
+    borrowed = {"webglBorrow", "webgl2Borrow", "webgl2Param"}
+    async with page(chromium, True) as (_, evaluate):
+        available = await evaluate(
+            "['webgl', 'webgl2'].filter(kind => new OffscreenCanvas(4, 4).getContext(kind))"
+        )
+    return {
+        name
+        for name in probes
+        if name.removesuffix("Worker") in borrowed
+        or ("webgl2" if name.startswith("webgl2") else "webgl") not in available
+    }
+
+
 async def sample(engine, group, name, args, label, trial, worker):
     async with page(*engine) as (command, evaluate):
         version = (await command("Browser.getVersion"))["product"]
@@ -259,6 +277,13 @@ async def main():
         parser.error("each case can appear only once")
     if unknown := set(cases).difference(catalog):
         parser.error(f"unknown cases {sorted(unknown)}")
+    if args.chromium and (
+        unsupported := await unsupported_webgl_cases(args.chromium, cases)
+    ):
+        if args.cases:
+            parser.error(f"unsupported WebGL cases for Chromium {sorted(unsupported)}")
+        print("Skipping WebGL cases unsupported by Chromium", sorted(unsupported))
+        cases = [name for name in cases if name not in unsupported]
     if args.profile:
         unsupported = one_shot | workers
         if args.cases and unsupported.intersection(cases):

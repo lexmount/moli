@@ -49,7 +49,7 @@ use anyhow::Result;
 use moli_fetch::{NetworkFetchResult, Request};
 use moli_storage_key::{MoliStorageKey, StoragePartitionRelation, site_for_url};
 use moli_url::origin_ascii_serialization;
-use moli_webapi::events::fallback::{PlainEventDeclaration, PlainPopStateEventDeclaration};
+use moli_webapi::events::fallback::{PlainPopStateEventDeclaration, new_plain_event};
 use moli_webapi_declare::{ObjectLiteralDeclaration, WebApiObject};
 use std::collections::{HashMap, HashSet};
 use url::Url;
@@ -5067,7 +5067,6 @@ fn lightweight_popup_event<'s>(
     _window: v8::Local<'s, v8::Object>,
     event_type: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    PlainEventDeclaration::new(v8_string(scope, event_type)?)
-        .bind(scope)
-        .ok()
+    let event_type = v8_string(scope, event_type)?;
+    new_plain_event(scope, event_type).ok()
 }
