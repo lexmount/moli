@@ -89,15 +89,27 @@ impl JsFailure<Local<'_, Value>> {
     }
 }
 
-struct TerminationCheck(fn(&PinScope<'_, '_>) -> bool);
+type IsolateStopCallback = fn(&PinScope<'_, '_>) -> bool;
+type ContextStopCallback = dyn Fn(&PinScope<'_, '_>, Local<'_, Context>) -> bool;
+struct ContextTerminationCheck(Box<ContextStopCallback>);
 
 /// The embedder knows the current owner's state even if a nested handler
 /// cleared V8's exception. Never carry a stop over to another Realm.
+/// Capture the owner weakly so retaining a Context cannot root its host.
 pub fn install_termination_check(
     context: Local<'_, Context>,
-    check: fn(&PinScope<'_, '_>) -> bool,
+    check: impl Fn(&PinScope<'_, '_>) -> bool + 'static,
 ) {
-    context.set_slot(Rc::new(TerminationCheck(check)));
+    install_termination_check_with_context(context, move |scope, _| check(scope));
+}
+
+/// Pass the Context used to find the check. Each invocation looks up the
+/// current Realm afresh, including after a nested native callback.
+pub fn install_termination_check_with_context(
+    context: Local<'_, Context>,
+    check: impl Fn(&PinScope<'_, '_>, Local<'_, Context>) -> bool + 'static,
+) {
+    context.set_slot(Rc::new(ContextTerminationCheck(Box::new(check))));
 }
 
 /// A task budget belongs to the entered isolate. A nested callback can
@@ -106,7 +118,7 @@ pub fn install_isolate_termination_check(
     scope: &mut PinScope<'_, '_>,
     check: fn(&PinScope<'_, '_>) -> bool,
 ) {
-    scope.set_slot(TerminationCheck(check));
+    entry_state(scope).check.set(Some(check));
 }
 
 /// V8 can also terminate without a page close or an expired deadline.
@@ -116,6 +128,20 @@ pub fn install_isolate_termination_check(
 struct EntryState {
     depth: Cell<usize>,
     interrupted: Cell<bool>,
+    // Keep isolate-wide state in one slot. The check outlives each entry,
+    // and must still run on both sides of every native call.
+    check: Cell<Option<IsolateStopCallback>>,
+}
+
+fn entry_state(isolate: &mut v8::Isolate) -> Rc<EntryState> {
+    isolate
+        .get_slot::<Rc<EntryState>>()
+        .cloned()
+        .unwrap_or_else(|| {
+            let state = Rc::new(EntryState::default());
+            isolate.set_slot(state.clone());
+            state
+        })
 }
 
 #[must_use]
@@ -123,14 +149,7 @@ pub struct ExecutionScope(Rc<EntryState>);
 
 impl ExecutionScope {
     pub fn enter(isolate: &mut v8::Isolate) -> Self {
-        let state = isolate
-            .get_slot::<Rc<EntryState>>()
-            .cloned()
-            .unwrap_or_else(|| {
-                let state = Rc::new(EntryState::default());
-                isolate.set_slot(state.clone());
-                state
-            });
+        let state = entry_state(isolate);
         state.depth.set(state.depth.get() + 1);
         Self(state)
     }
@@ -147,23 +166,30 @@ impl Drop for ExecutionScope {
 }
 
 #[inline]
-fn owner_stopping(scope: &PinScope<'_, '_>) -> bool {
-    scope
-        .get_slot::<TerminationCheck>()
-        .is_some_and(|check| (check.0)(scope))
-        || scope
-            .get_current_context()
-            .get_slot::<TerminationCheck>()
-            .is_some_and(|check| (check.0)(scope))
+fn owner_stopping(scope: &PinScope<'_, '_>, state: Option<&EntryState>) -> bool {
+    if state
+        .and_then(|state| state.check.get())
+        .is_some_and(|check| check(scope))
+    {
+        return true;
+    }
+    let context = scope.get_current_context();
+    context
+        .get_slot::<ContextTerminationCheck>()
+        .is_some_and(|check| (check.0)(scope, context))
 }
 
 #[inline]
 pub fn is_stopping(scope: &PinScope<'_, '_>) -> bool {
-    scope.is_execution_terminating()
-        || scope
-            .get_slot::<Rc<EntryState>>()
-            .is_some_and(|state| state.interrupted.get())
-        || owner_stopping(scope)
+    scope.is_execution_terminating() || host_stopping(scope)
+}
+
+// Thousands of V8 callback adapters share this path. Inlining a slot-table
+// probe into each one increases code size and first-call instruction faults.
+#[inline(never)]
+fn host_stopping(scope: &PinScope<'_, '_>) -> bool {
+    let state = scope.get_slot::<Rc<EntryState>>().map(Rc::as_ref);
+    state.is_some_and(|state| state.interrupted.get()) || owner_stopping(scope, state)
 }
 
 /// Forward an actual V8 termination through this native handler. Merely
@@ -180,7 +206,7 @@ pub fn propagate_termination(
         // Do not extend a recoverable timeout into the owner's next task.
         if let Some(state) = scope.get_slot::<Rc<EntryState>>()
             && state.depth.get() > 0
-            && !owner_stopping(scope)
+            && !owner_stopping(scope, Some(state))
         {
             state.interrupted.set(true);
         }
@@ -189,7 +215,8 @@ pub fn propagate_termination(
         }
         return true;
     }
-    is_stopping(scope)
+    // The condition above already checked V8. No JS has run since then.
+    host_stopping(scope)
 }
 
 /// JS -> native -> JS. Hold a handler until native cleanup is complete.
@@ -563,11 +590,43 @@ mod tests {
                 ));
             }
             scope.cancel_terminate_execution();
+            // Installing a budget mid-entry must not clear an earlier interruption.
+            install_isolate_termination_check(scope, |_| false);
             assert!(is_stopping(scope));
             assert_eq!(pending::checkpoint(scope), Err(JsFailure::Terminated));
         }
         assert!(!is_stopping(scope));
         assert_eq!(eval(scope, "6 * 7").integer_value(scope), Some(42));
+    }
+
+    #[test]
+    fn isolate_stop_is_live_across_entries_and_realms() {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = Context::new(scope, Default::default());
+        let peer = Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        install_isolate_termination_check(scope, |_| false);
+        {
+            let _entry = ExecutionScope::enter(scope);
+            let result = capture(scope, |scope| {
+                let _nested = ExecutionScope::enter(scope);
+                install_isolate_termination_check(scope, |_| true);
+            });
+            assert!(matches!(result, Err(JsFailure::Terminated)));
+        }
+        let _entry = ExecutionScope::enter(scope);
+        let scope = &mut v8::ContextScope::new(scope, peer);
+        assert!(is_stopping(scope));
+        install_isolate_termination_check(scope, |_| false);
+        assert!(!is_stopping(scope));
+        install_termination_check_with_context(peer, |scope, realm| {
+            assert_eq!(realm, scope.get_current_context());
+            true
+        });
+        assert!(is_stopping(scope));
     }
 
     #[test]

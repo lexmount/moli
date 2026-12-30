@@ -250,9 +250,7 @@ pub(crate) fn get_worker_state<'s>(
 ) -> Option<Rc<RefCell<WorkerGlobalState>>> {
     // Cleanup may run with an exception pending. Native lookup must not enter
     // V8 property APIs, including when this Context has no Worker owner.
-    scope
-        .get_current_context()
-        .get_slot::<crate::common_runtime::CommonRuntimeBinding>()?
+    crate::common_runtime::CommonRuntimeBinding::installed(scope.get_current_context())?
         .worker_state()
 }
 
