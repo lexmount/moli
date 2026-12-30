@@ -931,7 +931,7 @@ impl DocumentRuntime {
         {
             return false;
         }
-        // A new standalone container has no old tree to remove. Publish
+        // An empty container has no old tree to remove. Publish
         // the parent change through the same runtime coordinator. Keep
         // the complete fragment path whenever a callback or an observer
         // may need to see individual additions.
@@ -939,9 +939,13 @@ impl DocumentRuntime {
             && !html.is_empty()
             && target == context
             && document_handle == self.dom_host().document_handle()
-            && !self.dom_host().is_connected(target)
             && !self.dom_host().mutation_records_enabled()
             && !unsafe { &*host_ptr }.has_dom_debugger_dom_breakpoints()
+            && (!self.dom_host().is_connected(target)
+                || (unsafe { &*host_ptr }.custom_elements_subtree_lifecycle_quiescent()
+                    && !unsafe { &*host_ptr }.has_explicit_custom_element_registry_associations()
+                    && unsafe { &*host_ptr }.node_iterators_is_empty()
+                    && unsafe { &mut *host_ptr }.live_ranges_is_empty()))
             && self.fragment_context_custom_element_registry_association(host_ptr, target)
                 == unsafe { &*host_ptr }
                     .default_custom_element_registry_association_for_document(document_handle)

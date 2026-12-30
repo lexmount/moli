@@ -160,7 +160,19 @@ impl DomHost {
         let mut tool_forms = Default::default();
         self.tool_form_tree_change(parent, children, true, &mut tool_forms);
         let mut removal_context = document::SubtreeRemovalContext::default();
-        let snapshot = self.tree_mutation_snapshot(children, false, Some(&mut removal_context));
+        // Multiple roots here mean the complete, validated child list with
+        // no shadow roots. An unedited ordinary parse has no ID bindings,
+        // parser form owners, open popovers or stylesheet candidates.
+        let initial = if children.len() > 1 {
+            self.initial_child_range(parent)
+        } else {
+            None
+        };
+        let snapshot = if initial.is_some() {
+            Default::default()
+        } else {
+            self.tree_mutation_snapshot(children, false, Some(&mut removal_context))
+        };
         let removed_shadow_slot_assignment_snapshots = self
             .slot_assignment_snapshots_for_removed_shadow_tree_slots(&removal_context.shadow_slots);
         // Only compute the prior slot name when the parent actually has a
@@ -180,13 +192,27 @@ impl DomHost {
         let previous_sibling = self.previous_sibling(child);
         let next_sibling = self.next_sibling(*children.last().unwrap());
         let focus_before_remove = self.focus_before_tree_change(parent, children);
-        let candidate_changes = self
-            .dom
-            .remove_linked_children_with_stylesheet_candidate_changes(
-                parent,
-                children,
-                is_atomic_move,
-            );
+        let candidate_changes = if let Some(range) = initial {
+            self.dom.unlink_all_children(parent, children);
+            // Preserve ordinary scope writes, Oilpan pins and snapshot
+            // invalidation without walking the child links a second time.
+            for index in range {
+                let node = self
+                    .dom
+                    .node_mut(DomHandle::new(index))
+                    .expect("initial child");
+                debug_assert!(node.is_connected() && node.owner_document() == owner_document);
+                node.set_tree_scope(owner_document, false, false);
+            }
+            Default::default()
+        } else {
+            self.dom
+                .remove_linked_children_with_stylesheet_candidate_changes(
+                    parent,
+                    children,
+                    is_atomic_move,
+                )
+        };
         self.invalidate_shadow_slot_name_index_for_tree_parent(parent);
         self.prune_disconnected_hovered_elements();
         self.reset_parser_form_owners_after_subtree_removal(&snapshot);

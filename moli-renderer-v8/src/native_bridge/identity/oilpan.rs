@@ -427,6 +427,11 @@ impl Arena {
         if let Some(element) = node.as_element() {
             block.registered_names.insert(element);
         }
+        // A normal fragment splice pins each newly connected node until
+        // publication. Do this under the existing slot lock for a direct
+        // connected append too. Same-turn reads can use the strong slot,
+        // and removal need not resolve and pin every weak slot again.
+        let pin = fragment.is_none() || node.is_connected();
         let record = HeapNode::new(Some(id), node, fragment);
         // SAFETY: Held on the stack until registered in the strong index
         // or linked into the rooted fragment. In the latter case append_new
@@ -434,18 +439,17 @@ impl Arena {
         let record = unsafe { cppgc::make_garbage_collected(heap, record) };
         {
             let slot = &mut block.page().0.lock()[id.index() % PAGE];
-            if fragment.is_none() {
+            if pin {
                 slot.pin.set(&record);
             }
             slot.weak.set(&record);
         }
         block.live[word] |= mask;
-        if fragment.is_none() {
+        if pin {
             block.temporary[word] |= mask;
             self.record_pin(id);
         } else {
-            // Treat the record as published immediately. Any subsequent
-            // ID resolution, removal or scope change must protect it.
+            // The detached fragment owns this node until a lookup or move.
             block.detached[word] |= mask;
         }
         self.allocated += 1;

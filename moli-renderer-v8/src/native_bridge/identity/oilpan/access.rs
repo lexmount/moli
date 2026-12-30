@@ -292,10 +292,11 @@ impl FragmentCursor for OpenElement<'_> {
         debug_assert!(!arena.importing);
 
         // Only the checked ordinary fragment grammar can enter this
-        // branch. Top-level roots, attribute-bearing elements, materialized
-        // index entries and creation-stack captures stay eagerly numbered.
+        // branch. Keep the same eager IDs as an ordinary connected insertion
+        // for layout, style and existing numeric consumers.
         if let Some(owner) = owner
             && !indexed
+            && !flags.connected()
         {
             // SAFETY: The staging tree retains its open parent during the parse.
             let parent = unsafe { self.parent.as_ref() };

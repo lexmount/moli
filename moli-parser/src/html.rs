@@ -460,7 +460,7 @@ fn html4_doctype_without_nonempty_system_id_requires_quirks(
 
 impl HtmlParser {
     /// A nonempty, preflighted ordinary subtree can be constructed
-    /// directly in an empty detached element. A miss performs no writes.
+    /// directly in an empty HTML element. A miss performs no writes.
     pub fn try_initial_contents(
         host: &mut DomHost,
         target: NativeNodeId,

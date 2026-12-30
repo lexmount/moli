@@ -207,11 +207,8 @@ fn parse<const REFERENCES: bool>(
         {
             return false;
         }
-        let ancestors = std::iter::successors(Some(context_node), |node| node.parent());
-        for (depth, node) in ancestors.enumerate() {
-            if depth == MAX_DEPTH || node.value().is_html_element_named("form") {
-                return false;
-            }
+        if !supported_ancestors(context_node) {
+            return false;
         }
     }
     ParserFragment::build(host, fragment, document, |builder| {
@@ -219,17 +216,25 @@ fn parse<const REFERENCES: bool>(
     })
 }
 
+fn supported_ancestors(context: moli_dom::native::NodeRef<'_>) -> bool {
+    std::iter::successors(Some(context), |node| node.parent())
+        .enumerate()
+        .all(|(depth, node)| depth < MAX_DEPTH && !node.value().is_html_element_named("form"))
+}
+
 pub(super) fn try_initial_contents(
     host: &mut DomHost,
     target: NativeNodeId,
     source: &str,
 ) -> Option<moli_dom::native::DomMutationEffects> {
-    let node = host.node(target)?;
+    let context = host.dom().node_ref(target)?;
+    let node = context.value();
     let name = node.local_name()?;
     if source.is_empty()
         || !node.is_html_element_named(name)
         || Content::for_tag(name).is_none()
         || source.contains(['\r', '\0'])
+        || (node.is_connected() && !supported_ancestors(context))
     {
         return None;
     }

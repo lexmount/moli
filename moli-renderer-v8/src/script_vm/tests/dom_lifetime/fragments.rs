@@ -960,6 +960,178 @@ fn oilpan_fragment_retains_reciprocal_links_from_one_new_text_wrapper() {
 }
 
 #[test]
+fn connected_initial_html_numbers_only_the_new_nodes_and_keeps_live_views() {
+    let mut vm = detached_vm();
+    assert_eq!(
+        vm.eval(
+            r#"
+            globalThis.list = document.body.appendChild(document.createElement("ul"));
+            globalThis.rows = list.children;
+            globalThis.names = document.getElementsByTagName("li");
+            rows.length === 0 && names.length === 0 && list.childNodes.length === 0
+            "#,
+        )
+        .unwrap(),
+        "true"
+    );
+    let before = vm._context_host.borrow().dom_host().dom().clone();
+    let parent = before
+        .nodes()
+        .find(|node| node.is_html_element_named("ul"))
+        .unwrap()
+        .id();
+    let counts = |vm: &ScriptVm| vm._context_host.borrow().oilpan_number_counts_for_test();
+    let (issued, pending, late) = counts(&vm);
+    vm.eval(r#"list.innerHTML = "<li><b>one</b><i>two</i></li>".repeat(513);"#)
+        .unwrap();
+    // Five nodes per row, across several pages. No staging DocumentFragment.
+    assert_eq!(counts(&vm), (issued + 513 * 5, pending, late));
+    assert!(before.first_child(parent).is_none());
+    let initial_count = |vm: &ScriptVm| {
+        vm._context_host
+            .borrow()
+            .dom_host()
+            .initial_child_count_for_test(parent)
+    };
+    assert_eq!(initial_count(&vm), Some(513 * 5));
+    assert_eq!(
+        vm.eval(
+            r#"
+            globalThis.held = rows[256].lastChild.firstChild;
+            held.marker = 42;
+            rows.length === 513 && names.length === 513 && list.childNodes.length === 513 &&
+                names[256] === rows[256] && held.isConnected && held.getRootNode() === document
+            "#,
+        )
+        .unwrap(),
+        "true"
+    );
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"
+            list.replaceChildren();
+            !held.isConnected && held.parentNode.parentNode.textContent === "onetwo" &&
+                rows.length === 0 && names.length === 0
+            "#,
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(initial_count(&vm), None);
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"
+            list.appendChild(held.parentNode.parentNode);
+            names[0] === rows[0] && held === list.firstChild.lastChild.firstChild &&
+                held.isConnected && held.marker === 42
+            "#,
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn connected_initial_html_clear_tracks_the_current_subtree_only() {
+    let mut vm = detached_vm();
+    let result = vm.eval(
+        r#"
+        (() => {
+            const box = document.body.appendChild(document.createElement("section"));
+            const other = document.body.appendChild(document.createElement("div"));
+            other.innerHTML = "<p>one</p><p>two</p>";
+            const markup = "<span><b>a</b></span>middle<i>end</i>";
+            box.innerHTML = markup;
+            const roots = Array.from(box.childNodes);
+            const held = roots[0].firstChild.firstChild;
+            const observer = new MutationObserver(() => {});
+            observer.observe(box, {childList: true});
+            box.replaceChildren();
+            const records = observer.takeRecords();
+            observer.disconnect();
+            if (records.length !== 1 || records[0].removedNodes.length !== 3 ||
+                roots.some((n, i) => n !== records[0].removedNodes[i] || n.isConnected || n.parentNode) ||
+                held.isConnected || held.getRootNode() !== roots[0] ||
+                held.ownerDocument !== document) return "observed";
+
+            box.innerHTML = markup;
+            const kept = box.firstChild.firstChild;
+            other.replaceChildren();
+            if (!kept.isConnected) return "other parent";
+            box.firstChild.remove();
+            if (kept.isConnected || !box.lastChild.firstChild.isConnected) return "partial";
+            box.replaceChildren();
+
+            box.innerHTML = markup;
+            const moved = other.appendChild(box.firstChild.firstChild);
+            const added = box.firstChild.appendChild(document.createElement("u"));
+            const oldText = box.lastChild.firstChild;
+            box.innerHTML = "";
+            if (!moved.isConnected || !moved.firstChild.isConnected ||
+                added.isConnected || oldText.isConnected) return "edited";
+            return "ok";
+        })()
+        "#,
+    ).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn connected_initial_html_invalidates_structural_styles_and_inherits_color() {
+    let mut vm = detached_vm();
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const box = document.body.appendChild(document.createElement("section"));
+                const sheet = document.head.appendChild(document.createElement("style"));
+                sheet.textContent = "section:empty {color: red} section:not(:empty) {color: blue}" +
+                    "section > span:nth-child(2) {color: green}";
+                const color = node => getComputedStyle(node).color;
+                if (color(box) !== "rgb(255, 0, 0)") return "initial";
+                box.innerHTML = "<span>first</span><span><b>second</b></span>";
+                if (color(box) !== "rgb(0, 0, 255)") return "parent";
+                if (color(box.firstChild) !== color(box)) return "inherited";
+                if (color(box.lastChild.firstChild) !== "rgb(0, 128, 0)") return "nested";
+                box.replaceChildren();
+                return color(box);
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "rgb(255, 0, 0)");
+}
+
+#[test]
+fn connected_initial_html_preserves_observed_additions_and_form_association() {
+    let mut vm = detached_vm();
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const form = document.body.appendChild(document.createElement("form"));
+                const box = form.appendChild(document.createElement("div"));
+                box.innerHTML = "<span>first</span><output>result</output>";
+                if (box.lastChild.form !== form) return "form";
+                const watched = document.body.appendChild(document.createElement("div"));
+                const observer = new MutationObserver(() => {});
+                observer.observe(document.body, { childList: true, subtree: true });
+                watched.innerHTML = "<b>one</b>two<i>three</i>";
+                const records = observer.takeRecords();
+                if (records.length !== 1 || records[0].target !== watched ||
+                    records[0].removedNodes.length || records[0].addedNodes.length !== 3 ||
+                    records[0].addedNodes[1] !== watched.childNodes[1]) return "observed";
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn initial_html_children_invalidate_negative_namespace_queries_without_issuing_ids() {
     let mut vm = detached_vm();
     vm.eval(

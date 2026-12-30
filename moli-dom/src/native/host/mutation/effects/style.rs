@@ -207,20 +207,27 @@ impl DomMutationEffects {
         self.style.mark_character_data_mutation(target);
     }
 
-    /// The target had no children or parent before construction and
-    /// neither observers nor DevTools requested a child list. Invalidate
-    /// the existing container without publishing its fresh subtree to the
-    /// style engine. No previously styled nodes entered or left the tree.
-    pub(in crate::native::host) fn initial_contents(target: DomHandle) -> Self {
+    /// No observer or debugger can see intermediate additions. A detached
+    /// container needs only its own invalidation. A connected one also needs
+    /// the new subtrees for structural selectors and inherited style.
+    pub(in crate::native::host) fn initial_contents(
+        dom: &mut crate::native::NativeDom,
+        target: DomHandle,
+        roots: Vec<DomHandle>,
+    ) -> Self {
         let mut effects = Self::changed();
         effects.push_style_child_list_mutation(DomChildListMutation::new(
             None,
             target,
-            &[],
+            &roots,
             &[],
             None,
             None,
         ));
+        if !roots.is_empty() {
+            effects.tree.connected_roots = roots;
+            effects.mark_style_free_insertion(dom);
+        }
         effects
     }
 

@@ -1,7 +1,7 @@
 use super::super::Document;
 use super::*;
 use crate::native::oilpan::FragmentCursor;
-use crate::native::{Attribute, NodeFlags, NodeRef, ParsedFragmentChildren, Text};
+use crate::native::{Attribute, DomWriteStamp, NodeFlags, NodeRef, ParsedFragmentChildren, Text};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ParserFragmentContent {
@@ -46,12 +46,40 @@ impl ParserFragmentContent {
     }
 }
 
-/// A single synchronous build of a fresh, unpublished fragment. Only this
+/// The last directly parsed, connected subtree. Keep no heap references.
+/// The proof expires on writes and does not transfer to snapshots.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct InitialChildren {
+    stamp: DomWriteStamp,
+    parent: DomHandle,
+    first: DomHandle,
+    count: u32,
+}
+
+impl DomHost {
+    pub(super) fn initial_child_range(&self, parent: DomHandle) -> Option<std::ops::Range<usize>> {
+        let parsed = self.initial_children?;
+        if parsed.parent != parent || !parsed.stamp.is_current(self) {
+            return None;
+        }
+        let start = parsed.first.index();
+        Some(start..start + parsed.count as usize)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn initial_child_count_for_test(&self, parent: DomHandle) -> Option<usize> {
+        self.initial_child_range(parent).map(|range| range.len())
+    }
+}
+
+/// A single synchronous build into a validated empty container. Only this
 /// builder can modify the tree until it drops. The open element chain
 /// itself serves as the parser stack in both storage implementations.
 pub struct ParserFragment<'a> {
     host: &'a mut DomHost,
     document: DomHandle,
+    connected: bool,
     cursor: InsertionPoint<'a>,
     children: &'a mut ParsedFragmentChildren,
 }
@@ -84,6 +112,7 @@ impl ParserFragment<'_> {
                 build(&mut ParserFragment {
                     host,
                     document,
+                    connected: false,
                     cursor: InsertionPoint::Traced {
                         cursor,
                         root,
@@ -97,6 +126,7 @@ impl ParserFragment<'_> {
             build(&mut ParserFragment {
                 host,
                 document,
+                connected: false,
                 cursor: InsertionPoint::Local(root),
                 children: &mut children,
             });
@@ -107,10 +137,9 @@ impl ParserFragment<'_> {
         true
     }
 
-    /// Build the initial light children of an empty, standalone HTML
-    /// element. The parser validates the complete ordinary grammar first.
-    /// Without observers, breakpoints, custom reactions, attributes or
-    /// shadow distribution no consumer needs an array of inserted IDs.
+    /// Build the initial children of an empty HTML element. The parser
+    /// validates the entire attribute-free input first. Connected elements
+    /// publish the inserted roots for style and layout in document order.
     /// A rejected precondition leaves the parent untouched.
     pub fn build_initial_contents(
         host: &mut DomHost,
@@ -124,17 +153,18 @@ impl ParserFragment<'_> {
         let cursor = host.dom.node_ref(root)?;
         let node = cursor.value();
         let element = node.as_element()?;
+        let connected = node.is_connected();
         if node.owner_document() != Some(document)
-            || node.is_connected()
-            || node.flags().in_document_tree()
-            || cursor.parent().is_some()
+            || node.flags().in_document_tree() != connected
             || cursor.first_child().is_some()
             || element.custom_element_is_name().is_some()
-            || host
-                .dom
-                .stylesheet_candidate_registries
-                .tree_scope_for_ref(cursor)
-                .is_some()
+            || (!connected
+                && (cursor.parent().is_some()
+                    || host
+                        .dom
+                        .stylesheet_candidate_registries
+                        .tree_scope_for_ref(cursor)
+                        .is_some()))
             || !cursor
                 .owner_document()?
                 .value()
@@ -152,6 +182,7 @@ impl ParserFragment<'_> {
             build(&mut ParserFragment {
                 host,
                 document,
+                connected,
                 cursor: InsertionPoint::Traced {
                     cursor,
                     root,
@@ -168,10 +199,36 @@ impl ParserFragment<'_> {
         if host.dom.len() == first {
             host.element_query_index.get_mut().invalidate_name_scan();
         }
-        // Every new descendant already has the right owner and tree state.
-        // The existing parent is the only pre-existing layout input.
+        // The grammar excludes scripts, stylesheet owners, custom elements,
+        // frame owners and attributes. The initial connection flags already
+        // match the parent, so no second traversal is required.
         host.record_mutation(MutationScope::QueryState, [root]);
-        Some(DomMutationEffects::initial_contents(root))
+        let roots = if connected {
+            let roots = host.child_handles(root).collect::<Vec<_>>();
+            for &child in &roots {
+                host.note_tracked_layout_subtree(child);
+            }
+            host.update_document_target_from_url(document);
+            // Target maintenance writes the Document, so capture the stamp
+            // afterwards. The connected cursor assigns IDs eagerly. Only
+            // reuse an interval fully accounted for by this parse.
+            if roots.len() > 1 && host.dom.len() - first == children.node_count as usize {
+                host.initial_children = Some(InitialChildren {
+                    stamp: DomWriteStamp::capture(&mut host.dom),
+                    parent: root,
+                    first: DomHandle::new(first),
+                    count: children.node_count,
+                });
+            }
+            roots
+        } else {
+            Vec::new()
+        };
+        Some(DomMutationEffects::initial_contents(
+            &mut host.dom,
+            root,
+            roots,
+        ))
     }
 
     /// Capture only owned values while a test still has an open element.
@@ -211,7 +268,7 @@ impl ParserFragment<'_> {
     }
 
     fn append_new(&mut self, data: NodeData, parser_created: bool, descend: bool, indexed: bool) {
-        let mut flags = NodeFlags::new(false);
+        let mut flags = NodeFlags::new(self.connected);
         flags.set_parser_created(parser_created);
         match &mut self.cursor {
             InsertionPoint::Traced {
@@ -237,6 +294,10 @@ impl ParserFragment<'_> {
     /// For ordinary HTML tokens only. The full parser owns templates,
     /// scripts, stylesheet completion, form association and callbacks.
     pub fn start(&mut self, name: &str, attrs: &[(&str, &str)]) {
+        assert!(
+            !self.connected || attrs.is_empty(),
+            "preflighted initial HTML"
+        );
         let mut scratch = [0; 16];
         let (name, content) =
             ParserFragmentContent::for_start_tag(name, &mut scratch).expect("preflighted HTML tag");
