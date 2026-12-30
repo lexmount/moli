@@ -764,13 +764,17 @@ pub(crate) fn node_runtime_and_handle_from_object(
     live_node_from_target(scope, object)
 }
 
+pub(super) struct LiveDelegate;
+impl moli_v8_util::CachedPrivateSlot for LiveDelegate {
+    const NAME: &'static str = super::document::DETACHED_LIVE_DELEGATE_SLOT;
+}
+
 fn live_node_from_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> anyhow::Result<(*mut PageScriptHost, DomHandle)> {
-    if let Some(delegate) =
-        crate::util::get_private_object(scope, object, super::document::DETACHED_LIVE_DELEGATE_SLOT)
-    {
+    use moli_v8_util::CachedPrivateSlot;
+    if let Some(delegate) = LiveDelegate::get_object(scope, object) {
         return node_runtime_and_handle_from_object(scope, delegate);
     }
     let (runtime_ptr, handle) = super::bridge_handle_from_object(scope, object)

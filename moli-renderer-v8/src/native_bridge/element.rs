@@ -1290,13 +1290,31 @@ fn element_prefix_getter_function<'s>(
     set_element_string_return_value(scope, &mut rv, prefix);
 }
 
+struct ClassListSlot;
+impl moli_v8_util::CachedPrivateSlot for ClassListSlot {
+    const NAME: &'static str = "__moliElementClassList";
+}
+
 fn element_class_list_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) = element_getter_receiver(scope, args.this(), "classList")
-    else {
+    use moli_v8_util::CachedPrivateSlot;
+
+    // [SameObject] allows a private edge on the receiver. A borrowed getter
+    // can run in another world, and adoption can redirect a wrapper to a new
+    // node. In either case let the bridge resolve the current owner and list.
+    let receiver = args.this();
+    let local = receiver.internal_field_count() == 2
+        && receiver.get_creation_context(scope) == Some(scope.get_current_context())
+        && super::node::LiveDelegate::get_object(scope, receiver).is_none();
+    if local && let Some(list) = ClassListSlot::get_object(scope, receiver) {
+        rv.set(list.into());
+        return;
+    }
+
+    let Some((runtime_ptr, handle)) = element_getter_receiver(scope, receiver, "classList") else {
         rv.set_undefined();
         return;
     };
@@ -1305,7 +1323,15 @@ fn element_class_list_getter_function<'s>(
         .native_bridge_mut()
         .wrap_class_list(scope, runtime_ptr, handle)
     {
-        Some(class_list) => rv.set(class_list.into()),
+        Some(class_list) => {
+            // A borrowed getter may have made the canonical list in a
+            // different realm. Do not retain that realm after its retirement.
+            if local && class_list.get_creation_context(scope) == Some(scope.get_current_context())
+            {
+                ClassListSlot::set(scope, receiver, class_list.into());
+            }
+            rv.set(class_list.into());
+        }
         None => rv.set_null(),
     }
 }

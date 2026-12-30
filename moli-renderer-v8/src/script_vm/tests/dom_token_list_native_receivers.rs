@@ -246,3 +246,37 @@ fn ordered_token_lists_preserve_non_separators_and_atomic_updates() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn repeated_class_list_reads_follow_the_receiver_and_live_attribute() {
+    let mut vm = new_parsed_test_vm(
+        "https://class-list-identity.test/",
+        "<!doctype html><body><div class='old'></div><iframe></iframe>",
+    );
+    let result = vm.eval(r#"
+        (() => {
+            const el = document.querySelector('div');
+            const list = el.classList;
+            const getter = Object.getOwnPropertyDescriptor(Element.prototype, 'classList').get;
+            const child = document.querySelector('iframe').contentWindow;
+            const borrowed = Object.getOwnPropertyDescriptor(child.Element.prototype, 'classList').get;
+            if (getter.call(el) !== list || borrowed.call(el) !== list) return 'borrowed getter';
+            el.setAttribute('class', 'new');
+            if (el.classList !== list || list.contains('old') || !list.contains('new')) return 'live list';
+            const clone = el.cloneNode();
+            clone.classList.add('clone');
+            if (clone.classList === list || list.contains('clone')) return 'clone';
+            for (const other of [Object.create(el), new Proxy(el, {}), document]) {
+                let error;
+                try { getter.call(other); } catch (e) { error = e; }
+                if (!(error instanceof TypeError)) return 'unbranded receiver';
+            }
+            child.document.adoptNode(el);
+            child.document.body.appendChild(el);
+            el.setAttribute('class', 'adopted');
+            if (!el.classList.contains('adopted') || el.classList.contains('new')) return 'adoption';
+            return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
