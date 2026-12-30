@@ -16,6 +16,7 @@ use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
 use crate::word_movement::WordRun;
 use icu_segmenter::GraphemeClusterSegmenter;
 use style::properties::generated::longhands::direction::computed_value::T as Direction;
+use style::properties::generated::longhands::unicode_bidi::computed_value::T as UnicodeBidi;
 use unicode_bidi::{Level, utf16::ParagraphBidiInfo};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -92,6 +93,7 @@ pub(in crate::context_bootstrap) enum SelectionStep {
     Word,
     HardLine,
     HardLineBoundary,
+    VisualLineBoundary,
     ExtendToParagraphBoundary,
 }
 
@@ -111,6 +113,9 @@ pub(in crate::context_bootstrap) fn selection_step_target(
         SelectionStep::HardLine => return adjacent_hard_line(runtime, root, point, forward),
         SelectionStep::HardLineBoundary => {
             return walk_line(runtime, root, point, forward, Walk::Edge);
+        }
+        SelectionStep::VisualLineBoundary => {
+            return visual_line_boundary(runtime, root, point, forward);
         }
         SelectionStep::ExtendToParagraphBoundary => {
             return walk_line(
@@ -133,6 +138,36 @@ struct BidiLine {
     starts: Vec<usize>,
 }
 
+// Plaintext resolves each hard line from its own first strong character.
+fn line_base_level(runtime: &PageScriptHost, host: DomHandle, point: Boundary) -> Option<Level> {
+    let block = editing_block(runtime, host, point.container);
+    let style = ComputedStyleRead::new(runtime, block).computed_values()?;
+    if style.clone_unicode_bidi() == UnicodeBidi::Plaintext {
+        return None;
+    }
+    Some(match style.clone_direction() {
+        Direction::Ltr => Level::ltr(),
+        Direction::Rtl => Level::rtl(),
+    })
+}
+
+fn visual_line_boundary(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    point: Boundary,
+    right: bool,
+) -> Option<Boundary> {
+    if let Some(base) = line_base_level(runtime, host, point) {
+        return walk_line(runtime, host, point, right != base.is_rtl(), Walk::Edge);
+    }
+    let start = walk_line(runtime, host, point, false, Walk::Edge)?;
+    let mut line = BidiLine::default();
+    let end = walk_line(runtime, host, start, true, Walk::Bidi(&mut line))?;
+    let rtl =
+        unicode_bidi::get_base_direction(line.text.as_slice()) == unicode_bidi::Direction::Rtl;
+    Some(if right != rtl { end } else { start })
+}
+
 fn visual_character(
     runtime: &PageScriptHost,
     host: DomHandle,
@@ -143,13 +178,7 @@ fn visual_character(
     let start = walk_line(runtime, host, point, false, Walk::Measure(&mut column))?;
     let mut line = BidiLine::default();
     walk_line(runtime, host, start, true, Walk::Bidi(&mut line))?;
-    let block = editing_block(runtime, host, point.container);
-    let base = ComputedStyleRead::new(runtime, block)
-        .computed_values()
-        .map(|style| match style.clone_direction() {
-            Direction::Ltr => Level::ltr(),
-            Direction::Rtl => Level::rtl(),
-        });
+    let base = line_base_level(runtime, host, point);
     let bidi = ParagraphBidiInfo::new(&line.text, base);
     if !bidi.has_rtl() || line.starts.is_empty() {
         return walk_line(runtime, host, point, right, Walk::Step);

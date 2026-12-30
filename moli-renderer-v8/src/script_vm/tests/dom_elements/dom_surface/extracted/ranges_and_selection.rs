@@ -1388,6 +1388,67 @@ fn selection_modify_steps_over_visible_characters_across_inline_boundaries() {
 }
 
 #[test]
+fn selection_modify_line_boundaries_distinguish_visual_and_logical_directions() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-line-direction.test/",
+        "<!doctype html><p dir=rtl>abc def</p>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const p = document.querySelector("p");
+  const s = getSelection();
+  const offsets = [];
+  for (const direction of ["left", "right", "forward", "backward"]) {
+    s.collapse(p.firstChild, 3);
+    s.modify("extend", direction, "lineboundary");
+    if (s.anchorNode !== p.firstChild || s.anchorOffset !== 3 || s.focusNode !== p.firstChild)
+      return "unexpected endpoint";
+    offsets.push(s.focusOffset);
+  }
+  p.dir = "ltr";
+  s.collapse(p, 0);
+  s.modify("move", "right", "lineboundary");
+  offsets.push(s.focusOffset);
+  return offsets.join(" ");
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "7 0 7 0 7");
+}
+
+#[test]
+fn selection_modify_plaintext_resolves_each_hard_line_independently() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-plaintext.test/",
+        "<!doctype html><div contenteditable dir=ltr style='unicode-bidi:plaintext'>abc<br>12 אבג</div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const s = getSelection();
+  const offsets = [];
+  for (const node of [host.firstChild, host.lastChild]) {
+    for (const direction of ["left", "right"]) {
+      s.collapse(node, 1);
+      s.modify("move", direction, "lineboundary");
+      if (!s.isCollapsed || s.focusNode !== node) return "crossed the break";
+      offsets.push(s.focusOffset);
+    }
+  }
+  return offsets.join(" ");
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "0 3 6 0");
+}
+
+#[test]
 fn selection_modify_visual_characters_follow_bidi_runs_and_keep_the_logical_anchor() {
     let mut vm = new_parsed_test_vm(
         "https://selection-modify-bidi.test/",

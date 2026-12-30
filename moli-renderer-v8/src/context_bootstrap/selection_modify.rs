@@ -32,7 +32,8 @@ pub(super) fn selection_modify_target<'s>(
         "paragraphboundary" if extend => Some(SelectionStep::ExtendToParagraphBoundary),
         "paragraphboundary" => Some(SelectionStep::HardLineBoundary),
         "line" if editing_host.is_some() => Some(SelectionStep::HardLine),
-        "lineboundary" if editing_host.is_some() => Some(SelectionStep::HardLineBoundary),
+        "lineboundary" if visual => Some(SelectionStep::VisualLineBoundary),
+        "lineboundary" => Some(SelectionStep::HardLineBoundary),
         _ => None,
     };
     let (target, offset) = if let Some(step) = step {
