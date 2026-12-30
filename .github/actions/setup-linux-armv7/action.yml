@@ -30,7 +30,7 @@ runs:
           libclang1-22 libclang-common-22-dev \
           pkg-config python3 qemu-user xz-utils zstd
         rustup target add armv7-unknown-linux-gnueabihf
-        # Use the linker bundled with rustc for the target LLVM bitcode.
+        # Use the same bundled LLD as native GNU/Linux builds.
         lld="$(dirname "$(rustc --print target-libdir)")/bin/gcc-ld"
         echo "CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS=-Clink-arg=-fuse-ld=lld -Clink-arg=-B$lld/" >> "$GITHUB_ENV"
         # Use the armhf loader and libc from the same Debian multiarch packages.

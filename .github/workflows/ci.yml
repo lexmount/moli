@@ -44,7 +44,7 @@ jobs:
       base_sha: ${{ steps.refs.outputs.base_sha }}
       head_sha: ${{ steps.refs.outputs.head_sha }}
       execution_order: ${{ steps.refs.outputs.execution_order }}
-      allocator_changed: ${{ steps.refs.outputs.allocator_changed }}
+      desktop_link_changed: ${{ steps.refs.outputs.desktop_link_changed }}
     steps:
       - name: Checkout exact HEAD
         uses: actions/checkout@v4
@@ -89,7 +89,7 @@ jobs:
           echo "execution_order=$execution_order" >> "$GITHUB_OUTPUT"
           if ! git diff --quiet "$base_sha" "$head_sha" -- .cargo/config.toml .github/workflows/release.yml 'scripts/link-*.sh' rust-toolchain moli-v8-init moli/src/main.rs ||
              ! git diff --quiet -G 'moli_v8' "$base_sha" "$head_sha" -- Cargo.toml; then
-            echo "allocator_changed=true" >> "$GITHUB_OUTPUT"
+            echo "desktop_link_changed=true" >> "$GITHUB_OUTPUT"
           fi
 
   format:
@@ -167,10 +167,6 @@ jobs:
   nextest:
     name: Nextest
     runs-on: [self-hosted, moli-nextest]
-    env:
-      # Each ThinLTO link uses multiple cores. Bound concurrent test links
-      # independently of the number of tests Nextest can run at once.
-      CARGO_BUILD_JOBS: "2"
     container: &cached_rust
       image: rust:1.100.0-bookworm
       # Docker seeds new named volumes from the pinned image. Keep toolchains
@@ -218,10 +214,10 @@ jobs:
           --features ace-protocol
           -E 'test(ace_page_task) | test(browser_runtime)'
 
-  desktop-allocator:
-    name: Desktop PA / ${{ matrix.target }}
+  desktop-link:
+    name: Desktop link / ${{ matrix.target }}
     needs: resolve-refs
-    if: needs.resolve-refs.outputs.allocator_changed == 'true'
+    if: needs.resolve-refs.outputs.desktop_link_changed == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -243,10 +239,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends cmake libclang-dev libfontconfig-dev pkg-config
-      - name: Test native linking and the allocator without linker overrides
+      - name: Test native linking and CLI startup
         shell: bash
         env:
-          MOLI_PA_THREAD_CACHE: "1"
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
@@ -262,8 +257,7 @@ jobs:
   windows-persistent-storage:
     name: Windows persistent storage
     runs-on: windows-2025
-    # Allow for ThinLTO links on a cold build and the post-job cache upload.
-    timeout-minutes: 45
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
