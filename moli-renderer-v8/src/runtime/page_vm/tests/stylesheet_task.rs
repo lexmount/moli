@@ -3376,6 +3376,7 @@ async fn the_images_before_load_are_requested_after_a_parsed_stylesheet_in_the_b
                 )
             })
             .await?;
+        fixture.discover_parsed_stylesheets(&["late"]);
         // A stylesheet that a script adds to the body does not defer them.
         let silent_origin = fixture.silent_origin.clone();
         fixture.page_vm.vm_mut().eval(&format!(
@@ -3387,7 +3388,7 @@ async fn the_images_before_load_are_requested_after_a_parsed_stylesheet_in_the_b
 
         fixture.finish_parsing().await?;
 
-        assert!(fixture.requested_images().is_empty());
+        assert_eq!(fixture.requested_images(), Vec::<String>::new());
 
         fixture.receive_stylesheet().await?;
 
@@ -3412,6 +3413,7 @@ async fn a_script_that_activates_a_parsed_link_in_the_body_leaves_its_images_to_
                 )
             })
             .await?;
+        fixture.discover_parsed_stylesheets(&[]);
         fixture.page_vm.vm_mut().eval(
             "document.addEventListener('DOMContentLoaded', () => {
                  document.getElementById('late').href = '/late.css';
@@ -3432,8 +3434,8 @@ async fn a_script_that_activates_a_parsed_link_in_the_body_leaves_its_images_to_
     .expect("the stylesheet should arrive");
 }
 
-/// A page with a slow `/late.css` whose stylesheets the parser has found. No
-/// frame runs, so only the selection before `load` can request an image.
+/// A parsed page with a slow `/late.css`. No frame runs, so only the selection
+/// before `load` can request an image.
 struct LateStylesheetFixture {
     page_vm: PageVm,
     wake_rx: tokio::sync::mpsc::UnboundedReceiver<crate::page_task_queue::RendererOwnerWake>,
@@ -3467,12 +3469,6 @@ impl LateStylesheetFixture {
         page_vm
             .vm_mut()
             .set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
-        page_vm
-            .vm_mut()
-            .queue_initial_connected_style_loads_for_current_owner();
-        page_vm
-            .vm_mut()
-            .prime_document_lifecycle_and_publish_stylesheets();
 
         Ok(Self {
             page_vm,
@@ -3482,6 +3478,23 @@ impl LateStylesheetFixture {
             _silent_server: silent_server,
             silent_origin,
         })
+    }
+
+    /// A page load reports each parsed link that has a URL, and scans the page
+    /// afterwards. Without the report the link does not count as blocking.
+    fn discover_parsed_stylesheets(&mut self, reported_link_ids: &[&str]) {
+        let inputs = reported_link_ids
+            .iter()
+            .map(|id| parser_captured_stylesheet_input_for_test(&self.page_vm, id))
+            .collect::<Vec<_>>();
+        note_parser_captured_stylesheet_inputs_for_test(&mut self.page_vm, &inputs);
+
+        self.page_vm
+            .vm_mut()
+            .queue_initial_connected_style_loads_for_current_owner();
+        self.page_vm
+            .vm_mut()
+            .prime_document_lifecycle_and_publish_stylesheets();
     }
 
     /// Runs up to the end of `DOMContentLoaded`.
