@@ -172,8 +172,8 @@ impl<'a> TextRun<'a> {
     }
 
     pub fn width(&self) -> f64 {
-        if !self.needs_positioned_glyphs() {
-            return bitmap_characters(self.text).count() as f64 * GLYPH_ADVANCE * f64::from(self.scale);
+        if !self.needs_positioned_glyphs() && !self.text.contains('\0') {
+            return self.text.chars().count() as f64 * GLYPH_ADVANCE * f64::from(self.scale);
         }
         self.walk(|_, _, _| {})
     }
@@ -195,6 +195,7 @@ impl<'a> TextRun<'a> {
         let mut x = 0.0;
         let scale = f64::from(self.scale);
         let mut glyph = |ch, extra| {
+            // A null character has neither ink nor advance, even with letter spacing.
             if ch == '\0' {
                 return;
             }
@@ -325,18 +326,10 @@ impl BitmapFont {
     pub fn size_px(self) -> f64 {
         f64::from(self.px)
     }
-
-    fn advance(self) -> f64 {
-        GLYPH_ADVANCE * f64::from(self.scale)
-    }
-}
-
-fn bitmap_characters(text: &str) -> impl Iterator<Item = char> + '_ {
-    text.chars().filter(|&ch| ch != '\0')
 }
 
 pub fn measure_text_width(text: &str, font: BitmapFont) -> f64 {
-    bitmap_characters(text).count() as f64 * font.advance()
+    TextRun::new(text, font, 0.0, 0.0).width()
 }
 
 // BASIC_FONTS contains only U+0000..U+007F. All bytes in a non-ASCII
@@ -560,6 +553,27 @@ mod tests {
                     check(text);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn null_characters_do_not_advance_bitmap_text_or_add_spacing() {
+        let font = BitmapFont::from_size_px(50.0);
+        assert_eq!(measure_text_width("\0", font), 0.0);
+        for spacing in [0.0, 2.0] {
+            let layout = |text| {
+                let run = TextRun::new(text, font, spacing, 0.0);
+                let metrics = run.measure(TextBaseline::Alphabetic);
+                assert_eq!(run.width(), metrics.width);
+                let mut ink = Vec::new();
+                run.visit_rects(0.0, 0.0, TextBaseline::Alphabetic, |x, y, w, h| {
+                    ink.push((x, y, w, h));
+                });
+                (metrics, ink)
+            };
+            assert_eq!(layout("\0"), layout(""));
+            assert_eq!(layout("\0A\0B\0"), layout("AB"));
+            assert_eq!(layout("é\0A"), layout("éA"));
         }
     }
 
