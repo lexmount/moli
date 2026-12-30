@@ -31,11 +31,10 @@ pub(in crate::native_bridge::document) use self::collections::*;
 pub(in crate::native_bridge::document) use self::document_state::*;
 pub(crate) use self::method_forwarders::ensure_detached_document_implementation;
 pub(in crate::native_bridge) use self::method_forwarders::{
-    detached_adopt_node_method_callback, detached_after_method_callback,
-    detached_append_method_callback, detached_before_method_callback,
-    detached_blur_method_callback, detached_click_method_callback,
-    detached_clone_node_method_callback, detached_create_cdata_section_method_callback,
-    detached_create_comment_method_callback, detached_create_document_fragment_method_callback,
+    detached_adopt_node_method_callback, detached_blur_method_callback,
+    detached_click_method_callback, detached_clone_node_method_callback,
+    detached_create_cdata_section_method_callback, detached_create_comment_method_callback,
+    detached_create_document_fragment_method_callback,
     detached_create_processing_instruction_method_callback,
     detached_create_text_node_method_callback, detached_focus_method_callback,
     detached_get_attribute_method_callback, detached_get_attribute_names_method_callback,
@@ -44,21 +43,17 @@ pub(in crate::native_bridge) use self::method_forwarders::{
     detached_get_elements_by_name_method_callback,
     detached_get_elements_by_tag_name_method_callback,
     detached_get_elements_by_tag_name_ns_method_callback, detached_has_attribute_method_callback,
-    detached_has_attribute_ns_method_callback, detached_has_child_nodes_method_callback,
-    detached_import_node_method_callback, detached_matches_method_callback,
-    detached_prepend_method_callback, detached_query_selector_all_method_callback,
+    detached_has_attribute_ns_method_callback, detached_import_node_method_callback,
+    detached_matches_method_callback, detached_query_selector_all_method_callback,
     detached_query_selector_method_callback, detached_remove_attribute_method_callback,
-    detached_remove_attribute_ns_method_callback, detached_replace_children_method_callback,
-    detached_replace_with_method_callback, detached_set_attribute_method_callback,
+    detached_remove_attribute_ns_method_callback, detached_set_attribute_method_callback,
     detached_set_attribute_ns_method_callback,
 };
 pub(in crate::native_bridge::document) use self::method_forwarders::{
     detached_create_cdata_section_html_method_callback,
     detached_create_html_element_method_callback, detached_create_html_element_ns_method_callback,
     detached_create_xml_element_method_callback, detached_create_xml_element_ns_method_callback,
-    detached_document_implementation_getter, detached_get_root_node_method_callback,
-    detached_lookup_namespace_uri_method_callback, detached_move_before_method_callback,
-    detached_normalize_method_callback, detached_remove_method_callback,
+    detached_document_implementation_getter,
 };
 pub(in crate::native_bridge::document) use self::mutation::*;
 pub(in crate::native_bridge::document) use self::object_access::*;
@@ -85,7 +80,7 @@ pub(in crate::native_bridge) use self::state_tree::{
 };
 pub(in crate::native_bridge::document) use self::state_tree::{
     define_detached_state, detached_child_node_objects, detached_detach_for_insert,
-    detached_detach_for_insert_appending_to_current_reaction_queue, detached_detach_from_parent,
+    detached_detach_for_insert_appending_to_current_reaction_queue,
     detached_detach_from_parent_appending_to_current_reaction_queue,
     detached_element_children_objects, detached_element_sibling_object, detached_has_native_handle,
     detached_is_node, detached_live_delegate_object, detached_native_child_node_objects,
@@ -95,8 +90,7 @@ pub(in crate::native_bridge::document) use self::state_tree::{
     detached_replace_children_array,
     detached_set_owner_document_appending_to_current_reaction_queue, detached_set_parent,
     detached_sibling_object, detached_state_kind, detached_state_object, detached_state_string,
-    detached_tree_query_version, detached_tree_root_object,
-    detached_update_existing_children_projection, read_detached_native_text_content,
+    detached_tree_query_version, detached_tree_root_object, read_detached_native_text_content,
     sync_detached_native_insert, sync_detached_native_insert_appending_to_current_reaction_queue,
     sync_detached_native_set_attribute, sync_detached_native_set_attribute_ns,
     with_detached_tree_reaction_scope, write_detached_native_text_content,

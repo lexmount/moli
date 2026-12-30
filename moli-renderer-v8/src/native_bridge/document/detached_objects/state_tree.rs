@@ -28,13 +28,6 @@ pub(in crate::native_bridge::document) fn with_detached_tree_reaction_scope<'sco
     custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, op)
 }
 
-pub(in crate::native_bridge::document) fn detached_detach_from_parent<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-) {
-    detached_remove_from_parent(scope, node);
-}
-
 pub(in crate::native_bridge::document) fn detached_detach_from_parent_appending_to_current_reaction_queue<
     's,
 >(
@@ -42,13 +35,6 @@ pub(in crate::native_bridge::document) fn detached_detach_from_parent_appending_
     node: v8::Local<'s, v8::Object>,
 ) {
     let _ = detached_detach_from_native_parent_appending_to_current_reaction_queue(scope, node);
-}
-
-pub(in crate::native_bridge::document) fn detached_remove_from_parent<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-) {
-    let _ = detached_detach_from_native_parent(scope, node);
 }
 
 pub(in crate::native_bridge::document) fn detached_detach_for_insert<'s>(
@@ -226,22 +212,6 @@ fn sync_detached_native_owner_document<'s>(
     adopted.is_some()
 }
 
-pub(in crate::native_bridge::document) fn detached_replace_children_array<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-    children: v8::Local<'s, v8::Array>,
-) {
-    detached_sync_children_projection(scope, target, children, true);
-}
-
-pub(in crate::native_bridge::document) fn detached_update_existing_children_projection<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-    children: v8::Local<'s, v8::Array>,
-) {
-    detached_sync_children_projection(scope, target, children, false);
-}
-
 pub(in crate::native_bridge::document) fn detached_set_parent<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
@@ -253,19 +223,16 @@ pub(in crate::native_bridge::document) fn detached_set_parent<'s>(
     let _ = state.set(scope, v8str(scope, "parent").into(), parent.into());
 }
 
-fn detached_sync_children_projection<'s>(
+pub(in crate::native_bridge::document) fn detached_replace_children_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
     children: v8::Local<'s, v8::Array>,
-    create_if_missing: bool,
 ) {
     let Some(state) = detached_state_object(scope, target) else {
         return;
     };
     let Some(existing) = object_property_as_object(scope, state, "children") else {
-        if create_if_missing {
-            let _ = state.set(scope, v8str(scope, "children").into(), children.into());
-        }
+        let _ = state.set(scope, v8str(scope, "children").into(), children.into());
         return;
     };
     if existing

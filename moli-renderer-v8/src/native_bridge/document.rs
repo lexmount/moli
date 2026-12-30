@@ -10,7 +10,7 @@ use super::super::{
     document_runtime::DomHandle,
     util::{
         call_global_bridge_method, context_host_ptr_from_global_bridge, get_private_value,
-        global_bridge_object, set_private_value, throw_type_error, v8_string, v8str,
+        set_private_value, throw_type_error, v8_string, v8str,
     },
 };
 use super::element::{canonical_dir_value, set_reflected_attribute};

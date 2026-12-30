@@ -81,8 +81,7 @@ pub(in crate::native_bridge::document) fn build_detached_element_object<'s>(
         qualified.clone()
     };
     let prototype =
-        element_interface_prototype(scope, owner_document, prototype_name, html_interface_like)
-            .or_else(|| DetachedPrototype::Element.get(scope))?;
+        element_interface_prototype(scope, owner_document, prototype_name, html_interface_like)?;
     let object =
         new_detached_object_with_prototype(scope, prototype, prototype_name.unwrap_or("Element"))?;
     let state = new_detached_state_object(scope, "element", 1, &node_name)?;
