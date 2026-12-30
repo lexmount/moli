@@ -400,6 +400,16 @@ impl DynamicScriptOwner {
         self.refresh_followup_work();
     }
 
+    pub(super) fn reserve_external_module(
+        &mut self,
+        binding: MainDocumentScriptLoadDelayLease,
+    ) -> DynamicScriptOwnerId {
+        let id = self.reserve_script_id();
+        let previous = self.load_delay_bindings.insert(id, binding);
+        debug_assert!(previous.is_none());
+        id
+    }
+
     pub(super) fn enqueue_admission(
         &mut self,
         loader: &ResourceRequestClient,

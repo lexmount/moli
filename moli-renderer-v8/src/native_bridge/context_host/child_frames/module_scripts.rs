@@ -833,7 +833,7 @@ impl PageScriptHost {
             );
         };
         let start_result = if request.csp_context().is_some() {
-            request.fetch_source_for_document(loader, send_completion)
+            request.fetch_source_for_document(loader, None, send_completion)
         } else {
             Err(anyhow::anyhow!(
                 "Child module CSP context unavailable for its Document and realm"
@@ -904,7 +904,7 @@ impl PageScriptHost {
             );
         };
         let start_result = if request.csp_context().is_some() {
-            request.fetch_source_for_document(loader, send_completion)
+            request.fetch_source_for_document(loader, None, send_completion)
         } else {
             Err(anyhow::anyhow!(
                 "Child module CSP context unavailable for its Document and realm"

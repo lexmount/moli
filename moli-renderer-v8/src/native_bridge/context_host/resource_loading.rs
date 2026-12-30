@@ -1491,7 +1491,11 @@ impl PageScriptHost {
     pub(crate) fn resource_scheduler(&self) -> RendererResourceScheduler {
         // Reusing the initial Window replaces its Document completion sender.
         // New requests snapshot that sender; in-flight work keeps its old one.
-        RendererResourceScheduler::new(self.resource_completion_sender())
+        RendererResourceScheduler::new(
+            self.resource_completion_sender(),
+            self.browser_context_runtime(),
+            self.service_worker_client_id_for_window_fetch(None),
+        )
     }
 
     #[cfg(test)]
