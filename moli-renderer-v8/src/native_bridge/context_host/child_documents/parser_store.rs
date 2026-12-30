@@ -120,6 +120,18 @@ impl ChildDocumentParserStore {
         })
     }
 
+    pub(in crate::native_bridge::context_host) fn has_write_insertion_point(
+        &self,
+        owner: FrameDocumentOwner,
+    ) -> bool {
+        // A parser waiting for its next input segment has no insertion point.
+        // A parser blocked on a script or stylesheet still queues writes.
+        if let Some(parser) = self.sessions.get(&owner) {
+            return parser.suspension_cause() != Some(ParserSuspensionCause::ChildInputBoundary);
+        }
+        self.insertion_handle(owner).is_some()
+    }
+
     pub(in crate::native_bridge::context_host) fn contains(
         &self,
         owner: FrameDocumentOwner,

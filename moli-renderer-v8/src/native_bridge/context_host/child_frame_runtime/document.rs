@@ -345,17 +345,18 @@ impl PageScriptHost {
             if host.child_document_active_parser_was_aborted(child_handle) {
                 return;
             }
-            let has_open_stream = host
+            let owner = host
                 .frame_owner_store
-                .current_child_document_owner(child_handle)
-                .is_some_and(|owner| host.child_document_parsers.has_open_stream(owner));
+                .current_child_document_owner(child_handle);
             if host.has_ignore_destructive_writes_counter(document_handle)
-                && !has_open_stream
+                && !owner.is_some_and(|owner| host.child_document_parsers.has_open_stream(owner))
                 && !host.child_document_is_executing_parser_script(document_handle)
             {
                 return;
             }
-            let script_context = if host.child_document_parser_is_active(child_handle) {
+            let script_context = if owner
+                .is_some_and(|owner| host.child_document_parsers.has_write_insertion_point(owner))
+            {
                 match host.ensure_prebootstrapped_child_default_context(scope, child_handle) {
                     Ok(context) => context,
                     Err(error) => {

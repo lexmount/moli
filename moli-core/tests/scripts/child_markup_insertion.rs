@@ -169,6 +169,39 @@ async fn child_parser_allows_posted_messages_between_buffered_html_segments() ->
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn child_script_error_writes_only_use_a_synchronous_parser_insertion_point() -> Result<()> {
+    let result = evaluate_child_markup_probe(
+        r#"
+        async function writeOnError(src) {
+          const frame = document.createElement('iframe');
+          frames.push(frame);
+          const written = new Promise(resolve => window.report = resolve);
+          // Keep the navigation parser alive across turns even without a network delay.
+          frame.srcdoc = `Some <script src="${src}" onerror="
+            const state = document.readyState;
+            document.write('text');
+            document.close();
+            parent.report([state, document.documentElement.textContent]);
+          "></script>` + '<!--' + 'padding'.repeat(10000) + '-->';
+          document.body.append(frame);
+          const result = await written;
+          frame.remove();
+          return result;
+        }
+        return [await writeOnError('http://['), await writeOnError('missing-script:absent')];
+        "#,
+    )
+    .await?;
+    // Preparation errors are queued. A failed parser-blocking fetch dispatches
+    // error before the parser resumes its input.
+    assert_eq!(
+        result,
+        serde_json::json!([["loading", "text"], ["loading", "Some text"]])
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn decoded_feff_survives_dom_strings_and_child_parser_resumption() -> Result<()> {
     let result = evaluate_child_markup_probe(
         r#"
