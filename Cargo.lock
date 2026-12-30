@@ -5064,7 +5064,6 @@ dependencies = [
  "moli-robots",
  "moli-system-locale",
  "moli-test-support",
- "moli-v8-init",
  "moli-webgl",
  "parking_lot 0.13.0",
  "regex",
@@ -6371,8 +6370,6 @@ dependencies = [
 name = "moli-v8-init"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "tokio",
  "v8",
 ]
 
@@ -6695,7 +6692,6 @@ dependencies = [
  "moli-protocol-server",
  "moli-svg-dom",
  "moli-trace",
- "moli-v8-init",
  "moli-web-mime",
  "moli-webgl",
  "objc2 0.6.5",
@@ -11139,7 +11135,7 @@ dependencies = [
 [[package]]
 name = "v8"
 version = "158.1.0"
-source = "git+https://github.com/lexmount/moli_v8?rev=e9fca051d3d90c1e6d1c03cf2cd14f692bfabf55#e9fca051d3d90c1e6d1c03cf2cd14f692bfabf55"
+source = "git+https://github.com/lexmount/moli_v8?rev=e06772763275165ccc11ecd297a6d133eddef009#e06772763275165ccc11ecd297a6d133eddef009"
 dependencies = [
  "bindgen 0.72.1",
  "bitflags",
