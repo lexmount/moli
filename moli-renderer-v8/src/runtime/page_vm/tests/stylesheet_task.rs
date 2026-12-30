@@ -3369,10 +3369,9 @@ async fn the_images_before_load_are_requested_after_a_parsed_stylesheet_in_the_b
         let mut fixture =
             LateStylesheetFixture::start("i { display: none !important }", |origin| {
                 format!(
-                    "<!doctype html><style>
-                         i {{ display: block; background: url({origin}/hidden.png) }}
-                         p {{ background: url({origin}/shown.png) }}
-                     </style><body><i></i><p></p>
+                    "<!doctype html><body>
+                     <i style='display: block; background: url({origin}/hidden.png)'></i>
+                     <p style='background: url({origin}/shown.png)'></p>
                      <link id=late rel=stylesheet href=/late.css>"
                 )
             })
@@ -3406,10 +3405,10 @@ async fn a_script_that_activates_a_parsed_link_in_the_body_leaves_its_images_to_
         let mut fixture =
             LateStylesheetFixture::start("i { display: block !important }", |origin| {
                 format!(
-                    "<!doctype html><style>
-                         i {{ display: none; background: url({origin}/hidden.png) }}
-                         p {{ background: url({origin}/shown.png) }}
-                     </style><body><i></i><p></p><link id=late rel=stylesheet>"
+                    "<!doctype html><body>
+                     <i style='display: none; background: url({origin}/hidden.png)'></i>
+                     <p style='background: url({origin}/shown.png)'></p>
+                     <link id=late rel=stylesheet>"
                 )
             })
             .await?;
@@ -3433,8 +3432,8 @@ async fn a_script_that_activates_a_parsed_link_in_the_body_leaves_its_images_to_
     .expect("the stylesheet should arrive");
 }
 
-/// A parsed page with a slow `/late.css`. No frame runs, so only the selection
-/// before `load` can request an image.
+/// A page with a slow `/late.css` whose stylesheets the parser has found. No
+/// frame runs, so only the selection before `load` can request an image.
 struct LateStylesheetFixture {
     page_vm: PageVm,
     wake_rx: tokio::sync::mpsc::UnboundedReceiver<crate::page_task_queue::RendererOwnerWake>,
@@ -3468,6 +3467,12 @@ impl LateStylesheetFixture {
         page_vm
             .vm_mut()
             .set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        page_vm
+            .vm_mut()
+            .queue_initial_connected_style_loads_for_current_owner();
+        page_vm
+            .vm_mut()
+            .prime_document_lifecycle_and_publish_stylesheets();
 
         Ok(Self {
             page_vm,
@@ -3481,12 +3486,6 @@ impl LateStylesheetFixture {
 
     /// Runs up to the end of `DOMContentLoaded`.
     async fn finish_parsing(&mut self) -> anyhow::Result<()> {
-        self.page_vm
-            .vm_mut()
-            .queue_initial_connected_style_loads_for_current_owner();
-        self.page_vm
-            .vm_mut()
-            .prime_document_lifecycle_and_publish_stylesheets();
         super::rendering_update::dispatch_main_document_domcontentloaded_for_rendering_test(
             &mut self.page_vm,
         )
@@ -3495,18 +3494,17 @@ impl LateStylesheetFixture {
     }
 
     async fn receive_stylesheet(&mut self) -> anyhow::Result<()> {
-        // The load event of the inline stylesheet is a networking task too.
-        while !self
-            .page_vm
-            .run_exact_selected_page_task_for_test(
-                PageSelectedTaskTestSelector::StylesheetCompletion,
-                &self.loader,
-            )
-            .await?
-        {
-            wait_for_stylesheet_source(&mut self.wake_rx, RendererOwnerWakeSource::NetworkingTask)
-                .await;
-        }
+        wait_for_stylesheet_source(&mut self.wake_rx, RendererOwnerWakeSource::NetworkingTask)
+            .await;
+        assert!(
+            self.page_vm
+                .run_exact_selected_page_task_for_test(
+                    PageSelectedTaskTestSelector::StylesheetCompletion,
+                    &self.loader,
+                )
+                .await?,
+            "the stylesheet should arrive"
+        );
 
         let event = take_next_link_element_event_task_for_test(&mut self.page_vm)
             .expect("the link should be ready");
