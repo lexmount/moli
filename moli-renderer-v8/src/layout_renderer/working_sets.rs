@@ -192,7 +192,7 @@ impl DocumentLayout {
 
         Some(match pseudo {
             Some(pseudo) => measured.has_pseudo_box(source, pseudo),
-            None => measured.has_principal_box(source),
+            None => measured.has_box(source),
         })
     }
 

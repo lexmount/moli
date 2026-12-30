@@ -285,40 +285,8 @@ impl PageScriptHost {
         let tree = state.latest_layout(document)?;
         Some(match pseudo {
             Some(pseudo) => tree.has_pseudo_box_for_source(handle, pseudo),
-            None => tree.principal_box_for_source(handle).is_some(),
+            None => tree.has_box_for_source(handle),
         })
-    }
-
-    /// Whether the last layout had a box for anything inside of an element,
-    /// its pseudo-elements included.
-    pub(in crate::native_bridge) fn had_box_inside_in_last_layout(
-        &self,
-        container: DomHandle,
-    ) -> bool {
-        let host = self.dom_host();
-        let Some(document) = host.owner_document_handle(container) else {
-            return false;
-        };
-        let is_inside = |(source, _): (DomHandle, Option<LayoutPseudo>)| {
-            std::iter::successors(Some(source), |&node| host.flat_tree_parent(node))
-                .any(|node| node == container)
-        };
-
-        if let Some(boxes) = &*self.boxes_before_layout_pass.borrow() {
-            return boxes
-                .get(&document)
-                .is_some_and(|boxes| boxes.iter().copied().any(is_inside));
-        }
-
-        let Ok(state) = self.document_layout_state.try_borrow() else {
-            return false;
-        };
-        if let Some(measured) = state.latest_layout.main.unpublished_measurement(document) {
-            return measured.box_sources().any(is_inside);
-        }
-        state
-            .latest_layout(document)
-            .is_some_and(|tree| tree.box_sources().any(is_inside))
     }
 
     /// Only a document whose first animation scan is still to come asks for its

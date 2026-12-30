@@ -159,7 +159,15 @@ where
             })
     }
 
-    /// Every element and pseudo-element that has a box in this layout.
+    /// Whether this layout has a box for the source. With `display: contents`,
+    /// that is any box of its content.
+    pub fn has_box_for_source(&self, source: N) -> bool {
+        self.principal_box_for_source(source).is_some()
+            || self.contents_sources().any(|contents| contents == source)
+    }
+
+    /// Every element and pseudo-element that has a box in this layout, also if
+    /// it is a box of its content.
     pub fn box_sources(&self) -> impl Iterator<Item = (N, Option<crate::LayoutPseudo>)> + '_ {
         self.css_layout_trees()
             .flat_map(|(tree, _)| &tree.boxes)
@@ -167,6 +175,13 @@ where
                 Some(pseudo) => Some((layout_box.hit_source?, Some(pseudo))),
                 None => Some((layout_box.principal_source?, None)),
             })
+            .chain(self.contents_sources().map(|source| (source, None)))
+    }
+
+    fn contents_sources(&self) -> impl Iterator<Item = N> + '_ {
+        self.css_layout_trees()
+            .flat_map(|(tree, _)| &tree.scroll_proxy_links)
+            .map(|&(source, _)| source)
     }
 
     /// HTML image principals and their outer SVG viewport, if any.

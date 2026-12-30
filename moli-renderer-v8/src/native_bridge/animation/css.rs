@@ -752,23 +752,17 @@ fn is_inside_replaced_element(host: &DomHost, handle: DomHandle, pseudo: Animati
     false
 }
 
-/// With `display: contents` an element is on the screen without a box of its
-/// own. The boxes inside of it show it. Without content, only its old style can.
-fn was_rendered_without_box(
+/// An empty element with `display: contents` is never in a layout. Only its old
+/// style can show that it was not hidden.
+fn was_empty_contents(
     runtime: &PageScriptHost,
     target: &CssTarget<'_>,
     before: &ComputedValues,
 ) -> bool {
-    if target.pseudo != AnimationPseudo::Element {
-        return false;
-    }
-
     let handle = target.style.handle_for_animation();
-    if runtime.had_box_inside_in_last_layout(handle) {
-        return true;
-    }
 
-    before.clone_display().is_contents()
+    target.pseudo == AnimationPseudo::Element
+        && before.clone_display().is_contents()
         && flat_children(runtime.dom_host(), handle, handle).is_empty()
 }
 
@@ -816,9 +810,9 @@ fn scan_element_transitions(
     let had_box = has_starting_style
         .then(|| had_box_in_last_layout(runtime, owner, target))
         .flatten();
-    let previous = target.previous.filter(|before| {
-        had_box != Some(false) || was_rendered_without_box(runtime, target, before)
-    });
+    let previous = target
+        .previous
+        .filter(|before| had_box != Some(false) || was_empty_contents(runtime, target, before));
     // Compare before/after animation-origin values at one instant. Transitions
     // sit above those effects and are sampled separately when interrupted.
     // Keep the canonical baselines for declaration invalidation, not as the
