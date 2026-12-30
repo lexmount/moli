@@ -183,15 +183,14 @@ impl ScriptVm {
         }
 
         // The images that a late stylesheet needs take over its hold on `load`.
-        let is_last_late_stylesheet = self
-            ._context_host
-            .borrow()
-            .is_last_style_load_after_domcontentloaded(binding);
-        let document = self
-            .document_runtime
-            .dom_host()
-            .owner_document_handle(binding.element());
-        if is_last_late_stylesheet && let Some(document) = document {
+        // Its event handler can have moved the element to another document.
+        let document = {
+            let host = self._context_host.borrow();
+            host.is_last_style_load_after_domcontentloaded(binding)
+                .then(|| host.document_handle_of_task_owner(binding.owner()))
+                .flatten()
+        };
+        if let Some(document) = document {
             self.request_css_images_before_load(document);
         }
 

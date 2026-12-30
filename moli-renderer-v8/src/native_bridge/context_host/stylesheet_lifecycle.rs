@@ -117,14 +117,19 @@ impl PageScriptHost {
         revoked
     }
 
-    fn document_handle_of_task_owner(&self, owner: FrameDocumentTaskOwner) -> Option<DomHandle> {
+    pub(crate) fn document_handle_of_task_owner(
+        &self,
+        owner: FrameDocumentTaskOwner,
+    ) -> Option<DomHandle> {
         if self.current_main_document_task_owner() == Some(owner) {
             return Some(self.document_handle());
         }
-        let (child, _) = self
+        let (child, current_owner) = self
             .frame_owner_store
             .current_child_document_task_target(owner.document_owner())?;
-        self.child_browsing_context_document_handle(child)
+        (current_owner == owner)
+            .then(|| self.child_browsing_context_document_handle(child))
+            .flatten()
     }
 
     pub(in crate::native_bridge::context_host) fn child_document_has_script_blocking_stylesheets(

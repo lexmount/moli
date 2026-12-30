@@ -388,14 +388,30 @@ impl DocumentRuntime {
     }
 
     /// As in Chromium, a stylesheet holds back the rendering only if it was
-    /// found before the body.
+    /// found before the body, and until all its imports are there.
     pub(crate) fn has_pending_render_blocking_stylesheet(&self, document: DomHandle) -> bool {
-        let body = self.dom_host.document_body_handle_for_document(document);
-        self.pending_stylesheet_operations_for_document(document)
-            .any(|operation| {
-                let owner = DomHandle::new(operation.node_id().index());
-                !body.is_some_and(|body| self.dom_host.dom().is_ancestor(body, owner))
+        let fetches = &self.stylesheet_lifecycle.fetches;
+        let pending_owners = self
+            .pending_stylesheet_operations_for_document(document)
+            .map(|operation| DomHandle::new(operation.node_id().index()));
+        let owners_of_pending_links = self
+            .stylesheet_lifecycle
+            .owner_states
+            .link_states()
+            .filter(|(owner, state)| {
+                state.is_pending()
+                    && fetches.owns_blocking_link_fetch(
+                        NodeId::new(owner.index()),
+                        state.active_load().fetch(),
+                    )
+                    && self.dom_host.owner_document_handle(*owner) == Some(document)
             })
+            .map(|(owner, _)| owner);
+
+        let body = self.dom_host.document_body_handle_for_document(document);
+        pending_owners
+            .chain(owners_of_pending_links)
+            .any(|owner| !body.is_some_and(|body| self.dom_host.dom().is_ancestor(body, owner)))
     }
 
     pub(super) fn request_parser_if_stylesheet_blockers_released(&self, had_pending_blocker: bool) {

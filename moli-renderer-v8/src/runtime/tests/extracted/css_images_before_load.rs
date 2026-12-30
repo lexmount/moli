@@ -130,6 +130,82 @@ async fn load_waits_for_a_background_image_that_a_late_stylesheet_reveals() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_unfinished_import_decides_which_background_images_hold_load() {
+    let (import_origin, import_server) = spawn_owner_wake_server_with_content_type(
+        "/hide.css",
+        "i { display: none !important }",
+        "text/css",
+        Duration::from_millis(900),
+    )
+    .await;
+    let root = format!("@import url('{import_origin}/hide.css');");
+    let (root_origin, root_server) = spawn_owner_wake_server_with_content_type(
+        "/root.css",
+        root.leak(),
+        "text/css",
+        Duration::ZERO,
+    )
+    .await;
+    let (script_origin, script_server) = spawn_owner_wake_server_with_content_type(
+        "/slow.js",
+        "",
+        "text/javascript",
+        Duration::from_millis(300),
+    )
+    .await;
+    // The stylesheet is there when the script lets the parser find its link, so
+    // only its import is still missing at `DOMContentLoaded`.
+    let html = format!(
+        "<!doctype html>{LOAD_PROBE}
+         <link rel=preload as=style href='{root_origin}/root.css'>
+         <script src='{script_origin}/slow.js'></script>
+         <link rel=stylesheet href='{root_origin}/root.css'>
+         <style>i {{ display: block; height: 10px; background: url(/unwanted.png) }}</style>
+         <i></i>{IMAGE_BOX}"
+    );
+
+    assert_load_waits_for_held_image(&html).await;
+
+    script_server.await.unwrap();
+    root_server.await.unwrap();
+    import_server.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn load_waits_for_a_background_image_after_the_link_moved_to_another_document() {
+    let (stylesheet_origin, stylesheet_server) = spawn_owner_wake_server_with_content_type(
+        "/late.css",
+        "",
+        "text/css",
+        Duration::from_millis(300),
+    )
+    .await;
+    let html = format!(
+        "<!doctype html>{LOAD_PROBE}
+         <link rel=stylesheet href='{stylesheet_origin}/late.css'
+               onload='document.implementation.createHTMLDocument().head.append(this)'>{IMAGE_BOX}"
+    );
+
+    assert_load_waits_for_held_image(&html).await;
+
+    stylesheet_server.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn load_waits_for_a_background_image_in_a_written_iframe() {
+    let html = format!(
+        "<!doctype html>{LOAD_PROBE}<iframe id=frame></iframe><script>
+             const written = frame.contentDocument;
+             written.open();
+             written.write(`{IMAGE_BOX}`);
+             written.close();
+         </script>"
+    );
+
+    assert_load_waits_for_held_image(&html).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn load_does_not_wait_for_a_background_image_that_failed() {
     let runtime = realtime_runtime();
     let loader = image_loader();

@@ -4,7 +4,7 @@ use crate::{
         dispatch_beforeunload_for_runtime_owner, dispatch_pagehide_for_runtime_owner,
     },
     detached_event_target::dispatch_detached_simple_event,
-    document_runtime::DomHandle,
+    document_runtime::{DocumentRuntime, DomHandle},
     dom::native::DocumentReadyState,
     frame_owner_model::{
         FrameDocumentCompleteLifecycleAction, FrameDocumentDescendantLoadCompletion,
@@ -634,6 +634,11 @@ impl PageScriptHost {
             .prepare_current_child_document_domcontentloaded_transition(child_handle, owner)
         {
             self.apply_child_document_domcontentloaded(scope, action);
+            if let Some(document) = self.document_handle_of_task_owner(owner) {
+                DocumentRuntime::request_css_images_before_load_in_current_scope(
+                    scope, self, document,
+                );
+            }
         }
         if let Some(action) = self
             .frame_owner_store
