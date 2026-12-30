@@ -1359,6 +1359,41 @@ fn base_select_picker_navigates_along_its_own_block_axis() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn base_select_picker_waits_for_option_activation_after_the_select_regains_focus() {
+    let mut vm = new_rendered_test_vm(
+        "https://select-picker.test/",
+        r#"<!doctype html><style>select, select::picker(select) { appearance:base-select }</style>
+        <select id="menu"><option id="a">Apple</option><option id="b">Berry</option>
+        <option id="c" value="Apple">Cherry</option></select>"#,
+    );
+    vm.eval(r#"
+        const events = [];
+        for (const name of ['input', 'change'])
+            menu.addEventListener(name, () => events.push(name + ':' + menu.selectedIndex));
+        const state = () => [menu.matches(':open'), document.activeElement.id, menu.selectedIndex].join(',');
+        menu.focus();
+    "#).unwrap();
+    vm.dispatch_key_event("keydown", " ", "Space", "", 0, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("state()").unwrap(), "true,a,0");
+    vm.eval("menu.focus()").unwrap();
+    for key in ["ArrowDown", "End", "ArrowUp", "Home", "Enter"] {
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("state()").unwrap(), "true,menu,0", "{key}");
+    }
+    vm.dispatch_key_event("keydown", "b", "KeyB", "b", 0, false, true)
+        .unwrap();
+    assert_eq!(vm.eval("state()").unwrap(), "true,b,0");
+    assert_eq!(vm.eval("events.length").unwrap(), "0");
+    vm.dispatch_key_event("keydown", "Enter", "Enter", "", 0, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("state()").unwrap(), "false,menu,1");
+    assert_eq!(vm.eval("events.join(',')").unwrap(), "input:1,change:1");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn base_select_multiple_picker_toggles_options_without_closing() {
     let mut vm = new_rendered_test_vm(
         "https://select-picker.test/",

@@ -808,7 +808,9 @@ fn select_keydown(
             return cfg!(target_os = "macos")
                 || PageScriptHost::show_select_picker(scope, runtime_ptr, handle);
         }
-        if modifiers != InputModifiers::NONE {
+        // Script can refocus the select while the picker stays open. Only
+        // an option can navigate the open picker with the arrow keys.
+        if modifiers != InputModifiers::NONE || open == Some(handle) {
             return false;
         }
         handle
@@ -4504,7 +4506,17 @@ impl ScriptVm {
                         && !is_disabled_form_control(runtime, handle)
                         && let Some(option) = runtime.select_type_ahead_target(handle, text)
                     {
-                        pick_select_option_from_keyboard(scope, runtime_ptr, handle, option);
+                        if runtime.dom_host().open_select_picker() == Some(handle)
+                            && runtime.uses_base_select_picker(handle)
+                        {
+                            PageScriptHost::focus_select_type_ahead_match(
+                                scope,
+                                runtime_ptr,
+                                option,
+                            );
+                        } else {
+                            pick_select_option_from_keyboard(scope, runtime_ptr, handle, option);
+                        }
                         return Ok(input_dispatch_outcome(true));
                     }
                     if let Some(select) = runtime.focusable_option_select(handle)
