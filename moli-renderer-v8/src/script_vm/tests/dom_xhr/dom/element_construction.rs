@@ -635,3 +635,28 @@ fn live_html_create_element_uses_html_unknown_element_for_observed_unknown_tags(
         "applet:HTMLUnknownElement:[object HTMLUnknownElement]:true:true|bgsound:HTMLUnknownElement:[object HTMLUnknownElement]:true:true|blink:HTMLUnknownElement:[object HTMLUnknownElement]:true:true|content:HTMLUnknownElement:[object HTMLUnknownElement]:true:true|decorator:HTMLUnknownElement:[object HTMLUnknownElement]:true:true|element:HTMLUnknownElement:[object HTMLUnknownElement]:true:true|image:HTMLUnknownElement:[object HTMLUnknownElement]:true:true|isindex:HTMLUnknownElement:[object HTMLUnknownElement]:true:true|menuitem:HTMLUnknownElement:[object HTMLUnknownElement]:true:true|shadow:HTMLUnknownElement:[object HTMLUnknownElement]:true:true|spacer:HTMLUnknownElement:[object HTMLUnknownElement]:true:true"
     );
 }
+
+#[test]
+fn adopted_template_keeps_label_text_and_tracks_attribute_removal() {
+    let mut vm = new_parsed_test_vm(
+        "https://adopted-template-keeps-label.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const other = document.implementation.createHTMLDocument('');
+          const template = other.createElement('template');
+          template.htmlFor = 'a😀b';
+          const initial = template.getAttribute('for');
+          document.adoptNode(template);
+          const adopted = template.htmlFor;
+          template.removeAttribute('for');
+          return [initial, adopted, template.htmlFor];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["a😀b","a😀b",""]"#);
+}
