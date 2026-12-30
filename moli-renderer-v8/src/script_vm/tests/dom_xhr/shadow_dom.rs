@@ -7112,3 +7112,30 @@ fn slot_attribute_mutation_apis_preserve_assignment_and_microtask_order() {
         assert_eq!(vm.eval("__slotApis.log.join('|')").unwrap(), "title");
     }
 }
+
+#[test]
+fn has_slotted_follows_manual_assignment_without_tree_mutation() {
+    let mut vm = new_parsed_test_vm(
+        "https://has-slotted-follows-manual.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const host = document.body.appendChild(document.createElement('div'));
+          const root = host.attachShadow({mode: 'open', slotAssignment: 'manual'});
+          const slot = root.appendChild(document.createElement('slot'));
+          const child = host.appendChild(document.createElement('i'));
+          const assigned = () => slot.matches(':has-slotted');
+          const before = assigned();
+          slot.assign(child);
+          const during = assigned();
+          slot.assign();
+          return [before, during, assigned()];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[false,true,false]");
+}
