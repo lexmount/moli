@@ -45,18 +45,7 @@ pub(in crate::context_bootstrap) fn is_same_document_fragment_navigation(
     // URL equality alone is not fragment navigation: assigning the current URL
     // without a fragment still navigates to a new Document. An empty # counts.
     target.fragment().is_some()
-        && current.is_some_and(|current| urls_equal_ignoring_fragment(current, target))
-}
-
-pub(in crate::context_bootstrap) fn urls_equal_ignoring_fragment(
-    current: &url::Url,
-    target: &url::Url,
-) -> bool {
-    let mut current_without_fragment = current.clone();
-    current_without_fragment.set_fragment(None);
-    let mut target_without_fragment = target.clone();
-    target_without_fragment.set_fragment(None);
-    current_without_fragment == target_without_fragment
+        && current.is_some_and(|current| moli_url::equal_ignoring_fragment(current, target))
 }
 
 pub(in crate::context_bootstrap) fn urls_refer_to_same_document(
@@ -69,5 +58,5 @@ pub(in crate::context_bootstrap) fn urls_refer_to_same_document(
     let Ok(target) = url::Url::parse(target_href) else {
         return false;
     };
-    urls_equal_ignoring_fragment(&current, &target)
+    moli_url::equal_ignoring_fragment(&current, &target)
 }

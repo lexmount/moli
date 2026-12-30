@@ -317,14 +317,6 @@ impl ScriptVm {
         })
     }
 
-    pub(super) fn same_document_fragment_url(current: &Url, candidate: &Url) -> bool {
-        let mut current_without_fragment = current.clone();
-        current_without_fragment.set_fragment(None);
-        let mut candidate_without_fragment = candidate.clone();
-        candidate_without_fragment.set_fragment(None);
-        current_without_fragment == candidate_without_fragment
-    }
-
     pub(super) fn top_level_context_ptrs(&self) -> Vec<*const v8::Global<v8::Context>> {
         let mut contexts = Vec::new();
         contexts.extend(
@@ -390,7 +382,7 @@ impl ScriptVm {
 
         for candidate in candidates {
             if candidate.as_str() == current.as_str()
-                || !Self::same_document_fragment_url(&current, &candidate)
+                || !moli_url::equal_ignoring_fragment(&current, &candidate)
             {
                 continue;
             }

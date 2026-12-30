@@ -96,9 +96,19 @@ impl WindowHistory {
         }
     }
 
+    // Only same-document entries inherit the outgoing document's mode.
+    fn inherit_scroll_restoration(&self, entry: &HistoryEntryRef) {
+        if self
+            .current_entry()
+            .is_some_and(|old| old.borrow().document == entry.borrow().document)
+        {
+            let mode = self.scroll_restoration();
+            entry.borrow_mut().scroll_restoration = mode;
+        }
+    }
+
     pub fn push(&mut self, entry: HistoryEntryRef) -> Vec<HistoryEntryRef> {
-        let restoration = self.scroll_restoration();
-        entry.borrow_mut().scroll_restoration = restoration;
+        self.inherit_scroll_restoration(&entry);
         let next = (self.current as usize + 1).min(self.entries.len());
         let removed = self.entries.split_off(next);
         self.entries.push(entry);
@@ -108,8 +118,7 @@ impl WindowHistory {
     }
 
     pub fn replace(&mut self, entry: HistoryEntryRef) -> Option<HistoryEntryRef> {
-        let restoration = self.scroll_restoration();
-        entry.borrow_mut().scroll_restoration = restoration;
+        self.inherit_scroll_restoration(&entry);
         let current = self.entries.get_mut(self.current as usize)?;
         let previous = std::mem::replace(current, entry);
         self.invalidate_state_cache();

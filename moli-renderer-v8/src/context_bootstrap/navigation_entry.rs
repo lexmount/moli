@@ -11,7 +11,7 @@ use super::navigation_window::{
 };
 use super::*;
 use crate::web_api_interfaces;
-use moli_history::{HistoryEntry, ScrollRestoration};
+use moli_history::{HistoryEntry, ScrollOffset, ScrollRestoration};
 use moli_page_types::NavigationHistoryEntryId;
 use moli_session_history::NavigationHistoryDocumentId;
 use moli_session_history::NavigationHistoryEntryKey;
@@ -64,7 +64,7 @@ pub(super) fn save_current_navigation_entry_scroll_position<'s>(
     };
     let (scroll_x, scroll_y) = window_scroll_position(scope, owner);
     if let Some(entry) = native::entry(scope, entry) {
-        entry.borrow_mut().scroll_offset = Some((scroll_x, scroll_y));
+        entry.borrow_mut().scroll_offset = Some(ScrollOffset::new(scroll_x, scroll_y));
     }
 }
 
@@ -75,11 +75,11 @@ pub(super) fn restore_current_navigation_entry_scroll_position<'s>(
     let Some(entry) = navigation_current_entry(scope, owner) else {
         return false;
     };
-    let Some((scroll_x, scroll_y)) =
-        native::entry(scope, entry).and_then(|entry| entry.borrow().scroll_offset)
+    let Some(offset) = native::entry(scope, entry).and_then(|entry| entry.borrow().scroll_offset)
     else {
         return false;
     };
+    let (scroll_x, scroll_y) = offset.coordinates();
     if let Some((ptr, root)) = window_accessors::realtime_scroll_root(scope, owner) {
         let host = unsafe { &mut *ptr };
         if host.set_scroll_position(root, scroll_x, scroll_y) {

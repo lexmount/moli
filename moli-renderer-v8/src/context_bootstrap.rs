@@ -141,7 +141,7 @@ mod navigation_traversal_execution;
 mod navigation_traversal_plan;
 mod navigation_window;
 pub(crate) use navigation_bootstrap::window_location_for_holder;
-pub(crate) use navigation_window::runtime_window_dispatch_scope;
+pub(crate) use navigation_window::{runtime_window_dispatch_scope, should_dispatch_hash_change};
 mod navigator_runtime;
 mod platform_object_worlds;
 mod session_history;

@@ -2,7 +2,7 @@ pub(super) use moli_webapi::navigation_values::options::NavigationNavigateHistor
 
 use super::location_runtime::{
     is_same_document_fragment_navigation, location_href_slot, resolve_location_navigation_target,
-    sync_location_object, urls_equal_ignoring_fragment,
+    sync_location_object,
 };
 use super::navigation_activation::install_navigation_transition;
 use super::navigation_callbacks::cancel_active_intercepted_same_document_navigation;
@@ -208,7 +208,7 @@ pub(crate) fn queue_related_popup_navigation<'s>(
     .then(|| LocationNavigateEvent {
         source_element,
         user_initiated,
-        can_intercept: urls_equal_ignoring_fragment(&current_url, &target)
+        can_intercept: moli_url::equal_ignoring_fragment(&current_url, &target)
             || (matches!(current_url.scheme(), "http" | "https")
                 && moli_url::same_origin(&current_url, &target)
                 && current_url.username() == target.username()
@@ -263,7 +263,7 @@ pub(crate) fn meta_refresh_navigation_kind(
     target_url: &url::Url,
     delay_ms: u32,
 ) -> LocationNavigationKind {
-    if urls_equal_ignoring_fragment(current_url, target_url) {
+    if moli_url::equal_ignoring_fragment(current_url, target_url) {
         if target_url.fragment().is_some() {
             LocationNavigationKind::Assign
         } else {

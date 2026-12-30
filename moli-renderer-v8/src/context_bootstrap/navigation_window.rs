@@ -279,7 +279,7 @@ pub(in crate::context_bootstrap) fn dom_handle_from_marker_value(
         .then(|| crate::document_runtime::DomHandle::new(value as usize))
 }
 
-pub(super) fn should_dispatch_hash_change(old_url: &str, new_url: &str) -> bool {
+pub(crate) fn should_dispatch_hash_change(old_url: &str, new_url: &str) -> bool {
     if old_url == new_url {
         return false;
     }
@@ -289,6 +289,5 @@ pub(super) fn should_dispatch_hash_change(old_url: &str, new_url: &str) -> bool 
     let Ok(new) = url::Url::parse(new_url) else {
         return false;
     };
-    super::location_runtime::urls_equal_ignoring_fragment(&old, &new)
-        && old.fragment() != new.fragment()
+    moli_url::equal_ignoring_fragment(&old, &new) && old.fragment() != new.fragment()
 }

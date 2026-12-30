@@ -203,11 +203,8 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
         if url.scheme() == "javascript" {
             return None;
         }
-        let mut without_fragment = url.clone();
-        without_fragment.set_fragment(None);
-        let mut document_url = host.document_url_for_handle(document)?.clone();
-        document_url.set_fragment(None);
-        let destination = if without_fragment == document_url {
+        let document_url = host.document_url_for_handle(document)?;
+        let destination = if moli_url::equal_ignoring_fragment(&url, document_url) {
             let fragment = url.fragment().unwrap_or_default();
             host.resolve_fragment_target(document, fragment)
                 .map(|target| match target {

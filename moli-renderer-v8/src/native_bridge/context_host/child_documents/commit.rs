@@ -354,18 +354,6 @@ impl PageScriptHost {
             }
         }
 
-        // Capture the viewport while the outgoing document's layout still exists.
-        let reload_scroll = self
-            .child_browsing_contexts
-            .get(&handle)
-            .filter(|entry| entry.restores_scroll_on_reload())
-            .and(expected_current_document_handle)
-            .and_then(|old| {
-                self.dom_host()
-                    .dom()
-                    .document_element_handle_for_document(old)
-            })
-            .map(|root| self.scroll_position(root));
         if let Some(retired_owner) = owner_transition.retired_owner() {
             self.retire_child_document_external_state(
                 handle,
@@ -386,7 +374,6 @@ impl PageScriptHost {
             .child_browsing_contexts
             .get_mut(&handle)
             .expect("committed child owner must retain its browsing context");
-        entry.pending_reload_scroll = reload_scroll;
         entry.reset_performance_time_origin();
         if let Some(loader_id) = loader_id {
             entry.set_current_document_loader_id(loader_id);

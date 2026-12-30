@@ -15,7 +15,7 @@ use crate::{
         install_navigation_bootstrap_entry_for_holder, install_simple_window_event_handlers,
         install_storage_aliases_for_window,
         install_window_location_history_navigation_runtime_state, scoped_indexed_db_factory,
-        sync_document_location_runtime_state_from_window,
+        should_dispatch_hash_change, sync_document_location_runtime_state_from_window,
         sync_window_location_history_navigation_runtime_surface,
         sync_window_location_runtime_state, web_storage_area_key_for_storage_key,
     },
@@ -1655,7 +1655,9 @@ impl PageScriptHost {
                 crate::context_bootstrap::LocationNavigationKind::Reload
             );
         if allows_fragment_navigation
-            && urls_refer_to_same_document_except_fragment(current_url.as_ref(), &target_url)
+            && current_url
+                .as_ref()
+                .is_some_and(|current| moli_url::equal_ignoring_fragment(current, &target_url))
         {
             let previous_url = current_url.clone();
             let base_url = self
@@ -2339,10 +2341,7 @@ impl PageScriptHost {
             .values()
             .find_map(|pending| {
                 (pending.target.task().popup_id() == popup_id
-                    && urls_refer_to_same_document_except_fragment(
-                        Some(&pending.previous_url),
-                        target_url,
-                    ))
+                    && moli_url::equal_ignoring_fragment(&pending.previous_url, target_url))
                 .then(|| pending.previous_url.clone())
             })
     }
@@ -4207,7 +4206,7 @@ impl PageScriptHost {
         if !self.lightweight_popup_committed_navigation_task_is_current(task) {
             return;
         }
-        if lightweight_popup_should_dispatch_hash_change(old_url, new_url) {
+        if should_dispatch_hash_change(old_url, new_url) {
             self.queue_lightweight_popup_hash_change_event(
                 popup_id,
                 old_url.to_owned(),
@@ -4780,31 +4779,6 @@ fn u64_from_value(
 
 fn about_blank_url() -> Url {
     Url::parse("about:blank").expect("about:blank should parse")
-}
-
-fn urls_refer_to_same_document_except_fragment(current: Option<&Url>, target: &Url) -> bool {
-    let Some(current) = current else {
-        return false;
-    };
-    let mut current_without_fragment = current.clone();
-    current_without_fragment.set_fragment(None);
-    let mut target_without_fragment = target.clone();
-    target_without_fragment.set_fragment(None);
-    current_without_fragment == target_without_fragment
-}
-
-fn lightweight_popup_should_dispatch_hash_change(old_url: &str, new_url: &str) -> bool {
-    if old_url == new_url {
-        return false;
-    }
-    let Ok(old) = Url::parse(old_url) else {
-        return false;
-    };
-    let Ok(new) = Url::parse(new_url) else {
-        return false;
-    };
-    urls_refer_to_same_document_except_fragment(Some(&old), &new)
-        && old.fragment() != new.fragment()
 }
 
 fn sync_lightweight_popup_window_location<'s>(

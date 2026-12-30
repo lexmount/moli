@@ -12,7 +12,10 @@ const CHILD: &str = "<!doctype html><style>*{margin:0}body{height:6000px}</style
     <a id=go href='#c'>go</a>
     <p id=c style='position:absolute;top:1000px;height:30px'>c</p>
     <p id=d style='position:absolute;top:2000px'>d</p>
-    <script>addEventListener('load', () => window.atLoad = scrollY)</script>";
+    <script>
+      addEventListener('load', () => window.atLoad = scrollY);
+      addEventListener('pageshow', () => window.atShow = scrollY);
+    </script>";
 
 fn markup_path(markup: &str) -> String {
     let query = form_urlencoded::Serializer::new(String::new())
@@ -196,24 +199,89 @@ async fn frame_history_rechecks_a_moved_anchor_and_restores_a_saved_offset() -> 
 }
 
 #[tokio::test]
-async fn child_load_scrolls_before_load_and_reload_keeps_the_saved_position() -> Result<()> {
+async fn reload_exposes_the_anchor_until_pageshow_then_restores_the_saved_position() -> Result<()> {
     let actions = r#"
         results.push(w.atLoad, w.scrollY, scrollY);
-        w.scrollTo(0, 250);
+        for (const [before, after] of [
+            ["auto", null], ["manual", null], ["auto", "manual"], ["manual", "auto"]
+        ]) {
+            const child = frame.contentWindow;
+            child.history.scrollRestoration = before;
+            child.scrollTo(0, 250);
+            const loaded = next(frame, "load");
+            child.location.reload();
+            await loaded;
+            const page = frame.contentWindow;
+            const duringLoad = page.scrollY;
+            if (after) page.history.scrollRestoration = after;
+            await new Promise(resolve => setTimeout(resolve, 0));
+            results.push([page.atLoad, duringLoad, page.atShow, page.scrollY].join(" "));
+        }
+    "#;
+    let trace = frame_scroll_trace("#c", actions).await?;
+    assert_eq!(
+        trace,
+        concat!(
+            "1000,1000,2200,",
+            "1000 1000 1000 250,",
+            "1000 1000 1000 1000,",
+            "1000 1000 1000 1000,",
+            "1000 1000 1000 250"
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn reload_tracks_the_document_across_a_parser_replacement() -> Result<()> {
+    let actions = r#"
+        w.scrollTo(0, 321);
         const loaded = next(frame, "load");
         w.location.reload();
         await loaded;
-        results.push(frame.contentWindow.atLoad, frame.contentWindow.scrollY);
-        frame.contentWindow.history.scrollRestoration = "manual";
-        const manual = next(frame, "load");
-        frame.contentWindow.location.reload();
-        await manual;
-        results.push(frame.contentWindow.atLoad);
+        const page = frame.contentWindow;
+        results.push(page.scrollY);
+        const doc = page.document;
+        doc.open();
+        doc.write("<!doctype html><style>*{margin:0}body{height:5000px}</style>fresh");
+        doc.close();
+        page.scrollTo(0, 543);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        results.push(page.scrollY, scrollY);
     "#;
-    assert_eq!(
-        frame_scroll_trace("#c", actions).await?,
-        "1000,1000,2200,250,250,1000"
-    );
+    assert_eq!(frame_scroll_trace("#c", actions).await?, "1000,321,2200");
+    Ok(())
+}
+
+#[tokio::test]
+async fn cross_document_traversal_restores_each_frame_entry_independently() -> Result<()> {
+    for (fragment, mode, expected) in [
+        ("", "auto", "321,321,auto,432,432,auto"),
+        ("#c", "auto", "1000,321,auto,432,432,auto"),
+        ("#c", "manual", "0,0,manual,432,432,auto"),
+    ] {
+        let actions = format!(
+            r##"
+            if ("{mode}" === "manual") w.history.scrollRestoration = "manual";
+            w.scrollTo(0, 321);
+            const loaded = next(frame, "load");
+            w.location.assign(w.location.href.split("#")[0] + "&second");
+            await loaded;
+            await new Promise(resolve => setTimeout(resolve, 0));
+            frame.contentWindow.scrollTo(0, 432);
+            for (const step of ["back", "forward"]) {{
+                const changed = next(frame, "load");
+                frame.contentWindow.history[step]();
+                await changed;
+                await new Promise(resolve => setTimeout(resolve, 0));
+                const page = frame.contentWindow;
+                results.push(page.atLoad, page.scrollY, page.history.scrollRestoration);
+            }}
+        "##
+        );
+        let trace = frame_scroll_trace(fragment, &actions).await?;
+        assert_eq!(trace, expected, "{fragment} {mode}");
+    }
     Ok(())
 }
 
