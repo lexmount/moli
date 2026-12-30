@@ -27,6 +27,7 @@ moli-cookie-cache = { path = "../moli-cookie-cache" }
 moli-cookie-import = { path = "../moli-cookie-import" }
 moli-protocol = { path = "../moli-protocol" }
 moli-cookie-jar = { path = "../moli-cookie-jar" }
+moli-document = { path = "../moli-document" }
 moli-fetch = { path = "../moli-fetch" }
 moli-core = { path = "../moli-core" }
 moli-process-signal = { path = "../moli-process-signal" }
@@ -54,10 +55,11 @@ tikv-jemalloc-sys = { version = "0.7.1", optional = true, default-features = fal
 tikv-jemallocator = { version = "0.7.0", optional = true, default-features = false, features = ["override_allocator_on_supported_platforms"] }
 
 [dev-dependencies]
+lopdf.workspace = true
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 base64 = "0.23.1"
 tracing-subscriber = { version = "0.3.19", features = ["env-filter", "fmt"] }
 futures-util = "0.3.31"
-lopdf = { version = "0.45.0", default-features = false }
 libc = "0.2"
 moli-browser-profile = { path = "../moli-browser-profile" }
 moli-test-support = { path = "../moli-test-support" }

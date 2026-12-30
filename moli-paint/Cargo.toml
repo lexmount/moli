@@ -23,7 +23,7 @@ peniko = "0.6.0"
 moli-svg-dom = { path = "../moli-svg-dom" }
 url = "2.5.7"
 glifo.workspace = true
-lopdf = { version = "0.45.0", default-features = false }
+lopdf.workspace = true
 
 [target.aarch64-apple-ios.dependencies]
 glifo.workspace = true
