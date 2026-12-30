@@ -519,12 +519,10 @@ async fn fail_checks_raw_http_status_before_output_format_and_page_options() -> 
             assert_eq!(output.status.code(), Some(1), "{output:?}");
             assert!(output.stdout.is_empty(), "{output:?}");
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let reason = if prefix == "pdf" {
-                "could not extract PDF text"
-            } else {
-                "raw download output only supports"
-            };
-            assert!(stderr.contains(reason), "{stderr}");
+            assert!(
+                stderr.contains("raw download output only supports"),
+                "{stderr}"
+            );
             assert!(!stderr.contains("HTTP status"), "{stderr}");
         }
     }
