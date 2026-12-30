@@ -6,8 +6,8 @@ use moli_geometry::{
     parse_dom_matrix_value_with_dimension,
 };
 use moli_v8_util::{
-    callback_data_index_value, callback_data_item, get_private_value, set_private_value,
-    throw_type_error, v8_string, v8str,
+    CachedPrivateSlot, callback_data_index_value, callback_data_item, get_private_value,
+    set_private_value, throw_type_error, v8_string, v8str,
 };
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 use moli_webidl as webidl;
@@ -17,8 +17,18 @@ const DOM_POINT_X_SLOT: &str = "__moliDomPointX";
 const DOM_POINT_Y_SLOT: &str = "__moliDomPointY";
 const DOM_POINT_Z_SLOT: &str = "__moliDomPointZ";
 const DOM_POINT_W_SLOT: &str = "__moliDomPointW";
-const DOM_POINT_RESTRICTED_NUMBER_SLOT: &str = "__moliDomPointRestrictedNumber";
-const DOM_POINT_READ_ONLY_SLOT: &str = "__moliDomPointReadOnly";
+
+// Every coordinate assignment checks both flags. Cache the keys only, since
+// converting the supplied value can run JS and change the point's state.
+struct SvgPointRestrictedNumber;
+impl CachedPrivateSlot for SvgPointRestrictedNumber {
+    const NAME: &'static str = "__moliDomPointRestrictedNumber";
+}
+
+struct SvgPointReadOnly;
+impl CachedPrivateSlot for SvgPointReadOnly {
+    const NAME: &'static str = "__moliDomPointReadOnly";
+}
 
 const DOM_MATRIX_M11_SLOT: &str = "__moliDomMatrixM11";
 const DOM_MATRIX_M12_SLOT: &str = "__moliDomMatrixM12";
@@ -826,12 +836,7 @@ pub fn build_svg_point_object_with_coordinates<'s>(
 ) -> v8::Local<'s, v8::Object> {
     let object = build_dom_point_object(scope, x, y, z, w);
     let restricted = v8::Boolean::new(scope, true);
-    set_private_value(
-        scope,
-        object,
-        DOM_POINT_RESTRICTED_NUMBER_SLOT,
-        restricted.into(),
-    );
+    SvgPointRestrictedNumber::set(scope, object, restricted.into());
     object
 }
 
@@ -839,15 +844,14 @@ pub fn is_svg_point<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     point: v8::Local<'s, v8::Object>,
 ) -> bool {
-    get_private_value(scope, point, DOM_POINT_RESTRICTED_NUMBER_SLOT)
-        .is_some_and(|value| value.is_true())
+    SvgPointRestrictedNumber::get(scope, point).is_some_and(|value| value.is_true())
 }
 
 pub fn svg_point_is_read_only<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     point: v8::Local<'s, v8::Object>,
 ) -> bool {
-    get_private_value(scope, point, DOM_POINT_READ_ONLY_SLOT).is_some_and(|value| value.is_true())
+    SvgPointReadOnly::get(scope, point).is_some_and(|value| value.is_true())
 }
 
 pub fn set_svg_point_read_only<'s>(
@@ -855,12 +859,7 @@ pub fn set_svg_point_read_only<'s>(
     point: v8::Local<'s, v8::Object>,
     read_only: bool,
 ) {
-    set_private_value(
-        scope,
-        point,
-        DOM_POINT_READ_ONLY_SLOT,
-        v8::Boolean::new(scope, read_only).into(),
-    );
+    SvgPointReadOnly::set(scope, point, v8::Boolean::new(scope, read_only).into());
 }
 
 fn build_dom_point_readonly_object<'s>(
