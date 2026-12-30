@@ -1799,3 +1799,35 @@ fn fragment_query_methods_require_one_selector_on_both_document_kinds() {
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn detached_wrappers_inherit_dom_members_and_keep_author_properties_when_moved() {
+    let mut vm = new_storage_html_test_vm("https://detached-properties.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+                const doc = document.implementation.createHTMLDocument("");
+                for (const [node, names] of [
+                    [doc.createElement("select"), ["item", "remove", "options", "length"]],
+                    [doc.createElement("input"), ["value", "checked", "form"]],
+                    [doc.createElement("section"), ["title", "matches", "querySelector"]],
+                    [doc.createTextNode("hi"), ["data", "length", "parentElement"]],
+                    [doc.createComment("hi"), ["data", "parentNode"]],
+                ]) {
+                    for (const name of names) {
+                        if (!(name in node) || Object.hasOwn(node, name)) return name + " shadowed";
+                        Object.defineProperty(node, name, {configurable: true, value: node});
+                    }
+                    doc.body.appendChild(node);
+                    document.body.appendChild(node);
+                    doc.adoptNode(node);
+                    for (const name of names) {
+                        if (node[name] !== node || !Object.hasOwn(node, name)) return name + " lost";
+                    }
+                }
+                return "ok";
+            })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

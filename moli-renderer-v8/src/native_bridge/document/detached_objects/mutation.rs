@@ -1,14 +1,6 @@
 use super::state_tree::owner_document_native_handle;
 use super::*;
 use crate::{
-    native_bridge::document::detached_install::{
-        install_detached_anchor_instance_properties,
-        install_detached_form_associated_instance_properties,
-        install_detached_form_control_instance_properties,
-        install_detached_iframe_instance_properties, install_detached_option_instance_properties,
-        install_detached_select_instance_properties,
-        install_detached_text_replacement_instance_properties,
-    },
     native_bridge::node::{remove_child_in_reaction_scope, remove_child_to_current_reaction_queue},
     util::context_host_ptr_from_global_bridge,
 };
@@ -448,7 +440,6 @@ fn adopt_live_node_as_detached_with_parent<'s>(
                 .as_ref()
                 .and_then(|snapshot| snapshot.prefix.clone())
                 .or_else(|| object_string_property(scope, node, "prefix"));
-            let raw_namespace_uri = namespace_uri.clone();
             let qualified_name = match prefix.as_deref() {
                 Some(prefix) if !prefix.is_empty() => format!("{prefix}:{local_name}"),
                 _ => local_name.clone(),
@@ -502,14 +493,6 @@ fn adopt_live_node_as_detached_with_parent<'s>(
             // A native view only attaches internal state and pairing. Reading
             // a relationship must preserve the existing object's own members.
             if projection != DetachedNodeProjection::NativeView {
-                let uses_native_form_bindings =
-                    local_name == "form" && raw_namespace_uri.as_deref() == Some(XHTML_NS);
-                // Native form templates already keep interface members on prototypes.
-                // Rebinding must preserve the user's own properties on the existing object.
-                if !uses_native_form_bindings {
-                    install_detached_element_instance_properties(scope, node);
-                    remove_detached_element_instance_selector_matching_methods(scope, node);
-                }
                 let preserve_custom_element_identity =
                     native_handle.is_some_and(|(runtime_ptr, handle)| {
                         crate::custom_elements::preserves_custom_element_identity(
@@ -527,37 +510,6 @@ fn adopt_live_node_as_detached_with_parent<'s>(
                 {
                     crate::detached_dom_surface::set_object_prototype(scope, node, "Element");
                     set_string_tag(scope, node, "Element");
-                }
-                copy_detached_element_bridge_members(scope, node);
-                if document_kind == "html" && matches!(local_name.as_str(), "a" | "area") {
-                    install_detached_anchor_instance_properties(scope, node);
-                }
-                if document_kind == "html" && local_name == "a" {
-                    install_detached_text_replacement_instance_properties(scope, node);
-                }
-                if document_kind == "html" && local_name == "option" {
-                    install_detached_option_instance_properties(scope, node);
-                }
-                if document_kind == "html" && local_name == "iframe" {
-                    install_detached_iframe_instance_properties(scope, node);
-                }
-                if document_kind == "html"
-                    && matches!(
-                        local_name.as_str(),
-                        "button"
-                            | "fieldset"
-                            | "input"
-                            | "object"
-                            | "output"
-                            | "select"
-                            | "textarea"
-                    )
-                {
-                    install_detached_form_associated_instance_properties(scope, node);
-                    install_detached_form_control_instance_properties(scope, node);
-                }
-                if document_kind == "html" && local_name == "select" {
-                    install_detached_select_instance_properties(scope, node);
                 }
             }
         }
@@ -580,13 +532,6 @@ fn adopt_live_node_as_detached_with_parent<'s>(
                 );
             }
             define_detached_state(scope, node, state);
-            if projection != DetachedNodeProjection::NativeView {
-                if node_type == 7 {
-                    install_detached_processing_instruction_instance_properties(scope, node);
-                } else {
-                    install_detached_character_data_instance_properties(scope, node);
-                }
-            }
         }
         10 => {
             let native_doctype_values = native_snapshot.as_ref().map(|snapshot| {
@@ -609,15 +554,9 @@ fn adopt_live_node_as_detached_with_parent<'s>(
                 );
             }
             define_detached_state(scope, node, state);
-            if projection != DetachedNodeProjection::NativeView {
-                install_detached_document_type_instance_properties(scope, node);
-            }
         }
         11 => {
             define_detached_state(scope, node, state);
-            if projection != DetachedNodeProjection::NativeView {
-                install_detached_node_core_instance_properties(scope, node);
-            }
         }
         _ => return None,
     }
@@ -866,10 +805,6 @@ fn detached_insert_node_with_current_queue_policy<'s>(
                 detached_detach_for_insert(scope, *node)
             };
             detached_set_owner_document(scope, *node, owner_document);
-        }
-        if detached_has_native_handle(scope, *node) && detached_node_type(scope, *node) == Some(1) {
-            copy_detached_element_bridge_members(scope, *node);
-            remove_detached_element_instance_selector_matching_methods(scope, *node);
         }
         if !parent_has_native_handle {
             detached_set_parent(scope, *node, parent);

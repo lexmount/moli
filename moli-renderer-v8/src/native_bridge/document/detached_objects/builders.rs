@@ -19,11 +19,7 @@ pub(in crate::native_bridge::document) use documents::{
 pub(crate) use documents::{
     build_detached_document_object_from_dom_host_with_content_type, build_inert_document,
 };
-pub(crate) use elements::preserve_detached_element_bridge_for_custom_prototype;
-pub(in crate::native_bridge::document) use elements::{
-    build_detached_element_object, copy_detached_element_bridge_members,
-    remove_detached_element_instance_selector_matching_methods,
-};
+pub(in crate::native_bridge::document) use elements::build_detached_element_object;
 pub(crate) use names::is_valid_pi_target;
 pub(in crate::native_bridge::document) use names::{
     html_element_constructor_name, html_element_to_string_tag, qualified_name_parts,

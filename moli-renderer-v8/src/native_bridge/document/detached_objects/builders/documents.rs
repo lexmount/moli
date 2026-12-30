@@ -102,7 +102,6 @@ fn wrap_detached_document<'s>(
     runtime.set_inert_document_execution_context(handle, source);
     define_detached_native_handle(scope, document, handle);
     set_detached_document_content_type(scope, document, content_type)?;
-    install_detached_document_instance_properties(scope, document, kind);
     let _ = ensure_detached_document_implementation(scope, document);
     Some(document)
 }
