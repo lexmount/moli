@@ -1,4 +1,4 @@
-use font8x8::{BASIC_FONTS, UnicodeFonts};
+use font8x8::{BASIC_FONTS, UnicodeFonts, legacy::BASIC_LEGACY};
 
 use crate::CompositeOperation;
 use crate::types::surface_matches_len;
@@ -82,24 +82,35 @@ pub fn measure_text_width(text: &str, font: BitmapFont) -> f64 {
     text.chars().count() as f64 * font.advance()
 }
 
+// BASIC_FONTS contains only U+0000..U+007F. All bytes in a non-ASCII
+// UTF-8 sequence have the high bit set, so their entries contribute no ink.
+const INK_ROWS: [u8; 256] = {
+    let mut rows = [0; 256];
+    let mut ch = 0;
+    while ch < BASIC_LEGACY.len() {
+        let mut row = 0;
+        while row < 8 {
+            if BASIC_LEGACY[ch][row] != 0 {
+                rows[ch] |= 1 << row;
+            }
+            row += 1;
+        }
+        ch += 1;
+    }
+    rows
+};
+
 pub fn measure_text_vertical_bounds(
     text: &str,
     font: BitmapFont,
     baseline: TextBaseline,
 ) -> (f64, f64) {
-    let mut first_row = 8;
-    let mut end_row = 0;
-    for glyph in text.chars().filter_map(|ch| BASIC_FONTS.get(ch)) {
-        for (row, bits) in glyph.into_iter().enumerate() {
-            if bits != 0 {
-                first_row = first_row.min(row);
-                end_row = end_row.max(row + 1);
-            }
-        }
-    }
-    if first_row >= end_row {
+    let rows = text.bytes().fold(0, |rows, b| rows | INK_ROWS[b as usize]);
+    if rows == 0 {
         return (0.0, 0.0);
     }
+    let first_row = rows.trailing_zeros();
+    let end_row = u8::BITS - rows.leading_zeros();
     let scale = font.scale;
     let top = baseline.top_offset(scale);
     (
@@ -258,6 +269,45 @@ pub fn visit_text_rects(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measured_rows_match_the_ink_of_the_bitmap_font() {
+        for baseline in [
+            TextBaseline::Top,
+            TextBaseline::Hanging,
+            TextBaseline::Middle,
+            TextBaseline::Alphabetic,
+            TextBaseline::Ideographic,
+            TextBaseline::Bottom,
+        ] {
+            for font in [BitmapFont::default(), BitmapFont::from_size_px(24.0)] {
+                let check = |text: &str| {
+                    let mut top = f64::INFINITY;
+                    let mut bottom = f64::NEG_INFINITY;
+                    visit_text_rects(text, 0.0, 0.0, font, baseline, |_, y, _, h| {
+                        top = top.min(y);
+                        bottom = bottom.max(y + h);
+                    });
+                    let expected = if top.is_finite() {
+                        (-top, bottom)
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    assert_eq!(
+                        measure_text_vertical_bounds(text, font, baseline),
+                        expected,
+                        "{text:?}"
+                    );
+                };
+                for ch in '\0'..='\u{7f}' {
+                    check(&ch.to_string());
+                }
+                for text in ["", "  ", "é字🦀", "Aj", "A字_j\u{301}"] {
+                    check(text);
+                }
+            }
+        }
+    }
 
     #[test]
     fn bitmap_font_scales_metrics_and_ink_together() {
