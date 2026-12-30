@@ -2476,3 +2476,29 @@ fn nested_css_functions_keep_the_callers_parameter_binding() {
         .unwrap();
     assert_eq!(result, r#"["8px","12px"]"#);
 }
+
+#[test]
+fn disabling_a_sheet_exposes_the_previous_function_definition() {
+    let mut vm = new_parsed_test_vm(
+        "https://disabling-a-sheet-exposes.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const base = document.head.appendChild(document.createElement('style'));
+          const overriding = document.head.appendChild(document.createElement('style'));
+          base.textContent = '@function --ink() { result: red; }';
+          overriding.textContent = '@function --ink() { result: green; }';
+          const node = document.body.appendChild(document.createElement('div'));
+          node.style.color = '--ink()';
+          const before = getComputedStyle(node).color;
+          overriding.sheet.disabled = true;
+          return [before, getComputedStyle(node).color];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["rgb(0, 128, 0)","rgb(255, 0, 0)"]"#);
+}
