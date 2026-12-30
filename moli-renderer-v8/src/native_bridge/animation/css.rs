@@ -5,10 +5,10 @@ use crate::{
         EffectSample,
     },
     document_runtime::{DomHandle, EventTargetHandle},
-    dom_presentation::flat_children,
+    dom::native::DomHost,
+    dom_presentation::{flat_children, layout_element_classification},
     native_bridge::{
         PageScriptHost, WindowDocumentOwner,
-        document::XHTML_NS,
         element::{ComputedStyleRead, StyleObservation},
     },
     style_engine::{
@@ -727,23 +727,55 @@ fn had_box_in_last_layout(
     }
 
     let handle = target.style.handle_for_animation();
-    runtime.had_box_in_last_layout(handle, target.pseudo.layout_pseudo())
+    let had_box = runtime.had_box_in_last_layout(handle, target.pseudo.layout_pseudo())?;
+
+    (had_box || !is_inside_replaced_element(runtime.dom_host(), handle, target.pseudo))
+        .then_some(had_box)
 }
 
-/// An element with `display: contents` or inside of an SVG image is rendered
-/// without a box that the layout could show.
-fn needs_box_to_be_rendered(
+/// The layout can leave out what is inside of replaced elements: SVG content,
+/// `<foreignObject>` included, and the pseudo-elements of an `<input>`.
+fn is_inside_replaced_element(host: &DomHost, handle: DomHandle, pseudo: AnimationPseudo) -> bool {
+    let mut container = match pseudo {
+        AnimationPseudo::Element => host.flat_tree_parent(handle),
+        _ => Some(handle),
+    };
+    while let Some(node) = container {
+        if host
+            .element(node)
+            .is_some_and(|element| layout_element_classification(element).1.is_some())
+        {
+            return true;
+        }
+        container = host.flat_tree_parent(node);
+    }
+    false
+}
+
+/// With `display: contents` an element is on the screen without a box of its
+/// own. The boxes of its children show it.
+fn was_rendered_without_box(
     runtime: &PageScriptHost,
     target: &CssTarget<'_>,
     before: &ComputedValues,
 ) -> bool {
-    let element = runtime
-        .dom_host()
-        .element(target.style.handle_for_animation());
+    if target.pseudo != AnimationPseudo::Element {
+        return false;
+    }
 
-    target.pseudo != AnimationPseudo::Element
-        || element.is_some_and(|element| element.namespace() == XHTML_NS)
-            && !before.clone_display().is_contents()
+    let host = runtime.dom_host();
+    let handle = target.style.handle_for_animation();
+    let mut inside = flat_children(host, handle, handle);
+    if inside.is_empty() {
+        return before.clone_display().is_contents();
+    }
+    while let Some(node) = inside.pop() {
+        if runtime.had_box_in_last_layout(node, None) == Some(true) {
+            return true;
+        }
+        inside.extend(flat_children(host, handle, node));
+    }
+    false
 }
 
 fn scan_element_transitions(
@@ -785,9 +817,13 @@ fn scan_element_transitions(
     if !has_transitions && !values.get_ui().specifies_transitions() {
         return AnimationUpdates::default();
     }
+    let has_starting_style = crate::style_engine::has_starting_style(values);
     let had_box = had_box_in_last_layout(runtime, owner, target);
+    // Without a starting style, transitions do not depend on new boxes here.
     let previous = target.previous.filter(|before| {
-        had_box != Some(false) || !needs_box_to_be_rendered(runtime, target, before)
+        !has_starting_style
+            || had_box != Some(false)
+            || was_rendered_without_box(runtime, target, before)
     });
     // Compare before/after animation-origin values at one instant. Transitions
     // sit above those effects and are sampled separately when interrupted.
@@ -803,7 +839,6 @@ fn scan_element_transitions(
             .style_snapshot()
             .filter(|_| pseudo != AnimationPseudo::Element),
     );
-    let has_starting_style = crate::style_engine::has_starting_style(values);
     if has_starting_style {
         runtime
             .animation_service()

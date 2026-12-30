@@ -469,6 +469,110 @@ fn a_layout_shows_that_a_box_has_disappeared_since_its_style_was_read() {
     }
 }
 
+/// Reads the styles of `all`, runs `prepare`, makes a new layout and compares
+/// the opacities from which the transitions start that `change` causes.
+fn assert_start_opacities(html: &str, prepare: &str, change: &str, expected: &str) {
+    use moli_page_types::LayoutPolicy;
+
+    // Under the Lazy policy only a screen publication is a new layout.
+    for (policy, captures_screen) in [
+        (LayoutPolicy::Lazy, true),
+        (LayoutPolicy::Realtime, true),
+        (LayoutPolicy::Realtime, false),
+    ] {
+        let mut vm = new_parsed_test_vm("https://starting-style.test/new-layout", html);
+        vm.set_layout_policy(policy);
+        vm.eval(&format!(
+            r#"
+            globalThis.all = [...document.querySelectorAll('[id]')];
+            globalThis.opacity = element => getComputedStyle(
+                element, element.matches('.check') ? '::before' : null).opacity;
+            all.forEach(opacity);
+            {prepare}
+            "#
+        ))
+        .unwrap();
+        if captures_screen {
+            vm.publish_layout_for_test().unwrap();
+        } else {
+            vm.eval("void document.body.offsetWidth").unwrap();
+        }
+
+        let result = vm
+            .eval(&format!(
+                r#"
+                {change}
+                JSON.stringify(all.map(
+                    element => element.getAnimations({{subtree:true}}).map(animation => {{
+                        animation.pause();
+                        animation.currentTime = 0;
+                        return opacity(element);
+                    }})))
+                "#
+            ))
+            .unwrap();
+        assert_eq!(result, expected, "{policy:?}, capture: {captures_screen}");
+    }
+}
+
+#[test]
+fn a_layout_tells_contents_from_hidden_elements() {
+    // `ordinary` has no starting style.
+    assert_start_opacities(
+        r#"<!doctype html><style>
+          .item { opacity:1 }
+          .contents { display:contents }
+          .hidden { display:none }
+        </style><div id=ordinary class=item><b>text</b></div>
+        <div id=settled class=item><b>text</b></div>
+        <div id=returned class="item contents"><b>text</b></div>
+        <div id=opened class="item contents"><b>text</b></div>"#,
+        r#"
+        ordinary.className = settled.className = 'item contents';
+        returned.className = opened.className = 'item hidden';
+        "#,
+        r#"
+        const [sheet] = document.styleSheets;
+        sheet.insertRule('.item { transition:opacity 1s linear }', 3);
+        sheet.insertRule('@starting-style { #settled, #returned, #opened { opacity:0 } }', 4);
+        ordinary.style.opacity = settled.style.opacity = 0.5;
+        returned.className = 'item contents';
+        opened.className = 'item';
+        "#,
+        r#"[["1"],["1"],["0"],["0"]]"#,
+    );
+}
+
+#[test]
+fn a_layout_without_the_boxes_inside_of_replaced_elements_makes_nothing_new() {
+    // `ordinaryCheck` and `ordinaryForeign` have no starting style.
+    assert_start_opacities(
+        r#"<!doctype html><style>
+          .item, .check::before { opacity:1 }
+          .check::before { content:''; display:block }
+          .check.off::before { opacity:0.5 }
+        </style><input type=checkbox class=check id=ordinaryCheck>
+        <input type=checkbox class=check id=check>
+        <svg width=100 height=100>
+          <rect class=item id=shape width=10 height=10 />
+          <foreignObject width=50 height=50>
+            <div class=item id=ordinaryForeign>text</div>
+            <div class=item id=foreign>text</div>
+          </foreignObject>
+        </svg>"#,
+        "",
+        r#"
+        const [sheet] = document.styleSheets;
+        sheet.insertRule('.item, .check::before { transition:opacity 1s linear }', 3);
+        sheet.insertRule('@starting-style { #check::before, #shape, #foreign { opacity:0 } }', 4);
+        ordinaryCheck.classList.add('off');
+        check.classList.add('off');
+        for (const element of [shape, ordinaryForeign, foreign]) element.style.opacity = 0.5;
+        "#,
+        r#"[["1"],["1"],["1"],["1"],["1"]]"#,
+    );
+}
+
 #[test]
 fn a_measurement_that_no_paint_has_used_shows_which_boxes_are_not_new() {
     let mut vm = new_parsed_test_vm(
