@@ -20,6 +20,19 @@ pub(crate) struct RevokedStylesheetLoads {
 }
 
 impl PageScriptHost {
+    pub(crate) fn parser_found_in_body(&self, stylesheet_owner: DomHandle) -> bool {
+        let dom_host = self.dom_host();
+        let is_parser_created = dom_host
+            .node(stylesheet_owner)
+            .is_some_and(|node| node.flags().parser_created());
+
+        is_parser_created
+            && dom_host
+                .owner_document_handle(stylesheet_owner)
+                .and_then(|document| dom_host.document_body_handle_for_document(document))
+                .is_some_and(|body| dom_host.dom().is_ancestor(body, stylesheet_owner))
+    }
+
     pub(crate) fn stylesheet_task_owner_for_node(
         &self,
         element: DomHandle,

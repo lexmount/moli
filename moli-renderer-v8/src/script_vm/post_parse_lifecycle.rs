@@ -2262,7 +2262,7 @@ impl ScriptVm {
             prime_result.into_parts_with_completed_stylesheet_clients();
         self.settle_stylesheet_link_clients(completed_stylesheet_clients);
         for document in documents_without_late_stylesheet {
-            self.request_css_images_before_load(document);
+            self.request_css_images_before_load(document, true);
         }
         for warning in runtime_warnings {
             self.record_runtime_warning(format_args!("{warning}"));

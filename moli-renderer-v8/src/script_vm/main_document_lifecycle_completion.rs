@@ -91,7 +91,8 @@ impl ScriptVm {
                         self.record_document_lifecycle_event_end("DOMContentLoaded");
                     }
                     self.queue_main_document_post_parse_autofocus_best_effort(owner);
-                    self.request_css_images_before_load(self.document_runtime.document_handle());
+                    let document = self.document_runtime.document_handle();
+                    self.request_css_images_before_load(document, true);
                     self._context_host
                         .borrow_mut()
                         .finish_current_main_document_domcontentloaded_dispatch(owner);

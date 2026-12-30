@@ -83,7 +83,7 @@ impl ScriptVm {
                 .borrow()
                 .document_handle_of_task_owner(action.owner());
             if let Some(document) = document {
-                self.request_css_images_before_load(document);
+                self.request_css_images_before_load(document, true);
             }
         }
 

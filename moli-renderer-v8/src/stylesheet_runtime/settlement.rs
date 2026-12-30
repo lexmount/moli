@@ -27,7 +27,7 @@ impl DocumentRuntime {
     ) {
         let references = unsafe { &*host_ptr }.css_images_before_load(document);
 
-        Self::prepare_css_images_in_current_scope(scope, host_ptr, &references, true);
+        Self::prepare_css_images_in_current_scope(scope, host_ptr, &references, true, true);
     }
 
     /// Start requests for the computed images selected by this render.
@@ -36,6 +36,7 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         references: &[moli_layout::LayoutCssImageReference<DomHandle>],
         include_backgrounds: bool,
+        delays_load: bool,
     ) {
         let requests = {
             let host = unsafe { &mut *host_ptr };
@@ -60,10 +61,15 @@ impl DocumentRuntime {
                 if host.stylesheet_css_image_is_current(document, url) {
                     continue;
                 }
-                if let Ok(url) = url::Url::parse(url)
-                    && let Some(binding) =
-                        host.accept_current_stylesheet_subresource_load_delay_for_document(document)
-                {
+                let Ok(url) = url::Url::parse(url) else {
+                    continue;
+                };
+                let binding = if delays_load {
+                    host.accept_current_stylesheet_subresource_load_delay_for_document(document)
+                } else {
+                    host.stylesheet_subresource_binding_without_load_delay(document)
+                };
+                if let Some(binding) = binding {
                     requests.push((binding, StylesheetLoadBlockingResource::image(url)));
                 }
             }

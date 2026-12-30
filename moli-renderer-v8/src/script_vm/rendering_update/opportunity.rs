@@ -139,7 +139,7 @@ impl ScriptVm {
             let images = unsafe { &*host_ptr }.take_realtime_css_image_preparation();
             if let Some(images) = images {
                 crate::document_runtime::DocumentRuntime::prepare_css_images_in_current_scope(
-                    scope, host_ptr, &images, true,
+                    scope, host_ptr, &images, true, true,
                 );
             }
             // Layout has published the actual child viewports, and rAF/RO may
