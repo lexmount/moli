@@ -1883,7 +1883,7 @@ fn failed_start_settles_all_its_events_before_it_retries_a_sync_event() {
     service.finish_worker_out_of_memory(test_run_owner(version_id, &run));
 
     let completion = pop_async_subresource_completion(&mut queue);
-    assert!(completion.result.is_err());
+    assert!(completion.result.err().is_some());
     assert!(!queue.has_ready_completion());
     assert!(service.inner.state.lock().pending_fetch_jobs.is_empty());
 
