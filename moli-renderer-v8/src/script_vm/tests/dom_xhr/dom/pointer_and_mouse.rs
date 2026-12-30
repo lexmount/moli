@@ -947,6 +947,67 @@ fn removed_active_pointer_capture_target_loses_capture_on_next_event() {
 }
 
 #[test]
+fn mouse_interest_follows_the_invoker_across_its_descendants() {
+    let mut vm = new_rendered_test_vm(
+        "https://hover-interest.test/",
+        r##"<!doctype html>
+        <style>
+          body { margin: 0 }
+          a, span, div { display: block; width: 100px }
+          span, div { height: 40px }
+        </style>
+        <a id=link href="#" interestfor=tip><span>Link</span><span id=tip>Hint</span></a>
+        <div>Outside</div>
+        <div id=other><span>Separate hint</span></div>"##,
+    );
+    vm.eval(
+        r##"
+        window.log = [];
+        for (const type of ["mouseover", "mouseout"])
+          document.getElementById("link").addEventListener(type, e => e.preventDefault());
+        for (const target of document.querySelectorAll("#tip, #other")) {
+          for (const type of ["interest", "loseinterest"])
+            target.addEventListener(type, e => log.push([type, e.source.id, target.id].join("-")));
+        }
+        document.getElementById("link").dispatchEvent(new MouseEvent("mouseover"));
+        "##,
+    )
+    .unwrap();
+    let move_to = |vm: &mut StandaloneScriptVmHarness, y| {
+        vm.dispatch_mouse_event_at_point(20.0, y, "mousemove", -1, Some(0), 0.0, 0.0)
+            .unwrap();
+        vm.eval("log.splice(0).join(',')").unwrap()
+    };
+    assert_eq!(move_to(&mut vm, 20.0), "interest-link-tip");
+    assert_eq!(move_to(&mut vm, 60.0), "");
+    assert_eq!(move_to(&mut vm, 20.0), "");
+    assert_eq!(move_to(&mut vm, 100.0), "loseinterest-link-tip");
+
+    vm.eval("document.getElementById('tip').addEventListener('interest', e => e.preventDefault(), {once: true})")
+        .unwrap();
+    assert_eq!(move_to(&mut vm, 20.0), "interest-link-tip");
+    assert_eq!(move_to(&mut vm, 100.0), "");
+
+    vm.eval(
+        "document.getElementById('link').interestForElement = document.getElementById('other')",
+    )
+    .unwrap();
+    assert_eq!(move_to(&mut vm, 20.0), "interest-link-other");
+    assert_eq!(move_to(&mut vm, 140.0), "");
+    assert_eq!(move_to(&mut vm, 60.0), "");
+    assert_eq!(move_to(&mut vm, 140.0), "");
+    assert_eq!(move_to(&mut vm, 100.0), "loseinterest-link-other");
+
+    assert_eq!(move_to(&mut vm, 20.0), "interest-link-other");
+    vm.eval(
+        "const hint = document.getElementById('other'); hint.remove(); document.body.append(hint)",
+    )
+    .unwrap();
+    assert_eq!(move_to(&mut vm, 100.0), "");
+    assert_eq!(move_to(&mut vm, 20.0), "interest-link-other");
+}
+
+#[test]
 fn mouse_hover_dispatches_pointer_boundary_before_mouse_boundary() {
     let mut vm = new_rendered_test_vm(
         "https://pointer-boundary-order.test/",

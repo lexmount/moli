@@ -338,13 +338,10 @@ pub(crate) use events::{
     construct_sampled_pointer_event_for_target, construct_transfer_input_event,
     construct_wheel_event_for_target,
 };
-#[cfg(feature = "devtools")]
-pub(crate) use focus::perform_mouse_focus_default_action;
 pub(crate) use focus::{
     apply_document_focus_fixup, clear_focused_element_if_unavailable, contenteditable_editing_host,
     dispatch_system_focus_change, focus_element, focus_element_preserving_selection,
     focus_window_document, perform_access_key_default_action_for_dispatched_event,
-    perform_hover_interest_default_action_for_dispatched_event,
     perform_keyboard_focus_default_action_for_dispatched_event, post_parse_autofocus_is_pending,
     process_post_parse_autofocus, reset_document_navigation_focus, schedule_focus_blur_if_needed,
     update_focus,
@@ -356,6 +353,8 @@ pub(crate) use focus::{
     select_picker_tab_target,
 };
 pub(super) use focus::{node_blur_callback, node_focus_callback};
+#[cfg(feature = "devtools")]
+pub(crate) use focus::{perform_mouse_focus_default_action, update_hover_interest};
 #[cfg(feature = "devtools")]
 pub(crate) use forms::cache_input_files_from_selected_files;
 #[cfg(feature = "devtools")]

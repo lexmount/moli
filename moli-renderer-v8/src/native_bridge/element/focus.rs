@@ -1147,10 +1147,8 @@ fn clear_element_focus_and_dispatch_blur(
     if unsafe { &*runtime_ptr }.active_element_handle().is_some() {
         next = None;
     }
-    if let Some(target) = interest_target
-        && interest_for_element_target(runtime_ptr, previous) == Some(target)
-    {
-        dispatch_interest_event(scope, runtime_ptr, previous, target, "loseinterest");
+    if let Some(target) = interest_target {
+        lose_interest_if_needed(scope, runtime_ptr, previous, target);
     }
     next
 }
@@ -1196,12 +1194,7 @@ fn dispatch_element_focus_events(
         return false;
     }
     if let Some(document) = document {
-        gain_interest_if_needed(
-            scope,
-            runtime_ptr,
-            next_handle,
-            InterestTrigger::Focus(document),
-        );
+        gain_focus_interest_if_needed(scope, runtime_ptr, next_handle, document);
     }
     if !still_focused() {
         return false;
@@ -1227,52 +1220,81 @@ fn dispatch_interest_event(
     dispatch_public_event(scope, runtime_ptr, target, event).allows_default()
 }
 
-enum InterestTrigger {
-    Focus(DomHandle),
-    Hover,
+fn request_interest(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    source: DomHandle,
+    target: DomHandle,
+) -> bool {
+    dispatch_interest_event(scope, runtime_ptr, source, target, "interest")
+        && interest_for_element_target(runtime_ptr, source) == Some(target)
 }
 
-fn gain_interest_if_needed(
+fn lose_interest_if_needed(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    source: DomHandle,
+    target: DomHandle,
+) {
+    if interest_for_element_target(runtime_ptr, source) == Some(target) {
+        dispatch_interest_event(scope, runtime_ptr, source, target, "loseinterest");
+    }
+}
+
+fn gain_focus_interest_if_needed(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     source_handle: DomHandle,
-    trigger: InterestTrigger,
+    document: DomHandle,
 ) {
     let Some(target) = interest_for_element_target(runtime_ptr, source_handle) else {
         return;
     };
-    let focus = match trigger {
-        InterestTrigger::Focus(document) => Some((
-            document,
-            unsafe { &*runtime_ptr }.focus_change_epoch(document),
-        )),
-        InterestTrigger::Hover => None,
-    };
-    // An interest listener can cancel, retarget the invoker, or move focus
-    // away and back before this dispatch returns.
-    if !dispatch_interest_event(scope, runtime_ptr, source_handle, target, "interest")
-        || interest_for_element_target(runtime_ptr, source_handle) != Some(target)
+    // An interest listener can move focus away and back during dispatch.
+    let epoch = unsafe { &*runtime_ptr }.focus_change_epoch(document);
+    if !request_interest(scope, runtime_ptr, source_handle, target) {
+        return;
+    }
+    let runtime = unsafe { &mut *runtime_ptr };
+    if runtime.active_element_handle() != Some(source_handle)
+        || runtime.focus_changed_since(document, epoch)
     {
         return;
     }
-    if let Some((document, epoch)) = focus {
-        let runtime = unsafe { &mut *runtime_ptr };
-        if runtime.active_element_handle() != Some(source_handle)
-            || runtime.focus_changed_since(document, epoch)
-        {
-            return;
-        }
-        runtime.record_focus_interest(document, target);
-    }
+    runtime.record_focus_interest(document, target);
     dispatch_popover_show_events(scope, runtime_ptr, target, source_handle);
 }
 
-pub(crate) fn perform_hover_interest_default_action_for_dispatched_event(
+#[cfg(feature = "devtools")]
+pub(crate) fn update_hover_interest(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
-    source_handle: DomHandle,
+    event_type: &str,
+    element: DomHandle,
+    related: Option<DomHandle>,
 ) {
-    gain_interest_if_needed(scope, runtime_ptr, source_handle, InterestTrigger::Hover);
+    match event_type {
+        "mouseenter" => {
+            let Some(target) = interest_for_element_target(runtime_ptr, element) else {
+                return;
+            };
+            if unsafe { &*runtime_ptr }.has_hover_interest(element, target)
+                || !request_interest(scope, runtime_ptr, element, target)
+            {
+                return;
+            }
+            unsafe { &mut *runtime_ptr }.record_hover_interest(element, target);
+            dispatch_popover_show_events(scope, runtime_ptr, target, element);
+        }
+        "mouseleave" => {
+            let departed =
+                unsafe { &mut *runtime_ptr }.take_departed_hover_interests(element, related);
+            for (source, target) in departed {
+                lose_interest_if_needed(scope, runtime_ptr, source, target);
+            }
+        }
+        _ => {}
+    }
 }
 
 pub(crate) fn perform_access_key_default_action_for_dispatched_event(

@@ -439,14 +439,6 @@ impl<'s> Propagation<'_, 's> {
     ) {
         let host = self.listeners.host;
         let event = self.state.event;
-        if self.event_type.is_type("mouseover")
-            && !self.state.boolean(scope, "defaultPrevented")
-            && let EventTargetHandle::Node(handle) = self.dispatch_target
-        {
-            element::perform_hover_interest_default_action_for_dispatched_event(
-                scope, host, handle,
-            );
-        }
         if self.event_type.is_type("keydown")
             && moli_webapi::events::state::event_trusted(scope, event)
             && !self.state.boolean(scope, "defaultPrevented")

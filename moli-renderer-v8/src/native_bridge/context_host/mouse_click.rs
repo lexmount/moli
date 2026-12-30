@@ -27,6 +27,8 @@ pub(super) struct MouseInputState {
     // Keep the last mouseover target until the next hit. Pointer boundary
     // events and click targeting treat even temporary removals as final.
     pub(super) removed_over_target: Option<DomHandle>,
+    // Accepted (invoker, target) pairs, including nested invokers.
+    pub(super) hover_interests: Vec<(DomHandle, DomHandle)>,
     hover: Option<HoverSample>,
     pre_focus_range: Option<(DomHandle, u64)>,
     #[cfg(feature = "molio")]
