@@ -3377,11 +3377,6 @@ async fn the_images_before_load_are_requested_after_a_parsed_stylesheet_in_the_b
                 )
             })
             .await?;
-        let inputs = [parser_captured_stylesheet_input_for_test(
-            &fixture.page_vm,
-            "late",
-        )];
-        note_parser_captured_stylesheet_inputs_for_test(&mut fixture.page_vm, &inputs);
         // A stylesheet that a script adds to the body does not defer them.
         let silent_origin = fixture.silent_origin.clone();
         fixture.page_vm.vm_mut().eval(&format!(
@@ -3500,17 +3495,19 @@ impl LateStylesheetFixture {
     }
 
     async fn receive_stylesheet(&mut self) -> anyhow::Result<()> {
-        wait_for_stylesheet_source(&mut self.wake_rx, RendererOwnerWakeSource::NetworkingTask)
-            .await;
-        assert!(
-            self.page_vm
-                .run_exact_selected_page_task_for_test(
-                    PageSelectedTaskTestSelector::StylesheetCompletion,
-                    &self.loader,
-                )
-                .await?,
-            "the stylesheet should arrive"
-        );
+        // The load event of the inline stylesheet is a networking task too.
+        while !self
+            .page_vm
+            .run_exact_selected_page_task_for_test(
+                PageSelectedTaskTestSelector::StylesheetCompletion,
+                &self.loader,
+            )
+            .await?
+        {
+            wait_for_stylesheet_source(&mut self.wake_rx, RendererOwnerWakeSource::NetworkingTask)
+                .await;
+        }
+
         let event = take_next_link_element_event_task_for_test(&mut self.page_vm)
             .expect("the link should be ready");
         self.page_vm
