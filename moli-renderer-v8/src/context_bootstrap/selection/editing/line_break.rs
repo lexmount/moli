@@ -8,8 +8,9 @@ use super::inline_style::EditingInlineStyleOverrides;
 use super::{
     DomHandle, NodeType, PageScriptHost, RangeBoundarySide, XHTML_NS, collapse_editing_selection,
     expand_rich_replacement_boundary, fragment_insertion_point, is_inline_formatting,
-    is_paragraph_or_heading, is_text, link, new_editing_range, node_wrapper_from_handle, range,
-    range_insert_node_at_boundary, replace_text_span, selection_value_for_window,
+    is_paragraph_or_heading, is_replacement_wrapper, is_text, link, new_editing_range,
+    node_wrapper_from_handle, range, range_insert_node_at_boundary, replace_text_span,
+    selection_value_for_window,
 };
 use crate::context_bootstrap::selection::editing_caret::{
     is_collapsible_space, is_replaced_element,
@@ -128,7 +129,7 @@ pub(super) fn prepare_break<'s>(
                 bounds[0],
                 host,
                 RangeBoundarySide::Start,
-                |node| is_inline_formatting(node) || link::is_editing_link(node),
+                is_replacement_wrapper,
             );
         } else if typing_styles.is_some() {
             // A soft break belongs to the first selected run. Use the same
@@ -140,6 +141,25 @@ pub(super) fn prepare_break<'s>(
                 bounds[1],
                 insertion_point_is_editable,
             );
+        }
+        if kind == InsertionKind::LineBreak
+            && let Some(anchor) =
+                link::enclosing_link(runtime.dom_host(), host, bounds[0].container)
+        {
+            // A break at the start of a selected anchor belongs before it.
+            // Leave formatting outside the anchor and interior selections alone.
+            let dom = runtime.dom_host();
+            let parent = dom.parent_node(anchor)?;
+            let point = expand_rich_replacement_boundary(
+                dom,
+                bounds[0],
+                parent,
+                RangeBoundarySide::Start,
+                is_replacement_wrapper,
+            );
+            if point.container == parent {
+                bounds[0] = point;
+            }
         }
         delete_before_insertion(
             scope,
@@ -185,15 +205,17 @@ pub(super) fn delete_before_insertion<'s>(
         end,
         host,
         RangeBoundarySide::End,
-        |node| {
-            is_inline_formatting(node)
-                || (kind != InsertionKind::LineBreak && link::is_editing_link(node))
-        },
+        is_replacement_wrapper,
     );
     let range = new_editing_range(scope, document, start, end)?;
     // The deletion range can collapse outside the starting element when the
     // selection spans siblings. A live start point stays in the retained prefix.
-    let insertion_range = new_editing_range(scope, document, start, start)?;
+    let point = if kind == InsertionKind::LineBreak {
+        link::replacement_caret(runtime.dom_host(), host, start, end)?
+    } else {
+        start
+    };
+    let insertion_range = new_editing_range(scope, document, point, point)?;
     table::delete_contents(
         scope,
         runtime_ptr,
@@ -366,7 +388,16 @@ pub(super) fn insert_line_break_at_range<'s>(
                 next,
                 InsertionKind::LineBreak,
             )?;
-            (next, 0)
+            // Do not move the caret into the unselected remainder of a link.
+            let dom = unsafe { &*runtime_ptr }.dom_host();
+            if deleted_selection
+                && link::enclosing_link(dom, host, next)
+                    .is_some_and(|anchor| !dom.dom().contains(anchor, parent))
+            {
+                (parent, offset)
+            } else {
+                (next, 0)
+            }
         }
         Some(_) => (parent, offset),
         None => {

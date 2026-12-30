@@ -11143,6 +11143,88 @@ fn editing_commands_use_the_mode_of_the_outermost_continuous_editor() {
 }
 
 #[test]
+fn exec_command_insertions_respect_selected_anchor_edges() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-anchor.test/",
+        "<!doctype html><div id='editor' contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("#editor");
+  const selection = getSelection();
+  editor.focus();
+  for (const [command, value, inserted] of [
+    ["insertHTML", "x<b>y</b>z", "x<b>y</b>z"],
+    ["insertImage", "img.svg", '<img src="img.svg">'],
+    ["insertLineBreak", "", "<br>"],
+  ]) {
+    editor.textContent = "foobar";
+    selection.collapse(editor.firstChild, 3);
+    if (!document.execCommand("createLink", false, "link") ||
+        !document.execCommand(command, false, value) ||
+        editor.innerHTML !== "foo" + inserted + "bar" ||
+        !selection.isCollapsed || !document.execCommand("insertText", false, "K") ||
+        editor.innerHTML !== "foo" + inserted + "Kbar") {
+      return command + " after createLink: " + editor.innerHTML;
+    }
+
+    const link = text => '<a href="old">' + text + '</a>';
+    for (const [start, end, expected] of [
+      [2, 0, inserted + link("c")],
+      [1, 3, link("a") + inserted],
+      [2, 1, link("a" + inserted + "c")],
+    ]) {
+      editor.innerHTML = "foo" + link("abc") + "bar";
+      const anchor = editor.querySelector("a");
+      selection.setBaseAndExtent(anchor.firstChild, start, anchor.firstChild, end);
+      if (!document.execCommand(command, false, value) || !selection.isCollapsed ||
+          editor.querySelector("a") !== anchor || editor.innerHTML !== "foo" + expected + "bar") {
+        return command + " " + start + "-" + end + ": " + editor.innerHTML;
+      }
+      if (start === 2 && end === 0 &&
+          (!document.execCommand("insertText", false, "K") ||
+           editor.innerHTML !== "foo" + inserted + "K" + link("c") + "bar")) {
+        return command + " before link: " + editor.innerHTML;
+      }
+    }
+  }
+  editor.innerHTML = '<a href="old">abc</a>';
+  const label = editor.firstChild.firstChild;
+  selection.setBaseAndExtent(label, 0, label, 3);
+  if (!document.execCommand("insertHTML", false, "a &amp; b") ||
+      editor.innerHTML !== '<a href="old">a &amp; b</a>') {
+    return "plain text label: " + editor.innerHTML;
+  }
+  editor.innerHTML = '<a href="old"><b>abc</b></a>';
+  const bold = editor.querySelector("b").firstChild;
+  selection.setBaseAndExtent(bold, 0, bold, 3);
+  if (!document.execCommand("insertHTML", false, "<i>xyz</i>") ||
+      editor.innerHTML !== "<i>xyz</i>") {
+    return "nested markup: " + editor.innerHTML;
+  }
+  // An anchor with no href does not establish link boundaries.
+  editor.innerHTML = 'foo<a id="target">abc</a>bar';
+  const target = editor.querySelector("a");
+  selection.setBaseAndExtent(target.firstChild, 0, target.firstChild, 2);
+  if (!document.execCommand("insertImage", false, "img.svg") ||
+      target.innerHTML !== '<img src="img.svg">c') {
+    return "named anchor: " + editor.innerHTML;
+  }
+  selection.setBaseAndExtent(target.lastChild, 0, target.lastChild, 1);
+  if (!document.execCommand("insertLineBreak") || target.innerHTML !== '<img src="img.svg"><br>') {
+    return "named anchor break: " + editor.innerHTML;
+  }
+  return "ok";
+})()
+"##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_insert_html_uses_the_native_editing_range() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-insert-html.test/",

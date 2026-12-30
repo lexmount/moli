@@ -692,30 +692,30 @@ pub(crate) fn replace_editable_selection_fragment(
                 &mut end,
             )?;
         }
-        if !order.is_eq() {
-            let dom = unsafe { &*runtime_ptr }.dom_host();
-            let is_wrapper = |node: &Node| {
-                is_inline_formatting(node) || disallows_fragment(dom, fragment, node, block_content)
-            };
-            start = expand_rich_replacement_boundary(
-                dom,
-                start,
-                host,
-                RangeBoundarySide::Start,
-                is_wrapper,
-            );
-            end = expand_rich_replacement_boundary(
-                dom,
-                end,
-                host,
-                RangeBoundarySide::End,
-                is_wrapper,
-            );
-        }
     }
     let dom = unsafe { &*runtime_ptr }.dom_host();
     let last_child = dom.child_handles_reversed(fragment).next();
     let single = last_child.filter(|&node| dom.first_child(fragment) == Some(node));
+    if let Some(host) = rich_editing_host
+        && !order.is_eq()
+    {
+        // A single text node can replace the label of a link in place.
+        // Pasting markup or clearing the selection also replaces the anchor.
+        let plain_text = single.is_some_and(|node| dom.node(node).is_some_and(Node::is_text));
+        let is_wrapper = |node: &Node| {
+            is_inline_formatting(node)
+                || (!plain_text && link::is_editing_link(node))
+                || disallows_fragment(dom, fragment, node, block_content)
+        };
+        start = expand_rich_replacement_boundary(
+            dom,
+            start,
+            host,
+            RangeBoundarySide::Start,
+            is_wrapper,
+        );
+        end = expand_rich_replacement_boundary(dom, end, host, RangeBoundarySide::End, is_wrapper);
+    }
     let image_fragment = single.is_some_and(|node| dom.is_html_element_named(node, "img"));
     let inserted_break = single.filter(|&node| dom.is_html_element_named(node, "br"));
     if order.is_eq() && last_child.is_none() {
@@ -1213,6 +1213,10 @@ fn lift_editing_boundary(
         };
     }
     point
+}
+
+fn is_replacement_wrapper(node: &Node) -> bool {
+    is_inline_formatting(node) || link::is_editing_link(node)
 }
 
 fn expand_rich_replacement_boundary(

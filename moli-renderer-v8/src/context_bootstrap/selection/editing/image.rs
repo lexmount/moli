@@ -4,8 +4,8 @@ use super::line_break::{allows_inline_editing_content, table};
 use super::{
     boundary_order, collapse_editing_selection, create_editing_element,
     expand_rich_replacement_boundary, fragment_insertion_point, is_inline_formatting,
-    lone_editor_break_with, new_editing_range, range, range_insert_node_at_boundary,
-    split_editing_ancestor,
+    is_replacement_wrapper, link, lone_editor_break_with, new_editing_range, range,
+    range_insert_node_at_boundary, split_editing_ancestor,
 };
 use crate::context_bootstrap::range::RangeBoundarySide;
 use crate::context_bootstrap::selection_value_for_window;
@@ -41,24 +41,25 @@ pub(crate) fn replace_editable_selection_with_image(
             start,
             host,
             RangeBoundarySide::Start,
-            is_inline_formatting,
+            is_replacement_wrapper,
         );
         let to = expand_rich_replacement_boundary(
             dom,
             end,
             host,
             RangeBoundarySide::End,
-            is_inline_formatting,
+            is_replacement_wrapper,
         );
         (from, to, blocks)
     };
     // Validate the insertion point before deleting the selected contents.
-    if !image_parent_allows_content(dom, from.container) {
+    let point = link::replacement_caret(dom, host, from, to)?;
+    if !image_parent_allows_content(dom, point.container) {
         return None;
     }
     let window = scope.get_current_context().global(scope);
     let selection = selection_value_for_window(scope, window)?;
-    let caret = new_editing_range(scope, document, from, from)?;
+    let caret = new_editing_range(scope, document, point, point)?;
     if !order.is_eq() {
         let deletion = new_editing_range(scope, document, from, to)?;
         table::delete_contents(

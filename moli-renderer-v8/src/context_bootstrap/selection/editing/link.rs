@@ -268,6 +268,22 @@ pub(super) fn enclosing_link(dom: &DomHost, host: DomHandle, node: DomHandle) ->
         .find(|&node| dom.node(node).is_some_and(is_editing_link))
 }
 
+// Images and soft breaks track a live insertion point separately from the
+// deletion range. Leave a surviving prefix linked when replacing its suffix.
+pub(super) fn replacement_caret(
+    dom: &DomHost,
+    host: DomHandle,
+    start: Boundary,
+    end: Boundary,
+) -> Option<Boundary> {
+    if start.container != end.container
+        && let Some(anchor) = exited_start_link(dom, host, start, end)
+    {
+        return super::boundary_of_node(dom, anchor, true);
+    }
+    Some(start)
+}
+
 pub(super) fn keyboard_typing_point(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
