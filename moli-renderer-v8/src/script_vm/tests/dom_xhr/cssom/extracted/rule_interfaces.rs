@@ -94,7 +94,7 @@ fn css_rule_type_getter_uses_attached_native_rule_after_reset() {
     supports.type,
     CSSRule.SUPPORTS_RULE,
     container.type,
-    CSSRule.CONTAINER_RULE,
+    container instanceof CSSContainerRule,
     child.type,
     CSSRule.STYLE_RULE,
     supports.cssRules === supportsRules,
@@ -106,7 +106,7 @@ fn css_rule_type_getter_uses_attached_native_rule_after_reset() {
         )
         .expect("CSSRule.type should use the attached native rule after cssText reset");
 
-    assert_eq!(result, "12|12|17|17|1|1|true|12|true");
+    assert_eq!(result, "12|12|0|true|1|1|true|12|true");
 }
 #[test]
 fn css_supported_at_rule_public_getters_use_attached_native_rules() {

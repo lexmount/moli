@@ -269,7 +269,7 @@ pub(crate) fn css_rule_type_from_stylo_rule_type(rule_type: CssRuleType) -> u32 
         CssRuleType::CounterStyle => CSS_RULE_COUNTER_STYLE_RULE_TYPE,
         CssRuleType::Supports => CSS_RULE_SUPPORTS_RULE_TYPE,
         CssRuleType::FontFeatureValues => CSS_RULE_FONT_FEATURE_VALUES_RULE_TYPE,
-        CssRuleType::Container => CSS_RULE_CONTAINER_RULE_TYPE,
+        // CSSRule.type is frozen. Newer rules such as @container use zero.
         _ => CSS_RULE_UNKNOWN_RULE_TYPE,
     }
 }
