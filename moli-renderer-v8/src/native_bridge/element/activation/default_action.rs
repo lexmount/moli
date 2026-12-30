@@ -2069,15 +2069,21 @@ pub(crate) fn scroll_to_url_fragment_or_top(
     scroll_to_fragment_target(scope, runtime_ptr, document, target)
 }
 
-/// Follows a fragment that was scrolled to before. A `<details>` that was closed since
-/// stays closed, as in Chrome.
+/// Follows a fragment that was scrolled to before. As in Chrome, a `<details>` that was
+/// closed since stays closed, and the scroll position stays too.
 pub(crate) fn scroll_to_moved_url_fragment(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
     target_url: &url::Url,
 ) -> Result<(), moli_layout::LayoutError> {
-    let target = resolve_url_fragment_target(unsafe { &*runtime_ptr }, document, target_url);
+    let runtime = unsafe { &*runtime_ptr };
+    let target = resolve_url_fragment_target(runtime, document, target_url);
+    if let Some(FragmentTarget::Element(element)) = target
+        && !closed_details_ancestors_to_reveal(runtime, element).is_empty()
+    {
+        return Ok(());
+    }
     scroll_to_fragment_target(scope, runtime_ptr, document, target)
 }
 
