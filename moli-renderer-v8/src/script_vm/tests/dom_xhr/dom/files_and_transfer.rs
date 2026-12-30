@@ -1232,6 +1232,35 @@ fn data_transfer_directory_entries_use_private_slots_for_reflection_and_spoofing
 }
 
 #[test]
+fn data_transfer_url_alias_reads_the_first_url_without_changing_the_uri_list() {
+    let mut vm = new_storage_test_vm("https://data-transfer-url.test/");
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const dt = new DataTransfer();
+  const list = "# source\r\n\r\ninvalid\n https://EXAMPLE.org:443/a b#here \r\nhttps://example.org/next";
+  dt.setData("url", list);
+  const url = dt.getData("\tUrL ");
+  const raw = dt.getData("TEXT/URI-LIST");
+  const parameterized = "text/uri-list;charset=utf-8";
+  const missing = dt.getData(parameterized);
+  dt.setData(parameterized, "separate");
+  const independent = dt.getData(parameterized);
+  dt.setData("text/uri-list", "\n# comment\nnot a URL");
+  return JSON.stringify([url, raw === list, missing, independent, dt.getData("url")]);
+})()
+"##,
+        )
+        .expect("the URL alias should read a single URL from the URI list");
+
+    assert_eq!(
+        result,
+        r#"["https://example.org/a%20b#here",true,"","separate",""]"#
+    );
+}
+
+#[test]
 fn data_transfer_string_surface_and_drag_event_constructor_work() {
     let mut vm = new_storage_test_vm("https://drag-event-data-transfer.test/");
 
