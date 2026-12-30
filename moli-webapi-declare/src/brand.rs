@@ -249,11 +249,12 @@ impl RegisteredTypes {
             .unwrap_or_else(|| self.intern(descriptor.name()))
     }
 
+    #[inline]
     fn implements_descriptor(&self, id: usize, expected: WebApiInterfaceDescriptor) -> bool {
         if let Some(catalog) = self.catalog
             && let Some(base) = expected.index_in(catalog)
         {
-            return self.implements_index(id, base);
+            return id == base || self.implements_index(id, base);
         }
         self.implements(id, expected.name())
     }
@@ -465,9 +466,20 @@ pub fn register_web_api_constructor(
     // Multiple realms can install different templates for the same interface.
     // Each base needs the interface in its index only once.
     if exact.len() == 1 {
+        let catalog = registry.types.catalog;
         let mut current = registry.types.entry(id).and_then(|entry| entry.parent);
         while let Some(base) = current {
-            registry.constructors[base].descendants.push(id);
+            let descendants = &mut registry.constructors[base].descendants;
+            if descendants.is_empty()
+                && let Some(entry) = catalog.and_then(|catalog| catalog.entries.get(base))
+            {
+                // The first element can grow the Node and EventTarget lists
+                // past 4 and 8 IDs. Avoid those reallocations, but don't reserve
+                // the entire DOM subtree in isolates that use only a few types.
+                let count = entry.end.saturating_sub(base + 1);
+                descendants.reserve_exact(count.min(16));
+            }
+            descendants.push(id);
             current = registry.types.entry(base).and_then(|entry| entry.parent);
         }
     }
