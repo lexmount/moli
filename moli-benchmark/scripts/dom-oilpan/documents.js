@@ -43,6 +43,24 @@
     });
   }
 
+  // Include wrapper construction, with the document and parser outside the timer.
+  function allocate(make, count = 2048, unit = 'nodes') {
+    return {
+      count, unit,
+      run() {
+        let hits = 0;
+        for (let i = 0; i < count; ++i) hits += make() != null;
+        if (hits !== count) throw Error('Detached allocation failed');
+        return hits;
+      },
+    };
+  }
+
+  function create(tag) {
+    const other = factory();
+    return allocate(() => other.createElement(tag));
+  }
+
   function swap() {
     const scratch = doc.implementation.createHTMLDocument('temporary');
     const first = scratch.body;
@@ -64,6 +82,20 @@
   }
 
   return {
+    get detachedElementCreate() { return create('section'); },
+    get detachedInputCreate() { return create('input'); },
+    get detachedAnchorCreate() { return create('a'); },
+    get detachedFormCreate() { return create('form'); },
+    get detachedSelectCreate() { return create('select'); },
+    get detachedTextCreate() {
+      const other = factory();
+      return allocate(() => other.createTextNode('x'));
+    },
+    get detachedDOMParser() {
+      const parser = new DOMParser();
+      const html = '<body>' + '<div><input><a></a></div>'.repeat(20);
+      return allocate(() => parser.parseFromString(html, 'text/html').body, 12, 'documents');
+    },
     documentRootRead: read(() => doc.documentElement, doc.documentElement),
     documentHeadRead: read(() => doc.head, doc.head),
     documentRootGetter: read(() => getRoot.call(doc), doc.documentElement),
