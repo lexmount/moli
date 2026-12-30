@@ -133,7 +133,6 @@ pub(crate) struct PreparedConnectedStyleLoad {
 pub(crate) struct PreparedStylesheetOwnerRuntimeChange {
     owner: DomHandle,
     cached_linked_stylesheet_url: Option<Url>,
-    is_parser_discovery: bool,
 }
 
 #[derive(Debug)]
@@ -164,15 +163,10 @@ impl PreparedStylesheetOwnerRuntimeChanges {
 }
 
 impl PreparedStylesheetOwnerRuntimeChange {
-    fn new(
-        owner: DomHandle,
-        cached_linked_stylesheet_url: Option<Url>,
-        is_parser_discovery: bool,
-    ) -> Self {
+    fn new(owner: DomHandle, cached_linked_stylesheet_url: Option<Url>) -> Self {
         Self {
             owner,
             cached_linked_stylesheet_url,
-            is_parser_discovery,
         }
     }
 
@@ -182,12 +176,6 @@ impl PreparedStylesheetOwnerRuntimeChange {
 
     pub(crate) fn cached_linked_stylesheet_url(&self) -> Option<&Url> {
         self.cached_linked_stylesheet_url.as_ref()
-    }
-
-    /// Whether the parser has just inserted the link, or finished the style
-    /// element. Later changes come from scripts.
-    pub(crate) fn is_parser_discovery(&self) -> bool {
-        self.is_parser_discovery
     }
 }
 
@@ -370,7 +358,7 @@ impl DocumentRuntime {
             handles.push(owner);
         }
         let mut result = ConnectedStyleLoadPrimeResult::default();
-        for load in self.prepare_connected_style_load_handles(&handles, true, true) {
+        for load in self.prepare_connected_style_load_handles(&handles, true) {
             result.extend(self.commit_prepared_connected_style_load(host_ptr, load));
         }
         self.settle_stylesheet_link_clients_in_current_scope(
@@ -409,7 +397,7 @@ impl DocumentRuntime {
         if handles.is_empty() {
             return result;
         }
-        for mut load in self.prepare_connected_style_load_handles(&handles, true, true) {
+        for mut load in self.prepare_connected_style_load_handles(&handles, true) {
             load.remember_before_initial_scan = !self.initial_connected_style_loads_queued;
             result.extend(self.commit_prepared_connected_style_load(host_ptr, load));
         }
@@ -460,7 +448,7 @@ impl DocumentRuntime {
         self.late_preload_stylesheet_handles =
             self.collect_late_preload_stylesheet_handles_for_initial_scan(self.document_handle());
         self.initial_connected_style_loads_queued = true;
-        let prepared = self.prepare_connected_style_loads(self.document_handle(), true, true);
+        let prepared = self.prepare_connected_style_loads(self.document_handle(), true);
         self.stylesheet_lifecycle
             .pre_initial_scan_processed_owners
             .clear();
@@ -475,7 +463,7 @@ impl DocumentRuntime {
 
     #[cfg(test)]
     pub(crate) fn queue_connected_style_loads(&mut self, root: DomHandle) {
-        let prepared = self.prepare_connected_style_loads(root, false, false);
+        let prepared = self.prepare_connected_style_loads(root, false);
         self.commit_prepared_connected_style_loads_for_test(prepared);
     }
 
@@ -537,7 +525,6 @@ impl DocumentRuntime {
         &mut self,
         root: DomHandle,
         skip_existing: bool,
-        is_parser_discovery: bool,
     ) -> Vec<PreparedConnectedStyleLoad> {
         if !self.dom_host.is_connected(root) {
             return Vec::new();
@@ -550,14 +537,13 @@ impl DocumentRuntime {
         } else {
             Arc::new(vec![root])
         };
-        self.prepare_connected_style_load_handles(&load_handles, skip_existing, is_parser_discovery)
+        self.prepare_connected_style_load_handles(&load_handles, skip_existing)
     }
 
     fn prepare_connected_style_load_handles(
         &mut self,
         handles: &[DomHandle],
         skip_existing: bool,
-        is_parser_discovery: bool,
     ) -> Vec<PreparedConnectedStyleLoad> {
         let mut owners = handles
             .iter()
@@ -622,14 +608,7 @@ impl DocumentRuntime {
                 let event_plan = if self.connected_owner_uses_non_blocking_link_identity(handle) {
                     ConnectedStyleLoadEventPlan::non_blocking_link(handle)
                 } else {
-                    let is_parser_created = self
-                        .dom_host
-                        .node(handle)
-                        .is_some_and(|node| node.flags().parser_created());
-                    ConnectedStyleLoadEventPlan::load_delaying(
-                        handle,
-                        is_parser_discovery && is_parser_created && self.is_in_body(handle),
-                    )
+                    ConnectedStyleLoadEventPlan::load_delaying(handle)
                 };
                 Some(PreparedConnectedStyleLoad::new(
                     handle,
@@ -639,13 +618,6 @@ impl DocumentRuntime {
                 ))
             })
             .collect()
-    }
-
-    pub(super) fn is_in_body(&self, handle: DomHandle) -> bool {
-        self.dom_host
-            .owner_document_handle(handle)
-            .and_then(|document| self.dom_host.document_body_handle_for_document(document))
-            .is_some_and(|body| self.dom_host.dom().is_ancestor(body, handle))
     }
 
     /// Complete the synchronous prepare/commit/apply transaction on the
@@ -713,7 +685,7 @@ impl DocumentRuntime {
         for prepared in prepared {
             let plan = prepared.event_plan();
             let admission = match plan {
-                ConnectedStyleLoadEventPlan::LoadDelaying { element, .. } => {
+                ConnectedStyleLoadEventPlan::LoadDelaying { element } => {
                     ConnectedStyleLoadEventAdmission::LoadDelaying(
                         DocumentStyleLoadEventBinding::unowned_for_document_runtime_test(
                             element,
@@ -1689,19 +1661,9 @@ impl DocumentRuntime {
                 .then(|| stylesheet_link_disposition(&self.dom_host, NodeId::new(owner.index())))
                 .flatten()
                 .map(|disposition| disposition.url().clone());
-            let is_parser_discovery = self
-                .dom_host
-                .node(owner)
-                .and_then(Node::as_element)
-                .is_some_and(|element| element.link_created_by_parser())
-                || changes.iter().any(|change| {
-                    change.owner() == owner
-                        && matches!(change.kind(), DomStylesheetOwnerChangeKind::ParsingFinished)
-                });
             prepared.push(PreparedStylesheetOwnerRuntimeChange::new(
                 owner,
                 cached_linked_stylesheet_url,
-                is_parser_discovery,
             ));
         }
         PreparedStylesheetOwnerRuntimeChanges::new(canceled_load_event_bindings, prepared)
@@ -3875,7 +3837,7 @@ mod tests {
         assert!(runtime.pop_ready_connected_style_load().is_none());
 
         assert!(runtime.dom_host_mut().set_attribute(link, "as", "FETCH"));
-        let prepared = runtime.prepare_connected_style_loads(link, false, false);
+        let prepared = runtime.prepare_connected_style_loads(link, false);
         assert_eq!(
             prepared.len(),
             1,

@@ -144,11 +144,13 @@ impl ScriptVm {
             return PageConnectedStyleEventTargetEffect::DiscardedStaleOwner;
         }
         let ready = task.into_ready();
+        let binding = ready.load_event_binding();
         let parser_was_blocked = self
             ._context_host
             .borrow()
             .stylesheet_blocks_parser(owner.document_owner());
-        let (dispatched, load_delay_effect) = self.run_connected_style_load(ready);
+        let dispatched = self.dispatch_connected_style_load(ready);
+        let load_delay_effect = self.settle_connected_style_load(binding);
         self._context_host
             .borrow_mut()
             .stylesheet_blockers_changed(owner.document_owner(), parser_was_blocked);
@@ -156,39 +158,6 @@ impl ScriptVm {
             PageConnectedStyleEventTargetEffect::DispatchedToCurrentOwner { load_delay_effect }
         } else {
             PageConnectedStyleEventTargetEffect::CurrentOwnerHadNoEvent { load_delay_effect }
-        }
-    }
-
-    pub(crate) fn run_connected_style_load(
-        &mut self,
-        ready: crate::document_runtime::ReadyConnectedStyleLoad,
-    ) -> (bool, PageConnectedStyleLoadDelayEffect) {
-        let binding = ready.load_event_binding();
-        let dispatched = self.dispatch_connected_style_load(ready);
-        if let Some(binding) = binding.filter(|binding| binding.was_found_in_body()) {
-            self.request_css_images_of_late_stylesheet(binding);
-        }
-
-        (dispatched, self.settle_connected_style_load(binding))
-    }
-
-    /// The images take over the hold on `load` of a stylesheet in the body.
-    /// Chromium's parser waits for such a stylesheet, so it requests them before
-    /// the end of `DOMContentLoaded`. After other late stylesheets the next frame
-    /// requests them. That frame races with `load`, in Chromium too.
-    fn request_css_images_of_late_stylesheet(
-        &mut self,
-        binding: crate::frame_owner_model::DocumentStyleLoadEventBinding,
-    ) {
-        let document = {
-            let host = self._context_host.borrow();
-            host.is_style_load_after_domcontentloaded(binding)
-                .then(|| host.document_handle_of_task_owner(binding.owner()))
-                .flatten()
-        };
-
-        if let Some(document) = document {
-            self.request_css_images_before_load(document);
         }
     }
 

@@ -2116,11 +2116,7 @@ impl DocumentRuntime {
                 let _ = unsafe { &mut *host_ptr }
                     .install_cached_linked_stylesheet_for_owner(owner, url);
             }
-            let prepared_loads = self.prepare_connected_style_loads(
-                owner,
-                false,
-                prepared_owner_change.is_parser_discovery(),
-            );
+            let prepared_loads = self.prepare_connected_style_loads(owner, false);
             for prepared_load in prepared_loads {
                 debug_assert_eq!(prepared_load.owner(), owner);
                 prime_result

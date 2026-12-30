@@ -118,6 +118,59 @@ async fn load_waits_for_a_background_image_of_a_style_added_by_script() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_stylesheet_in_the_body_applies_before_domcontentloaded() {
+    let runtime = realtime_runtime();
+    let loader = image_loader();
+
+    for is_imported in [false, true] {
+        let (origin, stylesheet_server) = spawn_owner_wake_server_with_content_type(
+            "/late.css",
+            "p { display: block !important }",
+            "text/css",
+            Duration::from_millis(300),
+        )
+        .await;
+        let href = if is_imported {
+            format!("data:text/css,@import%20url({origin}/late.css);")
+        } else {
+            format!("{origin}/late.css")
+        };
+        let mut page = create_test_html_page_at_document_commit(
+            &runtime,
+            &loader,
+            url::Url::parse(&format!("{origin}/page.html")).unwrap(),
+            &format!(
+                "<!doctype html>{LOAD_PROBE}<script>
+                     addEventListener('DOMContentLoaded', () => {{
+                         globalThis.displayAtEnd =
+                             getComputedStyle(document.querySelector('p')).display;
+                     }});
+                 </script><body><p style='display: none'>text</p>
+                 <link rel=stylesheet href='{href}'><i>end</i>"
+            ),
+        )
+        .await;
+
+        wait_until_truthy(&page, &loader, "isLoaded").await;
+        let (reply, _) = page
+            .run_async_command(RendererPageCommand::EvaluateExpression {
+                expression: "displayAtEnd".to_owned(),
+                await_promise: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            renderer_json_value(reply),
+            Some(serde_json::json!("block")),
+            "{href}"
+        );
+
+        stylesheet_server.await.unwrap();
+        page.close_async().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn load_waits_for_the_images_of_a_late_stylesheet_in_the_body() {
     assert_load_waits_after_late_stylesheet_in_body(
         "p { display: block !important }",
@@ -251,7 +304,7 @@ async fn load_does_not_wait_for_a_background_image_that_failed() {
     page.close_async().await.unwrap();
 }
 
-/// The stylesheet arrives after `DOMContentLoaded`. It, or its event handler,
+/// The parser waits for the stylesheet. The stylesheet, or its event handler,
 /// shows the element with the held image.
 async fn assert_load_waits_after_late_stylesheet_in_body(
     css: &'static str,

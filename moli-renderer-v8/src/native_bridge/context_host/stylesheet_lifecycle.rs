@@ -51,13 +51,8 @@ impl PageScriptHost {
         plan: ConnectedStyleLoadEventPlan,
     ) -> Option<ConnectedStyleLoadEventAdmission> {
         match plan {
-            ConnectedStyleLoadEventPlan::LoadDelaying {
-                element,
-                was_found_in_body,
-            } => {
-                let binding = self
-                    .accept_current_style_load_event(element)?
-                    .with_found_in_body(was_found_in_body);
+            ConnectedStyleLoadEventPlan::LoadDelaying { element } => {
+                let binding = self.accept_current_style_load_event(element)?;
                 Some(ConnectedStyleLoadEventAdmission::LoadDelaying(binding))
             }
             ConnectedStyleLoadEventPlan::NonBlockingLink { element } => {

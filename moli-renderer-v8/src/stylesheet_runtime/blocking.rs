@@ -387,40 +387,28 @@ impl DocumentRuntime {
                 })
     }
 
-    /// A stylesheet before the body holds back the rendering in Chromium, until
-    /// all its imports are there. For one in the body the parser waits, so what
-    /// follows it does not exist yet. One that a script adds to the body holds
-    /// back nothing.
+    /// Chromium holds back the rendering until the stylesheets before the body
+    /// and all their imports are there. The parser waits for one in the body, so
+    /// none of those is pending any more when parsing has ended.
     pub(crate) fn has_pending_render_blocking_stylesheet(&self, document: DomHandle) -> bool {
-        let fetches = &self.stylesheet_lifecycle.fetches;
-        let pending_owners = self
+        let has_pending_operation = self
             .pending_stylesheet_operations_for_document(document)
-            .map(|operation| DomHandle::new(operation.node_id().index()));
-        let owners_of_pending_links = self
-            .stylesheet_lifecycle
-            .owner_states
-            .link_states()
-            .filter(|(owner, state)| {
-                state.is_pending()
-                    && fetches.owns_blocking_link_fetch(
-                        NodeId::new(owner.index()),
-                        state.active_load().fetch(),
-                    )
-                    && self.dom_host.owner_document_handle(*owner) == Some(document)
-            })
-            .map(|(owner, _)| owner);
+            .next()
+            .is_some();
 
-        pending_owners.chain(owners_of_pending_links).any(|owner| {
-            let load_event_bindings = self
+        has_pending_operation
+            || self
                 .stylesheet_lifecycle
                 .owner_states
-                .cancelable_load_event_bindings(owner);
-
-            !self.is_in_body(owner)
-                || load_event_bindings
-                    .iter()
-                    .any(|binding| binding.was_found_in_body())
-        })
+                .link_states()
+                .any(|(owner, state)| {
+                    state.is_pending()
+                        && self.dom_host.owner_document_handle(owner) == Some(document)
+                        && self.stylesheet_lifecycle.fetches.owns_blocking_link_fetch(
+                            NodeId::new(owner.index()),
+                            state.active_load().fetch(),
+                        )
+                })
     }
 
     pub(super) fn request_parser_if_stylesheet_blockers_released(&self, had_pending_blocker: bool) {

@@ -921,7 +921,9 @@ async fn execute_connected_style_load_task_on_owner_local_task(
         async move {
             let page_vm = page_vm_ref.get_mut();
             let dispatch_started = Instant::now();
-            let (dispatched, _) = page_vm.vm_mut().run_connected_style_load(ready);
+            let binding = ready.load_event_binding();
+            let dispatched = page_vm.vm_mut().dispatch_connected_style_load(ready);
+            page_vm.vm_mut().settle_connected_style_load(binding);
             if dispatched {
                 page_vm.finish_selected_page_callback_task(&loader).await?;
             } else {
@@ -3672,8 +3674,10 @@ impl PageVm {
                         )
                     }
                     ParseTimeLiveExecution::ConnectedStyleLoad { ready } => {
-                        let (dispatched, _) =
-                            page_vm.vm_mut().run_connected_style_load(ready);
+                        let binding = ready.load_event_binding();
+                        let dispatched =
+                            page_vm.vm_mut().dispatch_connected_style_load(ready);
+                        page_vm.vm_mut().settle_connected_style_load(binding);
                         if dispatched {
                             page_vm
                                 .finish_selected_page_callback_task(&request_client)
