@@ -63,6 +63,18 @@ impl PageScriptHost {
     }
 
     pub(crate) fn set_scroll_position(&mut self, node: DomHandle, x: f64, y: f64) -> bool {
+        let changed = self.store_scroll_position(node, x, y);
+        if changed
+            && let Some(document) = self.dom_host().owner_document_handle(node)
+            && let Some(frame) = self.child_browsing_context_host_for_document_handle(document)
+            && let Some(entry) = self.child_browsing_contexts.get_mut(&frame)
+        {
+            entry.parsed_fragment_scroll = None;
+        }
+        changed
+    }
+
+    fn store_scroll_position(&mut self, node: DomHandle, x: f64, y: f64) -> bool {
         if let Some(state) = &self.realtime_layout_state {
             let node = self.scroll_position_key(node);
             let mut offsets = state.scroll_positions.borrow_mut();

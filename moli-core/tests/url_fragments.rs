@@ -309,10 +309,14 @@ async fn same_url_link_replaces_the_entry_and_loads_a_document() -> Result<()> {
 const SLOW_FRAME: &str = "<!doctype html>
     <style>* { margin:0 } body { height:6000px } p { position:absolute }</style>
     <p id=c style='top:1000px'>c</p><p id=d style='top:2000px'>d</p>
+    <div id=box style='position:absolute; top:3000px; width:200px; height:100px; overflow:auto'>
+      <p id=e style='top:700px'>e</p><p style='top:2000px'>end</p>
+    </div>
     <iframe src='/wait-until-very-slow-data' style='position:absolute; top:0'></iframe>
     <script>
       const positions = [];
-      const note = () => positions.push(document.readyState, scrollY);
+      let position = () => scrollY;
+      const note = () => positions.push(document.readyState, position());
       const inContentLoaded = action => document.addEventListener('DOMContentLoaded', action);
       const afterParsing = action => inContentLoaded(() => setTimeout(() => { note(); action() }));
       addEventListener('load', () => {
@@ -389,6 +393,34 @@ async fn a_frame_goes_to_its_fragment_after_parsing_and_again_at_load_if_nothing
             "afterParsing(() => { scrollTo(0, 345); c.style.top = '1500px' })",
             1000,
             345,
+        ),
+        (
+            "target moves after a scroll away and back",
+            "#c",
+            "afterParsing(() => { scrollTo(0, 0); scrollTo(0, 1000); c.style.top = '1500px' })",
+            1000,
+            1000,
+        ),
+        (
+            "target in a box",
+            "#e",
+            "position = () => box.scrollTop; afterParsing(() => { e.style.top = '900px' })",
+            700,
+            900,
+        ),
+        (
+            "scroll of the box of the target",
+            "#e",
+            "position = () => box.scrollTop; afterParsing(() => { box.scrollTop = 50 })",
+            700,
+            50,
+        ),
+        (
+            "target moves after a scroll of another box",
+            "#c",
+            "afterParsing(() => { box.scrollTop = 50; c.style.top = '1500px' })",
+            1000,
+            1000,
         ),
         (
             "target added after parsing",

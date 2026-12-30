@@ -35,11 +35,12 @@ pub(in crate::native_bridge::context_host) use request_scope::{
     document_sandbox_policy_from_attribute, sandbox_attribute_forces_opaque_origin,
 };
 
-/// A fragment, and the position it led to when parsing finished.
+/// The fragment that a document went to when parsing finished. Any later scroll in
+/// that document drops it.
 #[derive(Debug, Clone)]
 pub(super) struct ParsedFragmentScroll {
+    pub(super) owner: FrameDocumentTaskOwner,
     pub(super) url: Url,
-    pub(super) reached: (f64, f64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

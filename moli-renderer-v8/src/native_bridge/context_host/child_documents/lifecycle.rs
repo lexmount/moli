@@ -732,7 +732,7 @@ impl PageScriptHost {
             .frame_owner_store
             .child_document_task_owner_is_current(child_handle, action.owner())
         {
-            self.scroll_parsed_child_document_to_fragment(scope, child_handle);
+            self.scroll_parsed_child_document_to_fragment(scope, child_handle, action.owner());
         }
         if event_dispatched {
             FrameDocumentLifecycleTaskEffect::EventDispatched
@@ -789,6 +789,7 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         child: DomHandle,
+        owner: FrameDocumentTaskOwner,
     ) {
         let Some(document) = self.child_browsing_context_document_handle(child) else {
             return;
@@ -809,9 +810,13 @@ impl PageScriptHost {
 
         self.scroll_child_document_to_fragment(scope, document, &url);
 
-        let reached = self.document_scroll_position(document);
-        if let Some(entry) = self.child_browsing_contexts.get_mut(&child) {
-            entry.parsed_fragment_scroll = Some(ParsedFragmentScroll { url, reached });
+        // Opening a `<details>` around the target can run a script that replaces the document.
+        if self
+            .frame_owner_store
+            .child_document_task_owner_is_current(child, owner)
+            && let Some(entry) = self.child_browsing_contexts.get_mut(&child)
+        {
+            entry.parsed_fragment_scroll = Some(ParsedFragmentScroll { owner, url });
         }
     }
 
@@ -830,10 +835,11 @@ impl PageScriptHost {
         };
         let parsed_scroll = entry.parsed_fragment_scroll.take();
         if entry.performance_navigation_type() == "navigate" {
-            // The target can have moved since parsing. A document that has been
-            // scrolled in between keeps its position.
-            if let Some(ParsedFragmentScroll { url, reached }) = parsed_scroll
-                && self.document_scroll_position(document) == reached
+            // The target can have moved since parsing.
+            if let Some(ParsedFragmentScroll { owner, url }) = parsed_scroll
+                && self
+                    .frame_owner_store
+                    .child_document_task_owner_is_current(child, owner)
             {
                 self.scroll_child_document_to_fragment(scope, document, &url);
             }
@@ -873,14 +879,6 @@ impl PageScriptHost {
         if let Err(error) = scroll_to_url_fragment_or_top(scope, self, document, url) {
             tracing::warn!(%error, "failed to scroll a newly loaded child document");
         }
-    }
-
-    fn document_scroll_position(&self, document: DomHandle) -> (f64, f64) {
-        self.dom_host()
-            .dom()
-            .document_element_handle_for_document(document)
-            .map(|root| self.scroll_position(root))
-            .unwrap_or_default()
     }
 
     fn publish_child_document_readiness(
