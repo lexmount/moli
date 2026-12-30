@@ -27,8 +27,6 @@ pub(in crate::native_bridge::document) fn object_node_type(
         .int32_value(scope)
 }
 
-pub(in crate::native_bridge::document) use crate::native_bridge::collections::array_index_property_name;
-
 pub(in crate::native_bridge::document) fn object_is_shadow_root<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,

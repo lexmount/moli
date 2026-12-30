@@ -1470,6 +1470,43 @@ fn detached_form_control_values_use_owner_prototypes() {
 }
 
 #[test]
+fn detached_select_indices_track_option_nodes_across_adoption() {
+    let mut vm = new_storage_html_test_vm("https://detached-select-indices.test/");
+    let result = vm.eval(r#"
+(() => {
+  const doc = document.implementation.createHTMLDocument("");
+  const original = doc.createElement("select");
+  original.appendChild(doc.createElement("option"));
+  function check(s, option) {
+    const desc = Object.getOwnPropertyDescriptor(s, "0");
+    if (!desc || !desc.enumerable || !desc.writable || !desc.configurable ||
+        desc.value !== option || !Object.keys(s).includes("0")) throw Error("index descriptor");
+    if (s[0] !== option || s.item(0) !== option || s.firstChild !== option) throw Error("option identity");
+    if (Reflect.deleteProperty(s, "0") || !Reflect.deleteProperty(s, "1")) throw Error("delete");
+  }
+  for (const s of [original, original.cloneNode(true)]) {
+    check(s, s.firstChild);
+    const next = doc.createElement("option");
+    Object.defineProperty(s, "0", {
+      value: next, configurable: true, enumerable: true, writable: true
+    });
+    check(s, next);
+    const last = doc.createElement("option");
+    s[0] = last;
+    check(s, last);
+    if (document.adoptNode(s) !== s) throw Error("adopted wrapper");
+    document.body.appendChild(s);
+    check(s, last);
+    s.remove(0);
+    if (s.length || 0 in s || Object.hasOwn(s, "0")) throw Error("stale index");
+  }
+  return "ok";
+})()
+"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn detached_select_element_members_reject_incompatible_receivers() {
     let mut vm = new_storage_test_vm("https://detached-select-receiver-brand.test/");
 
