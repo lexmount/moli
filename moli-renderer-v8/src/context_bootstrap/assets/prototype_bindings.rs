@@ -133,10 +133,10 @@ struct AnimationTemplateAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = animation_pending_getter)]
     pending: (),
 
-    #[webapi(accessor_property, resolved_getter = animation_ready_getter)]
+    #[webapi(returns_promise, accessor_property, resolved_getter = animation_ready_getter)]
     ready: (),
 
-    #[webapi(accessor_property, resolved_getter = animation_finished_getter)]
+    #[webapi(returns_promise, accessor_property, resolved_getter = animation_finished_getter)]
     finished: (),
 
     #[webapi(
