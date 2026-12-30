@@ -7,11 +7,8 @@ pub(in crate::native_bridge::document) fn build_detached_document_type_object<'s
     public_id: &str,
     system_id: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let object = new_detached_object_with_prototype(
-        scope,
-        DetachedPrototype::DocumentType,
-        Some("DocumentType"),
-    )?;
+    let prototype = DetachedPrototype::DocumentType.get(scope)?;
+    let object = new_detached_object_with_prototype(scope, prototype, "DocumentType")?;
     let state = new_detached_state_object(scope, "doctype", 10, name)?;
     let _ = state.set(
         scope,

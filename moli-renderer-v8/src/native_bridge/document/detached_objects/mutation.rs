@@ -509,7 +509,6 @@ fn adopt_live_node_as_detached_with_parent<'s>(
                     && !preserve_custom_element_identity
                 {
                     crate::detached_dom_surface::set_object_prototype(scope, node, "Element");
-                    set_string_tag(scope, node, "Element");
                 }
             }
         }

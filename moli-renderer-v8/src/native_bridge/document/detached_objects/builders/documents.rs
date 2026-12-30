@@ -1,19 +1,7 @@
 use super::*;
 use crate::dom::native::DomHost;
 use crate::util::context_host_ptr_from_global_bridge;
-use crate::web_api_interfaces;
-use moli_webapi_declare::WebApiObject;
 use url::Url;
-
-#[derive(WebApiObject)]
-#[webapi(plain, scope_lifetime = 'scope)]
-struct DetachedDocumentObjectDeclaration<'scope, 'tag> {
-    #[webapi(prototype)]
-    prototype: v8::Local<'scope, v8::Object>,
-
-    #[webapi(to_string_tag)]
-    to_string_tag: Option<&'tag str>,
-}
 
 fn detached_document_constructor_name(kind: &str) -> &'static str {
     if kind == "html" {
@@ -23,32 +11,6 @@ fn detached_document_constructor_name(kind: &str) -> &'static str {
     } else {
         "XMLDocument"
     }
-}
-
-fn new_detached_document_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    kind: &str,
-    to_string_tag: Option<&str>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    // Detached documents already use the realm's intrinsic document
-    // prototypes. Their methods dispatch through the ordinary DOM bindings.
-    let prototype = global_constructor_prototype(scope, detached_document_constructor_name(kind))?;
-    let declaration = DetachedDocumentObjectDeclaration::new(prototype, to_string_tag);
-    let document = if kind == "html" {
-        let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
-        unsafe { &mut *runtime_ptr }
-            .native_bridge_mut()
-            .node_wrapper_template(scope, "HTMLDocument")?
-            .new_instance(scope)?
-    } else {
-        moli_webapi_declare::web_api_object(scope)
-    };
-    declaration.bind_into(scope, document).ok()?;
-    web_api_interfaces::initialize(scope, document, detached_document_constructor_name(kind))
-        .ok()?;
-    crate::context_bootstrap::install_constructed_document_location_runtime_state(scope, document)
-        .ok()?;
-    Some(document)
 }
 
 fn detached_document_url(parsed: &DomHost) -> Url {
@@ -81,14 +43,9 @@ fn wrap_detached_document<'s>(
     content_type: &str,
     handle: DomHandle,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let to_string_tag = if kind == "html" {
-        Some("HTMLDocument")
-    } else if kind == "plain" {
-        Some("Document")
-    } else {
-        Some("XMLDocument")
-    };
-    let document = new_detached_document_object(scope, kind, to_string_tag)?;
+    let document = new_detached_node_object(scope, detached_document_constructor_name(kind))?;
+    crate::context_bootstrap::install_constructed_document_location_runtime_state(scope, document)
+        .ok()?;
     let state = new_detached_state_object(scope, "document", 9, "#document")?;
     let _ = state.set(
         scope,

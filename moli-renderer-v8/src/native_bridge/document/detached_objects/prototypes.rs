@@ -9,25 +9,6 @@ struct DetachedBridgePrototypeDeclaration<'scope> {
     prototype: v8::Local<'scope, v8::Object>,
 }
 
-#[derive(WebApiObject)]
-#[webapi(plain, scope_lifetime = 'scope)]
-struct DetachedObjectWithPrototypeDeclaration<'scope, 'tag> {
-    #[webapi(prototype)]
-    prototype: v8::Local<'scope, v8::Object>,
-
-    #[webapi(to_string_tag)]
-    to_string_tag: Option<&'tag str>,
-}
-
-#[derive(WebApiObject)]
-#[webapi(plain)]
-struct DetachedObjectTagDeclaration {
-    #[webapi(to_string_tag)]
-    to_string_tag: String,
-}
-
-pub(in crate::native_bridge::document) use crate::util::global_constructor_prototype;
-
 #[derive(Clone, Copy)]
 pub(in crate::native_bridge::document) enum DetachedPrototype {
     Element,
@@ -65,39 +46,36 @@ impl DetachedPrototype {
     }
 }
 
-pub(in crate::native_bridge::document) fn set_string_tag<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    tag: &str,
-) {
-    let _ = DetachedObjectTagDeclaration::new(tag.to_owned()).initialize(scope, object);
-}
-
+// The interface prototype supplies @@toStringTag. Copying the tag to the
+// instance hides prototype changes and adds a spurious own symbol.
 pub(in crate::native_bridge::document) fn new_detached_object_with_prototype<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    prototype: DetachedPrototype,
-    to_string_tag: Option<&'static str>,
+    prototype: v8::Local<'s, v8::Object>,
+    interface: &'static str,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let prototype = prototype.get(scope)?;
-    let object = moli_webapi_declare::web_api_object(scope);
-    DetachedObjectWithPrototypeDeclaration::new(prototype, to_string_tag)
-        .bind_into(scope, object)
-        .ok()?;
-    if let Some(interface) = to_string_tag {
-        web_api_interfaces::initialize(scope, object, interface).ok()?;
-    }
-    Some(object)
-}
-
-pub(in crate::native_bridge::document) fn new_detached_node_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    interface: &str,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let prototype = global_constructor_prototype(scope, interface)?;
-    let object = moli_webapi_declare::web_api_object(scope);
+    let object = match interface {
+        // Reuse the ordinary named or indexed handlers. The reflector slot
+        // stays empty until this wrapper has a native identity.
+        "HTMLDocument" | "HTMLFormElement" | "HTMLSelectElement" => {
+            let runtime_ptr = crate::util::context_host_ptr_from_global_bridge(scope)?;
+            unsafe { &mut *runtime_ptr }
+                .native_bridge_mut()
+                .node_wrapper_template(scope, interface)?
+                .new_instance(scope)?
+        }
+        _ => moli_webapi_declare::web_api_object(scope),
+    };
     DetachedBridgePrototypeDeclaration::new(prototype)
         .bind_into(scope, object)
         .ok()?;
     web_api_interfaces::initialize(scope, object, interface).ok()?;
     Some(object)
+}
+
+pub(in crate::native_bridge::document) fn new_detached_node_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    interface: &'static str,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let prototype = crate::util::global_constructor_prototype(scope, interface)?;
+    new_detached_object_with_prototype(scope, prototype, interface)
 }

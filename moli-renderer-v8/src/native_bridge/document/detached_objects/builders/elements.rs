@@ -1,21 +1,9 @@
 use super::*;
 use crate::util::{context_host_ptr_from_global_bridge, v8str};
-use crate::web_api_interfaces;
 use crate::{
     context_bootstrap::ensure_intrinsic_interface_prototype, custom_elements,
     dom::native::CustomElementState,
 };
-use moli_webapi_declare::WebApiObject;
-
-#[derive(WebApiObject)]
-#[webapi(plain, scope_lifetime = 'scope)]
-struct DetachedElementObjectDeclaration<'scope, 'tag> {
-    #[webapi(prototype)]
-    prototype: v8::Local<'scope, v8::Object>,
-
-    #[webapi(to_string_tag)]
-    to_string_tag: Option<&'tag str>,
-}
 
 fn element_interface_prototype<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -78,56 +66,25 @@ pub(in crate::native_bridge::document) fn build_detached_element_object<'s>(
     } else {
         local_name_raw
     };
-    let html_interface_like = (html_like || namespace_uri.as_deref() == Some(XHTML_NS))
-        && html_element_constructor_name(&local_name).is_some();
-    let svg_interface_like = namespace_uri.as_deref() == Some(SVG_NS)
-        && svg_element_constructor_name(&local_name).is_some();
-    let mathml_interface = (namespace_uri.as_deref()
-        == Some(crate::native_bridge::document::MATHML_NS))
-    .then(|| crate::dom::native::mathml_element_interface_name(&local_name));
+    let html_interface_like = namespace_uri.as_deref() == Some(XHTML_NS);
+    let prototype_name = match namespace_uri.as_deref() {
+        Some(XHTML_NS) => Some(crate::dom::native::html_element_interface_name(&local_name)),
+        Some(SVG_NS) => Some(crate::dom::native::svg_element_interface_name(&local_name)),
+        Some(crate::native_bridge::document::MATHML_NS) => Some(
+            crate::dom::native::mathml_element_interface_name(&local_name),
+        ),
+        _ => None,
+    };
     let node_name = if html_like {
         qualified.to_ascii_uppercase()
     } else {
         qualified.clone()
     };
-    let to_string_tag = if html_interface_like {
-        Some(html_element_to_string_tag(&local_name))
-    } else if namespace_uri.as_deref() == Some(SVG_NS) {
-        Some(svg_element_to_string_tag(&local_name))
-    } else {
-        mathml_interface.or(Some("Element"))
-    };
-    // Detached elements use the same interface prototypes as live elements.
-    let prototype_name = if html_interface_like {
-        html_element_constructor_name(&local_name)
-    } else if svg_interface_like {
-        svg_element_constructor_name(&local_name)
-    } else {
-        mathml_interface
-    };
-    let object = if let Some(proto) =
+    let prototype =
         element_interface_prototype(scope, owner_document, prototype_name, html_interface_like)
-    {
-        let declaration = DetachedElementObjectDeclaration::new(proto, to_string_tag);
-        let object =
-            if let Some(interface @ ("HTMLFormElement" | "HTMLSelectElement")) = prototype_name {
-                // Reuse the native interface template, including its property handlers.
-                // The detached identity is attached below; the reflector slot stays empty.
-                let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
-                unsafe { &mut *runtime_ptr }
-                    .native_bridge_mut()
-                    .node_wrapper_template(scope, interface)?
-                    .new_instance(scope)?
-            } else {
-                moli_webapi_declare::web_api_object(scope)
-            };
-        declaration.bind_into(scope, object).ok()?;
-        object
-    } else {
-        new_detached_object_with_prototype(scope, DetachedPrototype::Element, to_string_tag)?
-    };
-    let interface = to_string_tag.unwrap_or("Element");
-    web_api_interfaces::initialize(scope, object, interface).ok()?;
+            .or_else(|| DetachedPrototype::Element.get(scope))?;
+    let object =
+        new_detached_object_with_prototype(scope, prototype, prototype_name.unwrap_or("Element"))?;
     let state = new_detached_state_object(scope, "element", 1, &node_name)?;
     let _ = state.set(
         scope,

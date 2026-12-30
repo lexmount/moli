@@ -1831,3 +1831,33 @@ fn detached_wrappers_inherit_dom_members_and_keep_author_properties_when_moved()
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn detached_nodes_inherit_their_interface_tag() {
+    let mut vm = new_storage_html_test_vm("https://detached-tag.test/");
+    let result = vm.eval(r#"(() => {
+        const doc = document.implementation.createHTMLDocument('');
+        const xml = document.implementation.createDocument('urn:example', 'root');
+        const tag = Symbol.toStringTag;
+        const host = doc.createElement('div');
+        for (const [node, name] of [
+            [doc, 'HTMLDocument'], [xml, 'XMLDocument'], [xml.documentElement, 'Element'],
+            [doc.createElement('input'), 'HTMLInputElement'],
+            [doc.createElement('select'), 'HTMLSelectElement'],
+            [doc.createElement('form'), 'HTMLFormElement'],
+            [doc.createElementNS('http://www.w3.org/2000/svg', 'circle'), 'SVGCircleElement'],
+            [doc.createElementNS('http://www.w3.org/1998/Math/MathML', 'mrow'), 'MathMLElement'],
+            [doc.implementation.createDocumentType('html', '', ''), 'DocumentType'],
+            [host.attachShadow({mode: 'open'}), 'ShadowRoot'],
+        ]) {
+            if (Object.hasOwn(node, tag) || node[tag] !== name) return name;
+        }
+        Object.defineProperty(HTMLInputElement.prototype, tag, {configurable: true, value: 'Override'});
+        const input = doc.createElement('input');
+        if (Object.prototype.toString.call(input) !== '[object Override]') return 'overridden';
+        Object.defineProperty(input, tag, {value: 'own'});
+        document.adoptNode(input);
+        return input[tag] === 'own' ? 'ok' : 'adopted';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}

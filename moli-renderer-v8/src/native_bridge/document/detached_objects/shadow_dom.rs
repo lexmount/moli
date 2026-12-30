@@ -48,11 +48,8 @@ pub(in crate::native_bridge::document) fn build_detached_shadow_root_object_for_
     root_handle: Option<DomHandle>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let owner_document = detached_owner_document_object(scope, host)?;
-    let object = new_detached_object_with_prototype(
-        scope,
-        DetachedPrototype::ShadowRoot,
-        Some("ShadowRoot"),
-    )?;
+    let prototype = DetachedPrototype::ShadowRoot.get(scope)?;
+    let object = new_detached_object_with_prototype(scope, prototype, "ShadowRoot")?;
     let state = new_detached_state_object(scope, "shadowRoot", 11, "#document-fragment")?;
     let _ = state.set(
         scope,
