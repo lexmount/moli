@@ -497,6 +497,7 @@ impl PageScriptHost {
             #[cfg(test)]
             force_reused_isolated_proxy_bootstrap_failure: std::cell::Cell::new(false),
             child_browsing_context_document_handles: HashMap::new(),
+            traced_child_documents: HashMap::new(),
             document_domain_override: Rc::new(RefCell::new(None)),
             next_child_document_load_id: 0,
             next_child_classic_script_load_id: 0,

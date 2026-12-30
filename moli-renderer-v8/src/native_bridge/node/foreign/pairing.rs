@@ -11,13 +11,41 @@ use crate::{
 };
 use moli_v8_util::CachedPrivateSlot;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Pairing {
+    Native,
+    Snapshot,
+    Identity,
+}
+
+pub(super) fn pair_adopted_native_node(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    foreign: v8::Local<'_, v8::Object>,
+    live_handle: DomHandle,
+) -> Option<()> {
+    pair_foreign_node_with_live_handle_inner(
+        scope,
+        runtime_ptr,
+        foreign,
+        live_handle,
+        Pairing::Native,
+    )
+}
+
 pub(super) fn pair_foreign_node_with_live_handle(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     foreign: v8::Local<'_, v8::Object>,
     live_handle: DomHandle,
 ) -> Option<()> {
-    pair_foreign_node_with_live_handle_inner(scope, runtime_ptr, foreign, live_handle, true)
+    pair_foreign_node_with_live_handle_inner(
+        scope,
+        runtime_ptr,
+        foreign,
+        live_handle,
+        Pairing::Snapshot,
+    )
 }
 
 pub(super) fn pair_foreign_node_with_live_handle_for_identity(
@@ -26,7 +54,13 @@ pub(super) fn pair_foreign_node_with_live_handle_for_identity(
     foreign: v8::Local<'_, v8::Object>,
     live_handle: DomHandle,
 ) -> Option<()> {
-    pair_foreign_node_with_live_handle_inner(scope, runtime_ptr, foreign, live_handle, false)
+    pair_foreign_node_with_live_handle_inner(
+        scope,
+        runtime_ptr,
+        foreign,
+        live_handle,
+        Pairing::Identity,
+    )
 }
 
 fn pair_foreign_node_with_live_handle_inner(
@@ -34,8 +68,9 @@ fn pair_foreign_node_with_live_handle_inner(
     runtime_ptr: *mut PageScriptHost,
     foreign: v8::Local<'_, v8::Object>,
     live_handle: DomHandle,
-    attach_live_delegate: bool,
+    mode: Pairing,
 ) -> Option<()> {
+    let attach_live_delegate = mode != Pairing::Identity;
     let foreign = v8::Local::new(scope, foreign);
     let foreign = canonical_detached_node_object(scope, foreign)?;
     let live_wrapper = {
@@ -60,7 +95,7 @@ fn pair_foreign_node_with_live_handle_inner(
             .identity
             .retain_snapshot_nodes(&[live_handle]);
     }
-    let foreign_children = js_child_node_objects(scope, foreign);
+    let foreign_children = (mode != Pairing::Native).then(|| js_child_node_objects(scope, foreign));
     // Read before installing the delegate, or the comparison could end up
     // comparing the destination against itself. Unbound foreign objects
     // keep their original script-visible fallback and evaluation order.
@@ -113,6 +148,12 @@ fn pair_foreign_node_with_live_handle_inner(
         }
     }
 
+    // Each native child is paired independently by its original handle.
+    // Native accessors already resolve the delegate. Writing to the public
+    // object here could invoke arbitrary setters during the transfer.
+    let Some(foreign_children) = foreign_children else {
+        return Some(());
+    };
     let live_children = {
         let runtime = unsafe { &*runtime_ptr };
         runtime
@@ -127,7 +168,7 @@ fn pair_foreign_node_with_live_handle_inner(
             runtime_ptr,
             foreign_child,
             live_child,
-            attach_live_delegate,
+            mode,
         )?;
     }
     if attach_live_delegate {

@@ -935,6 +935,12 @@ impl PendingImageLoadEvent {
 pub(crate) type PageScriptHostTaskCapabilities =
     crate::page_task_queue::RendererPageJsContextTaskSenders;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TracedChildDocument {
+    Active,
+    Retired,
+}
+
 /// Native DOM and Web API host shared by the Window realms of a page's
 /// document execution instance.
 ///
@@ -1016,6 +1022,9 @@ pub(crate) struct PageScriptHost {
     #[cfg(test)]
     force_reused_isolated_proxy_bootstrap_failure: std::cell::Cell<bool>,
     child_browsing_context_document_handles: HashMap<DomHandle, DomHandle>,
+    // Eligibility only. A retained child can still refer to its document
+    // after the frame navigates or is removed from the browsing context map.
+    traced_child_documents: HashMap<DomHandle, TracedChildDocument>,
     document_domain_override: Rc<RefCell<Option<String>>>,
     next_child_document_load_id: u64,
     next_child_classic_script_load_id: u64,

@@ -235,6 +235,7 @@ pub struct RendererPendingFileChooserActivation {
     pub node_id: Option<moli_dom::NodeId>,
     pub allow_multiple: bool,
     source_node: Option<RendererPendingFileChooserNodeSource>,
+    pub(crate) lease: Option<super::page_vm::backend_node_registry::FileChooserLease>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,6 +264,7 @@ impl RendererPendingFileChooserActivation {
             node_id: None,
             allow_multiple,
             source_node: None,
+            lease: None,
         }
     }
 
@@ -283,6 +285,7 @@ impl RendererPendingFileChooserActivation {
                 handle,
                 document_id,
             }),
+            lease: None,
         }
     }
 
@@ -310,6 +313,14 @@ impl RendererPendingFileChooserActivation {
 
     pub fn allow_multiple(&self) -> bool {
         self.allow_multiple
+    }
+
+    /// Retain this event's detached input only for the lifetime of a
+    /// subscription which received it, or until the input is answered.
+    pub fn delivered_to(&self, subscription: &Arc<()>) {
+        if let Some(lease) = &self.lease {
+            lease.delivered_to(subscription);
+        }
     }
 }
 

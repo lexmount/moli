@@ -175,6 +175,28 @@ impl LiveCollectionDescriptor {
     }
 }
 
+impl Graph {
+    // Both indexOf interceptors compare native records. A round trip through
+    // another Page can leave the public needle with its original graph marker
+    // and a delegate to a different record in this same graph. In that case
+    // let the collection's indexed getter supply the observable identity.
+    pub(super) fn index_of_target<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        host: &PageScriptHost,
+        needle: v8::Local<'s, v8::Object>,
+    ) -> Option<UnsafePtr<HeapNode>> {
+        let target = self.inline_receiver(scope, needle)?;
+        if crate::native_bridge::node::live_delegate(scope, needle).is_some() {
+            return None;
+        }
+        // SAFETY: The caller holds the verified needle Local throughout
+        // the comparison and does not enter JS during the native walk.
+        let wrapper = unsafe { target.as_ref() }.primary_wrapper(scope, host)?;
+        (wrapper == needle).then_some(target)
+    }
+}
+
 impl HeapNode {
     // Only the mutator can enter a handle scope or publish this edge.
     // During this read the marker may trace the same shared reference.

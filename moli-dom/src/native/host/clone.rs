@@ -573,6 +573,8 @@ impl DomHost {
                     .node(clone)
                     .and_then(Node::as_element)
                     .and_then(Element::template_contents)?;
+                // The inert fragment itself also has a public identity.
+                cloned_handles.insert(template_contents, cloned_contents);
                 let contents_document = self
                     .node(cloned_contents)
                     .and_then(Node::owner_document)

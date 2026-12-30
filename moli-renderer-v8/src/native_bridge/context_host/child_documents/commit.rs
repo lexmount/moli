@@ -363,9 +363,7 @@ impl PageScriptHost {
             );
         }
 
-        let replaced_document_handle = self
-            .child_browsing_context_document_handles
-            .insert(handle, document_handle);
+        let replaced_document_handle = self.install_child_document_handle(handle, document_handle);
         debug_assert_eq!(
             replaced_document_handle, expected_current_document_handle,
             "adapter document handle must change in the same owner commit"

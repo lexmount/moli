@@ -118,3 +118,50 @@ fn mutation_observations_follow_targets_and_only_weakly_reference_them_back() {
         assert_eq!(vm.eval(status).unwrap(), "0000", "{case}");
     }
 }
+
+#[test]
+fn intersection_observer_keeps_its_root_while_retained_or_observing() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"
+        globalThis.refs = ['idle', 'unobserve', 'disconnect', 'kept', 'active'].map(mode => {
+            const root = document.createElement('section');
+            const child = root.appendChild(document.createElement('p'));
+            root.id = mode;
+            const observer = new IntersectionObserver(() => root.id, {root});
+            root.observer = observer;
+            if (mode === 'kept') globalThis.keep = observer;
+            if (mode !== 'idle' && mode !== 'kept') observer.observe(child);
+            if (mode === 'unobserve') observer.unobserve(child);
+            if (mode === 'disconnect') observer.disconnect();
+            observer.takeRecords();
+            return [new WeakRef(root), new WeakRef(observer)];
+        });
+        globalThis.alive = () => refs.map(pair =>
+            pair.map(x => x.deref() ? 1 : 0).join('')).join('/');
+        void 0
+    "#,
+    )
+    .unwrap();
+    collect_observer_cycles(&mut vm);
+    assert_eq!(vm.eval("alive()").unwrap(), "00/00/00/11/11");
+    assert_eq!(
+        vm.eval("keep.root === refs[3][0].deref() && keep.root.id === 'kept'")
+            .unwrap(),
+        "true"
+    );
+    vm.eval(
+        r#"
+        keep.observe(keep.root.firstChild);
+        keep = null;
+        for (const [, ref] of refs.slice(3)) {
+            ref.deref().disconnect();
+            ref.deref().takeRecords();
+        }
+        void 0
+    "#,
+    )
+    .unwrap();
+    collect_observer_cycles(&mut vm);
+    assert_eq!(vm.eval("alive()").unwrap(), "00/00/00/00/00");
+}

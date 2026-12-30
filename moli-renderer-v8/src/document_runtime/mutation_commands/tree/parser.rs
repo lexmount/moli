@@ -196,7 +196,7 @@ impl DocumentRuntime {
         );
         if profile.nonce_policy.hides_inserted_content_attributes()
             && insertion_plan.subtree_plan.may_have_nonce
-            && self.dom_host.is_connected(insertion_plan.parent)
+            && self.should_hide_inserted_nonce(host_ptr, insertion_plan.parent)
         {
             self.hide_inserted_nonce_content_attributes(
                 scope,

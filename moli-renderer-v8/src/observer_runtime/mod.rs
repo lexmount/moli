@@ -276,7 +276,9 @@ enum QueuedMutationRecordKind {
 }
 
 struct IntersectionObserverState {
-    observer: v8::Global<v8::Object>,
+    // The observer's private slots trace its callback and explicit root.
+    // Native scheduling needs a strong handle only while there is work.
+    active: Option<v8::Global<v8::Object>>,
     callback: callback::ObserverCallback,
     // Preserve observation order; duplicate observe() leaves the position unchanged.
     observed_targets: IndexSet<NativeNodeId>,
@@ -284,6 +286,20 @@ struct IntersectionObserverState {
     last_reported_entries: HashMap<NativeNodeId, LastReportedIntersection>,
     options: IntersectionObserverOptions,
     realtime_timing: Option<Box<intersection::RealtimeIntersectionTiming>>,
+}
+
+impl IntersectionObserverState {
+    fn release_if_idle(&mut self) {
+        if self.observed_targets.is_empty() && self.queued_entries.is_empty() {
+            self.active = None;
+        }
+    }
+
+    fn take_entries(&mut self) -> Vec<QueuedIntersectionEntry> {
+        let entries = mem::take(&mut self.queued_entries);
+        self.release_if_idle();
+        entries
+    }
 }
 
 #[derive(Clone)]
@@ -403,6 +419,9 @@ impl ObserverStore {
             scope.extend_detached_node_roots(roots);
         }
         for observer in self.intersection_observers.values() {
+            if observer.active.is_none() {
+                continue;
+            }
             roots.extend(observer.options.root);
             roots.extend(observer.observed_targets.iter().copied());
             roots.extend(observer.queued_entries.iter().map(|entry| entry.target));
@@ -443,10 +462,12 @@ impl ObserverStore {
 
     /// Drop weak references to retired targets. Report a registration
     /// change so the caller only refreshes mutation recording when needed.
-    pub(crate) fn prune_mutation_observations(
+    pub(crate) fn prune_observations(
         &mut self,
         dead: &moli_dom::native::oilpan::RetiredNodes,
     ) -> bool {
+        self.intersection_observers
+            .retain(|_, state| !state.callback.is_dead());
         let mut changed = false;
         self.mutation_observers.retain(|_, state| {
             let count = state.registrations.len();
@@ -696,10 +717,14 @@ impl ObserverStore {
         options: IntersectionObserverOptions,
     ) {
         let id = self.alloc_intersection_observer_id();
+        if self.intersection_observers.len() == self.intersection_observers.capacity() {
+            self.intersection_observers
+                .retain(|_, state| !state.callback.is_dead());
+        }
         self.intersection_observers.insert(
             id,
             IntersectionObserverState {
-                observer: v8::Global::new(scope, observer),
+                active: None,
                 callback,
                 observed_targets: IndexSet::new(),
                 queued_entries: Vec::new(),
@@ -727,6 +752,9 @@ impl ObserverStore {
         if !state.observed_targets.insert(target) {
             return None;
         }
+        state
+            .active
+            .get_or_insert_with(|| v8::Global::new(scope, observer));
         Some(state.options.clone())
     }
 
@@ -743,6 +771,7 @@ impl ObserverStore {
             return false;
         };
         state.observed_targets.shift_remove(&target);
+        state.release_if_idle();
         // Removing a registration does not consume records already sampled.
         // They remain available to takeRecords() or the queued notification.
         state.last_reported_entries.remove(&target);
@@ -768,6 +797,7 @@ impl ObserverStore {
             return false;
         };
         state.observed_targets.clear();
+        state.release_if_idle();
         state.last_reported_entries.clear();
         state
             .realtime_timing
@@ -783,7 +813,7 @@ impl ObserverStore {
         let id = intersection_observer_id_from_object(scope, observer)?;
         self.intersection_observers
             .get_mut(&id)
-            .map(|state| (mem::take(&mut state.queued_entries), state.options.clone()))
+            .map(|state| (state.take_entries(), state.options.clone()))
     }
 
     fn alloc_mutation_observer_id(&mut self) -> u32 {
@@ -863,11 +893,14 @@ impl ObserverStore {
             if state.queued_entries.is_empty() {
                 continue;
             }
-            let entries = mem::take(&mut state.queued_entries);
+            let observer = state.callback.owner(scope);
+            let entries = state.take_entries();
+            let Some(observer) = observer else {
+                continue;
+            };
             let Some(callback) = state.callback.prepare(scope, host_ptr) else {
                 continue;
             };
-            let observer = v8::Local::new(scope, &state.observer);
             deliveries.push(IntersectionObserverDelivery {
                 observer,
                 callback,

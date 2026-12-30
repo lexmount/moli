@@ -292,7 +292,7 @@ impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> 
     ) {
         let handlers = self
             .runtime
-            .add_attrs_if_missing_for_parser_in_live_dom_host(node_id, attrs);
+            .add_attrs_if_missing_for_parser_in_live_dom_host(self.host_ptr, node_id, attrs);
         for name in handlers {
             unsafe { &mut *self.host_ptr }.update_inline_handler(node_id, &name);
         }

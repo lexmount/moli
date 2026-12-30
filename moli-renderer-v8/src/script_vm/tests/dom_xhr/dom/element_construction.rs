@@ -503,6 +503,7 @@ fn dom_parser_rejects_public_doctype_without_system_literal() {
 #[test]
 fn xhtml_element_interface_survives_move_through_xml_document() {
     let mut vm = new_storage_test_vm("https://xhtml-xml-document-move.test/");
+    vm.set_response_content_security_policies(&["img-src https:".to_owned()]);
 
     let result = vm
         .eval(

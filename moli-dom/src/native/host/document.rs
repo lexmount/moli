@@ -282,6 +282,9 @@ impl DomHost {
             if let Some(candidates) = self.svg_use_candidates.get_mut() {
                 candidates.retain(|id| !dead.contains(*id));
             }
+            self.child_browsing_context_host_candidates
+                .get_mut()
+                .retain(|id| !dead.contains(*id));
             // Author roots and their hosts trace one another. These maps
             // provide lookup, not ownership. Private SVG instances have
             // separate, explicit retirement.
@@ -319,7 +322,7 @@ impl DomHost {
     }
 
     /// Remove the document-keyed cache entries after the owning renderer
-    /// retires a windowless Document. Its weak slot has already cleared.
+    /// retires a child or windowless Document. Its weak slot has already cleared.
     pub fn forget_retired_document(&mut self, document: DomHandle) {
         self.dom.retire_stylesheet_candidate_tree_scope(document);
         self.document_layout_versions.get_mut().remove(&document);

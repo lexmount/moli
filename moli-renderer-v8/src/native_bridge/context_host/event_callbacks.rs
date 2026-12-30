@@ -182,28 +182,38 @@ impl PageScriptHost {
         };
         let context = scope.get_current_context();
         let isolated = super::isolated_window_world_for_context(context).is_some();
-        if !isolated && Some(context) != self.page_default_context(scope) {
-            return;
-        }
+        let primary = self.is_page_default_context(context);
         let record = self.event_callbacks.records.get_mut(&id).unwrap();
         let StoredCallback::Root(root) = &record.callback else {
             return;
         };
-        if record.foreign
+        let relevant = root.relevant_context(scope);
+        let incumbent = root.incumbent_context(scope);
+        // A listener installed through an adopted wrapper has the same
+        // lifetime as one transferred by adopt_node_listeners. The target's
+        // graph owns the edge. Dispatch still checks the original realm.
+        if record.foreign {
+            if record.relevant_identity.is_none()
+                || crate::util::page_context_is_detached_document(relevant)
+            {
+                return;
+            }
+        } else if (!primary && !isolated)
             || (isolated
                 && (record.relevant_identity.is_none()
                     || crate::util::page_context_is_detached_document(context)))
-            || root.relevant_context(scope) != context
-            || root.incumbent_context(scope) != context
-            || !self
-                .bridge
-                .identity
-                .trace_listener(scope, node, callback, id)
+            || relevant != context
+            || incumbent != context
         {
             return;
         }
-        let relevant = root.relevant_context(scope);
-        let incumbent = root.incumbent_context(scope);
+        if !self
+            .bridge
+            .identity
+            .trace_listener(scope, node, callback, id)
+        {
+            return;
+        }
         record.callback = StoredCallback::Node {
             target: node,
             object: v8::Weak::new(scope, callback),

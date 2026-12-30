@@ -278,6 +278,30 @@ impl DocumentPolicyContainer {
 }
 
 impl DocumentRuntime {
+    pub(super) fn should_hide_inserted_nonce(
+        &self,
+        host_ptr: *mut PageScriptHost,
+        parent: DomHandle,
+    ) -> bool {
+        if !self.dom_host.is_connected(parent) {
+            return false;
+        }
+        // Use the insertion document, which may differ from the caller's
+        // Window. An inherited container can include policies from <meta>.
+        let host = unsafe { &*host_ptr };
+        let Some(container) = host
+            .owner_dispatch_scope_for_node(parent)
+            .and_then(|owner| host.policy_container_for_owner(owner))
+        else {
+            return false;
+        };
+        container
+            .response_content_security_policies
+            .iter()
+            .chain(&container.response_content_security_report_only_policies)
+            .any(ContentSecurityPolicy::is_header_delivered)
+    }
+
     /// A completed inert tree has no per-insertion runtime callbacks. Install
     /// its meta policies before deciding on any style in the document.
     pub(super) fn initialize_inert_document_style_policy(

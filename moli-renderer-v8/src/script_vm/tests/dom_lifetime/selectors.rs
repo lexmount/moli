@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn live_tag_name_queries_preserve_nul_in_the_namespace() {
+    let mut vm = detached_vm();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            for (const doc of [document, document.implementation.createHTMLDocument(""),
+                               document.implementation.createDocument(null, "root")]) {
+                const ns = "urn:茶\0v";
+                const child = doc.createElementNS(ns, "foo");
+                doc.documentElement.appendChild(child);
+                const hits = doc.getElementsByTagNameNS(ns, "foo");
+                const other = doc.getElementsByTagNameNS("urn:茶", "v\0foo");
+                if (hits.length !== 1 || hits[0] !== child || other.length !== 0 ||
+                    doc.getElementsByTagNameNS("*", "foo").length !== 1) return false;
+                child.remove();
+                if (hits.length !== 0) return false;
+            }
+            return true;
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn oilpan_compound_selectors_do_not_publish_ids_for_traversal_or_matching() {
     let mut vm = detached_vm();
     vm.eval(

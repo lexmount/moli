@@ -73,6 +73,10 @@ impl ContentSecurityPolicy {
         Self::parse(serialized, PolicySource::Meta, PolicyDisposition::Enforce)
     }
 
+    pub fn is_header_delivered(&self) -> bool {
+        self.0.policy.source == PolicySource::Header
+    }
+
     /// Capture the policy's origin at delivery. Inheriting a policy preserves
     /// this identity even when sandboxing makes the new Document opaque.
     pub fn with_self_origin(mut self, source_url: &Url) -> Self {

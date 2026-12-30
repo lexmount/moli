@@ -16,9 +16,7 @@ pub(super) fn ordinary(node: &Node) -> bool {
             match element.namespace() {
                 "http://www.w3.org/1999/xhtml" => !matches!(
                     element.local_name(),
-                    "iframe"
-                        | "frame"
-                        | "object"
+                    "object"
                         | "embed"
                         | "script"
                         | "style"
@@ -43,4 +41,23 @@ pub(super) fn ordinary(node: &Node) -> bool {
         }
         NodeType::Document | NodeType::ProcessingInstruction => false,
     }
+}
+
+// A factory HTML document or a retired frame has no active browsing
+// context. Keep executable and external script elements on
+// their existing path in case they were adopted from a loading document.
+pub(super) fn inert(node: &Node) -> bool {
+    ordinary(node)
+        || node.as_element().is_some_and(|element| {
+            match (element.namespace(), element.local_name()) {
+                ("http://www.w3.org/1998/Math/MathML", _) => true,
+                ("http://www.w3.org/1999/xhtml", "meta" | "style") => true,
+                ("http://www.w3.org/1999/xhtml", "script") => {
+                    !element.has_attribute("src")
+                        && moli_script::classify_script_kind(element.attribute("type"))
+                            == moli_page_types::ScriptKind::DataBlock
+                }
+                _ => false,
+            }
+        })
 }

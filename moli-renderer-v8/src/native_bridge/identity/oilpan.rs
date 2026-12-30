@@ -617,16 +617,24 @@ impl Arena {
                         && host.dom_host().author_shadow_root_host(id).is_none()
                 } else {
                     block.detached[word] |= mask;
-                    // Windowless factory documents are explicitly enrolled.
-                    // A live descendant retains its document via the traced
-                    // document edge, even outside the document's tree.
+                    // Enroll child and windowless factory documents by
+                    // origin. Even a detached descendant traces its owner
+                    // document after its original window has retired.
                     match node.owner_document() {
-                        Some(owner) if owner == document || record.has_template_owner() => {
-                            !ordinary(node) || host.oilpan_detached_owner(id)
+                        Some(owner)
+                            if owner == document
+                                || record.has_template_owner()
+                                || host.is_traced_child_document(owner) =>
+                        {
+                            let can_trace = ordinary(node)
+                                || (host.is_retired_child_document(owner)
+                                    && eligibility::inert(node));
+                            !can_trace || host.oilpan_detached_owner(id)
                         }
                         Some(owner) if host.bridge.identity.is_inert_html_document(owner) => {
-                            !ordinary(node) || host.oilpan_inert_owner(id)
+                            !eligibility::inert(node) || host.oilpan_inert_owner(id)
                         }
+                        None if node.is_document() && host.is_traced_child_document(id) => false,
                         None if node.is_document()
                             && host.bridge.identity.is_inert_html_document(id) =>
                         {

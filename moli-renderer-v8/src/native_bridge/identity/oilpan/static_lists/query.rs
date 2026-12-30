@@ -354,7 +354,7 @@ impl PageScriptHost {
         };
         (Rc::ptr_eq(&cache, &identity.default_world_wrapper_cache)
             && self.page_default_context(scope) == Some(context))
-            || identity.is_active_isolated_cache(context, &cache)
+            || identity.is_active_secondary_cache(context, &cache)
     }
 
     /// Called on the fresh static template, in the receiver's own active
@@ -560,13 +560,11 @@ impl PageScriptHost {
             if root.graph != graph.key || !host.can_read_primary_views(scope) {
                 return None;
             }
-            let target = graph.inline_receiver(scope, needle)?;
-            let node = target.as_ref();
-            let wrapper = node.primary_wrapper(scope, host)?;
-            if wrapper != needle {
-                return None;
-            }
-            Some(root.find_published(node, range).unwrap_or(u32::MAX))
+            let target = graph.index_of_target(scope, host, needle)?;
+            Some(
+                root.find_published(target.as_ref(), range)
+                    .unwrap_or(u32::MAX),
+            )
         }
     }
 

@@ -1011,16 +1011,19 @@ async fn adoption_across_pages_uses_the_native_node_kind_without_calling_accesso
                 const root = source.createElement("div");
                 const leaf = root.appendChild(source.createElement("span"));
                 let calls = 0;
-                Object.defineProperty(root, "nodeType", {get() {
-                    ++calls;
-                    throw new Error("unexpected source accessor");
-                }});
+                for (const key of ["nodeType", "parentNode", "childNodes", "attributes", "firstChild"]) {
+                    Object.defineProperty(root, key, {configurable:true, get() {
+                        ++calls;
+                        throw new Error("unexpected source accessor " + key);
+                    }});
+                }
                 Object.defineProperty(leaf, "nodeType", {get() {
                     ++calls;
                     leaf.remove();
                     return 3;
                 }});
                 if (target.adoptNode(root) !== root || calls) return "accessor";
+                delete root.firstChild;
                 if (root.ownerDocument !== target || leaf.ownerDocument !== target) return "owner";
                 if (root.firstChild !== leaf || leaf.parentNode !== root) return "identity";
             }
@@ -1054,6 +1057,36 @@ async fn repeated_adoption_reads_the_native_type_of_the_current_delegate() {
     })()"#,
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn collection_index_of_recognizes_a_node_returned_to_its_original_page() {
+    check_related_page_collections(r#"(() => {
+        const page = open("about:blank");
+        try {
+            for (const explicit of [true, false]) {
+                const item = document.createElement("i");
+                const owner = document.createElement("section");
+                if (explicit) {
+                    page.document.adoptNode(item);
+                    document.adoptNode(item);
+                } else {
+                    page.document.body.appendChild(item);
+                }
+                owner.appendChild(item);
+                owner.appendChild(document.createElement("i"));
+                for (const list of [owner.children, owner.childNodes, owner.querySelectorAll("i")]) {
+                    const find = Array.prototype.indexOf;
+                    if (list[0] !== item || find.call(list, item) !== 0 ||
+                        find.call(list, item, -2) !== 0 || find.call(list, item, 1) !== -1)
+                        return "indexOf";
+                }
+            }
+            return "ok";
+        } finally {
+            page.close();
+        }
+    })()"#).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1132,6 +1165,48 @@ async fn adopted_collection_queries_use_the_live_host_and_receiver_prototype() {
             popup.close();
         }
     })()"#).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopted_radio_node_lists_follow_the_form_in_both_directions() {
+    check_related_page_collections(
+        r#"(() => {
+            const popup = open("about:blank", "_blank");
+            try {
+                const form = document.createElement("form");
+                form.innerHTML = '<input type=radio name=r value=one checked>' +
+                    '<input type=radio name=r value=two>';
+                const controls = form.elements;
+                const a = controls.namedItem("r"), b = controls.namedItem("r");
+                const cached = form.r, first = a[0];
+                const lists = [a, b, cached];
+                a.marker = 1;
+                b.marker = 2;
+                if (a.length !== 2 || b.value !== "one") return "initial";
+                for (const [doc, value] of [[popup.document, "three"], [document, "four"]]) {
+                    doc.adoptNode(form);
+                    const radio = doc.createElement("input");
+                    radio.type = "radio";
+                    radio.name = "r";
+                    radio.value = value;
+                    form.appendChild(radio);
+                    const fresh = controls.namedItem("r");
+                    if (lists.includes(fresh) || form.r !== cached || form.elements !== controls ||
+                        a.marker !== 1 || b.marker !== 2) return "identity " + value;
+                    lists.push(fresh);
+                    const last = controls.length - 1;
+                    if (lists.some(list => list.length !== controls.length || list[0] !== first ||
+                        list[last] !== radio || list.item(last) !== radio)) return "read " + value;
+                    b.value = value;
+                    if (!radio.checked || lists.some(list => list.value !== value)) return "write " + value;
+                }
+                return "ok";
+            } finally {
+                popup.close();
+            }
+        })()"#,
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1634,17 +1709,20 @@ async fn adopted_listener_lives_with_its_target_even_when_it_captures_the_node()
             const pages = globalThis.pages = [open('about:blank')];
             const node = document.createElement('div');
             const onPulse = () => node.pulses++;
+            const afterMove = () => node.after++;
             node.pulses = 0;
+            node.after = 0;
             node.addEventListener('pulse', onPulse);
             pages[0].document.adoptNode(node);
-            globalThis.refs = [new WeakRef(node), new WeakRef(onPulse)];
+            node.addEventListener('pulse', afterMove);
+            globalThis.refs = [new WeakRef(node), new WeakRef(onPulse), new WeakRef(afterMove)];
             globalThis.keep = node;
             return node.ownerDocument === pages[0].document;
         })()"#,
         &[
             r#"(() => {
                 keep.dispatchEvent(new Event('pulse'));
-                const delivered = keep.pulses === 1 && !!refs[1].deref();
+                const delivered = keep.pulses === 1 && keep.after === 1 && refs.every(r => r.deref());
                 keep = null;
                 return delivered;
             })()"#,
@@ -1793,4 +1871,38 @@ async fn live_index_of_borrows_the_adopting_windows_array_intrinsic() {
         }
     })()"#;
     check_isolated_popup_world(&[(false, probe), (true, probe)]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cross_page_adoption_preserves_control_state_shadow_and_template_identity() {
+    check_related_page_collections(r#"(() => {
+        const page = open("about:blank", "_blank");
+        try {
+            const host = document.createElement("section");
+            host.innerHTML = '<input value="old"><input type="checkbox"><textarea>old</textarea>' +
+                '<select><option>A</option><option>B</option></select><template><b>content</b></template>';
+            const [input, checkbox, area, select, template] = host.children;
+            input.value = area.value = "new";
+            checkbox.checked = true;
+            select.selectedIndex = 1;
+            const options = select.options;
+            const shadow = host.attachShadow({mode:"open"});
+            const item = shadow.appendChild(document.createElement("em"));
+            const fragment = template.content, child = fragment.firstChild;
+            for (const target of [page.document, document]) {
+                const previous = fragment.ownerDocument;
+                if (target.adoptNode(host) !== host) return "host";
+                if (input.value !== "new" || !checkbox.checked || area.value !== "new") return "control";
+                if (select.options !== options || select.selectedIndex !== 1 || options.selectedIndex !== 1) return "select";
+                if (host.shadowRoot !== shadow || shadow.host !== host || shadow.firstChild !== item ||
+                    item.ownerDocument !== target || shadow.ownerDocument !== target) return "shadow";
+                if (template.content !== fragment || fragment.firstChild !== child ||
+                    fragment.ownerDocument === previous || child.ownerDocument !== fragment.ownerDocument ||
+                    template.innerHTML !== "<b>content</b>") return "template";
+            }
+            return "ok";
+        } finally {
+            page.close();
+        }
+    })()"#).await;
 }

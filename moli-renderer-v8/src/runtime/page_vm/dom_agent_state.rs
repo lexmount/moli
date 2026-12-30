@@ -100,7 +100,10 @@ impl RendererDomAgentState {
     }
 
     #[cfg(feature = "devtools")]
-    pub(crate) fn retain_detached_backend_node_resolution(&self, backend_node_id: u32) -> bool {
+    pub(crate) fn retain_detached_backend_node_resolution(
+        &self,
+        backend_node_id: u32,
+    ) -> Option<super::backend_node_registry::FileChooserLease> {
         self.backend_nodes
             .borrow_mut()
             .retain_detached_resolution(backend_node_id)

@@ -1,4 +1,4 @@
-use super::super::AttributeChangedReactionPolicy;
+use super::super::{AttributeChangedReactionPolicy, PostConnectionSteps};
 use super::{
     insertion_plan::TreeInsertionPlan,
     policy::{TreeMutationSideEffectSource, TreeMutationSourceProfile, TreeReactionDispatchPolicy},
@@ -26,6 +26,7 @@ impl DocumentRuntime {
                     host_ptr,
                     insertion_plan,
                     profile,
+                    None,
                 );
             }
             TreeMutationSideEffectSource::ParserTreeSink => {
@@ -57,6 +58,7 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         insertion_plan: &TreeInsertionPlan<'_>,
         profile: TreeMutationSourceProfile,
+        steps: Option<PostConnectionSteps>,
     ) {
         self.dispatch_tree_insertion_pre_reaction_followups_after_change(
             scope,
@@ -73,6 +75,7 @@ impl DocumentRuntime {
             host_ptr,
             insertion_plan,
             profile,
+            steps,
         );
         self.queue_tree_insertion_resource_followups(
             scope,
@@ -90,6 +93,7 @@ impl DocumentRuntime {
     /// and continues to use its separate post-commit path.
     pub(super) fn apply_insertion_nonce_steps(
         &mut self,
+        host_ptr: *mut PageScriptHost,
         plan: &mut TreeInsertionPlan<'_>,
         effects: &mut DomMutationEffects,
         profile: TreeMutationSourceProfile,
@@ -97,7 +101,7 @@ impl DocumentRuntime {
         if !effects.did_change()
             || !plan.subtree_plan.may_have_nonce
             || !profile.nonce_policy.hides_inserted_content_attributes()
-            || !self.dom_host.is_connected(plan.parent)
+            || !self.should_hide_inserted_nonce(host_ptr, plan.parent)
         {
             return;
         }
@@ -125,26 +129,30 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         insertion_plan: &TreeInsertionPlan<'_>,
         profile: TreeMutationSourceProfile,
+        steps: Option<PostConnectionSteps>,
     ) {
+        let enqueue_and_run = |scope: &mut v8::PinScope<'_, '_>| {
+            // A script can insert or remove descendants synchronously. Queue
+            // the original members first so nested operations see their FIFO.
+            self.enqueue_tree_insertion_custom_element_reactions(
+                scope,
+                host_ptr,
+                insertion_plan,
+                profile.upgrade_connected_subtrees,
+            );
+            if let Some(steps) = steps {
+                steps.run(self, scope, host_ptr);
+            }
+        };
         match profile.reaction_policy {
             TreeReactionDispatchPolicy::DispatchNow => {
-                custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
-                    self.enqueue_tree_insertion_custom_element_reactions(
-                        scope,
-                        host_ptr,
-                        insertion_plan,
-                        profile.upgrade_connected_subtrees,
-                    );
-                });
-            }
-            TreeReactionDispatchPolicy::AppendToCurrentQueue => {
-                self.enqueue_tree_insertion_custom_element_reactions(
+                custom_elements::with_custom_element_reaction_scope(
                     scope,
                     host_ptr,
-                    insertion_plan,
-                    profile.upgrade_connected_subtrees,
+                    enqueue_and_run,
                 );
             }
+            TreeReactionDispatchPolicy::AppendToCurrentQueue => enqueue_and_run(scope),
         }
     }
 

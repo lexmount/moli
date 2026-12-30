@@ -1,3 +1,4 @@
+use super::super::PostConnectionSteps;
 use super::{
     insertion_plan::{TreeInsertionPlan, TreeInsertionPlanOptions},
     policy::{TreeMutationSourceProfile, TreeNoncePolicy, TreeReactionDispatchPolicy},
@@ -209,6 +210,7 @@ impl DocumentRuntime {
             );
         }
         self.apply_insertion_nonce_steps(
+            host_ptr,
             &mut insertion_plan,
             &mut effects,
             TreeMutationSourceProfile::js_dom_api_with(
@@ -216,16 +218,15 @@ impl DocumentRuntime {
                 TreeNoncePolicy::HideInsertedContentAttributes,
             ),
         );
-        let changed = self.apply_runtime_mutation_effects_with_prepublished_removals(
+        let Some(steps) = self.apply_runtime_mutation_effects_before_scripts(
             scope,
             host_ptr,
             effects,
             mutation_options,
             prepublished_removals,
-        );
-        if !changed {
+        ) else {
             return false;
-        }
+        };
         let replacement_plan = TreeReplacementPlan {
             insertion: insertion_plan,
             removal: removal_plan,
@@ -235,6 +236,7 @@ impl DocumentRuntime {
             host_ptr,
             &replacement_plan,
             reaction_policy,
+            steps,
         );
         true
     }
@@ -245,33 +247,37 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         replacement_plan: &TreeReplacementPlan<'_>,
         reaction_policy: TreeReactionDispatchPolicy,
+        steps: PostConnectionSteps,
     ) {
         let insertion_plan = &replacement_plan.insertion;
-        let mut dispatch_reactions = |scope: &mut v8::PinScope<'_, '_>| {
+        let dispatch_reactions = |scope: &mut v8::PinScope<'_, '_>| {
+            // Both halves of the replacement share the same reaction queue.
+            let profile = TreeMutationSourceProfile::js_dom_api_with(
+                TreeReactionDispatchPolicy::AppendToCurrentQueue,
+                TreeNoncePolicy::HideInsertedContentAttributes,
+            );
             self.dispatch_tree_insertion_immediate_side_effects_after_change(
                 scope,
                 host_ptr,
                 insertion_plan,
-                TreeMutationSourceProfile::js_dom_api_with(
-                    reaction_policy,
-                    TreeNoncePolicy::HideInsertedContentAttributes,
-                ),
+                profile,
+                None,
             );
             self.dispatch_tree_removal_custom_element_reactions(
                 scope,
                 host_ptr,
                 &replacement_plan.removal,
-                TreeMutationSourceProfile::js_dom_api_with(
-                    reaction_policy,
-                    TreeNoncePolicy::HideInsertedContentAttributes,
-                ),
+                profile,
             );
+            steps.run(self, scope, host_ptr);
         };
         match reaction_policy {
             TreeReactionDispatchPolicy::DispatchNow => {
-                custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
-                    dispatch_reactions(scope);
-                });
+                custom_elements::with_custom_element_reaction_scope(
+                    scope,
+                    host_ptr,
+                    dispatch_reactions,
+                );
             }
             TreeReactionDispatchPolicy::AppendToCurrentQueue => {
                 dispatch_reactions(scope);

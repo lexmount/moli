@@ -1,6 +1,62 @@
 use super::*;
 
 #[test]
+fn oilpan_windowless_documents_release_static_content_in_both_worlds() {
+    for isolated in [false, true] {
+        let mut vm = detached_vm();
+        let world = isolated.then(|| vm.create_isolated_world("factory", false).unwrap());
+        let run = |vm: &mut ScriptVm, source: &str| match world {
+            Some(id) => vm.eval_in_isolated_context(id, source).unwrap(),
+            None => vm.eval(source).unwrap(),
+        };
+        let before = live_nodes(&vm);
+        assert_eq!(
+            run(
+                &mut vm,
+                r#"(() => {
+                const markup = '<meta charset=utf-8><style>span{color:green}</style>' +
+                    '<script type=application/json>{}</script><math><mi>x</mi></math>' +
+                    '<span>ok</span>'.repeat(33);
+                globalThis.refs = [];
+                const parser = new DOMParser();
+                for (let i = 0; i < 4; i++) {
+                    const d = i % 2 ? document.implementation.createHTMLDocument() :
+                        parser.parseFromString(markup, 'text/html');
+                    if (i % 2) d.body.innerHTML = markup;
+                    const rows = d.querySelectorAll('span');
+                    if (rows.length !== 33) return false;
+                    d.marker = i;
+                    refs.push(new WeakRef(d));
+                    if (i === 0) globalThis.saved = d;
+                    if (i === 1) globalThis.held = rows[32];
+                }
+                return true;
+            })()"#
+            ),
+            "true"
+        );
+        collect_at_boundary(&mut vm);
+        assert_eq!(
+            run(
+                &mut vm,
+                r#"
+                saved === refs[0].deref() && saved.defaultView === null &&
+                saved.querySelector('script').textContent === '{}' &&
+                held.ownerDocument === refs[1].deref() && held.ownerDocument.marker === 1 &&
+                held.textContent === 'ok' && !refs[2].deref() && !refs[3].deref()
+            "#
+            ),
+            "true",
+            "isolated={isolated}"
+        );
+        run(&mut vm, "saved = held = null");
+        collect_at_boundary(&mut vm);
+        assert_eq!(run(&mut vm, "refs.every(ref => !ref.deref())"), "true");
+        assert_eq!(live_nodes(&vm), before, "isolated={isolated}");
+    }
+}
+
+#[test]
 fn unused_factory_documents_release_the_native_shell_and_js_facade() {
     let mut vm = detached_vm();
     vm.eval("globalThis.probes=[]; void document.implementation")

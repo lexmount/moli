@@ -16,5 +16,7 @@ pub(crate) fn callback_arg_optional_string(
 
 pub(crate) fn encode_tag_name_ns_query(namespace: Option<&str>, local_name: &str) -> String {
     let namespace = namespace.unwrap_or_default();
-    format!("{namespace}\u{0}{local_name}")
+    // Both DOMStrings may contain NUL. Keep the collection's single string
+    // key and prefix the namespace's UTF-8 byte length for an exact split.
+    format!("{}:{namespace}{local_name}", namespace.len())
 }

@@ -1,6 +1,94 @@
 use super::*;
 
 #[test]
+fn oilpan_view_descriptors_follow_the_source_across_worlds_and_gc() {
+    fn count(vm: &ScriptVm) -> usize {
+        vm._context_host.borrow().view_reflector_count_for_test()
+    }
+
+    let mut vm = detached_vm();
+    let world = vm.create_isolated_world("node-views", false).unwrap();
+    let baseline = count(&vm);
+    vm.eval(
+        r#"(() => {
+            globalThis.churnViews = () => {
+                for (let i = 0; i < 64; ++i) {
+                    const item = document.createElement('article');
+                    if (item.classList.length !== 0) throw new Error('stale token list');
+                    void item.dataset;
+                    void item.style;
+                    void item.part;
+                    getComputedStyle(item);
+                }
+            };
+            churnViews();
+            const el = document.body.appendChild(document.createElement('div'));
+            el.id = 'views';
+            el.className = 'product';
+            el.dataset.stock = 'yes';
+            el.classList.marker = 'main';
+            globalThis.viewOwner = new WeakRef(el);
+            globalThis.savedViews = [el.classList, el.dataset, el.style, el.part, getComputedStyle(el)];
+        })()"#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval_in_isolated_context(
+            world,
+            r#"(() => {
+                const el = document.getElementById('views');
+                if (el.classList.marker !== undefined) return false;
+                globalThis.savedTokens = el.classList;
+                savedTokens.marker = 'isolated';
+                el.dataset.stock = 'changed';
+                el.remove();
+                return true;
+            })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    // First move the saved views over dead entries, then reuse those slots.
+    for _ in 0..2 {
+        collect_at_boundary(&mut vm);
+        assert_eq!(count(&vm), baseline + 5);
+        assert_eq!(
+            vm.eval(
+                r#"(() => {
+                    const el = viewOwner.deref();
+                    const [tokens, data, style, part, computed] = savedViews;
+                    return tokens === el.classList && tokens.marker === 'main' &&
+                        data === el.dataset && data.stock === 'changed' &&
+                        style === el.style && part === el.part && computed !== getComputedStyle(el) &&
+                        typeof computed.getPropertyValue('color') === 'string';
+                })()"#
+            )
+            .unwrap(),
+            "true"
+        );
+        vm.eval("churnViews()").unwrap();
+    }
+    vm.eval("savedViews = null").unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(count(&vm), baseline + 5);
+    assert_eq!(
+        vm.eval_in_isolated_context(
+            world,
+            "savedTokens.contains('product') && savedTokens.marker === 'isolated'"
+        )
+        .unwrap(),
+        "true"
+    );
+    vm.eval_in_isolated_context(world, "savedTokens = null")
+        .unwrap();
+    for _ in 0..2 {
+        collect_at_boundary(&mut vm);
+    }
+    assert_eq!(vm.eval("!viewOwner.deref()").unwrap(), "true");
+    assert_eq!(count(&vm), baseline);
+}
+
+#[test]
 fn oilpan_live_collections_keep_the_owner_then_release_the_cycle() {
     let mut vm = detached_vm();
     let baseline = live_nodes(&vm);

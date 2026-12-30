@@ -21,6 +21,26 @@ fn remove_retired<V>(cache: &mut HashMap<DomHandle, V>, dead: &RetiredNodes) {
 }
 
 impl PageScriptHost {
+    pub(super) fn install_child_document_handle(
+        &mut self,
+        frame: DomHandle,
+        document: DomHandle,
+    ) -> Option<DomHandle> {
+        // A static frame can commit before the page first enters V8.
+        self.traced_child_documents
+            .insert(document, TracedChildDocument::Active);
+        self.child_browsing_context_document_handles
+            .insert(frame, document)
+    }
+
+    pub(in crate::native_bridge) fn is_traced_child_document(&self, document: DomHandle) -> bool {
+        self.traced_child_documents.contains_key(&document)
+    }
+
+    pub(in crate::native_bridge) fn is_retired_child_document(&self, document: DomHandle) -> bool {
+        self.traced_child_documents.get(&document) == Some(&TracedChildDocument::Retired)
+    }
+
     pub(in crate::native_bridge) fn refresh_oilpan_ranges(&mut self) {
         self.range_record_registry.drain_finalized_live_records();
     }
@@ -97,12 +117,28 @@ impl PageScriptHost {
         self.svg_use_resources.extend_client_roots(&mut roots);
         self.observers.extend_detached_node_roots(&mut roots);
         self.backend_node_registry
-            .borrow()
+            .borrow_mut()
             .extend_detached_node_roots(&mut roots);
         self.extend_pointer_capture_node_roots(&mut roots);
         // These owners are temporary. Rebuild their roots each turn so
         // completing a task releases its nodes without another tree edit.
         roots.extend(self.dom_host().active_element_raw());
+        // Retiring a frame disconnects its document and cancels its loads.
+        // Keep the active pair and any outstanding navigation alive until
+        // those steps complete, including during reentrant script.
+        roots.extend(self.child_browsing_contexts.keys().copied());
+        roots.extend(
+            self.child_browsing_context_document_handles
+                .values()
+                .copied(),
+        );
+        roots.extend(
+            self.pending_child_document_navigations
+                .values()
+                .map(|task| task.target.child_handle()),
+        );
+        roots.extend(self.child_meta_refresh_navigations.keys().copied());
+        roots.extend(self.active_child_subresource_request_scopes.iter().copied());
         roots.extend(self.synthetic_clicks_in_progress.iter().copied());
         roots.extend(self.pending_slotchange_slots.iter().copied());
         roots.extend(self.deferred_slotchange_slots.iter().copied());
@@ -154,7 +190,7 @@ impl PageScriptHost {
         }
         self.parser_custom_element_handoff_replacements
             .retain(|from, to| !dead.contains(*from) && !dead.contains(*to));
-        if self.observers.prune_mutation_observations(dead) {
+        if self.observers.prune_observations(dead) {
             self.dom_host().set_mutation_observer_records_enabled(
                 self.observers.has_active_mutation_observation(),
             );
@@ -188,6 +224,16 @@ impl PageScriptHost {
                     self.dom_host_mut().forget_retired_document(id);
                 }
             }
+        }
+        // A page can discard many thousands of nodes while a single
+        // iframe is open. Check the enrolled documents against the mask.
+        let retired = self
+            .traced_child_documents
+            .extract_if(|id, _| dead.contains(*id))
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>();
+        for document in retired {
+            self.dom_host_mut().forget_retired_document(document);
         }
         self.bridge.identity.retire_node_reflectors(dead);
         remove_retired(&mut self.character_data_utf16_overrides, dead);

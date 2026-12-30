@@ -3087,8 +3087,10 @@ async fn child_default_bridge_ref_is_released_on_child_context_teardown() {
         )
         .expect("child wrapper cache setup should evaluate");
     assert_eq!(child_wrappers, "child-wrappers");
+    // Both partitions of the shared cache are weak. The active child
+    // document keeps its canonical wrappers alive through native edges.
     let child_wrapper_count =
-        retained_child_cache.strong_wrapper_entry_count_for_realm(child_realm_token);
+        retained_child_cache.live_wrapper_entry_count_for_realm(child_realm_token);
     assert!(
         child_wrapper_count >= 1,
         "child context wrappers should populate its default-world cache partition: {child_wrapper_count}"

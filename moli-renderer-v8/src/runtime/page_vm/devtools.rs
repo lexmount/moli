@@ -400,10 +400,10 @@ impl PageVm {
         activation.node_id = Some(handle);
         activation.backend_node_id =
             self.renderer_backend_node_id_for_node_key(document_id, handle);
-        assert!(
+        activation.lease = Some(
             self.dom_agent_state
-                .retain_detached_backend_node_resolution(activation.backend_node_id),
-            "file chooser backend node id must exist before it is exposed"
+                .retain_detached_backend_node_resolution(activation.backend_node_id)
+                .expect("file chooser backend node id must exist before it is exposed"),
         );
         true
     }

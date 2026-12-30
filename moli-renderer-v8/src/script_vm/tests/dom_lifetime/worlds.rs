@@ -1,6 +1,136 @@
 use super::*;
 
 #[test]
+fn oilpan_child_frame_collects_detached_trees_and_preserves_retained_descendants() {
+    let mut vm = detached_vm();
+    let before = live_nodes(&vm);
+    vm.eval(
+        r#"globalThis.frame = document.body.appendChild(document.createElement('iframe'));
+           globalThis.refs = []; void frame.contentDocument.body"#,
+    )
+    .unwrap();
+    vm.drain_pending_child_frame_work_for_test();
+    collect_at_boundary(&mut vm);
+    let active = live_nodes(&vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                const d = frame.contentDocument;
+                for (let i = 0; i < 8; i++) {
+                    const section = d.body.appendChild(d.createElement('section'));
+                    section.innerHTML = '<span>ok</span>'.repeat(33);
+                    if (section.querySelectorAll('span').length !== 33) return false;
+                    refs.push(new WeakRef(section), new WeakRef(section.children));
+                    section.remove();
+                }
+                return true;
+            })()"#,
+        )
+        .unwrap(),
+        "true"
+    );
+    collect_at_boundary(&mut vm);
+    assert_eq!(vm.eval("refs.every(ref => !ref.deref())").unwrap(), "true");
+    assert_eq!(live_nodes(&vm), active);
+    vm.eval(
+        r#"(() => {
+            const d = frame.contentDocument;
+            d.marker = 42;
+            const discarded = d.body.appendChild(d.createElement('div'));
+            discarded.innerHTML = '<em>gone</em>';
+            globalThis.discarded = [discarded, discarded.children, discarded.firstChild]
+                .map(value => new WeakRef(value));
+            discarded.remove();
+            const section = d.body.appendChild(d.createElement('section'));
+            section.innerHTML = '<span>ok</span>'.repeat(33);
+            globalThis.held = section.firstChild;
+            section.children.marker = 41;
+            refs.push(new WeakRef(section), new WeakRef(d));
+            section.remove();
+            frame.remove();
+            frame = null;
+        })()"#,
+    )
+    .unwrap();
+    vm.drain_pending_child_frame_work_for_test();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"discarded.every(ref => !ref.deref()) && held.parentNode === refs.at(-2).deref() &&
+               held.parentNode.children.length === 33 && held.parentNode.children.marker === 41 &&
+               held.ownerDocument === refs.at(-1).deref() && held.ownerDocument.marker === 42 &&
+               held.ownerDocument !== document && held.textContent === 'ok'"#,
+        )
+        .unwrap(),
+        "true"
+    );
+    vm.eval("held = null").unwrap();
+    for _ in 0..3 {
+        collect_at_boundary(&mut vm);
+    }
+    assert_eq!(vm.eval("refs.every(ref => !ref.deref())").unwrap(), "true");
+    assert_eq!(live_nodes(&vm), before);
+}
+
+#[test]
+fn oilpan_retired_frame_releases_its_styles_and_metadata_with_the_last_reference() {
+    let mut vm = detached_vm();
+    let before = live_nodes(&vm);
+    vm.eval(
+        r#"(() => {
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const d = frame.contentDocument;
+        d.body.innerHTML = '<meta charset=utf-8><style>span{color:green}</style><span>abc</span>';
+        globalThis.docRef = new WeakRef(d);
+        globalThis.style = d.querySelector('style');
+        frame.remove();
+    })()"#,
+    )
+    .unwrap();
+    vm.drain_pending_child_frame_work_for_test();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            "style.ownerDocument === docRef.deref() && style.textContent === 'span{color:green}'"
+        )
+        .unwrap(),
+        "true"
+    );
+    vm.eval("style = null").unwrap();
+    for _ in 0..3 {
+        collect_at_boundary(&mut vm);
+    }
+    assert_eq!(vm.eval("!docRef.deref()").unwrap(), "true");
+    assert_eq!(live_nodes(&vm), before);
+}
+
+#[test]
+fn oilpan_child_adoption_releases_the_previous_windowless_document() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+            const frame = document.body.appendChild(document.createElement('iframe'));
+            const d = frame.contentDocument;
+            const source = d.implementation.createHTMLDocument('source');
+            const child = source.body.appendChild(source.createElement('b'));
+            child.marker = 23;
+            globalThis.previous = new WeakRef(source);
+            globalThis.held = d.adoptNode(child);
+        })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"!previous.deref() && held.marker === 23 &&
+               held.ownerDocument === document.body.firstChild.contentDocument"#,
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn oilpan_isolated_listeners_follow_their_target_and_retire_with_the_realm() {
     let mut vm = detached_vm();
     let world = vm.create_isolated_world("listener-owner", false).unwrap();

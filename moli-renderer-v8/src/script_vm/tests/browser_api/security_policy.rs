@@ -1985,6 +1985,24 @@ async fn dedicated_worker_csp_error_is_asynchronous_and_cancelable() {
 }
 
 #[test]
+fn script_nonce_visibility_during_and_after_insertion_depends_on_header_delivery() {
+    let mut vm = new_storage_html_test_vm("https://nonce-visibility.test/");
+    let read = r#"(() => {
+        globalThis.atExecution = null;
+        const script = document.createElement("script");
+        script.setAttribute("nonce", "abc");
+        script.text = 'globalThis.atExecution = [document.currentScript.getAttribute("nonce"), document.currentScript.nonce]';
+        document.body.appendChild(script);
+        return [...atExecution, script.getAttribute("nonce"), script.nonce].join("|");
+    })()"#;
+    assert_eq!(vm.eval(read).unwrap(), "abc|abc|abc|abc");
+    vm.eval(r#"document.head.innerHTML = '<meta http-equiv="Content-Security-Policy" content="img-src https:">'"#).unwrap();
+    assert_eq!(vm.eval(read).unwrap(), "abc|abc|abc|abc");
+    vm.set_response_content_security_report_only_policies(&["img-src https:".to_owned()]);
+    assert_eq!(vm.eval(read).unwrap(), "|abc||abc");
+}
+
+#[test]
 fn nonce_insertion_records_follow_source_removal_and_precede_target_change() {
     let mut vm = new_storage_test_vm("https://nonce-record-order.test/");
     vm.document_runtime

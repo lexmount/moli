@@ -87,6 +87,52 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_during_synthetic_evaluation_unwinds_without_an_empty_v8_exception() {
+        fn interrupted<'s>(
+            context: v8::Local<'s, v8::Context>,
+            _module: v8::Local<'s, v8::Module>,
+        ) -> Option<v8::Local<'s, v8::Promise>> {
+            v8::callback_scope!(unsafe scope, context);
+            crate::module_runtime::run_synthetic_module_steps(scope, |scope| {
+                // Model the owner requesting termination before V8 processes
+                // the interrupt, after the module's start function ran.
+                moli_v8_util::js::install_termination_check(context, |_| true);
+                crate::module_runtime::completed_synthetic_module_evaluation(scope)
+            })
+        }
+        crate::ensure_v8_for_test();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let name = v8::String::new(scope, "interrupted").unwrap();
+        let module = v8::Module::create_synthetic_module(scope, name, &[], interrupted);
+        assert_eq!(
+            module.instantiate_module(scope, crate::module_runtime::resolve_static_module_callback),
+            Some(true)
+        );
+        {
+            let handler = std::pin::pin!(v8::TryCatch::new(scope));
+            let scope = &mut handler.init();
+            assert!(matches!(
+                crate::script_execution::evaluate_module(scope, module),
+                Err(moli_v8_util::js::JsFailure::Terminated)
+            ));
+            assert!(scope.has_caught());
+        }
+        moli_v8_util::js::install_termination_check(context, |_| false);
+        let handler = std::pin::pin!(v8::TryCatch::new(scope));
+        let scope = &mut handler.init();
+        let result = crate::module_runtime::run_synthetic_module_steps(scope, |scope| {
+            scope.throw_exception(v8::undefined(scope).into());
+            None
+        });
+        assert!(result.is_none());
+        assert!(scope.exception().unwrap().is_undefined());
+    }
+
+    #[test]
     fn synthetic_text_module_lookup_checks_context_and_exact_identity() {
         crate::ensure_v8_for_test();
         let mut isolate = v8::Isolate::new(Default::default());

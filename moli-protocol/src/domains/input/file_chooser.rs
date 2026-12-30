@@ -29,16 +29,14 @@ use crate::conn::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct PreparedFileChooserActivation {
     page_owner: TargetPageResidenceIdentity,
-    source_document: RendererDocumentLifecycleIdentity,
     source_frame_id: String,
-    backend_node_id: u32,
-    allow_multiple: bool,
+    request: RendererPendingFileChooserActivation,
     command_target: Option<moli_core::page::PageDocumentCommandTarget>,
 }
 
 impl PreparedFileChooserActivation {
     pub(crate) fn node_reference(&self) -> (u32, &str) {
-        (self.backend_node_id, &self.source_frame_id)
+        (self.request.backend_node_id(), &self.source_frame_id)
     }
 
     pub(crate) fn capture(
@@ -88,10 +86,8 @@ impl PreparedFileChooserActivation {
         Some(Self {
             command_target,
             page_owner,
-            source_document,
             source_frame_id,
-            backend_node_id: activation.backend_node_id(),
-            allow_multiple: activation.allow_multiple(),
+            request: activation,
         })
     }
 
@@ -101,7 +97,6 @@ impl PreparedFileChooserActivation {
         root_frame_id: &str,
         activation: RendererPendingFileChooserActivation,
     ) -> Self {
-        let source_document = activation.source_document();
         let source_frame_id = activation
             .source_frame_id()
             .unwrap_or(root_frame_id)
@@ -109,16 +104,13 @@ impl PreparedFileChooserActivation {
         Self {
             command_target: None,
             page_owner,
-            source_document,
             source_frame_id,
-            backend_node_id: activation.backend_node_id(),
-            allow_multiple: activation.allow_multiple(),
+            request: activation,
         }
     }
 
-    #[cfg(test)]
     pub(super) fn source_document(&self) -> RendererDocumentLifecycleIdentity {
-        self.source_document
+        self.request.source_document()
     }
 
     #[cfg(test)]
@@ -277,11 +269,12 @@ async fn resolve_shared_id(
         Ok(RendererDomBidiNodeSharedIdResolution::SharedId(shared_id)) => shared_id.into(),
         resolution => {
             if let Err(error) = resolution {
-                tracing::debug!(%error, backend_node_id = activation.backend_node_id,
+                tracing::debug!(%error, backend_node_id = activation.request.backend_node_id(),
                     "failed to resolve renderer BiDi shared id for file chooser");
             }
-            let shared_id =
-                webdriver_bidi_node_shared_id_for_backend_node_id(activation.backend_node_id);
+            let shared_id = webdriver_bidi_node_shared_id_for_backend_node_id(
+                activation.request.backend_node_id(),
+            );
             let registration_activation = activation.clone();
             let registration_route = route.clone();
             let binding = shared_id.as_str().to_owned();
@@ -312,7 +305,7 @@ async fn resolve_shared_id(
                 Err(error) => Err(error),
             };
             if let Err(error) = registered {
-                tracing::debug!(%error, shared_id = shared_id.as_str(), backend_node_id = activation.backend_node_id,
+                tracing::debug!(%error, shared_id = shared_id.as_str(), backend_node_id = activation.request.backend_node_id(),
                     "failed to register renderer BiDi shared id for file chooser; preserving event identity");
             }
             shared_id
@@ -338,12 +331,14 @@ impl PreparedFileChooserActivation {
                 state.page_intercept_file_chooser_dialog_enabled
                     || state.page_file_chooser_opened_event_enabled
             })
-            .map(|_| {
+            .map(|state| {
+                self.request
+                    .delivered_to(state.cdp_file_chooser_owner.get_or_init(Default::default));
                 BackgroundProtocolEvent::page_file_chooser_opened(
                     owner.session_id(),
                     &self.source_frame_id,
                     self.mode(),
-                    self.backend_node_id,
+                    self.request.backend_node_id(),
                     None,
                 )
             });
@@ -388,7 +383,7 @@ impl PreparedFileChooserActivation {
     }
 
     fn mode(&self) -> &'static str {
-        if self.allow_multiple {
+        if self.request.allow_multiple() {
             "selectMultiple"
         } else {
             "selectSingle"
@@ -398,19 +393,21 @@ impl PreparedFileChooserActivation {
     pub(crate) fn matches_source_document(&self, conn: &CdpConnection) -> bool {
         conn.browsing_context_owner(&self.source_frame_id)
             .and_then(|frame| frame.document)
-            == Some(self.source_document)
+            == Some(self.source_document())
     }
 
     pub(crate) fn bidi_event(
         &self,
         route: BidiFileDialogRoute,
         shared_id: DevToolsRemoteHandleId,
+        subscription: &std::sync::Arc<()>,
     ) -> BackgroundProtocolEvent {
+        self.request.delivered_to(subscription);
         BackgroundProtocolEvent::automation_only(AutomationEvent::PageFileChooserOpened(
             PageFileChooserOpenedEvent {
                 frame_id: self.source_frame_id.as_str().into(),
                 mode: self.mode().to_owned(),
-                backend_node_id: self.backend_node_id,
+                backend_node_id: self.request.backend_node_id(),
                 element_shared_id: Some(shared_id),
             },
         ))
@@ -435,7 +432,7 @@ impl PreparedFileChooserActivation {
                     target.start(moli_core::RendererPageCommand::DevTools(
                         RendererDevToolsPageCommand::DocumentBidiNodeSharedIdForBackendNodeId {
                             inspector_session_id: inspector,
-                            backend_node_id: self.backend_node_id,
+                            backend_node_id: self.request.backend_node_id(),
                         },
                     ))
                 }),
@@ -471,7 +468,7 @@ impl PreparedFileChooserActivation {
                 RendererDevToolsPageCommand::RegisterDocumentBidiNodeBinding {
                     inspector_session_id,
                     shared_id,
-                    backend_node_id: self.backend_node_id,
+                    backend_node_id: self.request.backend_node_id(),
                 },
             ))
     }
@@ -507,9 +504,9 @@ fn owner_matches_activation(
 fn trace_stale_activation(session_id: Option<&str>, activation: &PreparedFileChooserActivation) {
     tracing::debug!(
         session_id,
-        ?activation.source_document,
+        source_document = ?activation.source_document(),
         source_frame_id = activation.source_frame_id,
-        backend_node_id = activation.backend_node_id,
+        backend_node_id = activation.request.backend_node_id(),
         browser_context_id = activation.page_owner.browser_context_id(),
         target_id = activation.page_owner.target_id(),
         page_attachment_id = activation.page_owner.page_attachment_id().get(),

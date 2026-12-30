@@ -1375,6 +1375,7 @@ fn script_standard_accessors_use_html_script_element_prototype() {
 #[test]
 fn nonce_mixin_preserves_hidden_values_for_html_svg_and_mathml_elements() {
     let mut vm = new_storage_test_vm("https://nonce-mixin.test/");
+    vm.set_response_content_security_policies(&["img-src https:".to_owned()]);
 
     let result = vm
         .eval(

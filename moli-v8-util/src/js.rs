@@ -799,4 +799,27 @@ mod tests {
             Some(42)
         );
     }
+
+    #[test]
+    fn isolate_budget_installed_during_a_call_is_checked_across_realms_and_entries() {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let first = Context::new(scope, Default::default());
+        let second = Context::new(scope, Default::default());
+        {
+            let scope = &mut v8::ContextScope::new(scope, first);
+            let _entry = ExecutionScope::enter(scope);
+            let result = capture(scope, |scope| {
+                install_isolate_termination_check(scope, |_| true);
+            });
+            assert!(matches!(result, Err(JsFailure::Terminated)));
+        }
+        let scope = &mut v8::ContextScope::new(scope, second);
+        let _entry = ExecutionScope::enter(scope);
+        assert!(is_stopping(scope));
+        install_isolate_termination_check(scope, |_| false);
+        assert!(!is_stopping(scope));
+    }
 }

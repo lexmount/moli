@@ -72,8 +72,11 @@ impl TargetSessionStateMut<'_> {
     }
 
     fn set_page_file_chooser_opened_event_enabled(mut self, enabled: bool) {
-        self.page_session_state_mut()
-            .page_file_chooser_opened_event_enabled = enabled;
+        let state = self.page_session_state_mut();
+        state.page_file_chooser_opened_event_enabled = enabled;
+        if !enabled && !state.page_intercept_file_chooser_dialog_enabled {
+            state.cdp_file_chooser_owner.take();
+        }
     }
 
     fn disable_page_domain(mut self) {
@@ -84,6 +87,7 @@ impl TargetSessionStateMut<'_> {
         state.page_font_families.clear();
         state.page_file_chooser_opened_event_enabled = false;
         state.page_intercept_file_chooser_dialog_enabled = false;
+        state.cdp_file_chooser_owner.take();
         state.page_screencast.stop();
     }
 
@@ -100,8 +104,11 @@ impl TargetSessionStateMut<'_> {
     }
 
     fn set_page_intercept_file_chooser_dialog_enabled(mut self, enabled: bool) {
-        self.page_session_state_mut()
-            .page_intercept_file_chooser_dialog_enabled = enabled;
+        let state = self.page_session_state_mut();
+        state.page_intercept_file_chooser_dialog_enabled = enabled;
+        if !enabled && !state.page_file_chooser_opened_event_enabled {
+            state.cdp_file_chooser_owner.take();
+        }
     }
 
     fn start_page_screencast(mut self, config: PageScreencastConfig) -> i32 {
@@ -746,7 +753,9 @@ impl CdpConnection {
             &CommandOwnerScope::for_route(route),
             |owner| {
                 owner.mutate_session_state(|mut state| {
-                    state.page_session_state_mut().bidi_file_dialog_subscription = None;
+                    let state = state.page_session_state_mut();
+                    state.bidi_file_dialog_subscription = None;
+                    state.bidi_file_chooser_owner.take();
                 });
             },
         )

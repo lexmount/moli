@@ -279,6 +279,62 @@ fn inspector_ids_keep_a_live_node_stable_without_owning_each_removed_subtree() {
 }
 
 #[cfg(feature = "devtools")]
+fn file_chooser_vm() -> StandaloneScriptVmHarness {
+    let mut vm = detached_vm();
+    vm.set_root_document_lifecycle(
+        crate::runtime::RendererDocumentLifecycleJournalHandle::new_initial(
+            crate::runtime::PageId::new_for_testing(95),
+        ),
+    );
+    vm
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn discarded_unsubscribed_and_retyped_file_choosers_release_the_detached_tree() {
+    let mut vm = file_chooser_vm();
+    let agent = vm._context_host.borrow().renderer_dom_agent_state();
+    for mode in ["discarded", "unsubscribed", "retyped"] {
+        vm.eval(
+            r#"(() => {
+            const root = document.body.appendChild(document.createElement("div"));
+            root.innerHTML = '<input type="file">' + '<span>row</span>'.repeat(32);
+            globalThis.chooserRoot = new WeakRef(root);
+            root.firstChild.click();
+            root.remove();
+        })()"#,
+        )
+        .unwrap();
+        let activations = vm.take_pending_file_chooser_activations();
+        assert_eq!(activations.len(), 1);
+        let id = activations[0].backend_node_id();
+        collect_at_boundary(&mut vm);
+        assert!(agent.backend_node_resolves_while_detached(id));
+        let subscription = std::sync::Arc::new(());
+        if mode != "discarded" {
+            activations[0].delivered_to(&subscription);
+        }
+        drop(activations);
+        if mode == "unsubscribed" {
+            drop(subscription);
+        } else if mode == "retyped" {
+            vm.eval(
+                r#"(() => {
+                const input = chooserRoot.deref().firstChild;
+                input.type = "text";
+                input.type = "file";
+            })()"#,
+            )
+            .unwrap();
+        }
+        assert!(!agent.backend_node_resolves_while_detached(id), "{mode}");
+        collect_at_boundary(&mut vm);
+        assert_eq!(vm.eval("!chooserRoot.deref()").unwrap(), "true", "{mode}");
+        assert!(agent.backend_node_key_for_id(id).is_none());
+    }
+}
+
+#[cfg(feature = "devtools")]
 #[test]
 fn a_file_chooser_owns_the_input_until_the_selection_or_cancel_is_delivered() {
     let chosen = crate::dom::native::SelectedFile {
@@ -289,7 +345,7 @@ fn a_file_chooser_owns_the_input_until_the_selection_or_cancel_is_delivered() {
         last_modified: 7.0,
     };
     for repeated in [false, true] {
-        let mut vm = detached_vm();
+        let mut vm = file_chooser_vm();
         let baseline = live_nodes(&vm);
         vm.eval(
             r#"(() => {
@@ -316,7 +372,13 @@ fn a_file_chooser_owns_the_input_until_the_selection_or_cancel_is_delivered() {
                     .unwrap()
             );
         }
-        assert!(agent.retain_detached_backend_node_resolution(id));
+        let subscription = std::sync::Arc::new(());
+        vm.eval("inputRef.deref().click()").unwrap();
+        let activations = vm.take_pending_file_chooser_activations();
+        assert_eq!(activations.len(), 1);
+        assert_eq!(activations[0].backend_node_id(), id);
+        activations[0].delivered_to(&subscription);
+        drop(activations);
         vm.eval(
             r#"(() => {
             const input = inputRef.deref();
@@ -647,4 +709,39 @@ fn oilpan_retiring_registry_keys_preserves_live_retarget_order() {
     vm.eval("items = null").unwrap();
     collect_at_boundary(&mut vm);
     assert_eq!(ordered(&vm), baseline);
+}
+
+#[test]
+fn opaque_range_back_edges_and_disconnected_controls_are_collectible() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"
+        globalThis.refs = ['cycle', 'changed', 'removed'].map(mode => {
+            const input = document.createElement('input');
+            input.value = 'abc';
+            const range = input.createValueRange(1, 3);
+            input.range = range;
+            if (mode === 'changed') {
+                globalThis.changed = range;
+                input.type = 'checkbox';
+            }
+            if (mode === 'removed') {
+                globalThis.removed = range;
+                document.body.append(input);
+                input.remove();
+            }
+            return new WeakRef(input);
+        });
+        void 0
+    "#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    collect_at_boundary(&mut vm);
+    assert_eq!(vm.eval("refs.every(ref => !ref.deref())").unwrap(), "true");
+    assert_eq!(
+        vm.eval("changed.endOffset === 0 && removed.endOffset === 0")
+            .unwrap(),
+        "true"
+    );
 }

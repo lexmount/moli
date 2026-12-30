@@ -280,11 +280,16 @@ fn parser_merged_root_attributes_hide_nonce_content_values() {
         .expect("current-thread runtime should build");
 
     runtime.block_on(tokio::task::LocalSet::new().run_until(async move {
-        let page_vm = parse_phase_one_html_into_page_vm_for_test(
+        let env = default_test_page_vm_env_config_with(|env| {
+            env.document_policy_container
+                .response_content_security_policies = vec!["img-src https:".into()];
+        });
+        let page_vm = parse_phase_one_html_into_page_vm_for_test_with_env(
             r#"<!doctype html><html><body>
 <body nonce="body-secret">
 <html nonce="html-secret">
 </body></html>"#,
+            env,
         )
         .await;
 

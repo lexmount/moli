@@ -72,7 +72,9 @@ pub(crate) fn create_value_range_callback<'s>(
         return;
     };
     let offsets = parsed.start..parsed.end.max(parsed.start);
-    let Some((id, release)) = (unsafe { &mut *host }).register_value_range(control, offsets) else {
+    let Some((id, release)) =
+        (unsafe { &mut *host }).register_value_range(scope, range, control, offsets)
+    else {
         crate::util::throw_range_error(scope, "Unable to allocate a value range.");
         return;
     };

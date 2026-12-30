@@ -57,7 +57,7 @@ impl BridgeIdentityStore {
             && !crate::util::page_context_is_detached_document(context);
         // A snapshot only has outgoing edges. It cannot retain a realm
         // through an unrelated live node, even in an isolated world.
-        if !active_main && !self.is_active_isolated_cache(context, &cache) {
+        if !active_main && !self.is_active_secondary_cache(context, &cache) {
             return false;
         }
         // Pin every disconnected member before the first managed allocation.

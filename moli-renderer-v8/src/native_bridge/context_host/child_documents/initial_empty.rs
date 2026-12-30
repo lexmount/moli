@@ -138,9 +138,7 @@ impl PageScriptHost {
             .get_mut(&handle)
             .expect("initial-empty owner must retain its browsing context")
             .set_current_document_loader_id(loader_id);
-        let replaced_document_handle = self
-            .child_browsing_context_document_handles
-            .insert(handle, document_handle);
+        let replaced_document_handle = self.install_child_document_handle(handle, document_handle);
         assert!(
             replaced_document_handle.is_none(),
             "initial-empty Document initialization must not replace an adapter document handle"

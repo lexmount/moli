@@ -3019,12 +3019,17 @@ impl ScriptVm {
     ) -> Result<bool> {
         let result = self.with_default_context_scope(|scope, runtime_ptr| {
             let runtime = unsafe { &mut *runtime_ptr };
-            let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
+            let Some(element) = runtime
+                .dom_host()
+                .node(handle)
+                .and_then(Node::as_element)
+                .filter(|element| {
+                    element.is_html_input() && element.input_type() == InputType::File
+                })
+            else {
+                runtime.finish_file_chooser(handle);
                 return Ok(false);
             };
-            if !element.is_html_input() || element.input_type() != InputType::File {
-                return Ok(false);
-            }
             let multiple =
                 element.has_attribute("multiple") || element.has_attribute("webkitdirectory");
             if (append || files.len() > 1) && !multiple {

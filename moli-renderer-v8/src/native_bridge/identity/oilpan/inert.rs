@@ -1,7 +1,9 @@
 //! A detached-document facade is a JS identity for a native node. Install
 //! its reverse edge to the public wrapper only when this host has already
-//! published a traced main-world record for the same ID.
-use super::{BridgeIdentityStore, DomHandle, PageScriptHost, private_key};
+//! published a traced wrapper in this realm for the same ID.
+use super::{
+    BridgeContextWrapperCache, BridgeIdentityStore, DomHandle, PageScriptHost, RefCell, private_key,
+};
 use crate::{
     custom_elements::AdoptionCallbackTarget,
     dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
@@ -12,6 +14,16 @@ use crate::{
 const INERT_SOURCE: &str = "moli.dom.inertSource";
 
 impl PageScriptHost {
+    fn traces_factory_documents(&self, context: v8::Local<'_, v8::Context>) -> bool {
+        let identity = &self.bridge.identity;
+        identity.traces_dom_nodes()
+            && ((self.is_page_default_context(context)
+                && !crate::util::page_context_is_detached_document(context))
+                || context
+                    .get_slot::<RefCell<BridgeContextWrapperCache>>()
+                    .is_some_and(|cache| identity.is_active_secondary_cache(context, &cache)))
+    }
+
     /// Native adoption already moved the traced owner edge. Synchronize the
     /// fallback field on existing, doubly linked facades in the same world.
     /// Never make a wrapper here or write through an application property.
@@ -23,23 +35,19 @@ impl PageScriptHost {
         let identity = &self.bridge.identity;
         if targets.is_empty()
             || identity.inert_html_documents.is_empty()
-            || !self.is_page_default_context(scope.get_current_context())
+            || !self.traces_factory_documents(scope.get_current_context())
         {
             return;
         }
-        let primary = self.dom_host().document_handle();
         // Template contents can switch document pairs within a subtree.
         for batch in targets
             .chunk_by(|a, b| a.old_document == b.old_document && a.new_document == b.new_document)
         {
             v8::scope!(let scope, scope);
-            let Some(previous) =
-                identity.bound_owner_document(scope, batch[0].old_document, primary)
-            else {
+            let Some(previous) = self.bound_owner_document(scope, batch[0].old_document) else {
                 continue;
             };
-            let Some(next) = identity.bound_owner_document(scope, batch[0].new_document, primary)
-            else {
+            let Some(next) = self.bound_owner_document(scope, batch[0].new_document) else {
                 continue;
             };
             let key = v8str(scope, "ownerDocument");
@@ -71,9 +79,7 @@ impl PageScriptHost {
     ) {
         // Only the script factory enrolls its new windowless document.
         // Neither an owner change nor a detached browsing context can opt in.
-        if self.is_page_default_context(scope.get_current_context())
-            && self.bridge.identity.traces_dom_nodes()
-        {
+        if self.traces_factory_documents(scope.get_current_context()) {
             self.bridge.identity.inert_html_documents.insert(document);
         }
     }
@@ -83,36 +89,36 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         handle: DomHandle,
     ) -> bool {
-        self.is_page_default_context(scope.get_current_context())
-            && self.bridge.identity.traces_dom_nodes()
-            && !self.bridge.identity.inert_html_documents.is_empty()
+        !self.bridge.identity.inert_html_documents.is_empty()
+            && self.traces_factory_documents(scope.get_current_context())
             && self
                 .dom_host()
                 .owner_document_handle(handle)
                 .is_some_and(|document| self.bridge.identity.is_inert_html_document(document))
-    }
-}
-
-impl BridgeIdentityStore {
-    pub(in crate::native_bridge) fn is_inert_html_document(&self, document: DomHandle) -> bool {
-        self.inert_html_documents.contains(&document)
     }
 
     fn bound_owner_document<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
         document: DomHandle,
-        primary: DomHandle,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        if document == primary {
-            let wrapper = self.traced_wrapper(scope, document)?;
+        let identity = &self.bridge.identity;
+        if document == self.dom_host().document_handle() || self.is_traced_child_document(document)
+        {
+            let wrapper = identity.traced_wrapper(scope, document)?;
             return (wrapper.get_creation_context(scope) == Some(scope.get_current_context()))
                 .then_some(wrapper);
         }
-        if !self.is_inert_html_document(document) {
+        if !identity.is_inert_html_document(document) {
             return None;
         }
-        Some(self.bound_inert_facade(scope, document)?.0)
+        Some(identity.bound_inert_facade(scope, document)?.0)
+    }
+}
+
+impl BridgeIdentityStore {
+    pub(in crate::native_bridge) fn is_inert_html_document(&self, document: DomHandle) -> bool {
+        self.inert_html_documents.contains(&document)
     }
 
     fn bound_inert_facade<'s>(
@@ -133,10 +139,17 @@ impl BridgeIdentityStore {
 
     fn traced_wrapper<'s>(
         &self,
-        scope: &v8::PinScope<'s, '_>,
+        scope: &mut v8::PinScope<'s, '_>,
         id: DomHandle,
     ) -> Option<v8::Local<'s, v8::Object>> {
         let graph = self.oilpan.as_ref()?;
+        let context = scope.get_current_context();
+        if context
+            .get_slot::<crate::util::MainDefaultWindowContext>()
+            .is_none()
+        {
+            return self.traced_realm_wrapper(scope, context, id);
+        }
         let node = graph.arena.borrow_mut().resolve(id)?;
         // SAFETY: resolve protects the record until publication. Only
         // open a Local under the edge lock. No callback, JS allocation

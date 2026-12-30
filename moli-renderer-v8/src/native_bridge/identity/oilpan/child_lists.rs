@@ -474,14 +474,11 @@ impl PageScriptHost {
         if list.graph != graph.key {
             return None;
         }
-        let target = graph.inline_receiver(scope, needle)?;
-        // SAFETY: Verify canonical JS identity before comparing nodes. No
+        let target = graph.index_of_target(scope, host, needle)?;
+        // SAFETY: The target has canonical JS identity. No
         // author code, heap allocation, coercion or mutation during the walk.
         // The holder retains the light tree and the needle roots the target.
         let target = unsafe { target.as_ref() };
-        if target.primary_wrapper(scope, host)? != needle {
-            return None;
-        }
         let elements_only = list.kind == LiveCollectionQueryKind::Children;
         let mut position = 0;
         let owner = unsafe { list.owner.get()? };

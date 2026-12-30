@@ -156,7 +156,14 @@ impl ProtocolWorkflowState<'_> {
                     crate::automation::WebDriverNodeKind::Element,
                 );
             }
-            let event = activation.bidi_event(route.clone(), shared_id);
+            let Some(state) = conn.target_page_session_state_for_owner(&route.owner) else {
+                return;
+            };
+            let event = activation.bidi_event(
+                route.clone(),
+                shared_id,
+                state.bidi_file_chooser_owner.get_or_init(Default::default),
+            );
             conn.publish_independent_output(vec![event], Vec::new(), None, source);
         }
     }

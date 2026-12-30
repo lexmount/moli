@@ -170,24 +170,31 @@ impl DocumentRuntime {
             .map(|started| started.elapsed().as_micros())
             .unwrap_or_default();
         let mutation_started = cpu_profile_enabled.then(std::time::Instant::now);
-        self.apply_insertion_nonce_steps(&mut insertion_plan, &mut effects, source_profile);
-        let changed = self.apply_runtime_mutation_effects_with_prepublished_removals(
+        self.apply_insertion_nonce_steps(
+            host_ptr,
+            &mut insertion_plan,
+            &mut effects,
+            source_profile,
+        );
+        let steps = self.apply_runtime_mutation_effects_before_scripts(
             scope,
             host_ptr,
             effects,
             RuntimeMutationOptions::js_dom_api(),
             prepublished_removals,
         );
+        let changed = steps.is_some();
         let mutation_us = mutation_started
             .map(|started| started.elapsed().as_micros())
             .unwrap_or_default();
         let side_effects_started = cpu_profile_enabled.then(std::time::Instant::now);
         if changed {
-            self.dispatch_tree_insertion_side_effects_after_change(
+            self.dispatch_tree_insertion_immediate_side_effects_after_change(
                 scope,
                 host_ptr,
                 &insertion_plan,
                 source_profile,
+                steps,
             );
         }
         let side_effects_us = side_effects_started
@@ -430,20 +437,27 @@ impl DocumentRuntime {
         if effects.did_change() {
             self.apply_tree_insertion_context_changes(host_ptr, &insertion_plan);
         }
-        self.apply_insertion_nonce_steps(&mut insertion_plan, &mut effects, source_profile);
-        let changed = self.apply_runtime_mutation_effects_with_prepublished_removals(
+        self.apply_insertion_nonce_steps(
+            host_ptr,
+            &mut insertion_plan,
+            &mut effects,
+            source_profile,
+        );
+        let steps = self.apply_runtime_mutation_effects_before_scripts(
             scope,
             host_ptr,
             effects,
             mutation_options,
             prepublished_removals,
         );
+        let changed = steps.is_some();
         if changed {
-            self.dispatch_tree_insertion_side_effects_after_change(
+            self.dispatch_tree_insertion_immediate_side_effects_after_change(
                 scope,
                 host_ptr,
                 &insertion_plan,
                 source_profile,
+                steps,
             );
         }
         if is_atomic_move

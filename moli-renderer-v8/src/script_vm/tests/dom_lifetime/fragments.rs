@@ -251,6 +251,50 @@ fn tree_insertion_releases_positions_before_reactions_and_moves() {
 }
 
 #[test]
+fn synchronous_insertion_scripts_only_enqueue_reactions_for_their_own_changes() {
+    let mut vm = detached_vm();
+    let events = vm
+        .eval(
+            r#"(() => {
+        const log = [];
+        customElements.define("x-insertion", class extends HTMLElement {
+            connectedCallback() { log.push("connect"); }
+            disconnectedCallback() { log.push("disconnect"); }
+        });
+        globalThis.mutateDuringMove = root => {
+            log.push("script");
+            const child = root.querySelector("x-insertion");
+            if (child) child.remove();
+            else root.appendChild(document.createElement("x-insertion"));
+            log.push("done");
+        };
+        const results = [];
+        for (const move of [(p,n) => p.appendChild(n), (p,n) => p.insertBefore(n,null),
+                            (p,n) => p.append(n)]) {
+            for (const remove of [false,true]) {
+                const root = document.createElement("section");
+                const dest = document.createElement("div");
+                const script = root.appendChild(document.createElement("script"));
+                script.type = "text/plain";
+                script.text = "mutateDuringMove(document.currentScript.parentNode)";
+                if (remove) root.appendChild(document.createElement("x-insertion"));
+                document.body.append(root,dest);
+                script.type = "text/javascript";
+                log.length = 0;
+                move(dest,root);
+                results.push(log.join(","));
+                dest.remove();
+            }
+        }
+        return results.join("|");
+    })()"#,
+        )
+        .unwrap();
+    let pair = "script,connect,done|script,disconnect,connect,disconnect,done";
+    assert_eq!(events, [pair; 3].join("|"));
+}
+
+#[test]
 fn ordinary_reparent_keeps_only_form_state_inside_the_moving_subtree() {
     let mut vm = detached_vm();
     let events = vm

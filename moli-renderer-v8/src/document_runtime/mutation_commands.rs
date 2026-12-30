@@ -1411,6 +1411,16 @@ impl DocumentRuntime {
             );
         }
         if namespace.is_none() {
+            if name.eq_ignore_ascii_case("type")
+                && old_value.is_some_and(|value| value.eq_ignore_ascii_case("file"))
+                && self.dom_host.element(handle).is_some_and(|element| {
+                    element.is_html_input()
+                        && element.input_type() != crate::dom::forms::InputType::File
+                })
+            {
+                // Changing back to type=file cannot revive this request.
+                unsafe { &*host_ptr }.finish_file_chooser(handle);
+            }
             if name.eq_ignore_ascii_case("multiple")
                 && old_value.is_some()
                 && new_value.is_none()
@@ -1988,6 +1998,27 @@ impl DocumentRuntime {
         options: RuntimeMutationOptions,
         prepublished_removals: Vec<devtools_mutations::DevToolsDomPrepublishedRemoval>,
     ) -> bool {
+        let Some(steps) = self.apply_runtime_mutation_effects_before_scripts(
+            scope,
+            host_ptr,
+            effects,
+            options,
+            prepublished_removals,
+        ) else {
+            return false;
+        };
+        steps.run(self, scope, host_ptr);
+        true
+    }
+
+    fn apply_runtime_mutation_effects_before_scripts(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        effects: DomMutationEffects,
+        options: RuntimeMutationOptions,
+        prepublished_removals: Vec<devtools_mutations::DevToolsDomPrepublishedRemoval>,
+    ) -> Option<PostConnectionSteps> {
         let mut result = apply_runtime_mutation_effects_to_dom_host(
             &mut self.mutations,
             self.script_lifecycle.scripts_mut(),
@@ -2001,7 +2032,7 @@ impl DocumentRuntime {
             &mut result.devtools_dom_mutations,
             prepublished_removals,
         );
-        finish_runtime_mutation_effects(self, scope, host_ptr, result)
+        finish_runtime_mutation_effects_before_scripts(self, scope, host_ptr, result)
     }
 }
 
@@ -2029,6 +2060,21 @@ pub(super) fn finish_runtime_mutation_effects(
     host_ptr: *mut PageScriptHost,
     result: RuntimeMutationApplyResult,
 ) -> bool {
+    let Some(steps) =
+        finish_runtime_mutation_effects_before_scripts(runtime, scope, host_ptr, result)
+    else {
+        return false;
+    };
+    steps.run(runtime, scope, host_ptr);
+    true
+}
+
+fn finish_runtime_mutation_effects_before_scripts(
+    runtime: &mut DocumentRuntime,
+    scope: &mut v8::PinScope<'_, '_>,
+    host_ptr: *mut PageScriptHost,
+    result: RuntimeMutationApplyResult,
+) -> Option<PostConnectionSteps> {
     let RuntimeMutationApplyResult {
         changed,
         meta_refresh_candidates,
@@ -2091,16 +2137,25 @@ pub(super) fn finish_runtime_mutation_effects(
             .extend(prime_result);
     }
 
-    // Synchronous script execution observes the stylesheets prepared by this insertion.
-    for candidate in runtime_script_start_candidates {
-        finish_runtime_script_start_candidate(runtime, scope, host_ptr, candidate);
-    }
+    changed.then_some(PostConnectionSteps(runtime_script_start_candidates))
+}
 
-    if changed {
+/// An insertion must enqueue its reactions before running synchronous scripts.
+/// Reuse the coordinator's tree-ordered candidates without another subtree walk.
+struct PostConnectionSteps(Vec<crate::mutation_coordinator::RuntimeScriptStartCandidate>);
+
+impl PostConnectionSteps {
+    fn run(
+        self,
+        runtime: &mut DocumentRuntime,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+    ) {
+        for candidate in self.0 {
+            finish_runtime_script_start_candidate(runtime, scope, host_ptr, candidate);
+        }
         crate::native_bridge::element::schedule_focused_element_check(unsafe { &mut *host_ptr });
     }
-
-    changed
 }
 
 impl DocumentRuntime {
