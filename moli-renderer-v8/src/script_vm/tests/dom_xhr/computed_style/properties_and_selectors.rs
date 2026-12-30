@@ -2427,3 +2427,27 @@ fn ordinary_declarations_recompute_when_a_css_function_changes() {
         .unwrap();
     assert_eq!(result, r#"["rgb(0, 128, 0)","rgb(0, 0, 255)"]"#);
 }
+
+#[test]
+fn css_function_defaults_are_used_only_for_omitted_arguments() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-function-defaults-are.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const sheet = document.head.appendChild(document.createElement('style'));
+          sheet.textContent = '@function --gap(--x <length>, --y <length>: 2px) returns <length> { result: calc(var(--x) + var(--y)); }';
+          const node = document.body.appendChild(document.createElement('div'));
+          return ['--gap(1px)', '--gap(1px, 10px)'].map(input => {
+            node.style.marginLeft = input;
+            return getComputedStyle(node).marginLeft;
+          });
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["3px","11px"]"#);
+}
