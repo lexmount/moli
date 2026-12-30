@@ -45,6 +45,7 @@ pub(super) struct FragmentPatch {
     scroll_revision: u64,
     boxes: usize,
     replacement_principals: Option<PrincipalBoxIndex>,
+    pub(super) principal_index_bytes: usize,
     fragments: FragmentEdit,
     registrations: HashMap<usize, Vec<LayoutFragmentId>>,
     models: usize,
@@ -169,12 +170,20 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             &output.affected,
             output.record_limit,
         )?;
+        // The staged suffix has no index. Budget and report the table
+        // that the complete publication will own after commit.
+        let replacement_principals = previous.principal_boxes.replacement(prefix, world.len());
+        let principal_index_bytes = replacement_principals
+            .as_ref()
+            .unwrap_or(&previous.principal_boxes)
+            .allocation_size();
         let mut patch = FragmentPatch {
             prior: prior.clone(),
             svg,
             scroll_revision: previous.scroll_projection.as_ref()?.scroll_revision,
             boxes: prefix,
-            replacement_principals: previous.principal_boxes.replacement(prefix, world.len()),
+            replacement_principals,
+            principal_index_bytes,
             fragments,
             registrations: HashMap::new(),
             models,
@@ -507,6 +516,11 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
         self.pass.tree.boxes.len()
     }
 
+    #[cfg(test)]
+    pub(crate) fn principal_index_bytes(&self) -> usize {
+        self.patch.principal_index_bytes
+    }
+
     /// Child layout precedes the atomic commit of all affected Documents.
     pub fn frame_viewport(&self, frame: &crate::FrozenEmbeddedFrame<N>) -> LayoutViewport {
         self.patch
@@ -558,13 +572,7 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
         result.estimated_geometry_bytes = result
             .estimated_geometry_bytes
             .saturating_add(self.patch.geometry.retained_bytes)
-            .saturating_add(
-                self.patch
-                    .replacement_principals
-                    .as_ref()
-                    .unwrap_or(&tree.principal_boxes)
-                    .allocation_size(),
-            )
+            .saturating_add(self.patch.principal_index_bytes)
             .saturating_add_signed(
                 self.patch
                     .fragments

@@ -50,9 +50,14 @@ fn sparse_insert_and_remove_publish_the_current_principals_and_budget() {
                 panic!("expected a sparse publication for extra={extra}, present={present}");
             };
             let budget = patch.retention_metrics(&tree).unwrap();
+            let principal_index_bytes = patch.principal_index_bytes();
             assert_eq!(tree.principal_box_for_source(5).is_some(), !present);
             previous = patch.commit(&mut tree).unwrap();
             assert_eq!(previous.retention_metrics(), budget);
+            assert_eq!(
+                previous.principal_boxes.allocation_size(),
+                principal_index_bytes
+            );
             assert_eq!(previous.principal_box_for_source(5).is_some(), present);
             for b in &previous.boxes {
                 if let Some(source) = b.principal_source {
