@@ -8184,3 +8184,30 @@ fn customized_selectedcontent_uses_the_registered_constructor_only_with_is() {
         .unwrap();
     assert_eq!(result, "[true,true,true]");
 }
+
+#[test]
+fn select_fallback_ignores_disabled_options_after_reset() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-fallback-ignores-disabled.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const form = document.body.appendChild(document.createElement('form'));
+          form.innerHTML = '<select><option disabled>a<option>b</select>';
+          const select = form.firstChild;
+          const before = select.value;
+          select.options[0].disabled = false;
+          form.reset();
+          const enabled = select.value;
+          select.options[0].disabled = true;
+          form.reset();
+          return [before, enabled, select.value];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["b","a","b"]"#);
+}
