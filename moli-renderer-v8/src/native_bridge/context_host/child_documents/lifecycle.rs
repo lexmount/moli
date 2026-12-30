@@ -595,6 +595,7 @@ impl PageScriptHost {
                 return effect;
             }
             FrameDocumentLifecycleAction::DomContentLoaded(action) => {
+                self.request_css_images_at_turn_end(owner);
                 self.apply_child_document_domcontentloaded(scope, action)
             }
             FrameDocumentLifecycleAction::Complete(action) => {

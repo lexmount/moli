@@ -456,7 +456,7 @@ impl super::PageScriptHost {
     /// Chromium updates the styles between `DOMContentLoaded` and its check for
     /// `load`. The images of the elements that are rendered by then hold `load`
     /// back. While a stylesheet that the parser found is pending, there are none
-    /// yet; the caller asks again when a script removes or disables it.
+    /// yet. `request_css_images_at_turn_end` asks again when a script removes it.
     pub(crate) fn css_images_before_load(
         &self,
         document: DomHandle,
@@ -472,6 +472,22 @@ impl super::PageScriptHost {
             tracing::debug!(%error, "no layout to select the CSS images before load");
             Vec::new()
         })
+    }
+
+    /// `load` of this document can come next, and its CSS images hold `load`
+    /// back. The rest of the turn and its microtasks can still show or hide
+    /// elements, or replace the document.
+    pub(super) fn request_css_images_at_turn_end(&mut self, owner: FrameDocumentTaskOwner) {
+        if !self.documents_before_load.contains(&owner) {
+            self.documents_before_load.push(owner);
+        }
+    }
+
+    pub(crate) fn take_documents_before_load(&mut self) -> Vec<DomHandle> {
+        std::mem::take(&mut self.documents_before_load)
+            .into_iter()
+            .filter_map(|owner| self.document_handle_of_task_owner(owner))
+            .collect()
     }
 
     /// Until when a capture can wait for CSS images whose data has arrived, but

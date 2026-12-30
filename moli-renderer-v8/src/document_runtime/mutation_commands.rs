@@ -2068,11 +2068,6 @@ pub(super) fn finish_runtime_mutation_effects(
         );
         let completed_clients = prime_result.take_completed_stylesheet_clients();
         runtime.settle_stylesheet_link_clients_in_current_scope(scope, host_ptr, completed_clients);
-        for document in prime_result.take_documents_without_late_stylesheet() {
-            DocumentRuntime::request_css_images_before_load_in_current_scope(
-                scope, host_ptr, document,
-            );
-        }
         runtime
             .pending_connected_style_load_prime_result
             .extend(prime_result);
@@ -2101,10 +2096,8 @@ impl DocumentRuntime {
             self.prepare_stylesheet_owner_runtime_changes(stylesheet_owner_changes);
         let (canceled_load_event_bindings, prepared_owner_changes) =
             prepared_owner_changes.into_parts();
-        let revoked =
+        let changed_documents =
             unsafe { &mut *host_ptr }.settle_revoked_stylesheet_loads(canceled_load_event_bindings);
-        prime_result
-            .note_documents_without_late_stylesheet(revoked.documents_without_late_stylesheet);
         for prepared_owner_change in prepared_owner_changes {
             let owner = prepared_owner_change.owner();
             if let Some(input) =
@@ -2123,7 +2116,7 @@ impl DocumentRuntime {
                     .extend(self.commit_prepared_connected_style_load(host_ptr, prepared_load));
             }
         }
-        for owner in revoked.changed_documents {
+        for owner in changed_documents {
             unsafe { &mut *host_ptr }.stylesheet_blockers_changed(owner, true);
         }
         prime_result

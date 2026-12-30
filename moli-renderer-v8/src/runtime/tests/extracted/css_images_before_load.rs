@@ -18,17 +18,40 @@ const HIDDEN_IMAGE_BOX: &str = "<style>
 </style><p></p>";
 
 /// The element of the held image, with its `display` in the listener of
-/// `DOMContentLoaded` and in a microtask after it.
-fn image_box_at_domcontentloaded(in_listener: &str, in_microtask: &str) -> String {
+/// `DOMContentLoaded` and in a microtask after it. The listener also removes
+/// the stylesheet of `link`.
+fn image_box_at_domcontentloaded(link: &str, in_listener: &str, in_microtask: &str) -> String {
     format!(
-        "{HIDDEN_IMAGE_BOX}<script>
+        "<script>
              document.addEventListener('DOMContentLoaded', () => {{
                  const style = document.querySelector('p').style;
                  style.display = '{in_listener}';
+                 document.querySelector('link')?.remove();
                  Promise.resolve().then(() => {{ style.display = '{in_microtask}'; }});
              }});
-         </script>"
+         </script>{link}{HIDDEN_IMAGE_BOX}"
     )
+}
+
+/// The same in one task after `DOMContentLoaded`.
+fn image_box_after_domcontentloaded(link: &str, at_removal: &str, at_task_end: &str) -> String {
+    format!(
+        "<script>
+             document.addEventListener('DOMContentLoaded', () => setTimeout(() => {{
+                 const style = document.querySelector('p').style;
+                 style.display = '{at_removal}';
+                 document.querySelector('link').remove();
+                 style.display = '{at_task_end}';
+             }}, 20));
+         </script>{link}{HIDDEN_IMAGE_BOX}"
+    )
+}
+
+/// The page as the main document and as the document of a frame.
+fn with_and_without_iframe(html: String) -> [String; 2] {
+    let framed = format!("<iframe srcdoc=\"{html}\"></iframe>");
+
+    [html, framed]
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -45,12 +68,24 @@ async fn load_waits_for_a_background_image_inside_an_iframe() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn load_waits_for_a_background_image_that_a_microtask_shows() {
-    let shown = image_box_at_domcontentloaded("none", "block");
+    let silent_server = SilentServer::start().await;
 
-    for content in [
-        shown.clone(),
-        format!("<iframe srcdoc=\"{shown}\"></iframe>"),
-    ] {
+    for link in ["", &silent_server.stylesheet_link()] {
+        for content in with_and_without_iframe(image_box_at_domcontentloaded(link, "none", "block"))
+        {
+            assert_load_waits_for_held_image(&format!("<!doctype html>{LOAD_PROBE}{content}"))
+                .await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn load_waits_for_a_background_image_shown_after_the_pending_stylesheet_is_gone() {
+    let silent_server = SilentServer::start().await;
+    let link = silent_server.stylesheet_link();
+
+    for content in with_and_without_iframe(image_box_after_domcontentloaded(&link, "none", "block"))
+    {
         assert_load_waits_for_held_image(&format!("<!doctype html>{LOAD_PROBE}{content}")).await;
     }
 }
@@ -71,9 +106,8 @@ async fn load_waits_for_the_background_image_that_fits_the_size_of_an_iframe() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn load_waits_for_a_background_image_after_the_pending_stylesheets_are_gone() {
-    // Accepts connections in its backlog and never answers them.
-    let silent_server = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", silent_server.local_addr().unwrap());
+    let silent_server = SilentServer::start().await;
+    let origin = &silent_server.origin;
 
     for action in [
         "one.remove(); two.remove()",
@@ -307,23 +341,30 @@ async fn load_waits_for_a_background_image_in_a_written_iframe() {
 async fn load_does_not_wait_for_background_images_that_are_not_rendered() {
     let runtime = realtime_runtime();
     let loader = image_loader();
-    // Accepts connections in its backlog and never answers them.
-    let silent_server = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", silent_server.local_addr().unwrap());
-    let hidden = image_box_at_domcontentloaded("block", "none");
-
-    for unrendered in [
-        hidden.clone(),
-        format!("<iframe srcdoc=\"{hidden}\"></iframe>"),
+    let silent_server = SilentServer::start().await;
+    let origin = &silent_server.origin;
+    let link = silent_server.stylesheet_link();
+    let hidden_by_script = [
+        image_box_at_domcontentloaded("", "block", "none"),
+        image_box_at_domcontentloaded(&link, "block", "none"),
+        image_box_after_domcontentloaded(&link, "block", "none"),
+    ];
+    let unrendered = [
         format!("<iframe style='display: none' srcdoc='{IMAGE_BOX}'></iframe>"),
         format!("<div hidden><iframe srcdoc='{IMAGE_BOX}'></iframe></div>"),
         format!("<meter value=0.5>{IMAGE_BOX}</meter>"),
-    ] {
+    ];
+
+    for content in hidden_by_script
+        .into_iter()
+        .flat_map(with_and_without_iframe)
+        .chain(unrendered)
+    {
         let mut page = create_test_html_page_at_document_commit(
             &runtime,
             &loader,
             url::Url::parse(&format!("{origin}/page.html")).unwrap(),
-            &format!("<!doctype html>{LOAD_PROBE}{unrendered}"),
+            &format!("<!doctype html>{LOAD_PROBE}{content}"),
         )
         .await;
 
@@ -445,6 +486,28 @@ async fn spawn_gated_image(
         "image/png",
     )
     .await
+}
+
+struct SilentServer {
+    // Accepts connections in its backlog and never answers them.
+    _listener: TcpListener,
+    origin: String,
+}
+
+impl SilentServer {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+
+        Self {
+            _listener: listener,
+            origin,
+        }
+    }
+
+    fn stylesheet_link(&self) -> String {
+        format!("<link rel=stylesheet href='{}/late.css'>", self.origin)
+    }
 }
 
 async fn unreachable_origin() -> String {

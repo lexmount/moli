@@ -12,13 +12,6 @@ use crate::{
     stylesheet_blocking::DocumentOwnedStylesheetDiscoveryInput,
 };
 
-#[derive(Default)]
-pub(crate) struct RevokedStylesheetLoads {
-    pub(crate) changed_documents: Vec<FrameDocumentTaskOwner>,
-    /// `DOMContentLoaded` is over there, and no other stylesheet holds `load`.
-    pub(crate) documents_without_late_stylesheet: Vec<DomHandle>,
-}
-
 impl PageScriptHost {
     pub(crate) fn stylesheet_task_owner_for_node(
         &self,
@@ -78,14 +71,6 @@ impl PageScriptHost {
         self.frame_owner_store.style_load_event_is_current(binding)
     }
 
-    pub(crate) fn is_style_load_after_domcontentloaded(
-        &self,
-        binding: DocumentStyleLoadEventBinding,
-    ) -> bool {
-        self.frame_owner_store
-            .is_style_load_after_domcontentloaded(binding)
-    }
-
     pub(crate) fn settle_style_load_event(
         &mut self,
         binding: DocumentStyleLoadEventBinding,
@@ -96,25 +81,25 @@ impl PageScriptHost {
     pub(crate) fn settle_revoked_stylesheet_loads(
         &mut self,
         bindings: Vec<DocumentStyleLoadEventBinding>,
-    ) -> RevokedStylesheetLoads {
-        let mut revoked = RevokedStylesheetLoads::default();
+    ) -> Vec<FrameDocumentTaskOwner> {
+        let mut documents = Vec::new();
         for binding in bindings {
             let owner = binding.owner();
-            let is_late_stylesheet = self.is_style_load_after_domcontentloaded(binding);
+            let is_late_stylesheet = self
+                .frame_owner_store
+                .is_style_load_after_domcontentloaded(binding);
             if !self.settle_style_load_event(binding).settled() {
                 continue;
             }
 
-            if !revoked.changed_documents.contains(&owner) {
-                revoked.changed_documents.push(owner);
+            if !documents.contains(&owner) {
+                documents.push(owner);
             }
             if is_late_stylesheet {
-                revoked
-                    .documents_without_late_stylesheet
-                    .extend(self.document_handle_of_task_owner(owner));
+                self.request_css_images_at_turn_end(owner);
             }
         }
-        revoked
+        documents
     }
 
     pub(crate) fn document_handle_of_task_owner(

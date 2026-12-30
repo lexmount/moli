@@ -586,6 +586,13 @@ impl ScriptVm {
         )
     }
 
+    pub(super) fn request_css_images_of_documents_before_load(&mut self) {
+        let documents = self._context_host.borrow_mut().take_documents_before_load();
+        for document in documents {
+            self.request_css_images_before_load(document);
+        }
+    }
+
     pub(super) fn request_css_images_before_load(&mut self, document: DomHandle) {
         let references = self._context_host.borrow().css_images_before_load(document);
 

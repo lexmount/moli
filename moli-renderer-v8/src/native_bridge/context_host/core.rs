@@ -566,6 +566,7 @@ impl PageScriptHost {
             image_resources: super::image_resources::ImageResourceStore::new(
                 visual_resource_generation,
             ),
+            documents_before_load: Vec::new(),
             next_image_decode_id: 1,
             pending_image_decode_requests: HashMap::new(),
             crash_reports: HashMap::new(),

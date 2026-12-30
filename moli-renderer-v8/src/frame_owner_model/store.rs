@@ -2873,7 +2873,8 @@ impl FrameOwnerStore {
         self.document_task_owner_is_current(binding.owner())
     }
 
-    /// Whether `load` waits for this stylesheet and `DOMContentLoaded` is over.
+    /// Whether only `load` still waits for this stylesheet, because
+    /// `DOMContentLoaded` has been reached.
     pub(crate) fn is_style_load_after_domcontentloaded(
         &self,
         binding: DocumentStyleLoadEventBinding,
