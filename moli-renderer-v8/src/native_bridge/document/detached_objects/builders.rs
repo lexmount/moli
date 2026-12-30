@@ -21,10 +21,7 @@ pub(crate) use documents::{
 };
 pub(in crate::native_bridge::document) use elements::build_detached_element_object;
 pub(crate) use names::is_valid_pi_target;
-pub(in crate::native_bridge::document) use names::{
-    html_element_constructor_name, html_element_to_string_tag, qualified_name_parts,
-    svg_element_constructor_name, svg_element_to_string_tag,
-};
+pub(in crate::native_bridge::document) use names::qualified_name_parts;
 pub(in crate::native_bridge::document) use nodes::{
     build_detached_document_fragment_object, build_detached_document_type_object,
 };
