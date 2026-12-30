@@ -1,4 +1,4 @@
-use super::super::PageScriptHost;
+use super::super::{PageScriptHost, child_frames::ParsedFragmentScroll};
 use crate::{
     context_bootstrap::{
         dispatch_beforeunload_for_runtime_owner, dispatch_pagehide_for_runtime_owner,
@@ -728,6 +728,12 @@ impl PageScriptHost {
                     false,
                 )
             });
+        if self
+            .frame_owner_store
+            .child_document_task_owner_is_current(child_handle, action.owner())
+        {
+            self.scroll_parsed_child_document_to_fragment(scope, child_handle);
+        }
         if event_dispatched {
             FrameDocumentLifecycleTaskEffect::EventDispatched
         } else {
@@ -776,6 +782,39 @@ impl PageScriptHost {
         self.publish_child_document_readiness(scope, child_handle, DocumentReadyState::Complete)
     }
 
+    /// Runs when parsing has finished. As in Blink, the fragment is that of the current
+    /// address, which a script can have changed, and earlier script scrolls do not count.
+    /// Reloads and traversals restore their position at `load` instead.
+    fn scroll_parsed_child_document_to_fragment(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        child: DomHandle,
+    ) {
+        let Some(document) = self.child_browsing_context_document_handle(child) else {
+            return;
+        };
+        let is_new_navigation = self
+            .child_browsing_contexts
+            .get(&child)
+            .is_some_and(|entry| entry.performance_navigation_type() == "navigate");
+        let url = self.document_url_for_handle(document);
+        let has_target = url.fragment().is_some_and(|fragment| {
+            self.dom_host()
+                .resolve_fragment_target(document, fragment)
+                .is_some()
+        });
+        if !is_new_navigation || !has_target {
+            return;
+        }
+
+        self.scroll_child_document_to_fragment(scope, document, &url);
+
+        let reached = self.document_scroll_position(document);
+        if let Some(entry) = self.child_browsing_contexts.get_mut(&child) {
+            entry.parsed_fragment_scroll = Some(ParsedFragmentScroll { url, reached });
+        }
+    }
+
     // At this transition the parser and load blockers have finished, and the
     // child window's load handlers have not yet had a chance to scroll.
     fn apply_child_document_initial_scroll(
@@ -786,9 +825,20 @@ impl PageScriptHost {
         let Some(document) = self.child_browsing_context_document_handle(child) else {
             return;
         };
-        let Some(entry) = self.child_browsing_contexts.get(&child) else {
+        let Some(entry) = self.child_browsing_contexts.get_mut(&child) else {
             return;
         };
+        let parsed_scroll = entry.parsed_fragment_scroll.take();
+        if entry.performance_navigation_type() == "navigate" {
+            // The target can have moved since parsing. A document that has been
+            // scrolled in between keeps its position.
+            if let Some(ParsedFragmentScroll { url, reached }) = parsed_scroll
+                && self.document_scroll_position(document) == reached
+            {
+                self.scroll_child_document_to_fragment(scope, document, &url);
+            }
+            return;
+        }
         let automatic = entry.automatic_scroll_restoration();
         if !automatic && entry.performance_navigation_type() == "traverse" {
             return;
@@ -809,11 +859,28 @@ impl PageScriptHost {
             return;
         }
         let url = self.document_url_for_handle(document);
-        if url.fragment().is_some()
-            && let Err(error) = scroll_to_url_fragment_or_top(scope, self, document, &url)
-        {
+        if url.fragment().is_some() {
+            self.scroll_child_document_to_fragment(scope, document, &url);
+        }
+    }
+
+    fn scroll_child_document_to_fragment(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        document: DomHandle,
+        url: &url::Url,
+    ) {
+        if let Err(error) = scroll_to_url_fragment_or_top(scope, self, document, url) {
             tracing::warn!(%error, "failed to scroll a newly loaded child document");
         }
+    }
+
+    fn document_scroll_position(&self, document: DomHandle) -> (f64, f64) {
+        self.dom_host()
+            .dom()
+            .document_element_handle_for_document(document)
+            .map(|root| self.scroll_position(root))
+            .unwrap_or_default()
     }
 
     fn publish_child_document_readiness(

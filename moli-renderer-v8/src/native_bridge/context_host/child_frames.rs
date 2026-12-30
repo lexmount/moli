@@ -35,6 +35,13 @@ pub(in crate::native_bridge::context_host) use request_scope::{
     document_sandbox_policy_from_attribute, sandbox_attribute_forces_opaque_origin,
 };
 
+/// A fragment, and the position it led to when parsing finished.
+#[derive(Debug, Clone)]
+pub(super) struct ParsedFragmentScroll {
+    pub(super) url: Url,
+    pub(super) reached: (f64, f64),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChildHistoryRetirement {
     Preserve,
@@ -64,6 +71,7 @@ pub(super) struct ChildBrowsingContextEntry {
     pub(super) pending_stylesheet_resource_timing:
         Vec<crate::context_bootstrap::ResourcePerformanceEntry>,
     pending_document_load_id: Option<u64>,
+    pub(super) parsed_fragment_scroll: Option<ParsedFragmentScroll>,
     classic_script_document_state: classic_scripts::ChildClassicScriptDocumentState,
     document_domain_override: Rc<RefCell<Option<String>>>,
     credentialless: bool,
@@ -134,6 +142,7 @@ impl ChildBrowsingContextEntry {
         self.clear_script_execution_state();
         self.clear_document_domain_override();
         self.pending_stylesheet_resource_timing.clear();
+        self.parsed_fragment_scroll = None;
     }
 
     pub(super) fn document_domain_override(&self) -> Option<String> {

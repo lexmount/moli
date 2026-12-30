@@ -303,3 +303,133 @@ async fn same_url_link_replaces_the_entry_and_loads_a_document() -> Result<()> {
     );
     Ok(())
 }
+
+/// The nested frame holds `load` back until the timer of `afterParsing` has run.
+/// `c` starts at 1000 px.
+const SLOW_FRAME: &str = "<!doctype html>
+    <style>* { margin:0 } body { height:6000px } p { position:absolute }</style>
+    <p id=c style='top:1000px'>c</p><p id=d style='top:2000px'>d</p>
+    <iframe src='/wait-until-very-slow-data' style='position:absolute; top:0'></iframe>
+    <script>
+      const positions = [];
+      const note = () => positions.push(document.readyState, scrollY);
+      const inContentLoaded = action => document.addEventListener('DOMContentLoaded', action);
+      const afterParsing = action => inContentLoaded(() => setTimeout(() => { note(); action() }));
+      addEventListener('load', () => {
+        note();
+        parent.postMessage([NAME, positions.join(' ')], '*');
+      });
+    </script>";
+
+// The expected positions are those of Chrome 156, also for a main document.
+#[tokio::test]
+async fn a_frame_goes_to_its_fragment_after_parsing_and_again_at_load_if_nothing_scrolled()
+-> Result<()> {
+    let cases = [
+        ("plain", "#c", "afterParsing(() => {})", 1000, 1000),
+        (
+            "scroll in DOMContentLoaded",
+            "#c",
+            "inContentLoaded(() => scrollTo(0, 345)); afterParsing(() => {})",
+            1000,
+            1000,
+        ),
+        (
+            "scroll after parsing",
+            "#c",
+            "afterParsing(() => scrollTo(0, 345))",
+            1000,
+            345,
+        ),
+        (
+            "top with a scroll in DOMContentLoaded",
+            "#top",
+            "inContentLoaded(() => scrollTo(0, 345)); afterParsing(() => {})",
+            0,
+            0,
+        ),
+        (
+            "top with a scroll after parsing",
+            "#top",
+            "afterParsing(() => scrollTo(0, 345))",
+            0,
+            345,
+        ),
+        (
+            "hash and scroll in DOMContentLoaded",
+            "",
+            "inContentLoaded(() => { location.hash = 'c'; scrollTo(0, 345) }); afterParsing(() => {})",
+            1000,
+            1000,
+        ),
+        (
+            "replaceState in DOMContentLoaded",
+            "",
+            "inContentLoaded(() => history.replaceState(null, '', '#c')); afterParsing(() => {})",
+            1000,
+            1000,
+        ),
+        (
+            "replaceState after parsing",
+            "",
+            "afterParsing(() => history.replaceState(null, '', '#c'))",
+            0,
+            0,
+        ),
+        (
+            "target moves",
+            "#c",
+            "afterParsing(() => { c.style.top = '1500px' })",
+            1000,
+            1500,
+        ),
+        (
+            "target moves after a scroll",
+            "#c",
+            "afterParsing(() => { scrollTo(0, 345); c.style.top = '1500px' })",
+            1000,
+            345,
+        ),
+        (
+            "target added after parsing",
+            "#late",
+            "afterParsing(() => { d.id = 'late' })",
+            0,
+            0,
+        ),
+    ];
+    let server = FixtureServer::spawn().await?;
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut markup = "<!doctype html><script>
+          const traces = {};
+          onmessage = event => { traces[event.data[0]] = event.data[1] };
+        </script>"
+        .to_owned();
+    for (name, fragment, script, _, _) in cases {
+        let frame = SLOW_FRAME.replace("NAME", &serde_json::to_string(name)?);
+        let url = server.url(&markup_path(&format!("{frame}<script>{script}</script>")));
+        let source = format!("{url}{fragment}").replace('&', "&amp;");
+        markup.push_str(&format!(
+            "<iframe src=\"{source}\" style='width:400px; height:220px; border:0'></iframe>"
+        ));
+    }
+
+    let mut page = browser.fetch(&server.url(&markup_path(&markup))).await?;
+    let is_done = format!("Object.keys(traces).length === {}", cases.len());
+    browser
+        .wait_for_script_truthy(&mut page, &is_done, Duration::from_secs(20))
+        .await?;
+    let result = page
+        .evaluate_runtime_expression_async("JSON.stringify(traces)")
+        .await?;
+    let traces: serde_json::Value =
+        serde_json::from_str(result["value"].as_str().context("missing traces")?)?;
+    for (name, _, _, after_parsing, at_load) in cases {
+        let expected = format!("interactive {after_parsing} complete {at_load}");
+        assert_eq!(traces[name], expected, "{name}");
+    }
+
+    server.shutdown().await;
+    Ok(())
+}
