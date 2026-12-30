@@ -55,13 +55,23 @@ enum Token<'a> {
 
 fn token<'a>(source: &mut &'a str) -> Option<Token<'a>> {
     if let Some(rest) = source.strip_prefix('<') {
-        let (tag, tail) = rest.split_once('>')?;
-        *source = tail;
-        if let Some(name) = tag.strip_prefix('/') {
-            return Some(Token::End(name));
+        // A name without attributes needs only one scan. Either ASCII
+        // delimiter also marks a UTF-8 boundary.
+        let end = rest.bytes().position(|c| matches!(c, b' ' | b'>'))?;
+        let (name, suffix) = rest.split_at(end);
+        if let Some(tail) = suffix.strip_prefix('>') {
+            *source = tail;
+            return Some(match name.strip_prefix('/') {
+                Some(name) => Token::End(name),
+                None => Token::Start(name, ""),
+            });
         }
-        let split = tag.find(' ').unwrap_or(tag.len());
-        let (name, attributes) = tag.split_at(split);
+        // End tags with whitespace still need the full tokenizer.
+        if name.starts_with('/') {
+            return None;
+        }
+        let (attributes, tail) = suffix.split_once('>')?;
+        *source = tail;
         Some(Token::Start(name, attributes))
     } else {
         let split = source.find('<').unwrap_or(source.len());
@@ -177,12 +187,13 @@ pub(super) fn try_parse(
     }
     // Keep borrowed text on the common path. Tokenizer preprocessing still
     // requires the full parser, as does a reference in an attribute.
-    match source.find(['\r', '\0', '&']) {
-        None => parse::<false>(host, fragment, document, context, source),
-        Some(i) if source.as_bytes()[i] == b'&' && !source[i..].contains(['\r', '\0']) => {
-            parse::<true>(host, fragment, document, context, source)
-        }
-        Some(_) => false,
+    if source.contains('\r') || source.contains('\0') {
+        return false;
+    }
+    if source.contains('&') {
+        parse::<true>(host, fragment, document, context, source)
+    } else {
+        parse::<false>(host, fragment, document, context, source)
     }
 }
 
@@ -233,7 +244,8 @@ pub(super) fn try_initial_contents(
     if source.is_empty()
         || !node.is_html_element_named(name)
         || Content::for_tag(name).is_none()
-        || source.contains(['\r', '\0'])
+        || source.contains('\r')
+        || source.contains('\0')
         || (node.is_connected() && !supported_ancestors(context))
     {
         return None;
