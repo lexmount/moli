@@ -50,11 +50,38 @@ pub fn parse_canvas_color(
     value: &str,
     foreground: impl FnOnce() -> Option<AbsoluteColor>,
 ) -> Option<AbsoluteColor> {
+    if let Some(color) = literal_canvas_color(value) {
+        return Some(color);
+    }
     let color = parse_specified_color(value)?.to_computed_color(None).ok()?;
     if let Some(absolute) = color.as_absolute() {
         return Some(*absolute);
     }
     Some(color.resolve_to_absolute(&foreground().unwrap_or(AbsoluteColor::BLACK)))
+}
+
+// Use Stylo's decoders and sRGB representation for literal colors. Leave
+// context-dependent keywords, escapes and general functions to Color::parse.
+fn literal_canvas_color(value: &str) -> Option<AbsoluteColor> {
+    if let Some(hex) = value.strip_prefix('#') {
+        let (r, g, b, a) = cssparser::color::parse_hash_color(hex.as_bytes()).ok()?;
+        return Some(AbsoluteColor::srgb_legacy(r, g, b, a));
+    }
+    let (r, g, b) = if let Some(args) = value.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')'))
+    {
+        // Restrict this path to three comma-delimited byte channels.
+        let mut input = Parser::new(args);
+        let r = u8::try_from(input.expect_integer().ok()?).ok()?;
+        input.expect_comma().ok()?;
+        let g = u8::try_from(input.expect_integer().ok()?).ok()?;
+        input.expect_comma().ok()?;
+        let b = u8::try_from(input.expect_integer().ok()?).ok()?;
+        input.expect_exhausted().ok()?;
+        (r, g, b)
+    } else {
+        cssparser::color::parse_named_color(value).ok()?
+    };
+    Some(AbsoluteColor::srgb_legacy(r, g, b, 1.0))
 }
 
 /// Parse the CSS `color-scheme` grammar and return its known-scheme flags.
@@ -95,6 +122,52 @@ fn absolute_srgb_bytes(color: AbsoluteColor) -> [u8; 4] {
 mod tests {
     use super::*;
     use style_traits::ToCss;
+
+    #[test]
+    fn canvas_literal_colors_match_the_full_css_parser() {
+        for value in [
+            "green",
+            "Orange",
+            "rebeccapurple",
+            "transparent",
+            "rgb(255, 0, 128)",
+            "rgb(+1,02,3)",
+            "rgb(1,/**/2, 3)",
+            "rgb(256, -1, 0)",
+            "rgb(1.5,2,3)",
+            "rgb(1 2 3 / 50%)",
+            "rgb(1,2,3,0.5)",
+            "rgb(1%,2%,3%)",
+            "rgb(1,,3)",
+            "rgb(1,2,3))",
+            "rgb(1,2,3/**/x)",
+            "rgb(1,2,3) trailing",
+            "#0Af",
+            "#abcd",
+            "#12efAB",
+            "#12345600",
+            "#01234580",
+            "#FFFFFFfe",
+            "#abc ",
+            " #123",
+            "#abc/**/",
+            r"#\61 bc",
+            "#",
+            "#12",
+            "#12345",
+            "#1234567",
+            "#123456789",
+            "#abcdz",
+            "#12💚",
+            "#fff red",
+        ] {
+            let expected = parse_specified_color(value)
+                .and_then(|color| color.to_computed_color(None).ok())
+                .and_then(|color| color.as_absolute().copied());
+            let actual = parse_canvas_color(value, || panic!("unexpected foreground lookup"));
+            assert_eq!(actual, expected, "{value}");
+        }
+    }
 
     #[test]
     fn absolute_colors_preserve_space_and_alpha_without_an_owner() {
