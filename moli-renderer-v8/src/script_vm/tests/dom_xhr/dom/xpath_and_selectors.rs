@@ -1475,3 +1475,26 @@ fn get_elements_by_tag_name_ns_matches_null_namespace_elements() {
         r#"{"liveNullNs":"nullNs","liveEmptyNs":"nullNs","liveWildcardNs":"nullNs,htmlWidget","liveElementNullNs":"nullNs","liveCaseSensitive":0,"detachedNullNs":"detachedNullNs","detachedEmptyNs":"detachedNullNs","detachedWildcardNs":"detachedNullNs,detachedHtmlNs","detachedElementNullNs":"detachedNullNs","detachedCaseSensitive":0}"#
     );
 }
+
+#[test]
+fn language_ranges_stop_at_unmatched_singleton_subtags() {
+    let mut vm = new_parsed_test_vm(
+        "https://language-ranges-stop-at.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const node = document.createElement('p');
+          node.lang = 'fr-x-private';
+          const first = [node.matches(':lang(fr-x)'), node.matches(':lang(fr-x-private)'),
+                         node.matches(':lang(fr-private)')];
+          node.lang = 'fr-Latn-private';
+          return [...first, node.matches(':lang(fr-private)')];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[true,true,false,true]");
+}
