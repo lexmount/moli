@@ -2380,3 +2380,26 @@ fn inline_css_conditions_substitute_the_selected_branch() {
 
     assert_eq!(result, "20px|wide||true|12px|narrow");
 }
+
+#[test]
+fn typed_attr_units_require_the_entire_number_token() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-attr-units-require.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const box = document.body.appendChild(document.createElement('div'));
+          box.style.marginLeft = 'attr(data-n px, 7px)';
+          return ['25', '25px', '2.5foo', '.25'].map(value => {
+            box.setAttribute('data-n', value);
+            return getComputedStyle(box).marginLeft;
+          });
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["25px","7px","7px","0.25px"]"#);
+}
