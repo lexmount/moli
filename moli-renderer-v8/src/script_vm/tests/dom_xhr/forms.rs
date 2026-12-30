@@ -8137,3 +8137,28 @@ fn named_item_updates_after_name_changes_without_replacing_the_collection() {
         .unwrap();
     assert_eq!(result, r#"["a","b","a"]"#);
 }
+
+#[test]
+fn form_controls_named_item_retains_a_live_duplicate_name_list() {
+    let mut vm = new_parsed_test_vm(
+        "https://form-controls-named-item.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const doc = document.implementation.createHTMLDocument('');
+          const form = doc.body.appendChild(doc.createElement('form'));
+          form.innerHTML = '<input name=x><input id=x>';
+          const list = form.elements.namedItem('x');
+          const other = form.elements.namedItem('x');
+          const distinct = list !== other;
+          form.firstChild.name = 'y';
+          return [distinct, form.elements.namedItem('x') === form.lastChild, list[0] === form.lastChild, list.length];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[true,true,true,1]");
+}
