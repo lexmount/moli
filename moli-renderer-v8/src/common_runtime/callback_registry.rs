@@ -152,8 +152,7 @@ impl CallbackBinding {
             }
             RegistrationIdentity::Worker => {
                 let context = scope.get_current_context();
-                context
-                    .get_slot::<CommonRuntimeBinding>()
+                CommonRuntimeBinding::installed(context)
                     .is_some_and(|binding| Rc::ptr_eq(&binding, &self.execution))
                     && self.execution.worker_can_deliver_task()
                     && !moli_v8_util::js::is_stopping(scope)
@@ -214,7 +213,7 @@ impl CallbackRegistry {
         kind: CallbackRegistrationKind,
     ) -> Option<CallbackResidence<'s>> {
         let context = scope.get_current_context();
-        let execution = context.get_slot::<CommonRuntimeBinding>()?;
+        let execution = CommonRuntimeBinding::installed(context)?;
         let (runtime, owner) = execution.resolve_owner(context)?;
         if !Rc::ptr_eq(&runtime.callbacks.state, &self.state) {
             return None;

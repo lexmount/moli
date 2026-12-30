@@ -552,9 +552,7 @@ pub(super) fn context_host_ptr_from_global_bridge(
     }
     // A Worker or an unbound Context has no Window host. Do not probe its
     // global, including when cleanup has an exception pending.
-    context
-        .get_slot::<crate::common_runtime::CommonRuntimeBinding>()?
-        .window_host_ptr()
+    crate::common_runtime::CommonRuntimeBinding::installed(context)?.window_host_ptr()
 }
 
 pub(super) fn install_context_host_pointer_slot(

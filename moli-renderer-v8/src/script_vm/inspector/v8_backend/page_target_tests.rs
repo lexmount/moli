@@ -242,11 +242,11 @@ fn page_close_survives_a_peer_interrupt_and_a_swallowed_termination() {
         assert_eq!(evaluate(scope, &context, busy), None);
         scope.cancel_terminate_execution();
         finish_page_close_termination(scope);
-        assert!(page_close_termination_active(scope));
+        assert!(page_close_termination_active(scope.get_current_context()));
         {
             let peer = v8::Local::new(scope, &peer_context);
             let scope = &mut v8::ContextScope::new(scope, peer);
-            assert!(!page_close_termination_active(scope));
+            assert!(!page_close_termination_active(scope.get_current_context()));
         }
         assert_eq!(evaluate(scope, &context, busy), None);
     }
@@ -256,7 +256,7 @@ fn page_close_survives_a_peer_interrupt_and_a_swallowed_termination() {
         let scope = &mut scope.init();
         let entered = v8::Local::new(scope, &context);
         let scope = &mut v8::ContextScope::new(scope, entered);
-        assert!(page_close_termination_active(scope));
+        assert!(page_close_termination_active(scope.get_current_context()));
         assert!(!scope.is_execution_terminating());
     }
     target.finish_page_close();
