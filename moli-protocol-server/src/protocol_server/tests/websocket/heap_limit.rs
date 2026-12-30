@@ -407,8 +407,10 @@ async fn websocket_service_worker_with_a_full_heap_starts_again_for_the_next_fet
     let active_worker = format!(
         "oninstall = () => skipWaiting(); \
          onactivate = event => event.waitUntil(clients.claim()); \
-         onfetch = event => event.respondWith(event.request.url.endsWith('/held') \
-             ? new Promise(() => {{}}) : new Response('from the worker')); \
+         onfetch = event => {{ \
+             const isHeld = event.request.url.endsWith('/held'); \
+             event.respondWith(isHeld ? new Promise(() => {{}}) : new Response('from the worker')); \
+         }}; \
          onmessage = () => {{ {FILL_THE_HEAP} }};"
     );
     let installing_worker = format!(
