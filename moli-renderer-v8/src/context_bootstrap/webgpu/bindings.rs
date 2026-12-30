@@ -1,6 +1,6 @@
 use super::*;
 use moli_webapi_declare::{
-    __private::{prototype_signature, signed_instance},
+    __private::{invoke_promise_callback, member_adapter, prototype_signature, signed_instance},
     WebApiInterfaceDescriptor,
 };
 
@@ -109,18 +109,23 @@ fn returns_promise(method: &str) -> bool {
     )
 }
 
+fn sync_member<'s>(
+    signature: Option<v8::Local<'s, v8::Signature>>,
+    checked: impl v8::MapFnTo<v8::FunctionCallback>,
+    signed: impl v8::MapFnTo<v8::FunctionCallback>,
+) -> v8::FunctionBuilder<'s, v8::FunctionTemplate> {
+    match signature {
+        Some(signature) => v8::FunctionTemplate::builder(signed).signature(signature),
+        None => v8::FunctionTemplate::builder(checked),
+    }
+}
+
 fn member_template<'s>(
     scope: &v8::PinScope<'s, '_, ()>,
     data: v8::Local<'s, v8::Integer>,
     length: i32,
-    signature: Option<v8::Local<'s, v8::Signature>>,
-    checked: impl v8::MapFnTo<v8::FunctionCallback>,
-    signed: impl v8::MapFnTo<v8::FunctionCallback>,
+    builder: v8::FunctionBuilder<'s, v8::FunctionTemplate>,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    let builder = match signature {
-        Some(signature) => v8::FunctionTemplate::builder(signed).signature(signature),
-        None => v8::FunctionTemplate::builder(checked),
-    };
     builder
         .data(data.into())
         .length(length)
@@ -144,19 +149,22 @@ pub(crate) fn install<'s>(
     let signature = prototype_signature(scope, api.interface, proto);
     for (j, &name) in api.properties.iter().enumerate() {
         let index = v8::Integer::new(scope, ((i << 8) | j) as i32);
-        let getter = member_template(
-            scope,
-            index,
-            0,
-            if name != "lost" { signature } else { None },
-            get::<false>,
-            get::<true>,
-        );
+        // Promise members must check the receiver inside the rejection boundary.
+        // A V8 signature would throw before the callback runs.
+        let getter = if name == "lost" {
+            v8::FunctionTemplate::builder(member_adapter(|scope, args, rv| {
+                invoke_promise_callback(scope, args, rv, get::<false>)
+            }))
+        } else {
+            sync_member(signature, get::<false>, get::<true>)
+        };
+        let getter = member_template(scope, index, 0, getter);
         if let Some(label) = v8_string(scope, &format!("get {name}")) {
             getter.set_class_name(label);
         }
         let setter = matches!(name, "label" | "onuncapturederror").then(|| {
-            let setter = member_template(scope, index, 1, signature, set::<false>, set::<true>);
+            let setter = sync_member(signature, set::<false>, set::<true>);
+            let setter = member_template(scope, index, 1, setter);
             if let Some(label) = v8_string(scope, &format!("set {name}")) {
                 setter.set_class_name(label);
             }
@@ -171,18 +179,14 @@ pub(crate) fn install<'s>(
     }
     for (j, &(name, len)) in api.methods.iter().enumerate() {
         let index = v8::Integer::new(scope, ((i << 8) | j) as i32);
-        let method = member_template(
-            scope,
-            index,
-            len,
-            if !returns_promise(name) {
-                signature
-            } else {
-                None
-            },
-            invoke::<false>,
-            invoke::<true>,
-        );
+        let method = if returns_promise(name) {
+            v8::FunctionTemplate::builder(member_adapter(|scope, args, rv| {
+                invoke_promise_callback(scope, args, rv, invoke::<false>)
+            }))
+        } else {
+            sync_member(signature, invoke::<false>, invoke::<true>)
+        };
+        let method = member_template(scope, index, len, method);
         method.set_class_name(v8str(scope, name));
         proto.set_with_attr(
             v8str(scope, name).into(),
@@ -325,21 +329,7 @@ fn invoke<'s, const SIGNED: bool>(
         return;
     };
     let (method, len) = api.methods[index];
-    // WebIDL reports conversion failures for promise-returning operations
-    // through the returned promise, including exceptions from author iterators.
-    if returns_promise(method) {
-        let caught = std::pin::pin!(v8::TryCatch::new(scope));
-        let mut scope = caught.init();
-        if let Some(value) = dispatch(&mut scope, api, method, len, &args) {
-            rv.set(value);
-        } else if let Some(exception) = scope.exception() {
-            scope.reset();
-            if let Some(resolver) = v8::PromiseResolver::new(&scope) {
-                let _ = moli_v8_util::js::pending::reject(&scope, resolver, exception);
-                rv.set(resolver.get_promise(&scope).into());
-            }
-        }
-    } else if let Some(value) = dispatch(scope, api, method, len, &args) {
+    if let Some(value) = dispatch(scope, api, method, len, &args) {
         rv.set(value);
     }
 }

@@ -2591,6 +2591,18 @@ async fn worker_graphics_methods_accept_native_receivers_after_prototype_changes
 }
 
 #[tokio::test]
+async fn worker_webgpu_promise_members_reject_invalid_receivers() {
+    ensure_v8();
+    let script = format!(
+        "({}).then(failures => postMessage(failures), error => postMessage([String(error)])).finally(() => close());",
+        include_str!("../../../../tests/fixtures/webgpu-promise-receivers.js")
+    );
+    let mut handle = spawn_worker(script, "https://worker-graphics.test/worker.js".into());
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    assert_eq!(expect_post_json(message), "[]");
+}
+
+#[tokio::test]
 async fn worker_offscreen_canvas_path2d_paints_pixels() {
     ensure_v8();
     let mut worker = spawn_worker(
