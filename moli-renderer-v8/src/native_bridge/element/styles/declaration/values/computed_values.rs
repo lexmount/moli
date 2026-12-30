@@ -111,12 +111,15 @@ impl ComputedStyleRead<'_> {
 /// Use layout's sampled box when available. In documents without a layout
 /// snapshot, resolve the cascaded lengths against their actual basis.
 pub(super) fn resolved_box_property(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
     property: &str,
-    style: Option<&ComputedValues>,
+    id: &PropertyId,
     resolution: StyleResolutionContext<'_>,
 ) -> Option<String> {
+    let read = resolution.observation;
+    let (runtime, handle) = (read.runtime, read.handle);
+    let style = resolution
+        .sample
+        .map(StyloComputedStyleSnapshot::computed_values_ref);
     // Resolve automatic minimums even in a boxless document. In the
     // absence of a snapshot both axes have their initial value, auto.
     if matches!(property, "min-width" | "min-height") {
@@ -158,101 +161,155 @@ pub(super) fn resolved_box_property(
             };
             Some(format_non_negative_used_css_px(px))
         }
-        "margin-top" | "margin-bottom" => {
-            let top = property == "margin-top";
-            let margin = if top {
-                style.clone_margin_top()
-            } else {
-                style.clone_margin_bottom()
-            };
-            if !matches!(margin, Margin::LengthPercentage(v) if v.has_percentage()) {
-                return None;
-            }
-            let (start, end) = with_layout_snapshot(runtime, handle, |tree| {
-                tree.used_vertical_margins_for_source(handle)
-            })?;
-            let px = if top { start } else { end };
-            px.is_finite().then(|| format_css_px(f64::from(px)))
-        }
-        "padding-left" | "padding-right" | "padding-top" | "padding-bottom" => {
-            let padding = style.get_padding();
-            let value = match property {
-                "padding-left" => &padding.padding_left,
-                "padding-right" => &padding.padding_right,
-                "padding-top" => &padding.padding_top,
-                _ => &padding.padding_bottom,
-            };
-            if !value.0.has_percentage() {
-                return None;
-            }
-            let used =
-                with_layout_snapshot(runtime, handle, |tree| tree.used_padding_for_source(handle))?;
-            let px = match property {
-                "padding-left" => used.left,
-                "padding-right" => used.right,
-                "padding-top" => used.top,
-                _ => used.bottom,
-            };
-            px.is_finite()
-                .then(|| format_non_negative_used_css_px(f64::from(px)))
-        }
-        "margin-left" | "margin-right" => {
-            let (left, right) = (style.clone_margin_left(), style.clone_margin_right());
-            let (margin, other) = if property == "margin-left" {
-                (left, right)
-            } else {
-                (right, left)
-            };
-            // An over-constrained auto margin can be negative even when
-            // layout distributed no free space.
-            if (margin.is_auto()
-                || matches!(&margin, Margin::LengthPercentage(v) if v.has_percentage()))
-                && let Some((left, right)) = with_layout_snapshot(runtime, handle, |tree| {
-                    tree.used_horizontal_margins_for_source(handle)
-                })
-            {
-                let px = if property == "margin-left" {
-                    left
-                } else {
-                    right
-                };
-                // An overflowing box can lose its trailing edge (∞ − ∞).
-                // Resolve the original margin against the containing block in that case.
-                if px.is_finite() && (!margin.is_auto() || px != 0.0) {
-                    return Some(format_css_px(f64::from(px)));
-                }
-            }
-            let basis =
-                || containing_block_dimension(handle, resolution, PhysicalAxis::Horizontal, 0);
-            let px = match margin {
-                Margin::LengthPercentage(v) => css_length(style, &v, basis)?,
-                Margin::Auto => {
-                    let parent_width = runtime
-                        .dom_host()
-                        .node(handle)
-                        .and_then(Node::parent_node)
-                        .and_then(|parent| resolution.observation.used_size(parent))
-                        .map(|size| f64::from(size.width))
-                        .or_else(basis)?;
-                    let available = parent_width
-                        - used_dimension(handle, resolution, PhysicalAxis::Horizontal)?;
-                    match other {
-                        Margin::Auto => available / 2.0,
-                        Margin::LengthPercentage(v) => {
-                            available - css_length(style, &v, || Some(parent_width))?
-                        }
-                        _ => return None,
-                    }
-                }
-                _ => return None,
-            };
-            Some(format_css_px(px))
-        }
         "left" | "right" | "top" | "bottom" => {
             resolve_computed_inset(runtime, handle, property, style, resolution)
         }
+        _ if property.starts_with("margin") || property.starts_with("padding") => {
+            resolved_box_edges(id, resolution)
+        }
         _ => None,
     }
+}
+
+/// Resolve only the edges that depend on layout. Physical and logical
+/// longhands share the same projection, including within a shorthand.
+fn resolved_box_edges(id: &PropertyId, resolution: StyleResolutionContext<'_>) -> Option<String> {
+    use std::cell::LazyCell;
+    use style::logical_geometry::PhysicalSide::{self, *};
+    use style::properties::{LonghandId as L, ShorthandId as S};
+
+    let read = resolution.observation;
+    let (runtime, handle) = (read.runtime, read.handle);
+    let snapshot = resolution.sample?;
+    let style = snapshot.computed_values_ref();
+    let property = id.non_custom_id()?.longhand_or_shorthand();
+    let padding = LazyCell::new(|| {
+        with_layout_snapshot(runtime, handle, |tree| tree.used_padding_for_source(handle))
+    });
+    let margins = LazyCell::new(|| {
+        with_layout_snapshot(runtime, handle, |tree| {
+            Some((
+                tree.used_horizontal_margins_for_source(handle),
+                tree.used_vertical_margins_for_source(handle),
+            ))
+        })
+        .unwrap_or_default()
+    });
+    let margin = |side: PhysicalSide| {
+        let values = style.get_margin();
+        let value = values.get_margin(side);
+        let horizontal = matches!(side, Left | Right);
+        if value.is_auto() || matches!(value, Margin::LengthPercentage(v) if v.has_percentage()) {
+            let (x, y) = *margins;
+            let px = match side {
+                Top => y.map(|(top, _)| top),
+                Bottom => y.map(|(_, bottom)| bottom),
+                Left => x.map(|(left, _)| left),
+                Right => x.map(|(_, right)| right),
+            };
+            // An over-constrained horizontal auto margin can be negative
+            // even when layout distributed no free space.
+            if let Some(px) = px
+                && px.is_finite()
+                && (!horizontal || !value.is_auto() || px != 0.0)
+            {
+                return Some(format_css_px(f64::from(px)));
+            }
+            // A missing box has no used values to substitute in Stylo's
+            // serialization. Preserve the physical CSSOM fallback below.
+            if x.is_none() && y.is_none() && !matches!(property, Ok(L::MarginLeft | L::MarginRight))
+            {
+                return None;
+            }
+        }
+        if !horizontal {
+            return None;
+        }
+        horizontal_margin_fallback(
+            value,
+            values.get_margin(side.opposite_side()),
+            style,
+            resolution,
+        )
+    };
+
+    let resolve = |id: L| {
+        let p = style.get_padding();
+        let px = match id.to_physical(style.writing_mode) {
+            L::MarginTop => return margin(Top),
+            L::MarginRight => return margin(Right),
+            L::MarginBottom => return margin(Bottom),
+            L::MarginLeft => return margin(Left),
+            L::PaddingTop if p.padding_top.0.has_percentage() => (*padding)?.top,
+            L::PaddingRight if p.padding_right.0.has_percentage() => (*padding)?.right,
+            L::PaddingBottom if p.padding_bottom.0.has_percentage() => (*padding)?.bottom,
+            L::PaddingLeft if p.padding_left.0.has_percentage() => (*padding)?.left,
+            _ => return None,
+        };
+        px.is_finite()
+            .then(|| format_non_negative_used_css_px(f64::from(px)))
+    };
+    let shorthand = match property {
+        Ok(longhand) => return resolve(longhand),
+        Err(
+            shorthand @ (S::Margin
+            | S::MarginBlock
+            | S::MarginInline
+            | S::Padding
+            | S::PaddingBlock
+            | S::PaddingInline),
+        ) => shorthand,
+        _ => return None,
+    };
+    let mut values = smallvec::SmallVec::<[String; 4]>::new();
+    for longhand in shorthand.longhands() {
+        values.push(resolve(longhand).or_else(|| {
+            snapshot.resolved_property_value(PropertyId::NonCustom(longhand.into()))
+        })?);
+    }
+    // Collapse equal sides after resolving them: 10% and 20px can be identical.
+    let count = match values.as_slice() {
+        [_, right, _, left] if right != left => 4,
+        [top, _, bottom, _] if top != bottom => 3,
+        [a, b, ..] if a != b => 2,
+        [_, ..] => 1,
+        [] => return None,
+    };
+    Some(values[..count].join(" "))
+}
+
+fn horizontal_margin_fallback(
+    margin: &Margin,
+    other: &Margin,
+    style: &ComputedValues,
+    resolution: StyleResolutionContext<'_>,
+) -> Option<String> {
+    let read = resolution.observation;
+    let (runtime, handle) = (read.runtime, read.handle);
+    let basis = || containing_block_dimension(handle, resolution, PhysicalAxis::Horizontal, 0);
+    let px = match margin {
+        Margin::LengthPercentage(v) => css_length(style, v, basis)?,
+        Margin::Auto => {
+            let parent_width = runtime
+                .dom_host()
+                .node(handle)
+                .and_then(Node::parent_node)
+                .and_then(|parent| resolution.observation.used_size(parent))
+                .map(|size| f64::from(size.width))
+                .or_else(basis)?;
+            let available =
+                parent_width - used_dimension(handle, resolution, PhysicalAxis::Horizontal)?;
+            match other {
+                Margin::Auto => available / 2.0,
+                Margin::LengthPercentage(v) => {
+                    available - css_length(style, v, || Some(parent_width))?
+                }
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some(format_css_px(px))
 }
 
 fn css_length(
