@@ -27,13 +27,41 @@ impl ElementFocus {
 pub struct DomFocusStateChange {
     pub element: DomHandle,
     pub was_focused: Option<bool>,
+    pub was_focus_visible: Option<bool>,
     pub was_focus_within: Option<bool>,
 }
 
 #[derive(Default, PartialEq, Eq)]
 pub(super) struct FocusSnapshot {
     focused: Vec<DomHandle>,
+    visible: Option<DomHandle>,
     within: Vec<DomHandle>,
+}
+
+fn append_focus_visible_changes(
+    changes: &mut Vec<DomFocusStateChange>,
+    before: Option<DomHandle>,
+    after: Option<DomHandle>,
+) {
+    if before == after {
+        return;
+    }
+    for (element, previous) in before
+        .into_iter()
+        .map(|element| (element, true))
+        .chain(after.into_iter().map(|element| (element, false)))
+    {
+        if let Some(change) = changes.iter_mut().find(|change| change.element == element) {
+            change.was_focus_visible = Some(previous);
+        } else {
+            changes.push(DomFocusStateChange {
+                element,
+                was_focused: None,
+                was_focus_visible: Some(previous),
+                was_focus_within: None,
+            });
+        }
+    }
 }
 
 impl DomHost {
@@ -54,6 +82,38 @@ impl DomHost {
 
     pub fn set_active_element_handle(&self, handle: Option<DomHandle>) {
         self.set_focus(handle.map_or(ElementFocus::None, ElementFocus::Focused));
+    }
+
+    pub fn element_matches_focus_visible(&self, handle: DomHandle) -> bool {
+        self.active_element_handle() == Some(handle)
+            && (!self.pointer_focus.get() || self.accepts_keyboard_input(handle))
+    }
+
+    fn accepts_keyboard_input(&self, handle: DomHandle) -> bool {
+        let dom = self.dom();
+        dom.element(handle).is_some_and(|element| {
+            element.is_html_textarea()
+                || (element.is_html_input() && element.input_type().supports_readonly())
+                || dom.is_content_editable(handle)
+        })
+    }
+
+    // Scripted focus inherits the last input method, even across blur. A
+    // pointer-focused editor still shows its own indicator.
+    pub fn set_pointer_focus(&self, pointer: bool) -> Vec<DomFocusStateChange> {
+        if self.pointer_focus.get() == pointer {
+            return Vec::new();
+        }
+        let active = self.active_element_handle();
+        let before = active.filter(|&handle| self.element_matches_focus_visible(handle));
+        self.pointer_focus.set(pointer);
+        let after = active.filter(|&handle| self.element_matches_focus_visible(handle));
+        let mut changes = Vec::new();
+        if before != after {
+            self.record_mutation(MutationScope::QueryState, []);
+            append_focus_visible_changes(&mut changes, before, after);
+        }
+        changes
     }
 
     pub fn focus_element(&self, handle: DomHandle) -> Vec<DomFocusStateChange> {
@@ -116,6 +176,9 @@ impl DomHost {
     fn focus_snapshot(&self) -> FocusSnapshot {
         FocusSnapshot {
             focused: self.focus_targets().collect(),
+            visible: self
+                .active_element_handle()
+                .filter(|&handle| self.element_matches_focus_visible(handle)),
             within: self
                 .focus_within_ancestors(self.focus_within_root())
                 .collect(),
@@ -174,7 +237,14 @@ impl DomHost {
         let may_leave_top_layer = (name.eq_ignore_ascii_case("open")
             || name.eq_ignore_ascii_case("popover"))
             && self.is_in_top_layer(handle);
-        (may_reassign_slots || may_leave_top_layer).then(|| self.focus_snapshot())
+        let may_change_indicator = self.pointer_focus.get()
+            && self.active_element_handle().is_some_and(|active| {
+                (name.eq_ignore_ascii_case("type") && active == handle)
+                    || (name.eq_ignore_ascii_case("contenteditable")
+                        && self.dom().contains(handle, active))
+            });
+        (may_reassign_slots || may_leave_top_layer || may_change_indicator)
+            .then(|| self.focus_snapshot())
     }
 
     pub(super) fn focus_before_top_layer_change(&self, handle: DomHandle) -> Option<FocusSnapshot> {
@@ -229,6 +299,9 @@ impl DomHost {
         if before == after {
             return Vec::new();
         }
+        // After a tree mutation a common node can also move along the path.
+        let previous_visible = before.visible;
+        let next_visible = after.visible;
         let mut states = IndexMap::<DomHandle, [(bool, bool); 2]>::new();
         for (index, snapshot) in [before, after].into_iter().enumerate() {
             for handle in snapshot.focused {
@@ -238,7 +311,7 @@ impl DomHost {
                 states.entry(handle).or_default()[index].1 = true;
             }
         }
-        states
+        let mut changes = states
             .into_iter()
             .filter_map(
                 |(element, [(was_focused, was_within), (focused, within)])| {
@@ -246,12 +319,15 @@ impl DomHost {
                         DomFocusStateChange {
                             element,
                             was_focused: (was_focused != focused).then_some(was_focused),
+                            was_focus_visible: None,
                             was_focus_within: (was_within != within).then_some(was_within),
                         },
                     )
                 },
             )
-            .collect()
+            .collect();
+        append_focus_visible_changes(&mut changes, previous_visible, next_visible);
+        changes
     }
 }
 
@@ -278,6 +354,7 @@ mod tests {
             [DomFocusStateChange {
                 element: first,
                 was_focused: Some(true),
+                was_focus_visible: Some(true),
                 was_focus_within: Some(true),
             }]
         );
@@ -287,6 +364,7 @@ mod tests {
             [DomFocusStateChange {
                 element: second,
                 was_focused: Some(false),
+                was_focus_visible: Some(false),
                 was_focus_within: Some(false),
             }]
         );
