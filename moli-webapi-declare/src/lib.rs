@@ -243,8 +243,9 @@
 //!
 //! Put `signature` on an audited function template declaration to allow V8
 //! to check synchronous instance methods and accessors. This also requires
-//! [`enable_web_api_signatures`] before installing the
-//! members on the exact registered prototype. Use this only if **all** valid
+//! [`enable_web_api_signatures`] or [`enable_web_api_signatures_for`] before
+//! installing the members on the exact registered prototype. The latter lets
+//! a host opt in by owning interface. Use either only if **all** valid
 //! receivers in the isolate use that template. V8 rejects other templates
 //! before entering Rust, including generic shells and native Proxies.
 //! Realm-specific members installed after template construction can use
@@ -393,10 +394,10 @@ macro_rules! web_api_constructor {
 
 pub use brand::{
     WebApiInstance, WebApiObjectTemplate, WebApiType, enable_web_api_signatures,
-    implements_interface, initialize_web_api_object, register_plain_receiver,
-    register_web_api_constructor, register_web_api_interfaces, register_web_api_proxy,
-    register_web_api_type_field, web_api_object, web_api_object_target, web_api_object_template,
-    web_api_object_type, web_api_object_with_prototype,
+    enable_web_api_signatures_for, implements_interface, initialize_web_api_object,
+    register_plain_receiver, register_web_api_constructor, register_web_api_interfaces,
+    register_web_api_proxy, register_web_api_type_field, web_api_object, web_api_object_target,
+    web_api_object_template, web_api_object_type, web_api_object_with_prototype,
 };
 
 pub use cross_origin::{

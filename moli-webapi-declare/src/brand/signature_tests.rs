@@ -182,6 +182,30 @@ fn signed_and_checked_getters_validate_the_same_objects_before_conversion() {
 }
 
 #[test]
+fn a_host_can_select_one_signature_owner_without_affecting_its_sibling() {
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let scope = pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    interfaces::CATALOG.install(scope, []).unwrap();
+    crate::enable_web_api_signatures_for(scope, |owner| owner.name() == interfaces::Sample::NAME);
+    for (owner, signed) in [
+        (interfaces::Sample::DESCRIPTOR, true),
+        (interfaces::Sibling::DESCRIPTOR, false),
+    ] {
+        let constructor = owner.illegal_constructor_template(scope);
+        register_web_api_constructor(scope, owner, constructor).unwrap();
+        let prototype = constructor.prototype_template(scope);
+        assert_eq!(
+            super::prototype_signature(scope, owner, prototype).is_some(),
+            signed
+        );
+    }
+}
+
+#[test]
 fn a_signature_requires_a_unique_registered_template_in_the_installed_catalog() {
     ensure_v8();
     let mut isolate = v8::Isolate::new(Default::default());
