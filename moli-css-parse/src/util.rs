@@ -1,8 +1,18 @@
 use std::borrow::Cow;
 use style::properties::{NonCustomPropertyId, PropertyId};
 
+// These legacy shorthands have their own grammar for unitless perspective
+// lengths. Project them to their longhands only for canonical name lookups.
+fn canonical_transform_name(name: String) -> String {
+    match name.as_str() {
+        "-webkit-perspective" => "perspective".to_owned(),
+        "-webkit-transform" => "transform".to_owned(),
+        _ => name,
+    }
+}
+
 pub fn canonical_style_property_name(property: &str) -> String {
-    canonical_name(property_spelling(property))
+    canonical_transform_name(style_property_name_for_parsing(property))
 }
 
 fn property_spelling(property: &str) -> String {
@@ -13,7 +23,16 @@ fn property_spelling(property: &str) -> String {
     if property == "cssFloat" {
         return "float".to_owned();
     }
-    css_spelling(property)
+    property.to_ascii_lowercase()
+}
+
+/// Preserve the legacy shorthand grammar when parsing a write.
+pub fn style_property_name_for_parsing(property: &str) -> String {
+    canonical_name(property_spelling(property))
+}
+
+pub fn style_property_identifier_for_parsing(property: &str) -> String {
+    canonical_name(identifier_spelling(property))
 }
 
 /// CSSOM queries accept cssFloat and trim ordinary property names. Custom
@@ -22,7 +41,7 @@ pub fn parse_computed_style_property(property: &str) -> Option<(String, Property
     if property.starts_with("--") {
         return parse_style_map_property(property);
     }
-    let name = property_spelling(property);
+    let name = canonical_transform_name(property_spelling(property));
     if name.starts_with("--") {
         return None;
     }
@@ -44,10 +63,6 @@ pub fn resolve_style_map_property(property: &str) -> Option<(Cow<'static, str>, 
 pub fn parse_style_map_property(property: &str) -> Option<(String, PropertyId)> {
     let (name, id) = resolve_style_map_property(property)?;
     Some((name.into_owned(), id))
-}
-
-fn css_spelling(property: &str) -> String {
-    style_map_spelling(property).to_ascii_lowercase()
 }
 
 fn style_map_spelling(property: &str) -> &str {
@@ -100,13 +115,13 @@ fn resolve_property(name: String) -> (String, Option<PropertyId>) {
 }
 
 pub fn canonical_style_property_identifier(property: &str) -> String {
-    canonical_name(identifier_spelling(property))
+    canonical_transform_name(style_property_identifier_for_parsing(property))
 }
 
 /// Return the sort key even for unrecognized animation properties. Web IDL
 /// conversion and keyframe offset distribution still need those entries.
 pub fn parse_style_property_identifier(property: &str) -> (String, Option<PropertyId>) {
-    resolve_property(identifier_spelling(property))
+    resolve_property(canonical_transform_name(identifier_spelling(property)))
 }
 
 fn identifier_spelling(property: &str) -> String {
