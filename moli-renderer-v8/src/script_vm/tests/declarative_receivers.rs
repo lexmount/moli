@@ -19,6 +19,43 @@ fn finish_receiver_checks(vm: &mut crate::runtime::PageVmTaskExecutorTestHarness
 }
 
 #[test]
+fn window_signatures_are_limited_to_native_template_hierarchies() {
+    use crate::context_bootstrap::IntrinsicInterface;
+    use crate::web_api_interfaces as api;
+
+    let mut vm = new_storage_html_test_vm("https://window-signatures.test/");
+    vm.with_default_context_scope(|scope, _| {
+        for (owner, signed) in [
+            (api::DOMPointReadOnly::DESCRIPTOR, true),
+            (api::DOMPoint::DESCRIPTOR, true),
+            (api::CSSRGB::DESCRIPTOR, true),
+            (api::WebGLRenderingContext::DESCRIPTOR, true),
+            (api::WebGL2RenderingContext::DESCRIPTOR, true),
+            (api::GPUDevice::DESCRIPTOR, true),
+            (api::CSSUnitValue::DESCRIPTOR, false),
+            (api::Navigator::DESCRIPTOR, false),
+            (api::IDBOpenDBRequest::DESCRIPTOR, false),
+            (api::CSSNumericValue::DESCRIPTOR, false),
+            (api::EventTarget::DESCRIPTOR, false),
+            (api::Event::DESCRIPTOR, false),
+            (api::TextMetrics::DESCRIPTOR, false),
+        ] {
+            let (template, _) = IntrinsicInterface::constructor_template(scope, owner.name())?;
+            let prototype = template.prototype_template(scope);
+            assert_eq!(
+                moli_webapi_declare::__private::prototype_signature(scope, owner, prototype)
+                    .is_some(),
+                signed,
+                "{}",
+                owner.name()
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn webrtc_declarations_validate_foreign_receivers_before_converting_arguments() {
     let mut vm = receiver_test_vm();
     vm.eval(r#"(() => {

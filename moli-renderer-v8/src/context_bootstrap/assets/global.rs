@@ -36,6 +36,8 @@ impl ContextBootstrapAssets {
             TemplateBuildProfile::Window,
         )?;
 
+        moli_webapi_declare::enable_web_api_signatures_for(scope, window_signature_owner);
+
         let global_template_start = timing_enabled.then(std::time::Instant::now);
         let window_id = registry
             .id_by_name("Window")
@@ -109,4 +111,81 @@ impl ContextBootstrapAssets {
     ) -> v8::Local<'s, v8::ObjectTemplate> {
         v8::Local::new(scope, &self.cross_origin_window_global_template)
     }
+}
+
+// A signature rejects valid native proxies and generic wrappers before the
+// callback can unwrap them. Opt in only owners with template-backed factories
+// across all Window realms, including factories for inherited receivers.
+// For example, CSSUnitValue has native aliases, so CSSNumericValue must also
+// keep resolving receivers. WebGPU allocates its exposed types from one table.
+fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor) -> bool {
+    use crate::web_api_interfaces as api;
+    matches!(
+        owner.name(),
+        api::AudioData::NAME
+            | api::CSSHSL::NAME
+            | api::CSSHWB::NAME
+            | api::CSSLCH::NAME
+            | api::CSSLab::NAME
+            | api::CSSMathClamp::NAME
+            | api::CSSMathInvert::NAME
+            | api::CSSMathMax::NAME
+            | api::CSSMathMin::NAME
+            | api::CSSMathNegate::NAME
+            | api::CSSMathProduct::NAME
+            | api::CSSMathSum::NAME
+            | api::CSSMathValue::NAME
+            | api::CSSMatrixComponent::NAME
+            | api::CSSNumericArray::NAME
+            | api::CSSOKLCH::NAME
+            | api::CSSOKLab::NAME
+            | api::CSSPerspective::NAME
+            | api::CSSRGB::NAME
+            | api::CSSRotate::NAME
+            | api::CSSScale::NAME
+            | api::CSSSkew::NAME
+            | api::CSSSkewX::NAME
+            | api::CSSSkewY::NAME
+            | api::CSSTransformComponent::NAME
+            | api::CSSTransformValue::NAME
+            | api::CSSTranslate::NAME
+            | api::CSSUnparsedValue::NAME
+            | api::CSSVariableReferenceValue::NAME
+            | api::CanvasGradient::NAME
+            | api::CanvasPattern::NAME
+            | api::Crypto::NAME
+            | api::CryptoKey::NAME
+            | api::CustomEvent::NAME
+            | api::DOMPoint::NAME
+            | api::DOMPointReadOnly::NAME
+            | api::EncodedAudioChunk::NAME
+            | api::EventSource::NAME
+            | api::FileSystemDirectoryHandle::NAME
+            | api::FileSystemHandle::NAME
+            | api::FileSystemWritableFileStream::NAME
+            | api::FontFaceSetLoadEvent::NAME
+            | api::IDBFactory::NAME
+            | api::IDBKeyRange::NAME
+            | api::IDBVersionChangeEvent::NAME
+            | api::MessageChannel::NAME
+            | api::NavigatorUAData::NAME
+            | api::OffscreenCanvas::NAME
+            | api::Path2D::NAME
+            | api::PermissionsPolicyViolationReportBody::NAME
+            | api::SecurityPolicyViolationEvent::NAME
+            | api::StorageBucket::NAME
+            | api::TaskPriorityChangeEvent::NAME
+            | api::TextDecoderStream::NAME
+            | api::TextEncoderStream::NAME
+            | api::TrustedTypePolicy::NAME
+            | api::WebGL2RenderingContext::NAME
+            | api::WebGLActiveInfo::NAME
+            | api::WebGLContextEvent::NAME
+            | api::WebGLRenderingContext::NAME
+            | api::WebGLShaderPrecisionFormat::NAME
+            | api::WebSocketError::NAME
+            | api::Worker::NAME
+    ) || moli_webapi::webgpu::INTERFACES
+        .iter()
+        .any(|api| api.name() == owner.name())
 }

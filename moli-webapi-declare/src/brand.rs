@@ -185,8 +185,12 @@ pub(super) fn signature_owner<'s>(
     interface: WebApiInterfaceDescriptor,
 ) -> Option<v8::Local<'s, v8::FunctionTemplate>> {
     let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
-    let catalog = registry.signature_catalog()?;
+    let allow = registry.signatures?;
+    let catalog = registry.types.catalog?;
     let id = interface.index_in(catalog)?;
+    if !allow(interface) {
+        return None;
+    }
     let [registered] = registry.constructors.get(id)?.exact.as_slice() else {
         return None;
     };
@@ -209,8 +213,19 @@ pub(super) fn signature_owner<'s>(
 /// Web IDL inheritance and every valid receiver of a selected member comes
 /// from that hierarchy. Generic shells and native proxies do not qualify.
 pub fn enable_web_api_signatures<C>(scope: &mut v8::PinScope<'_, '_, C>) {
+    enable_web_api_signatures_for(scope, |_| true);
+}
+
+/// Enable signatures selectively in an isolate with mixed receiver factories.
+/// The predicate runs at installation, never on a JS call. Approve an owner
+/// only when its subtypes also use compatible native templates. Configure
+/// this once after catalog registration, before building the templates.
+pub fn enable_web_api_signatures_for<C>(
+    scope: &mut v8::PinScope<'_, '_, C>,
+    allow: fn(WebApiInterfaceDescriptor) -> bool,
+) {
     if let Some(registry) = scope.get_slot::<Rc<RefCell<TypeRegistry>>>() {
-        registry.borrow_mut().signatures = true;
+        registry.borrow_mut().signatures = Some(allow);
     }
 }
 
@@ -290,7 +305,7 @@ fn owns_signed_subtype(
 }
 
 struct TypeRegistry {
-    signatures: bool,
+    signatures: Option<fn(WebApiInterfaceDescriptor) -> bool>,
     proxy_key: v8::Global<v8::Private>,
     types: RegisteredTypes,
     families: Vec<(usize, v8::Global<v8::FunctionTemplate>)>,
@@ -450,7 +465,7 @@ fn registry(scope: &mut v8::PinScope<'_, '_, ()>) -> Rc<RefCell<TypeRegistry>> {
     }
     let proxy_key = v8::Private::new(scope, None);
     let registry = Rc::new(RefCell::new(TypeRegistry {
-        signatures: false,
+        signatures: None,
         proxy_key: v8::Global::new(scope, proxy_key),
         families: Vec::new(),
         shells: OnceCell::new(),
@@ -770,7 +785,7 @@ pub fn web_api_object_with_prototype<'s>(
 
 impl TypeRegistry {
     fn signature_catalog(&self) -> Option<&'static StaticInterfaceCatalog> {
-        self.types.catalog.filter(|_| self.signatures)
+        self.types.catalog.filter(|_| self.signatures.is_some())
     }
 
     // New descendants or constructors can prevent further signatures, but

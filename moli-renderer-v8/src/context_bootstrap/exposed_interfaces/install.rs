@@ -91,7 +91,6 @@ pub(in crate::context_bootstrap) fn install_worker_exposed_interfaces<'s>(
     IntrinsicInterfaceRegistry::initialize_for_current_context(scope, registry.len(), realm_kind)?;
     // Factories can run before eager capture, or without it in an embedder.
     // Enable signatures only once they allocate from the registered templates.
-    // Window also accepts native proxies and keeps full receiver resolution.
     install_web_api_intrinsic_resolver(scope, super::materialize::resolve_worker_instance);
     moli_webapi_declare::enable_web_api_signatures(scope);
     let event = crate::web_api_interfaces::Event::DESCRIPTOR;
@@ -459,11 +458,20 @@ pub(in crate::context_bootstrap) fn install_interface_template_metadata<'s>(
     interface: moli_webapi_declare::WebApiInterfaceDescriptor,
 ) -> Result<()> {
     moli_webapi_declare::register_web_api_constructor(scope, interface, template)?;
+    install_interface_template_tag(scope, template, interface);
+    Ok(())
+}
+
+pub(in crate::context_bootstrap) fn install_interface_template_tag<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    template: v8::Local<'s, v8::FunctionTemplate>,
+    interface: moli_webapi_declare::WebApiInterfaceDescriptor,
+) {
     let name = interface.name();
     if name == "WebSocket" {
         // WebSocket exposes a legacy dynamic @@toStringTag accessor which
         // distinguishes the prototype object from ordinary instances.
-        return Ok(());
+        return;
     }
     let prototype = template.prototype_template(scope);
     prototype.set_with_attr(
@@ -471,7 +479,6 @@ pub(in crate::context_bootstrap) fn install_interface_template_metadata<'s>(
         v8str(scope, name).into(),
         v8::PropertyAttribute::DONT_ENUM | v8::PropertyAttribute::READ_ONLY,
     );
-    Ok(())
 }
 
 #[cfg(test)]
