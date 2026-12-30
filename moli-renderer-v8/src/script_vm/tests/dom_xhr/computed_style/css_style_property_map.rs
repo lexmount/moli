@@ -754,3 +754,28 @@ fn css_style_property_maps_preserve_angle_operands_until_computation() {
         "true"
     );
 }
+
+#[test]
+fn column_count_map_tracks_transitions_between_keywords_and_numbers() {
+    let mut vm = new_parsed_test_vm(
+        "https://column-count-map-tracks.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const node = document.createElement('div');
+          const map = node.attributeStyleMap;
+          node.style.columnCount = 'auto';
+          const initial = map.get('column-count');
+          node.style.columnCount = '4';
+          const number = map.get('column-count');
+          node.style.columnCount = 'auto';
+          return [initial.value, number.value, number.unit, map.get('column-count').value];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["auto",4,"number","auto"]"#);
+}
