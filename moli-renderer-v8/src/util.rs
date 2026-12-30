@@ -74,6 +74,11 @@ impl ContextHostPointerSlot {
         }
     }
 
+    fn active_host(&self) -> Option<*mut PageScriptHost> {
+        (self.host_lifecycle.get() == ContextHostLifecycle::Active && !self.detached_document.get())
+            .then_some(self.host_ptr.as_ptr())
+    }
+
     fn live_host(&self) -> Option<*mut PageScriptHost> {
         (!self.disconnected()).then_some(self.host_ptr.as_ptr())
     }
@@ -596,6 +601,32 @@ pub(super) fn context_host_ptr_from_context_slot(
     context.get_slot::<ContextHostPointerSlot>()?.live_host()
 }
 
+/// Keep weak lookup hints only for the latest Window. A navigation,
+/// isolated world or child frame can always use the original slots.
+pub(super) fn remember_window_slots(scope: &mut v8::PinScope<'_, '_>) {
+    let context = scope.get_current_context();
+    moli_v8_util::js::remember_termination_check(scope, context);
+    moli_v8_util::context_slots::WeakSlot::<ContextHostPointerSlot>::remember(scope, context);
+}
+
+#[inline]
+pub(super) fn live_context_host(
+    scope: &v8::PinScope<'_, '_>,
+    context: v8::Local<'_, v8::Context>,
+) -> Option<*mut PageScriptHost> {
+    moli_v8_util::context_slots::WeakSlot::<ContextHostPointerSlot>::get(scope, context)?
+        .live_host()
+}
+
+#[inline]
+pub(super) fn active_document_host(
+    scope: &v8::PinScope<'_, '_>,
+    context: v8::Local<'_, v8::Context>,
+) -> Option<*mut PageScriptHost> {
+    moli_v8_util::context_slots::WeakSlot::<ContextHostPointerSlot>::get(scope, context)?
+        .active_host()
+}
+
 /// The fast path for a live Document requires both an attached realm
 /// and an active host. Check both flags on the same slot read. A retained
 /// detached Document still uses the ordinary context routing path.
@@ -603,9 +634,7 @@ pub(super) fn context_host_ptr_from_context_slot(
 pub(super) fn active_document_host_from_context_slot(
     context: v8::Local<'_, v8::Context>,
 ) -> Option<*mut PageScriptHost> {
-    let slot = context.get_slot::<ContextHostPointerSlot>()?;
-    (slot.host_lifecycle.get() == ContextHostLifecycle::Active && !slot.detached_document.get())
-        .then_some(slot.host_ptr.as_ptr())
+    context.get_slot::<ContextHostPointerSlot>()?.active_host()
 }
 
 pub(crate) fn retain_context_host_for_document_realm(

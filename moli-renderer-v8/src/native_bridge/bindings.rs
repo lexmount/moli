@@ -93,7 +93,9 @@ impl std::ops::DerefMut for NativeBridgeBindings {
 // Node templates install native callbacks only. Pages in one isolate can
 // share them, while prototypes and instances stay in their own contexts.
 struct NodeWrapperTemplates {
-    entries: HashMap<&'static str, NodeWrapperTemplate>,
+    by_name: HashMap<&'static str, usize>,
+    entries: Box<[NodeWrapperTemplate]>,
+    last_inline: Cell<Option<usize>>,
 }
 
 impl NodeWrapperTemplates {
@@ -101,23 +103,51 @@ impl NodeWrapperTemplates {
         if let Some(templates) = scope.get_slot::<Rc<Self>>() {
             return templates.clone();
         }
-        let entries = node_bridge_descriptors()
+        let entries: Box<[_]> = node_bridge_descriptors()
             .iter()
             .enumerate()
-            .map(|(index, descriptor)| {
-                (
-                    descriptor.interface.name(),
-                    NodeWrapperTemplate {
-                        index,
-                        descriptor,
-                        factory: OnceCell::new(),
-                    },
-                )
+            .map(|(index, descriptor)| NodeWrapperTemplate {
+                index,
+                descriptor,
+                factory: OnceCell::new(),
             })
             .collect();
-        let templates = Rc::new(Self { entries });
+        let by_name = entries
+            .iter()
+            .map(|entry| (entry.descriptor.interface.name(), entry.index))
+            .collect();
+        let templates = Rc::new(Self {
+            by_name,
+            entries,
+            last_inline: Cell::new(None),
+        });
         scope.set_slot(templates.clone());
         templates
+    }
+
+    fn get(&self, name: &str) -> Option<&NodeWrapperTemplate> {
+        Some(&self.entries[*self.by_name.get(name)?])
+    }
+
+    /// Adjacent nodes often share a Web IDL interface. Only remember a
+    /// successful template choice. Never reuse a realm or an instance.
+    #[inline]
+    fn inline(&self, name: &str) -> Option<&NodeWrapperTemplate> {
+        use crate::context_bootstrap::bridge_descriptor::InstanceCleanup;
+        if let Some(index) = self.last_inline.get() {
+            let entry = &self.entries[index];
+            if entry.descriptor.interface.name() == name {
+                return Some(entry);
+            }
+        }
+        let entry = self.get(name)?;
+        if entry.has_interceptors()
+            || !matches!(entry.descriptor.instance_cleanup, InstanceCleanup::None)
+        {
+            return None;
+        }
+        self.last_inline.set(Some(entry.index));
+        Some(entry)
     }
 }
 
@@ -140,7 +170,7 @@ pub(crate) fn prepare_node_instance_template<'s>(
     name: &str,
 ) {
     let templates = NodeWrapperTemplates::for_isolate(scope);
-    if let Some(slot) = templates.entries.get(name) {
+    if let Some(slot) = templates.get(name) {
         let template = constructor.instance_template(scope);
         assert!(template.set_internal_field_count(2));
         install_node_wrapper_template(scope, template, slot.descriptor);
@@ -218,11 +248,7 @@ pub(super) fn new_detached_node_object<'s>(
     interface: &'static str,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let templates = NodeWrapperTemplates::for_isolate(scope);
-    templates
-        .entries
-        .get(interface)?
-        .instantiate(scope, None)
-        .ok()
+    templates.get(interface)?.instantiate(scope, None).ok()
 }
 
 // The owning host is already installed in every live V8 context. Only
@@ -371,7 +397,6 @@ impl NativeBridgeTemplates {
         host: &PageScriptHost,
         node: crate::dom::native::NodeRef<'_>,
     ) -> Option<&NodeWrapperTemplate> {
-        use crate::context_bootstrap::bridge_descriptor::InstanceCleanup;
         use crate::dom::native::NodeData;
         let prototype = match node.data() {
             NodeData::Document(_) => return None,
@@ -383,10 +408,7 @@ impl NativeBridgeTemplates {
             }
             _ => node_prototype_name(host, node.value()),
         };
-        let template = self.node_wrapper_templates.entries.get(prototype)?;
-        (!template.has_interceptors()
-            && matches!(template.descriptor.instance_cleanup, InstanceCleanup::None))
-        .then_some(template)
+        self.node_wrapper_templates.inline(prototype)
     }
 
     pub(crate) fn build_peer_in_scope(&self, scope: &mut v8::PinScope<'_, '_>) -> Self {
@@ -470,7 +492,6 @@ impl NativeBridgeTemplates {
             WrapperKind::Node => {
                 let template = self
                     .node_wrapper_templates
-                    .entries
                     .get(prototype_name)
                     .unwrap_or_else(|| {
                         panic!("missing native wrapper template for `{prototype_name}`")
@@ -681,9 +702,21 @@ mod tests {
         assert!(
             templates
                 .entries
-                .values()
+                .iter()
                 .all(|slot| slot.factory.get().is_none())
         );
+        for name in ["HTMLElement", "HTMLElement", "Text", "HTMLElement"] {
+            let template = templates.inline(name).unwrap();
+            assert!(std::ptr::eq(template, templates.get(name).unwrap()));
+            for excluded in [
+                "HTMLFormElement",
+                "HTMLSelectElement",
+                "HTMLDocument",
+                "Unknown",
+            ] {
+                assert!(templates.inline(excluded).is_none());
+            }
+        }
         for _ in 0..2 {
             let context = v8::Context::new(scope, Default::default());
             let scope = &mut v8::ContextScope::new(scope, context);
@@ -691,7 +724,7 @@ mod tests {
             assert!(Rc::ptr_eq(&templates, &peer));
             let (owner, _) =
                 IntrinsicInterface::constructor_template(scope, "HTMLFormElement").unwrap();
-            let factory = peer.entries["HTMLFormElement"].factory(scope);
+            let factory = peer.get("HTMLFormElement").unwrap().factory(scope);
             let raw = v8::Local::new(scope, factory.objects.template())
                 .new_instance(scope)
                 .unwrap();
@@ -706,7 +739,7 @@ mod tests {
         assert_eq!(
             templates
                 .entries
-                .values()
+                .iter()
                 .filter(|slot| slot.factory.get().is_some())
                 .count(),
             1

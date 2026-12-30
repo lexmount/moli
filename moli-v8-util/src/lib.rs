@@ -29,6 +29,39 @@ pub use symbols::*;
 
 /// Tagged V8 Context embedder-data slots reserved by Moli.
 pub mod context_slots {
+    use std::rc::{Rc, Weak};
+
+    /// Shortcut for an immutable slot on a frequently entered context.
+    /// Neither the realm nor the slot is rooted by the isolate. The context
+    /// must not rebind T while the old value is still reachable.
+    pub struct WeakSlot<T> {
+        context: v8::Weak<v8::Context>,
+        slot: Weak<T>,
+    }
+
+    impl<T: 'static> WeakSlot<T> {
+        pub fn remember(isolate: &mut v8::Isolate, context: v8::Local<'_, v8::Context>) {
+            if let Some(slot) = context.get_slot::<T>() {
+                let context = v8::Weak::new(isolate, context);
+                isolate.set_slot(Self {
+                    context,
+                    slot: Rc::downgrade(&slot),
+                });
+            }
+        }
+
+        #[inline]
+        pub fn get(isolate: &v8::Isolate, context: v8::Local<'_, v8::Context>) -> Option<Rc<T>> {
+            if let Some(cached) = isolate.get_slot::<Self>()
+                && cached.context == context
+                && let Some(slot) = cached.slot.upgrade()
+            {
+                return Some(slot);
+            }
+            context.get_slot::<T>()
+        }
+    }
+
     pub const INTRINSIC_OBJECTS: i32 = 0;
     pub const MEMORY_INFO_PROTOTYPE: i32 = 1;
     pub const PRIMARY_CHILDREN_TEMPLATE: i32 = 2;

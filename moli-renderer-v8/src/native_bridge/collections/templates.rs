@@ -113,6 +113,7 @@ pub(super) fn link_primary_child_template(scope: &mut v8::PinScope<'_, '_>, kind
         .unwrap_or_else(|| {
             let realm = Rc::new(RealmChildTemplates::default());
             context.set_slot(realm.clone());
+            moli_v8_util::context_slots::WeakSlot::<RealmChildTemplates>::remember(scope, context);
             realm
         });
     let templates = scope
@@ -186,7 +187,9 @@ pub(in crate::native_bridge) unsafe fn new_primary_child_holder<'s>(
     kind: LiveCollectionQueryKind,
 ) -> (v8::Local<'s, v8::Object>, bool) {
     debug_assert_eq!(context, scope.get_current_context());
-    if let Some(realm) = context.get_slot::<RealmChildTemplates>() {
+    if let Some(realm) =
+        moli_v8_util::context_slots::WeakSlot::<RealmChildTemplates>::get(scope, context)
+    {
         let ready = match kind {
             LiveCollectionQueryKind::Children => realm.children.get(),
             LiveCollectionQueryKind::ChildNodes => realm.child_nodes.get(),

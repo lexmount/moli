@@ -102,7 +102,12 @@ impl JsFailure<Local<'_, Value>> {
 
 type IsolateStopCallback = fn(&PinScope<'_, '_>) -> bool;
 type ContextStopCallback = dyn Fn(&PinScope<'_, '_>, Local<'_, Context>) -> bool;
-struct ContextTerminationCheck(Box<ContextStopCallback>);
+struct ContextTerminationCheck(Rc<ContextStopCallback>);
+
+/// Cache a weak lookup hint only. Each call still resolves the active realm.
+pub fn remember_termination_check(isolate: &mut v8::Isolate, context: Local<'_, Context>) {
+    crate::context_slots::WeakSlot::<ContextTerminationCheck>::remember(isolate, context);
+}
 
 /// The embedder knows the current owner's state even if a nested handler
 /// cleared V8's exception. Never carry a stop over to another Realm.
@@ -123,7 +128,7 @@ pub fn install_termination_check_with_context(
     context: Local<'_, Context>,
     check: impl Fn(&PinScope<'_, '_>, Local<'_, Context>) -> bool + 'static,
 ) {
-    context.set_slot(Rc::new(ContextTerminationCheck(Box::new(check))));
+    context.set_slot(Rc::new(ContextTerminationCheck(Rc::new(check))));
 }
 
 /// A task budget belongs to the entered isolate. A nested callback can
@@ -209,9 +214,11 @@ fn owner_stopping(scope: &PinScope<'_, '_>, state: Option<&EntryState>) -> bool 
         return true;
     }
     let context = scope.get_current_context();
-    context
-        .get_slot::<ContextTerminationCheck>()
-        .is_some_and(|check| (check.0)(scope, context))
+    // Release the slot before calling its predicate. A replacement must
+    // invalidate the weak hint before a nested native entry can see it.
+    crate::context_slots::WeakSlot::<ContextTerminationCheck>::get(scope, context)
+        .map(|slot| Rc::clone(&slot.0))
+        .is_some_and(|check| check(scope, context))
 }
 
 #[inline]
@@ -894,6 +901,42 @@ mod tests {
                 assert!(!is_stopping(scope));
             },
         );
+        assert!(!is_stopping(scope));
+    }
+
+    #[test]
+    fn remembered_check_follows_realm_state_and_replacement() {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let first = Context::new(scope, Default::default());
+        let second = Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, first);
+        let stopped = Rc::new(Cell::new(false));
+        let signal = stopped.clone();
+        install_termination_check(first, move |_| signal.get());
+        remember_termination_check(scope, first);
+        assert!(!is_stopping(scope));
+        stopped.set(true);
+        assert!(is_stopping(scope));
+        {
+            let scope = &mut v8::ContextScope::new(scope, second);
+            assert!(!is_stopping(scope));
+            install_termination_check(second, |_| true);
+            assert!(is_stopping(scope));
+        }
+        stopped.set(false);
+        assert!(!is_stopping(scope));
+        let entered = Cell::new(false);
+        install_termination_check(first, move |scope| {
+            assert!(!entered.replace(true), "nested entry used a stale check");
+            install_termination_check(scope.get_current_context(), |_| true);
+            is_stopping(scope)
+        });
+        remember_termination_check(scope, first);
+        assert!(is_stopping(scope));
+        install_termination_check(first, |_| false);
         assert!(!is_stopping(scope));
     }
 }

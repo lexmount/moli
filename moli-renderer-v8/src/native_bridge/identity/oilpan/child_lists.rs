@@ -220,7 +220,7 @@ impl PageScriptHost {
             return Err(descriptor);
         };
         let context = scope.get_current_context();
-        if crate::util::active_document_host_from_context_slot(context)
+        if crate::util::active_document_host(scope, context)
             .is_none_or(|host| !std::ptr::eq(host, self))
         {
             return Err(descriptor);
@@ -413,7 +413,7 @@ impl PageScriptHost {
         index: usize,
     ) -> Option<(*mut Self, RelatedNode<'s>)> {
         let context = scope.get_current_context();
-        let runtime = crate::util::active_document_host_from_context_slot(context)?;
+        let runtime = crate::util::active_document_host(scope, context)?;
         // SAFETY: The caller entered the collection's creation context.
         // The host is live and the wrapper traces this exact view.
         let host = unsafe { &*runtime };
@@ -460,7 +460,7 @@ impl PageScriptHost {
         if holder.get_creation_context(scope)? != context {
             return None;
         }
-        let runtime = crate::util::active_document_host_from_context_slot(context)?;
+        let runtime = crate::util::active_document_host(scope, context)?;
         // SAFETY: The active context owns this host for the entire native
         // comparison. The holder's private binding traces the list and root.
         let host = unsafe { &*runtime };
@@ -521,10 +521,7 @@ impl PageScriptHost {
             return None;
         }
         let identity = &host.bridge.identity;
-        let cache = context.get_slot::<RefCell<BridgeContextWrapperCache>>()?;
-        if !Rc::ptr_eq(&cache, &identity.default_world_wrapper_cache) {
-            return None;
-        }
+        let cache = host.primary_wrapper_cache(context);
         // A descriptor in another binding requires an existing number.
         // An unnumbered owner can only have the inline views checked above.
         if let Some(root) = node.id.get() {
@@ -541,7 +538,7 @@ impl PageScriptHost {
         // SAFETY: The canonical target Local traces this exact HeapNode.
         // No operation above can call script or replace its graph.
         let (wrapper, linked) =
-            unsafe { graph.bind_primary_child(scope, context, owner, kind, &cache) };
+            unsafe { graph.bind_primary_child(scope, context, owner, kind, cache) };
         if !linked {
             crate::native_bridge::collections::finish_primary_child_list(
                 scope,

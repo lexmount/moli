@@ -434,7 +434,7 @@ impl PageScriptHost {
         ) -> R,
     ) -> Option<R> {
         let context = scope.get_current_context();
-        let runtime = crate::util::active_document_host_from_context_slot(context)?;
+        let runtime = crate::util::active_document_host(scope, context)?;
         // SAFETY: The current active context keeps this host alive. There
         // is no script entry or mutation during marker and member checks.
         let host = unsafe { &*runtime };
@@ -601,7 +601,7 @@ impl PageScriptHost {
         };
         if let (Some(node), Some(key)) = (&member, source) {
             let context = scope.get_current_context();
-            if let Some(runtime) = crate::util::active_document_host_from_context_slot(context) {
+            if let Some(runtime) = crate::util::active_document_host(scope, context) {
                 // SAFETY: The context owns this live host. A graph key is
                 // unique to one installation, including across navigation.
                 let host = unsafe { &*runtime };

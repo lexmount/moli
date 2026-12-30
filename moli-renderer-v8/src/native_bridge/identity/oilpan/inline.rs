@@ -404,13 +404,8 @@ impl<'s> PrimaryMembers<'_, 's, '_> {
         let marker = if let Some(key) = self.marker {
             key
         } else {
-            let cache = self
-                .context
-                .get_slot::<RefCell<BridgeContextWrapperCache>>()?;
-            if !Rc::ptr_eq(&cache, &identity.default_world_wrapper_cache) {
-                return None;
-            }
-            let key = self.graph.inline_marker(scope, &cache);
+            let cache = self.host.primary_wrapper_cache(self.context);
+            let key = self.graph.inline_marker(scope, cache);
             self.marker = Some(key);
             key
         };
@@ -504,6 +499,24 @@ impl PageScriptHost {
 }
 
 impl PageScriptHost {
+    /// Only after checking this host's page default Context. Bootstrap
+    /// installs this cache before publishing that Context, and the realm
+    /// cannot change worlds. No script entry is allowed between the two.
+    #[inline]
+    pub(super) fn primary_wrapper_cache(
+        &self,
+        context: v8::Local<'_, v8::Context>,
+    ) -> &RefCell<BridgeContextWrapperCache> {
+        let cache = &self.bridge.identity.default_world_wrapper_cache;
+        debug_assert!(self.is_page_default_context(context));
+        debug_assert!(
+            context
+                .get_slot::<RefCell<BridgeContextWrapperCache>>()
+                .is_some_and(|slot| Rc::ptr_eq(&slot, cache))
+        );
+        cache
+    }
+
     /// Open a synchronous view of the branded arguments after Web IDL
     /// conversion. A forwarded facade, proxy or different graph goes through
     /// the full argument and adoption machinery. Only pinned identities
@@ -571,9 +584,9 @@ impl PageScriptHost {
         }
         let context = target.get_creation_context(scope)?;
         let runtime = if active_only {
-            crate::util::active_document_host_from_context_slot(context)?
+            crate::util::active_document_host(scope, context)?
         } else {
-            crate::util::context_host_ptr_from_context_slot(context)?
+            crate::util::live_context_host(scope, context)?
         };
         // SAFETY: the context slot verifies that the host is still live.
         let graph = unsafe { &*runtime }.bridge.identity.oilpan.as_ref()?;
