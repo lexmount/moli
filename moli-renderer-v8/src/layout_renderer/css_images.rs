@@ -90,13 +90,16 @@ fn computed_css_images(runtime: &PageScriptHost, document: DomHandle) -> Compute
                 }
             };
             note_images(&primary);
-            if hides_contents(&primary) || replaces_contents(host, element) {
+            if hides_contents(&primary) {
                 continue;
             }
             for pseudo in [before, after].into_iter().flatten() {
                 if is_rendered_pseudo(&pseudo) {
                     note_images(&pseudo);
                 }
+            }
+            if replaces_contents(host, element) {
+                continue;
             }
 
             let details_content = host
@@ -139,7 +142,8 @@ fn computed_css_images(runtime: &PageScriptHost, document: DomHandle) -> Compute
 }
 
 /// Whether Chromium shows something else than the children. It renders those of
-/// an `<object>` too late to hold `load` back.
+/// an `<object>` too late to hold `load` back. It still loads the images of
+/// `::before` and `::after`.
 fn replaces_contents(host: &DomHost, element: DomHandle) -> bool {
     ["audio", "meter", "object", "progress", "video"]
         .iter()

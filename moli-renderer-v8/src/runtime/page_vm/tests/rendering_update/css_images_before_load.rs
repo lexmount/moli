@@ -93,6 +93,14 @@ fn images_of_rendered_elements_are_requested_before_load_and_hold_it() {
                 "<p></p>",
                 vec!["/a.png"],
             ),
+            // Chromium loads these too, although the elements show no children.
+            (
+                "img::before { content: ''; background: url(/a.png) }
+                 video::before { content: ''; background: url(/b.png) }
+                 meter::before { content: ''; background: url(/c.png) }",
+                "<img><video></video><meter></meter>",
+                vec!["/a.png", "/b.png", "/c.png"],
+            ),
             (
                 "",
                 "<p style='background: url(/a.png)'></p><p style='background: url(/a.png)'></p>",

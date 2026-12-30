@@ -68,9 +68,7 @@ async fn load_waits_for_a_background_image_inside_an_iframe() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn load_waits_for_a_background_image_that_a_microtask_shows() {
-    let silent_server = SilentServer::start().await;
-
-    for link in ["", &silent_server.stylesheet_link()] {
+    for link in ["", &slow_stylesheet_link().await] {
         for content in with_and_without_iframe(image_box_at_domcontentloaded(link, "none", "block"))
         {
             assert_load_waits_for_held_image(&format!("<!doctype html>{LOAD_PROBE}{content}"))
@@ -81,8 +79,7 @@ async fn load_waits_for_a_background_image_that_a_microtask_shows() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn load_waits_for_a_background_image_shown_after_the_pending_stylesheet_is_gone() {
-    let silent_server = SilentServer::start().await;
-    let link = silent_server.stylesheet_link();
+    let link = slow_stylesheet_link().await;
 
     for content in with_and_without_iframe(image_box_after_domcontentloaded(&link, "none", "block"))
     {
@@ -106,8 +103,7 @@ async fn load_waits_for_the_background_image_that_fits_the_size_of_an_iframe() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn load_waits_for_a_background_image_after_the_pending_stylesheets_are_gone() {
-    let silent_server = SilentServer::start().await;
-    let origin = &silent_server.origin;
+    let origin = spawn_slow_stylesheet_server().await;
 
     for action in [
         "one.remove(); two.remove()",
@@ -341,9 +337,10 @@ async fn load_waits_for_a_background_image_in_a_written_iframe() {
 async fn load_does_not_wait_for_background_images_that_are_not_rendered() {
     let runtime = realtime_runtime();
     let loader = image_loader();
-    let silent_server = SilentServer::start().await;
-    let origin = &silent_server.origin;
-    let link = silent_server.stylesheet_link();
+    // Accepts connections in its backlog and never answers them.
+    let silent_server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", silent_server.local_addr().unwrap());
+    let link = slow_stylesheet_link().await;
     let hidden_by_script = [
         image_box_at_domcontentloaded("", "block", "none"),
         image_box_at_domcontentloaded(&link, "block", "none"),
@@ -488,26 +485,33 @@ async fn spawn_gated_image(
     .await
 }
 
-struct SilentServer {
-    // Accepts connections in its backlog and never answers them.
-    _listener: TcpListener,
-    origin: String,
+/// Answers each request with an empty stylesheet, but only after 300 ms.
+async fn spawn_slow_stylesheet_server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let _ = stream.read(&mut [0; 4096]).await;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                // The page can have dropped the request by now.
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/css\r\n\
+                          Content-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+            });
+        }
+    });
+
+    origin
 }
 
-impl SilentServer {
-    async fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
+async fn slow_stylesheet_link() -> String {
+    let origin = spawn_slow_stylesheet_server().await;
 
-        Self {
-            _listener: listener,
-            origin,
-        }
-    }
-
-    fn stylesheet_link(&self) -> String {
-        format!("<link rel=stylesheet href='{}/late.css'>", self.origin)
-    }
+    format!("<link rel=stylesheet href='{origin}/late.css'>")
 }
 
 async fn unreachable_origin() -> String {

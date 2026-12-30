@@ -388,8 +388,8 @@ impl DocumentRuntime {
     }
 
     /// Chromium holds back the rendering until the stylesheets before the body
-    /// and all their imports are there. The parser waits for one in the body, so
-    /// none of those is pending any more when parsing has ended.
+    /// and all their imports are there. The parser waits for a `<link>` in the
+    /// body, so none of those is pending any more when parsing has ended.
     pub(crate) fn has_pending_render_blocking_stylesheet(&self, document: DomHandle) -> bool {
         let has_pending_operation = self
             .pending_stylesheet_operations_for_document(document)
