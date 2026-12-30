@@ -341,16 +341,19 @@ fn send_synchronous_network_xhr(
             RendererPageContextCancelReason::PageClosed => "page was closed",
             RendererPageContextCancelReason::ContextDropped => "context was dropped",
         };
-        host.record_subresource_network(SubresourceNetworkRecord::failure(
-            prepared.frame_id,
-            prepared.document_url,
-            request_url,
-            request_method,
-            request_headers,
-            request_body,
-            SubresourceResourceType::Xhr,
-            format!("Synchronous XMLHttpRequest aborted because {reason_text}"),
-        ));
+        host.record_subresource_network(
+            SubresourceNetworkRecord::failure(
+                prepared.frame_id,
+                prepared.document_url,
+                request_url,
+                request_method,
+                request_headers,
+                request_body,
+                SubresourceResourceType::Xhr,
+                format!("Synchronous XMLHttpRequest aborted because {reason_text}"),
+            )
+            .with_request_body_bytes(prepared.send_body),
+        );
         apply_xhr_abort(scope, xhr);
         return;
     }
@@ -417,7 +420,8 @@ fn send_synchronous_network_xhr(
                     "Synchronous XMLHttpRequest timed out after {} ms",
                     xhr_timeout.unwrap().as_millis()
                 ),
-            );
+            )
+            .with_request_body_bytes(prepared.send_body);
             if let Some(handle) = native_handle {
                 record = record.with_request_handle(handle);
             }
@@ -444,7 +448,8 @@ fn send_synchronous_network_xhr(
                 request_body,
                 SubresourceResourceType::Xhr,
                 format!("Synchronous XMLHttpRequest aborted because {reason_text}"),
-            );
+            )
+            .with_request_body_bytes(prepared.send_body);
             if let Some(handle) = native_handle {
                 record = record.with_request_handle(handle);
             }
@@ -525,16 +530,19 @@ fn record_xhr_failure(
     error_text: String,
 ) {
     let request_url = (!async_request).then(|| prepared.resolved_url.to_string());
-    host.record_subresource_network(SubresourceNetworkRecord::failure(
-        prepared.frame_id,
-        prepared.document_url,
-        prepared.resolved_url,
-        prepared.method,
-        prepared.request_headers,
-        request_body_text(&prepared.send_body),
-        SubresourceResourceType::Xhr,
-        error_text,
-    ));
+    host.record_subresource_network(
+        SubresourceNetworkRecord::failure(
+            prepared.frame_id,
+            prepared.document_url,
+            prepared.resolved_url,
+            prepared.method,
+            prepared.request_headers,
+            request_body_text(&prepared.send_body),
+            SubresourceResourceType::Xhr,
+            error_text,
+        )
+        .with_request_body_bytes(prepared.send_body),
+    );
     if let Some(request_url) = request_url {
         throw_synchronous_xhr_failure(scope, xhr, &request_url, "NetworkError");
     } else {

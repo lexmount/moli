@@ -885,6 +885,11 @@ pub(super) fn emit_service_worker_fetch_diagnostic_events(
         let document_url =
             Url::parse(&diagnostic.document_url).unwrap_or_else(|_| request_url.clone());
 
+        let request_text = diagnostic
+            .request_body
+            .as_deref()
+            .map(String::from_utf8_lossy);
+
         let request_event_index = out.len();
         network::emit_request_will_be_sent(
             out,
@@ -896,13 +901,10 @@ pub(super) fn emit_service_worker_fetch_diagnostic_events(
             &document_url,
             &request_url,
             &diagnostic.method,
-            diagnostic
-                .request_body
-                .as_ref()
-                .map(|body| NetworkRequestBody {
-                    text: String::from_utf8_lossy(body).into_owned(),
-                    bytes: Some(body.clone()),
-                }),
+            NetworkRequestBody::from_parts(
+                request_text.as_deref(),
+                diagnostic.request_body.as_ref(),
+            ),
             &diagnostic.request_headers,
             resource_type,
             None,

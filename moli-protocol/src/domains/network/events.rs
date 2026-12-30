@@ -1188,23 +1188,13 @@ fn fetch_request_payload(network_event: &NetworkRequestEvent) -> Value {
     request
 }
 
-/// The protocol connection closes when more than 64 MiB wait to be written. In
-/// JSON, a byte takes at most 6 in `postData` and 4/3 in the entries, so the
-/// Network and the Fetch event of an upload up to this size fit together.
-/// Larger uploads are only sent as text.
-const MAX_POST_DATA_ENTRY_BYTES: usize = 4 * 1024 * 1024;
-
 fn insert_post_data_entries(request: &mut Value, body: &NetworkRequestBody) {
-    let Some(bytes) = body
-        .bytes
-        .as_ref()
-        .filter(|bytes| bytes.len() <= MAX_POST_DATA_ENTRY_BYTES)
-    else {
+    let Some(bytes) = &body.bytes else {
         return;
     };
 
-    // The text of a form with files omits their contents. Entries made from
-    // the upload would show them.
+    // The text of a submitted form leaves out the contents of its files. Entries
+    // made from the upload would show them.
     if String::from_utf8_lossy(bytes) != body.text {
         return;
     }
@@ -1599,8 +1589,8 @@ mod tests {
 
     use crate::automation::{
         AutomationEvent, DevToolsFrameId, DevToolsLoaderId, DevToolsNetworkInterceptId,
-        DevToolsNetworkResourceType, DevToolsRequestId, DevToolsTargetId, NetworkRequestBody,
-        NetworkRequestEvent,
+        DevToolsNetworkResourceType, DevToolsRequestId, DevToolsTargetId,
+        MAX_POST_DATA_ENTRY_BYTES, NetworkRequestBody, NetworkRequestEvent,
     };
     use crate::domains::network::TargetSubresourceFetchPauseNetworkOutput;
 
@@ -1637,8 +1627,8 @@ mod tests {
     #[test]
     fn large_uploads_are_sent_without_post_data_entries() {
         for (length, has_entries) in [
-            (super::MAX_POST_DATA_ENTRY_BYTES, true),
-            (super::MAX_POST_DATA_ENTRY_BYTES + 1, false),
+            (MAX_POST_DATA_ENTRY_BYTES, true),
+            (MAX_POST_DATA_ENTRY_BYTES + 1, false),
         ] {
             let bytes = bytes::Bytes::from(vec![b'0'; length]);
             let text = std::str::from_utf8(&bytes).unwrap();
@@ -1647,6 +1637,7 @@ mod tests {
 
             super::insert_post_data_entries(&mut request, &body);
 
+            assert_eq!(body.bytes.is_some(), has_entries);
             assert_eq!(request.get("postDataEntries").is_some(), has_entries);
             assert_eq!(request["postData"].as_str().map(str::len), Some(length));
         }

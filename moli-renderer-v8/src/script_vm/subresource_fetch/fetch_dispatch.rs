@@ -1005,6 +1005,7 @@ impl ScriptVm {
                         pending.info.resource_type,
                         network_error_text.to_owned(),
                     )
+                    .with_request_body_bytes(pending.info.request_body_bytes.clone())
                     .with_request_initiator_type(request_initiator_type));
                     if let Some(handle) = pending.info.network_request_handle {
                         network_record = network_record.with_request_handle(handle);

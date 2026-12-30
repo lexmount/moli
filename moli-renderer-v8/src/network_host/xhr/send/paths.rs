@@ -186,6 +186,7 @@ pub(super) fn record_xhr_response_success(
             crate::protocol_types::SubresourceResponseBody::from_fetch_response(response),
             response.cookie_set_reports.clone(),
         )
+        .with_request_body_bytes(prepared.send_body.clone())
         .with_from_cache(response.from_cache)
         .with_network_metadata(response.network_metadata.clone()),
     );

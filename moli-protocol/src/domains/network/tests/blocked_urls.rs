@@ -286,7 +286,11 @@ async fn set_blocked_urls_runtime_fetch_emits_loading_failed() {
         "params": {
             "expression": r#"(() => {
   globalThis.__lm_blocked_fetch_result = "pending";
-  fetch('http://example.test/blocked/api')
+  fetch('http://example.test/blocked/api', {
+    method: 'POST',
+    mode: 'no-cors',
+    body: new Uint8Array([0, 255, 195, 40, 128, 65]),
+  })
     .then(response => response.text())
     .then(text => { globalThis.__lm_blocked_fetch_result = text; })
     .catch(error => { globalThis.__lm_blocked_fetch_result = String(error); });
@@ -312,6 +316,18 @@ async fn set_blocked_urls_runtime_fetch_emits_loading_failed() {
     assert_eq!(failed["sessionId"], "SID-1");
     assert_eq!(failed["params"]["type"], "Fetch");
     assert_eq!(failed["params"]["errorText"], "net::ERR_BLOCKED_BY_CLIENT");
+    let request = ctx
+        .sent
+        .iter()
+        .find(|message| {
+            message["method"] == "Network.requestWillBeSent"
+                && message["params"]["requestId"] == failed["params"]["requestId"]
+        })
+        .expect("network requestWillBeSent event");
+    assert_eq!(
+        request["params"]["request"]["postDataEntries"],
+        json!([{ "bytes": "AP/DKIBB" }])
+    );
 
     ctx.process_async(json!({
         "id": 2810,
