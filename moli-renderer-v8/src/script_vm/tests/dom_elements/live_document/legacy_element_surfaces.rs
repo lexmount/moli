@@ -562,6 +562,64 @@ fn interest_invoker_links_resolve_ids_and_keep_explicit_element_references() {
 }
 
 #[test]
+fn interest_invokers_require_a_button_or_a_current_hyperlink() {
+    let mut vm = new_parsed_test_vm(
+        "https://interest-invokers.test/",
+        "<!doctype html><body><div id=tip></div>",
+    );
+    vm.eval(
+        r##"
+(() => {
+  const tip = document.getElementById("tip");
+  const events = [];
+  for (const type of ["interest", "loseinterest"])
+    tip.addEventListener(type, event => events.push([type, event.source]));
+
+  function focus(source, expected) {
+    source.tabIndex = 0;
+    source.setAttribute("interestfor", "tip");
+    document.body.append(source);
+    source.focus({focusVisible: true});
+    if (document.activeElement !== source) throw Error("focus failed on " + source.outerHTML);
+    source.blur();
+    if (events.length !== (expected ? 2 : 0) || events.some(([, node]) => node !== source) ||
+        (expected && events.map(([type]) => type).join() !== "interest,loseinterest"))
+      throw Error("unexpected interest events for " + source.outerHTML);
+    events.length = 0;
+  }
+
+  focus(document.createElement("input"), false);
+  focus(document.createElement("div"), false);
+  focus(document.createElement("button"), true);
+  const html = document.createElement("a");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "a");
+  for (const link of [html, svg]) {
+    focus(link, false);
+    if (link.interestForElement !== tip) throw Error("missing reflected target");
+    link.setAttribute("href", "");
+    focus(link, true);
+    link.removeAttribute("href");
+    focus(link, false);
+  }
+  svg.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", "#tip");
+  focus(svg, true);
+
+  const fieldset = document.body.appendChild(document.createElement("fieldset"));
+  fieldset.innerHTML = '<button interestfor="tip">Item</button>';
+  const button = fieldset.firstChild;
+  for (const control of [button, fieldset]) {
+    control.disabled = true;
+    button.dispatchEvent(new MouseEvent("mouseover"));
+    if (events.length) throw Error("disabled button expressed interest");
+    control.disabled = false;
+  }
+})()
+"##,
+    )
+    .expect("interest events should follow the current invoker, independently of IDL reflection");
+}
+
+#[test]
 fn ping_lists_preserve_raw_tokens_and_distinguish_attribute_namespaces() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm.eval(r###"

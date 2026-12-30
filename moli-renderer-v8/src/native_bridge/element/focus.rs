@@ -1456,7 +1456,16 @@ fn interest_for_element_target(
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
 ) -> Option<DomHandle> {
-    resolved_reflected_element_attribute_handle(unsafe { &*runtime_ptr }, handle, "interestfor")
+    let runtime = unsafe { &*runtime_ptr };
+    let source = runtime.dom_host().element(handle)?;
+    // A link can reflect interestForElement even while it has no href.
+    // Check its current hyperlink state only when invoking the target.
+    if !source.is_html_button() && source.hyperlink_href().is_none() {
+        return None;
+    }
+    let target = resolved_reflected_element_attribute_handle(runtime, handle, "interestfor")?;
+    (runtime.dom_host().is_connected(handle) && !is_disabled_form_control(runtime, handle))
+        .then_some(target)
 }
 
 pub(crate) fn focus_element(
