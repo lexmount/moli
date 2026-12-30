@@ -6,6 +6,7 @@ pub use crate::callback::{
     invoke_member_callback, invoke_promise_callback, invoke_web_api_constructor,
     throw_illegal_invocation,
 };
+pub use crate::snapshot::return_snapshot;
 pub use moli_v8_util::{global_constructor_prototype, v8_string, v8str};
 
 /// Give the generated closure the V8 callback lifetimes while keeping

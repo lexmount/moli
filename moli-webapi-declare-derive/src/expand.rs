@@ -1734,6 +1734,24 @@ fn expand_callback_adapter(
     is_setter: bool,
     signed: bool,
 ) -> proc_macro2::TokenStream {
+    if attrs.snapshot {
+        let Some(ReceiverAttr::Interfaces(interfaces)) = &attrs.receiver else {
+            unreachable!("validated snapshot receiver")
+        };
+        return quote! {{
+            fn __webapi_snapshot<'s>(
+                scope: &mut ::moli_webapi_declare::v8::PinScope<'s, '_>,
+                args: ::moli_webapi_declare::v8::FunctionCallbackArguments<'s>,
+                rv: ::moli_webapi_declare::v8::ReturnValue<'s>,
+            ) {
+                ::moli_webapi_declare::__private::return_snapshot(
+                    scope, args.this(), rv, &[#(#interfaces::DESCRIPTOR),*], #signed,
+                    const { #callback },
+                );
+            }
+            __webapi_snapshot
+        }};
+    }
     let returns_promise = attrs.returns_promise && !is_setter;
     if attrs.receiver.is_none() && attrs.access_policy.is_none() && !returns_promise {
         // The closure is zero-sized and can name Self or the enclosing
@@ -2213,6 +2231,35 @@ fn named_fields(data: &Data) -> Result<Vec<Field>, Error> {
 #[cfg(test)]
 mod tests {
     use super::{expand_webapi_function_template, expand_webapi_object};
+
+    #[test]
+    fn snapshots_reject_callbacks_and_observable_argument_processing() {
+        for attributes in [
+            quote::quote!(method, snapshot = VALUE, length = 1),
+            quote::quote!(method, snapshot = VALUE, callback = f),
+            quote::quote!(method, snapshot = VALUE, access_policy = allow),
+            quote::quote!(accessor_property, snapshot = VALUE, returns_promise),
+            quote::quote!(accessor_property, snapshot = VALUE, receiver_access_check),
+            quote::quote!(accessor_property, getter = f, snapshot = VALUE),
+            quote::quote!(accessor_property, setter = f, snapshot = VALUE),
+            quote::quote!(accessor_property, snapshot = VALUE, data = 42),
+            quote::quote!(accessor_property, snapshot = VALUE, snapshot = OTHER),
+            quote::quote!(accessor_property, snapshot = VALUE, signature = false),
+            quote::quote!(static_method, snapshot = VALUE),
+        ] {
+            let input = syn::parse_quote! {
+                #[webapi(interface = Example, signature)]
+                struct Invalid {
+                    #[webapi(#attributes)]
+                    value: (),
+                }
+            };
+            assert!(
+                expand_webapi_function_template(input).is_err(),
+                "{attributes}"
+            );
+        }
+    }
 
     #[test]
     fn shared_receiver_uses_a_single_resolution_for_all_declared_interfaces() {

@@ -260,6 +260,13 @@
 //! receivers also require the ordinary field ownership check to preserve their concrete identity.
 //! Ambiguous templates and isolate-local numbering disable signatures.
 //!
+//! A synchronous, read-only getter or zero-argument method on such a
+//! declaration can use `snapshot = VALUE` with a [`WebApiSnapshot`] constant.
+//! Use this only for immutable results that require no JS execution, argument
+//! conversion or access policy. Receiver checks still apply without a signature.
+//! The factory reserves field zero for the type ID and fills any snapshot
+//! fields before committing that ID. A missing field reads the private slot.
+//!
 //! Custom native predicates have signature
 //! `fn(&mut v8::PinScope, v8::Local<v8::Object>) -> bool`. Use them for checks
 //! that require a different native brand or additional native resource state.
@@ -344,6 +351,7 @@ mod interface;
 mod property;
 mod prototype;
 mod reflect;
+mod snapshot;
 mod value;
 
 pub mod __private;
@@ -415,6 +423,7 @@ pub use prototype::{
     define_to_string_tag, define_to_string_tag_with_attributes, set_declared_prototype,
     set_interface_prototype, set_required_interface_prototype,
 };
+pub use snapshot::WebApiSnapshot;
 pub use value::{WebApiTemplateValue, WebApiValue, define_array_data_property};
 
 pub use value::{serialize_v8_array, serialize_v8_iter_array};

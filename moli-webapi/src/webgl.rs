@@ -1370,12 +1370,17 @@ impl Default for WebGlContextAttributes {
     }
 }
 
+// The context implementation currently has no lost state.
+const CONTEXT_LOST: bool = false;
+const LOST_VALUE: moli_webapi_declare::WebApiSnapshot =
+    moli_webapi_declare::WebApiSnapshot::Boolean(CONTEXT_LOST);
+
 pub fn webgl_is_context_lost_callback(
     _scope: &mut v8::PinScope<'_, '_>,
     _args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set_bool(false);
+    rv.set_bool(CONTEXT_LOST);
 }
 
 pub fn webgl_get_shader_precision_format_callback(
@@ -1785,7 +1790,7 @@ struct WebGlRenderingContextTemplateMethodsDeclaration {
     )]
     get_context_attributes: (),
 
-    #[webapi(method = "isContextLost", length = 0, callback = webgl_is_context_lost_callback)]
+    #[webapi(method = "isContextLost", length = 0, snapshot = LOST_VALUE)]
     is_context_lost: (),
 
     #[webapi(
