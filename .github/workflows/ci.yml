@@ -3,6 +3,12 @@ name: CI
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+    paths:
+      - '**'
+      - '!client/**'
+      - '!.github/workflows/molio-ci.yml'
+      # Molio enables WebGPU through its manifest.
+      - client/molio/Cargo.toml
   push:
     branches:
       - main
@@ -44,6 +50,7 @@ jobs:
       head_sha: ${{ steps.refs.outputs.head_sha }}
       execution_order: ${{ steps.refs.outputs.execution_order }}
       desktop_link_changed: ${{ steps.refs.outputs.desktop_link_changed }}
+      webgpu_changed: ${{ steps.refs.outputs.webgpu_changed }}
     steps:
       - name: Checkout exact HEAD
         uses: actions/checkout@v4
@@ -89,6 +96,27 @@ jobs:
           if ! git diff --quiet "$base_sha" "$head_sha" -- .cargo/config.toml .github/workflows/release.yml rust-toolchain moli-v8-init moli/build.rs moli/src/main.rs ||
              ! git diff --quiet -G 'moli_v8' "$base_sha" "$head_sha" -- Cargo.toml; then
             echo "desktop_link_changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+          webgpu_paths=(
+            .github/workflows/ci.yml .github/workflows/webgpu.yml
+            Cargo.toml Cargo.lock client/molio/Cargo.toml
+            moli/Cargo.toml moli-core/Cargo.toml moli-headless/Cargo.toml
+            moli-renderer-v8/Cargo.toml moli-webapi/Cargo.toml
+            moli-webgpu scripts/webgpu
+            moli-webapi/src/{canvas_context_values,webgpu,webidl_iterator}.rs
+            moli-renderer-v8/src/context_bootstrap/{canvas,canvas.rs,webgpu}
+            moli-renderer-v8/src/context_bootstrap/navigator_runtime/navigator.rs
+            moli-renderer-v8/src/context_bootstrap/owner_promise.rs
+            moli-renderer-v8/src/context_bootstrap/shared/clone.rs
+            moli-renderer-v8/src/native_bridge/context_host/canvas_resources.rs
+            moli-renderer-v8/src/native_bridge/element.rs
+            moli-renderer-v8/src/native_bridge/element/canvas.rs
+            moli-renderer-v8/src/structured_clone.rs
+            moli-renderer-v8/src/worker/global_scope/{async_tasks,bootstrap}.rs
+          )
+          if ! git diff --quiet "$base_sha" "$head_sha" -- "${webgpu_paths[@]}"; then
+            echo "webgpu_changed=true" >> "$GITHUB_OUTPUT"
           fi
 
   format:
@@ -255,7 +283,8 @@ jobs:
 
   webgpu:
     name: WebGPU
-    if: github.event_name == 'pull_request'
+    needs: resolve-refs
+    if: github.event_name == 'pull_request' && needs.resolve-refs.outputs.webgpu_changed == 'true'
     uses: ./.github/workflows/webgpu.yml
 
   windows-persistent-storage:
