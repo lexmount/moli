@@ -593,6 +593,8 @@ pub(crate) enum WorkerErrorPhase {
 pub(crate) enum WorkerErrorSource {
     Runtime,
     InitialScriptEvaluation,
+    /// The last report of a worker that its full heap has ended.
+    HeapExhausted,
 }
 
 #[cfg(test)]
@@ -792,11 +794,6 @@ impl WorkerHandle {
         let _ = self
             .control
             .terminate_with_error(WorkerInspectorError::Terminated);
-    }
-
-    /// Also true when a full heap has ended the worker without a request.
-    pub(crate) fn is_termination_requested(&self) -> bool {
-        self.termination_requested.load(Ordering::Acquire)
     }
 
     pub(crate) fn start_evaluation(&self) -> bool {

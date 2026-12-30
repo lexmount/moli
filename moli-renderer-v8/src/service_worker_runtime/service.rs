@@ -625,6 +625,7 @@ fn worker_error_source_label(source: WorkerErrorSource) -> &'static str {
     match source {
         WorkerErrorSource::Runtime => "runtime",
         WorkerErrorSource::InitialScriptEvaluation => "initial_script_evaluation",
+        WorkerErrorSource::HeapExhausted => "heap_exhausted",
     }
 }
 

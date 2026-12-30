@@ -3222,7 +3222,7 @@ async fn worker_main(
             (0, 0),
             WorkerParentErrorEventKind::ErrorEvent,
             WorkerErrorPhase::Runtime,
-            WorkerErrorSource::Runtime,
+            WorkerErrorSource::HeapExhausted,
         )));
     }
     // Forward nested exceptions already queued when an intermediate Worker

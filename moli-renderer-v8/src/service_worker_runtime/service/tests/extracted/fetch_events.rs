@@ -1704,6 +1704,138 @@ fn check_aborted_fetch_diagnostic(subscribed: bool) {
         }
     );
 }
+/// The worker has reported an ordinary error, answered a fetch and filled its
+/// heap before the host reads the first of these messages.
+#[test]
+fn answered_fetch_keeps_its_response_when_the_worker_runs_out_of_memory_afterwards() {
+    use crate::{
+        service_worker_runtime::host::spawn_parent_message_pump,
+        worker::{
+            WorkerErrorPhase, WorkerErrorReport, WorkerErrorSource, WorkerHandle,
+            WorkerParentErrorEventKind, WorkerToParentMessage,
+        },
+    };
+
+    let service = new_service_worker_runtime_service();
+    let document_url = url("https://example.test/app/page.html");
+    let request_url = url("https://example.test/app/data.txt");
+    let mut queue = async_subresource_completion_queue();
+    let (version_id, job, request) = starting_controlled_fetch(
+        &service,
+        service.request_client(),
+        document_url.clone(),
+        request_url.clone(),
+        queue.sender(),
+    );
+    let run = exact_version_run(&service, version_id);
+
+    let (worker_tx, _worker_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (parent_tx, parent_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut handle = WorkerHandle::new_with_termination_requested(
+        worker_tx,
+        parent_rx,
+        std::thread::spawn(|| {}),
+        Arc::new(parking_lot::Mutex::new(None)),
+        Arc::new(true.into()),
+    );
+    let parent_rx = handle.take_receiver().unwrap();
+    let host = new_running_test_host_with_handle(version_id, &run, handle);
+    service
+        .inner
+        .state
+        .lock()
+        .versions
+        .get_mut(&version_id)
+        .unwrap()
+        .running_state = ServiceWorkerVersionRunningState::Running {
+        host: Arc::clone(&host),
+    };
+    assert!(service.dispatch_controlled_fetch_job(job, request).is_ok());
+    let event_id = *service
+        .inner
+        .state
+        .lock()
+        .pending_fetch_jobs
+        .keys()
+        .next()
+        .expect("the worker has the fetch event");
+
+    let error = |source| {
+        WorkerToParentMessage::Error(WorkerErrorReport::new(
+            "error".to_owned(),
+            document_url.to_string(),
+            (0, 0),
+            WorkerParentErrorEventKind::ErrorEvent,
+            WorkerErrorPhase::Runtime,
+            source,
+        ))
+    };
+    let answer = WorkerToParentMessage::ServiceWorkerFetchCompleted(ServiceWorkerFetchCompletion {
+        event_id,
+        owner: test_run_owner(version_id, &run),
+        result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
+            head: moli_fetch_types::FetchResponseHead {
+                metadata: moli_fetch_types::FetchResponseMetadata {
+                    response_type: moli_fetch_types::FetchResponseType::Default,
+                    timing_allow_passed: true,
+                    url_list: Vec::new(),
+                    redirected: false,
+                },
+                status: 200,
+                status_text: "OK".to_owned(),
+                headers: Vec::new(),
+            },
+            body: b"answer".to_vec(),
+        }),
+    });
+    for message in [
+        error(WorkerErrorSource::Runtime),
+        answer,
+        error(WorkerErrorSource::HeapExhausted),
+    ] {
+        parent_tx.send(message).unwrap();
+    }
+    drop(parent_tx);
+    let (_, start_reported) = std::sync::mpsc::channel();
+    spawn_parent_message_pump(service.clone(), host, parent_rx, start_reported)
+        .unwrap()
+        .join()
+        .unwrap();
+    service.drain_service_lane();
+
+    let completion = pop_async_subresource_completion(&mut queue);
+    assert!(matches!(
+        completion.result,
+        crate::types::AsyncSubresourceFetchResult::Response(_)
+    ));
+    assert!(matches!(
+        service.inner.state.lock().versions[&version_id].running_state,
+        ServiceWorkerVersionRunningState::Stopped
+    ));
+
+    let client_id = client_id_for_document(&service, &document_url);
+    let next_job = test_fetch_job(
+        &service,
+        10,
+        version_id,
+        &run,
+        client_id,
+        document_url,
+        request_url.clone(),
+        queue.sender(),
+        moli_fetch::FetchCancelHandle::new(),
+    );
+    let next_request = test_fetch_request(client_id, request_url);
+    assert!(
+        service
+            .dispatch_controlled_fetch_job(next_job, next_request)
+            .is_ok()
+    );
+    assert!(matches!(
+        service.inner.state.lock().versions[&version_id].running_state,
+        ServiceWorkerVersionRunningState::Starting { .. }
+    ));
+}
 #[test]
 fn abort_controlled_fetch_cancels_running_stream_reader() {
     let service = new_service_worker_runtime_service();
