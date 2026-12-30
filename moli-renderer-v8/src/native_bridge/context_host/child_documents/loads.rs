@@ -28,6 +28,7 @@ use crate::{
         SubresourceResourceType, SubresourceResponseBody,
     },
 };
+use moli_web_mime::{is_no_content_status, response_headers_indicate_attachment_download};
 
 pub(crate) struct AppliedChildDocumentLoadCompletion {
     /// Initial parser-classic work produced by the committed child document.
@@ -1240,8 +1241,8 @@ impl ChildDocumentFetch {
                         observed_redirect_start,
                     ));
                 }
-                if !matches!(head.status, 204 | 205)
-                    && moli_web_mime::response_headers_indicate_attachment_download(&head.headers)
+                if !is_no_content_status(head.status)
+                    && response_headers_indicate_attachment_download(&head.headers)
                 {
                     body = Some(crate::network::ResourceInterceptionBody::new(
                         response,
@@ -1330,8 +1331,8 @@ impl ChildDocumentFetch {
         // A response-stage override can turn an attachment back into a
         // Document. Only that case needs materialization before committing.
         if response.as_ref().is_ok_and(|response| {
-            !matches!(response.status, 204 | 205)
-                && !moli_web_mime::response_headers_indicate_attachment_download(&response.headers)
+            !is_no_content_status(response.status)
+                && !response_headers_indicate_attachment_download(&response.headers)
         }) && let Some(body) = self.response_body.take()
         {
             let loader = self.resource_loader.clone();
@@ -1423,7 +1424,7 @@ impl ChildDocumentFetch {
             .initial_request
             .as_ref()
             .expect("initial request captured above");
-        let resource_timing_status = if matches!(head.status, 204 | 205) {
+        let resource_timing_status = if is_no_content_status(head.status) {
             request.request_origin().and_then(|origin| {
                 let mut timing_head = head.clone();
                 if timing_head.redirect_chain.len() < request.redirect_chain().len() {
@@ -1584,9 +1585,13 @@ fn child_document_load_outcome_from_response(
     initial_request: Option<&moli_fetch::DispatchedRequest>,
     network_response_extra_info: Option<moli_fetch::NetworkResponseExtraInfo>,
 ) -> Result<ChildDocumentLoadOutcome, String> {
-    let bytes = body
-        .try_into_materialized_bytes()
-        .map_err(|_| "child document response body should remain materialized".to_owned())?;
+    let no_content = is_no_content_status(head.status);
+    let bytes = if no_content {
+        Vec::new()
+    } else {
+        body.try_into_materialized_bytes()
+            .map_err(|_| "child document response body should remain materialized".to_owned())?
+    };
     let mut network = crate::protocol_types::ChildFrameDocumentNetworkSnapshot {
         request_url,
         request_method,
@@ -1606,25 +1611,8 @@ fn child_document_load_outcome_from_response(
     };
     let policy_container =
         DocumentPolicyContainer::from_navigation_response_headers(&head.headers, &navigation_url);
-    if matches!(head.status, 204 | 205) {
-        if let Some(body) = download_body {
-            body.cancel();
-        }
-        return Ok(ChildDocumentLoadOutcome::IgnoredNavigation {
-            network: Box::new(network),
-            resource_timing_status,
-        });
-    }
-    if moli_web_mime::response_headers_indicate_attachment_download(&head.headers) {
-        if !download_policy.allows_response(&policy_container) {
-            if let Some(body) = download_body {
-                body.cancel();
-            }
-            return Ok(ChildDocumentLoadOutcome::IgnoredNavigation {
-                network: Box::new(network),
-                resource_timing_status: None,
-            });
-        }
+    let attachment = response_headers_indicate_attachment_download(&head.headers);
+    if attachment && download_policy.allows_response(&policy_container) {
         let body = download_body
             .map(crate::runtime::RendererDownloadBody::Network)
             .unwrap_or_else(|| bytes.into());
@@ -1642,6 +1630,15 @@ fn child_document_load_outcome_from_response(
             },
         )));
     }
+    if attachment || no_content {
+        if let Some(body) = download_body {
+            body.cancel();
+        }
+        return Ok(ChildDocumentLoadOutcome::IgnoredNavigation {
+            network: Box::new(network),
+            resource_timing_status,
+        });
+    }
     let response_body = SubresourceResponseBody::from_bytes(bytes);
     network.response_body = Some(response_body.clone());
     if child_document_response_should_ignore_navigation(head.status, &head.headers) {
@@ -1652,8 +1649,6 @@ fn child_document_load_outcome_from_response(
     }
     let content_type = child_document_content_type_from_headers(&head.headers)
         .or_else(|| child_document_content_type_for_url(&navigation_url));
-    let policy_container =
-        DocumentPolicyContainer::from_navigation_response_headers(&head.headers, &navigation_url);
     let fallback = encoding_context.fallback_encoding(
         &navigation_url,
         content_type.as_deref(),
@@ -1693,7 +1688,7 @@ fn child_document_response_should_ignore_navigation(
     status: u16,
     headers: &[(String, Vec<u8>)],
 ) -> bool {
-    matches!(status, 204 | 205)
+    is_no_content_status(status)
         || child_document_content_type_from_headers(headers)
             .is_some_and(|mime| !moli_web_mime::is_supported_document_mime_type(&mime))
 }
@@ -2043,27 +2038,23 @@ mod tests {
                 None,
             )
             .unwrap();
-            if status == 200 {
-                let ChildDocumentLoadOutcome::Download(download) = outcome else {
-                    panic!("an attachment must hand off a download instead of a Document");
-                };
-                let ChildDocumentDownload { network, response } = *download;
-                assert_eq!(response.final_url, url.as_str());
-                assert_eq!(response.headers, headers);
-                assert_eq!(
-                    response.body,
-                    crate::runtime::RendererDownloadBody::Buffered(body.clone())
-                );
-                assert!(
-                    network.response_body.is_none(),
-                    "attachment body belongs only to the download"
-                );
+            let ChildDocumentLoadOutcome::Download(download) = outcome else {
+                panic!("an attachment must hand off a download instead of a Document");
+            };
+            let ChildDocumentDownload { network, response } = *download;
+            assert_eq!(response.final_url, url.as_str());
+            assert_eq!(response.status, status);
+            assert_eq!(response.headers, headers);
+            let expected = if status == 200 {
+                body.clone()
             } else {
-                assert!(
-                    matches!(outcome, ChildDocumentLoadOutcome::IgnoredNavigation { .. }),
-                    "204/205 must not create a download"
-                );
-            }
+                Vec::new()
+            };
+            assert_eq!(
+                response.body,
+                crate::runtime::RendererDownloadBody::Buffered(expected)
+            );
+            assert!(network.response_body.is_none());
         }
     }
 

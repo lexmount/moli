@@ -26,9 +26,9 @@ use url::Url;
 use crate::automation::{DevToolsRequestFailure, NetworkRequestBody};
 use crate::conn::{
     BackgroundEventSender, BackgroundProtocolEvent, CapturedBody, CdpConnection, CommandOwnerScope,
-    CommittedNavigationPage, CompletedDownloadBodyArtifact, DownloadNavigation, LoadedNavigation,
-    NavigationDispatchState, NavigationLoadOutcome, NavigationRequestBlocked, NoContentNavigation,
-    TargetRuntimeSlot,
+    CommittedNavigationPage, CompletedDownloadBody, CompletedDownloadBodyArtifact,
+    DownloadNavigation, LoadedNavigation, NavigationDispatchState, NavigationLoadOutcome,
+    NavigationRequestBlocked, NoContentNavigation, TargetRuntimeSlot,
 };
 
 #[cfg(test)]
@@ -202,20 +202,14 @@ impl CompletedDocumentProgressTransfer {
 
 #[derive(Debug)]
 pub(crate) struct CompletedDownloadProgressTransfer {
-    body: CompletedDownloadProgressBody,
+    body: CompletedDownloadBody,
     network_events: CompletedMainDocumentNetworkEvents,
-}
-
-#[derive(Debug)]
-enum CompletedDownloadProgressBody {
-    Buffered(Vec<u8>),
-    Streaming(Box<StreamingRawResponse>),
 }
 
 impl CompletedDownloadProgressTransfer {
     pub(crate) fn new(body: Vec<u8>, network_events: CompletedMainDocumentNetworkEvents) -> Self {
         Self {
-            body: CompletedDownloadProgressBody::Buffered(body),
+            body: CompletedDownloadBody::Buffered(body),
             network_events,
         }
     }
@@ -225,7 +219,7 @@ impl CompletedDownloadProgressTransfer {
         network_events: CompletedMainDocumentNetworkEvents,
     ) -> Self {
         Self {
-            body: CompletedDownloadProgressBody::Streaming(Box::new(response)),
+            body: CompletedDownloadBody::Streaming(Box::new(response)),
             network_events,
         }
     }
@@ -236,38 +230,31 @@ impl CompletedDownloadProgressTransfer {
         state: &NavigationDispatchState,
         final_url: &Url,
     ) -> (MainDocumentProgressGate, CompletedDownloadBodyArtifact) {
-        let response_headers = self.network_events.response_headers.clone();
+        // The transport head can predate a Fetch.continueResponse override.
+        let artifact = CompletedDownloadBodyArtifact {
+            status: self.network_events.response_status,
+            headers: self.network_events.response_headers.clone(),
+            body: self.body,
+        };
         let progress = CompletedDownloadBodyNetworkProgress {
-            encoded_data_length: completed_download_body_len_hint(&self.body, &response_headers),
+            encoded_data_length: artifact.encoded_data_length(),
             network_events: self.network_events,
         };
         let queue = completed_download_body_progress_queue(progress, conn, state, final_url);
-        let body = match self.body {
-            CompletedDownloadProgressBody::Buffered(body) => {
-                crate::conn::CompletedDownloadBody::Buffered(body)
-            }
-            CompletedDownloadProgressBody::Streaming(response) => {
-                crate::conn::CompletedDownloadBody::Streaming(response)
-            }
-        };
-        (
-            MainDocumentProgressGate::from_queue(queue),
-            CompletedDownloadBodyArtifact::from_body(body, response_headers),
-        )
+        (MainDocumentProgressGate::from_queue(queue), artifact)
     }
 }
 
-fn completed_download_body_len_hint(
-    body: &CompletedDownloadProgressBody,
-    response_headers: &[(String, Vec<u8>)],
-) -> usize {
-    match body {
-        CompletedDownloadProgressBody::Buffered(body) => body.len(),
-        CompletedDownloadProgressBody::Streaming(_) => response_headers
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-            .and_then(|(_, value)| moli_fetch::decode_header_value(value).trim().parse().ok())
-            .unwrap_or_default(),
+impl CompletedDownloadBodyArtifact {
+    fn encoded_data_length(&self) -> usize {
+        if moli_web_mime::is_no_content_status(self.status) {
+            return 0;
+        }
+        self.body
+            .known_size()
+            .or_else(|| moli_core::download::content_length_from_headers(&self.headers))
+            .and_then(|length| usize::try_from(length).ok())
+            .unwrap_or_default()
     }
 }
 
@@ -1535,9 +1522,7 @@ pub(crate) fn emit_child_document_navigation_network_background_events(
         has_extra_info,
         has_extra_info,
     ));
-    if !matches!(network.status, 204 | 205)
-        && moli_web_mime::response_headers_indicate_attachment_download(&network.response_headers)
-    {
+    if moli_web_mime::response_headers_indicate_attachment_download(&network.response_headers) {
         output.emit_event(MainDocumentNavigationProgressEvent::LoadingFailed {
             target,
             error_text: moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned(),

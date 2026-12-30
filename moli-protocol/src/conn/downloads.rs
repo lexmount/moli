@@ -195,8 +195,7 @@ struct PreparedNavigationDownload {
     suggested_filename_hint: Option<String>,
     frame_id: String,
     response_url: Url,
-    response_headers: Vec<(String, Vec<u8>)>,
-    response_body: CompletedDownloadBody,
+    response: CompletedDownloadBodyArtifact,
     download_root: String,
     guid: String,
     behavior: String,
@@ -528,14 +527,16 @@ impl CdpConnection {
         let response_url = Url::parse(&response.final_url)
             .or_else(|_| Url::parse(&activation.url))
             .context("invalid download url");
-        let response_body = CompletedDownloadBody::from(response.body);
-
         let mut prepared = self.prepare_download_from_response(
             command_owner,
             Some(&owner.browser_context_id),
             activation.frame_id.unwrap_or(owner.frame_id),
             response_url,
-            CompletedDownloadBodyArtifact::from_body(response_body, response.headers),
+            CompletedDownloadBodyArtifact {
+                status: response.status,
+                headers: response.headers,
+                body: response.body.into(),
+            },
         )?;
         if let Some(prepared) = &mut prepared {
             prepared.suggested_filename_hint = activation.suggested_filename;
@@ -584,14 +585,12 @@ impl CdpConnection {
 
         // Disabled downloads and missing paths must still short-circuit URL errors.
         let response_url = response_url?;
-        let (response_body, response_headers) = body_artifact.into_parts();
 
         Ok(Some(PreparedNavigationDownload {
             suggested_filename_hint: None,
             frame_id,
             response_url,
-            response_headers,
-            response_body,
+            response: body_artifact,
             download_root,
             guid: generate_download_guid()?,
             behavior: settings.behavior,
@@ -742,7 +741,7 @@ async fn complete_download_activation_async(
 ) -> Vec<BackgroundProtocolEvent> {
     // Active downloads can be arbitrarily large, so stream chunks directly into
     // the artifact instead of materializing a RawResponse body in memory.
-    let response = match NavigationInterception::fetch_download(
+    let mut response = match NavigationInterception::fetch_download(
         &prepared.loader,
         prepared.request.clone(),
         prepared.cancel_handle.clone(),
@@ -759,7 +758,6 @@ async fn complete_download_activation_async(
         .or_else(|| prepared.suggested_filename_hint.clone())
         .or_else(|| filename_from_url(&response.final_url))
         .unwrap_or_else(|| pending_download_filename(&prepared));
-    let expected_total_bytes = content_length_from_headers(&response.headers);
     let mut events = emit_download_activation_start(
         &prepared,
         &start_events,
@@ -767,8 +765,14 @@ async fn complete_download_activation_async(
         &suggested_filename,
     );
 
+    let response = CompletedDownloadBodyArtifact {
+        status: response.status,
+        headers: std::mem::take(&mut response.headers),
+        body: CompletedDownloadBody::Streaming(Box::new(response)),
+    };
+    let expected_total_bytes = content_length_from_headers(&response.headers);
     let mut received = 0;
-    let saved = CompletedDownloadBody::Streaming(Box::new(response))
+    let saved = response
         .save_to(
             Path::new(&prepared.download_root),
             artifact_file_name(&prepared.behavior, &prepared.guid, suggested_filename),
@@ -854,11 +858,26 @@ fn send_background_download_events(
     }
 }
 
+impl CompletedDownloadBodyArtifact {
+    async fn save_to(
+        self,
+        directory: &Path,
+        name: DownloadName,
+        cancel: &FetchCancelHandle,
+        progress: impl FnMut(u64),
+    ) -> Result<(PathBuf, u64)> {
+        self.body
+            .for_response_status(self.status, cancel)?
+            .save_to(directory, name, cancel, progress)
+            .await
+    }
+}
+
 async fn complete_navigation_download_async(
     prepared: PreparedNavigationDownload,
     sender: Option<&BackgroundEventSender>,
 ) -> Vec<BackgroundProtocolEvent> {
-    let suggested_filename = filename_from_headers(&prepared.response_headers)
+    let suggested_filename = filename_from_headers(&prepared.response.headers)
         .or_else(|| {
             prepared
                 .suggested_filename_hint
@@ -871,7 +890,7 @@ async fn complete_navigation_download_async(
 
     let mut events = build_navigation_download_will_begin_event(&prepared, &suggested_filename);
     events.extend(build_navigation_download_in_progress_event(&prepared));
-    let cancel = prepared.response_body.cancellation_handle();
+    let cancel = prepared.response.body.cancellation_handle();
     prepared
         .registry
         .insert_active(prepared.guid.clone(), cancel.clone());
@@ -880,7 +899,7 @@ async fn complete_navigation_download_async(
     }
 
     let saved = prepared
-        .response_body
+        .response
         .save_to(
             Path::new(&prepared.download_root),
             artifact_file_name(&prepared.behavior, &prepared.guid, suggested_filename),
@@ -1286,7 +1305,9 @@ mod tests {
             PreparedDownloadDeliveryKind, PreparedNavigationDownload,
         };
         use super::*;
-        use crate::conn::{CommandResponseFlushState, CompletedDownloadBody};
+        use crate::conn::{
+            CommandResponseFlushState, CompletedDownloadBody, CompletedDownloadBodyArtifact,
+        };
         use axum::{Router, routing::get};
         use parking_lot::Mutex;
         use std::sync::{
@@ -1565,11 +1586,14 @@ mod tests {
                 suggested_filename_hint: Some("slow.bin".to_owned()),
                 frame_id: "child-frame".to_owned(),
                 response_url: Url::parse("blob:https://download.test/retained").unwrap(),
-                response_headers: Vec::new(),
-                response_body: CompletedDownloadBody::Blob(moli_file_api::BlobData::from_source(
-                    source.clone(),
-                    128 * 1024,
-                )),
+                response: CompletedDownloadBodyArtifact {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: CompletedDownloadBody::Blob(moli_file_api::BlobData::from_source(
+                        source.clone(),
+                        128 * 1024,
+                    )),
+                },
                 download_root: root.to_string_lossy().into_owned(),
                 guid: guid.clone(),
                 behavior: "allow".to_owned(),
@@ -1690,10 +1714,11 @@ mod tests {
                     suggested_filename_hint: None,
                     frame_id: "download-frame".into(),
                     response_url: url.parse().unwrap(),
-                    response_headers: Vec::new(),
-                    response_body: CompletedDownloadBody::Buffered(
-                        b"independent-download".to_vec(),
-                    ),
+                    response: CompletedDownloadBodyArtifact {
+                        status: 200,
+                        headers: Vec::new(),
+                        body: CompletedDownloadBody::Buffered(b"independent-download".to_vec()),
+                    },
                     download_root: root.to_string_lossy().into_owned(),
                     guid: guid.clone(),
                     behavior: behavior.into(),
@@ -1810,8 +1835,11 @@ mod tests {
                     suggested_filename_hint: None,
                     frame_id: "child-frame".into(),
                     response_url: response.final_url.clone(),
-                    response_headers: Vec::new(),
-                    response_body: CompletedDownloadBody::Streaming(Box::new(response)),
+                    response: CompletedDownloadBodyArtifact {
+                        status: response.status,
+                        headers: Vec::new(),
+                        body: CompletedDownloadBody::Streaming(Box::new(response)),
+                    },
                     download_root: root.to_string_lossy().into_owned(),
                     guid: guid.clone(),
                     behavior: "allowAndName".into(),

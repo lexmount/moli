@@ -324,7 +324,7 @@ impl Downloads {
             entry.source = download_source(&url);
             entry.total = total;
         });
-        Ok((name, body))
+        Ok((name, body.for_response_status(status, cancel)?))
     }
 
     async fn write_body(

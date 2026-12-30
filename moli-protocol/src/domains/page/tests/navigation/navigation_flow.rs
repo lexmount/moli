@@ -466,18 +466,26 @@ async fn svg_navigation_commits_an_xml_document() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn download_navigation_keeps_the_current_document() {
+    const PAYLOAD: &str = "<title>binary payload</title>";
     let downloads = [
-        ("/file", 200, "application/octet-stream", false),
-        ("/pdf", 200, "application/pdf", false),
-        ("/svg", 200, "image/svg+xml", true),
-        ("/empty", 204, "text/plain", true),
-        ("/reset", 205, "text/plain", true),
+        (
+            "/file",
+            200,
+            "application/octet-stream",
+            false,
+            Some(PAYLOAD),
+        ),
+        ("/pdf", 200, "application/pdf", false, Some(PAYLOAD)),
+        ("/svg", 200, "image/svg+xml", true, Some(PAYLOAD)),
+        ("/zero", 200, "text/plain", true, Some("")),
+        ("/empty", 204, "text/plain", true, None),
+        ("/reset", 205, "text/plain", true, None),
     ];
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let mut app = axum::Router::new();
-        for (path, status, mime, attachment) in downloads {
+        for (path, status, mime, attachment, body) in downloads {
             app = app.route(
                 path,
                 axum::routing::get(move || async move {
@@ -488,12 +496,9 @@ async fn download_navigation_keeps_the_current_document() {
                     if attachment {
                         response = response.header("content-disposition", "attachment");
                     }
-                    let body = if status == 200 {
-                        "<title>binary payload</title>"
-                    } else {
-                        ""
-                    };
-                    response.body(axum::body::Body::from(body)).unwrap()
+                    response
+                        .body(axum::body::Body::from(body.unwrap_or_default()))
+                        .unwrap()
                 }),
             );
         }
@@ -503,12 +508,8 @@ async fn download_navigation_keeps_the_current_document() {
     let mut ctx = TestContext::new();
     load_bc_with_session(&mut ctx, "BID-1", "TID-1", "SID-1", "about:blank");
     ensure_initial_document_for_session(&mut ctx, Some("SID-1")).await;
-    ctx.process_async(json!({
-        "id": 1, "method": "Browser.setDownloadBehavior", "params": {"behavior": "deny"}
-    }))
-    .await;
-    ctx.expect_result(1, json!({}), None);
-    for (id, (path, ..)) in (2..).zip(downloads) {
+    let root = ctx.allow_downloads(1).await;
+    for (id, (path, .., expected)) in (2..).zip(downloads) {
         ctx.process_and_wait_for_response_async(json!({
             "id": id, "method": "Page.navigate", "sessionId": "SID-1",
             "params": {"url": format!("http://{addr}{path}")}
@@ -516,6 +517,8 @@ async fn download_navigation_keeps_the_current_document() {
         .await;
         let reply = take_response_by_id(&mut ctx, id);
         assert_eq!(reply["result"]["isDownload"], true, "{path}: {reply}");
+        ctx.assert_download(&root, &path[1..], expected.map(str::as_bytes))
+            .await;
         ctx.with_fixture(|conn| {
             assert_eq!(
                 conn.browser_context.as_ref().unwrap().visible_url(),

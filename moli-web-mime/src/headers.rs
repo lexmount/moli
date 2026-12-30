@@ -107,13 +107,17 @@ pub enum NavigationDisposition {
     Download,
 }
 
+pub fn is_no_content_status(status: u16) -> bool {
+    matches!(status, 204 | 205)
+}
+
 pub fn navigation_disposition(status: u16, headers: &[(String, Vec<u8>)]) -> NavigationDisposition {
-    // An explicit attachment can be empty. MIME alone cannot turn a 204 or
-    // 205 into a download.
+    // An attachment starts a download even if the final status precludes
+    // saving a file. MIME alone cannot turn a 204 or 205 into a download.
     if response_headers_indicate_attachment_download(headers) {
         return NavigationDisposition::Download;
     }
-    if matches!(status, 204 | 205) {
+    if is_no_content_status(status) {
         return NavigationDisposition::NoContent;
     }
     if response_document_content_type(headers)

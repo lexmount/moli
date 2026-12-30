@@ -29,9 +29,9 @@ pub use destination::FetchDestination;
 pub use file::selected_file_mime_type;
 pub use headers::{
     NavigationDisposition, effective_response_mime_essence, effective_response_mime_type,
-    extract_response_mime_essence, extract_response_mime_type, navigation_disposition,
-    response_content_type, response_document_content_type, response_header_value,
-    response_header_values, response_headers_indicate_attachment_download,
+    extract_response_mime_essence, extract_response_mime_type, is_no_content_status,
+    navigation_disposition, response_content_type, response_document_content_type,
+    response_header_value, response_header_values, response_headers_indicate_attachment_download,
     response_headers_indicate_binary_document, response_headers_indicate_raw_document,
 };
 pub use media::{

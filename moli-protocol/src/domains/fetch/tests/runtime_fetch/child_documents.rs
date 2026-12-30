@@ -625,7 +625,13 @@ async fn ending_fetch_session_resumes_child_navigation_through_remaining_handler
 
 #[tokio::test(flavor = "multi_thread")]
 async fn child_frame_document_noncommitting_response_finishes_network_once() {
-    for (status, attachment) in [(204, false), (205, false), (200, true)] {
+    for (status, attachment) in [
+        (204, false),
+        (205, false),
+        (200, true),
+        (204, true),
+        (205, true),
+    ] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let router = Router::new()
@@ -654,10 +660,15 @@ async fn child_frame_document_noncommitting_response_finishes_network_once() {
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let mut ctx = TestContext::new();
         with_loaded_http_document(&mut ctx, &format!("http://{addr}/page"), "SID-1", "TID-1").await;
-        ctx.with_fixture(|conn| {
-            conn.download_behavior
-                .set_global("deny".to_owned(), None, false)
-        });
+        let root = if status == 200 {
+            ctx.with_fixture(|conn| {
+                conn.download_behavior
+                    .set_global("deny".to_owned(), None, false)
+            });
+            None
+        } else {
+            Some(ctx.allow_downloads(37_499).await)
+        };
         let frame_id = child_frame_id_for_single_iframe_async(&mut ctx, 37_500).await;
         ctx.sent.clear();
         enable_fetch_patterns(&mut ctx, 37_501, json!([{"resourceType": "Document"}])).await;
@@ -694,7 +705,7 @@ async fn child_frame_document_noncommitting_response_finishes_network_once() {
             let terminal = terminal_events(&ctx, &network_id)[0].clone();
             assert_eq!(terminal["params"]["errorText"], "net::ERR_ABORTED");
             assert_eq!(terminal["params"]["canceled"], true);
-            wait_until_messages(&mut ctx, "SID-1", "denied child download", |messages| {
+            wait_until_messages(&mut ctx, "SID-1", "canceled child download", |messages| {
                 let Some(begin) = messages.iter().find(|message| {
                     message["method"] == "Page.downloadWillBegin"
                         && message["params"]["frameId"] == frame_id
@@ -709,6 +720,9 @@ async fn child_frame_document_noncommitting_response_finishes_network_once() {
                 })
             })
             .await;
+            if let Some(root) = root {
+                ctx.assert_download(&root, "test.html", None).await;
+            }
         } else {
             assert!(
                 !ctx.sent

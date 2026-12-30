@@ -5857,6 +5857,7 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "strum 0.28.0",
+ "tempfile",
  "thiserror 2.0.21",
  "time",
  "tokio",

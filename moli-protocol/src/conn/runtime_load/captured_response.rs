@@ -51,10 +51,15 @@ impl PreparedCapturedNavigationResponse {
         match navigation_disposition(head.status, &head.headers) {
             NavigationDisposition::Download => {
                 complete_auxiliary_download_response(&self.load_inputs, head.clone());
-                let body = body
-                    .process_in_worker(|body| body.materialize_bytes())
-                    .await
-                    .context("failed to materialize captured download body")?;
+                // Fetch.getResponseBody may have captured the original 200
+                // before continueResponse replaced it with a 204 or 205.
+                let body = if moli_web_mime::is_no_content_status(head.status) {
+                    Vec::new()
+                } else {
+                    body.process_in_worker(|body| body.materialize_bytes())
+                        .await
+                        .context("failed to materialize captured download body")?
+                };
                 return Ok(NavigationLoadOutcome::download(
                     CdpConnection::build_download_from_raw_response(
                         RawResponse::from_head_and_body(head, body),

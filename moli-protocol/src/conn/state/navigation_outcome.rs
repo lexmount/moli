@@ -186,24 +186,9 @@ pub(crate) use moli_core::download::DownloadBody as CompletedDownloadBody;
 
 #[derive(Debug)]
 pub(crate) struct CompletedDownloadBodyArtifact {
-    body: CompletedDownloadBody,
-    response_headers: Vec<(String, Vec<u8>)>,
-}
-
-impl CompletedDownloadBodyArtifact {
-    pub(crate) fn from_body(
-        body: CompletedDownloadBody,
-        response_headers: Vec<(String, Vec<u8>)>,
-    ) -> Self {
-        Self {
-            body,
-            response_headers,
-        }
-    }
-
-    pub(crate) fn into_parts(self) -> (CompletedDownloadBody, Vec<(String, Vec<u8>)>) {
-        (self.body, self.response_headers)
-    }
+    pub(crate) status: u16,
+    pub(crate) headers: Vec<(String, Vec<u8>)>,
+    pub(crate) body: CompletedDownloadBody,
 }
 
 #[derive(Debug)]

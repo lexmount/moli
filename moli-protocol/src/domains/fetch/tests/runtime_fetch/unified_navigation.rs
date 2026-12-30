@@ -106,10 +106,7 @@ async fn fulfilled_empty_attachment_is_a_download() {
     for status in [204, 205] {
         let mut ctx = TestContext::new();
         let paused = pause_main_fetch_navigation(&mut ctx, "http://example.test/file").await;
-        ctx.with_fixture(|conn| {
-            conn.download_behavior
-                .set_global("deny".to_owned(), None, false)
-        });
+        let root = ctx.allow_downloads(5).await;
         ctx.process_async(json!({
             "id": 4, "method": "Fetch.fulfillRequest", "sessionId": "SID-1",
             "params": {
@@ -125,7 +122,106 @@ async fn fulfilled_empty_attachment_is_a_download() {
             .await;
         let reply = take_response_by_id(&mut ctx, 3);
         assert_eq!(reply["result"]["isDownload"], true, "{status}: {reply}");
+        ctx.assert_download(&root, "file", None).await;
     }
+}
+
+#[tokio::test]
+async fn continued_svg_attachment_uses_the_final_status_with_or_without_body_capture() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for status in [
+                StatusCode::OK,
+                StatusCode::NO_CONTENT,
+                StatusCode::RESET_CONTENT,
+            ] {
+                for capture in [false, true] {
+                    check_continued_svg_attachment(status, capture).await;
+                }
+            }
+        })
+        .await;
+}
+
+async fn check_continued_svg_attachment(status: StatusCode, capture: bool) {
+    const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg"><title>figure</title></svg>"#;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/figure.svg", listener.local_addr().unwrap());
+    let (release, body) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let _ = stream.read(&mut [0; 2048]).await.unwrap();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            SVG.len()
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        if capture || body.await.is_ok() {
+            let _ = stream.write_all(SVG.as_bytes()).await;
+        }
+    });
+
+    let mut ctx = TestContext::new();
+    ctx.enable_background_navigation_scheduler_for_test();
+    ctx.with_fixture(|conn| {
+        conn.install_browser_context_fixture_for_test(attached_browser_context())
+    });
+    let root = ctx.allow_downloads(1).await;
+    ctx.process_async(json!({
+        "id": 2, "method": "Fetch.enable", "sessionId": "SID-1",
+        "params": {"patterns": [{"requestStage": "Response", "resourceType": "Document"}]},
+    }))
+    .await;
+    ctx.expect_result(2, json!({}), Some("SID-1"));
+    ctx.process_async(json!({
+        "id": 3, "method": "Page.navigate", "sessionId": "SID-1", "params": {"url": url},
+    }))
+    .await;
+    let pause = wait_for_request_paused(&mut ctx, &url, "SVG response pause").await;
+    assert_eq!(pause["params"]["responseStatusCode"], 200);
+    let request = &pause["params"]["requestId"];
+    if capture {
+        ctx.process_and_wait_for_response_async(json!({
+            "id": 4, "method": "Fetch.getResponseBody", "sessionId": "SID-1",
+            "params": {"requestId": request},
+        }))
+        .await;
+        let captured = take_response_by_id(&mut ctx, 4);
+        let result = &captured["result"];
+        let body = result["body"].as_str().unwrap();
+        if result["base64Encoded"] == true {
+            assert_eq!(STANDARD.decode(body).unwrap(), SVG.as_bytes());
+        } else {
+            assert_eq!(body, SVG);
+        }
+    }
+    ctx.process_and_wait_for_response_async(json!({
+        "id": 5, "method": "Fetch.continueResponse", "sessionId": "SID-1",
+        "params": {
+            "requestId": request, "responseCode": status.as_u16(),
+            "responsePhrase": status.canonical_reason().unwrap(),
+            "responseHeaders": [
+                {"name": "Content-Type", "value": "image/svg+xml"},
+                {"name": "Content-Disposition", "value": "attachment; filename=figure.svg"}
+            ],
+        }
+    }))
+    .await;
+    ctx.expect_result(5, json!({}), Some("SID-1"));
+    wait_until_scheduler_message(&mut ctx, "download result", |message| message["id"] == 3).await;
+    let reply = take_response_by_id(&mut ctx, 3);
+    assert_eq!(reply["result"]["isDownload"], true, "{status}: {reply}");
+    // A streaming transfer must outlive the aborted document navigation.
+    if !capture {
+        release.send(()).unwrap();
+    }
+    ctx.assert_download(
+        &root,
+        "figure.svg",
+        (status == StatusCode::OK).then_some(SVG.as_bytes()),
+    )
+    .await;
+    server.await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

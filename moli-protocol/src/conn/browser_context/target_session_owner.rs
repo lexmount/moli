@@ -2500,6 +2500,11 @@ impl CdpConnection {
                         .runtime_slot
                         .accepts_pending_document_navigation_event(token)
                 {
+                    // Fetch continuations can hand off a live stream without a
+                    // background completion turn. Release the navigation's
+                    // cancellation handles before its cleanup can abort the download.
+                    host.runtime_slot
+                        .settle_background_navigation_completion(token);
                     host.runtime_slot
                         .page_slot_mut()
                         .clear_pending_navigation_url();

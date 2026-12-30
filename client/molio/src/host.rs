@@ -2079,6 +2079,48 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn no_content_attachments_cancel_without_creating_files() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let (host, _events) = BrowserHost::start_with_download_directory(
+            None,
+            directory.path().to_owned(),
+            None,
+            None,
+        )?;
+        let mut entries = host.downloads.entries.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let app = axum::Router::new().route(
+            "/{status}",
+            axum::routing::get(
+                |axum::extract::Path(status): axum::extract::Path<u16>| async move {
+                    (
+                        axum::http::StatusCode::from_u16(status).unwrap(),
+                        [(
+                            "content-disposition",
+                            format!("attachment; filename={status}.txt"),
+                        )],
+                    )
+                },
+            ),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for status in [204, 205] {
+            let tab = host.open_tab()?;
+            navigate(&tab, format!("http://{address}/{status}"))?;
+            let name = format!("{status}.txt");
+            let entry = download_matching(&mut entries, |entry| {
+                entry.name == name && !entry.is_active()
+            })
+            .await?;
+            assert!(matches!(entry.state, DownloadState::Canceled));
+        }
+        assert!(fs::read_dir(directory.path())?.next().is_none());
+        server.abort();
+        Ok(())
+    }
+
     async fn start_stalled_download(
         host: &BrowserHost,
     ) -> Result<(TabConnection, Download, JoinHandle<std::io::Result<usize>>)> {
