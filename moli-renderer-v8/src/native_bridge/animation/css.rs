@@ -417,7 +417,8 @@ fn prepare_css_change<'a>(
             if let (Some(before), Some(after)) =
                 (document.before_styles.get(&handle), style.style_snapshot())
                 && before.same_animation_styles(after)
-                && (!has_effect || style.css_lifecycle_is_rendered())
+                && (!(has_effect || document.has_starting_styles)
+                    || style.css_lifecycle_is_rendered())
             {
                 let notes_boxes = !document.has_scanned_document && style.tracks_persistent_world();
                 drop(document);
@@ -446,8 +447,15 @@ fn prepare_css_change<'a>(
     if !reconcile && !style.tracks_persistent_world() {
         return None;
     }
-    let (previous, previous_marker, has_known_boxes) = {
+    // A scan visits the descendants itself.
+    let notes_descendants =
+        current.is_none() && mode == AdvanceMode::Observe && style.tracks_persistent_world();
+    let (previous, previous_marker, has_known_boxes, is_newly_hidden) = {
         let mut document = state.css_mut(owner);
+        if current.is_some() {
+            document.note_rendered(runtime.dom_host(), handle);
+        }
+        let is_newly_hidden = notes_descendants && document.hidden_subtrees.insert(handle);
         let has_known_boxes = !document.boxes_known_since_layout.insert(handle);
         let previous = match current {
             Some(snapshot) => document.before_styles.insert(handle, snapshot.clone()),
@@ -457,11 +465,9 @@ fn prepare_css_change<'a>(
             Some(marker) => document.before_markers.insert(handle, marker.clone()),
             None => document.before_markers.remove(&handle),
         };
-        (previous, previous_marker, has_known_boxes)
+        (previous, previous_marker, has_known_boxes, is_newly_hidden)
     };
-    let may_be_newly_hidden = current.is_none() && (previous.is_some() || !has_known_boxes);
-    // A scan visits the descendants itself.
-    if mode == AdvanceMode::Observe && may_be_newly_hidden && style.tracks_persistent_world() {
+    if is_newly_hidden {
         note_descendants_without_box(runtime, owner, handle);
     }
     let change = CssStyleChange {
@@ -504,6 +510,7 @@ fn note_descendants_without_box(
             }
 
             css.boxes_known_since_layout.insert(handle);
+            css.hidden_subtrees.insert(handle);
             if css.elements.contains_key(&handle) {
                 with_effects.push(handle);
             } else {
@@ -771,6 +778,13 @@ fn scan_element_transitions(
             .style_snapshot()
             .filter(|_| pseudo != AnimationPseudo::Element),
     );
+    let has_starting_style = crate::style_engine::has_starting_style(values);
+    if has_starting_style {
+        runtime
+            .animation_service()
+            .css_mut(owner)
+            .has_starting_styles = true;
+    }
     let before_style = match target.previous {
         Some(before) => Some(style.project_animation_samples_from(
             before,
@@ -778,7 +792,7 @@ fn scan_element_transitions(
             before_parent.context(),
         )),
         // A new box has no such style. It starts from its `@starting-style`.
-        None if crate::style_engine::has_starting_style(values)
+        None if has_starting_style
             && (target.has_known_boxes
                 || !had_box_without_baseline(runtime, owner, handle, pseudo)) =>
         {

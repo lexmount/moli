@@ -194,52 +194,106 @@ fn a_box_that_was_seen_to_disappear_is_new_again() {
 
 #[test]
 fn a_hidden_ancestor_makes_the_boxes_of_its_descendants_new_again() {
-    // The slot of the child is in a shadow tree, so its box has two kinds of ancestors.
+    use moli_page_types::LayoutPolicy;
+
+    // A geometry read is a layout only under the Realtime policy.
+    for (policy, has_live_layout) in [(LayoutPolicy::Lazy, false), (LayoutPolicy::Realtime, true)] {
+        // The slot of the child is in a shadow tree, so its box has two kinds of ancestors.
+        let mut vm = new_parsed_test_vm(
+            "https://starting-style.test/hidden-ancestor",
+            r#"<!doctype html><style>
+              .child { opacity:1 }
+            </style><div id=outer><div id=host><div id=inner class=child></div></div></div>"#,
+        );
+        vm.set_layout_policy(policy);
+        vm.eval(&format!("globalThis.hasLiveLayout = {has_live_layout}"))
+            .unwrap();
+        let result = vm
+            .eval(
+                r#"JSON.stringify((() => {
+                const root = host.attachShadow({mode:'open'});
+                root.innerHTML = '<div><slot></slot></div>';
+                void inner.offsetWidth;
+                const [sheet] = document.styleSheets;
+                sheet.insertRule('.child { transition:opacity 1s linear }', 1);
+                sheet.insertRule('@starting-style { .child { opacity:0 } }', 2);
+
+                // Nothing asks for the animations of the child while it is hidden.
+                const reopen = (ancestor, read) => {
+                    ancestor.style.display = 'none';
+                    read();
+                    ancestor.style.display = '';
+                    const effects = inner.getAnimations();
+                    return [effects.length, effects[0]];
+                };
+                const wrapper = root.firstChild;
+                const style = element => () => getComputedStyle(element).display;
+                const layout = () => document.body.offsetWidth;
+                const cases = [
+                    [outer, style(outer)], [outer, style(host)], [wrapper, style(wrapper)],
+                ];
+                if (hasLiveLayout) {
+                    cases.push([outer, layout], [wrapper, layout], [outer, style(host)]);
+                }
+                return cases.map(([ancestor, read]) => {
+                    const [first, running] = reopen(ancestor, read);
+                    const [second, restarted] = reopen(ancestor, read);
+                    const canceled = running.playState;
+                    restarted.finish();
+                    const settled = inner.getAnimations().length;
+                    const [third] = reopen(ancestor, read);
+                    return [first, second, canceled, restarted !== running, settled, third];
+                });
+            })())"#,
+            )
+            .unwrap();
+        let reopened = r#"[1,1,"idle",true,0,1]"#;
+        let count = if has_live_layout { 6 } else { 3 };
+        assert_eq!(
+            result,
+            format!("[{}]", vec![reopened; count].join(",")),
+            "{policy:?}"
+        );
+    }
+}
+
+#[test]
+fn an_ancestor_that_hides_an_idle_box_again_makes_it_new_again() {
     let mut vm = new_parsed_test_vm(
-        "https://starting-style.test/hidden-ancestor",
+        "https://starting-style.test/hidden-twice",
         r#"<!doctype html><style>
           .child { opacity:1 }
-        </style><div id=outer><div id=host><div id=inner class=child></div></div></div>"#,
+          .animated { transition:opacity 1s linear }
+          @starting-style { .child { opacity:0 } }
+        </style><div id=outer><div id=inner class=child></div></div>"#,
     );
     vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
     let result = vm
         .eval(
             r#"JSON.stringify((() => {
-            const root = host.attachShadow({mode:'open'});
-            root.innerHTML = '<div><slot></slot></div>';
-            void inner.offsetWidth;
-            const [sheet] = document.styleSheets;
-            sheet.insertRule('.child { transition:opacity 1s linear }', 1);
-            sheet.insertRule('@starting-style { .child { opacity:0 } }', 2);
-
-            // Nothing asks for the animations of the child while it is hidden.
-            const reopen = (ancestor, read) => {
-                ancestor.style.display = 'none';
-                read();
-                ancestor.style.display = '';
-                const effects = inner.getAnimations();
-                return [effects.length, effects[0]];
+            const reopen = () => {
+                outer.style.display = 'none';
+                void getComputedStyle(outer).display;
+                outer.style.display = '';
             };
-            const wrapper = root.firstChild;
-            const style = element => () => getComputedStyle(element).display;
-            const layout = () => document.body.offsetWidth;
-            return [
-                [outer, style(outer)], [outer, style(host)], [outer, layout],
-                [wrapper, style(wrapper)], [wrapper, layout],
-            ].map(([ancestor, read]) => {
-                const [first, running] = reopen(ancestor, read);
-                const [second, restarted] = reopen(ancestor, read);
-                const canceled = running.playState;
-                restarted.finish();
-                const settled = inner.getAnimations().length;
-                const [third] = reopen(ancestor, read);
-                return [first, second, canceled, restarted !== running, settled, third];
-            });
+            const countAnimated = () => {
+                inner.classList.add('animated');
+                const count = inner.getAnimations().length;
+                inner.classList.remove('animated');
+                void getComputedStyle(inner).opacity;
+                return count;
+            };
+
+            // Only the child is read while the ancestor is shown.
+            reopen();
+            void getComputedStyle(inner).opacity;
+            const shown = countAnimated();
+            reopen();
+            return [shown, countAnimated()];
         })())"#,
         )
         .unwrap();
-    let reopened = r#"[1,1,"idle",true,0,1]"#;
-    assert_eq!(result, format!("[{}]", [reopened; 5].join(",")));
+    assert_eq!(result, "[0,1]");
 }
 
 #[test]
@@ -290,7 +344,12 @@ fn a_layout_that_first_reads_a_late_stylesheet_keeps_the_boxes_on_the_screen() {
 fn a_layout_after_a_style_read_shows_which_boxes_are_not_new() {
     use moli_page_types::LayoutPolicy;
 
-    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+    // Under the Lazy policy only a screen publication is a new layout.
+    for (policy, captures_screen) in [
+        (LayoutPolicy::Lazy, true),
+        (LayoutPolicy::Realtime, true),
+        (LayoutPolicy::Realtime, false),
+    ] {
         let mut vm = new_parsed_test_vm(
             "https://starting-style.test/read-before-layout",
             r#"<!doctype html><style>
@@ -299,33 +358,54 @@ fn a_layout_after_a_style_read_shows_which_boxes_are_not_new() {
             </style><div id=box></div><div id=panel class=panel style="display:none"></div>"#,
         );
         vm.set_layout_policy(policy);
-        let result = vm
-            .eval(
-                r#"JSON.stringify((() => {
-                const counts = () => [box, panel].map(e => e.getAnimations({subtree:true}).length);
+        let mut eval_and_lay_out = |script: &str| {
+            let result = vm.eval(script).unwrap();
+            if captures_screen {
+                vm.publish_layout_for_test().unwrap();
+            } else {
+                vm.eval("void document.body.offsetWidth").unwrap();
+            }
+            result
+        };
 
-                // The styles are read without the boxes, the layout has them.
-                void document.body.offsetWidth;
-                void getComputedStyle(box).opacity;
-                void getComputedStyle(panel).opacity;
-                box.className = 'tagged';
-                panel.style.display = '';
-                void document.body.offsetWidth;
+        eval_and_lay_out(
+            r#"
+            globalThis.counts = () => JSON.stringify(
+                [box, panel].map(e => e.getAnimations({subtree:true}).length));
+            "#,
+        );
 
-                const [sheet] = document.styleSheets;
-                sheet.insertRule('.panel, .tagged::before { transition:opacity 1s linear }', 2);
-                sheet.insertRule('@starting-style { .panel, .tagged::before { opacity:0 } }', 3);
-                const late = counts();
-
-                box.className = '';
-                panel.style.display = 'none';
-                void document.body.offsetWidth;
-                box.className = 'tagged';
-                panel.style.display = '';
-                return [late, counts()];
-            })())"#,
-            )
-            .unwrap();
-        assert_eq!(result, "[[0,0],[1,1]]", "{policy:?}");
+        // The styles are read without the boxes, the layout has them.
+        eval_and_lay_out(
+            r#"
+            void getComputedStyle(box).opacity;
+            void getComputedStyle(panel).opacity;
+            box.className = 'tagged';
+            panel.style.display = '';
+            "#,
+        );
+        let late = eval_and_lay_out(
+            r#"
+            const [sheet] = document.styleSheets;
+            sheet.insertRule('.panel, .tagged::before { transition:opacity 1s linear }', 2);
+            sheet.insertRule('@starting-style { .panel, .tagged::before { opacity:0 } }', 3);
+            const late = counts();
+            box.className = '';
+            panel.style.display = 'none';
+            late
+            "#,
+        );
+        let reopened = eval_and_lay_out(
+            r#"
+            box.className = 'tagged';
+            panel.style.display = '';
+            counts()
+            "#,
+        );
+        assert_eq!(
+            [late, reopened],
+            ["[0,0]", "[1,1]"],
+            "{policy:?}, capture: {captures_screen}"
+        );
     }
 }
