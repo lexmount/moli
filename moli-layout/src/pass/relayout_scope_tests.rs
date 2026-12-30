@@ -243,6 +243,55 @@ fn request(scrollbars_hidden: bool) -> LayoutPassRequest {
 }
 
 #[test]
+fn identical_paragraphs_share_lines_but_keep_their_own_sources() {
+    let mut fixture = Fixture {
+        children: BTreeMap::from([(0, vec![1, 4, 7, 10, 13])]),
+        ..Fixture::default()
+    };
+    for row in [1, 4, 7, 10, 13] {
+        fixture.children.insert(row, vec![row + 1]);
+        fixture.children.insert(row + 1, vec![row + 2]);
+        fixture
+            .styles
+            .insert(row + 1, (LayoutDisplay::Inline, Style::default()));
+        fixture.text.insert(row + 2, "alpha beta gamma");
+    }
+    // The first row has different line constraints. The next two must
+    // still find each other within the same group of shaped paragraphs.
+    fixture.set_size(1, 60.0, 40.0);
+    fixture.styles.get_mut(&11).unwrap().1.padding.left = taffy::LengthPercentage::length(5.0);
+    fixture.text.insert(15, "other text");
+    let mut services = DocumentLayoutServices::default();
+    let request = request(true).with_published_paint(true);
+    let mut pass = fixture.cold(&mut services, request);
+    let retained = pass.take_retained_layout().unwrap();
+    let world = &retained.world;
+    let context = |row| {
+        world.boxes[world.source_box(row).unwrap()]
+            .inline_layout
+            .as_ref()
+            .unwrap()
+    };
+    let lines = |row| &**context(row).laid_out.as_ref().unwrap();
+    assert!(std::ptr::eq(lines(7), lines(4)));
+    assert_ne!(context(7).style_parents, context(4).style_parents);
+    assert_eq!(
+        context(4).source_map[0].box_id,
+        world.source_box(6).unwrap()
+    );
+    for row in [1, 10, 13] {
+        assert!(!std::ptr::eq(lines(7), lines(row)), "row {row}");
+    }
+
+    // A subsequent measurement must not overwrite either accepted layout.
+    let width = lines(4).width();
+    let mut probe = context(7).laid_out.clone().unwrap();
+    probe.begin_probe().1.break_all_lines(Some(5.0));
+    assert!(!std::ptr::eq(&*probe, lines(7)));
+    assert_eq!(lines(4).width(), width);
+}
+
+#[test]
 fn published_paint_keeps_inline_text_independently_of_numeric_reuse() {
     let atomic = (
         LayoutDisplay::InlineBlock,
