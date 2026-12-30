@@ -6,11 +6,12 @@ use std::{
     hash::Hash,
     num::NonZeroU32,
     ops::Deref,
-    sync::{Arc, atomic::AtomicUsize},
+    sync::Arc,
 };
 
 use crate::{LayoutDisplay, LayoutError, LayoutListMarkerPosition, pass::InlineSvgViewport};
 
+use super::PrincipalBoxIndex;
 use super::model::{
     FramePlacement, FrozenCoordinateSpace, LayoutBoxGeometry, LayoutClipNode,
     LayoutCoordinateSpaceId, LayoutFragment, LayoutFragmentBoxModel, LayoutFragmentId,
@@ -277,8 +278,7 @@ pub struct FrozenLayoutTree<N> {
     /// Dense box storage for this publication. Geometry and paint metadata
     /// use these indices, while tree relationships and fragment order are explicit.
     pub boxes: Vec<FrozenLayoutBox<N>>,
-    /// A search hint only. Readers always validate the source in this tree.
-    pub(super) last_principal_index: AtomicUsize,
+    pub(crate) principal_boxes: PrincipalBoxIndex,
     pub fragments: super::LayoutFragments,
     pub(crate) inline_box_models: Vec<LayoutFragmentBoxModel>,
     /// Control records are in box order and only present for boxes with geometry.
@@ -764,6 +764,7 @@ where
         let box_allocations = self.box_allocations();
         let own_estimated_geometry_bytes = std::mem::size_of::<Self>()
             .saturating_add(allocation::<FrozenLayoutBox<N>>(self.boxes.capacity()))
+            .saturating_add(self.principal_boxes.allocation_size())
             .saturating_add(allocation::<N>(self.image_sources.capacity()))
             .saturating_add(self.fragments.estimated_bytes())
             .saturating_add(allocation::<LayoutScrollbarControls>(
@@ -954,7 +955,7 @@ where
             content_size,
             root_box,
             boxes,
-            last_principal_index: AtomicUsize::new(0),
+            principal_boxes: PrincipalBoxIndex::default(),
             fragments: super::LayoutFragments::new(fragments),
             inline_box_models,
             scrollbar_controls: Vec::new(),

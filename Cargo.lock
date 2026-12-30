@@ -5677,6 +5677,7 @@ dependencies = [
  "brotlic",
  "cssparser",
  "euclid",
+ "hashbrown 0.17.1",
  "icu_properties",
  "kurbo",
  "moli-css-parse",
