@@ -98,9 +98,6 @@ struct HtmlCollectionPrototypeMembersDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::NodeList)]
 struct NodeListPrototypeMembersDeclaration {
-    #[webapi(accessor_property, enumerable, resolved_getter = collection_length_getter)]
-    length: (),
-
     #[webapi(method, length = 1, enumerable, resolved_callback = node_list_item_callback)]
     item: (),
 
@@ -273,13 +270,15 @@ fn build_static_collection<'s>(
     items: Vec<v8::Local<'s, v8::Value>>,
     kind: CollectionKind,
 ) -> v8::Local<'s, v8::Object> {
-    let template = {
+    let wrapper = if matches!(kind, CollectionKind::NodeList) {
+        static_node_list_template(scope).new_instance(scope)
+    } else {
         let host = unsafe { &mut *runtime_ptr };
-        host.native_bridge_mut().collection_wrapper_template()
-    };
-    let wrapper = template
-        .new_instance(scope)
-        .expect("failed to instantiate static collection wrapper");
+        host.native_bridge_mut()
+            .collection_wrapper_template()
+            .new_instance(scope)
+    }
+    .expect("failed to instantiate static collection wrapper");
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
     assert!(
         wrapper.set_internal_field(
@@ -498,6 +497,17 @@ pub(crate) fn install_collection_template_bindings<'s>(
     let prototype = template.prototype_template(scope);
     match interface_name {
         "NodeList" => {
+            let getter = v8::FunctionTemplate::builder(node_list_length_getter)
+                .constructor_behavior(v8::ConstructorBehavior::Throw)
+                .build(scope);
+            getter.set_class_name(v8_string(scope, "get length").unwrap());
+            let name = v8_string(scope, "length").unwrap();
+            prototype.set_accessor_property(
+                name.into(),
+                Some(getter),
+                None,
+                v8::PropertyAttribute::NONE,
+            );
             NodeListPrototypeMembersDeclaration::initialize_prototype_template(scope, prototype)
         }
         "HTMLCollection" => {
@@ -521,6 +531,56 @@ pub(crate) fn install_collection_template_bindings<'s>(
         }
         _ => {}
     }
+}
+
+// Only eager static NodeLists use this private template. Its identity survives
+// JS prototype changes and never depends on an observable property.
+struct StaticNodeListTemplate(v8::Global<v8::FunctionTemplate>);
+
+fn static_node_list_template<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> v8::Local<'s, v8::ObjectTemplate> {
+    if let Some(template) = scope.get_slot::<StaticNodeListTemplate>() {
+        return v8::Local::new(scope, &template.0).instance_template(scope);
+    }
+    let template =
+        v8::FunctionTemplate::new(scope, moli_webapi_declare::illegal_constructor_callback);
+    let instance = template.instance_template(scope);
+    assert!(instance.set_internal_field_count(STATIC_COLLECTION_LENGTH_INTERNAL_FIELD + 1));
+    moli_webapi_declare::register_web_api_type_field(scope, template)
+        .expect("static NodeList template");
+    let cached = v8::Global::new(scope, template);
+    scope.set_slot(StaticNodeListTemplate(cached));
+    instance
+}
+
+fn node_list_length_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    if moli_v8_util::js::is_stopping(scope) {
+        return;
+    }
+    let object = args.this();
+    // The template check and immutable field read cannot run script. Live,
+    // handle-backed and detached lists use the full receiver and getter path.
+    if let Some(template) = scope.get_slot::<StaticNodeListTemplate>()
+        && v8::Local::new(scope, &template.0).has_instance(object.into())
+        && let Some(length) = static_collection_length_from_internal_field(scope, object)
+        && length.is_number()
+    {
+        rv.set(length);
+        return;
+    }
+    moli_v8_util::js::invoke_native(scope, |scope| {
+        let Some(instance) =
+            web_api_interfaces::NodeList::DESCRIPTOR.resolve_instance(scope, object)
+        else {
+            return throw_type_error(scope, "Illegal invocation");
+        };
+        collection_length_getter(scope, instance, args, rv);
+    });
 }
 
 fn collection_length_getter<'s>(
