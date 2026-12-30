@@ -1076,15 +1076,21 @@ impl StandaloneNavigationEngineSlot {
         self.renderer_publication_sender = Some(sender);
     }
 
-    fn replace(&mut self, engine: NavigationEngine) -> Option<NavigationEngine> {
-        self.runtime_config = engine.runtime_config();
+    fn install(&self, engine: NavigationEngine) {
         if let Some(sender) = self.renderer_publication_sender.as_ref() {
             engine.set_renderer_output_transport_sender(sender.clone());
         }
+        // Result::expect would link Debug formatting for the entire rejected engine.
+        assert!(
+            self.engine.set(engine).is_ok(),
+            "standalone navigation engine slot must be empty"
+        );
+    }
+
+    fn replace(&mut self, engine: NavigationEngine) -> Option<NavigationEngine> {
+        self.runtime_config = engine.runtime_config();
         let previous = self.engine.take();
-        self.engine
-            .set(engine)
-            .expect("standalone navigation engine slot must be empty after take");
+        self.install(engine);
         previous
     }
 
@@ -1099,13 +1105,7 @@ impl StandaloneNavigationEngineSlot {
 
     fn try_ensure(&self) -> Result<&NavigationEngine> {
         if self.engine.get().is_none() {
-            let engine = self.new_engine()?;
-            if let Some(sender) = self.renderer_publication_sender.as_ref() {
-                engine.set_renderer_output_transport_sender(sender.clone());
-            }
-            self.engine
-                .set(engine)
-                .expect("standalone engine slot was empty");
+            self.install(self.new_engine()?);
         }
         Ok(self.engine.get().expect("standalone engine initialized"))
     }
