@@ -40,6 +40,14 @@ pub(crate) fn rendered_css_images(
     }
 
     runtime.ensure_observable_document_layout(document)?;
+    let is_rendered = runtime
+        .with_latest_layout_tree_for_document(document, |_| ())
+        .is_some();
+    if !is_rendered {
+        // The frame or one of its ancestors has no box.
+        return Ok(Vec::new());
+    }
+
     Ok(computed_css_images(runtime, document).references)
 }
 
@@ -133,7 +141,7 @@ fn computed_css_images(runtime: &PageScriptHost, document: DomHandle) -> Compute
 /// Whether Chromium shows something else than the children. It renders those of
 /// an `<object>` too late to hold `load` back.
 fn replaces_contents(host: &DomHost, element: DomHandle) -> bool {
-    ["audio", "object", "progress", "video"]
+    ["audio", "meter", "object", "progress", "video"]
         .iter()
         .any(|name| host.is_html_element_named(element, name))
 }

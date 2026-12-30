@@ -206,6 +206,33 @@ async fn load_waits_for_a_background_image_in_a_written_iframe() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn load_does_not_wait_for_background_images_that_are_not_rendered() {
+    let runtime = realtime_runtime();
+    let loader = image_loader();
+    // Accepts connections in its backlog and never answers them.
+    let silent_server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", silent_server.local_addr().unwrap());
+
+    for unrendered in [
+        format!("<iframe style='display: none' srcdoc='{IMAGE_BOX}'></iframe>"),
+        format!("<div hidden><iframe srcdoc='{IMAGE_BOX}'></iframe></div>"),
+        format!("<meter value=0.5>{IMAGE_BOX}</meter>"),
+    ] {
+        let mut page = create_test_html_page_at_document_commit(
+            &runtime,
+            &loader,
+            url::Url::parse(&format!("{origin}/page.html")).unwrap(),
+            &format!("<!doctype html>{LOAD_PROBE}{unrendered}"),
+        )
+        .await;
+
+        wait_until_truthy(&page, &loader, "isLoaded").await;
+
+        page.close_async().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn load_does_not_wait_for_a_background_image_that_failed() {
     let runtime = realtime_runtime();
     let loader = image_loader();
