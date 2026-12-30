@@ -1,8 +1,3 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
-
 use super::*;
 use moli_page_types::LayoutPolicy;
 
@@ -34,16 +29,22 @@ const FRAGMENT_CHILD: &str = "<!doctype html><style>body, p { margin:0 } p { hei
 
 #[tokio::test(flavor = "current_thread")]
 async fn fragment_navigations_scroll_the_document_of_a_frame() {
+    // Accept a second request so a mistaken reload is observable.
+    let (tx, requests) = std::sync::mpsc::channel();
     let server = StaticHttpServer::spawn_with_responder(
-        1,
+        2,
         "Content-Type: text/html; charset=utf-8\r\n",
-        |_, _| FRAGMENT_CHILD.to_owned(),
+        move |_, request| {
+            tx.send(request.target.clone()).unwrap();
+            FRAGMENT_CHILD.to_owned()
+        },
     )
     .await;
     let loader = static_http_loader([]);
     let mut vm = new_parsed_page_task_executor_test_vm(
         server.base_url().join("parent").unwrap().as_str(),
-        "<!doctype html><body style='margin:0'><div style='height:900px'></div><p id=c>Outer",
+        "<!doctype html><body style='margin:0'><div style='height:900px'></div>
+         <p id=c>Outer</p><a id=outerLink href='/child#c' target=inner>go</a>",
         &loader,
     );
     vm.set_layout_policy(LayoutPolicy::Realtime);
@@ -54,12 +55,9 @@ async fn fragment_navigations_scroll_the_document_of_a_frame() {
         frame.name = 'inner';
         frame.style.cssText = 'display:block;width:300px;height:200px;border:0';
         frame.onload = () => ++loads;
-        frame.src = '/child';
+        frame.src = '/child#c';
         document.body.prepend(frame);
-        const outerLink = document.createElement('a');
-        outerLink.href = '/child#c';
-        outerLink.target = 'inner';
-        document.body.append(outerLink);
+        const outerLink = document.getElementById('outerLink');
     "#,
     )
     .unwrap();
@@ -78,15 +76,33 @@ async fn fragment_navigations_scroll_the_document_of_a_frame() {
         const inner = id => original.getElementById(id);
         const events = [];
         child.navigation.onnavigate = event =>
-          events.push([event.navigationType, event.destination.sameDocument]);
-        globalThis.place = () => [child.scrollY, inner('list').scrollTop, scrollY].join();
+          events.push(event.destination.sameDocument ? event.navigationType : 'cross-document');
+        const place = () => [child.scrollY, inner('list').scrollTop, scrollY].join();
+        let emptyFragmentChanged = false;
+        child.addEventListener('hashchange', () => emptyFragmentChanged = true, {once:true});
+        child.scrollTo(0, 300);
+        inner('toStart').click();
         ''
     "#,
     )
     .unwrap();
 
+    // An empty fragment stays in the same document. Observe hashchange before
+    // continuing, so a queued reload cannot be masked by the next navigation.
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(emptyFragmentChanged)",
+        "true",
+        "the empty fragment should fire hashchange",
+    )
+    .await;
+    assert_eq!(vm.eval("place()").unwrap(), "0,200,0");
     for (action, position) in [
-        ("child.location.hash = 'c'", "500,200,0"),
+        (
+            "inner('list').scrollTop = 0; child.location.hash = 'c'",
+            "500,200,0",
+        ),
         (
             "child.scrollTo(0, 0); inner('list').scrollTop = 0; inner('toTarget').click()",
             "500,200,0",
@@ -101,12 +117,15 @@ async fn fragment_navigations_scroll_the_document_of_a_frame() {
             "500,200,0",
         ),
     ] {
-        vm.eval(&format!("{action}; ''")).unwrap();
-        assert_eq!(vm.eval("place()").unwrap(), position, "{action}");
+        assert_eq!(
+            vm.eval(&format!("{action}; place()")).unwrap(),
+            position,
+            "{action}"
+        );
     }
     assert_eq!(
-        vm.eval("JSON.stringify(events)").unwrap(),
-        r#"[["push",true],["replace",true],["push",true],["push",true],["push",true]]"#
+        vm.eval("events.join()").unwrap(),
+        "push,push,replace,push,push,push"
     );
 
     vm.eval("child.history.back(); ''").unwrap();
@@ -130,82 +149,11 @@ async fn fragment_navigations_scroll_the_document_of_a_frame() {
     .unwrap();
     assert_eq!(vm.eval("place()").unwrap(), "500,200,0");
     assert_eq!(
-        vm.eval("[child.document === original, loads].join()")
+        vm.eval("[frame.contentDocument === original, loads].join()")
             .unwrap(),
         "true,1"
     );
-    assert_eq!(server.finish_targets().await, vec!["/child"]);
-}
-
-/// The click used to load the document of the frame again.
-#[tokio::test(flavor = "current_thread")]
-async fn a_link_to_an_empty_fragment_keeps_the_document_of_a_frame() {
-    let requests = Arc::new(AtomicUsize::new(0));
-    let request_counter = Arc::clone(&requests);
-    // The second response lets a wrong load finish, so that it is counted.
-    let server = StaticHttpServer::spawn_with_responder(
-        2,
-        "Content-Type: text/html; charset=utf-8\r\n",
-        move |_, _| {
-            request_counter.fetch_add(1, Ordering::Relaxed);
-            FRAGMENT_CHILD.to_owned()
-        },
-    )
-    .await;
-    let loader = static_http_loader([]);
-    let mut vm = new_parsed_page_task_executor_test_vm(
-        server.base_url().join("parent").unwrap().as_str(),
-        "<!doctype html><body style='margin:0'>",
-        &loader,
-    );
-    vm.set_layout_policy(LayoutPolicy::Realtime);
-    vm.eval(
-        r#"
-        globalThis.loads = 0;
-        globalThis.isSettled = false;
-        const frame = document.createElement('iframe');
-        frame.style.cssText = 'display:block;width:300px;height:200px;border:0';
-        frame.onload = () => ++loads;
-        frame.src = '/child#c';
-        document.body.append(frame);
-        ''
-    "#,
-    )
-    .unwrap();
-    advance_page_task_executor_until_eval_equals(
-        &mut vm,
-        &loader,
-        "String(loads)",
-        "1",
-        "the frame should load",
-    )
-    .await;
-
-    vm.eval(
-        r#"
-        const original = frame.contentDocument;
-        frame.contentWindow.scrollTo(0, 300);
-        original.getElementById('toStart').click();
-        setTimeout(() => { isSettled = true; }, 100);
-        ''
-    "#,
-    )
-    .unwrap();
-    advance_page_task_executor_until_eval_equals(
-        &mut vm,
-        &loader,
-        "String(isSettled)",
-        "true",
-        "the click should settle",
-    )
-    .await;
-
-    assert_eq!(
-        vm.eval("[loads, frame.contentDocument === original, frame.contentWindow.scrollY].join()")
-            .unwrap(),
-        "1,true,0"
-    );
-    assert_eq!(requests.load(Ordering::Relaxed), 1);
+    assert_eq!(requests.try_iter().collect::<Vec<_>>(), ["/child"]);
 }
 
 #[test]
@@ -222,9 +170,8 @@ fn fragments_scroll_a_main_document_only_to_an_element_or_its_top() {
             ("scrollTo(0, 300); location.hash = '%74op'", "0"),
             ("scrollTo(0, 300); location.href = '#'", "0"),
         ] {
-            vm.eval(&format!("{action}; ''")).unwrap();
             assert_eq!(
-                vm.eval("String(scrollY)").unwrap(),
+                vm.eval(&format!("{action}; String(scrollY)")).unwrap(),
                 position,
                 "{action} in {url}"
             );

@@ -13,7 +13,10 @@ use crate::{
         FrameDocumentLoadDeliveryTask, FrameDocumentNavigationLoadBinding, FrameDocumentOwner,
         FrameDocumentTaskOwner, FrameRealmId,
     },
-    native_bridge::document::DETACHED_STATE_SLOT,
+    native_bridge::{
+        PendingWindowMessageEndpoint, document::DETACHED_STATE_SLOT,
+        element::scroll_to_url_fragment_or_top,
+    },
     util::{context_host_ptr_from_global_bridge, get_private_object, v8_string, v8str},
 };
 
@@ -789,7 +792,7 @@ impl PageScriptHost {
         if let Some((x, y)) = entry.pending_reload_scroll.take() {
             self.scroll_window_endpoint_to(
                 scope,
-                crate::native_bridge::PendingWindowMessageEndpoint::ChildWindow(child),
+                PendingWindowMessageEndpoint::ChildWindow(child),
                 x,
                 y,
             );
@@ -800,9 +803,7 @@ impl PageScriptHost {
         }
         let url = self.document_url_for_handle(document);
         if url.fragment().is_some()
-            && let Err(error) = crate::native_bridge::element::scroll_to_url_fragment_or_top(
-                scope, self, document, &url,
-            )
+            && let Err(error) = scroll_to_url_fragment_or_top(scope, self, document, &url)
         {
             tracing::warn!(%error, "failed to scroll a newly loaded child document");
         }

@@ -355,12 +355,11 @@ impl PageScriptHost {
         }
 
         // Capture the viewport while the outgoing document's layout still exists.
-        let reload_scroll = expected_current_document_handle
-            .filter(|_| {
-                self.child_browsing_contexts
-                    .get(&handle)
-                    .is_some_and(|entry| entry.restores_scroll_on_reload())
-            })
+        let reload_scroll = self
+            .child_browsing_contexts
+            .get(&handle)
+            .filter(|entry| entry.restores_scroll_on_reload())
+            .and(expected_current_document_handle)
             .and_then(|old| {
                 self.dom_host()
                     .dom()

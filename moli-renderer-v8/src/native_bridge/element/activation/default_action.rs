@@ -50,6 +50,7 @@ use super::targets::{
     form_navigation_target_document, named_iframe_target_handle_for_navigation,
     navigate_hyperlink_source_browsing_context, navigate_hyperlink_target_browsing_context,
     navigate_target_browsing_context, queue_top_level_location_navigation,
+    urls_equal_ignoring_fragment,
 };
 
 fn call_node_contains(
@@ -2015,7 +2016,9 @@ fn anchor_default_navigation_yields_to_pending_child_navigation(
     runtime
         .child_browsing_context_document_handle(target_handle)
         .map(|document| runtime.document_url_for_handle(document))
-        .is_some_and(|current| same_document_fragment_target(&current, &url))
+        .is_some_and(|current| {
+            url.fragment().is_some() && urls_equal_ignoring_fragment(&current, &url)
+        })
 }
 
 fn navigation_owner_window_for_handle<'s>(
@@ -2041,14 +2044,6 @@ fn navigation_owner_window_for_handle<'s>(
     let child_handle =
         runtime.child_browsing_context_handle_by_document_handle(scope, document_handle)?;
     runtime.existing_child_browsing_context_window_wrapper(scope, child_handle)
-}
-
-fn same_document_fragment_target(current: &url::Url, target: &url::Url) -> bool {
-    let mut current_without_fragment = current.clone();
-    current_without_fragment.set_fragment(None);
-    let mut target_without_fragment = target.clone();
-    target_without_fragment.set_fragment(None);
-    current_without_fragment == target_without_fragment && target.fragment().is_some()
 }
 
 pub(crate) fn scroll_to_url_fragment_or_top(

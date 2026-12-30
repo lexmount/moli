@@ -215,9 +215,10 @@ pub(super) fn perform_navigation_scroll_if_needed<'s>(
     let active_event = navigation_active_scroll_event(scope, navigation);
     let target_href = navigation_scroll_target_href(scope, navigation);
     clear_navigation_scroll_state(scope, navigation);
-    if !succeeded {
+    if !succeeded || (active_event.is_none() && fallback_href.is_empty()) {
         return;
     }
+    let owner = super::navigation_window::runtime_window_owner(scope, navigation);
     let href = if let Some(event) = active_event {
         if crate::context_bootstrap::event_private_value(
             scope,
@@ -240,7 +241,6 @@ pub(super) fn perform_navigation_scroll_if_needed<'s>(
         let Some(target_href) = target_href.as_deref() else {
             return;
         };
-        let owner = super::navigation_window::runtime_window_owner(scope, navigation);
         if crate::context_bootstrap::event_attribute(scope, event, "navigationType")
             .and_then(|value| value.to_string(scope))
             .map(|value| value.to_rust_string_lossy(scope))
@@ -256,13 +256,10 @@ pub(super) fn perform_navigation_scroll_if_needed<'s>(
     } else {
         fallback_href
     };
-    if !href.is_empty()
-        && let Ok(url) = url::Url::parse(href)
+    if let Ok(url) = url::Url::parse(href)
+        && let Err(error) = scroll_navigated_document(scope, owner, &url)
     {
-        let owner = super::navigation_window::runtime_window_owner(scope, navigation);
-        if let Err(error) = scroll_navigated_document(scope, owner, &url) {
-            tracing::warn!(%error, "failed to resolve navigation fragment geometry");
-        }
+        tracing::warn!(%error, "failed to resolve navigation fragment geometry");
     }
 }
 
