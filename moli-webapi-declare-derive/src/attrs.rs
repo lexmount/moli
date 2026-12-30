@@ -486,9 +486,7 @@ pub(crate) fn parse_function_template_attrs(
         })?;
     }
     let uses_interface_receiver = receiver.is_none() && parsed.interface.is_some();
-    let shared = matches!(&receiver, Some(ReceiverOverride::Checked(ReceiverAttr::Interfaces(types)))
-        if types.len() == 2 && parsed.interface.is_some());
-    if parsed.signature && !uses_interface_receiver && !shared {
+    if parsed.signature && !uses_interface_receiver {
         return Err(Error::new_spanned(
             &attrs[0],
             "signature requires the declared interface receiver",
@@ -806,7 +804,7 @@ pub(crate) fn parse_field_attrs_with_defaults(
     }
     if let Some(path) = snapshot {
         if !parsed.signature
-            || !matches!(&parsed.receiver, Some(ReceiverAttr::Interfaces(types)) if matches!(types.len(), 1 | 2))
+            || !matches!(&parsed.receiver, Some(ReceiverAttr::Interfaces(types)) if types.len() == 1)
             || parsed.returns_promise
             || parsed.access_policy.is_some()
             || parsed.receiver_access_check.map_or(
@@ -1268,6 +1266,13 @@ mod tests {
     };
     use syn::Field;
     use syn::parse::Parser;
+
+    #[test]
+    fn signatures_cannot_combine_receivers_from_different_interfaces() {
+        let attrs: Vec<syn::Attribute> =
+            syn::parse_quote!(#[webapi(interface = A, receiver = [A, B], signature)]);
+        assert!(parse_function_template_attrs(&attrs).is_err());
+    }
 
     #[test]
     fn only_single_interface_fragments_can_sign_late_members() {

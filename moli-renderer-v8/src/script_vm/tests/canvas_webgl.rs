@@ -413,6 +413,25 @@ fn canvas_styles_round_trip_hsl_and_hwb_with_non_finite_components() {
 }
 
 #[test]
+fn window_webgl_members_check_their_own_interface() {
+    if crate::context_bootstrap::canvas::native_webgl_enabled() {
+        return;
+    }
+    let mut vm = new_storage_html_test_vm("https://webgl-receivers.test/");
+    vm.eval(
+        r#"
+        const gl = document.createElement('canvas').getContext('webgl');
+        const gl2 = new OffscreenCanvas(4, 4).getContext('webgl2');
+    "#,
+    )
+    .unwrap();
+    let result = vm
+        .eval(include_str!("../../../tests/fixtures/webgl-receivers.js"))
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn webgl_contexts_expose_their_canvas_as_a_read_only_prototype_attribute() {
     let mut vm = new_storage_html_test_vm("https://webgl-canvas-owner.test/");
     let result = vm.eval(r##"

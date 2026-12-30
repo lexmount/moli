@@ -124,8 +124,6 @@ async def unsupported_webgl_cases(chromium, cases):
     probes = [name for name in cases if name.startswith("webgl")]
     if not probes:
         return set()
-    # Chromium rejects borrowing methods across the two WebGL versions.
-    borrowed = {"webglBorrow", "webgl2Borrow", "webgl2Param"}
     async with page(chromium, True) as (_, evaluate):
         available = await evaluate(
             "['webgl', 'webgl2'].filter(kind => new OffscreenCanvas(4, 4).getContext(kind))"
@@ -133,8 +131,7 @@ async def unsupported_webgl_cases(chromium, cases):
     return {
         name
         for name in probes
-        if name.removesuffix("Worker") in borrowed
-        or ("webgl2" if name.startswith("webgl2") else "webgl") not in available
+        if ("webgl2" if name.startswith("webgl2") else "webgl") not in available
     }
 
 

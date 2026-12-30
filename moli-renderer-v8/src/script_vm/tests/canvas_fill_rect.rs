@@ -165,15 +165,15 @@ fn canvas_fill_rect_registered_native_proxy_keeps_context_identity() {
                 const main = document.createElement('canvas').getContext('2d');
                 const on = CanvasRenderingContext2D.prototype;
                 const off = OffscreenCanvasRenderingContext2D.prototype;
-                const alpha = Object.getOwnPropertyDescriptor(on, 'globalAlpha');
-                on.save.call(nativeProxy);
+                const alpha = Object.getOwnPropertyDescriptor(off, 'globalAlpha');
+                off.save.call(nativeProxy);
                 alpha.set.call(nativeProxy, .75);
                 if (ctx.globalAlpha !== .75 || nativeProxy.canvas !== ctx.canvas) throw Error('shared target');
                 off.restore.call(nativeProxy);
                 if (alpha.get.call(nativeProxy) !== .5) throw Error('restore');
-                off.translate.call(main, 3, 4);
+                on.translate.call(main, 3, 4);
                 if (main.getTransform().e !== 3 || main.getTransform().f !== 4) throw Error('main context');
-                for (const bad of [new Proxy(ctx, {}), new Path2D(), Object.create(on)]) {
+                for (const bad of [nativeProxy, new Proxy(main, {}), new Path2D(), Object.create(on)]) {
                     let converted = false;
                     try {
                         on.translate.call(bad, {valueOf(){ converted = true; return 1; }}, 2);
