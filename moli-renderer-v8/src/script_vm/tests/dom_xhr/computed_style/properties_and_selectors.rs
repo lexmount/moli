@@ -2403,3 +2403,27 @@ fn typed_attr_units_require_the_entire_number_token() {
         .unwrap();
     assert_eq!(result, r#"["25px","7px","7px","0.25px"]"#);
 }
+
+#[test]
+fn ordinary_declarations_recompute_when_a_css_function_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://ordinary-declarations-recompute-when.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const sheet = document.head.appendChild(document.createElement('style'));
+          const target = document.body.appendChild(document.createElement('p'));
+          target.style.color = '--shade()';
+          return ['green', 'blue'].map(color => {
+            sheet.textContent = '@function --shade() { result: ' + color + '; }';
+            return getComputedStyle(target).color;
+          });
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["rgb(0, 128, 0)","rgb(0, 0, 255)"]"#);
+}
