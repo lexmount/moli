@@ -497,8 +497,8 @@ pub(super) struct CssAnimationState {
     reconciling_style: bool,
     // Every rendered element has a baseline from the first scan on.
     pub(super) has_scanned_document: bool,
-    // Elements whose style was read while they had no box, before the first scan.
-    // The last layout can still have a box for them.
+    // Elements that a style read since the last scan found without a box, with
+    // their descendants. The last layout can still have a box for them.
     pub(super) observed_without_box: HashSet<DomHandle>,
     pub(super) elements: HashMap<DomHandle, ElementAnimationState>,
     // Baselines also cover idle elements. Keep them separate so those elements

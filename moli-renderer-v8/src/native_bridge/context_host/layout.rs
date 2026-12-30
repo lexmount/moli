@@ -28,7 +28,9 @@ use crate::{
         PublishedDocumentLayout, SvgViewportSample, SvgViewportSampleKey,
         layout_viewport_for_surface,
     },
-    native_bridge::element::iframe_handle_viewport,
+    native_bridge::{
+        animation::css::awaits_first_css_lifecycle_scan, element::iframe_handle_viewport,
+    },
     script_vm::web_fonts::DocumentWebFontCompletion,
     style_engine::{StyleViewport, StyloStyleEnvironment},
 };
@@ -167,6 +169,18 @@ impl Drop for ActiveLayoutPass<'_> {
     }
 }
 
+/// The elements and pseudo-elements that had a box in a published layout.
+pub(super) type PublishedBoxes = HashSet<(DomHandle, Option<LayoutPseudo>)>;
+
+/// Keeps the previous boxes readable while a pass holds the layout state.
+struct BoxesBeforeLayoutPass<'a>(&'a RefCell<PublishedBoxes>);
+
+impl Drop for BoxesBeforeLayoutPass<'_> {
+    fn drop(&mut self) {
+        self.0.take();
+    }
+}
+
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LayoutSnapshotCacheObservability {
@@ -249,21 +263,43 @@ impl PageScriptHost {
     }
 
     /// Whether the last layout had a box for an element or its pseudo-element.
-    /// Layout can hold its state while it reads styles, so this never waits for it.
+    /// A pass that reads styles while it holds the layout state has kept the
+    /// boxes of the documents that need this answer.
     pub(in crate::native_bridge) fn has_published_box(
         &self,
         handle: DomHandle,
         pseudo: Option<LayoutPseudo>,
     ) -> bool {
-        self.document_layout_state.try_borrow().is_ok_and(|state| {
-            self.dom_host()
-                .owner_document_handle(handle)
-                .and_then(|document| state.latest_layout(document))
-                .is_some_and(|tree| match pseudo {
-                    Some(pseudo) => tree.has_pseudo_box_for_source(handle, pseudo),
-                    None => tree.principal_box_for_source(handle).is_some(),
-                })
-        })
+        let Ok(state) = self.document_layout_state.try_borrow() else {
+            return self
+                .boxes_before_layout_pass
+                .borrow()
+                .contains(&(handle, pseudo));
+        };
+
+        self.dom_host()
+            .owner_document_handle(handle)
+            .and_then(|document| state.latest_layout(document))
+            .is_some_and(|tree| match pseudo {
+                Some(pseudo) => tree.has_pseudo_box_for_source(handle, pseudo),
+                None => tree.principal_box_for_source(handle).is_some(),
+            })
+    }
+
+    /// Only a document whose first animation scan is still to come asks for its
+    /// previous boxes, so an ordinary pass copies nothing.
+    fn keep_boxes_before_layout_pass(&self) -> BoxesBeforeLayoutPass<'_> {
+        let boxes = self
+            .document_layout_state
+            .borrow()
+            .latest_layout
+            .members()
+            .filter(|&(document, _)| awaits_first_css_lifecycle_scan(self, document))
+            .flat_map(|(_, member)| member.tree.box_sources())
+            .collect();
+        self.boxes_before_layout_pass.replace(boxes);
+
+        BoxesBeforeLayoutPass(&self.boxes_before_layout_pass)
     }
 
     pub(crate) fn invalidate_layout_projection(&self) {
@@ -586,6 +622,7 @@ impl PageScriptHost {
             return Ok(None);
         };
         let _active = ActiveLayoutPass::enter(&self.layout_pass_active)?;
+        let _previous_boxes = self.keep_boxes_before_layout_pass();
         let realtime_screen = inputs == LayoutInputRetention::Realtime;
         let mut feedback = LayoutPassFeedback::new(self, realtime_screen);
         let (retained, measured) = if realtime_screen {

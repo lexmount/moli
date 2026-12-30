@@ -191,3 +191,97 @@ fn a_box_that_was_seen_to_disappear_is_new_again() {
         .unwrap();
     assert_eq!(result, "[[0,0],[0,0],[1,1]]");
 }
+
+#[test]
+fn a_hidden_ancestor_makes_the_boxes_of_its_descendants_new_again() {
+    // The slot of the child is in a shadow tree, so its box has two kinds of ancestors.
+    let mut vm = new_parsed_test_vm(
+        "https://starting-style.test/hidden-ancestor",
+        r#"<!doctype html><style>
+          .child { opacity:1 }
+        </style><div id=outer><div id=host><div id=inner class=child></div></div></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    let result = vm
+        .eval(
+            r#"JSON.stringify((() => {
+            const root = host.attachShadow({mode:'open'});
+            root.innerHTML = '<div><slot></slot></div>';
+            void inner.offsetWidth;
+            const [sheet] = document.styleSheets;
+            sheet.insertRule('.child { transition:opacity 1s linear }', 1);
+            sheet.insertRule('@starting-style { .child { opacity:0 } }', 2);
+
+            // Nothing asks for the animations of the child while it is hidden.
+            const reopen = (ancestor, read) => {
+                ancestor.style.display = 'none';
+                read();
+                ancestor.style.display = '';
+                const effects = inner.getAnimations();
+                return [effects.length, effects[0]];
+            };
+            const wrapper = root.firstChild;
+            const style = element => () => getComputedStyle(element).display;
+            const layout = () => document.body.offsetWidth;
+            return [
+                [outer, style(outer)], [outer, style(host)], [outer, layout],
+                [wrapper, style(wrapper)], [wrapper, layout],
+            ].map(([ancestor, read]) => {
+                const [first, running] = reopen(ancestor, read);
+                const [second, restarted] = reopen(ancestor, read);
+                const canceled = running.playState;
+                restarted.finish();
+                const settled = inner.getAnimations().length;
+                const [third] = reopen(ancestor, read);
+                return [first, second, canceled, restarted !== running, settled, third];
+            });
+        })())"#,
+        )
+        .unwrap();
+    let reopened = r#"[1,1,"idle",true,0,1]"#;
+    assert_eq!(result, format!("[{}]", [reopened; 5].join(",")));
+}
+
+#[test]
+fn a_layout_that_first_reads_a_late_stylesheet_keeps_the_boxes_on_the_screen() {
+    use moli_page_types::LayoutPolicy;
+
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        for captures_screen in [false, true] {
+            let mut vm = new_parsed_test_vm(
+                "https://starting-style.test/layout-first",
+                r#"<!doctype html><style>
+                  .s { opacity:1 }
+                  .s::before { content:''; display:block; opacity:1 }
+                </style><div id=old class=s></div>"#,
+            );
+            vm.set_layout_policy(policy);
+            vm.eval("void old.offsetWidth").unwrap();
+
+            vm.eval(
+                r#"
+                const [sheet] = document.styleSheets;
+                sheet.insertRule('.s, .s::before { transition:opacity 1s linear }', 2);
+                sheet.insertRule('@starting-style { .s, .s::before { opacity:0 } }', 3);
+                globalThis.added = document.createElement('div');
+                added.className = 's';
+                document.body.append(added);
+                "#,
+            )
+            .unwrap();
+            if captures_screen {
+                vm.publish_layout_for_test().unwrap();
+            } else {
+                vm.eval("void old.offsetWidth").unwrap();
+            }
+
+            let result = vm
+                .eval(
+                    r#"JSON.stringify([old, added].map(
+                        box => box.getAnimations({subtree:true}).length))"#,
+                )
+                .unwrap();
+            assert_eq!(result, "[0,2]", "{policy:?}, capture: {captures_screen}");
+        }
+    }
+}

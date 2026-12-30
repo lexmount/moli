@@ -5,6 +5,7 @@ use crate::{
         EffectSample,
     },
     document_runtime::{DomHandle, EventTargetHandle},
+    dom_presentation::flat_children,
     native_bridge::{
         PageScriptHost, WindowDocumentOwner,
         element::{ComputedStyleRead, StyleObservation},
@@ -49,6 +50,25 @@ pub(crate) fn document_may_have_css_lifecycle(
         .is_some_and(|state| !state.elements.is_empty())
         || runtime.document_has_css_lifecycle_style_sources(document)
         || document_has_inline_css_lifecycle(runtime, document)
+}
+
+/// Before the first scan of a document, an element without a baseline can still
+/// have a box in the last layout.
+pub(crate) fn awaits_first_css_lifecycle_scan(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+) -> bool {
+    service::animation_owner_for_node(runtime, document).is_some_and(|owner| {
+        !has_scanned_document(runtime, owner)
+            && document_may_have_css_lifecycle(runtime, document, owner)
+    })
+}
+
+fn has_scanned_document(runtime: &PageScriptHost, owner: WindowDocumentOwner) -> bool {
+    runtime
+        .animation_service()
+        .css(owner)
+        .is_some_and(|css| css.has_scanned_document)
 }
 
 pub(crate) fn element_has_inline_css_lifecycle(
@@ -414,9 +434,9 @@ fn prepare_css_change<'a>(
     if !reconcile && !style.tracks_persistent_world() {
         return None;
     }
-    let (previous, previous_marker, has_known_boxes) = {
+    let (previous, previous_marker, was_without_box) = {
         let mut document = state.css_mut(owner);
-        let was_without_box = if current.is_none() && !document.has_scanned_document {
+        let was_without_box = if current.is_none() {
             !document.observed_without_box.insert(handle)
         } else {
             document.observed_without_box.remove(&handle)
@@ -429,9 +449,17 @@ fn prepare_css_change<'a>(
             Some(marker) => document.before_markers.insert(handle, marker.clone()),
             None => document.before_markers.remove(&handle),
         };
-        let has_known_boxes = was_without_box || previous.is_some();
-        (previous, previous_marker, has_known_boxes)
+        (previous, previous_marker, was_without_box)
     };
+    // A scan visits the descendants itself.
+    if mode == AdvanceMode::Observe
+        && current.is_none()
+        && !was_without_box
+        && style.tracks_persistent_world()
+    {
+        note_descendants_without_box(runtime, owner, handle);
+    }
+    let has_known_boxes = was_without_box || previous.is_some();
     let change = CssStyleChange {
         current,
         marker,
@@ -451,6 +479,39 @@ fn prepare_css_change<'a>(
         change.remember_before_change(runtime, owner, handle, samples);
     }
     None
+}
+
+/// The boxes below a hidden element are gone too, even if nothing reads their
+/// styles before they return. Only running and finished effects need a read.
+fn note_descendants_without_box(
+    runtime: &PageScriptHost,
+    owner: WindowDocumentOwner,
+    hidden: DomHandle,
+) {
+    let host = runtime.dom_host();
+    let mut with_effects = Vec::new();
+    {
+        let mut css = runtime.animation_service().css_mut(owner);
+        let mut pending = flat_children(host, hidden, hidden);
+        while let Some(handle) = pending.pop() {
+            pending.extend(flat_children(host, hidden, handle));
+            if host.element(handle).is_none() {
+                continue;
+            }
+
+            css.observed_without_box.insert(handle);
+            if css.elements.contains_key(&handle) {
+                with_effects.push(handle);
+            } else {
+                css.before_styles.remove(&handle);
+                css.before_markers.remove(&handle);
+            }
+        }
+    }
+
+    for handle in with_effects {
+        let _style = ComputedStyleRead::new(runtime, handle);
+    }
 }
 
 /// Reconcile both CSS animation families at the same style-change time.
@@ -648,12 +709,8 @@ fn had_box_without_baseline(
     handle: DomHandle,
     pseudo: AnimationPseudo,
 ) -> bool {
-    let is_scanned = runtime
-        .animation_service()
-        .css(owner)
-        .is_some_and(|css| css.has_scanned_document);
-
-    !is_scanned && runtime.has_published_box(handle, pseudo.layout_pseudo())
+    !has_scanned_document(runtime, owner)
+        && runtime.has_published_box(handle, pseudo.layout_pseudo())
 }
 
 fn scan_element_transitions(

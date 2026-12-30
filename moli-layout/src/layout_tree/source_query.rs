@@ -159,6 +159,16 @@ where
             })
     }
 
+    /// Every element and pseudo-element that has a box in this layout.
+    pub fn box_sources(&self) -> impl Iterator<Item = (N, Option<crate::LayoutPseudo>)> + '_ {
+        self.css_layout_trees()
+            .flat_map(|(tree, _)| &tree.boxes)
+            .filter_map(|layout_box| match layout_box.pseudo {
+                Some(pseudo) => Some((layout_box.hit_source?, Some(pseudo))),
+                None => Some((layout_box.principal_source?, None)),
+            })
+    }
+
     /// HTML image principals and their outer SVG viewport, if any.
     pub fn image_box_sources(&self) -> impl Iterator<Item = (N, Option<N>)> + '_ {
         self.css_layout_trees()
