@@ -887,13 +887,37 @@ fn request_interest(
     Some(target)
 }
 
-pub(crate) fn perform_hover_interest_default_action_for_dispatched_event(
+#[cfg(feature = "devtools")]
+pub(crate) fn update_hover_interest(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
-    source_handle: DomHandle,
+    event_type: &str,
+    element: DomHandle,
+    related: Option<DomHandle>,
 ) {
-    if let Some(target) = request_interest(scope, runtime_ptr, source_handle, false) {
-        dispatch_popover_show_events(scope, runtime_ptr, target, source_handle);
+    match event_type {
+        "mouseenter" => {
+            let Some(target) = interest_for_element_target(runtime_ptr, element) else {
+                return;
+            };
+            if unsafe { &*runtime_ptr }.has_hover_interest(element, target)
+                || request_interest(scope, runtime_ptr, element, false) != Some(target)
+            {
+                return;
+            }
+            unsafe { &mut *runtime_ptr }.record_hover_interest(element, target);
+            dispatch_popover_show_events(scope, runtime_ptr, target, element);
+        }
+        "mouseleave" => {
+            let departed =
+                unsafe { &mut *runtime_ptr }.take_departed_hover_interests(element, related);
+            for (source, target) in departed {
+                if interest_for_element_target(runtime_ptr, source) == Some(target) {
+                    dispatch_interest_event(scope, runtime_ptr, source, target, "loseinterest");
+                }
+            }
+        }
+        _ => {}
     }
 }
 

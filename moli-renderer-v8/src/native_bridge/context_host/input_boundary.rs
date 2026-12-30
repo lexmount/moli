@@ -71,6 +71,47 @@ impl PageScriptHost {
         self.mouse_input.origin
     }
 
+    pub(in crate::native_bridge) fn has_hover_interest(
+        &self,
+        source: DomHandle,
+        target: DomHandle,
+    ) -> bool {
+        self.mouse_input.hover_interests.contains(&(source, target))
+    }
+
+    pub(in crate::native_bridge) fn record_hover_interest(
+        &mut self,
+        source: DomHandle,
+        target: DomHandle,
+    ) {
+        self.mouse_input
+            .hover_interests
+            .retain(|&(invoker, _)| invoker != source);
+        self.mouse_input.hover_interests.push((source, target));
+    }
+
+    pub(in crate::native_bridge) fn take_departed_hover_interests(
+        &mut self,
+        left: DomHandle,
+        related: Option<DomHandle>,
+    ) -> Vec<(DomHandle, DomHandle)> {
+        let mut departed = Vec::new();
+        for index in (0..self.mouse_input.hover_interests.len()).rev() {
+            let (source, target) = self.mouse_input.hover_interests[index];
+            if left != source && left != target {
+                continue;
+            }
+            // Crossing from the invoker to its target (or back) keeps both
+            // endpoints interested, even when they are in separate subtrees.
+            if !std::iter::successors(related, |&node| self.dom_host().flat_tree_parent(node))
+                .any(|node| node == source || node == target)
+            {
+                departed.push(self.mouse_input.hover_interests.remove(index));
+            }
+        }
+        departed
+    }
+
     pub(crate) fn move_mouse_boundary(
         &mut self,
         target: Option<DomHandle>,
@@ -84,6 +125,7 @@ impl PageScriptHost {
         effects: &DomMutationEffects,
     ) {
         if self.mouse_input.presses.is_empty()
+            && self.mouse_input.hover_interests.is_empty()
             && self.mouse_origin() == BoundaryOrigin::None
             && self.pointers.is_empty()
         {
@@ -96,6 +138,12 @@ impl PageScriptHost {
                 self.mouse_input
                     .presses
                     .retain(|_, target| !in_shadow_including_subtree(dom, root, *target));
+                self.mouse_input
+                    .hover_interests
+                    .retain(|&(source, target)| {
+                        !in_shadow_including_subtree(dom, root, source)
+                            && !in_shadow_including_subtree(dom, root, target)
+                    });
                 // Compatibility mouse events often share one pointer's hit.
                 // Reuse that walk without coupling their subsequent transitions.
                 let mouse = self.mouse_origin();
