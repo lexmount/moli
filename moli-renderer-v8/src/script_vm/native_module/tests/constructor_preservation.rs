@@ -148,3 +148,65 @@ globalThis.WebAssembly = { get CompileError() { throw new Error('author getter')
         "import rejection must retain CompileError without reading page constructors"
     );
 }
+
+#[test]
+fn wasm_compile_error_survives_module_graph_and_window_reporting() {
+    let mut vm = new_test_vm("https://module-errors.test/page.html");
+    let url = Url::parse("https://module-errors.test/invalid.wasm").unwrap();
+    let mut job = dynamic_import_job_in_vm(
+        &mut vm,
+        url.as_str(),
+        Url::parse("https://module-errors.test/page.html").unwrap(),
+        ModuleImportPhase::Evaluation,
+    );
+    let NativeModuleGraphJobAdvance::NeedFetches(mut requests) =
+        job.advance_dynamic_import_owner_lane(&mut vm).unwrap()
+    else {
+        panic!("the Wasm module must start a fetch");
+    };
+    assert_eq!(requests.len(), 1);
+    let error = job
+        .finish_dynamic_import_fetch_for_request(
+            &mut vm,
+            &requests.pop().unwrap(),
+            Ok(ModuleGraphFetchedSource::new(
+                url,
+                ModuleSource::binary(vec![0]),
+            )),
+        )
+        .err()
+        .expect("V8 must reject the invalid Wasm bytes");
+    assert_eq!(error.stage(), ModuleLoadStage::Compile);
+    assert_eq!(
+        error.error_constructor(),
+        Some(ScriptErrorConstructorKind::WebAssemblyCompileError)
+    );
+    vm.eval(
+        r#"
+globalThis.__originalCompileError = WebAssembly.CompileError;
+globalThis.__reported = null;
+addEventListener('error', event => { __reported = event.error; event.preventDefault(); });
+globalThis.WebAssembly = { get CompileError() { throw new Error('author getter'); } };
+"#,
+    )
+    .unwrap();
+    let rejection = reject_with_error(&mut vm, &error);
+    vm.with_default_context_scope(|scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let rejection = v8::Local::new(scope, &rejection);
+        assert_eq!(
+            global.set(scope, v8str(scope, "__rejected").into(), rejection),
+            Some(true)
+        );
+        Ok(())
+    })
+    .unwrap();
+    vm.report_window_error_body(error.message(), None, error.error_constructor(), None)
+        .unwrap();
+    assert_eq!(
+        vm.eval("String(__rejected.constructor === __originalCompileError && __reported.constructor === __originalCompileError)")
+            .unwrap(),
+        "true",
+        "both import rejection and Window reporting must retain CompileError without reading page constructors"
+    );
+}
