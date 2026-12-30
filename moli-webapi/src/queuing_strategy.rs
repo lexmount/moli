@@ -1,6 +1,8 @@
 //! Count and byte-length strategies, including realm-local SameObject size functions.
 use crate::interfaces as web_api_interfaces;
-use moli_v8_util::{get_private_value, set_private_value, throw_type_error, v8str};
+use moli_v8_util::{
+    CachedPrivateSlot, get_private_value, set_private_value, throw_type_error, v8str,
+};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl as webidl;
 use webidl::WebIdlDictionarySerialize;
@@ -11,6 +13,18 @@ const BYTE_LENGTH_QUEUING_STRATEGY_SIZE_FUNCTION_SLOT: &str =
 const COUNT_QUEUING_STRATEGY_HIGH_WATER_MARK_SLOT: &str = "__moliCountQueuingStrategyHighWaterMark";
 const BYTE_LENGTH_QUEUING_STRATEGY_HIGH_WATER_MARK_SLOT: &str =
     "__moliByteLengthQueuingStrategyHighWaterMark";
+
+// The high water mark is initialized by the dictionary serializer. Cache
+// the same API private key for repeated reads, never the per-instance value.
+struct CountHighWaterMark;
+impl CachedPrivateSlot for CountHighWaterMark {
+    const NAME: &'static str = COUNT_QUEUING_STRATEGY_HIGH_WATER_MARK_SLOT;
+}
+
+struct ByteLengthHighWaterMark;
+impl CachedPrivateSlot for ByteLengthHighWaterMark {
+    const NAME: &'static str = BYTE_LENGTH_QUEUING_STRATEGY_HIGH_WATER_MARK_SLOT;
+}
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::CountQueuingStrategy)]
@@ -138,13 +152,7 @@ fn count_queuing_strategy_size_getter<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if get_private_value(
-        scope,
-        instance.target(),
-        COUNT_QUEUING_STRATEGY_HIGH_WATER_MARK_SLOT,
-    )
-    .is_none()
-    {
+    if CountHighWaterMark::get(scope, instance.target()).is_none() {
         throw_type_error(
             scope,
             "CountQueuingStrategy.size called on incompatible receiver",
@@ -170,13 +178,7 @@ fn byte_length_queuing_strategy_size_getter<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if get_private_value(
-        scope,
-        instance.target(),
-        BYTE_LENGTH_QUEUING_STRATEGY_HIGH_WATER_MARK_SLOT,
-    )
-    .is_none()
-    {
+    if ByteLengthHighWaterMark::get(scope, instance.target()).is_none() {
         throw_type_error(
             scope,
             "ByteLengthQueuingStrategy.size called on incompatible receiver",
@@ -202,11 +204,7 @@ fn count_queuing_strategy_high_water_mark_getter<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(value) = get_private_value(
-        scope,
-        instance.target(),
-        COUNT_QUEUING_STRATEGY_HIGH_WATER_MARK_SLOT,
-    ) else {
+    let Some(value) = CountHighWaterMark::get(scope, instance.target()) else {
         throw_type_error(
             scope,
             "CountQueuingStrategy.highWaterMark called on incompatible receiver",
@@ -222,11 +220,7 @@ fn byte_length_queuing_strategy_high_water_mark_getter<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(value) = get_private_value(
-        scope,
-        instance.target(),
-        BYTE_LENGTH_QUEUING_STRATEGY_HIGH_WATER_MARK_SLOT,
-    ) else {
+    let Some(value) = ByteLengthHighWaterMark::get(scope, instance.target()) else {
         throw_type_error(
             scope,
             "ByteLengthQueuingStrategy.highWaterMark called on incompatible receiver",
