@@ -525,13 +525,15 @@ impl PageVm {
                 self.finish_selected_page_child_realm_materialization(outcome.action)?;
                 Ok(())
             }
-            RendererPageChildFrameTaskTarget::DocumentLifecycle(_) => {
+            RendererPageChildFrameTaskTarget::DocumentLifecycle(target) => {
                 let outcome = self.apply_selected_page_child_document_lifecycle_turn(task);
                 self.finish_selected_page_task_completion(
                     outcome.action.into_page_task_completion(),
                     loader,
                 )
                 .await?;
+                self.vm_mut()
+                    .request_css_images_after_child_domcontentloaded(target);
                 Ok(())
             }
             RendererPageChildFrameTaskTarget::DocumentScriptReady(_) => {

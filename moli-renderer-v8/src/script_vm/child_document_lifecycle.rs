@@ -77,16 +77,6 @@ impl ScriptVm {
             effect != FrameDocumentLifecycleTaskEffect::NotApplied,
             "authorized child lifecycle action was not applied"
         );
-        if let FrameDocumentLifecycleAction::DomContentLoaded(action) = action {
-            let document = self
-                ._context_host
-                .borrow()
-                .document_handle_of_task_owner(action.owner());
-            if let Some(document) = document {
-                self.request_css_images_before_load(document);
-            }
-        }
-
         Ok(match effect {
             FrameDocumentLifecycleTaskEffect::EventDispatched => {
                 ChildDocumentLifecycleRunOutcome::EventDispatched
@@ -96,6 +86,25 @@ impl ScriptVm {
             }
             FrameDocumentLifecycleTaskEffect::NotApplied => unreachable!(),
         })
+    }
+
+    /// The microtasks of `DOMContentLoaded` have to run first. They can still
+    /// show or hide elements, or replace the document.
+    pub(crate) fn request_css_images_after_child_domcontentloaded(
+        &mut self,
+        target: RendererPageChildDocumentLifecycleTarget,
+    ) {
+        let FrameDocumentLifecycleAction::DomContentLoaded(action) = target.action() else {
+            return;
+        };
+        let document = self
+            ._context_host
+            .borrow()
+            .document_handle_of_task_owner(action.owner());
+
+        if let Some(document) = document {
+            self.request_css_images_before_load(document);
+        }
     }
 
     /// Drive one child lifecycle body in a low-level ScriptVm fixture.

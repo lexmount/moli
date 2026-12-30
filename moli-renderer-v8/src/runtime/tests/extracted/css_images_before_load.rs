@@ -17,6 +17,20 @@ const HIDDEN_IMAGE_BOX: &str = "<style>
     p { width: 20px; height: 10px; background: url(/held.png); display: none }
 </style><p></p>";
 
+/// The element of the held image, with its `display` in the listener of
+/// `DOMContentLoaded` and in a microtask after it.
+fn image_box_at_domcontentloaded(in_listener: &str, in_microtask: &str) -> String {
+    format!(
+        "{HIDDEN_IMAGE_BOX}<script>
+             document.addEventListener('DOMContentLoaded', () => {{
+                 const style = document.querySelector('p').style;
+                 style.display = '{in_listener}';
+                 Promise.resolve().then(() => {{ style.display = '{in_microtask}'; }});
+             }});
+         </script>"
+    )
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn load_waits_for_a_background_image() {
     assert_load_waits_for_held_image(&format!("<!doctype html>{LOAD_PROBE}{IMAGE_BOX}")).await;
@@ -27,6 +41,18 @@ async fn load_waits_for_a_background_image_inside_an_iframe() {
     let html = format!("<!doctype html>{LOAD_PROBE}<iframe srcdoc=\"{IMAGE_BOX}\"></iframe>");
 
     assert_load_waits_for_held_image(&html).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn load_waits_for_a_background_image_that_a_microtask_shows() {
+    let shown = image_box_at_domcontentloaded("none", "block");
+
+    for content in [
+        shown.clone(),
+        format!("<iframe srcdoc=\"{shown}\"></iframe>"),
+    ] {
+        assert_load_waits_for_held_image(&format!("<!doctype html>{LOAD_PROBE}{content}")).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -171,6 +197,28 @@ async fn a_stylesheet_in_the_body_applies_before_domcontentloaded() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_parser_goes_on_after_a_failed_import_in_the_body() {
+    let runtime = realtime_runtime();
+    let loader = image_loader();
+    let origin = unreachable_origin().await;
+    let mut page = create_test_html_page_at_document_commit(
+        &runtime,
+        &loader,
+        url::Url::parse(&format!("{origin}/page.html")).unwrap(),
+        &format!(
+            "<!doctype html>{LOAD_PROBE}<body>
+             <link rel=stylesheet href='data:text/css,@import%20url({origin}/lost.css);'>
+             <i>end</i>"
+        ),
+    )
+    .await;
+
+    wait_until_truthy(&page, &loader, "isLoaded && document.querySelector('i')").await;
+
+    page.close_async().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn load_waits_for_the_images_of_a_late_stylesheet_in_the_body() {
     assert_load_waits_after_late_stylesheet_in_body(
         "p { display: block !important }",
@@ -262,8 +310,11 @@ async fn load_does_not_wait_for_background_images_that_are_not_rendered() {
     // Accepts connections in its backlog and never answers them.
     let silent_server = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", silent_server.local_addr().unwrap());
+    let hidden = image_box_at_domcontentloaded("block", "none");
 
     for unrendered in [
+        hidden.clone(),
+        format!("<iframe srcdoc=\"{hidden}\"></iframe>"),
         format!("<iframe style='display: none' srcdoc='{IMAGE_BOX}'></iframe>"),
         format!("<div hidden><iframe srcdoc='{IMAGE_BOX}'></iframe></div>"),
         format!("<meter value=0.5>{IMAGE_BOX}</meter>"),
@@ -286,11 +337,7 @@ async fn load_does_not_wait_for_background_images_that_are_not_rendered() {
 async fn load_does_not_wait_for_a_background_image_that_failed() {
     let runtime = realtime_runtime();
     let loader = image_loader();
-    let closed_port = {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        listener.local_addr().unwrap().port()
-    };
-    let origin = format!("http://127.0.0.1:{closed_port}");
+    let origin = unreachable_origin().await;
     let mut page = create_test_html_page_at_document_commit(
         &runtime,
         &loader,
@@ -398,6 +445,12 @@ async fn spawn_gated_image(
         "image/png",
     )
     .await
+}
+
+async fn unreachable_origin() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+
+    format!("http://{}", listener.local_addr().unwrap())
 }
 
 fn realtime_runtime() -> JsRuntimeOwner {

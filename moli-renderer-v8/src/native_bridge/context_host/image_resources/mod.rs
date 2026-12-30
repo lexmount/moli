@@ -454,8 +454,9 @@ impl super::PageScriptHost {
     }
 
     /// Chromium updates the styles between `DOMContentLoaded` and its check for
-    /// `load`, and again when a later stylesheet has arrived or is gone. The
-    /// images of the elements that are rendered by then hold `load` back.
+    /// `load`. The images of the elements that are rendered by then hold `load`
+    /// back. While a stylesheet that the parser found is pending, there are none
+    /// yet; the caller asks again when a script removes or disables it.
     pub(crate) fn css_images_before_load(
         &self,
         document: DomHandle,
