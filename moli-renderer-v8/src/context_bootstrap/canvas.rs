@@ -62,22 +62,23 @@ pub(crate) mod webgl;
 use moli_webapi::webgl;
 pub(crate) use round_rect::round_rect_callback;
 
-pub(crate) use transform::install_canvas_transform_bindings;
+pub(crate) use transform::canvas_context_get_transform_callback;
 
 pub(crate) use backing_store::{
     attach_canvas_like_context_object, canvas_context_owner_getter, canvas_like_to_blob,
     canvas_like_to_data_url, reset_html_canvas_backing_store_for_dimension_assignment,
 };
-pub(crate) use context2d::canvas_context_clip_callback;
 pub(crate) use context2d::{
-    canvas_context_begin_path_callback, canvas_context_create_conic_gradient_callback,
+    canvas_context_begin_path_callback, canvas_context_clear_rect_callback,
+    canvas_context_clip_callback, canvas_context_create_conic_gradient_callback,
     canvas_context_create_image_data_callback, canvas_context_create_linear_gradient_callback,
     canvas_context_create_radial_gradient_callback, canvas_context_draw_image_callback,
-    canvas_context_fill_callback, canvas_context_fill_style_getter_callback,
-    canvas_context_fill_style_setter_callback, canvas_context_fill_text_callback,
-    canvas_context_font_getter_callback, canvas_context_font_setter_callback,
-    canvas_context_get_image_data_callback, canvas_context_get_line_dash_callback,
-    canvas_context_global_alpha_getter_callback, canvas_context_global_alpha_setter_callback,
+    canvas_context_fill_callback, canvas_context_fill_rect_callback,
+    canvas_context_fill_style_getter_callback, canvas_context_fill_style_setter_callback,
+    canvas_context_fill_text_callback, canvas_context_font_getter_callback,
+    canvas_context_font_setter_callback, canvas_context_get_image_data_callback,
+    canvas_context_get_line_dash_callback, canvas_context_global_alpha_getter_callback,
+    canvas_context_global_alpha_setter_callback,
     canvas_context_global_composite_operation_getter_callback,
     canvas_context_global_composite_operation_setter_callback,
     canvas_context_image_smoothing_enabled_getter_callback,
@@ -103,7 +104,6 @@ pub(crate) use context2d::{
     canvas_path_bezier_curve_to_callback, canvas_path_close_path_callback,
     canvas_path_ellipse_callback, canvas_path_line_to_callback, canvas_path_move_to_callback,
     canvas_path_quadratic_curve_to_callback, canvas_path_rect_callback,
-    install_canvas_rect_bindings,
 };
 pub(super) use image_bitmap::settle_blob_bitmap;
 pub(crate) use image_bitmap::{create_image_bitmap_from_blob, window_create_image_bitmap_callback};
@@ -154,23 +154,11 @@ pub(crate) fn native_webgl_enabled() -> bool {
     }
 }
 
-pub(super) const WEBGL_CONTEXTS: [moli_webapi_declare::WebApiInterfaceDescriptor; 2] = [
-    web_api_interfaces::WebGLRenderingContext::DESCRIPTOR,
-    web_api_interfaces::WebGL2RenderingContext::DESCRIPTOR,
-];
-
 pub(super) fn install_canvas_template_bindings<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::FunctionTemplate>,
     interface_name: &str,
 ) {
-    if matches!(
-        interface_name,
-        "WebGLRenderingContext" | "WebGL2RenderingContext"
-    ) && !native_webgl_enabled()
-    {
-        moli_webapi_declare::register_shared_receiver(scope, template, WEBGL_CONTEXTS);
-    }
     webgl::install_template_bindings(scope, template, interface_name);
     match interface_name {
         "CanvasPattern" => pattern::install(scope, template),

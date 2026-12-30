@@ -14,6 +14,8 @@
   }
 
   function webglCases(kind) {
+    const prototype = () => kind === 'webgl'
+      ? WebGLRenderingContext.prototype : WebGL2RenderingContext.prototype;
     const make = () => {
       const gl = new OffscreenCanvas(4, 4).getContext(kind);
       if (!gl) throw Error(kind + ' unavailable');
@@ -41,15 +43,13 @@
         return hits;
       }),
       [kind + 'Borrow']: calls('borrowed isContextLost', gl => {
-        const other = kind === 'webgl' ? WebGL2RenderingContext : WebGLRenderingContext;
-        const get = other.prototype.isContextLost;
+        const get = prototype().isContextLost;
         let hits = 0;
         for (let i = 0; i < count; ++i) hits += get.call(gl) === false;
         return hits;
       }),
       [kind + 'Param']: calls('getParameter', ({gl, expected}) => {
-        // Exercise the shared WebGL 1 method on both versions.
-        const get = WebGLRenderingContext.prototype.getParameter;
+        const get = prototype().getParameter;
         let hits = 0;
         for (let i = 0; i < count; ++i) hits += get.call(gl, 0x0D33) === expected;
         return hits;

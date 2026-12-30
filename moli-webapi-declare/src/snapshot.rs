@@ -1,4 +1,4 @@
-use crate::brand::{signed_instance, signed_shared_instance};
+use crate::brand::signed_instance;
 use crate::{WebApiInstance, WebApiInterfaceDescriptor, callback::throw_illegal_invocation};
 use moli_v8_util::{get_private_value, js, throw_type_error};
 
@@ -20,7 +20,7 @@ pub fn return_snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     rv: v8::ReturnValue<'s>,
-    interfaces: &[WebApiInterfaceDescriptor],
+    owner: WebApiInterfaceDescriptor,
     signed: bool,
     snapshot: WebApiSnapshot,
 ) {
@@ -29,19 +29,17 @@ pub fn return_snapshot<'s>(
     }
     // Only ordinary field reads and native template checks are safe outside
     // invoke_native. A native Proxy needs a private lookup to find its target.
-    let instance = match interfaces {
-        [owner] if signed => signed_instance(scope, object, *owner),
-        [a, b] if signed => signed_shared_instance(scope, object, [*a, *b]),
-        _ if object.is_proxy() => {
-            return js::invoke_native(scope, |scope| {
-                let Some(instance) = WebApiInstance::resolve_any(scope, object, interfaces) else {
-                    return throw_illegal_invocation(scope);
-                };
-                snapshot.read::<true>(scope, instance, rv);
-            });
-        }
-        [owner] => owner.resolve_instance(scope, object),
-        _ => WebApiInstance::resolve_any(scope, object, interfaces),
+    let instance = if signed {
+        signed_instance(scope, object, owner)
+    } else if object.is_proxy() {
+        return js::invoke_native(scope, |scope| {
+            let Some(instance) = owner.resolve_instance(scope, object) else {
+                return throw_illegal_invocation(scope);
+            };
+            snapshot.read::<true>(scope, instance, rv);
+        });
+    } else {
+        owner.resolve_instance(scope, object)
     };
     let Some(instance) = instance else {
         return js::invoke_native(scope, throw_illegal_invocation);

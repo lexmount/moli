@@ -67,12 +67,12 @@ uv run python scripts/dom-oilpan/run.py --groups signatures \
 
 Each probe creates its receivers before the timer starts. For each of
 `webgl` and `webgl2`, the probes time `isContextLost()` (`Call`), `bindBuffer()`
-(`Bind`), `getError()` (`Error`), the other version's `isContextLost()`
-(`Borrow`), the WebGL 1 `getParameter()` for `MAX_TEXTURE_SIZE` (`Param`),
-and `blendColor()` (`Blend`). For example, `webgl2BindWorker` runs in a
-dedicated worker. The default Moli backend accepts cross-version calls.
-When comparing with Chromium, the runner skips those calls and any unavailable
-WebGL version. Explicitly selecting an unsupported case reports an error.
+(`Bind`), `getError()` (`Error`), a saved prototype method called with
+`isContextLost.call(gl)` (`Borrow`), `getParameter()` for `MAX_TEXTURE_SIZE`
+(`Param`), and `blendColor()` (`Blend`). The saved methods come from the
+receiver's own WebGL version. For example, `webgl2BindWorker` runs in a
+dedicated worker. The runner skips unavailable WebGL versions in Chromium.
+Explicitly selecting an unsupported case reports an error.
 
 `canvasAlpha` reads
 `globalAlpha` from an offscreen 2D context. `eventDispatch` dispatches one

@@ -250,15 +250,16 @@
 //! Realm-specific members installed after template construction can use
 //! `#[webapi(fragment, receiver = [interfaces::Crypto], signature)]` when
 //! they have a single audited receiver. The realm still controls exposure.
-//! Two independent leaf interfaces can share a signature with a template-level
-//! `receiver = [interfaces::A, interfaces::B]` when both constructors use
-//! [`register_shared_receiver`]. This keeps the concrete identity check.
+//! Install mixin members separately for each including interface. A member's
+//! signature checks the interface whose prototype exposes that member.
 //! A member can opt out with `signature = false`. Per-member receiver overrides,
 //! access policies, receiver access checks, Promise callbacks and exported
 //! callbacks retain their regular checks. A setter is evaluated separately.
 //! The signed adapter still checks the committed type field. Derived
 //! receivers also require the ordinary field ownership check to preserve their concrete identity.
-//! Ambiguous templates and isolate-local numbering disable signatures.
+//! Ambiguous templates and isolate-local numbering disable new signatures.
+//! Registering another constructor cannot revoke a signature already installed.
+//! Hosts with independent templates for one interface must leave signatures disabled.
 //!
 //! A synchronous, read-only getter or zero-argument method on such a
 //! declaration can use `snapshot = VALUE` with a [`WebApiSnapshot`] constant.
@@ -392,11 +393,10 @@ macro_rules! web_api_constructor {
 
 pub use brand::{
     WebApiInstance, WebApiObjectTemplate, WebApiType, enable_web_api_signatures,
-    has_shared_receiver_parent, implements_interface, initialize_web_api_object,
-    register_plain_receiver, register_shared_receiver, register_web_api_constructor,
-    register_web_api_interfaces, register_web_api_proxy, register_web_api_type_field,
-    web_api_object, web_api_object_target, web_api_object_template, web_api_object_type,
-    web_api_object_with_prototype,
+    implements_interface, initialize_web_api_object, register_plain_receiver,
+    register_web_api_constructor, register_web_api_interfaces, register_web_api_proxy,
+    register_web_api_type_field, web_api_object, web_api_object_target, web_api_object_template,
+    web_api_object_type, web_api_object_with_prototype,
 };
 
 pub use cross_origin::{

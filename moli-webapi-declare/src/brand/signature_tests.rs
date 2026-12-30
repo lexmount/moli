@@ -21,104 +21,6 @@ mod interfaces {
     }
 }
 
-#[test]
-fn shared_signature_requires_two_registered_leaf_types_and_a_matching_field() {
-    mod pair {
-        crate::declare_web_api_catalog! {
-            First;
-            Second;
-        }
-    }
-    const FLAG: crate::WebApiSnapshot = crate::WebApiSnapshot::Boolean(false);
-    #[derive(WebApiFunctionTemplate)]
-    #[webapi(interface = pair::First, receiver = [pair::First, pair::Second], signature)]
-    struct PairMethods {
-        #[webapi(method, snapshot = FLAG)]
-        flag: (),
-    }
-
-    ensure_v8();
-    let mut isolate = v8::Isolate::new(Default::default());
-    let scope = pin!(v8::HandleScope::new(&mut isolate));
-    let scope = &mut scope.init();
-    let context = v8::Context::new(scope, Default::default());
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let pair = [pair::First::DESCRIPTOR, pair::Second::DESCRIPTOR];
-    let [first, second] = pair.map(|interface| {
-        let template = interface.illegal_constructor_template(scope);
-        register_web_api_constructor(scope, interface, template).unwrap();
-        template
-    });
-    let prototype = first.prototype_template(scope);
-    super::register_shared_receiver(scope, first, pair);
-    assert!(!super::has_shared_receiver_parent(scope, first));
-    assert!(super::shared_prototype_signature(scope, pair, prototype).is_none());
-    crate::enable_web_api_signatures(scope);
-    super::register_shared_receiver(scope, first, pair);
-    assert!(super::shared_prototype_signature(scope, pair, prototype).is_some());
-    assert!(
-        super::shared_prototype_signature(scope, pair, second.prototype_template(scope)).is_none()
-    );
-    assert!(super::has_shared_receiver_parent(scope, first));
-    assert!(!super::has_shared_receiver_parent(scope, second));
-    PairMethods::initialize_prototype_template(scope, prototype);
-    // An extension between the two installs disables *new* signatures.
-    // The second template must still inherit the root of the first one.
-    crate::register_web_api_interfaces(scope, [("Late", Some("Second"))]).unwrap();
-    super::register_shared_receiver(scope, second, pair);
-    assert!(super::has_shared_receiver_parent(scope, second));
-    for template in [first, second] {
-        assert!(
-            super::shared_prototype_signature(scope, pair, template.prototype_template(scope))
-                .is_none()
-        );
-    }
-    let a = first.instance_template(scope).new_instance(scope).unwrap();
-    let b = second.instance_template(scope).new_instance(scope).unwrap();
-    {
-        let registry = super::registry(scope);
-        let registry = registry.borrow();
-        let root = v8::Local::new(scope, registry.shared_parents.values().next().unwrap());
-        assert!(root.has_instance(a.into()) && root.has_instance(b.into()));
-    }
-    let global = context.global(scope);
-    for (key, object) in [("a", a), ("b", b)] {
-        global
-            .set(scope, v8str(scope, key).into(), object.into())
-            .unwrap();
-    }
-    assert!(eval(
-        scope,
-        r#"
-        const flag = a.flag;
-        function rejected(object) {
-            try { flag.call(object); return false; }
-            catch (error) { return error instanceof TypeError; }
-        }
-        rejected(a) && rejected(b) && rejected({});
-    "#
-    ));
-    assert!(super::signed_shared_instance(scope, a, pair).is_none());
-    pair[0].initialize(scope, a).unwrap();
-    pair[1].initialize(scope, b).unwrap();
-    for (object, interface) in [(a, pair[0]), (b, pair[1])] {
-        let instance = super::signed_shared_instance(scope, object, pair).unwrap();
-        assert_eq!(instance.ty().name(), interface.name());
-    }
-    assert!(eval(
-        scope,
-        r#"
-        Object.setPrototypeOf(a, null);
-        flag.length === 0 && flag.name === 'flag' &&
-        flag.call(a) === false && flag.call(b) === false &&
-        rejected(new Proxy(a, {}));
-    "#
-    ));
-    assert!(a.set_internal_field(0, b.get_internal_field(scope, 0).unwrap()));
-    assert!(super::signed_shared_instance(scope, a, pair).is_none());
-    assert!(eval(scope, "rejected(a) && flag.call(b) === false"));
-}
-
 fn read<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: crate::WebApiInstance<'s>,
@@ -285,6 +187,8 @@ fn a_signature_requires_a_unique_registered_template_in_the_installed_catalog() 
     let mut isolate = v8::Isolate::new(Default::default());
     let scope = pin!(v8::HandleScope::new(&mut isolate));
     let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
     let base = interfaces::Base::DESCRIPTOR;
     let sample = interfaces::Sample::DESCRIPTOR;
     let owner = sample.illegal_constructor_template(scope);
@@ -298,9 +202,39 @@ fn a_signature_requires_a_unique_registered_template_in_the_installed_catalog() 
     assert!(super::prototype_signature(scope, sample, other.prototype_template(scope)).is_none());
     assert!(super::prototype_signature(scope, sample, owner.prototype_template(scope)).is_some());
 
+    let prototype = owner.prototype_template(scope);
+    Properties::initialize_prototype_template(scope, prototype);
     let second = sample.illegal_constructor_template(scope);
     register_web_api_constructor(scope, sample, second).unwrap();
     assert!(super::prototype_signature(scope, sample, owner.prototype_template(scope)).is_none());
+
+    // Registering a second template disables new signatures. V8 still binds
+    // an existing signed getter to the original template.
+    let prototype = second.prototype_template(scope);
+    Properties::initialize_prototype_template(scope, prototype);
+    for (key, template) in [("first", owner), ("second", second)] {
+        let object = template
+            .instance_template(scope)
+            .new_instance(scope)
+            .unwrap();
+        sample.initialize(scope, object).unwrap();
+        context
+            .global(scope)
+            .set(scope, v8str(scope, key).into(), object.into())
+            .unwrap();
+    }
+    assert!(eval(
+        scope,
+        r#"
+        (() => {
+            const get = obj => Object.getOwnPropertyDescriptor(Object.getPrototypeOf(obj), "value").get;
+            if (get(first).call(first) !== first || get(second).call(second) !== second ||
+                get(second).call(first) !== first) return false;
+            try { get(first).call(second); return false; }
+            catch (e) { return e instanceof TypeError; }
+        })()
+    "#
+    ));
 
     let sibling = interfaces::Sibling::DESCRIPTOR;
     let third = sibling.illegal_constructor_template(scope);
@@ -639,49 +573,5 @@ fn dynamic_subtypes_preserve_their_identity_regardless_of_install_order() {
         assert!(obj.set_internal_field(0, wrong.get_internal_field(scope, 0).unwrap()));
         assert!(!base.is_instance(scope, obj));
         assert!(eval(scope, "rejects()"));
-    }
-}
-
-#[test]
-fn late_shared_subtypes_must_inherit_the_declared_branch() {
-    mod pair {
-        crate::declare_web_api_catalog! {
-            First;
-            Second;
-        }
-    }
-    ensure_v8();
-    let mut isolate = v8::Isolate::new(Default::default());
-    let scope = pin!(v8::HandleScope::new(&mut isolate));
-    let scope = &mut scope.init();
-    let context = v8::Context::new(scope, Default::default());
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let pair = [pair::First::DESCRIPTOR, pair::Second::DESCRIPTOR];
-    pair[0].register(scope).unwrap();
-    crate::enable_web_api_signatures(scope);
-    let [first, second] = pair.map(|interface| {
-        let template = interface.illegal_constructor_template(scope);
-        register_web_api_constructor(scope, interface, template).unwrap();
-        super::register_shared_receiver(scope, template, pair);
-        template
-    });
-    assert!(
-        super::shared_prototype_signature(scope, pair, first.prototype_template(scope)).is_some()
-    );
-    let child = crate::WebApiInterfaceDescriptor::new("Child", Some(&pair::First::DESCRIPTOR));
-    for parent in [first, second] {
-        let template = child.illegal_constructor_template(scope);
-        template.inherit(parent);
-        register_web_api_constructor(scope, child, template).unwrap();
-        let obj = template
-            .instance_template(scope)
-            .new_instance(scope)
-            .unwrap();
-        child.initialize(scope, obj).unwrap();
-        let instance = super::signed_shared_instance(scope, obj, pair);
-        assert_eq!(
-            instance.map(|x| x.ty().name()),
-            (parent == first).then_some("Child")
-        );
     }
 }

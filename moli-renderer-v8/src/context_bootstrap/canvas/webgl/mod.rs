@@ -12,6 +12,8 @@ use super::{
 use crate::util::{
     get_private_object, get_private_value, set_private_value, throw_type_error, v8_string, v8str,
 };
+use crate::web_api_interfaces::{WebGL2RenderingContext, WebGLRenderingContext};
+use moli_webapi_declare::{__private::prototype_signature, WebApiInterfaceDescriptor};
 use moli_webgl::{Call, Client, Config, INVALID_OPERATION, Kind, METHODS, Op, Param, Value};
 use std::{
     cell::{Cell, RefCell},
@@ -236,15 +238,33 @@ pub(super) fn install_template_bindings<'s>(
         return moli_webapi::webgl::install_template_bindings(scope, template, interface);
     }
     moli_webapi::webgl_values::install_value_template_bindings(scope, template, interface);
-    let version = match interface {
-        "WebGLRenderingContext" => 1,
-        "WebGL2RenderingContext" => 2,
-        _ => return,
-    };
+    match interface {
+        "WebGLRenderingContext" => {
+            install_context::<1>(scope, template, WebGLRenderingContext::DESCRIPTOR)
+        }
+        "WebGL2RenderingContext" => {
+            install_context::<2>(scope, template, WebGL2RenderingContext::DESCRIPTOR)
+        }
+        _ => {}
+    }
+}
+
+fn install_context<'s, const VERSION: u8>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    template: v8::Local<'s, v8::FunctionTemplate>,
+    interface: WebApiInterfaceDescriptor,
+) {
     let proto = template.prototype_template(scope);
-    for method in METHODS.iter().filter(|m| m.version <= version) {
+    let signature = prototype_signature(scope, interface, proto);
+    let member = |builder: v8::FunctionBuilder<'s, v8::FunctionTemplate>| match signature {
+        Some(signature) => builder.signature(signature),
+        None => builder,
+    };
+    // The minimum version controls exposure. Each installed member belongs
+    // to exactly one interface, including when signatures are disabled.
+    for method in METHODS.iter().filter(|m| m.version <= VERSION) {
         let key = v8str(scope, method.name);
-        let fun = v8::FunctionTemplate::builder(invoke)
+        let fun = member(v8::FunctionTemplate::builder(invoke::<VERSION>))
             .data(v8::Integer::new(scope, method.op as i32).into())
             .length(method.params.len() as i32)
             .constructor_behavior(v8::ConstructorBehavior::Throw)
@@ -259,24 +279,21 @@ pub(super) fn install_template_bindings<'s>(
         "unpackColorSpace",
     ] {
         let key = v8str(scope, name);
-        let get = v8::FunctionTemplate::builder(attribute)
-            .data(key.into())
-            .build(scope);
-        let set = name.ends_with("ColorSpace").then(|| {
-            v8::FunctionTemplate::builder(attribute)
-                .data(key.into())
-                .length(1)
-                .build(scope)
-        });
+        let accessor =
+            || member(v8::FunctionTemplate::builder(attribute::<VERSION>)).data(key.into());
+        let get = accessor().build(scope);
+        let set = name
+            .ends_with("ColorSpace")
+            .then(|| accessor().length(1).build(scope));
         proto.set_accessor_property(key.into(), Some(get), set, v8::PropertyAttribute::NONE);
     }
     for &(name, val) in moli_webgl::WEBGL
         .iter()
-        .chain(moli_webgl::WEBGL2.iter().filter(|_| version == 2))
+        .chain(moli_webgl::WEBGL2.iter().filter(|_| VERSION == 2))
     {
         let known = |list: &[(&str, u32)]| list.iter().any(|&(n, _)| n == name);
         if known(moli_webapi::webgl::WEBGL_CONSTANTS)
-            || (version == 2 && known(moli_webapi::webgl::WEBGL2_CONSTANTS))
+            || (VERSION == 2 && known(moli_webapi::webgl::WEBGL2_CONSTANTS))
         {
             continue;
         }
@@ -288,12 +305,12 @@ pub(super) fn install_template_bindings<'s>(
     }
 }
 
-fn attribute<'s>(
+fn attribute<'s, const VERSION: u8>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    let Some(state) = state(scope, args.this()) else {
+    let Some(state) = state(scope, args.this()).filter(|s| s.cfg.get().version == VERSION) else {
         return throw_type_error(scope, "Illegal invocation");
     };
     let key = args.data().to_rust_string_lossy(scope);
@@ -335,12 +352,12 @@ fn queue_canvas_task<'s>(
     }
 }
 
-fn invoke<'s>(
+fn invoke<'s, const VERSION: u8>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s>,
 ) {
-    invoke_method(scope, args, rv, false);
+    invoke_method(scope, args, rv, Some(VERSION));
 }
 
 fn invoke_vao_extension<'s>(
@@ -348,20 +365,22 @@ fn invoke_vao_extension<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s>,
 ) {
-    invoke_method(scope, args, rv, true);
+    // OES_vertex_array_object invokes WebGL 2 operations on a WebGL 1 context.
+    invoke_method(scope, args, rv, None);
 }
 
 fn invoke_method<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
-    extension: bool,
+    version: Option<u8>,
 ) {
     let Some(index) = args.data().uint32_value(scope) else {
         return;
     };
     let m = &METHODS[index as usize];
     let receiver = args.this();
+    let extension = version.is_none();
     let ctx = if extension {
         let Some(ctx) = get_private_object(scope, receiver, objects::EXTENSION_CONTEXT) else {
             return throw_type_error(scope, "Illegal invocation");
@@ -370,7 +389,8 @@ fn invoke_method<'s>(
     } else {
         receiver
     };
-    let Some(state) = state(scope, ctx).filter(|s| extension || s.cfg.get().version >= m.version)
+    let Some(state) =
+        state(scope, ctx).filter(|s| version.is_none_or(|v| s.cfg.get().version == v))
     else {
         return throw_type_error(scope, "Illegal invocation");
     };

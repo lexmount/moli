@@ -21,6 +21,51 @@ fn check(script: &str, expected: &str) {
 }
 
 #[test]
+fn canvas_2d_members_check_their_own_interface_before_converting_arguments() {
+    let mut vm = new_storage_html_test_vm("https://canvas-2d-receivers.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const on = child.CanvasRenderingContext2D.prototype;
+  const off = child.OffscreenCanvasRenderingContext2D.prototype;
+  for (const [canvas, own, other] of [
+    [document.createElement('canvas'), on, off],
+    [new OffscreenCanvas(2, 2), off, on],
+  ]) {
+    const ctx = canvas.getContext('2d');
+    Object.setPrototypeOf(ctx, null);
+    const alpha = Object.getOwnPropertyDescriptor(own, 'globalAlpha');
+    alpha.set.call(ctx, 0.25);
+    own.beginPath.call(ctx);
+    if (alpha.get.call(ctx) !== 0.25 ||
+        Object.getOwnPropertyDescriptor(own, 'canvas').get.call(ctx) !== canvas) return 'own interface';
+
+    Object.setPrototypeOf(ctx, other);
+    let conversions = 0;
+    const arg = {[Symbol.toPrimitive]() { ++conversions; return 1; }};
+    for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(other))) {
+      if (name === 'constructor' || !Object.hasOwn(own, name)) continue;
+      for (const fn of [descriptor.value, descriptor.get, descriptor.set]) {
+        if (typeof fn !== 'function') continue;
+        let error;
+        try { Reflect.apply(fn, ctx, Array(fn.length).fill(arg)); }
+        catch (caught) { error = caught; }
+        if (!(error instanceof child.TypeError) || conversions !== 0) return other.constructor.name + '.' + fn.name;
+      }
+    }
+    if (alpha.get.call(ctx) !== 0.25) return 'changed state';
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn clip_converts_fill_rules_and_rejects_bad_path_arguments_in_order() {
     let mut vm = new_storage_html_test_vm("https://canvas-clip-overloads.test/");
     let result = vm.eval(r##"

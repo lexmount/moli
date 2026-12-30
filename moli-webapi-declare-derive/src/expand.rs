@@ -255,16 +255,7 @@ pub(crate) fn expand_webapi_function_template(
     } = template_fields;
     let prototype_signature = if attrs.signature {
         let interface = attrs.interface.as_ref().expect("validated signature owner");
-        match &attrs.receiver {
-            Some(ReceiverAttr::Interfaces(types)) if types.len() == 2 => quote!(
-                ::moli_webapi_declare::__private::shared_prototype_signature(
-                    scope, [#(#types::DESCRIPTOR),*], prototype
-                )
-            ),
-            _ => {
-                quote!(::moli_webapi_declare::__private::prototype_signature(scope, #interface::DESCRIPTOR, prototype))
-            }
-        }
+        quote!(::moli_webapi_declare::__private::prototype_signature(scope, #interface::DESCRIPTOR, prototype))
     } else {
         quote!(
             ::std::option::Option::<
@@ -1738,6 +1729,9 @@ fn expand_callback_adapter(
         let Some(ReceiverAttr::Interfaces(interfaces)) = &attrs.receiver else {
             unreachable!("validated snapshot receiver")
         };
+        let [interface] = interfaces.as_slice() else {
+            unreachable!("validated snapshot owner")
+        };
         return quote! {{
             fn __webapi_snapshot<'s>(
                 scope: &mut ::moli_webapi_declare::v8::PinScope<'s, '_>,
@@ -1745,7 +1739,7 @@ fn expand_callback_adapter(
                 rv: ::moli_webapi_declare::v8::ReturnValue<'s>,
             ) {
                 ::moli_webapi_declare::__private::return_snapshot(
-                    scope, args.this(), rv, &[#(#interfaces::DESCRIPTOR),*], #signed,
+                    scope, args.this(), rv, #interface::DESCRIPTOR, #signed,
                     const { #callback },
                 );
             }
@@ -1769,17 +1763,10 @@ fn expand_callback_adapter(
     let (receiver_check, receiver_arg) = match &attrs.receiver {
         Some(ReceiverAttr::Interfaces(interfaces)) if callback.resolved || signed => {
             let resolve = if signed {
-                match interfaces.as_slice() {
-                    [interface] => {
-                        quote!(::moli_webapi_declare::__private::signed_instance(scope, args.this(), #interface::DESCRIPTOR))
-                    }
-                    [first, second] => {
-                        quote!(::moli_webapi_declare::__private::signed_shared_instance(
-                            scope, args.this(), [#first::DESCRIPTOR, #second::DESCRIPTOR]
-                        ))
-                    }
-                    _ => unreachable!("validated signature owner"),
-                }
+                let [interface] = interfaces.as_slice() else {
+                    unreachable!("validated signature owner")
+                };
+                quote!(::moli_webapi_declare::__private::signed_instance(scope, args.this(), #interface::DESCRIPTOR))
             } else {
                 resolve_interfaces(interfaces, quote!(scope), quote!(args.this()))
             };

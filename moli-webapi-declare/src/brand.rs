@@ -225,128 +225,6 @@ pub fn prototype_signature<'s>(
     (owner.prototype_template(scope) == prototype).then(|| v8::Signature::new(scope, owner))
 }
 
-/// True only for a constructor linked to a private parent by
-/// [`register_shared_receiver`]. The parent must stay out of the JS prototype chain.
-pub fn has_shared_receiver_parent(
-    scope: &v8::PinScope<'_, '_>,
-    owner: v8::Local<'_, v8::FunctionTemplate>,
-) -> bool {
-    let Some(registry) = scope.get_slot::<Rc<RefCell<TypeRegistry>>>() else {
-        return false;
-    };
-    let registry = registry.borrow();
-    registry.shared_parents.keys().any(|&[id, _]| {
-        registry
-            .signature_base(id)
-            .is_some_and(|registered| *registered == owner)
-    })
-}
-
-/// Link two otherwise unrelated root templates to a private V8 parent for
-/// shared methods. Call once per constructor before installing its members.
-/// The embedder must omit this parent from the public prototype chain.
-pub fn register_shared_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    owner: v8::Local<'s, v8::FunctionTemplate>,
-    interfaces: [WebApiInterfaceDescriptor; 2],
-) {
-    let Some([id, other]) = shared_ids(scope, interfaces, owner.prototype_template(scope)) else {
-        return;
-    };
-    let registry = registry(scope);
-    let mut registry = registry.borrow_mut();
-    let parents = &mut registry.shared_parents;
-    if parents.contains_key(&[id, other]) {
-        return;
-    }
-    let parent = match parents.get(&[other, id]) {
-        Some(root) => v8::Local::new(scope, root),
-        None => v8::FunctionTemplate::new(scope, crate::illegal_constructor_callback),
-    };
-    owner.inherit(parent);
-    parents.insert([id, other], v8::Global::new(scope, parent));
-}
-
-// Key by the installing interface first, so only a template that actually
-// inherited the private parent can select its signed adapter.
-fn shared_ids<'s>(
-    scope: &v8::PinScope<'s, '_, ()>,
-    [a, b]: [WebApiInterfaceDescriptor; 2],
-    prototype: v8::Local<'s, v8::ObjectTemplate>,
-) -> Option<[usize; 2]> {
-    let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
-    let catalog = registry.signature_catalog()?;
-    let first = a.index_in(catalog)?;
-    let second = b.index_in(catalog)?;
-    if first == second
-        || [first, second].iter().any(|&id| {
-            let entry = &catalog.entries[id];
-            entry.parent.is_some() || entry.end != id + 1
-        })
-    {
-        return None;
-    }
-    // Keep the two templates linked even when a dynamic extension now
-    // prevents new signatures. The other prototype may already have one.
-    let matches = |id: usize| {
-        registry.constructors.get(id).is_some_and(|set| {
-            matches!(set.exact.as_slice(), [owner] if v8::Local::new(scope, owner).prototype_template(scope) == prototype)
-        })
-    };
-    if matches(first) {
-        Some([first, second])
-    } else {
-        matches(second).then_some([second, first])
-    }
-}
-
-pub fn shared_prototype_signature<'s>(
-    scope: &v8::PinScope<'s, '_, ()>,
-    interfaces: [WebApiInterfaceDescriptor; 2],
-    prototype: v8::Local<'s, v8::ObjectTemplate>,
-) -> Option<v8::Local<'s, v8::Signature>> {
-    let ids = shared_ids(scope, interfaces, prototype)?;
-    let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
-    let root = registry.shared_parents.get(&ids)?;
-    if registry
-        .types
-        .entries
-        .iter()
-        .any(|ty| ty.parent.is_some_and(|p| ids.contains(&p)))
-        || registry
-            .constructors
-            .get(ids[1])
-            .is_some_and(|set| set.exact.len() > 1)
-    {
-        return None;
-    }
-    Some(v8::Signature::new(scope, v8::Local::new(scope, root)))
-}
-
-/// A shared signature proves membership in the pair. Check the committed
-/// concrete identity as well, including during partial initialization.
-#[inline(always)]
-pub fn signed_shared_instance<'s>(
-    scope: &v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-    [a, b]: [WebApiInterfaceDescriptor; 2],
-) -> Option<WebApiInstance<'s>> {
-    let (catalog, first) = a.static_identity()?;
-    let second = b.index_in(catalog)?;
-    let id = read_id(scope, target)?;
-    let ty = if id == first || id == second {
-        let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
-        let owner = registry.signature_base(id)?;
-        if !v8::Local::new(scope, owner).has_instance(target.into()) {
-            return None;
-        }
-        InstanceType::Catalog(catalog)
-    } else {
-        InstanceType::Dynamic(signed_extension_type(scope, target, id, &[first, second])?)
-    };
-    Some(WebApiInstance { target, ty, id })
-}
-
 // Only valid in the paired signed adapter. V8 already checked the template,
 // but the factory may not yet have committed the object's identity.
 // Keep the expected ID constant and let target-only getters drop the metadata.
@@ -368,31 +246,25 @@ pub fn signed_instance<'s>(
         }
         InstanceType::Catalog(catalog)
     } else {
-        InstanceType::Dynamic(signed_extension_type(scope, target, id, &[expected])?)
+        InstanceType::Dynamic(signed_extension_type(scope, target, id, expected)?)
     };
     Some(WebApiInstance { target, ty, id })
 }
 
 // Dynamic descendants may be registered after the signature is installed.
-// Resolve only the missing type. The adapter already has the target and ID,
-// and can construct its instance once on every path. A shared signature only
-// proves the private parent, so verify the public branch too.
+// V8 checked the base template. Verify the dynamic type's ancestry and
+// ownership of its committed field against the current registry.
 #[cold]
 fn signed_extension_type<'s>(
     scope: &v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
     id: usize,
-    bases: &[usize],
+    base: usize,
 ) -> Option<WebApiType> {
     let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
     let name = registry.types.entry(id)?.name;
-    let valid_base = bases.iter().any(|&base| {
-        registry.types.implements_index(id, base)
-            && registry
-                .signature_base(base)
-                .is_some_and(|owner| v8::Local::new(scope, owner).has_instance(target.into()))
-    });
-    (valid_base && registry.owns_field(scope, target, id)).then_some(WebApiType { name })
+    (registry.types.implements_index(id, base) && registry.owns_field(scope, target, id))
+        .then_some(WebApiType { name })
 }
 
 // Keep the registry lookup out of exact-type callbacks. V8 already proved
@@ -419,7 +291,6 @@ fn owns_signed_subtype(
 
 struct TypeRegistry {
     signatures: bool,
-    shared_parents: HashMap<[usize; 2], v8::Global<v8::FunctionTemplate>>,
     proxy_key: v8::Global<v8::Private>,
     types: RegisteredTypes,
     families: Vec<(usize, v8::Global<v8::FunctionTemplate>)>,
@@ -580,7 +451,6 @@ fn registry(scope: &mut v8::PinScope<'_, '_, ()>) -> Rc<RefCell<TypeRegistry>> {
     let proxy_key = v8::Private::new(scope, None);
     let registry = Rc::new(RefCell::new(TypeRegistry {
         signatures: false,
-        shared_parents: HashMap::new(),
         proxy_key: v8::Global::new(scope, proxy_key),
         families: Vec::new(),
         shells: OnceCell::new(),

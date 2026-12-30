@@ -25,13 +25,23 @@
       const other =
         kind === 'element' ? new owner.OffscreenCanvas(8, 8) : owner.document.createElement('canvas');
       const ctx = other.getContext('2d');
-      ctx.globalAlpha = 0.25;
-      check('shared save across 2D context interfaces', call(ctx, 'save') === undefined);
-      ctx.globalAlpha = 0.75;
-      call(ctx, 'restore');
-      check('shared state across 2D context interfaces', ctx.globalAlpha === 0.25);
-      call(ctx, 'reset');
-      check('shared reset across 2D context interfaces', ctx.globalAlpha === 1);
+      for (const name of ['save', 'restore', 'reset']) {
+        ctx.globalAlpha = 0.25;
+        ctx.save();
+        ctx.globalAlpha = 0.75;
+        let error;
+        try {
+          call(ctx, name);
+        } catch (caught) {
+          error = caught;
+        }
+        const unchanged = ctx.globalAlpha === 0.75;
+        ctx.restore();
+        check(
+          name + ' rejects the other 2D context without changing its drawing stack',
+          error instanceof callee.TypeError && unchanged && ctx.globalAlpha === 0.25,
+        );
+      }
     }
     if (kind === 'offscreen') {
       const [canvas, ctx] = make();
