@@ -4494,6 +4494,31 @@ async fn fetch_registers_page_in_renderer_registry_until_page_is_closed_async() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn svg_is_raw_for_document_fetch_and_xml_for_location_navigation() -> Result<()> {
+    let server = FixtureServer::spawn().await?;
+    let browser = Browser::new(AppConfig::default())?;
+    let svg = server.url("/assets/parser-image-fetch-policy.svg");
+    let fetched = browser
+        .fetch_request_document_allow_http_error(browser_navigation_request(&svg)?)
+        .await?;
+    assert!(matches!(fetched, FetchedDocument::Raw(_)));
+
+    let mut page = browser.fetch(&server.url("/static")).await?;
+    page.evaluate_runtime_expression_with_await_async(&format!("location.assign('{svg}')"), false)
+        .await?;
+    assert_eq!(page.final_url().as_str(), svg);
+    assert_eq!(
+        page.evaluate_runtime_expression_async(
+            "document.contentType + ':' + document.documentElement.localName"
+        )
+        .await?["value"],
+        "image/svg+xml:svg"
+    );
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn location_navigation_keeps_same_renderer_page_id() -> Result<()> {
     let server = FixtureServer::spawn().await?;
     let browser = Browser::new(AppConfig::default())?;

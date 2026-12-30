@@ -102,6 +102,33 @@ async fn fulfilled_main_navigation_redirect_pauses_destination_before_transport(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn fulfilled_empty_attachment_is_a_download() {
+    for status in [204, 205] {
+        let mut ctx = TestContext::new();
+        let paused = pause_main_fetch_navigation(&mut ctx, "http://example.test/file").await;
+        ctx.with_fixture(|conn| {
+            conn.download_behavior
+                .set_global("deny".to_owned(), None, false)
+        });
+        ctx.process_async(json!({
+            "id": 4, "method": "Fetch.fulfillRequest", "sessionId": "SID-1",
+            "params": {
+                "requestId": paused["params"]["requestId"],
+                "responseCode": status,
+                "responseHeaders": [{"name": "Content-Disposition", "value": "attachment"}],
+                "body": "",
+            },
+        }))
+        .await;
+        ctx.expect_result(4, json!({}), Some("SID-1"));
+        wait_until_scheduler_message(&mut ctx, "download result", |message| message["id"] == 3)
+            .await;
+        let reply = take_response_by_id(&mut ctx, 3);
+        assert_eq!(reply["result"]["isDownload"], true, "{status}: {reply}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn fulfilled_main_navigation_without_location_commits_response() {
     let mut ctx = TestContext::new();
     let url = "http://example.test/without-location";

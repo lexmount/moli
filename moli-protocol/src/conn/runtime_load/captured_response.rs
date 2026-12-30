@@ -48,26 +48,29 @@ impl PreparedCapturedNavigationResponse {
             .resource
             .fetch_result
             .into_parts_with_observation_journal();
-        if response_status_has_no_content(head.status) {
-            return Ok(no_content_navigation_from_response(
-                head,
-                network_observation_journal,
-                &self.body_progress_source,
-            ));
-        }
-        if moli_web_mime::response_headers_indicate_raw_document(&head.headers) {
-            complete_auxiliary_download_response(&self.load_inputs, head.clone());
-            let body = body
-                .process_in_worker(|body| body.materialize_bytes())
-                .await
-                .context("failed to materialize captured download body")?;
-            return Ok(NavigationLoadOutcome::download(
-                CdpConnection::build_download_from_raw_response(
-                    RawResponse::from_head_and_body(head, body),
+        match navigation_disposition(head.status, &head.headers) {
+            NavigationDisposition::Download => {
+                complete_auxiliary_download_response(&self.load_inputs, head.clone());
+                let body = body
+                    .process_in_worker(|body| body.materialize_bytes())
+                    .await
+                    .context("failed to materialize captured download body")?;
+                return Ok(NavigationLoadOutcome::download(
+                    CdpConnection::build_download_from_raw_response(
+                        RawResponse::from_head_and_body(head, body),
+                        network_observation_journal,
+                        &self.body_progress_source,
+                    ),
+                ));
+            }
+            NavigationDisposition::NoContent => {
+                return Ok(no_content_navigation_from_response(
+                    head,
                     network_observation_journal,
                     &self.body_progress_source,
-                ),
-            ));
+                ));
+            }
+            NavigationDisposition::Document => {}
         }
         prepare_navigation_from_captured_raw_response_with_engine_async(
             &mut self.engine,
@@ -239,9 +242,8 @@ impl CdpConnection {
     ) -> PreparedCapturedNavigationResponse {
         let engine = self.navigation_engine_handle_for_load_inputs(&load_inputs);
         let (head, _) = resource.fetch_result.response();
-        let page_reservation =
-            (!moli_web_mime::response_headers_indicate_raw_document(&head.headers)
-                && !response_status_has_no_content(head.status))
+        let page_reservation = (navigation_disposition(head.status, &head.headers)
+            == NavigationDisposition::Document)
             .then(|| self.reserve_renderer_page_for_owner(owner, &load_inputs, &engine));
         PreparedCapturedNavigationResponse {
             engine,

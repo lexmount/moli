@@ -1,7 +1,7 @@
 use moli_encoding::DocumentStreamingDecoder;
 use moli_encoding_detector::detect_legacy_html_encoding;
 use moli_web_mime::{
-    is_binary_document_mime_type, is_json_mime, is_text_document_mime, is_xml_document_mime,
+    is_binary_navigation_mime_type, is_json_mime, is_text_document_mime, is_xml_document_mime,
 };
 use url::Url;
 
@@ -39,9 +39,7 @@ pub(crate) fn decode_document_response(
     final_url: &Url,
     inherited_encoding: Option<&str>,
 ) -> (String, &'static str) {
-    if content_type
-        .is_some_and(|mime| is_binary_document_mime_type(mime) && !is_xml_document_mime(mime))
-    {
+    if content_type.is_some_and(is_binary_navigation_mime_type) {
         // Binary navigation bodies stay in the response. A child document must
         // never feed these bytes to the markup parser.
         return (String::new(), "UTF-8");

@@ -230,6 +230,12 @@ pub fn is_supported_document_mime_type(input: &str) -> bool {
         || essence.ends_with("+xml")
 }
 
+/// Binary payloads that cannot be parsed as markup. An XML image such as SVG
+/// is a raw image for file extraction but has its own document parser.
+pub fn is_binary_navigation_mime_type(input: &str) -> bool {
+    is_binary_document_mime_type(input) && !is_xml_document_mime(input)
+}
+
 pub fn is_binary_document_mime_type(input: &str) -> bool {
     let Some(essence) = mime_essence(input) else {
         return false;

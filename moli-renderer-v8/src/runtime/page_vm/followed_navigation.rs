@@ -2,6 +2,7 @@ use std::{future::Future, pin::Pin, time::Instant};
 
 use anyhow::{Result, anyhow, ensure};
 use moli_fetch::{BrowserNavigationRequestKind, FetchCancelHandle, Request};
+use moli_web_mime::{NavigationDisposition, navigation_disposition};
 use tokio::sync::oneshot;
 use tracing::debug;
 use url::Url;
@@ -136,27 +137,30 @@ async fn load_followed_location_navigation(
     };
     if let Some(response) = local {
         let response = response?;
-        if matches!(response.status, 204 | 205) {
-            return Ok(LoadedFollowedLocationNavigation::NoDocument);
-        }
-        if moli_web_mime::response_headers_indicate_raw_document(&response.headers) {
-            let (head, body) = response.into_body();
-            let body = body
-                .try_into_materialized_bytes()
-                .map_err(|_| anyhow!("local navigation download body was not materialized"))?;
-            return Ok(LoadedFollowedLocationNavigation::Download(
-                RendererPendingDownloadActivation::new(
-                    head.final_url.as_str().to_owned(),
-                    None,
-                    None,
-                    Some(RendererPendingDownloadResponse {
-                        final_url: head.final_url.as_str().to_owned(),
-                        status: head.status,
-                        headers: head.headers,
-                        body: body.into(),
-                    }),
-                ),
-            ));
+        match navigation_disposition(response.status, &response.headers) {
+            NavigationDisposition::Download => {
+                let (head, body) = response.into_body();
+                let body = body
+                    .try_into_materialized_bytes()
+                    .map_err(|_| anyhow!("local navigation download body was not materialized"))?;
+                return Ok(LoadedFollowedLocationNavigation::Download(
+                    RendererPendingDownloadActivation::new(
+                        head.final_url.as_str().to_owned(),
+                        None,
+                        None,
+                        Some(RendererPendingDownloadResponse {
+                            final_url: head.final_url.as_str().to_owned(),
+                            status: head.status,
+                            headers: head.headers,
+                            body: body.into(),
+                        }),
+                    ),
+                ));
+            }
+            NavigationDisposition::NoContent => {
+                return Ok(LoadedFollowedLocationNavigation::NoDocument);
+            }
+            NavigationDisposition::Document => {}
         }
         let (final_url, response_status, response_headers, raw_body) =
             external_raw_document_body_from_materialized_response(response)?;
@@ -217,48 +221,51 @@ async fn load_followed_location_navigation(
         }
     };
     let response = resource.fetch_result.response();
-    if matches!(response.status, 204 | 205) {
-        let mut response = resource.fetch_result.into_response();
-        while response.next_chunk().await.is_some() {
-            tokio::task::consume_budget().await;
-        }
-        response.finish().await?;
-        return Ok(LoadedFollowedLocationNavigation::NoDocument);
-    }
-    if moli_web_mime::response_headers_indicate_raw_document(&response.headers) {
-        let response = resource.fetch_result.into_response();
-        let final_url = response.final_url.as_str().to_owned();
-        let status = response.status;
-        let (headers, body) = if stream_downloads {
-            (
-                response.headers.clone(),
-                crate::runtime::RendererDownloadBody::Network(
-                    crate::network::ResourceInterceptionBody::new(response, None),
+    match navigation_disposition(response.status, &response.headers) {
+        NavigationDisposition::Download => {
+            let response = resource.fetch_result.into_response();
+            let final_url = response.final_url.as_str().to_owned();
+            let status = response.status;
+            let (headers, body) = if stream_downloads {
+                (
+                    response.headers.clone(),
+                    crate::runtime::RendererDownloadBody::Network(
+                        crate::network::ResourceInterceptionBody::new(response, None),
+                    ),
+                )
+            } else {
+                let mut response = response;
+                let mut body = Vec::new();
+                while let Some(chunk) = response.next_chunk().await {
+                    body.extend_from_slice(&chunk);
+                    tokio::task::consume_budget().await;
+                }
+                response.finish().await?;
+                (std::mem::take(&mut response.headers), body.into())
+            };
+            return Ok(LoadedFollowedLocationNavigation::Download(
+                RendererPendingDownloadActivation::new(
+                    final_url.clone(),
+                    None,
+                    None,
+                    Some(RendererPendingDownloadResponse {
+                        final_url,
+                        status,
+                        headers,
+                        body,
+                    }),
                 ),
-            )
-        } else {
-            let mut response = response;
-            let mut body = Vec::new();
-            while let Some(chunk) = response.next_chunk().await {
-                body.extend_from_slice(&chunk);
+            ));
+        }
+        NavigationDisposition::NoContent => {
+            let mut response = resource.fetch_result.into_response();
+            while response.next_chunk().await.is_some() {
                 tokio::task::consume_budget().await;
             }
             response.finish().await?;
-            (std::mem::take(&mut response.headers), body.into())
-        };
-        return Ok(LoadedFollowedLocationNavigation::Download(
-            RendererPendingDownloadActivation::new(
-                final_url.clone(),
-                None,
-                None,
-                Some(RendererPendingDownloadResponse {
-                    final_url,
-                    status,
-                    headers,
-                    body,
-                }),
-            ),
-        ));
+            return Ok(LoadedFollowedLocationNavigation::NoDocument);
+        }
+        NavigationDisposition::Document => {}
     }
     let document_referrer = referrer_request
         .map(|(source, mut request)| {

@@ -5070,7 +5070,8 @@ fn popup_document_response_should_ignore_navigation(
     status: u16,
     headers: &[(String, Vec<u8>)],
 ) -> bool {
-    matches!(status, 204 | 205) || moli_web_mime::response_headers_indicate_raw_document(headers)
+    moli_web_mime::navigation_disposition(status, headers)
+        != moli_web_mime::NavigationDisposition::Document
 }
 
 fn lightweight_popup_event<'s>(

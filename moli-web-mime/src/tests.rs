@@ -137,6 +137,35 @@ fn document_classification_uses_the_extracted_content_type() {
 }
 
 #[test]
+fn navigation_disposition_prioritizes_attachments_then_no_content_over_mime() {
+    use NavigationDisposition::{Document, Download, NoContent};
+
+    for (mime, expected) in [
+        ("Image/SVG+XML; charset=utf-8", Document),
+        ("text/html", Document),
+        ("application/pdf", Download),
+        ("application/octet-stream", Download),
+    ] {
+        let mut headers = vec![("Content-Type".to_owned(), mime.as_bytes().to_vec())];
+        assert_eq!(navigation_disposition(200, &headers), expected, "{mime}");
+        for status in [204, 205] {
+            assert_eq!(
+                navigation_disposition(status, &headers),
+                NoContent,
+                "{mime}"
+            );
+        }
+        headers.push((
+            "Content-Disposition".to_owned(),
+            b"attachment; filename=test".to_vec(),
+        ));
+        for status in [200, 204, 205] {
+            assert_eq!(navigation_disposition(status, &headers), Download, "{mime}");
+        }
+    }
+}
+
+#[test]
 fn matches_document_types() {
     assert!(is_html_document_mime("text/html;charset=utf-8"));
     assert!(is_dom_parser_xml_mime("image/svg+xml;charset=utf-8"));

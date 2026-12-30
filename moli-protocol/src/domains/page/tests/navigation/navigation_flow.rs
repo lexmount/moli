@@ -5,7 +5,12 @@ async fn no_content_navigation_retains_document_and_reports_abort() {
     tokio::task::LocalSet::new()
         .run_until(async {
             for background in [false, true] {
-                for (status, mime) in [(204, "text/plain"), (205, "text/plain"), (204, "application/octet-stream")] {
+                for (status, mime) in [
+                    (204, "text/plain"),
+                    (205, "text/plain"),
+                    (204, "application/octet-stream"),
+                    (205, "application/octet-stream"),
+                ] {
                     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let address = listener.local_addr().unwrap();
                     let server = tokio::spawn(async move {
@@ -415,25 +420,80 @@ async fn navigate_targets_inactive_owner_without_activation() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn binary_navigation_downloads_without_replacing_the_document() {
+async fn svg_navigation_commits_an_xml_document() {
+    const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg"><title>figure</title></svg>"#;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let app = axum::Router::new().route(
+            "/figure",
+            axum::routing::get(|| async {
+                ([("content-type", "Image/SVG+XML; charset=utf-8")], SVG)
+            }),
+        );
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let mut ctx = TestContext::new();
+    load_bc_with_session(&mut ctx, "BID-1", "TID-1", "SID-1", "about:blank");
+    ensure_initial_document_for_session(&mut ctx, Some("SID-1")).await;
+    for url in [
+        format!("http://{addr}/figure"),
+        format!("data:image/svg+xml;base64,{}", BASE64_STANDARD.encode(SVG)),
+    ] {
+        ctx.process_and_wait_for_response_async(json!({
+            "id": 1, "method": "Page.navigate", "sessionId": "SID-1", "params": {"url": url}
+        }))
+        .await;
+        let reply = take_response_by_id(&mut ctx, 1);
+        assert!(reply["result"]["loaderId"].is_string(), "{url}: {reply}");
+        assert!(reply["result"]["errorText"].is_null(), "{url}: {reply}");
+        assert_ne!(reply["result"]["isDownload"], true, "{url}: {reply}");
+        ctx.process_async(json!({
+            "id": 2, "method": "Runtime.evaluate", "sessionId": "SID-1",
+            "params": {
+                "expression": "[location.href, document.contentType, document.documentElement.localName, document.documentElement.namespaceURI]",
+                "returnByValue": true
+            }
+        })).await;
+        assert_eq!(
+            take_response_by_id(&mut ctx, 2)["result"]["result"]["value"],
+            json!([url, "image/svg+xml", "svg", "http://www.w3.org/2000/svg"])
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn download_navigation_keeps_the_current_document() {
+    let downloads = [
+        ("/file", 200, "application/octet-stream", false),
+        ("/pdf", 200, "application/pdf", false),
+        ("/svg", 200, "image/svg+xml", true),
+        ("/empty", 204, "text/plain", true),
+        ("/reset", 205, "text/plain", true),
+    ];
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let mut app = axum::Router::new();
-        for (path, mime) in [
-            ("/file", "application/octet-stream"),
-            ("/pdf", "application/pdf"),
-        ] {
+        for (path, status, mime, attachment) in downloads {
             app = app.route(
                 path,
                 axum::routing::get(move || async move {
-                    (
-                        [
-                            ("content-type", mime),
-                            ("x-content-type-options", "nosniff"),
-                        ],
-                        "<title>binary payload</title>",
-                    )
+                    let mut response = axum::response::Response::builder()
+                        .status(status)
+                        .header("content-type", mime)
+                        .header("x-content-type-options", "nosniff");
+                    if attachment {
+                        response = response.header("content-disposition", "attachment");
+                    }
+                    let body = if status == 200 {
+                        "<title>binary payload</title>"
+                    } else {
+                        ""
+                    };
+                    response.body(axum::body::Body::from(body)).unwrap()
                 }),
             );
         }
@@ -448,10 +508,10 @@ async fn binary_navigation_downloads_without_replacing_the_document() {
     }))
     .await;
     ctx.expect_result(1, json!({}), None);
-    for (id, path) in [(2, "file"), (3, "pdf")] {
+    for (id, (path, ..)) in (2..).zip(downloads) {
         ctx.process_and_wait_for_response_async(json!({
             "id": id, "method": "Page.navigate", "sessionId": "SID-1",
-            "params": {"url": format!("http://{addr}/{path}")}
+            "params": {"url": format!("http://{addr}{path}")}
         }))
         .await;
         let reply = take_response_by_id(&mut ctx, id);

@@ -21,6 +21,7 @@ use moli_fetch::{
     NetworkFetchFailureContext, NetworkFetchResult, NetworkObservationJournal, RawResponse,
     Request, ResponseHead, StreamingRawResponse, url_pattern_matches,
 };
+use moli_web_mime::{NavigationDisposition, navigation_disposition};
 use serde_json::Value;
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -44,10 +45,6 @@ pub(crate) use captured_response::{
 
 const HTTP_RESPONSE_CODE_FAILURE_ERROR_TEXT: &str = "net::ERR_HTTP_RESPONSE_CODE_FAILURE";
 const CAPTURED_RAW_REPLAY_CHUNK_SIZE: usize = 64 * 1024;
-
-fn response_status_has_no_content(status: u16) -> bool {
-    matches!(status, 204 | 205)
-}
 
 fn apply_navigation_request_load_policy(
     load_inputs: TargetNavigationLoadInputs,
@@ -1277,9 +1274,8 @@ impl BackgroundNavigationLoadJob {
             let response = navigation_response.resource.fetch_result.response();
             let defer_early_result_for_http_error_body =
                 response_status_may_use_http_error_page(response.status);
-            if !moli_web_mime::response_headers_indicate_raw_document(&response.headers)
-                && !defer_early_result_for_http_error_body
-                && !response_status_has_no_content(response.status)
+            if !defer_early_result_for_http_error_body
+                && navigation_disposition(response.status, &response.headers) == NavigationDisposition::Document
                 && let Some(early_result) = early_result.take()
             {
                 early_result_sent = early_result.emit();
@@ -1527,11 +1523,14 @@ async fn load_inline_html_navigation_with_engine_async(
     )
 }
 
-fn is_data_image_document(url: &Url, headers: &[(String, Vec<u8>)]) -> bool {
+fn needs_data_image_wrapper(url: &Url, headers: &[(String, Vec<u8>)]) -> bool {
     url.scheme() == "data"
         && moli_web_mime::response_document_content_type(headers)
             .as_deref()
-            .is_some_and(moli_web_mime::is_image_mime_essence)
+            .is_some_and(|mime| {
+                moli_web_mime::is_image_mime_essence(mime)
+                    && moli_web_mime::is_binary_navigation_mime_type(mime)
+            })
 }
 
 async fn load_data_url_navigation_with_engine_async(
@@ -1550,8 +1549,9 @@ async fn load_data_url_navigation_with_engine_async(
                 requested_url,
                 response,
             } = source?;
-            if moli_web_mime::response_headers_indicate_raw_document(&response.headers)
-                && !is_data_image_document(&requested_url, &response.headers)
+            if navigation_disposition(response.status, &response.headers)
+                == NavigationDisposition::Download
+                && !needs_data_image_wrapper(&requested_url, &response.headers)
             {
                 complete_auxiliary_download_response(load_inputs, response.head());
                 return Ok(NavigationLoadOutcome::download(
@@ -1652,27 +1652,31 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
     .with_network_metadata(network_metadata.clone())
     .with_network_observation_journal(network_observation_journal.clone());
 
-    if response_status_has_no_content(response_status) {
-        return Ok(NavigationLoadOutcome::NoContent(Box::new(
-            NoContentNavigation {
+    match navigation_disposition(response_status, &response_headers) {
+        NavigationDisposition::Download => {
+            let mut head = response.head();
+            head.status = response_status;
+            head.headers = response_headers;
+            head.cookie_set_reports = response_cookie_reports;
+            complete_auxiliary_download_response(load_inputs, head);
+            return Ok(NavigationLoadOutcome::download(DownloadNavigation {
                 final_url,
-                network_events: body_progress_source.completed_body_network_events(network_events),
-            },
-        )));
-    }
-    if moli_web_mime::response_headers_indicate_raw_document(&response_headers) {
-        let mut head = response.head();
-        head.status = response_status;
-        head.headers = response_headers;
-        head.cookie_set_reports = response_cookie_reports;
-        complete_auxiliary_download_response(load_inputs, head);
-        return Ok(NavigationLoadOutcome::download(DownloadNavigation {
-            final_url,
-            progress_transfer: CompletedDownloadProgressTransfer::new_streaming(
-                response,
-                body_progress_source.completed_body_network_events(network_events),
-            ),
-        }));
+                progress_transfer: CompletedDownloadProgressTransfer::new_streaming(
+                    response,
+                    body_progress_source.completed_body_network_events(network_events),
+                ),
+            }));
+        }
+        NavigationDisposition::NoContent => {
+            return Ok(NavigationLoadOutcome::NoContent(Box::new(
+                NoContentNavigation {
+                    final_url,
+                    network_events: body_progress_source
+                        .completed_body_network_events(network_events),
+                },
+            )));
+        }
+        NavigationDisposition::Document => {}
     }
 
     let fetch_subresource_interception_classes = load_inputs.fetch_subresource_interception;
@@ -3601,7 +3605,7 @@ async fn prepare_captured_document_response_with_engine_async(
         .map(Arc::new);
     // Keep the original image response for Network observers. Only the generated
     // image element goes through the document parser, never the image bytes.
-    let (parser_headers, parser_body) = if is_data_image_document(&final_url, &response_headers) {
+    let (parser_headers, parser_body) = if needs_data_image_wrapper(&final_url, &response_headers) {
         let src = escape_page_html(final_url.as_str());
         (
             vec![("Content-Type".to_owned(), b"text/html".to_vec())],

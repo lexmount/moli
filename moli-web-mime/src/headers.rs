@@ -1,4 +1,4 @@
-use crate::classification::is_binary_document_mime_type;
+use crate::classification::{is_binary_document_mime_type, is_binary_navigation_mime_type};
 use crate::parse::mime_essence;
 
 pub fn response_header_value(headers: &[(String, Vec<u8>)], name: &str) -> Option<String> {
@@ -94,9 +94,36 @@ pub fn response_headers_indicate_binary_document(headers: &[(String, Vec<u8>)]) 
         .is_some_and(is_binary_document_mime_type)
 }
 
+/// Selects raw bytes for the document fetch API, including renderable images.
 pub fn response_headers_indicate_raw_document(headers: &[(String, Vec<u8>)]) -> bool {
     response_headers_indicate_attachment_download(headers)
         || response_headers_indicate_binary_document(headers)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NavigationDisposition {
+    Document,
+    NoContent,
+    Download,
+}
+
+pub fn navigation_disposition(status: u16, headers: &[(String, Vec<u8>)]) -> NavigationDisposition {
+    // An explicit attachment can be empty. MIME alone cannot turn a 204 or
+    // 205 into a download.
+    if response_headers_indicate_attachment_download(headers) {
+        return NavigationDisposition::Download;
+    }
+    if matches!(status, 204 | 205) {
+        return NavigationDisposition::NoContent;
+    }
+    if response_document_content_type(headers)
+        .as_deref()
+        .is_some_and(is_binary_navigation_mime_type)
+    {
+        NavigationDisposition::Download
+    } else {
+        NavigationDisposition::Document
+    }
 }
 
 pub fn response_document_content_type(headers: &[(String, Vec<u8>)]) -> Option<String> {
