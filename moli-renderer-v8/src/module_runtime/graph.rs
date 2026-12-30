@@ -2376,11 +2376,6 @@ fn module_script_inline_tree_job_for_owner(
     source_is_external: bool,
     completion_owner: ModuleScriptCompletionOwner,
 ) -> std::result::Result<NativeModuleGraphJob, ModuleLoadError> {
-    let trace_label = match completion_owner {
-        ModuleScriptCompletionOwner::Parser => "parser_owned_inline",
-        ModuleScriptCompletionOwner::Runtime => "runtime_module_script_inline",
-    };
-    trace_module_graph_job_created(trace_label, &root);
     let key = module_key_for_root(&root)?;
     // This adapter also accepts externally sourced roots whose bytes are already
     // loaded. Only those roots have a fetch URL to check. Actual inline roots
@@ -2402,7 +2397,30 @@ fn module_script_inline_tree_job_for_owner(
             return Err(error);
         }
     }
-    if let Some(entry) = reusable_inline_module_entry(vm, &key)? {
+    let existing = vm.document_runtime.native_module_entry_id(&key);
+    if source_is_external
+        && completion_owner == ModuleScriptCompletionOwner::Runtime
+        && let Some(entry) = existing
+        && vm.document_runtime.native_module_entry_state(entry) == ModuleMapEntryState::Fetching
+    {
+        // The script element can receive its bytes before the modulepreload
+        // completion runs. Join the pending fetch through the external tree.
+        // Compiling here would let that completion clear the record before evaluation.
+        return Ok(NativeModuleGraphJob::runtime_module_script(
+            ModuleRootInput {
+                source_override: None,
+                ..root
+            },
+        ));
+    }
+    let trace_label = match completion_owner {
+        ModuleScriptCompletionOwner::Parser => "parser_owned_inline",
+        ModuleScriptCompletionOwner::Runtime => "runtime_module_script_inline",
+    };
+    trace_module_graph_job_created(trace_label, &root);
+    if let Some(entry) = existing
+        && can_reuse_inline_module_entry(vm, &key, entry)?
+    {
         return Ok(native_module_graph_job_for_inline_entry(
             &root,
             &key,
@@ -2451,18 +2469,16 @@ fn module_script_inline_tree_job_for_owner(
     ))
 }
 
-fn reusable_inline_module_entry(
+fn can_reuse_inline_module_entry(
     vm: &ScriptVm,
     key: &ModuleMapKey,
-) -> std::result::Result<Option<ModuleEntryId>, ModuleLoadError> {
-    let Some(entry) = vm.document_runtime.native_module_entry_id(key) else {
-        return Ok(None);
-    };
+    entry: ModuleEntryId,
+) -> std::result::Result<bool, ModuleLoadError> {
     match vm.document_runtime.native_module_entry_state(entry) {
         ModuleMapEntryState::Compiled
         | ModuleMapEntryState::Instantiated
         | ModuleMapEntryState::Evaluating
-        | ModuleMapEntryState::Evaluated => Ok(Some(entry)),
+        | ModuleMapEntryState::Evaluated => Ok(true),
         ModuleMapEntryState::Failed => Err(vm
             .document_runtime
             .native_module_failure(entry)
@@ -2472,7 +2488,7 @@ fn reusable_inline_module_entry(
                     format!("module `{}` previously failed to load", key.url()),
                 )
             })),
-        ModuleMapEntryState::Fetching | ModuleMapEntryState::Fetched => Ok(None),
+        ModuleMapEntryState::Fetching | ModuleMapEntryState::Fetched => Ok(false),
     }
 }
 
