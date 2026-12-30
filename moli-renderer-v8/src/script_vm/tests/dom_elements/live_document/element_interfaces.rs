@@ -1132,3 +1132,28 @@ fn anchor_rel_list_forwarding_keeps_the_live_token_list() {
         .unwrap();
     assert_eq!(result, r#"[true,"one two","three"]"#);
 }
+
+#[test]
+fn area_metadata_follows_the_live_attribute_across_adoption() {
+    let mut vm = new_parsed_test_vm(
+        "https://area-metadata-follows-the.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const other = document.implementation.createHTMLDocument('');
+          const area = other.createElement('area');
+          area.hreflang = 'fr';
+          area.setAttribute('type', 'text/plain');
+          document.adoptNode(area);
+          const initial = [area.getAttribute('hreflang'), area.type];
+          area.removeAttribute('type');
+          return [...initial, area.type];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["fr","text/plain",""]"#);
+}
