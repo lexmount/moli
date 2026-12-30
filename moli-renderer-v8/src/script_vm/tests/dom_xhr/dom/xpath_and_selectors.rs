@@ -1498,3 +1498,22 @@ fn language_ranges_stop_at_unmatched_singleton_subtags() {
         .unwrap();
     assert_eq!(result, "[true,true,false,true]");
 }
+
+#[test]
+fn picker_pseudo_elements_reject_unknown_arguments() {
+    let mut vm = new_parsed_test_vm(
+        "https://picker-pseudo-elements-reject.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          return ['::checkmark', '::picker-icon', '::picker(select)', '::picker(unknown)']
+              .map(pseudo => CSS.supports('selector(' + pseudo + ')'));
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[true,true,true,false]");
+}
