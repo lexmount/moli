@@ -3975,3 +3975,27 @@ fn counter_style_prefix_and_suffix_ignore_extra_symbols() {
         .unwrap();
     assert_eq!(result, r#"["\"(\"","\")\"","\"(\"","\")\""]"#);
 }
+
+#[test]
+fn invalid_function_parameters_leave_the_rule_list_intact() {
+    let mut vm = new_parsed_test_vm(
+        "https://invalid-function-parameters-leave.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const sheet = new CSSStyleSheet();
+          sheet.insertRule('@function --double(--size <length>: 1px) returns <length> { result: calc(var(--size) * 2); }');
+          const count = sheet.cssRules.length;
+          let rejected = false;
+          try { sheet.insertRule('@function --bad(--size <length>: red) {}'); }
+          catch (error) { rejected = error.name === 'SyntaxError'; }
+          return [count, rejected, sheet.cssRules.length];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[1,true,1]");
+}
