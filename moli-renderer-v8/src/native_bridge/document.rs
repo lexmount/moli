@@ -282,7 +282,8 @@ pub(crate) use lifecycle::exec_command_select_all;
 #[cfg(feature = "ace-protocol")]
 pub(crate) use lifecycle::select_node_contents_in_current_window;
 pub(in crate::native_bridge) use lifecycle::{
-    append_detached_html_document_body_html, set_detached_html_document_body_html,
+    detached_html_document_body_handle, insert_detached_html_document_stream_html,
+    install_document_stream_methods,
 };
 pub(super) use lifecycle::{
     node_document_close_callback, node_document_exec_command_callback, node_document_open_callback,
@@ -1398,6 +1399,9 @@ fn current_script_handle_for_document(
     runtime: &PageScriptHost,
     document_handle: DomHandle,
 ) -> Option<DomHandle> {
+    if let Some(script) = runtime.popup_current_script_for_document(document_handle) {
+        return Some(script);
+    }
     if runtime
         .child_browsing_context_host_for_document_handle(document_handle)
         .is_some()
