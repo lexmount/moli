@@ -2881,3 +2881,25 @@ fn custom_function_locals_shadow_registrations_and_resolve_cycles() {
         .expect("custom function locals should use a separate cascade");
     assert_eq!(result, "after base caller|cycle||20px");
 }
+
+#[test]
+fn font_stretch_and_font_width_share_a_declaration() {
+    let mut vm = new_parsed_test_vm(
+        "https://font-stretch-and-font.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const style = document.createElement('div').style;
+          style.setProperty('font-stretch', 'condensed');
+          const first = style.getPropertyValue('font-width');
+          style.setProperty('font-width', 'expanded');
+          return [first, style.getPropertyValue('font-stretch'), style.length];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["condensed","expanded",1]"#);
+}
