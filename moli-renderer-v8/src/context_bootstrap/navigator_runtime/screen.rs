@@ -56,7 +56,7 @@ struct ScreenOrientationPrototypeAccessorsDeclaration {
 #[derive(Default, WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ScreenOrientation)]
 struct ScreenOrientationPrototypeMethodsDeclaration {
-    #[webapi(method, enumerable, length = 1, callback = screen_orientation_lock_callback)]
+    #[webapi(returns_promise, method, enumerable, length = 1, callback = screen_orientation_lock_callback)]
     lock: (),
     #[webapi(method, enumerable, length = 0, callback = screen_orientation_unlock_callback)]
     unlock: (),
