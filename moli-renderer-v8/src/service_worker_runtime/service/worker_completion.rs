@@ -899,6 +899,10 @@ impl ServiceWorkerRuntimeService {
 
         host.terminate_without_join();
         for job in fetch_jobs {
+            if job.body_transfer.is_some() {
+                // A keepalive fetch can go on sending the body without its worker.
+                job.cancel_handle.cancel();
+            }
             self.complete_fetch_with_failure(job, MESSAGE.to_owned());
         }
         for progress in progress {
