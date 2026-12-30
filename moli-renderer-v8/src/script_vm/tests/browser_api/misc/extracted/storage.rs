@@ -1875,6 +1875,22 @@ fn storage_bucket_delete_revokes_opfs_sessions_and_isolates_same_name_recreate()
         r#"{"beforeUsagePositive":true,"beforeFileSystemPositive":true,"activeCloseAfterDelete":"NotFoundError","oldRootAccess":"NotFoundError","oldBucketRoot":"InvalidStateError","recreatedMissing":"NotFoundError","recreatedKeys":[],"recreatedUsage":0,"recreatedFileSystemType":"undefined"}"#
     );
 }
+
+#[test]
+fn window_opfs_promise_receivers_reject_before_conversion() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://opfs-receivers.test/");
+    let script = format!(
+        "({}).then(failures => globalThis.opfsFailures = failures, error => globalThis.opfsFailures = [String(error)]);",
+        include_str!("../../../../../../tests/fixtures/opfs-promise-receivers.js")
+    );
+    vm.exec(&script, None).unwrap();
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("JSON.stringify(globalThis.opfsFailures)")
+            .unwrap(),
+        "[]"
+    );
+}
+
 #[test]
 fn opfs_handle_permissions_are_fixed_grants_with_webidl_conversion() {
     let mut vm = new_storage_page_task_executor_test_vm("https://opfs-permissions.test/");
