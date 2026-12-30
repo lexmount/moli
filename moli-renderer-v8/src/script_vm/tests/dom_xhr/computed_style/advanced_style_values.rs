@@ -2903,3 +2903,25 @@ fn font_stretch_and_font_width_share_a_declaration() {
         .unwrap();
     assert_eq!(result, r#"["condensed","expanded",1]"#);
 }
+
+#[test]
+fn unquoted_font_family_lists_round_trip_across_styles() {
+    let mut vm = new_parsed_test_vm(
+        "https://unquoted-font-family-lists.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const style = document.createElement('div').style;
+          style.fontFamily = 'A  B, serif';
+          const other = document.createElement('div').style;
+          other.cssText = style.cssText;
+          return [style.fontFamily, other.fontFamily];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["A B, serif","A B, serif"]"#);
+}
