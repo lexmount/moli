@@ -753,7 +753,7 @@ fn is_inside_replaced_element(host: &DomHost, handle: DomHandle, pseudo: Animati
 }
 
 /// With `display: contents` an element is on the screen without a box of its
-/// own. The boxes of its children show it.
+/// own. The boxes inside of it show it. Without content, only its old style can.
 fn was_rendered_without_box(
     runtime: &PageScriptHost,
     target: &CssTarget<'_>,
@@ -763,19 +763,13 @@ fn was_rendered_without_box(
         return false;
     }
 
-    let host = runtime.dom_host();
     let handle = target.style.handle_for_animation();
-    let mut inside = flat_children(host, handle, handle);
-    if inside.is_empty() {
-        return before.clone_display().is_contents();
+    if runtime.had_box_inside_in_last_layout(handle) {
+        return true;
     }
-    while let Some(node) = inside.pop() {
-        if runtime.had_box_in_last_layout(node, None) == Some(true) {
-            return true;
-        }
-        inside.extend(flat_children(host, handle, node));
-    }
-    false
+
+    before.clone_display().is_contents()
+        && flat_children(runtime.dom_host(), handle, handle).is_empty()
 }
 
 fn scan_element_transitions(
@@ -818,12 +812,12 @@ fn scan_element_transitions(
         return AnimationUpdates::default();
     }
     let has_starting_style = crate::style_engine::has_starting_style(values);
-    let had_box = had_box_in_last_layout(runtime, owner, target);
     // Without a starting style, transitions do not depend on new boxes here.
+    let had_box = has_starting_style
+        .then(|| had_box_in_last_layout(runtime, owner, target))
+        .flatten();
     let previous = target.previous.filter(|before| {
-        !has_starting_style
-            || had_box != Some(false)
-            || was_rendered_without_box(runtime, target, before)
+        had_box != Some(false) || was_rendered_without_box(runtime, target, before)
     });
     // Compare before/after animation-origin values at one instant. Transitions
     // sit above those effects and are sampled separately when interrupted.

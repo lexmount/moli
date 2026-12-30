@@ -523,23 +523,26 @@ fn a_layout_tells_contents_from_hidden_elements() {
           .item { opacity:1 }
           .contents { display:contents }
           .hidden { display:none }
+          #generated::before { content:'text' }
         </style><div id=ordinary class=item><b>text</b></div>
         <div id=settled class=item><b>text</b></div>
+        <div id=generated class=item><b class=hidden>text</b></div>
         <div id=returned class="item contents"><b>text</b></div>
         <div id=opened class="item contents"><b>text</b></div>"#,
         r#"
-        ordinary.className = settled.className = 'item contents';
+        ordinary.className = settled.className = generated.className = 'item contents';
         returned.className = opened.className = 'item hidden';
         "#,
         r#"
         const [sheet] = document.styleSheets;
-        sheet.insertRule('.item { transition:opacity 1s linear }', 3);
-        sheet.insertRule('@starting-style { #settled, #returned, #opened { opacity:0 } }', 4);
-        ordinary.style.opacity = settled.style.opacity = 0.5;
+        sheet.insertRule('.item { transition:opacity 1s linear }', 4);
+        sheet.insertRule(
+            '@starting-style { #settled, #generated, #returned, #opened { opacity:0 } }', 5);
+        for (const element of [ordinary, settled, generated]) element.style.opacity = 0.5;
         returned.className = 'item contents';
         opened.className = 'item';
         "#,
-        r#"[["1"],["1"],["0"],["0"]]"#,
+        r#"[["1"],["1"],["1"],["0"],["0"]]"#,
     );
 }
 
