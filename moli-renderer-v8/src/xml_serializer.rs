@@ -115,58 +115,101 @@ impl NamespaceContext {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct XmlSerializationError;
+
+struct XmlMarkup {
+    next_generated_prefix: usize,
+    require_well_formed: bool,
+}
+
+impl XmlMarkup {
+    fn new(require_well_formed: bool) -> Self {
+        Self {
+            next_generated_prefix: 1,
+            require_well_formed,
+        }
+    }
+
+    fn namespace_declaration(
+        &self,
+        output: &mut String,
+        name: &str,
+        namespace: &str,
+    ) -> Result<(), XmlSerializationError> {
+        if self.require_well_formed && !namespace.chars().all(is_xml_char) {
+            return Err(XmlSerializationError);
+        }
+        write_attribute(output, name, namespace);
+        Ok(())
+    }
+}
+
+fn is_xml_char(character: char) -> bool {
+    matches!(character as u32, 0x9 | 0xa | 0xd | 0x20..=0xd7ff | 0xe000..=0xfffd | 0x10000..=0x10ffff)
+}
+
 pub(crate) fn serialize_native_handle(dom_host: &DomHost, handle: NativeNodeId) -> String {
+    serialize_handle(dom_host, handle, false).expect("XMLSerializer permits non-well-formed markup")
+}
+
+pub(crate) fn serialize_native_outer_html(
+    dom_host: &DomHost,
+    handle: NativeNodeId,
+) -> Result<String, XmlSerializationError> {
+    serialize_handle(dom_host, handle, true)
+}
+
+fn serialize_handle(
+    dom_host: &DomHost,
+    handle: NativeNodeId,
+    require_well_formed: bool,
+) -> Result<String, XmlSerializationError> {
     let mut output = String::new();
-    let mut next_generated_prefix = 1;
     serialize_native_node(
         dom_host,
         handle,
         &NamespaceContext::default(),
-        &mut next_generated_prefix,
+        &mut XmlMarkup::new(require_well_formed),
         &mut output,
-    );
-    output
+    )?;
+    Ok(output)
 }
 
 pub(crate) fn serialize_native_inner_html(
     dom_host: &DomHost,
     handle: NativeNodeId,
-) -> Option<String> {
+) -> Result<String, XmlSerializationError> {
     let child_container = dom_host
-        .node(handle)?
-        .as_element()
+        .node(handle)
+        .and_then(|node| node.as_element())
         .and_then(Element::template_contents)
         .unwrap_or(handle);
     let mut output = String::new();
-    let mut next_generated_prefix = 1;
     serialize_native_children(
         dom_host,
         child_container,
         &NamespaceContext::default(),
-        &mut next_generated_prefix,
+        &mut XmlMarkup::new(true),
         &mut output,
-    );
-    Some(output)
+    )?;
+    Ok(output)
 }
 
 fn serialize_native_node(
     dom_host: &DomHost,
     handle: NativeNodeId,
     namespace_context: &NamespaceContext,
-    next_generated_prefix: &mut usize,
+    markup: &mut XmlMarkup,
     output: &mut String,
-) {
+) -> Result<(), XmlSerializationError> {
     let Some(node) = dom_host.node(handle) else {
-        return;
+        return Ok(());
     };
     match node.node_type() {
-        NodeType::Element => serialize_native_element(
-            dom_host,
-            handle,
-            namespace_context,
-            next_generated_prefix,
-            output,
-        ),
+        NodeType::Element => {
+            serialize_native_element(dom_host, handle, namespace_context, markup, output)?
+        }
         NodeType::Text => write_escaped_text(output, node.data_value().unwrap_or_default()),
         NodeType::CDataSection => {
             output.push_str("<![CDATA[");
@@ -183,13 +226,9 @@ fn serialize_native_node(
             output.push_str(node.data_value().unwrap_or_default());
             output.push_str("-->");
         }
-        NodeType::Document | NodeType::DocumentFragment => serialize_native_children(
-            dom_host,
-            handle,
-            namespace_context,
-            next_generated_prefix,
-            output,
-        ),
+        NodeType::Document | NodeType::DocumentFragment => {
+            serialize_native_children(dom_host, handle, namespace_context, markup, output)?
+        }
         NodeType::DocumentType => {
             if let Some(doctype) = node.as_document_type() {
                 write_document_type(
@@ -201,35 +240,31 @@ fn serialize_native_node(
             }
         }
     }
+    Ok(())
 }
 
 fn serialize_native_children(
     dom_host: &DomHost,
     handle: NativeNodeId,
     namespace_context: &NamespaceContext,
-    next_generated_prefix: &mut usize,
+    markup: &mut XmlMarkup,
     output: &mut String,
-) {
+) -> Result<(), XmlSerializationError> {
     for child in dom_host.child_handles(handle) {
-        serialize_native_node(
-            dom_host,
-            child,
-            namespace_context,
-            next_generated_prefix,
-            output,
-        );
+        serialize_native_node(dom_host, child, namespace_context, markup, output)?;
     }
+    Ok(())
 }
 
 fn serialize_native_element(
     dom_host: &DomHost,
     handle: NativeNodeId,
     parent_namespace_context: &NamespaceContext,
-    next_generated_prefix: &mut usize,
+    markup: &mut XmlMarkup,
     output: &mut String,
-) {
+) -> Result<(), XmlSerializationError> {
     let Some(element) = dom_host.node(handle).and_then(|node| node.as_element()) else {
-        return;
+        return Ok(());
     };
     let namespace = element.namespace();
     let original_prefix = element.prefix().filter(|prefix| !prefix.is_empty());
@@ -268,16 +303,20 @@ fn serialize_native_element(
             format!("{candidate_prefix}:{local_name}")
         } else if let Some(original_prefix) = original_prefix {
             let prefix = if local_prefixes.contains_key(original_prefix) {
-                generate_namespace_prefix(&mut namespace_context, namespace, next_generated_prefix)
+                generate_namespace_prefix(
+                    &mut namespace_context,
+                    namespace,
+                    &mut markup.next_generated_prefix,
+                )
             } else {
                 namespace_context.add_prefix(namespace, original_prefix);
                 original_prefix.to_owned()
             };
-            write_attribute(
+            markup.namespace_declaration(
                 &mut serialized_attributes,
                 &format!("xmlns:{prefix}"),
                 namespace,
-            );
+            )?;
             occupied_prefixes.insert(prefix.clone());
             if let Some(local_default_namespace) = local_default_namespace.as_deref() {
                 inherited_namespace = local_default_namespace.to_owned();
@@ -286,7 +325,7 @@ fn serialize_native_element(
         } else if local_default_namespace.as_deref() != Some(namespace) {
             ignore_namespace_definition_attribute = true;
             inherited_namespace = namespace.to_owned();
-            write_attribute(&mut serialized_attributes, "xmlns", namespace);
+            markup.namespace_declaration(&mut serialized_attributes, "xmlns", namespace)?;
             local_name.to_owned()
         } else {
             inherited_namespace = namespace.to_owned();
@@ -297,12 +336,12 @@ fn serialize_native_element(
     serialize_native_attributes(
         element,
         &mut namespace_context,
-        next_generated_prefix,
+        markup,
         &local_prefixes,
         &mut occupied_prefixes,
         ignore_namespace_definition_attribute,
         &mut serialized_attributes,
-    );
+    )?;
     namespace_context.default_namespace = inherited_namespace;
     let child_handle = element.template_contents().unwrap_or(handle);
     let has_children = dom_host.child_handles(child_handle).next().is_some();
@@ -311,23 +350,18 @@ fn serialize_native_element(
     output.push_str(&serialized_attributes);
     if !has_children && namespace == HTML_NAMESPACE && VOID_HTML.contains(&local_name) {
         output.push_str(" />");
-        return;
+        return Ok(());
     }
     if !has_children && namespace != HTML_NAMESPACE {
         output.push_str("/>");
-        return;
+        return Ok(());
     }
     output.push('>');
-    serialize_native_children(
-        dom_host,
-        child_handle,
-        &namespace_context,
-        next_generated_prefix,
-        output,
-    );
+    serialize_native_children(dom_host, child_handle, &namespace_context, markup, output)?;
     output.push_str("</");
     output.push_str(&tag);
     output.push('>');
+    Ok(())
 }
 
 fn record_namespace_information(
@@ -375,12 +409,12 @@ fn record_namespace_information(
 fn serialize_native_attributes(
     element: &Element,
     namespace_context: &mut NamespaceContext,
-    next_generated_prefix: &mut usize,
+    markup: &mut XmlMarkup,
     local_prefixes: &HashMap<String, String>,
     occupied_prefixes: &mut HashSet<String>,
     ignore_namespace_definition_attribute: bool,
     output: &mut String,
-) {
+) -> Result<(), XmlSerializationError> {
     for attribute in element.attributes() {
         let attribute_namespace = attribute.namespace();
         let mut candidate_prefix = (!attribute_namespace.is_empty())
@@ -403,6 +437,14 @@ fn serialize_native_attributes(
                     continue;
                 }
             }
+            // Only declarations actually emitted by the serializer are checked.
+            if markup.require_well_formed
+                && (attribute.value() == XMLNS_NAMESPACE
+                    || (attribute.prefix().is_some() && attribute.value().is_empty())
+                    || !attribute.value().chars().all(is_xml_char))
+            {
+                return Err(XmlSerializationError);
+            }
             if attribute.prefix() == Some("xmlns") {
                 candidate_prefix = Some("xmlns".to_owned());
             }
@@ -417,10 +459,14 @@ fn serialize_native_attributes(
                 generate_namespace_prefix(
                     namespace_context,
                     attribute_namespace,
-                    next_generated_prefix,
+                    &mut markup.next_generated_prefix,
                 )
             };
-            write_attribute(output, &format!("xmlns:{prefix}"), attribute_namespace);
+            markup.namespace_declaration(
+                output,
+                &format!("xmlns:{prefix}"),
+                attribute_namespace,
+            )?;
             candidate_prefix = Some(prefix);
         }
 
@@ -435,6 +481,7 @@ fn serialize_native_attributes(
             .unwrap_or_else(|| attribute.local_name().to_owned());
         write_attribute(output, &attribute_name, attribute.value());
     }
+    Ok(())
 }
 
 fn generate_namespace_prefix(

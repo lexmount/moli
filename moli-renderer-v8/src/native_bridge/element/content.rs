@@ -718,7 +718,27 @@ fn node_inner_text(
     Ok(writer.finish())
 }
 
-fn node_inner_html(runtime: &PageScriptHost, handle: DomHandle) -> Option<String> {
+fn xml_markup_value(
+    scope: &mut v8::PinScope<'_, '_>,
+    result: Result<String, crate::xml_serializer::XmlSerializationError>,
+) -> Option<String> {
+    result
+        .map_err(|_| {
+            throw_dom_exception(
+                scope,
+                "InvalidStateError",
+                11,
+                "The node cannot be serialized as well-formed XML.",
+            )
+        })
+        .ok()
+}
+
+fn node_inner_html(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> Option<String> {
     let dom_host = runtime.dom_host();
     if dom_host
         .node_document_is_html_document(handle)
@@ -727,7 +747,10 @@ fn node_inner_html(runtime: &PageScriptHost, handle: DomHandle) -> Option<String
         let scripting_enabled_for_node = |node| runtime.node_document_scripting_enabled(node);
         dom_host.get_html(handle, &scripting_enabled_for_node, false, &[])
     } else {
-        crate::xml_serializer::serialize_native_inner_html(dom_host, handle)
+        xml_markup_value(
+            scope,
+            crate::xml_serializer::serialize_native_inner_html(dom_host, handle),
+        )
     }
 }
 
@@ -757,7 +780,7 @@ pub(in crate::native_bridge) fn node_inner_html_getter_function<'s>(
         rv.set_undefined();
         return;
     }
-    let Some(value) = node_inner_html(runtime, handle) else {
+    let Some(value) = node_inner_html(scope, runtime, handle) else {
         rv.set_undefined();
         return;
     };
@@ -807,7 +830,13 @@ pub(in crate::native_bridge) fn node_outer_html_getter_function<'s>(
             )
             .unwrap_or_default()
     } else {
-        crate::xml_serializer::serialize_native_handle(runtime.dom_host(), handle)
+        let Some(value) = xml_markup_value(
+            scope,
+            crate::xml_serializer::serialize_native_outer_html(runtime.dom_host(), handle),
+        ) else {
+            return;
+        };
+        value
     };
     let Some(value) = v8_string(scope, &value) else {
         rv.set_null();

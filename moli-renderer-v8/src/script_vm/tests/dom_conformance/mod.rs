@@ -28,6 +28,45 @@ fn option_values() {
 }
 
 #[test]
+fn xml_markup_getters_validate_emitted_namespace_declarations() {
+    check_cases(
+        r#"
+    (() => {
+        const doc = document.implementation.createDocument(null, 'root');
+        const root = () => doc.createElement('root');
+        const xmlnsNS = 'http://www.w3.org/2000/xmlns/';
+        const xmlNS = 'http://www.w3.org/XML/1998/namespace';
+        const serializer = new XMLSerializer();
+        const invalid = 'InvalidStateError';
+        const cases = [
+          ['namespace-character', () => doc.createElementNS('urn:\f', 'p:root'), invalid, '<p:root xmlns:p="urn:\f"/>'],
+          ['prefixed-undeclaration', () => { const node = root(); node.setAttributeNS(xmlnsNS, 'xmlns:p', ''); return node; }, invalid, '<root xmlns:p=""/>'],
+          ['reserved-namespace-declaration', () => { const node = root(); node.setAttributeNS(xmlnsNS, 'xmlns:p', xmlnsNS); return node; }, invalid, `<root xmlns:p="${xmlnsNS}"/>`],
+          ['skipped-xml-declaration', () => { const node = root(); node.setAttributeNS(xmlnsNS, 'xmlns:p', xmlNS); return node; }, '<root/>', '<root/>'],
+        ];
+        function read(action) {
+            try { return action(); }
+            catch (error) {
+                if (error instanceof DOMException && error.code === 11) return error.name;
+                throw error;
+            }
+        }
+        for (const [name, make, expected, permissive] of cases) {
+            const node = make();
+            const parent = root();
+            parent.appendChild(node);
+            if (read(() => node.outerHTML) !== expected ||
+                read(() => parent.innerHTML) !== expected ||
+                serializer.serializeToString(node) !== permissive) throw new Error(name);
+        }
+        return cases.length;
+    })()
+    "#,
+        4,
+    );
+}
+
+#[test]
 fn xml_fragments() {
     check_cases(include_str!("xml_fragments.js"), 266);
 }
