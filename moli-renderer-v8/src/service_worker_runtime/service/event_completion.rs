@@ -188,13 +188,24 @@ impl ServiceWorkerRuntimeService {
     }
 
     pub(super) fn finish_sync_event_completed(&self, completion: ServiceWorkerSyncCompletion) {
+        if let Some(follow_up) = self.settle_sync_event(completion) {
+            self.run_sync_follow_up(follow_up);
+        }
+    }
+
+    /// The follow-up can start the worker again. Run it only when no other event
+    /// of the same run waits for its settlement.
+    pub(super) fn settle_sync_event(
+        &self,
+        completion: ServiceWorkerSyncCompletion,
+    ) -> Option<SyncFollowUp> {
         let (lifecycle_progress, follow_up) = {
             let mut state = self.inner.state.lock();
             let Some(version) = state.versions.get_mut(&completion.owner.version_id()) else {
-                return;
+                return None;
             };
             if &version.run != completion.owner.run_identity() {
-                return;
+                return None;
             }
             version.in_flight_event_count = version.in_flight_event_count.saturating_sub(1);
             let sync_key = (completion.registration_id, completion.tag);
@@ -237,9 +248,8 @@ impl ServiceWorkerRuntimeService {
         for progress in lifecycle_progress {
             self.run_lifecycle_progress(progress);
         }
-        if let Some(follow_up) = follow_up {
-            self.run_sync_follow_up(follow_up);
-        }
+
+        follow_up
     }
 
     pub(super) fn run_sync_follow_up(&self, follow_up: SyncFollowUp) {
@@ -257,15 +267,26 @@ impl ServiceWorkerRuntimeService {
         &self,
         completion: ServiceWorkerPeriodicSyncCompletion,
     ) {
+        if let Some((scope_url, tag)) = self.settle_periodic_sync_event(completion) {
+            let _ = self.dispatch_periodic_sync_for_scope(&scope_url, &tag);
+        }
+    }
+
+    /// Returns the scope and tag of an event that has to fire again. As with
+    /// `settle_sync_event`, dispatch it after the other events are settled.
+    pub(super) fn settle_periodic_sync_event(
+        &self,
+        completion: ServiceWorkerPeriodicSyncCompletion,
+    ) -> Option<(Url, String)> {
         let (lifecycle_progress, refire) = {
             let mut state = self.inner.state.lock();
             let Some(version) = state.versions.get_mut(&completion.owner.version_id()) else {
-                return;
+                return None;
             };
             if &version.run != completion.owner.run_identity()
                 || version.registration_id != completion.registration_id
             {
-                return;
+                return None;
             }
             version.in_flight_event_count = version.in_flight_event_count.saturating_sub(1);
             if let Err(message) = &completion.result {
@@ -294,9 +315,8 @@ impl ServiceWorkerRuntimeService {
         for progress in lifecycle_progress {
             self.run_lifecycle_progress(progress);
         }
-        if let Some((scope_url, tag)) = refire {
-            let _ = self.dispatch_periodic_sync_for_scope(&scope_url, &tag);
-        }
+
+        refire
     }
 }
 

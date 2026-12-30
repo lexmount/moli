@@ -1852,6 +1852,91 @@ fn assert_next_fetch_starts_the_worker_again(
     ));
 }
 
+/// The worker fills its heap before it has started, and the first failed sync
+/// event is retried at once.
+#[test]
+fn failed_start_settles_all_its_events_before_it_retries_a_sync_event() {
+    use crate::worker::{WorkerHandle, WorkerMessage};
+
+    let service = new_service_worker_runtime_service();
+    let scope_url = url("https://example.test/app/");
+    let document_url = url("https://example.test/app/page.html");
+    let request_url = url("https://example.test/app/data.txt");
+    let mut queue = async_subresource_completion_queue();
+    let (version_id, job, request) = starting_controlled_fetch(
+        &service,
+        service.request_client(),
+        document_url.clone(),
+        request_url.clone(),
+        queue.sender(),
+    );
+    let run = exact_version_run(&service, version_id);
+    assert!(service.register_sync_for_scope(&scope_url, "first".to_owned()));
+    assert!(service.dispatch_controlled_fetch_job(job, request).is_ok());
+    assert!(service.register_sync_for_scope(&scope_url, "second".to_owned()));
+
+    service.finish_worker_start_failed(
+        version_id,
+        run.clone(),
+        ServiceWorkerVersionStartFailure::BootstrapChannelClosed,
+    );
+    service.finish_worker_out_of_memory(test_run_owner(version_id, &run));
+
+    let completion = pop_async_subresource_completion(&mut queue);
+    assert!(completion.result.is_err());
+    assert!(!queue.has_ready_completion());
+    assert!(service.inner.state.lock().pending_fetch_jobs.is_empty());
+
+    let new_run = exact_version_run(&service, version_id);
+    assert_ne!(new_run, run);
+    assert_next_fetch_starts_the_worker_again(
+        &service,
+        version_id,
+        &run,
+        document_url,
+        request_url,
+        queue.sender(),
+    );
+    let (worker_tx, mut worker_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_parent_tx, parent_rx) = tokio::sync::mpsc::unbounded_channel();
+    let handle = WorkerHandle::new(
+        worker_tx,
+        parent_rx,
+        std::thread::spawn(|| {}),
+        Arc::new(parking_lot::Mutex::new(None)),
+    );
+    service
+        .inner
+        .state
+        .lock()
+        .versions
+        .get_mut(&version_id)
+        .unwrap()
+        .running_state = ServiceWorkerVersionRunningState::Starting {
+        host: new_running_test_host_with_handle(version_id, &new_run, handle),
+    };
+    service.finish_worker_start_completed(
+        version_id,
+        new_run,
+        "https://example.test/app/worker.js".to_owned(),
+    );
+
+    for expected_tag in ["first", "second"] {
+        match worker_rx.try_recv() {
+            Ok(WorkerMessage::ServiceWorkerSyncEvent(event)) => {
+                assert_eq!(event.tag, expected_tag);
+                assert!(event.last_chance);
+            }
+            other => panic!("expected the sync event {expected_tag}, got {other:?}"),
+        }
+    }
+    assert!(matches!(
+        worker_rx.try_recv(),
+        Ok(WorkerMessage::ServiceWorkerFetchEvent(_))
+    ));
+    assert!(worker_rx.try_recv().is_err());
+}
+
 /// The body comes from the network and stays open after the worker is gone.
 #[tokio::test]
 async fn half_sent_response_fails_when_the_worker_runs_out_of_memory() {

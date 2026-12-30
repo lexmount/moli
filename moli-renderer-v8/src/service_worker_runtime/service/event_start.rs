@@ -42,6 +42,11 @@ impl ServiceWorkerRuntimeService {
         failed_pending_events: Vec<ServiceWorkerPendingStartEvent>,
         message: &str,
     ) {
+        // A retry gives the version a new run. Events of the failed run that are
+        // still open then would never be settled.
+        let mut sync_follow_ups = Vec::new();
+        let mut periodic_sync_refires = Vec::new();
+
         for event in failed_pending_events {
             match event {
                 ServiceWorkerPendingStartEvent::Fetch(event) => {
@@ -81,16 +86,16 @@ impl ServiceWorkerRuntimeService {
                     });
                 }
                 ServiceWorkerPendingStartEvent::Sync(event) => {
-                    self.finish_sync_event_completed(ServiceWorkerSyncCompletion {
+                    sync_follow_ups.extend(self.settle_sync_event(ServiceWorkerSyncCompletion {
                         event_id: event.event_id,
                         registration_id: event.registration_id,
                         owner: event.owner.clone(),
                         tag: event.tag,
                         result: Err(message.to_owned()),
-                    });
+                    }));
                 }
                 ServiceWorkerPendingStartEvent::PeriodicSync(event) => {
-                    self.finish_periodic_sync_event_completed(
+                    periodic_sync_refires.extend(self.settle_periodic_sync_event(
                         ServiceWorkerPeriodicSyncCompletion {
                             event_id: event.event_id,
                             registration_id: event.registration_id,
@@ -98,9 +103,16 @@ impl ServiceWorkerRuntimeService {
                             tag: event.tag,
                             result: Err(message.to_owned()),
                         },
-                    );
+                    ));
                 }
             }
+        }
+
+        for follow_up in sync_follow_ups {
+            self.run_sync_follow_up(follow_up);
+        }
+        for (scope_url, tag) in periodic_sync_refires {
+            let _ = self.dispatch_periodic_sync_for_scope(&scope_url, &tag);
         }
     }
 
