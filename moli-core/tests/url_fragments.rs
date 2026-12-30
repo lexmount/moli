@@ -316,44 +316,61 @@ async fn a_repeated_address_from_another_origin_adds_a_history_entry() -> Result
           addEventListener('load', () => setTimeout(() => report('load')));
         </script>";
 
-    let cases = [
-        ("link.click()", None, "load"),
-        ("link.click()", Some("c"), "push"),
-        ("window.open(link.href, 'dest')", None, "load"),
-        ("window.open(link.href, 'dest')", Some("c"), "push"),
-    ];
-    for (action, fragment, second_event) in cases {
-        let mut frame_url = Url::parse(&server.url(&markup_path(frame)))?;
-        frame_url.set_host(Some("localhost"))?;
-        frame_url.set_fragment(fragment);
-        let source = frame_url.as_str().replace('&', "&amp;");
-        let markup = format!(
-            "<!doctype html><iframe name=dest src=\"{source}\"></iframe>
-             <a id=link target=dest href=\"{source}\">link</a>
-             <script>
-               const events = [];
-               onmessage = event => {{
-                 events.push(event.data);
-                 if (events.length === 1) {action};
-               }};
-             </script>"
-        );
+    // In the nested case the page around both frames has the origin of the inner frame.
+    for is_nested in [false, true] {
+        for (action, fragment, second_event) in [
+            ("link.click()", None, "load"),
+            ("link.click()", Some("c"), "push"),
+            ("window.open(link.href, 'dest')", None, "load"),
+            ("window.open(link.href, 'dest')", Some("c"), "push"),
+        ] {
+            let mut frame_url = Url::parse(&server.url(&markup_path(frame)))?;
+            frame_url.set_fragment(fragment);
+            if !is_nested {
+                frame_url.set_host(Some("localhost"))?;
+            }
 
-        let mut page = browser.fetch(&server.url(&markup_path(&markup))).await?;
-        browser
-            .wait_for_script_truthy(&mut page, "events.length === 2", Duration::from_secs(5))
-            .await?;
-        // The `navigate` event comes before the commit, so the page reads the length later.
-        let result = page
-            .evaluate_runtime_expression_async(
-                "[events[1][0], history.length - events[0][1]].join()",
-            )
-            .await?;
-        assert_eq!(
-            result["value"],
-            format!("{second_event},1"),
-            "{action} {fragment:?}"
-        );
+            let source = frame_url.as_str().replace('&', "&amp;");
+            // The `navigate` event comes before the commit, so the length is read later.
+            let markup = format!(
+                "<!doctype html><iframe name=dest src=\"{source}\"></iframe>
+                 <a id=link target=dest href=\"{source}\">link</a>
+                 <script>
+                   const events = [];
+                   const report = () => top.postMessage(
+                     [events[1][0], history.length - events[0][1]].join(), '*');
+                   onmessage = event => {{
+                     if (typeof event.data === 'string') return window.result = event.data;
+                     events.push(event.data);
+                     if (events.length === 1) {action};
+                     if (events.length === 2) setTimeout(report, 100);
+                   }};
+                 </script>"
+            );
+            let mut page_url = server.url(&markup_path(&markup));
+            if is_nested {
+                let mut middle_url = Url::parse(&page_url)?;
+                middle_url.set_host(Some("localhost"))?;
+                let middle = middle_url.as_str().replace('&', "&amp;");
+                page_url = server.url(&markup_path(&format!(
+                    "<!doctype html><script>onmessage = event => window.result = event.data</script>
+                     <iframe src=\"{middle}\"></iframe>"
+                )));
+            }
+
+            let mut page = browser.fetch(&page_url).await?;
+            browser
+                .wait_for_script_truthy(&mut page, "window.result", Duration::from_secs(5))
+                .await?;
+            let result = page
+                .evaluate_runtime_expression_async("window.result")
+                .await?;
+            assert_eq!(
+                result["value"],
+                format!("{second_event},1"),
+                "nested={is_nested} {action} {fragment:?}"
+            );
+        }
     }
 
     server.shutdown().await;
