@@ -2502,3 +2502,28 @@ fn disabling_a_sheet_exposes_the_previous_function_definition() {
         .unwrap();
     assert_eq!(result, r#"["rgb(0, 128, 0)","rgb(255, 0, 0)"]"#);
 }
+
+#[test]
+fn typed_attributes_in_function_arguments_follow_attribute_mutation() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-attributes-in-function.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const sheet = document.head.appendChild(document.createElement('style'));
+          sheet.textContent = '@function --echo(--x <length>) { result: var(--x); }';
+          const node = document.body.appendChild(document.createElement('span'));
+          node.style.marginLeft = '--echo(attr(data-gap px, 4px))';
+          node.setAttribute('data-gap', '13');
+          const first = getComputedStyle(node).marginLeft;
+          node.removeAttribute('data-gap');
+          return [first, getComputedStyle(node).marginLeft];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["13px","4px"]"#);
+}
