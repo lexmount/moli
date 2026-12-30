@@ -2,11 +2,21 @@ use std::{collections::VecDeque, fmt, sync::Arc};
 
 use parking_lot::{Mutex, MutexGuard};
 
-#[derive(Debug)]
 struct OwnerReadyTaskState<T> {
     incoming: VecDeque<T>,
     ready: bool,
     source_open: bool,
+}
+
+impl<T> fmt::Debug for OwnerReadyTaskState<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Formatting a producer must not invoke task code under the readiness lock.
+        f.debug_struct("OwnerReadyTaskState")
+            .field("incoming_len", &self.incoming.len())
+            .field("ready", &self.ready)
+            .field("source_open", &self.source_open)
+            .finish()
+    }
 }
 
 impl<T> Default for OwnerReadyTaskState<T> {
@@ -321,6 +331,20 @@ mod tests {
             OwnerReadyTaskSource::new(CountingReadySignal(wakes.clone())),
             wakes,
         )
+    }
+
+    #[test]
+    fn producer_debug_reports_readiness_without_formatting_queued_tasks() {
+        let (mut source, _) = counting_source();
+        let route = source.route();
+        route
+            .send_and_signal_if_newly_ready("task contents")
+            .unwrap();
+
+        let description = format!("{route:?}");
+        assert!(description.contains("incoming_len: 1"));
+        assert!(!description.contains("task contents"));
+        assert_eq!(source.pop_front(), Some("task contents"));
     }
 
     #[test]
