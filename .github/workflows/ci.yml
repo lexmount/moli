@@ -3,13 +3,12 @@ name: CI
 on:
   pull_request:
     types: [opened, synchronize, reopened]
-    paths-ignore: &molio_paths
-      - client/**
-      - .github/workflows/molio-ci.yml
   push:
     branches:
       - main
-    paths-ignore: *molio_paths
+    paths-ignore:
+      - client/**
+      - .github/workflows/molio-ci.yml
   workflow_dispatch:
     inputs:
       base_ref:
@@ -253,6 +252,11 @@ jobs:
       - name: Check macOS CLI exports before stripping
         if: runner.os == 'macOS'
         run: test "$(xcrun nm -gUj target/release/moli)" = __mh_execute_header
+
+  webgpu:
+    name: WebGPU
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/webgpu.yml
 
   windows-persistent-storage:
     name: Windows persistent storage
