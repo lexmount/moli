@@ -1,5 +1,39 @@
 use super::*;
 
+#[tokio::test]
+async fn document_write_claims_only_matching_blocking_scripts_in_the_current_batch() {
+    let url = Url::parse("https://example.test/page.html").unwrap();
+    let loader = ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+    let mut state = BufferedDocumentPreloadState::default();
+    state.set_script_fetch_requires_owner_admission(true);
+    let store = state.document_script_preload_store();
+    let first = r#"<script src="first.js"></script>"#;
+    let second = r#"<script src="second.js"></script>"#;
+    let prepare = |html| {
+        collect_preloadable_external_script_requests_from_html(&url, html)[0].to_preload_script()
+    };
+    store.claim_document_write_script(&prepare(first));
+    store.claim_document_write_script(&prepare(r#"<script src="async.js"></script>"#));
+    let html = format!(
+        r#"{first}{second}<script crossorigin="anonymous" src="first.js"></script>
+        <script src="other.js"></script><script async src="async.js"></script>"#
+    );
+    state.append_to_insertion_scan_with_service_worker_context(&url, &html, &loader, None);
+    store.claim_document_write_script(&prepare(second));
+    let pending = state.take_pending_script_preloads_for_test();
+    assert_eq!(pending.len(), 3);
+    assert_eq!(pending[0].url.path(), "/first.js");
+    assert!(pending[0].fetch_metadata().cross_origin.is_some());
+    assert_eq!(pending[1].url.path(), "/other.js");
+    assert_eq!(pending[2].url.path(), "/async.js");
+
+    state.reset_insertion_scan();
+    state.append_to_insertion_scan_with_service_worker_context(&url, first, &loader, None);
+    let later = state.take_pending_script_preloads_for_test();
+    assert_eq!(later.len(), 1);
+    assert!(later[0].matches_script(&prepare(first)));
+}
+
 #[test]
 fn buffered_modulepreload_does_not_feed_later_module_script_text_cache() {
     let runtime = tokio::runtime::Builder::new_current_thread()

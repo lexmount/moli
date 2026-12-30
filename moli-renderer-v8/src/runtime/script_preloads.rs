@@ -125,7 +125,15 @@ impl BufferedScriptPreloadEntry {
 /// or scanner state into the live Document.
 #[derive(Clone, Default)]
 pub(crate) struct DocumentScriptPreloadStore {
-    entries: Arc<Mutex<HashMap<BufferedScriptPreloadKey, BufferedScriptPreloadEntry>>>,
+    state: Arc<Mutex<DocumentScriptPreloads>>,
+}
+
+#[derive(Default)]
+struct DocumentScriptPreloads {
+    entries: HashMap<BufferedScriptPreloadKey, BufferedScriptPreloadEntry>,
+    // The insertion scanner runs after script execution yields. These
+    // scripts already have their own fetch and must not be started again.
+    document_writes: HashSet<BufferedScriptPreloadKey>,
 }
 
 impl std::fmt::Debug for DocumentScriptPreloadStore {
@@ -139,7 +147,7 @@ impl std::fmt::Debug for DocumentScriptPreloadStore {
 
 impl DocumentScriptPreloadStore {
     pub(super) fn contains_key(&self, key: &BufferedScriptPreloadKey) -> bool {
-        self.entries.lock().contains_key(key)
+        self.state.lock().entries.contains_key(key)
     }
 
     pub(super) fn insert(
@@ -147,20 +155,42 @@ impl DocumentScriptPreloadStore {
         key: BufferedScriptPreloadKey,
         entry: BufferedScriptPreloadEntry,
     ) {
-        self.entries.lock().insert(key, entry);
+        self.state.lock().entries.insert(key, entry);
     }
 
     pub(super) fn len(&self) -> usize {
-        self.entries.lock().len()
+        self.state.lock().entries.len()
     }
 
     pub(crate) fn clear(&self) {
-        self.entries.lock().clear();
+        let mut state = self.state.lock();
+        state.entries.clear();
+        state.document_writes.clear();
+    }
+
+    pub(crate) fn claim_document_write_script(&self, script: &PreparedScript) {
+        let mut state = self.state.lock();
+        if state.document_writes.len() < MAX_PENDING_CSP_PRELOAD_CANDIDATES
+            && let Some(key) = BufferedScriptPreloadKey::from_script(script)
+        {
+            state.document_writes.insert(key);
+        }
+    }
+
+    fn discard_claimed_document_writes(&self, requests: &mut Vec<BufferedScriptPreloadRequest>) {
+        let mut state = self.state.lock();
+        if !state.document_writes.is_empty() {
+            requests.retain(|request| {
+                !request.is_parser_blocking_classic()
+                    || !state.document_writes.contains(&request.cache_key())
+            });
+            state.document_writes.clear();
+        }
     }
 
     #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
-        self.entries.lock().is_empty()
+        self.state.lock().entries.is_empty()
     }
 
     #[cfg(test)]
@@ -168,11 +198,15 @@ impl DocumentScriptPreloadStore {
         &self,
         key: &BufferedScriptPreloadKey,
     ) -> Option<SharedScriptSourceLoad> {
-        self.entries.lock().get(key).map(|entry| entry.load.clone())
+        self.state
+            .lock()
+            .entries
+            .get(key)
+            .map(|entry| entry.load.clone())
     }
 
     pub(super) fn bind_parser_sources(&self, page_vm: &PageVm) {
-        for entry in self.entries.lock().values_mut() {
+        for entry in self.state.lock().entries.values_mut() {
             entry.bind_parser_source(page_vm);
         }
     }
@@ -186,8 +220,9 @@ impl DocumentScriptPreloadStore {
             return None;
         }
         let key = BufferedScriptPreloadKey::from_script(script)?;
-        self.entries
+        self.state
             .lock()
+            .entries
             .get_mut(&key)
             .filter(|entry| entry.request.matches_script(script))
             .map(consume)
@@ -617,7 +652,11 @@ impl BufferedDocumentPreloadState {
         if !self.meta_csp_preload_gate.is_open() {
             return Vec::new();
         }
-        std::mem::take(&mut self.pending_script_preloads)
+        // document.write can claim a script before its insertion is scanned
+        // or after discovery, while the candidate is waiting for admission.
+        let mut requests = std::mem::take(&mut self.pending_script_preloads);
+        self.entries.discard_claimed_document_writes(&mut requests);
+        requests
     }
 
     pub(super) fn note_parser_processed_meta_csp(&mut self, count: usize) {

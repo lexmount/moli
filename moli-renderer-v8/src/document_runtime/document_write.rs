@@ -1420,6 +1420,10 @@ impl DocumentRuntime {
         );
         let script_for_load = start.script.clone();
         let source_ready = ready_completion.is_some();
+        if self.main_parser_continuation_producer().is_some() {
+            self.main_document_script_preloads
+                .claim_document_write_script(&start.script);
+        }
         self.install_pending_parser_insertion(PendingParserInsertion {
             insertion,
             blocking_signatures: blocking_signatures_before,
