@@ -119,3 +119,38 @@ fn computed_style_map_registered_transform_list_is_one_value() {
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn css_transforms_reify_native_declarations_and_computed_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-transform-projection.test/",
+        "<!doctype html><body><div id=target></div><iframe></iframe>",
+    );
+    assert_eq!(vm.eval(r#"(() => {
+        const check = (ok, message) => {if (!ok) throw new Error(message);};
+        const source = 'translateX(2em) rotate3d(1, 2, 3, 90deg) scale(2, 3)';
+        const parsed = CSSStyleValue.parse('transform', source);
+        check(parsed instanceof CSSTransformValue && parsed.length === 3, 'parse transform list');
+        check(parsed[0] instanceof CSSTranslate && parsed[0].x.unit === 'em' && parsed[0].y.value === 0, 'native normalization');
+        check(!parsed[1].is2D && parsed[1] instanceof CSSRotate && parsed[2] instanceof CSSScale, 'component kinds');
+        const target = document.querySelector('#target');
+        target.style.fontSize = '10px';
+        target.attributeStyleMap.set('transform', parsed);
+        const declared = target.attributeStyleMap.get('transform');
+        check(declared instanceof CSSTransformValue && declared[0].x.unit === 'em', 'declaration projection');
+        const computed = target.computedStyleMap().get('transform');
+        check(computed instanceof CSSTransformValue && computed[0].x.unit === 'px' && computed[0].x.value === 20, 'computed native units');
+        parsed[0].x.value = 4;
+        check(target.attributeStyleMap.get('transform')[0].x.value === 2, 'write snapshots value');
+        declared[0].x.value = 3;
+        check(target.attributeStyleMap.get('transform')[0].x.value === 2, 'read snapshots declaration');
+        const child = document.querySelector('iframe').contentWindow;
+        const childTarget = child.document.body;
+        childTarget.style.transform = 'translate(5px)';
+        const value = StylePropertyMapReadOnly.prototype.get.call(childTarget.attributeStyleMap, 'transform');
+        check(value instanceof child.CSSTransformValue && value[0] instanceof child.CSSTranslate && value[0].x instanceof child.CSSUnitValue, 'reification owner realm');
+        globalThis.CSSTranslate = () => {throw new Error('author constructor');};
+        check(target.attributeStyleMap.get('transform') instanceof CSSTransformValue, 'intrinsic component allocation');
+        return true;
+    })()"#).unwrap(), "true");
+}
