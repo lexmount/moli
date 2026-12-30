@@ -1262,22 +1262,23 @@ impl NativeDom {
         root: NativeNodeId,
         local_name: &str,
     ) -> Option<NativeNodeId> {
-        let mut stack = vec![root];
-        while let Some(node_id) = stack.pop() {
-            if self
-                .node(node_id)
-                .and_then(Node::as_element)
-                .is_some_and(|element| element.is_html_element(local_name))
-            {
-                return Some(node_id);
-            }
-            let mut child = self.last_child(node_id);
-            while let Some(child_id) = child {
-                child = self.previous_sibling(child_id);
-                stack.push(child_id);
-            }
+        // Title reads are frequent even on pages without a title. The
+        // registered pages can prove absence only for names the parser
+        // cannot leave unnumbered. A hit can be detached, in another
+        // document or a collision, so still test the actual light tree.
+        if let Some(live) = &self.nodes.live
+            && ParserFragmentContent::for_tag(local_name).is_none()
+            && !live.owner.may_have_registered_name(local_name)
+        {
+            return None;
         }
-        None
+        self.light_subtree_refs(root, true)
+            .find(|node| {
+                node.data()
+                    .as_element()
+                    .is_some_and(|element| element.is_html_element(local_name))
+            })
+            .map(NodeRef::id)
     }
 
     fn is_svg_svg_element(&self, handle: NativeNodeId) -> bool {

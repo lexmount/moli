@@ -889,6 +889,14 @@ static API: NodeHeap = NodeHeap {
             }
         })
     },
+    may_have_registered_name: |key, filter| {
+        with_arena(key, |arena| {
+            arena.active_pages.iter().any(|&page| {
+                let block = arena.blocks[page].as_ref().expect("active index page");
+                block.registered_names.intersects(filter)
+            })
+        })
+    },
     inspect_elements: |key, selection, visit| {
         with_arena(key, |arena| {
             arena.publish_index_entries(selection);

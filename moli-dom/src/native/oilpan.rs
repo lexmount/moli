@@ -122,6 +122,7 @@ pub struct NodeHeap {
     pub pending_clears: fn(u64) -> Option<Arc<RetiredNodes>>,
     pub copy_page: fn(u64, usize, &mut dyn FnMut(Node)),
     pub inspect_elements: fn(u64, ElementInspection<'_>, &mut ElementVisitor<'_>),
+    pub may_have_registered_name: fn(u64, ElementNameFilter) -> bool,
     pub has_page: fn(u64, usize) -> bool,
     pub read: fn(u64, Id, Link) -> Option<Id>,
     pub write: fn(u64, Id, Link, Option<Id>),
@@ -217,6 +218,12 @@ impl Owner {
 
     pub(super) fn has_page(self, page: usize) -> bool {
         (self.api.has_page)(self.key, page)
+    }
+
+    pub(super) fn may_have_registered_name(self, local_name: &str) -> bool {
+        let mut filter = ElementNameFilter::default();
+        filter.insert_name(local_name);
+        (self.api.may_have_registered_name)(self.key, filter)
     }
 
     pub(super) fn read(self, id: Id, link: Link) -> Option<Id> {

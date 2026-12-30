@@ -1013,6 +1013,40 @@ fn oilpan_first_chain_moves_preserve_observer_records_and_adoption() {
 }
 
 #[test]
+fn oilpan_document_title_follows_light_tree_order_across_pages_and_documents() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+            document.body.innerHTML = '<p><b>row</b></p>'.repeat(600);
+            if (document.title !== '') throw new Error('unexpected initial title');
+            globalThis.late = document.createElement('title');
+            late.textContent = ' late   title ';
+            const foreign = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+            foreign.textContent = 'svg';
+            document.body.append(foreign, late);
+        })()"#,
+    )
+    .unwrap();
+    let check = |vm: &ScriptVm, expected: &str| {
+        let host = vm._context_host.borrow();
+        let before = host.oilpan_number_counts_for_test();
+        assert_eq!(host.dom_host().dom().document_title(), expected);
+        assert_eq!(host.oilpan_number_counts_for_test(), before);
+    };
+    check(&vm, "late title");
+    vm.eval("globalThis.early = document.head.appendChild(document.createElement('title')); early.textContent = 'first'").unwrap();
+    check(&vm, "first");
+    vm.eval("early.remove()").unwrap();
+    collect_at_boundary(&mut vm);
+    check(&vm, "late title");
+    vm.eval("document.implementation.createHTMLDocument('').adoptNode(late); void 0")
+        .unwrap();
+    check(&vm, "");
+    vm.eval("document.title = 'restored'").unwrap();
+    check(&vm, "restored");
+}
+
+#[test]
 fn oilpan_registered_counts_match_each_page_after_allocation_and_gc() {
     let mut vm = detached_vm();
     let check = |vm: &ScriptVm, frames, custom| {
