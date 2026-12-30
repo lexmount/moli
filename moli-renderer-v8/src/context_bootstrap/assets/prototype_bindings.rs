@@ -371,6 +371,7 @@ struct StorageBucketTemplateMethodsDeclaration {
     estimate: (),
 
     #[webapi(
+        returns_promise,
         method = "durability",
         length = 0,
         callback = storage_bucket_durability_callback
