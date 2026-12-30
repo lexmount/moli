@@ -1747,13 +1747,29 @@ fn expand_callback_adapter(
         }};
     }
     let returns_promise = attrs.returns_promise && !is_setter;
-    if attrs.receiver.is_none() && attrs.access_policy.is_none() && !returns_promise {
-        // The closure is zero-sized and can name Self or the enclosing
-        // type parameters. Coerce the member to a fn pointer inside it.
-        return quote!(::moli_webapi_declare::__private::member_adapter(
-            |scope, args, rv| ::moli_webapi_declare::__private::invoke_member_callback(
+    // Signed callbacks must use the template's identity check below, even
+    // when their Rust handler doesn't need a resolved instance.
+    if !signed && attrs.access_policy.is_none() && !returns_promise {
+        let invoke = match &attrs.receiver {
+            Some(ReceiverAttr::Interfaces(interfaces)) if callback.resolved => {
+                let resolve = resolve_interfaces(interfaces, quote!(scope), quote!(object));
+                quote!(::moli_webapi_declare::__private::invoke_checked_member_callback(
+                    scope, args, rv, |scope, object| #resolve, #callback,
+                ))
+            }
+            Some(receiver) => {
+                let check = receiver.check(quote!(scope), quote!(object));
+                quote!(::moli_webapi_declare::__private::invoke_checked_member_callback(
+                    scope, args, rv, |scope, object| (#check).then_some(()),
+                    |scope, (), args, rv| #callback(scope, args, rv),
+                ))
+            }
+            None => quote!(::moli_webapi_declare::__private::invoke_member_callback(
                 scope, args, rv, #callback,
-            )
+            )),
+        };
+        return quote!(::moli_webapi_declare::__private::member_adapter(
+            |scope, args, rv| #invoke
         ));
     }
     let illegal_invocation = quote! {
