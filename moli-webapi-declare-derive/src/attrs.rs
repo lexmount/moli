@@ -237,6 +237,7 @@ pub(crate) struct FieldAttrs {
     pub(crate) length: Option<i32>,
     pub(crate) callback: Option<MemberCallback>,
     pub(crate) getter: Option<MemberCallback>,
+    pub(crate) snapshot: bool,
     pub(crate) signature: bool,
     pub(crate) getter_value: Option<Expr>,
     pub(crate) setter: Option<MemberCallback>,
@@ -527,6 +528,7 @@ pub(crate) fn parse_field_attrs_with_defaults(
         ..Default::default()
     };
     let mut receiver = None;
+    let mut snapshot = None;
     for attr in field
         .attrs
         .iter()
@@ -690,6 +692,12 @@ pub(crate) fn parse_field_attrs_with_defaults(
                 parsed.signature = false;
                 return Ok(());
             }
+            if meta.path.is_ident("snapshot") {
+                if snapshot.replace(meta.value()?.parse::<Path>()?).is_some() {
+                    return Err(meta.error("snapshot can only be specified once"));
+                }
+                return Ok(());
+            }
             if meta.path.is_ident("callback") || meta.path.is_ident("resolved_callback") {
                 let callback = MemberCallback {
                     path: meta.value()?.parse()?,
@@ -795,6 +803,38 @@ pub(crate) fn parse_field_attrs_with_defaults(
             field.span(),
             "receiver is only supported on instance methods and accessor_property fields",
         ));
+    }
+    if let Some(path) = snapshot {
+        if !parsed.signature
+            || !matches!(&parsed.receiver, Some(ReceiverAttr::Interfaces(types)) if matches!(types.len(), 1 | 2))
+            || parsed.returns_promise
+            || parsed.access_policy.is_some()
+            || parsed.receiver_access_check.map_or(
+                defaults.receiver_access_check,
+                ReceiverAccessCheck::checks_getter,
+            )
+            || parsed.setter.is_some()
+            || parsed.callback.is_some()
+            || parsed.getter.is_some()
+            || parsed.getter_value.is_some()
+            || parsed.data.is_some()
+            || parsed.length.unwrap_or(0) != 0
+        {
+            return Err(Error::new(
+                field.span(),
+                "snapshot requires a synchronous signature-enabled getter or zero-argument method without callbacks, data or access checks",
+            ));
+        }
+        parsed.snapshot = true;
+        let result = Some(MemberCallback {
+            path,
+            resolved: false,
+        });
+        if matches!(parsed.kind, FieldKind::Method) {
+            parsed.callback = result;
+        } else {
+            parsed.getter = result;
+        }
     }
     if !matches!(parsed.receiver, Some(ReceiverAttr::Interfaces(_)))
         && [&parsed.callback, &parsed.getter, &parsed.setter]

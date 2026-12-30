@@ -29,6 +29,14 @@ fn shared_signature_requires_two_registered_leaf_types_and_a_matching_field() {
             Second;
         }
     }
+    const FLAG: crate::WebApiSnapshot = crate::WebApiSnapshot::Boolean(false);
+    #[derive(WebApiFunctionTemplate)]
+    #[webapi(interface = pair::First, receiver = [pair::First, pair::Second], signature)]
+    struct PairMethods {
+        #[webapi(method, snapshot = FLAG)]
+        flag: (),
+    }
+
     ensure_v8();
     let mut isolate = v8::Isolate::new(Default::default());
     let scope = pin!(v8::HandleScope::new(&mut isolate));
@@ -53,6 +61,7 @@ fn shared_signature_requires_two_registered_leaf_types_and_a_matching_field() {
     );
     assert!(super::has_shared_receiver_parent(scope, first));
     assert!(!super::has_shared_receiver_parent(scope, second));
+    PairMethods::initialize_prototype_template(scope, prototype);
     // An extension between the two installs disables *new* signatures.
     // The second template must still inherit the root of the first one.
     crate::register_web_api_interfaces(scope, [("Late", Some("Second"))]).unwrap();
@@ -72,6 +81,23 @@ fn shared_signature_requires_two_registered_leaf_types_and_a_matching_field() {
         let root = v8::Local::new(scope, registry.shared_parents.values().next().unwrap());
         assert!(root.has_instance(a.into()) && root.has_instance(b.into()));
     }
+    let global = context.global(scope);
+    for (key, object) in [("a", a), ("b", b)] {
+        global
+            .set(scope, v8str(scope, key).into(), object.into())
+            .unwrap();
+    }
+    assert!(eval(
+        scope,
+        r#"
+        const flag = a.flag;
+        function rejected(object) {
+            try { flag.call(object); return false; }
+            catch (error) { return error instanceof TypeError; }
+        }
+        rejected(a) && rejected(b) && rejected({});
+    "#
+    ));
     assert!(super::signed_shared_instance(scope, a, pair).is_none());
     pair[0].initialize(scope, a).unwrap();
     pair[1].initialize(scope, b).unwrap();
@@ -79,8 +105,18 @@ fn shared_signature_requires_two_registered_leaf_types_and_a_matching_field() {
         let instance = super::signed_shared_instance(scope, object, pair).unwrap();
         assert_eq!(instance.ty().name(), interface.name());
     }
+    assert!(eval(
+        scope,
+        r#"
+        Object.setPrototypeOf(a, null);
+        flag.length === 0 && flag.name === 'flag' &&
+        flag.call(a) === false && flag.call(b) === false &&
+        rejected(new Proxy(a, {}));
+    "#
+    ));
     assert!(a.set_internal_field(0, b.get_internal_field(scope, 0).unwrap()));
     assert!(super::signed_shared_instance(scope, a, pair).is_none());
+    assert!(eval(scope, "rejected(a) && flag.call(b) === false"));
 }
 
 fn read<'s>(

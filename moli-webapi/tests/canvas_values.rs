@@ -83,3 +83,87 @@ fn standalone_bitmap_metrics_and_gradient_bindings_need_no_pixel_host() {
         );
     });
 }
+
+#[test]
+fn text_metrics_snapshot_getters_preserve_receiver_checks_and_slots() {
+    ensure_v8();
+    for signed in [false, true] {
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+
+        let interface = interfaces::TextMetrics::DESCRIPTOR;
+        let owner = interface.illegal_constructor_template(scope);
+        moli_webapi_declare::register_web_api_constructor(scope, interface, owner).unwrap();
+        if signed {
+            moli_webapi_declare::enable_web_api_signatures(scope);
+        }
+        text_metrics::install_text_metrics_template_bindings(scope, owner);
+        finish_template(scope, interface, owner);
+        let template = owner.instance_template(scope);
+        let snapshot = template.new_instance(scope).unwrap();
+        let pending = template.new_instance(scope).unwrap();
+        let legacy = template.new_instance(scope).unwrap();
+        for object in [snapshot, pending] {
+            for (index, number) in [7.5, 3.0, -0.0].into_iter().enumerate() {
+                assert!(
+                    object.set_internal_field(index + 1, v8::Number::new(scope, number).into())
+                );
+            }
+        }
+        interface.initialize(scope, snapshot).unwrap();
+        text_metrics::CanvasTextMetricsDeclaration {
+            width: 11.5,
+            actual_bounding_box_ascent: 5.0,
+            actual_bounding_box_descent: 1.0,
+        }
+        .initialize(scope, legacy)
+        .unwrap();
+        publish(scope, "snapshot", snapshot);
+        publish(scope, "pending", pending);
+        publish(scope, "legacy", legacy);
+        if !signed {
+            let handler = v8::Object::new(scope);
+            let proxy = v8::Proxy::new(scope, snapshot, handler).unwrap();
+            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+            publish(scope, "nativeProxy", proxy.into());
+        }
+        eval(
+            scope,
+            r#"
+            const proto = TextMetrics.prototype;
+            Object.setPrototypeOf(snapshot, null);
+            for (const [key, direct, fallback] of [
+                ['width', 7.5, 11.5],
+                ['actualBoundingBoxAscent', 3, 5],
+                ['actualBoundingBoxDescent', -0, 1],
+            ]) {
+                const d = Object.getOwnPropertyDescriptor(proto, key);
+                const get = d.get;
+                if (!d.configurable || !d.enumerable || d.set || get.name !== 'get ' + key || get.length)
+                    throw 'descriptor ' + key;
+                if (!Object.is(get.call(snapshot), direct) || get.call(legacy) !== fallback)
+                    throw 'value ' + key;
+                if ('nativeProxy' in globalThis && !Object.is(get.call(nativeProxy), direct))
+                    throw 'native proxy ' + key;
+                for (const bad of [pending, Object.create(proto), new Proxy(snapshot, {})]) {
+                    try { get.call(bad); throw 'accepted ' + key; }
+                    catch (e) { if (!(e instanceof TypeError)) throw e; }
+                }
+            }
+        "#,
+        );
+        moli_v8_util::js::install_termination_check(context, |_| true);
+        eval(
+            scope,
+            "if (proto.__lookupGetter__('width').call(snapshot) !== undefined) throw 'stopped';",
+        );
+        moli_v8_util::js::install_termination_check(context, |_| false);
+        eval(
+            scope,
+            "if (proto.__lookupGetter__('width').call(snapshot) !== 7.5) throw 'resumed';",
+        );
+    }
+}
