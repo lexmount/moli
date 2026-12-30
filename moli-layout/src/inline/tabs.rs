@@ -20,7 +20,7 @@ pub(super) fn resolve_single_line_tabs(
         parley
             .layout_context
             .style_run_builder(&mut parley.font_context, &spaces, 1.0, true);
-    table.push_runs(&mut builder, runs);
+    InlineStyleTable::push_runs(&table.styles, &mut builder, runs);
     let mut layout = builder.build(&spaces);
     layout.break_all_lines(None);
     // Tab stops advance in logical order even across bidi runs.

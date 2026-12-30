@@ -17,9 +17,7 @@ use std::{
 };
 
 use anyhow::{bail, ensure};
-use parley::{
-    BreakReason, InlineBox, InlineBoxBidi, InlineBoxKind, Layout, PositionedLayoutItem, TextStyle,
-};
+use parley::{BreakReason, InlineBoxBidi, InlineBoxKind, Layout, PositionedLayoutItem, TextStyle};
 use taffy::{CoreStyle, MaybeResolve as _, Point, ResolveOrZero, Size};
 
 use crate::text_normalization::{TextCharacter, TextTransformState, classify_text_character};
@@ -40,12 +38,15 @@ use crate::{
 mod coordinates;
 mod line_clamp;
 mod numeric_reuse;
+mod paragraph;
 mod tabs;
 pub(crate) use coordinates::InlineCoordinates;
 use line_clamp::InlineLineClamp;
 pub(crate) use numeric_reuse::{
     ComparisonLengths, InlineMeasurementInputs, InlineNumericInputs, InlineNumericReuse,
 };
+use paragraph::ShapeInputs;
+pub(crate) use paragraph::{InlineParagraph, LineInputs};
 
 /// Resolve the relative inset applied after Parley has positioned an atomic
 /// inline box. Taffy cannot do this itself because atomic IFC children are
@@ -211,15 +212,13 @@ pub(crate) struct InlineFormattingContext {
     pub(crate) text_mode: taffy::WritingMode,
     /// Sideways-only lines use alphabetic metrics on the same vertical axes.
     pub(crate) central_baseline: bool,
-    /// Reusable Parley layout for intrinsic and final-width probes. Line
-    /// breaking replaces only Parley's line output while retaining the shaped
-    /// runs, clusters, glyphs, and their allocations, so probes must not clone
-    /// the complete shaped paragraph.
-    pub(crate) measurement_layout: Option<Layout<TextBrush>>,
+    /// Intrinsic and final probes reuse the same paragraph allocation until
+    /// a sibling or an accepted result needs to keep its current lines.
+    pub(crate) measurement_layout: Option<InlineParagraph>,
     /// The accepted `PerformLayout` result consumed by paint and CSSOM. This is
     /// kept separate from the reusable measurement layout so a later intrinsic
     /// probe cannot overwrite the last accepted line layout.
-    pub(crate) laid_out: Option<Layout<TextBrush>>,
+    pub(crate) laid_out: Option<InlineParagraph>,
     pub(crate) line_clamp: Option<Box<InlineLineClamp>>,
     /// Pass-local memo for intrinsic widths of a pure-text paragraph. Numeric
     /// positioning buffers intentionally remain probe-local: retaining their
@@ -339,20 +338,22 @@ pub(crate) fn reset_inline_layout_for_probe(layout: &mut Layout<TextBrush>) {
 /// Edge widths still participate in logical line breaking. Their visual slots
 /// follow CSS direction and descendant fragments, independently of the text's
 /// resolved bidi levels. Process descendants first so nested decorations are
-/// included when placing their parent's physical edges.
+/// included when placing their parent's physical edges. Returns whether any
+/// line required an owner-specific permutation.
 pub(crate) fn position_inline_edges<N: Copy + Debug + Eq + Hash>(
     world: &LayoutWorld<N>,
     context: &InlineFormattingContext,
     layout: &mut Layout<TextBrush>,
-) {
+) -> bool {
     if !context.objects.iter().any(|object| {
         matches!(
             object.role,
             InlineObjectRole::StartEdge | InlineObjectRole::EndEdge
         )
     }) {
-        return;
+        return false;
     }
+    let mut reordered = false;
     for line_index in 0..layout.len() {
         let line = layout.get(line_index).expect("known line");
         let mut ancestors = vec![Vec::new(); line.len()];
@@ -412,9 +413,11 @@ pub(crate) fn position_inline_edges<N: Copy + Debug + Eq + Hash>(
             }
         }
         if order.iter().enumerate().any(|(index, &slot)| index != slot) {
+            reordered = true;
             layout.reorder_line_items(line_index, &order);
         }
     }
+    reordered
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1527,13 +1530,21 @@ fn text_style_paint_outsets(
     Some(outsets)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InlineBreak {
+    /// Only Parley's standard break_all_lines(max_advance) was used.
+    Ordinary,
+    Adjusted,
+    Clamped,
+}
+
 /// Breaks the IFC text, allowing for preserved trailing spaces and a clamp
 /// marker. Lines beyond a clamp retain range and scroll geometry.
 pub(crate) fn break_inline_lines(
     context: &InlineFormattingContext,
     layout: &mut Layout<TextBrush>,
     max_advance: Option<f32>,
-) -> bool {
+) -> InlineBreak {
     if context.suppress_box_wraps
         && let Some(width) = max_advance
     {
@@ -1550,11 +1561,11 @@ pub(crate) fn break_inline_lines(
         breaker.state_mut().set_line_max_advance(width);
         breaker.state_mut().set_layout_max_advance(width);
         breaker.finish();
-        return false;
+        return InlineBreak::Adjusted;
     }
     layout.break_all_lines(max_advance);
     let Some(width) = max_advance.filter(|width| width.is_finite() && *width > 0.0) else {
-        return false;
+        return InlineBreak::Ordinary;
     };
     let marker = context
         .line_clamp
@@ -1587,7 +1598,7 @@ pub(crate) fn break_inline_lines(
         Vec::new()
     };
     if marker.is_none() && !adjust_lines.iter().any(|adjust| *adjust) {
-        return false;
+        return InlineBreak::Ordinary;
     }
 
     // Moving the affected line width one representable step inward makes the
@@ -1638,9 +1649,13 @@ pub(crate) fn break_inline_lines(
     breaker.finish();
     if use_normal_breaking {
         layout.break_all_lines(Some(width));
-        return false;
+        return InlineBreak::Ordinary;
     }
-    marker.is_some()
+    if marker.is_some() {
+        InlineBreak::Clamped
+    } else {
+        InlineBreak::Adjusted
+    }
 }
 
 /// Reads Parley's line items together with their CSS content contribution.
@@ -2908,6 +2923,7 @@ where
             .collect()
     };
     let mut initialized = false;
+    let mut previous_shape = None;
     for owner in owners {
         // A normal inline descendant is already flattened into the ancestor's
         // Parley tree. Atomic inline boxes still establish their own inner IFC.
@@ -2945,7 +2961,7 @@ where
         }
         let preparation_started = profile_started.map(|_| std::time::Instant::now());
         let parley = services.parley_mut();
-        let context = input.build(world, parley);
+        let context = input.build(world, parley, &mut previous_shape);
         if let Some(started) = preparation_started {
             preparation_elapsed += started.elapsed();
             prepared_context_count += 1;
@@ -2993,12 +3009,11 @@ struct InlineStyleTable {
 
 impl InlineStyleTable {
     fn push_runs(
-        &self,
+        styles: &[TextStyle<'static, 'static, TextBrush>],
         builder: &mut parley::StyleRunBuilder<'_, TextBrush>,
         runs: &[(Range<usize>, usize)],
     ) {
-        let indices = self
-            .styles
+        let indices = styles
             .iter()
             .map(|style| builder.push_style(style.clone()))
             .collect::<Vec<_>>();
@@ -3089,11 +3104,11 @@ impl InlineBuildInput {
     /// to Parley's byte anchors. Synthetic bidi controls are real intervening
     /// items; consecutive close tags and empty text are the only items that
     /// Blink absorbs into the preceding forced-break fragment.
-    fn projected_object_anchors(&self) -> Vec<usize> {
-        let mut anchors = self
+    fn projected_objects(&self) -> Vec<(usize, InlineBoxKind, InlineBoxBidi)> {
+        let mut objects = self
             .objects
             .iter()
-            .map(|(index, _, _)| *index)
+            .map(|(index, object, kind)| (*index, *kind, object.role.parley_bidi()))
             .collect::<Vec<_>>();
         let mut forced_break = None;
         for item in &self.items {
@@ -3106,7 +3121,7 @@ impl InlineBuildInput {
                 InlineLogicalItem::Object(index) => {
                     if self.objects[index].1.role == InlineObjectRole::EndEdge {
                         if let Some(anchor) = forced_break {
-                            anchors[index] = anchor;
+                            objects[index].0 = anchor;
                         }
                     } else {
                         forced_break = None;
@@ -3114,13 +3129,14 @@ impl InlineBuildInput {
                 }
             }
         }
-        anchors
+        objects
     }
 
     fn build<N>(
         mut self,
         world: &LayoutWorld<N>,
         parley: &mut crate::text::ParleyDocumentServices,
+        previous_shape: &mut Option<(LayoutBoxId, ShapeInputs)>,
     ) -> InlineFormattingContext
     where
         N: Copy + Debug + Eq + Hash,
@@ -3252,47 +3268,30 @@ impl InlineBuildInput {
                 parley,
             );
         }
-        let mut builder = parley.layout_context.style_run_builder(
-            &mut parley.font_context,
-            &self.text,
-            1.0,
-            quantize,
-        );
-        builder.set_base_direction(match (root_style.unicode_bidi(), root_style.direction()) {
-            (InlineUnicodeBidi::Plaintext, _) => parley::BaseDirection::Auto,
-            (_, InlineDirection::Ltr) => parley::BaseDirection::Ltr,
-            (_, InlineDirection::Rtl) => parley::BaseDirection::Rtl,
-        });
-        if resolved_runs.is_empty() {
-            let style_index = builder.push_style(root_text_style.clone());
-            builder.push_style_run(style_index, 0..0);
-        } else {
-            style_table.push_runs(&mut builder, &resolved_runs);
-        }
         drop(style_table.slots_by_parent);
-        let object_anchors = self.projected_object_anchors();
-        for (object_id, (_, object, kind)) in self.objects.iter().enumerate() {
-            builder.push_inline_box_with_bidi(
-                InlineBox {
-                    id: u64::try_from(object_id).expect("one IFC exceeded the u64 object limit"),
-                    kind: *kind,
-                    index: object_anchors[object_id],
-                    width: 0.0,
-                    height: 0.0,
-                    baseline: None,
-                    vertical_align: parley::VerticalAlign::default(),
-                },
-                object.role.parley_bidi(),
-            );
-        }
-        let layout = builder.build(&self.text);
         let suppress_box_wraps = !self.objects.is_empty()
             && root_text_style.text_wrap_mode == parley::TextWrapMode::NoWrap
             && style_table
                 .styles
                 .iter()
                 .all(|style| style.text_wrap_mode == parley::TextWrapMode::NoWrap);
-        let style_struts = style_table
+        if resolved_runs.is_empty() {
+            style_table.styles = vec![root_text_style.clone()];
+            resolved_runs.push((0..0, 0));
+        }
+        let shape = ShapeInputs {
+            direction: match (root_style.unicode_bidi(), root_style.direction()) {
+                (InlineUnicodeBidi::Plaintext, _) => parley::BaseDirection::Auto,
+                (_, InlineDirection::Ltr) => parley::BaseDirection::Ltr,
+                (_, InlineDirection::Rtl) => parley::BaseDirection::Rtl,
+            },
+            styles: style_table.styles,
+            runs: resolved_runs,
+            objects: self.projected_objects(),
+            quantize,
+        };
+        let layout = shape.shape(&self.text, world, parley, previous_shape.as_ref());
+        let style_struts = shape
             .styles
             .iter()
             .zip(style_table.samples)
@@ -3302,6 +3301,7 @@ impl InlineBuildInput {
                     .map(|metrics| inline_strut_metrics(metrics, quantize, central_baseline))
             })
             .collect();
+        *previous_shape = Some((self.root_style, shape));
         let parent_strut =
             measure_inline_strut(parley, root_text_style.clone(), quantize, central_baseline);
         let mut structural_boxes = HashMap::new();
@@ -4120,6 +4120,7 @@ fn bidi_controls(bidi: InlineUnicodeBidi, direction: InlineDirection) -> Vec<(ch
 #[cfg(test)]
 mod tests {
     use super::*;
+    use parley::InlineBox;
 
     #[test]
     fn leading_float_does_not_preserve_space_before_the_first_inline_box() {
@@ -4398,19 +4399,18 @@ mod tests {
                 layout_context.style_run_builder(&mut font_context, &input.text, 1.0, true);
             let style = builder.push_style(TextStyle::default());
             builder.push_style_run(style, ..);
-            let anchors = input.projected_object_anchors();
-            for (id, (_, object, kind)) in input.objects.iter().enumerate() {
+            for (id, (index, kind, bidi)) in input.projected_objects().into_iter().enumerate() {
                 builder.push_inline_box_with_bidi(
                     InlineBox {
                         id: id as u64,
-                        kind: *kind,
-                        index: anchors[id],
+                        kind,
+                        index,
                         width: 1.0,
                         height: 20.0,
                         baseline: None,
                         vertical_align: parley::VerticalAlign::default(),
                     },
-                    object.role.parley_bidi(),
+                    bidi,
                 );
             }
             let mut layout = builder.build(&input.text);
@@ -4544,8 +4544,8 @@ mod tests {
         assert_eq!(input.source_map.len(), 1);
         assert_eq!(input.source_map[0].source_byte_range, 0..1);
         assert_eq!(input.source_map[0].source_utf16_range, 0..1);
-        let anchors = input.projected_object_anchors();
-        assert_eq!(anchors[1], "\u{202a}\u{202c}\n\u{202a}\u{2067}".len());
+        let objects = input.projected_objects();
+        assert_eq!(objects[1].0, "\u{202a}\u{202c}\n\u{202a}\u{2067}".len());
     }
 
     #[test]
@@ -4690,7 +4690,7 @@ mod tests {
             root_style: root,
             text_mode: taffy::WritingMode::HorizontalTb,
             central_baseline: false,
-            measurement_layout: Some(layout.clone()),
+            measurement_layout: Some(layout.clone().into()),
             laid_out: None,
             relative_height_is_definite: false,
             line_clamp: None,

@@ -23,11 +23,11 @@ use crate::{
     LAYOUT_SUBPIXELS_PER_CSS_PIXEL, LayoutAnonymousReason, LayoutBoxId, LayoutBoxKind,
     LayoutCapabilityDiagnostic, LayoutError, LayoutWorld, PaintViewport,
     inline::{
-        InlineContentWidthsMemo, InlineEdgeContribution, InlineFormattingContext, InlineFragments,
-        InlineLinePlacement, InlineMeasurementInputs, InlineNumericInputs, InlineObjectRole,
-        break_inline_lines, build_inline_fragments, build_inline_line_placements,
-        measure_inline_lines, position_inline_edges, relative_atomic_inset_offset,
-        reset_inline_layout_for_probe,
+        InlineBreak, InlineContentWidthsMemo, InlineEdgeContribution, InlineFormattingContext,
+        InlineFragments, InlineLinePlacement, InlineMeasurementInputs, InlineNumericInputs,
+        InlineObjectRole, InlineParagraph, LineInputs, break_inline_lines, build_inline_fragments,
+        build_inline_line_placements, measure_inline_lines, position_inline_edges,
+        relative_atomic_inset_offset, reset_inline_layout_for_probe,
     },
     replaced::{AvailableSpaceMargins, ReplacedContext, measure_replaced},
     style::{InlineDirection, LayoutStyleView, resolve_stylo_calc_value},
@@ -2477,7 +2477,7 @@ where
         text_mode: taffy::WritingMode,
         alignment: parley::Alignment,
         context: &InlineFormattingContext,
-        layout: &mut parley::Layout<crate::stylo_to_parley::TextBrush>,
+        paragraph: &mut InlineParagraph,
         content_widths_memo: &mut InlineContentWidthsMemo,
         is_floated: bool,
         block_context: Option<&mut BlockContext<'_>>,
@@ -2488,6 +2488,7 @@ where
         // by asking Parley to undo that line-specific state before intrinsic
         // widths inspect the shared shaped paragraph. This clears only line
         // output and retains the expensive shaping allocations.
+        let (original, layout) = paragraph.begin_probe();
         reset_inline_layout_for_probe(layout);
 
         let parent_writing_mode = self.boxes[owner].style.writing_mode();
@@ -2822,7 +2823,7 @@ where
         let mut float_height = None;
         let mut alignment_float_height = 0.0;
         let mut float_line_clearances = Vec::new();
-        let mut show_clamp_marker = false;
+        let mut line_break = InlineBreak::Adjusted;
         if has_inline_float
             || (text_mode.is_horizontal()
                 && block_context
@@ -2888,9 +2889,9 @@ where
                 float_height = Some(alignment_float_height);
             }
         } else {
-            show_clamp_marker = break_inline_lines(context, layout, max_advance);
+            line_break = break_inline_lines(context, layout, max_advance);
         }
-        position_inline_edges(self, context, layout);
+        let reordered = position_inline_edges(self, context, layout);
         layout.align(
             alignment,
             AlignmentOptions {
@@ -2899,6 +2900,21 @@ where
             },
         );
 
+        if let Some(original) = original
+            && line_break == InlineBreak::Ordinary
+            && !reordered
+        {
+            paragraph.share_lines(
+                original,
+                LineInputs {
+                    indent,
+                    options: indent_options,
+                    max_advance,
+                    alignment,
+                },
+            );
+        }
+        let layout = &**paragraph;
         let (line_metrics, line_placements) = if inputs.run_mode == RunMode::PerformLayout {
             let (placements, metrics) = build_inline_line_placements(
                 context,
@@ -2933,7 +2949,7 @@ where
             }),
             alignment_block_size,
             scrollable_block_size: full_height.max(alignment_block_size),
-            show_clamp_marker,
+            show_clamp_marker: line_break == InlineBreak::Clamped,
             first_baseline: line_metrics.first_baseline,
             last_baseline: line_metrics.last_baseline,
             has_non_phantom_line: line_metrics.has_non_phantom_line,
@@ -3459,7 +3475,7 @@ fn empty_inline_context(root_style: LayoutBoxId) -> InlineFormattingContext {
         root_style,
         text_mode: taffy::WritingMode::HorizontalTb,
         central_baseline: false,
-        measurement_layout: Some(parley::Layout::default()),
+        measurement_layout: Some(InlineParagraph::default()),
         laid_out: None,
         relative_height_is_definite: false,
         line_clamp: None,
@@ -3734,7 +3750,7 @@ mod tests {
             let style = builder.push_style(parley::TextStyle::default());
             builder.push_style_run(style, ..);
             let mut inline = super::empty_inline_context(crate::LayoutBoxId::from_index(0));
-            inline.measurement_layout = Some(builder.build(text));
+            inline.measurement_layout = Some(builder.build(text).into());
             let mut world = LayoutWorld::new(synthetic_block_box(0, Style::default()), false);
             world.boxes[0].style = ResolvedLayoutStyle::from_stylo(
                 style::properties::ComputedValues::initial_values_with_font_override(
