@@ -406,6 +406,20 @@ fn raw_response_head_helpers_keep_body_separate() {
 }
 
 #[test]
+fn response_body_debug_summarizes_materialized_data() {
+    let body = ResponseBody::lossy_text_from_bytes(b"payload\xff".to_vec());
+    let description = format!("{body:?}");
+    assert!(description.contains("utf8_len: 10"));
+    assert!(description.contains("exact_bytes_len: Some(8)"));
+    assert!(!description.contains("payload"));
+
+    let bytes = ResponseBody::materialized_bytes(vec![255; 4096]);
+    let description = format!("{bytes:?}");
+    assert!(description.contains("len: 4096"));
+    assert!(!description.contains("255"));
+}
+
+#[test]
 fn response_body_marks_materialized_and_streaming_shapes() {
     let body = ResponseBody::materialized_text("hello".to_owned(), Vec::new());
     assert!(!body.is_streaming());
@@ -428,6 +442,9 @@ fn response_body_marks_materialized_and_streaming_shapes() {
     );
     let (_head, streaming_body) = stream.into_body();
     assert!(streaming_body.is_streaming());
+    let description = format!("{streaming_body:?}");
+    assert!(description.contains("status: 200"));
+    assert!(!description.contains("example.test"));
     assert!(streaming_body.try_into_materialized_bytes().is_err());
 }
 
