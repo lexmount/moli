@@ -4,13 +4,6 @@
 # [target.'cfg(all(target_os = "linux", target_env = "gnu"))']
 # rustflags = ["-C", "link-arg=-Wl,-z,pack-relative-relocs"]
 
-[target.'cfg(all(target_os = "linux", target_env = "gnu"))']
-# Use rustc's LLD on every host. Cross builds can override the driver per target.
-linker = "scripts/link-linux.sh"
-
-[target.'cfg(target_os = "macos")']
-linker = "scripts/link-macos.sh"
-
 # Avoid the large runtime relocation table emitted by the default PIE link.
 # This gives up main-executable ASLR and applies to all Cargo profiles because
 # target rustflags cannot be scoped to release builds.

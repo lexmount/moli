@@ -87,7 +87,7 @@ jobs:
           echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
           echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
           echo "execution_order=$execution_order" >> "$GITHUB_OUTPUT"
-          if ! git diff --quiet "$base_sha" "$head_sha" -- .cargo/config.toml .github/workflows/release.yml 'scripts/link-*.sh' rust-toolchain moli-v8-init moli/src/main.rs ||
+          if ! git diff --quiet "$base_sha" "$head_sha" -- .cargo/config.toml .github/workflows/release.yml rust-toolchain moli-v8-init moli/build.rs moli/src/main.rs ||
              ! git diff --quiet -G 'moli_v8' "$base_sha" "$head_sha" -- Cargo.toml; then
             echo "desktop_link_changed=true" >> "$GITHUB_OUTPUT"
           fi
