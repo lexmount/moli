@@ -170,11 +170,11 @@ impl Drop for ActiveLayoutPass<'_> {
     }
 }
 
-/// The elements and pseudo-elements that had a box in a published layout.
-pub(super) type PublishedBoxes = HashSet<(DomHandle, Option<LayoutPseudo>)>;
+/// The elements and pseudo-elements with a box in the last layout of each document.
+pub(super) type LayoutBoxes = HashMap<DomHandle, HashSet<(DomHandle, Option<LayoutPseudo>)>>;
 
-/// Keeps the previous boxes readable while a pass holds the layout state.
-struct BoxesBeforeLayoutPass<'a>(&'a RefCell<PublishedBoxes>);
+/// Keeps the previous boxes readable while a pass replaces the last layout.
+pub(super) struct BoxesBeforeLayoutPass<'a>(&'a RefCell<Option<LayoutBoxes>>);
 
 impl Drop for BoxesBeforeLayoutPass<'_> {
     fn drop(&mut self) {
@@ -264,49 +264,52 @@ impl PageScriptHost {
     }
 
     /// Whether the last layout had a box for an element or its pseudo-element.
-    /// A pass that reads styles while it holds the layout state has kept the
-    /// boxes of the documents that need this answer.
-    pub(in crate::native_bridge) fn has_published_box(
+    /// `None` without a layout of its document. A pass that replaces the layout
+    /// has kept the boxes of the documents that need this answer.
+    pub(in crate::native_bridge) fn had_box_in_last_layout(
         &self,
         handle: DomHandle,
         pseudo: Option<LayoutPseudo>,
-    ) -> bool {
-        let Ok(state) = self.document_layout_state.try_borrow() else {
-            return self
-                .boxes_before_layout_pass
-                .borrow()
-                .contains(&(handle, pseudo));
-        };
-
-        let Some(document) = self.dom_host().owner_document_handle(handle) else {
-            return false;
-        };
-
-        let main_layout = &state.latest_layout.main;
-        if let Some(has_box) = main_layout.has_measured_box(document, handle, pseudo) {
-            return has_box;
+    ) -> Option<bool> {
+        let document = self.dom_host().owner_document_handle(handle)?;
+        if let Some(boxes) = &*self.boxes_before_layout_pass.borrow() {
+            return Some(boxes.get(&document)?.contains(&(handle, pseudo)));
         }
 
-        state
-            .latest_layout(document)
-            .is_some_and(|tree| match pseudo {
-                Some(pseudo) => tree.has_pseudo_box_for_source(handle, pseudo),
-                None => tree.principal_box_for_source(handle).is_some(),
-            })
+        let state = self.document_layout_state.try_borrow().ok()?;
+        let main_layout = &state.latest_layout.main;
+        if let Some(has_box) = main_layout.has_measured_box(document, handle, pseudo) {
+            return Some(has_box);
+        }
+
+        let tree = state.latest_layout(document)?;
+        Some(match pseudo {
+            Some(pseudo) => tree.has_pseudo_box_for_source(handle, pseudo),
+            None => tree.principal_box_for_source(handle).is_some(),
+        })
     }
 
     /// Only a document whose first animation scan is still to come asks for its
     /// previous boxes, so an ordinary pass copies nothing.
-    fn keep_boxes_before_layout_pass(&self) -> BoxesBeforeLayoutPass<'_> {
-        let boxes = self
-            .document_layout_state
-            .borrow()
-            .latest_layout
-            .members()
-            .filter(|&(document, _)| awaits_first_css_lifecycle_scan(self, document))
-            .flat_map(|(_, member)| member.tree.box_sources())
-            .collect();
-        self.boxes_before_layout_pass.replace(boxes);
+    pub(super) fn keep_boxes_before_layout_pass(&self) -> BoxesBeforeLayoutPass<'_> {
+        let mut boxes = LayoutBoxes::new();
+        {
+            let state = self.document_layout_state.borrow();
+            let layout = &state.latest_layout;
+            for (document, member) in layout.members() {
+                if awaits_first_css_lifecycle_scan(self, document) {
+                    boxes.insert(document, member.tree.box_sources().collect());
+                }
+            }
+
+            let document = self.document_handle();
+            if let Some(measured) = layout.main.unpublished_measurement(document)
+                && awaits_first_css_lifecycle_scan(self, document)
+            {
+                boxes.insert(document, measured.box_sources().collect());
+            }
+        }
+        self.boxes_before_layout_pass.replace(Some(boxes));
 
         BoxesBeforeLayoutPass(&self.boxes_before_layout_pass)
     }

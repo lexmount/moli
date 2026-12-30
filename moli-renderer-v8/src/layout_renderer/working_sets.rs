@@ -188,15 +188,21 @@ impl DocumentLayout {
         source: DomHandle,
         pseudo: Option<LayoutPseudo>,
     ) -> Option<bool> {
-        let measured = &self
-            .pending_measurement()
-            .filter(|current| current.input.document == document)?
-            .measured;
+        let measured = self.unpublished_measurement(document)?;
 
         Some(match pseudo {
             Some(pseudo) => measured.has_pseudo_box(source, pseudo),
             None => measured.has_principal_box(source),
         })
+    }
+
+    pub(crate) fn unpublished_measurement(
+        &self,
+        document: DomHandle,
+    ) -> Option<&MeasuredLayoutPass<DomHandle>> {
+        self.pending_measurement()
+            .filter(|current| current.input.document == document)
+            .map(|current| &current.measured)
     }
 
     pub(crate) fn take_measurement_for_publication(

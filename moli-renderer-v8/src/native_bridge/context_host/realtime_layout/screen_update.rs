@@ -217,6 +217,7 @@ impl PageScriptHost {
         {
             return Ok(());
         }
+        let _previous_boxes = self.keep_boxes_before_layout_pass();
         let mut feedback = LayoutPassFeedback::new(self, true);
         let (retained, _) = {
             let mut layout = self.document_layout_state.borrow_mut();
@@ -457,6 +458,7 @@ impl PageScriptHost {
             visible: path.is_none().then(HashSet::new),
             ..ScreenUpdate::default()
         };
+        let _previous_boxes = self.keep_boxes_before_layout_pass();
         let mut feedback = LayoutPassFeedback::new(self, true);
         let mut retained_embedded_boxes = 0;
         let mut pending = SmallVec::<[ScreenDocument; 4]>::new();

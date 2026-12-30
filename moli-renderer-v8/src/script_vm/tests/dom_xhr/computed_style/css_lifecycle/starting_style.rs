@@ -409,3 +409,95 @@ fn a_layout_after_a_style_read_shows_which_boxes_are_not_new() {
         );
     }
 }
+
+#[test]
+fn a_layout_shows_that_a_box_has_disappeared_since_its_style_was_read() {
+    use moli_page_types::LayoutPolicy;
+
+    // Under the Lazy policy only a screen publication is a new layout.
+    for (policy, captures_screen) in [
+        (LayoutPolicy::Lazy, true),
+        (LayoutPolicy::Realtime, true),
+        (LayoutPolicy::Realtime, false),
+    ] {
+        let mut vm = new_parsed_test_vm(
+            "https://starting-style.test/layout-after-disappearance",
+            r#"<!doctype html><style>
+              .panel, .settled { opacity:1 }
+              .tagged::before { content:''; display:block; opacity:1 }
+              .contents { display:contents }
+            </style><div id=box class=tagged></div><div id=panel class=panel></div>
+            <div id=settled class=settled></div><div id=contents class=contents></div>
+            <svg><rect id=shape width=10 height=10 /></svg>"#,
+        );
+        vm.set_layout_policy(policy);
+        vm.eval(
+            r#"
+            globalThis.all = [box, panel, settled, contents, shape];
+            for (const element of all) void getComputedStyle(element).opacity;
+            box.className = '';
+            panel.style.display = 'none';
+            "#,
+        )
+        .unwrap();
+        if captures_screen {
+            vm.publish_layout_for_test().unwrap();
+        } else {
+            vm.eval("void document.body.offsetWidth").unwrap();
+        }
+
+        // `contents` and `shape` were rendered without a box of their own.
+        let result = vm
+            .eval(
+                r#"
+                const [sheet] = document.styleSheets;
+                const animated = '.panel, .settled, .tagged::before, .contents, #shape';
+                sheet.insertRule(`${animated} { transition:opacity 1s linear }`, 3);
+                sheet.insertRule(
+                    '@starting-style { .panel, .settled, .tagged::before { opacity:0 } }', 4);
+                box.className = 'tagged';
+                panel.style.display = '';
+                contents.style.opacity = shape.style.opacity = 0.5;
+                JSON.stringify(all.map(e => e.getAnimations({subtree:true}).length))
+                "#,
+            )
+            .unwrap();
+        assert_eq!(
+            result, "[1,1,0,1,1]",
+            "{policy:?}, capture: {captures_screen}"
+        );
+    }
+}
+
+#[test]
+fn a_measurement_that_no_paint_has_used_shows_which_boxes_are_not_new() {
+    let mut vm = new_parsed_test_vm(
+        "https://starting-style.test/unpublished-measurement",
+        r#"<!doctype html><style>
+          #panel { position:absolute }
+          .item { width:20px; height:10px; opacity:1 }
+        </style><div id=panel>
+          <div id=shown class=item style="display:none"></div><div id=hidden class=item></div>
+        </div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm.publish_layout_for_test().unwrap();
+    let result = vm
+        .eval(
+            r#"JSON.stringify((() => {
+            shown.style.display = '';
+            hidden.style.display = 'none';
+            const measured = panel.offsetWidth;
+
+            const [sheet] = document.styleSheets;
+            sheet.insertRule('.item { transition:opacity 1s linear }', 2);
+            sheet.insertRule('@starting-style { .item { opacity:0 } }', 3);
+            hidden.style.display = '';
+            // The next layout is the first to read the new rules.
+            void panel.offsetWidth;
+            return [measured, ...[shown, hidden].map(e => e.getAnimations().length)];
+        })())"#,
+        )
+        .unwrap();
+    assert_eq!(result, "[20,0,1]");
+}

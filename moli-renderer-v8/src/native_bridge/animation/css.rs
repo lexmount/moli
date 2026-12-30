@@ -8,6 +8,7 @@ use crate::{
     dom_presentation::flat_children,
     native_bridge::{
         PageScriptHost, WindowDocumentOwner,
+        document::XHTML_NS,
         element::{ComputedStyleRead, StyleObservation},
     },
     style_engine::{
@@ -712,17 +713,37 @@ fn scan_element_animations(
     updates
 }
 
-/// Before the first scan of a document, a box can be on the screen without a
-/// baseline. A stylesheet that arrives then must not treat it as new. A new
+/// Before the first scan of a document, a layout does not update the baselines.
+/// A box can be on the screen without one, and a baseline can outlive its box.
+/// So the last layout decides, unless the style was read after it. A new
 /// pseudo-element has no box there, even if its element has one.
-fn had_box_without_baseline(
+fn had_box_in_last_layout(
     runtime: &PageScriptHost,
     owner: WindowDocumentOwner,
-    handle: DomHandle,
-    pseudo: AnimationPseudo,
+    target: &CssTarget<'_>,
+) -> Option<bool> {
+    if target.has_known_boxes || has_scanned_document(runtime, owner) {
+        return None;
+    }
+
+    let handle = target.style.handle_for_animation();
+    runtime.had_box_in_last_layout(handle, target.pseudo.layout_pseudo())
+}
+
+/// An element with `display: contents` or inside of an SVG image is rendered
+/// without a box that the layout could show.
+fn needs_box_to_be_rendered(
+    runtime: &PageScriptHost,
+    target: &CssTarget<'_>,
+    before: &ComputedValues,
 ) -> bool {
-    !has_scanned_document(runtime, owner)
-        && runtime.has_published_box(handle, pseudo.layout_pseudo())
+    let element = runtime
+        .dom_host()
+        .element(target.style.handle_for_animation());
+
+    target.pseudo != AnimationPseudo::Element
+        || element.is_some_and(|element| element.namespace() == XHTML_NS)
+            && !before.clone_display().is_contents()
 }
 
 fn scan_element_transitions(
@@ -764,6 +785,10 @@ fn scan_element_transitions(
     if !has_transitions && !values.get_ui().specifies_transitions() {
         return AnimationUpdates::default();
     }
+    let had_box = had_box_in_last_layout(runtime, owner, target);
+    let previous = target.previous.filter(|before| {
+        had_box != Some(false) || !needs_box_to_be_rendered(runtime, target, before)
+    });
     // Compare before/after animation-origin values at one instant. Transitions
     // sit above those effects and are sampled separately when interrupted.
     // Keep the canonical baselines for declaration invalidation, not as the
@@ -773,7 +798,7 @@ fn scan_element_transitions(
         handle,
         owner,
         now,
-        target.previous.is_some(),
+        previous.is_some(),
         style
             .style_snapshot()
             .filter(|_| pseudo != AnimationPseudo::Element),
@@ -785,17 +810,14 @@ fn scan_element_transitions(
             .css_mut(owner)
             .has_starting_styles = true;
     }
-    let before_style = match target.previous {
+    let before_style = match previous {
         Some(before) => Some(style.project_animation_samples_from(
             before,
             before_samples,
             before_parent.context(),
         )),
         // A new box has no such style. It starts from its `@starting-style`.
-        None if has_starting_style
-            && (target.has_known_boxes
-                || !had_box_without_baseline(runtime, owner, handle, pseudo)) =>
-        {
+        None if has_starting_style && had_box != Some(true) => {
             let context = AnimationStyleContext {
                 is_starting_style: true,
                 ..after_parent.context()
