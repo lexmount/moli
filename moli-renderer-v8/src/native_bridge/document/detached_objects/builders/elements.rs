@@ -1,7 +1,6 @@
 use super::*;
 use crate::util::{
-    call_global_bridge_method, context_host_ptr_from_global_bridge, get_private_value,
-    set_private_value, v8str,
+    context_host_ptr_from_global_bridge, get_private_value, set_private_value, v8str,
 };
 use crate::web_api_interfaces;
 use crate::{
@@ -21,17 +20,6 @@ use crate::{
 use moli_webapi_declare::WebApiObject;
 
 const DETACHED_ELEMENT_BRIDGE_PROTOTYPE_SLOT: &str = "__moliDetachedElementBridgePrototype";
-
-#[derive(Default, WebApiObject)]
-#[webapi(plain)]
-struct GenericHtmlElementProxyHandlerDeclaration {
-    #[webapi(method, length = 3, callback = generic_html_element_proxy_get_callback)]
-    get: (),
-    #[webapi(method, length = 2, callback = generic_html_element_proxy_has_callback)]
-    has: (),
-    #[webapi(method, length = 4, callback = generic_html_element_proxy_set_callback)]
-    set: (),
-}
 
 #[derive(WebApiObject)]
 #[webapi(plain, scope_lifetime = 'scope)]
@@ -79,165 +67,6 @@ fn owner_document_constructor_prototype<'s>(
     let context = default_view.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     ensure_intrinsic_interface_prototype(scope, constructor_name).ok()
-}
-
-pub(in crate::native_bridge::document) fn generic_html_element_proxy<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let handler = GenericHtmlElementProxyHandlerDeclaration::default()
-        .bind(scope)
-        .ok()?;
-    let proxy = v8::Proxy::new(scope, target, handler)?;
-    moli_webapi_declare::register_web_api_proxy(scope, proxy).ok()?;
-    // This factory publishes the canonical wrapper. Native aliases register
-    // their brand separately and do not replace this identity association.
-    set_private_value(
-        scope,
-        target,
-        crate::dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
-        proxy.into(),
-    );
-    let proxy: v8::Local<'s, v8::Value> = proxy.into();
-    v8::Local::<v8::Object>::try_from(proxy).ok()
-}
-
-// Proxy keys are already strings or symbols. Forward symbols to the target
-// without running ToString, which would throw during e.g. @@toPrimitive lookup.
-fn element_proxy_string_key(
-    scope: &mut v8::PinScope<'_, '_>,
-    key: v8::Local<'_, v8::Value>,
-) -> Option<String> {
-    v8::Local::<v8::String>::try_from(key)
-        .ok()
-        .map(|key| key.to_rust_string_lossy(scope))
-}
-
-fn generic_html_element_proxy_hidden_key(
-    scope: &mut v8::PinScope<'_, '_>,
-    value: v8::Local<'_, v8::Value>,
-) -> bool {
-    element_proxy_string_key(scope, value)
-        .as_deref()
-        .is_some_and(generic_html_element_proxy_hidden_key_name)
-}
-
-fn generic_html_element_proxy_get_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let key = element_proxy_string_key(scope, args.get(1)).unwrap_or_default();
-    if generic_html_element_proxy_hidden_key_name(&key) {
-        rv.set_undefined();
-        return;
-    }
-    let Ok(target) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
-        rv.set_undefined();
-        return;
-    };
-    if let Ok(receiver) = v8::Local::<v8::Object>::try_from(args.get(2))
-        && let Some(helper) = generic_html_element_proxy_bridge_getter(&key)
-        && let Ok(value) = call_global_bridge_method(scope, helper, &[receiver.into()])
-    {
-        rv.set(value);
-        return;
-    }
-    if let Some(method) = detached_element_proxy_bridge_method(scope, &key) {
-        rv.set(method);
-        return;
-    }
-    let receiver = v8::Local::<v8::Object>::try_from(args.get(2)).unwrap_or(target);
-    match target.get_with_receiver(scope, args.get(1), receiver) {
-        Some(value) => rv.set(value),
-        None => rv.set_undefined(),
-    }
-}
-
-fn generic_html_element_proxy_has_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    if generic_html_element_proxy_hidden_key(scope, args.get(1)) {
-        rv.set(v8::Boolean::new(scope, false).into());
-        return;
-    }
-    let Ok(target) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
-        rv.set(v8::Boolean::new(scope, false).into());
-        return;
-    };
-    rv.set(v8::Boolean::new(scope, target.has(scope, args.get(1)).unwrap_or(false)).into());
-}
-
-fn generic_html_element_proxy_hidden_key_name(name: &str) -> bool {
-    matches!(name, "href" | "name" | "src")
-}
-
-fn generic_html_element_proxy_bridge_getter(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "nodeType" => "__detachedNodeType",
-        "nodeName" => "__detachedNodeName",
-        "parentNode" => "__detachedParentNode",
-        "parentElement" => "__detachedParentElement",
-        "ownerDocument" => "__detachedOwnerDocument",
-        "childNodes" => "__detachedChildNodes",
-        "firstChild" => "__detachedFirstChild",
-        "lastChild" => "__detachedLastChild",
-        "previousSibling" => "__detachedPreviousSibling",
-        "nextSibling" => "__detachedNextSibling",
-        "children" => "__detachedChildren",
-        "firstElementChild" => "__detachedFirstElementChild",
-        "lastElementChild" => "__detachedLastElementChild",
-        "previousElementSibling" => "__detachedPreviousElementSibling",
-        "nextElementSibling" => "__detachedNextElementSibling",
-        "childElementCount" => "__detachedChildElementCount",
-        "textContent" => "__detachedTextContent",
-        "nodeValue" => "__detachedNodeValue",
-        "namespaceURI" => "__detachedElementNamespaceURI",
-        "prefix" => "__detachedElementPrefix",
-        "localName" => "__detachedElementLocalName",
-        "tagName" => "__detachedElementTagName",
-        _ => return None,
-    })
-}
-
-fn detached_element_proxy_bridge_method<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    name: &str,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let bridge = DetachedPrototype::Element.get(scope)?;
-    let key = v8_string(scope, name)?;
-    if !bridge.has_own_property(scope, key.into()).unwrap_or(false) {
-        return None;
-    }
-    let value = bridge.get(scope, key.into())?;
-    value.is_function().then_some(value)
-}
-
-fn generic_html_element_proxy_set_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    if generic_html_element_proxy_hidden_key(scope, args.get(1)) {
-        rv.set(v8::Boolean::new(scope, true).into());
-        return;
-    }
-    let Ok(target) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
-        rv.set(v8::Boolean::new(scope, false).into());
-        return;
-    };
-    let receiver = v8::Local::<v8::Object>::try_from(args.get(3)).unwrap_or(target);
-    rv.set(
-        v8::Boolean::new(
-            scope,
-            target
-                .set_with_receiver(scope, args.get(1), args.get(2), receiver)
-                .unwrap_or(false),
-        )
-        .into(),
-    );
 }
 
 pub(in crate::native_bridge::document) fn copy_detached_element_bridge_members<'s>(
