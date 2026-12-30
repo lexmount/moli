@@ -38,10 +38,6 @@ struct GenericHtmlElementProxyHandlerDeclaration {
 struct SelectHtmlElementProxyHandlerDeclaration {
     #[webapi(method, length = 3, callback = select_html_element_proxy_get_callback)]
     get: (),
-    #[webapi(method, length = 2, callback = select_html_element_proxy_has_callback)]
-    has: (),
-    #[webapi(method, length = 4, callback = select_html_element_proxy_set_callback)]
-    set: (),
 }
 
 #[derive(WebApiObject)]
@@ -117,13 +113,9 @@ pub(in crate::native_bridge::document) fn select_html_element_proxy<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let handler = SelectHtmlElementProxyHandlerDeclaration {
-        get: (),
-        has: (),
-        set: (),
-    }
-    .bind(scope)
-    .ok()?;
+    let handler = SelectHtmlElementProxyHandlerDeclaration { get: () }
+        .bind(scope)
+        .ok()?;
     let proxy = v8::Proxy::new(scope, target, handler)?;
     moli_webapi_declare::register_web_api_proxy(scope, proxy).ok()?;
     set_private_value(
@@ -274,30 +266,6 @@ fn generic_html_element_proxy_set_callback<'s>(
     );
 }
 
-fn select_html_element_proxy_index_key(
-    scope: &mut v8::PinScope<'_, '_>,
-    key: v8::Local<'_, v8::Value>,
-) -> Option<u32> {
-    element_proxy_string_key(scope, key)
-        .as_deref()
-        .and_then(array_index_property_name)
-}
-
-fn select_html_element_indexed_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-    index: u32,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
-    let select_handle = detached_native_handle_for_runtime(scope, runtime_ptr, target)?;
-    let option = unsafe { &*runtime_ptr }
-        .dom_host()
-        .select_option_elements(select_handle)
-        .get(index as usize)
-        .copied()?;
-    detached_native_object_for_handle(scope, runtime_ptr, option).map(Into::into)
-}
-
 fn select_html_element_proxy_get_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -308,12 +276,6 @@ fn select_html_element_proxy_get_callback<'s>(
         return;
     };
     let key = element_proxy_string_key(scope, args.get(1));
-    if let Some(index) = key.as_deref().and_then(array_index_property_name)
-        && let Some(value) = select_html_element_indexed_value(scope, target, index)
-    {
-        rv.set(value);
-        return;
-    }
     if key.as_deref() == Some("remove")
         && let Some(function) =
             v8::Function::builder(crate::native_bridge::element::select_remove_callback)
@@ -335,56 +297,6 @@ fn select_html_element_proxy_get_callback<'s>(
         Some(value) => rv.set(value),
         None => rv.set_undefined(),
     }
-}
-
-fn select_html_element_proxy_has_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok(target) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
-        rv.set(v8::Boolean::new(scope, false).into());
-        return;
-    };
-    if let Some(index) = select_html_element_proxy_index_key(scope, args.get(1))
-        && select_html_element_indexed_value(scope, target, index).is_some()
-    {
-        rv.set(v8::Boolean::new(scope, true).into());
-        return;
-    }
-    rv.set(v8::Boolean::new(scope, target.has(scope, args.get(1)).unwrap_or(false)).into());
-}
-
-fn select_html_element_proxy_set_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok(target) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
-        rv.set(v8::Boolean::new(scope, false).into());
-        return;
-    };
-    if let Some(index) = select_html_element_proxy_index_key(scope, args.get(1))
-        && let Some(runtime_ptr) = context_host_ptr_from_global_bridge(scope)
-        && let Some(select_handle) = detached_native_handle_for_runtime(scope, runtime_ptr, target)
-        && crate::native_bridge::element::set_select_indexed_option(
-            scope,
-            runtime_ptr,
-            select_handle,
-            index,
-            args.get(2),
-        )
-    {
-        rv.set(v8::Boolean::new(scope, true).into());
-        return;
-    }
-    rv.set(
-        v8::Boolean::new(
-            scope,
-            target.set(scope, args.get(1), args.get(2)).unwrap_or(false),
-        )
-        .into(),
-    );
 }
 
 pub(in crate::native_bridge::document) fn copy_detached_element_bridge_members<'s>(
@@ -491,17 +403,18 @@ pub(in crate::native_bridge::document) fn build_detached_element_object<'s>(
         element_interface_prototype(scope, owner_document, prototype_name, html_interface_like)
     {
         let declaration = DetachedElementObjectDeclaration::new(proto, to_string_tag);
-        let object = if html_interface_like && local_name == "form" {
-            // Reuse the native interface template, including its property handlers.
-            // The detached identity is attached below; the reflector slot stays empty.
-            let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
-            unsafe { &mut *runtime_ptr }
-                .native_bridge_mut()
-                .node_wrapper_template(scope, "HTMLFormElement")?
-                .new_instance(scope)?
-        } else {
-            moli_webapi_declare::web_api_object(scope)
-        };
+        let object =
+            if let Some(interface @ ("HTMLFormElement" | "HTMLSelectElement")) = prototype_name {
+                // Reuse the native interface template, including its property handlers.
+                // The detached identity is attached below; the reflector slot stays empty.
+                let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
+                unsafe { &mut *runtime_ptr }
+                    .native_bridge_mut()
+                    .node_wrapper_template(scope, interface)?
+                    .new_instance(scope)?
+            } else {
+                moli_webapi_declare::web_api_object(scope)
+            };
         declaration.bind_into(scope, object).ok()?;
         object
     } else {
