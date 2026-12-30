@@ -779,3 +779,22 @@ fn column_count_map_tracks_transitions_between_keywords_and_numbers() {
         .unwrap();
     assert_eq!(result, r#"["auto",4,"number","auto"]"#);
 }
+
+#[test]
+fn numeric_subtraction_preserves_unresolved_comparison_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://numeric-subtraction-preserves-unresolved.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const term = CSSNumericValue.parse('calc(10px - min(1em, 5px))');
+          return [String(term), term instanceof CSSMathSum];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["calc(10px - min(1em, 5px))",true]"#);
+}
