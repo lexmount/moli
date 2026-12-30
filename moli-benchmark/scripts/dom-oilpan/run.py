@@ -27,6 +27,9 @@ from moli_benchmark.target_serve import start_target_serve, stop_target_serve
 HERE = Path(__file__).resolve().parent
 GROUPS = (
     "field",
+    "field_access",
+    "field_clear",
+    "field_fanout",
     "parser",
     "query",
     "access",
