@@ -2451,3 +2451,28 @@ fn css_function_defaults_are_used_only_for_omitted_arguments() {
         .unwrap();
     assert_eq!(result, r#"["3px","11px"]"#);
 }
+
+#[test]
+fn nested_css_functions_keep_the_callers_parameter_binding() {
+    let mut vm = new_parsed_test_vm(
+        "https://nested-css-functions-keep.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const style = document.head.appendChild(document.createElement('style'));
+          style.textContent = '@function --twice(--n) { result: calc(var(--n) * 2); }' +
+                              '@function --add(--n) { result: calc(--twice(var(--n)) + var(--n)); }';
+          const node = document.body.appendChild(document.createElement('div'));
+          return ['--twice(4px)', '--add(4px)'].map(input => {
+            node.style.marginLeft = input;
+            return getComputedStyle(node).marginLeft;
+          });
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["8px","12px"]"#);
+}
