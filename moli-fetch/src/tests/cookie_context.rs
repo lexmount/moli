@@ -226,12 +226,16 @@ fn opaque_document_and_browser_navigations_have_distinct_cookie_contexts() {
     let document = Url::parse("https://example.test/page").unwrap();
     let browser = Request::get("https://example.test/next")
         .unwrap()
-        .with_request_origin(moli_url::WebOrigin::Opaque);
+        .into_top_level_navigation();
+    assert!(matches!(
+        browser.request_origin(),
+        Some(moli_url::WebOrigin::Opaque)
+    ));
     assert_eq!(
         browser.network_cookie_context().site_context(),
         NetworkSiteContext::same_site()
     );
-    let navigation = browser.with_initiator_url(&document);
+    let navigation = browser.with_request_origin(moli_url::WebOrigin::Opaque);
     assert_eq!(
         navigation
             .network_cookie_context()
@@ -239,11 +243,14 @@ fn opaque_document_and_browser_navigations_have_distinct_cookie_contexts() {
             .schemeful_context,
         NetworkSameSiteContext::SameSiteLax
     );
-    let post = Request::new("POST", "https://example.test/next", None, vec![])
-        .unwrap()
-        .with_top_level_navigation_cookie_context()
-        .with_initiator_url(&document)
-        .with_request_origin(moli_url::WebOrigin::Opaque);
+    let post = Request::new_navigation(
+        "POST",
+        navigation.url.clone(),
+        None,
+        vec![],
+        Some(&document),
+        Some(moli_url::WebOrigin::Opaque),
+    );
     assert_eq!(
         post.network_cookie_context()
             .site_context()
@@ -257,6 +264,53 @@ fn opaque_document_and_browser_navigations_have_distinct_cookie_contexts() {
             .site_context()
             .is_cross_site()
     );
+}
+
+#[test]
+fn promoting_a_subresource_recomputes_the_site_without_relaxing_explicit_limits() {
+    let source = Url::parse("https://other.test/document").unwrap();
+    let request = Request::new("GET", "https://example.test/", None, vec![])
+        .unwrap()
+        .with_initiator_url(&source)
+        .with_request_origin(moli_url::WebOrigin::from_url(&source));
+    assert!(
+        request
+            .network_cookie_context()
+            .site_context()
+            .is_cross_site()
+    );
+    let limited = request.clone().with_cross_site_cookie_context();
+    assert_eq!(
+        request
+            .into_top_level_navigation()
+            .network_cookie_context()
+            .site_context()
+            .context,
+        NetworkSameSiteContext::SameSiteLax
+    );
+    assert!(
+        limited
+            .into_top_level_navigation()
+            .network_cookie_context()
+            .site_context()
+            .is_cross_site()
+    );
+}
+
+#[test]
+fn entering_browser_navigation_preserves_cookie_scope_and_redirect_history() {
+    let origin = Url::parse("https://example.test/start").unwrap();
+    let mut request = Request::get(origin.as_str())
+        .unwrap()
+        .with_initiator_url(&origin);
+    follow_cookie_redirect(&mut request, &Url::parse("https://other.test/").unwrap());
+    let previous = request.network_cookie_context();
+    assert_eq!(
+        previous.site_context().context,
+        NetworkSameSiteContext::SameSiteLax
+    );
+    let navigation = request.into_top_level_navigation();
+    assert_eq!(navigation.network_cookie_context(), previous);
 }
 
 #[test]

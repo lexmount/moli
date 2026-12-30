@@ -645,8 +645,7 @@ fn build_followed_location_navigation_request(
 ) -> Result<Request> {
     Request::new_bytes(request_method, url.as_str(), request_body, request_headers).map(|request| {
         let request = request
-            .with_request_mode(moli_fetch::RequestMode::Navigate)
-            .with_top_level_navigation_cookie_context()
+            .into_top_level_navigation()
             .with_browser_navigation_kind(browser_navigation_kind);
         match source {
             FollowedNavigationSource::Captured(initiator) => initiator
@@ -665,14 +664,11 @@ fn build_followed_location_navigation_request(
                 } else {
                     request
                 };
-                request
-                    .with_request_origin(moli_url::WebOrigin::Opaque)
-                    .without_inferred_referrer()
-                    .with_cookie_context(
-                        moli_cookie_jar::NetworkCookieRequestContext::browser_ui_navigation(
-                            request_method,
-                        ),
-                    )
+                request.without_inferred_referrer().with_cookie_context(
+                    moli_cookie_jar::NetworkCookieRequestContext::browser_ui_navigation(
+                        request_method,
+                    ),
+                )
             }
         }
     })

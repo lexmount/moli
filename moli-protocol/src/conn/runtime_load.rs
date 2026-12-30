@@ -3706,25 +3706,16 @@ fn navigation_request(
     body: Option<bytes::Bytes>,
     request_headers: moli_fetch::RequestHeaders,
 ) -> Request {
-    let mut request = Request::new_browser(
+    let mut request = Request::new_navigation(
         method,
         url,
         body,
         request_headers,
-        load_inputs
-            .navigation_request_origin
-            .clone()
-            .unwrap_or_else(|| {
-                load_inputs
-                    .navigation_initiator_url
-                    .as_ref()
-                    .map_or(moli_url::WebOrigin::Opaque, moli_url::WebOrigin::from_url)
-            }),
+        load_inputs.navigation_initiator_url.as_ref(),
+        load_inputs.navigation_request_origin.clone(),
     )
     .with_redirect_headers(load_inputs.redirect_headers.clone())
     .with_redirect_chain(load_inputs.redirect_chain.clone())
-    .with_request_mode(moli_fetch::RequestMode::Navigate)
-    .with_top_level_navigation_cookie_context()
     .with_page_network_policy()
     .with_browser_navigation_kind(load_inputs.browser_navigation_kind);
     if request.url.scheme() == "file" {
@@ -3735,9 +3726,6 @@ fn navigation_request(
     }
     if let Some(metadata) = load_inputs.navigation_request_metadata.as_ref() {
         request = request.with_subresource_request_metadata(metadata.clone());
-    }
-    if let Some(initiator_url) = load_inputs.navigation_initiator_url.as_ref() {
-        request = request.with_initiator_url(initiator_url);
     }
     request
 }
