@@ -623,7 +623,13 @@ impl DomHost {
             .min_by(|left, right| self.compare_handles_in_document_order(*left, *right))
     }
 
-    pub(super) fn compare_handles_in_document_order(
+    pub(super) fn sort_in_document_order(&self, handles: &mut [DomHandle]) {
+        // Distinct nodes in a single tree have a unique document order.
+        handles
+            .sort_unstable_by(|&left, &right| self.compare_handles_in_document_order(left, right));
+    }
+
+    fn compare_handles_in_document_order(
         &self,
         left: DomHandle,
         right: DomHandle,
@@ -1017,7 +1023,7 @@ impl DomHost {
             }
             std::ops::ControlFlow::<()>::Continue(())
         });
-        matches.sort_by(|left, right| self.compare_handles_in_document_order(*left, *right));
+        self.sort_in_document_order(&mut matches);
         matches
     }
 
@@ -1049,7 +1055,7 @@ impl DomHost {
             }
             std::ops::ControlFlow::<()>::Continue(())
         });
-        matches.sort_by(|left, right| self.compare_handles_in_document_order(*left, *right));
+        self.sort_in_document_order(&mut matches);
         matches
     }
 

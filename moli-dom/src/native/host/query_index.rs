@@ -324,8 +324,7 @@ impl DomHost {
             let candidates = handles.into_iter().collect::<HashSet<_>>();
             return self.element_query_candidates_in_scope_tree_order(scope, &candidates);
         }
-        handles
-            .sort_unstable_by(|left, right| self.compare_handles_in_document_order(*left, *right));
+        self.sort_in_document_order(&mut handles);
         handles
     }
 
