@@ -6344,3 +6344,31 @@ fn offscreen_canvas_resets_the_propagation_flag_between_dispatches() {
         .unwrap();
     assert_eq!(result, r#"[true,"capture,bubble",true]"#);
 }
+
+#[test]
+fn canvas_transfer_during_context_options_conversion_reserves_the_canvas() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-transfer-during-context.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 3;
+          let surface;
+          const results = [];
+          try {
+            canvas.getContext('2d', {
+              get alpha() { surface = canvas.transferControlToOffscreen(); return true; }
+            });
+          } catch (error) { results.push(error.name); }
+          try { canvas.width = 9; } catch (error) { results.push(error.name); }
+          return [...results, canvas.width, surface.width];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["InvalidStateError","InvalidStateError",3,3]"#);
+}
