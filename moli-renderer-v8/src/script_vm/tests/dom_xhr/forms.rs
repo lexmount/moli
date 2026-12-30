@@ -8111,3 +8111,29 @@ fn invalid_controls_stop_affecting_forms_when_disabled() {
         .unwrap();
     assert_eq!(result, "[true,false,true,true]");
 }
+
+#[test]
+fn named_item_updates_after_name_changes_without_replacing_the_collection() {
+    let mut vm = new_parsed_test_vm(
+        "https://named-item-updates-after.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const select = document.createElement('select');
+          select.innerHTML = '<option name=k>a<option id=k>b';
+          const items = select.options;
+          const read = () => items.namedItem('k').text;
+          const first = read();
+          items[0].removeAttribute('name');
+          const second = read();
+          items[0].id = 'k';
+          return [first, second, read()];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["a","b","a"]"#);
+}
