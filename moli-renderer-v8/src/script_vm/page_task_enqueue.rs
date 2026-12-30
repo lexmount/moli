@@ -80,8 +80,11 @@ impl ScriptVm {
         self.with_current_main_world_scope(|scope, _| {
             Self::perform_microtask_checkpoints(scope, None)
         })
-        .map(|_| ())
-        .context("owner-lane microtask checkpoint failed")
+        .context("owner-lane microtask checkpoint failed")?;
+
+        // Commands, for example for input, end with this checkpoint.
+        self.request_css_images_of_documents_before_load();
+        Ok(())
     }
 
     /// Execute the body of one V8 foreground continuation.

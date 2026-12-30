@@ -125,6 +125,46 @@ async fn load_waits_for_a_background_image_after_the_pending_stylesheets_are_gon
     }
 }
 
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread")]
+async fn load_waits_for_a_background_image_that_a_click_shows() {
+    // Accepts connections in its backlog and never answers them.
+    let silent_server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", silent_server.local_addr().unwrap());
+    let html = format!(
+        "<!doctype html>{LOAD_PROBE}
+         <script>
+             addEventListener('mousedown', () => {{
+                 document.querySelector('p').style.display = 'block';
+                 document.querySelector('link').remove();
+             }});
+         </script>
+         <link rel=stylesheet href='{origin}/late.css'>{HIDDEN_IMAGE_BOX}"
+    );
+
+    let press_mouse = async |page: &RendererPageHandle, loader: &ResourceRequestClient| {
+        wait_until_truthy(page, loader, "isSettled").await;
+        page.run_async_command(RendererPageCommand::DevTools(
+            RendererDevToolsPageCommand::DispatchMouseEventAtPoint {
+                x: 5.0,
+                y: 5.0,
+                event_name: "mousedown".to_owned(),
+                button: 0,
+                buttons: Some(1),
+                click_count: 1,
+                delta_x: 0.0,
+                delta_y: 0.0,
+                pointer: RendererPointerEventProperties::default(),
+                modifiers: 0,
+                intercept_drags: false,
+            },
+        ))
+        .await
+        .unwrap();
+    };
+    assert_load_waits_for_held_image_with(&html, press_mouse, async |_, _| {}).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_capture_after_load_shows_the_background_of_details_content() {
     let runtime = realtime_runtime();
@@ -308,11 +348,11 @@ async fn load_waits_for_the_images_of_a_late_stylesheet_in_the_head_while_an_img
              <img src='{img_origin}/other.png' onload='globalThis.hasOtherImage = true'>"
         );
 
-        assert_load_waits_for_held_image_after(&html, async |page, loader| {
+        let finish_img = async |page: &RendererPageHandle, loader: &ResourceRequestClient| {
             release_img.send(()).unwrap();
             wait_until_truthy(page, loader, "globalThis.hasOtherImage").await;
-        })
-        .await;
+        };
+        assert_load_waits_for_held_image_with(&html, async |_, _| {}, finish_img).await;
 
         stylesheet_server.await.unwrap();
         img_server.await.unwrap();
@@ -415,13 +455,14 @@ async fn assert_load_waits_after_late_stylesheet_in_body(
 }
 
 async fn assert_load_waits_for_held_image(html: &str) {
-    assert_load_waits_for_held_image_after(html, async |_, _| {}).await;
+    assert_load_waits_for_held_image_with(html, async |_, _| {}, async |_, _| {}).await;
 }
 
-/// The page requests `/held.png`, which stays unanswered until `load` had time
-/// to fire after `finish_other_loads`.
-async fn assert_load_waits_for_held_image_after(
+/// The page requests `/held.png`, at the latest after `show_image`. It stays
+/// unanswered until `load` had time to fire after `finish_other_loads`.
+async fn assert_load_waits_for_held_image_with(
     html: &str,
+    show_image: impl AsyncFnOnce(&RendererPageHandle, &ResourceRequestClient),
     finish_other_loads: impl AsyncFnOnce(&RendererPageHandle, &ResourceRequestClient),
 ) {
     let runtime = realtime_runtime();
@@ -435,6 +476,7 @@ async fn assert_load_waits_for_held_image_after(
     )
     .await;
 
+    show_image(&page, &loader).await;
     tokio::time::timeout(Duration::from_secs(3), request_seen)
         .await
         .expect("the image should be requested")
