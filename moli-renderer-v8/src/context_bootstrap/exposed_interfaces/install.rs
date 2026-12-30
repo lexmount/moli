@@ -11,7 +11,7 @@ use super::metadata::STORAGE_INTERFACE_NAMES;
 use super::metadata::{GlobalInstallation, RealmKind, TemplateBuildProfile};
 use super::realm_registry::{IntrinsicInterfaceRegistry, RealmInterfaceEntry};
 use super::template_registry::ExposedInterfaceTemplateRegistry;
-use crate::context_bootstrap::specs::{ConstructorKind, ConstructorSpec};
+use crate::context_bootstrap::specs::{ConstructorKind, constructor_specs};
 use crate::util::{
     constructor_object, constructor_prototype_object, initialize_ecmascript_intrinsic_registry,
     register_ecmascript_intrinsic, registered_ecmascript_constructor,
@@ -86,9 +86,8 @@ pub(in crate::context_bootstrap) fn install_worker_exposed_interfaces<'s>(
     global: v8::Local<'s, v8::Object>,
     realm_kind: RealmKind,
     secure_context: bool,
-    specs: Vec<ConstructorSpec>,
 ) -> Result<()> {
-    let registry = worker_interface_template_registry(scope, realm_kind, specs)?;
+    let registry = worker_interface_template_registry(scope, realm_kind)?;
     IntrinsicInterfaceRegistry::initialize_for_current_context(scope, registry.len(), realm_kind)?;
     // Worker eager objects must exist before the intrinsic resolver is enabled
     // by capture_eager_intrinsic_interfaces. Event constructors can run as soon
@@ -196,9 +195,8 @@ fn install_webgpu_globals<'s>(
 pub(in crate::context_bootstrap) fn prepare_worker_event_target_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     realm_kind: RealmKind,
-    specs: Vec<ConstructorSpec>,
 ) -> Result<v8::Local<'s, v8::FunctionTemplate>> {
-    let registry = worker_interface_template_registry(scope, realm_kind, specs)?;
+    let registry = worker_interface_template_registry(scope, realm_kind)?;
     let event_target_id = registry
         .id_by_name("EventTarget")
         .ok_or_else(|| anyhow!("worker interface registry is missing EventTarget"))?;
@@ -208,7 +206,6 @@ pub(in crate::context_bootstrap) fn prepare_worker_event_target_template<'s>(
 fn worker_interface_template_registry<C>(
     scope: &mut v8::PinScope<'_, '_, C>,
     realm_kind: RealmKind,
-    specs: Vec<ConstructorSpec>,
 ) -> Result<Rc<ExposedInterfaceTemplateRegistry>> {
     let expected_profile = TemplateBuildProfile::for_realm(realm_kind);
     if let Some(registry) = ExposedInterfaceTemplateRegistry::current(scope) {
@@ -220,7 +217,7 @@ fn worker_interface_template_registry<C>(
         }
         return Ok(registry);
     }
-    ExposedInterfaceTemplateRegistry::install(scope, specs, expected_profile)
+    ExposedInterfaceTemplateRegistry::install(scope, constructor_specs(), expected_profile)
 }
 
 pub(crate) fn filter_window_exposed_interfaces<'s>(

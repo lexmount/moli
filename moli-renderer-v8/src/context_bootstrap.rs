@@ -697,8 +697,9 @@ pub(crate) fn build_lightweight_popup_window_navigator_object<'s>(
 
 fn find_constructor_spec(name: &str) -> Result<self::specs::ConstructorSpec> {
     constructor_specs()
-        .into_iter()
+        .iter()
         .find(|spec| spec.interface.name() == name)
+        .copied()
         .ok_or_else(|| anyhow!("missing context bootstrap constructor spec `{name}`"))
 }
 
@@ -732,13 +733,7 @@ pub(crate) fn install_worker_lazy_exposed_interfaces<'s>(
     realm_kind: exposed_interfaces::RealmKind,
     secure_context: bool,
 ) -> Result<()> {
-    exposed_interfaces::install_worker_exposed_interfaces(
-        scope,
-        global,
-        realm_kind,
-        secure_context,
-        constructor_specs(),
-    )
+    exposed_interfaces::install_worker_exposed_interfaces(scope, global, realm_kind, secure_context)
 }
 
 /// `[SecureContext] readonly attribute CacheStorage caches` comes from a
@@ -768,7 +763,7 @@ pub(crate) fn prepare_worker_event_target_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     realm_kind: exposed_interfaces::RealmKind,
 ) -> Result<v8::Local<'s, v8::FunctionTemplate>> {
-    exposed_interfaces::prepare_worker_event_target_template(scope, realm_kind, constructor_specs())
+    exposed_interfaces::prepare_worker_event_target_template(scope, realm_kind)
 }
 
 pub(in crate::context_bootstrap) fn build_profiled_exposed_interface_template<'s>(

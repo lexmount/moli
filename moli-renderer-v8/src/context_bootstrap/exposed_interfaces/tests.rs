@@ -162,7 +162,7 @@ fn insecure_window_filter_rejects_a_failed_member_deletion() {
     let scope = &mut scope.init();
     let context = v8::Context::new(scope, Default::default());
     let scope = &mut v8::ContextScope::new(scope, context);
-    let specs = vec![ConstructorSpec {
+    let specs = &[ConstructorSpec {
         interface: web_api_interfaces::StorageManager::DESCRIPTOR,
         kind: ConstructorKind::StorageManager,
     }];

@@ -1,6 +1,5 @@
 //! Realm exposure and MessagePort transfer for the shared Streams bindings.
 
-use super::specs::{ConstructorKind, ConstructorSpec};
 use super::*;
 pub(super) use moli_webapi::streams::install_stream_template_bindings;
 pub(in crate::context_bootstrap) use moli_webapi::streams::is_stream_interface as is_worker_exposed_stream_interface;
@@ -19,20 +18,6 @@ pub(crate) use transferable::{
     prepare_readable_stream_transfer, prepare_transform_stream_transfer,
     prepare_writable_stream_transfer,
 };
-
-pub(in crate::context_bootstrap) fn stream_constructor_specs()
--> impl Iterator<Item = ConstructorSpec> {
-    moli_webapi::streams::interface_specs()
-        .iter()
-        .map(|spec| ConstructorSpec {
-            interface: spec.interface,
-            kind: if spec.has_constructor() {
-                ConstructorKind::Stream
-            } else {
-                ConstructorKind::Illegal
-            },
-        })
-}
 
 #[cfg(test)]
 pub(super) fn stream_interface_names() -> impl Iterator<Item = &'static str> {
@@ -59,7 +44,7 @@ mod catalog_tests {
         );
 
         let registered_stream_names = crate::context_bootstrap::specs::constructor_specs()
-            .into_iter()
+            .iter()
             .filter(|spec| is_worker_exposed_stream_interface(spec.interface.name()))
             .map(|spec| spec.interface.name())
             .collect::<Vec<_>>();
