@@ -90,7 +90,6 @@ fn assert_node_private_state_is_backing_only(vm: &mut StandaloneScriptVmHarness)
                         crate::native_bridge::document::DETACHED_STATE_SLOT,
                         crate::native_bridge::document::DETACHED_NATIVE_HANDLE_SLOT,
                         crate::native_bridge::document::DETACHED_LIVE_DELEGATE_SLOT,
-                        "__moliDetachedElementBridgePrototype",
                         "__moliNamedNodeMapCache",
                         "__moliAttrObjectCache",
                         "__moliAriaElementReference:aria-controls",

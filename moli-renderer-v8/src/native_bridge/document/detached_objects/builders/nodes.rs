@@ -1,5 +1,4 @@
 use super::*;
-use crate::native_bridge::document::detached_install::install_detached_parent_node_instance_properties;
 use crate::util::context_host_ptr_from_global_bridge;
 
 pub(in crate::native_bridge::document) fn build_detached_document_type_object<'s>(
@@ -34,7 +33,6 @@ pub(in crate::native_bridge::document) fn build_detached_document_type_object<'s
         let handle = unsafe { &mut *runtime_ptr }.create_document_type(name, public_id, system_id);
         define_detached_native_handle(scope, object, handle);
     }
-    install_detached_document_type_instance_properties(scope, object);
     Some(object)
 }
 
@@ -62,7 +60,5 @@ pub(in crate::native_bridge::document) fn build_detached_document_fragment_objec
             .create_document_fragment_for_document(owner_document_handle);
         define_detached_native_handle(scope, object, handle);
     }
-    install_detached_node_core_instance_properties(scope, object);
-    install_detached_parent_node_instance_properties(scope, object);
     Some(object)
 }

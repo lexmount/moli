@@ -1,25 +1,11 @@
 use super::*;
-use crate::util::{
-    context_host_ptr_from_global_bridge, get_private_value, set_private_value, v8str,
-};
+use crate::util::{context_host_ptr_from_global_bridge, v8str};
 use crate::web_api_interfaces;
 use crate::{
-    context_bootstrap::ensure_intrinsic_interface_prototype,
-    custom_elements,
+    context_bootstrap::ensure_intrinsic_interface_prototype, custom_elements,
     dom::native::CustomElementState,
-    native_bridge::document::detached_install::{
-        install_detached_anchor_instance_properties,
-        install_detached_form_associated_instance_properties,
-        install_detached_form_control_instance_properties,
-        install_detached_iframe_instance_properties, install_detached_image_instance_properties,
-        install_detached_label_instance_properties, install_detached_option_instance_properties,
-        install_detached_select_instance_properties,
-        install_detached_text_replacement_instance_properties,
-    },
 };
 use moli_webapi_declare::WebApiObject;
-
-const DETACHED_ELEMENT_BRIDGE_PROTOTYPE_SLOT: &str = "__moliDetachedElementBridgePrototype";
 
 #[derive(WebApiObject)]
 #[webapi(plain, scope_lifetime = 'scope)]
@@ -69,54 +55,6 @@ fn owner_document_constructor_prototype<'s>(
     ensure_intrinsic_interface_prototype(scope, constructor_name).ok()
 }
 
-pub(in crate::native_bridge::document) fn copy_detached_element_bridge_members<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-) {
-    let Some(target) = crate::native_bridge::node::node_backing_object(scope, target) else {
-        return;
-    };
-    let Some(parent) = target.get_prototype(scope) else {
-        return;
-    };
-    if v8::Local::<v8::Object>::try_from(parent).is_err() {
-        return;
-    }
-    if get_private_value(scope, target, DETACHED_ELEMENT_BRIDGE_PROTOTYPE_SLOT).is_some() {
-        return;
-    }
-
-    set_private_value(
-        scope,
-        target,
-        DETACHED_ELEMENT_BRIDGE_PROTOTYPE_SLOT,
-        v8::Boolean::new(scope, true).into(),
-    );
-}
-
-pub(crate) fn preserve_detached_element_bridge_for_custom_prototype<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    element: v8::Local<'s, v8::Object>,
-    custom_prototype: v8::Local<'s, v8::Object>,
-) {
-    if detached_native_element_runtime_and_handle(scope, element).is_some() {
-        copy_detached_element_bridge_members(scope, custom_prototype);
-    }
-}
-
-pub(in crate::native_bridge::document) fn remove_detached_element_instance_selector_matching_methods<
-    's,
->(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-) {
-    for name in ["matches", "webkitMatchesSelector"] {
-        if let Some(key) = v8_string(scope, name) {
-            let _ = target.delete(scope, key.into());
-        }
-    }
-}
-
 pub(in crate::native_bridge::document) fn build_detached_element_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner_document: v8::Local<'s, v8::Object>,
@@ -159,9 +97,7 @@ pub(in crate::native_bridge::document) fn build_detached_element_object<'s>(
     } else {
         mathml_interface.or(Some("Element"))
     };
-    // For known element types, use a type-specific bridge prototype that
-    // inherits from the constructor prototype (for instanceof) while carrying
-    // detached DOM methods.  Fall back to the generic element prototype.
+    // Detached elements use the same interface prototypes as live elements.
     let prototype_name = if html_interface_like {
         html_element_constructor_name(&local_name)
     } else if svg_interface_like {
@@ -270,57 +206,8 @@ pub(in crate::native_bridge::document) fn build_detached_element_object<'s>(
         define_detached_native_handle(scope, object, handle);
         native_handle = Some((runtime_ptr, handle));
     }
-    if !(html_interface_like && local_name == "form") {
-        install_detached_element_instance_properties(scope, object);
-        remove_detached_element_instance_selector_matching_methods(scope, object);
-    }
-    copy_detached_element_bridge_members(scope, object);
-    if html_interface_like && matches!(local_name.as_str(), "a" | "area") {
-        install_detached_anchor_instance_properties(scope, object);
-    }
-    if html_like && local_name == "a" {
-        install_detached_text_replacement_instance_properties(scope, object);
-    }
-    if html_like && local_name == "option" {
-        install_detached_option_instance_properties(scope, object);
-    }
-    if html_like && local_name == "label" {
-        install_detached_label_instance_properties(scope, object);
-    }
-    if html_like && local_name == "img" {
-        install_detached_image_instance_properties(scope, object);
-    }
-    if html_like
-        && matches!(
-            local_name.as_str(),
-            "button" | "fieldset" | "input" | "object" | "output" | "select" | "textarea"
-        )
-    {
-        install_detached_form_associated_instance_properties(scope, object);
-    }
-    if html_like && local_name == "iframe" {
-        install_detached_iframe_instance_properties(scope, object);
-    }
-    if html_like
-        && matches!(
-            local_name.as_str(),
-            "button" | "fieldset" | "input" | "object" | "output" | "select" | "textarea"
-        )
-    {
-        install_detached_form_control_instance_properties(scope, object);
-    }
-    if html_like && local_name == "select" {
-        install_detached_select_instance_properties(scope, object);
-    }
-
-    // Native allocation already establishes template contents and their inert
-    // owner document. Keep that fragment so its document kind and host survive;
-    // the standard content getter wraps the native handle.
-
-    // Run custom-element upgrade only after the detached wrapper has its own
-    // DOM surface installed. The HTML constructor returns this object from the
-    // construction stack, so constructor code must not observe a half-built
-    // element wrapper.
+    // Upgrade only after storing the detached state and handle. The HTML
+    // constructor can access inherited DOM members on this wrapper immediately.
     if let Some((runtime_ptr, handle)) = native_handle {
         let _ = custom_elements::upgrade_element_with_wrapper_if_defined(
             scope,
