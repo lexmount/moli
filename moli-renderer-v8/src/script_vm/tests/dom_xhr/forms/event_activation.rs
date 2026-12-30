@@ -1076,3 +1076,28 @@ fn command_attributes_only_override_the_automatic_button_type() {
         .unwrap();
     assert_eq!(result, r#"["button","submit","button","reset"]"#);
 }
+
+#[test]
+fn a_form_reset_button_does_not_toggle_its_popover_target() {
+    let mut vm = new_parsed_test_vm("https://a-form-reset-button.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const form = document.body.appendChild(document.createElement('form'));
+          form.innerHTML = '<button type=reset popovertarget=panel></button><div id=panel popover></div>';
+          const button = form.firstChild;
+          const panel = form.lastChild;
+          let reset = false;
+          form.onreset = event => { event.preventDefault(); reset = true; };
+          button.click();
+          const wasOpen = panel.matches(':popover-open');
+          button.type = 'button';
+          button.click();
+          return [reset, wasOpen, panel.matches(':popover-open')];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[true,false,true]");
+}
