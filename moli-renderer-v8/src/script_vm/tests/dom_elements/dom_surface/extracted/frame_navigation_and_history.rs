@@ -4768,6 +4768,8 @@ fn discarded_child_window_names_stay_empty_after_reattachment() {
   const inner = nested.contentWindow;
   inner.name = "inner";
   const live = old.name;
+  let during;
+  old.addEventListener("pagehide", () => { during = old.name; });
   frame.remove();
   const detached = [old.name, inner.name, frame.name];
   name.set.call(old, "ignored");
@@ -4776,7 +4778,7 @@ fn discarded_child_window_names_stay_empty_after_reattachment() {
   current.name = "fresh";
   old.name = "stale";
   return JSON.stringify({
-    before, live, detached, after: [name.get.call(old), current.name, frame.name],
+    before, live, during, detached, after: [name.get.call(old), current.name, frame.name],
     sameTarget: window.open("", "fresh") === current
   });
 })()
@@ -4785,7 +4787,7 @@ fn discarded_child_window_names_stay_empty_after_reattachment() {
         .unwrap();
     assert_eq!(
         result,
-        r#"{"before":"initial","live":"live","detached":["","","initial"],"after":["","fresh","initial"],"sameTarget":true}"#
+        r#"{"before":"initial","live":"live","during":"live","detached":["","","initial"],"after":["","fresh","initial"],"sameTarget":true}"#
     );
 }
 
