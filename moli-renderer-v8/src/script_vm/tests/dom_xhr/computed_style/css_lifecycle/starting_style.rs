@@ -285,3 +285,47 @@ fn a_layout_that_first_reads_a_late_stylesheet_keeps_the_boxes_on_the_screen() {
         }
     }
 }
+
+#[test]
+fn a_layout_after_a_style_read_shows_which_boxes_are_not_new() {
+    use moli_page_types::LayoutPolicy;
+
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        let mut vm = new_parsed_test_vm(
+            "https://starting-style.test/read-before-layout",
+            r#"<!doctype html><style>
+              .tagged::before { content:''; display:block; opacity:1 }
+              .panel { opacity:1 }
+            </style><div id=box></div><div id=panel class=panel style="display:none"></div>"#,
+        );
+        vm.set_layout_policy(policy);
+        let result = vm
+            .eval(
+                r#"JSON.stringify((() => {
+                const counts = () => [box, panel].map(e => e.getAnimations({subtree:true}).length);
+
+                // The styles are read without the boxes, the layout has them.
+                void document.body.offsetWidth;
+                void getComputedStyle(box).opacity;
+                void getComputedStyle(panel).opacity;
+                box.className = 'tagged';
+                panel.style.display = '';
+                void document.body.offsetWidth;
+
+                const [sheet] = document.styleSheets;
+                sheet.insertRule('.panel, .tagged::before { transition:opacity 1s linear }', 2);
+                sheet.insertRule('@starting-style { .panel, .tagged::before { opacity:0 } }', 3);
+                const late = counts();
+
+                box.className = '';
+                panel.style.display = 'none';
+                void document.body.offsetWidth;
+                box.className = 'tagged';
+                panel.style.display = '';
+                return [late, counts()];
+            })())"#,
+            )
+            .unwrap();
+        assert_eq!(result, "[[0,0],[1,1]]", "{policy:?}");
+    }
+}

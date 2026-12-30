@@ -628,6 +628,14 @@ where
         self.prepared.world.source_mapping.contains_key(&source)
     }
 
+    pub fn has_pseudo_box(&self, source: N, pseudo: crate::LayoutPseudo) -> bool {
+        self.prepared
+            .world
+            .boxes
+            .values()
+            .any(|layout_box| layout_box.pseudo == Some(pseudo) && layout_box.owner == Some(source))
+    }
+
     /// Commit the constraints against the source whose damage was just handled.
     pub fn accept_layout(&mut self, source: &impl LayoutSource<NodeId = N>) {
         let world = &mut self.prepared.world;

@@ -23,6 +23,7 @@ use crate::{
         LayoutPassFeedback, ScreenLayoutEnvironment, build_screen_document_layout,
         measure_screen_document_layout, screen_targets_allow_layout_reuse,
     },
+    native_bridge::animation::css::note_new_layout,
     style_engine::StyloStyleEnvironment,
 };
 
@@ -245,6 +246,8 @@ impl PageScriptHost {
             .latest_layout
             .main
             .store_measurement(input, context.viewport, measured, feedback);
+        drop(layout);
+        note_new_layout(self, document);
         self.dom_host().track_layout_changes(Some(document));
         state.has_complete_publication.set(false);
         Ok(())
@@ -895,6 +898,7 @@ impl PageScriptHost {
         }
         if changes_geometry {
             for document in published {
+                note_new_layout(self, document);
                 self.clamp_screen_scroll_positions(document);
             }
             // Removing a rootless or hidden Document can also remove existing

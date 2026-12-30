@@ -449,7 +449,10 @@ impl AnimationService {
                 if let Some(sources) = &mut css.inline_sources {
                     sources.remove(&handle);
                 }
-                if css.before_styles.contains_key(&handle) || css.elements.contains_key(&handle) {
+                if css.before_styles.contains_key(&handle)
+                    || css.boxes_known_since_layout.contains(&handle)
+                    || css.elements.contains_key(&handle)
+                {
                     css.detached.insert(handle);
                 }
             }
@@ -466,8 +469,14 @@ impl AnimationService {
             // No lifecycle tick will run to discard the preceding change.
             document.css.before_change_styles.clear();
             document.css.has_scanned_document = false;
-            document.css.observed_without_box.clear();
             document.css.take_disconnected(keep);
+        }
+    }
+
+    /// A new layout knows the boxes better than earlier style reads.
+    pub(super) fn note_new_layout(&self, owner: WindowDocumentOwner) {
+        if let Some(document) = self.documents.borrow_mut().get_mut(&owner) {
+            document.css.boxes_known_since_layout.clear();
         }
     }
 
@@ -497,9 +506,9 @@ pub(super) struct CssAnimationState {
     reconciling_style: bool,
     // Every rendered element has a baseline from the first scan on.
     pub(super) has_scanned_document: bool,
-    // Elements that a style read since the last scan found without a box, with
-    // their descendants. The last layout can still have a box for them.
-    pub(super) observed_without_box: HashSet<DomHandle>,
+    // Before that scan the last layout tells which boxes are not new. For these
+    // elements a later style read tells it, with or without a baseline.
+    pub(super) boxes_known_since_layout: HashSet<DomHandle>,
     pub(super) elements: HashMap<DomHandle, ElementAnimationState>,
     // Baselines also cover idle elements. Keep them separate so those elements
     // do not pay for empty animation/transition vectors.
@@ -653,7 +662,7 @@ impl CssAnimationState {
         self.reconciling_style = false;
         if mode == AdvanceMode::Tick {
             self.has_scanned_document = true;
-            self.observed_without_box.clear();
+            self.boxes_known_since_layout.clear();
             self.before_change_styles.clear();
         }
         handles
@@ -691,6 +700,7 @@ impl CssAnimationState {
             if !keep(handle) {
                 self.before_styles.remove(&handle);
                 self.before_markers.remove(&handle);
+                self.boxes_known_since_layout.remove(&handle);
                 self.before_change_styles.remove(&handle);
                 if let Some(state) = self.elements.remove(&handle) {
                     removed.push((handle, state));

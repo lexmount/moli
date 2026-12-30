@@ -64,6 +64,12 @@ pub(crate) fn awaits_first_css_lifecycle_scan(
     })
 }
 
+pub(crate) fn note_new_layout(runtime: &PageScriptHost, document: DomHandle) {
+    if let Some(owner) = service::animation_owner_for_node(runtime, document) {
+        runtime.animation_service().note_new_layout(owner);
+    }
+}
+
 fn has_scanned_document(runtime: &PageScriptHost, owner: WindowDocumentOwner) -> bool {
     runtime
         .animation_service()
@@ -362,7 +368,8 @@ struct CssStyleChange<'a> {
     marker: Option<Arc<ComputedValues>>,
     previous: Option<StyloComputedStyleSnapshot>,
     previous_marker: Option<Arc<ComputedValues>>,
-    /// An earlier read shows which boxes the element had, even if it had none.
+    /// A style read after the last layout shows which boxes the element had,
+    /// even if it had none.
     has_known_boxes: bool,
 }
 
@@ -412,6 +419,11 @@ fn prepare_css_change<'a>(
                 && before.same_animation_styles(after)
                 && (!has_effect || style.css_lifecycle_is_rendered())
             {
+                let notes_boxes = !document.has_scanned_document && style.tracks_persistent_world();
+                drop(document);
+                if notes_boxes {
+                    state.css_mut(owner).boxes_known_since_layout.insert(handle);
+                }
                 return None;
             }
         }
@@ -434,13 +446,9 @@ fn prepare_css_change<'a>(
     if !reconcile && !style.tracks_persistent_world() {
         return None;
     }
-    let (previous, previous_marker, was_without_box) = {
+    let (previous, previous_marker, has_known_boxes) = {
         let mut document = state.css_mut(owner);
-        let was_without_box = if current.is_none() {
-            !document.observed_without_box.insert(handle)
-        } else {
-            document.observed_without_box.remove(&handle)
-        };
+        let has_known_boxes = !document.boxes_known_since_layout.insert(handle);
         let previous = match current {
             Some(snapshot) => document.before_styles.insert(handle, snapshot.clone()),
             None => document.before_styles.remove(&handle),
@@ -449,17 +457,13 @@ fn prepare_css_change<'a>(
             Some(marker) => document.before_markers.insert(handle, marker.clone()),
             None => document.before_markers.remove(&handle),
         };
-        (previous, previous_marker, was_without_box)
+        (previous, previous_marker, has_known_boxes)
     };
+    let may_be_newly_hidden = current.is_none() && (previous.is_some() || !has_known_boxes);
     // A scan visits the descendants itself.
-    if mode == AdvanceMode::Observe
-        && current.is_none()
-        && !was_without_box
-        && style.tracks_persistent_world()
-    {
+    if mode == AdvanceMode::Observe && may_be_newly_hidden && style.tracks_persistent_world() {
         note_descendants_without_box(runtime, owner, handle);
     }
-    let has_known_boxes = was_without_box || previous.is_some();
     let change = CssStyleChange {
         current,
         marker,
@@ -499,7 +503,7 @@ fn note_descendants_without_box(
                 continue;
             }
 
-            css.observed_without_box.insert(handle);
+            css.boxes_known_since_layout.insert(handle);
             if css.elements.contains_key(&handle) {
                 with_effects.push(handle);
             } else {
@@ -509,7 +513,8 @@ fn note_descendants_without_box(
         }
     }
 
-    for handle in with_effects {
+    // Descendants first, so that a read finds nothing left to do below it.
+    for handle in with_effects.into_iter().rev() {
         let _style = ComputedStyleRead::new(runtime, handle);
     }
 }

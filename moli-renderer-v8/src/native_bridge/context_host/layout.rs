@@ -29,7 +29,8 @@ use crate::{
         layout_viewport_for_surface,
     },
     native_bridge::{
-        animation::css::awaits_first_css_lifecycle_scan, element::iframe_handle_viewport,
+        animation::css::{awaits_first_css_lifecycle_scan, note_new_layout},
+        element::iframe_handle_viewport,
     },
     script_vm::web_fonts::DocumentWebFontCompletion,
     style_engine::{StyleViewport, StyloStyleEnvironment},
@@ -277,9 +278,17 @@ impl PageScriptHost {
                 .contains(&(handle, pseudo));
         };
 
-        self.dom_host()
-            .owner_document_handle(handle)
-            .and_then(|document| state.latest_layout(document))
+        let Some(document) = self.dom_host().owner_document_handle(handle) else {
+            return false;
+        };
+
+        let main_layout = &state.latest_layout.main;
+        if let Some(has_box) = main_layout.has_measured_box(document, handle, pseudo) {
+            return has_box;
+        }
+
+        state
+            .latest_layout(document)
             .is_some_and(|tree| match pseudo {
                 Some(pseudo) => tree.has_pseudo_box_for_source(handle, pseudo),
                 None => tree.principal_box_for_source(handle).is_some(),
@@ -733,6 +742,7 @@ impl PageScriptHost {
             state.discard_full_screen_paint();
             for (document, member) in state.latest_layout.members() {
                 self.accept_image_layout(document, &member.tree);
+                note_new_layout(self, document);
             }
         }
         self.finish_layout_geometry_publication(document, viewport, Some(metrics), true);
