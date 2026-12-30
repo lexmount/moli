@@ -234,6 +234,7 @@ pub(crate) struct FieldAttrs {
     pub(crate) length: Option<i32>,
     pub(crate) callback: Option<MemberCallback>,
     pub(crate) getter: Option<MemberCallback>,
+    pub(crate) getter_field_offset: Option<usize>,
     pub(crate) getter_value: Option<Expr>,
     pub(crate) setter: Option<MemberCallback>,
     pub(crate) data: Option<Expr>,
@@ -658,6 +659,13 @@ pub(crate) fn parse_field_attrs_with_defaults(
                 }
                 return Ok(());
             }
+            if meta.path.is_ident("getter_field_offset") {
+                let offset = meta.value()?.parse::<LitInt>()?.base10_parse()?;
+                if offset == 0 || parsed.getter_field_offset.replace(offset).is_some() {
+                    return Err(meta.error("specify one nonzero getter_field_offset"));
+                }
+                return Ok(());
+            }
             if meta.path.is_ident("getter") || meta.path.is_ident("resolved_getter") {
                 let callback = MemberCallback {
                     path: meta.value()?.parse()?,
@@ -770,6 +778,19 @@ pub(crate) fn parse_field_attrs_with_defaults(
         return Err(Error::new(
             field.span(),
             "returns_promise is only supported on methods and accessor_property getters",
+        ));
+    }
+    if parsed.getter_field_offset.is_some()
+        && !(matches!(parsed.kind, FieldKind::AccessorProperty)
+            && parsed.getter.as_ref().is_some_and(|getter| getter.resolved)
+            && matches!(&parsed.receiver, Some(ReceiverAttr::Interfaces(interfaces)) if interfaces.len() == 1)
+            && parsed.data.is_some()
+            && parsed.access_policy.is_none()
+            && !parsed.returns_promise)
+    {
+        return Err(Error::new(
+            field.span(),
+            "getter_field_offset requires an indexed resolved_getter with one interface and no access policy or Promise conversion",
         ));
     }
     if parsed.getter.is_some() && parsed.getter_value.is_some() {
@@ -1230,6 +1251,29 @@ mod tests {
                 .receiver
                 .is_none()
         );
+    }
+
+    #[test]
+    fn field_reads_require_an_index_and_cannot_bypass_an_access_policy() {
+        let receiver = super::ReceiverAttr::Interfaces(vec![syn::parse_quote!(Event)]);
+        let fields: [Field; 6] = [
+            syn::parse_quote!(#[webapi(accessor_property, resolved_getter = get, data = 0, getter_field_offset = 0)] value: ()),
+            syn::parse_quote!(#[webapi(accessor_property, getter = get, data = 0, getter_field_offset = 1)] value: ()),
+            syn::parse_quote!(#[webapi(accessor_property, resolved_getter = get, getter_field_offset = 1)] value: ()),
+            syn::parse_quote!(#[webapi(accessor_property, resolved_getter = get, data = 0, getter_field_offset = 1, access_policy = authorize)] value: ()),
+            syn::parse_quote!(#[webapi(accessor_property, resolved_getter = get, data = 0, getter_field_offset = 1, returns_promise)] value: ()),
+            syn::parse_quote!(#[webapi(method, resolved_callback = get, data = 0, getter_field_offset = 1)] value: ()),
+        ];
+        for field in fields {
+            let defaults = FieldDefaults {
+                receiver: Some(&receiver),
+                ..Default::default()
+            };
+            let error = parse_field_attrs_with_defaults(&field, defaults)
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains("getter_field_offset"), "{error}");
+        }
     }
 
     #[test]

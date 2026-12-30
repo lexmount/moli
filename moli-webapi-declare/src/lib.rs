@@ -230,6 +230,13 @@
 //! policy. An already-built `getter_value` requires an unchecked declaration
 //! or member because the macro cannot adapt the existing function.
 //!
+//! A `resolved_getter` that only returns an existing V8 value may declare
+//! `getter_field_offset = 1` with an unsigned integer `data` index. This
+//! promises that the field at offset + index holds the entire result for
+//! every native implementation of the interface with that field. Field zero
+//! is reserved. Missing fields and proxies still use the checked callback.
+//! The shortcut never applies to setters, policies or Promise conversions.
+//!
 //! Use `resolved_getter`, `resolved_setter` or `resolved_callback` in place of
 //! `getter`, `setter` or `callback` to receive the checked [`WebApiInstance`]
 //! immediately after the scope argument. The original `args.this()` remains
