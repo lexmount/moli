@@ -1,6 +1,6 @@
 //! CSSOM box, range, element-metric, and source-provenance projections.
 
-use std::{collections::HashMap, fmt::Debug, hash::Hash, ops::Range, sync::atomic::Ordering};
+use std::{collections::HashMap, fmt::Debug, hash::Hash, ops::Range};
 
 use crate::LayoutPosition;
 
@@ -21,7 +21,7 @@ use super::{
 
 #[cfg(test)]
 thread_local! {
-    static SOURCE_OUTPUT_BOX_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static SOURCE_OUTPUT_BOX_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -154,23 +154,7 @@ where
     }
 
     pub(super) fn local_principal_box_for_source(&self, source: N) -> Option<&FrozenLayoutBox<N>> {
-        // CSSOM often queries siblings in order, with text and anonymous
-        // boxes in between. Limit the lookahead so a jump back to the root
-        // stays cheap. Each box is visited at most once on a miss.
-        const LOOKAHEAD: usize = 8;
-        let last = self.last_principal_index.load(Ordering::Relaxed);
-        let (prefix, suffix) = self.boxes.split_at(last.min(self.boxes.len()));
-        let (nearby, rest) = suffix.split_at(LOOKAHEAD.min(suffix.len()));
-        let hit = nearby.iter().chain(prefix).chain(rest).find(|layout_box| {
-            #[cfg(test)]
-            SOURCE_OUTPUT_BOX_VISITS.with(|count| count.set(count.get() + 1));
-            layout_box.principal_source == Some(source)
-        });
-        // A principal is unique. Concurrent reads can change the search
-        // order, never the result, so no publication barrier is needed.
-        self.last_principal_index
-            .store(hit.map_or(0, |b| b.id.index()), Ordering::Relaxed);
-        hit
+        self.principal_boxes.find(&self.boxes, source)
     }
 
     /// CSS pixel ranges for the actual scrollers in this screen projection.
@@ -1180,6 +1164,7 @@ mod tests {
     use super::*;
     use crate::layout_tree::{
         FrozenCoordinateSpace, FrozenLayoutBox, LayoutFragment, LayoutScrollExtent, LayoutViewport,
+        PrincipalBoxIndex,
     };
 
     fn identity_space(owner: Option<LayoutOutputBoxId>) -> FrozenCoordinateSpace {
@@ -1597,7 +1582,7 @@ mod tests {
     }
 
     #[test]
-    fn principal_lookups_validate_locality_across_gaps_jumps_and_misses() {
+    fn principal_lookups_bound_local_probes_in_any_order_and_account_for_the_index() {
         let mut tree = inline_fragment_tree();
         for source in 2..=64 {
             for node in [None, Some(source)] {
@@ -1608,6 +1593,16 @@ mod tests {
             }
         }
 
+        let before = tree.retention_metrics();
+        tree.principal_boxes = PrincipalBoxIndex::new(&tree.boxes, 64);
+        let bytes = tree.principal_boxes.allocation_size();
+        assert!(bytes > 0);
+        let indexed = tree.retention_metrics();
+        assert_eq!(
+            indexed.estimated_geometry_bytes,
+            before.estimated_geometry_bytes + bytes
+        );
+
         SOURCE_OUTPUT_BOX_VISITS.with(|count| count.set(0));
         for source in 1..=64 {
             let item = tree.local_principal_box_for_source(source).unwrap();
@@ -1615,18 +1610,23 @@ mod tests {
         }
         assert!(SOURCE_OUTPUT_BOX_VISITS.with(std::cell::Cell::get) <= 3 * 64);
 
-        for source in [21, 1, 1, 63, 42, 0, 64, 65, 3] {
-            let expected = tree
-                .boxes
-                .iter()
-                .find(|b| b.principal_source == Some(source));
+        for source in (1..=64)
+            .rev()
+            .chain([21, 1, 1, 63, 42, 0, 64, 65, 3])
+            .chain(65..=255)
+        {
             SOURCE_OUTPUT_BOX_VISITS.with(|count| count.set(0));
+            let expected = (1..=64)
+                .contains(&source)
+                .then(|| 2 * usize::from(source - 1));
             assert_eq!(
-                tree.local_principal_box_for_source(source).map(|b| b.id),
-                expected.map(|b| b.id)
+                tree.local_principal_box_for_source(source)
+                    .map(|b| b.id.index()),
+                expected
             );
-            assert!(SOURCE_OUTPUT_BOX_VISITS.with(std::cell::Cell::get) <= tree.boxes.len());
+            assert!(SOURCE_OUTPUT_BOX_VISITS.with(std::cell::Cell::get) <= 8);
         }
+        assert_eq!(tree.retention_metrics(), indexed);
     }
 
     #[test]
@@ -1641,6 +1641,7 @@ mod tests {
             layout_box.principal_source = Some(source);
             tree.boxes.push(layout_box);
         }
+        tree.principal_boxes = PrincipalBoxIndex::new(&tree.boxes, 64);
         // Include proxy-only and missing sources as well as repeated queries.
         tree.scroll_proxy_links.push((100, tree.boxes[0].id));
         let queries = LayoutQueryBatch::new(
@@ -1664,14 +1665,7 @@ mod tests {
             .iter()
             .map(|query| tree.answer_query(query))
             .collect::<Vec<_>>();
-        // Four queries per source. Each successive principal costs one
-        // extra visit past the previous hit. Missing and proxy-only
-        // sources visit all boxes exactly once per query.
-        let missing = 129 - tree.boxes.len();
-        assert_eq!(
-            SOURCE_OUTPUT_BOX_VISITS.with(std::cell::Cell::get),
-            missing * 4 * tree.boxes.len() + 4 * tree.boxes.len() + (tree.boxes.len() - 1)
-        );
+        assert!(SOURCE_OUTPUT_BOX_VISITS.with(std::cell::Cell::get) <= 8 * queries.queries.len());
         SOURCE_OUTPUT_BOX_VISITS.with(|count| count.set(0));
         // The metrics are pass diagnostics, copied unchanged by query batches.
         let metrics = crate::LayoutPassMetrics {

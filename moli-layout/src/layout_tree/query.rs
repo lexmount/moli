@@ -311,7 +311,7 @@ where
 
     /// Answers a batch while letting the renderer specialize queries such as
     /// shadow-tree offsetParent visibility before their default is computed.
-    /// Source lookup belongs to this operation, never to the retained tree.
+    /// Batched fragment outputs are temporary, even when principal IDs are indexed.
     pub fn answer_queries_with(
         &self,
         batch: &LayoutQueryBatch<N>,
