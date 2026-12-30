@@ -2136,3 +2136,21 @@ async fn service_worker_soft_reload_exposes_native_cache_mode_on_request_copies(
     }
     handle.terminate_and_join();
 }
+
+#[tokio::test]
+async fn service_worker_payment_handler_events_convert_payloads_and_dispatch_without_a_request() {
+    ensure_v8();
+    let source = format!(
+        "{}\nself.onmessage = event => event.waitUntil(runPaymentHandlerEventChecks());",
+        include_str!("../../../../../tests/fixtures/payment-handler-events.js")
+    );
+    let mut handle = spawn_service_worker_for_test(&source);
+    let completion = dispatch_service_worker_message_event_for_test(
+        &mut handle,
+        88,
+        serialize_test_string("go"),
+    )
+    .await;
+    assert_eq!(completion.result, Ok(()));
+    handle.terminate_and_join();
+}
