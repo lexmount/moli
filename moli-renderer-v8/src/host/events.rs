@@ -500,10 +500,8 @@ fn invoke_listener_phase<'s>(
                 } else {
                     value.is_false()
                 };
-                if cancel
-                    && crate::context_bootstrap::event_bool_attribute(scope, event, "cancelable")
-                {
-                    crate::context_bootstrap::set_event_default_prevented(scope, event);
+                if cancel && state.boolean(scope, "cancelable") {
+                    crate::context_bootstrap::set_event_default_prevented(scope, state);
                 }
             }
             if let (
