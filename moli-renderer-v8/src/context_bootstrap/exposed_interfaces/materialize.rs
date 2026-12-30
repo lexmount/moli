@@ -351,15 +351,7 @@ fn materialize_uninitialized_interface<'s>(
                 metadata.name
             ));
         }
-    } else if registry.profile() != super::metadata::TemplateBuildProfile::Window
-        && match metadata.name {
-            "CanvasRenderingContext2D" | "OffscreenCanvasRenderingContext2D" => true,
-            "WebGLRenderingContext" | "WebGL2RenderingContext" => {
-                !super::super::canvas::native_webgl_enabled()
-            }
-            _ => false,
-        }
-    {
+    } else if moli_webapi_declare::has_shared_receiver_parent(scope, template) {
         // The shared native parent accepts common operations on either
         // context. Both public prototypes still inherit Object.prototype.
         let object_prototype = v8::Object::new(scope).get_prototype(scope).unwrap();

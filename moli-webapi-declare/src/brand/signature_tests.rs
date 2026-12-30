@@ -43,6 +43,7 @@ fn shared_signature_requires_two_registered_leaf_types_and_a_matching_field() {
     });
     let prototype = first.prototype_template(scope);
     super::register_shared_receiver(scope, first, pair);
+    assert!(!super::has_shared_receiver_parent(scope, first));
     assert!(super::shared_prototype_signature(scope, pair, prototype).is_none());
     crate::enable_web_api_signatures(scope);
     super::register_shared_receiver(scope, first, pair);
@@ -50,9 +51,27 @@ fn shared_signature_requires_two_registered_leaf_types_and_a_matching_field() {
     assert!(
         super::shared_prototype_signature(scope, pair, second.prototype_template(scope)).is_none()
     );
+    assert!(super::has_shared_receiver_parent(scope, first));
+    assert!(!super::has_shared_receiver_parent(scope, second));
+    // An extension between the two installs disables *new* signatures.
+    // The second template must still inherit the root of the first one.
+    crate::register_web_api_interfaces(scope, [("Late", Some("Second"))]).unwrap();
     super::register_shared_receiver(scope, second, pair);
+    assert!(super::has_shared_receiver_parent(scope, second));
+    for template in [first, second] {
+        assert!(
+            super::shared_prototype_signature(scope, pair, template.prototype_template(scope))
+                .is_none()
+        );
+    }
     let a = first.instance_template(scope).new_instance(scope).unwrap();
     let b = second.instance_template(scope).new_instance(scope).unwrap();
+    {
+        let registry = super::registry(scope);
+        let registry = registry.borrow();
+        let root = v8::Local::new(scope, registry.shared_parents.values().next().unwrap());
+        assert!(root.has_instance(a.into()) && root.has_instance(b.into()));
+    }
     assert!(super::signed_shared_instance(scope, a, pair).is_none());
     pair[0].initialize(scope, a).unwrap();
     pair[1].initialize(scope, b).unwrap();
@@ -66,7 +85,7 @@ fn shared_signature_requires_two_registered_leaf_types_and_a_matching_field() {
 
 fn read<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
+    instance: crate::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
@@ -74,7 +93,7 @@ fn read<'s>(
         let _ = args.get(0).to_string(scope);
     }
     if args.data().is_undefined() {
-        rv.set(target.into());
+        rv.set(instance.target().into());
     } else {
         rv.set(args.data());
     }
@@ -89,15 +108,15 @@ fn echo<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = interfaces::Sample, enumerable)]
+#[webapi(interface = interfaces::Sample, enumerable, signature)]
 struct Properties {
-    #[webapi(accessor_property, signature_getter = read)]
+    #[webapi(accessor_property, resolved_getter = read)]
     value: (),
-    #[webapi(accessor_property, getter = echo)]
+    #[webapi(accessor_property, getter = echo, signature = false)]
     ordinary: (),
-    #[webapi(accessor_property, signature_getter = read, data = 7, setter = echo, setter_data = 8)]
+    #[webapi(accessor_property, resolved_getter = read, data = 7, setter = echo, setter_data = 8)]
     other: (),
-    #[webapi(accessor_property, signature_getter = read, symbol = "iterator")]
+    #[webapi(accessor_property, resolved_getter = read, symbol = "iterator")]
     symbol: (),
 }
 
@@ -112,7 +131,7 @@ fn eval<'s>(scope: &mut v8::PinScope<'s, '_>, js: &'static str) -> bool {
 #[test]
 fn signed_and_checked_getters_validate_the_same_objects_before_conversion() {
     ensure_v8();
-    for (registered, dynamic) in [(false, false), (true, false), (true, true)] {
+    for (enabled, dynamic) in [(false, false), (true, false), (true, true)] {
         let mut isolate = v8::Isolate::new(Default::default());
         let scope = pin!(v8::HandleScope::new(&mut isolate));
         let scope = &mut scope.init();
@@ -124,12 +143,11 @@ fn signed_and_checked_getters_validate_the_same_objects_before_conversion() {
         let interface = interfaces::Sample::DESCRIPTOR;
         let owner = interface.illegal_constructor_template(scope);
         register_web_api_constructor(scope, interface, owner).unwrap();
-        if registered {
-            Properties::initialize_registered_prototype(scope, owner);
-        } else {
-            let prototype = owner.prototype_template(scope);
-            Properties::initialize_prototype_template(scope, prototype);
+        if enabled {
+            crate::enable_web_api_signatures(scope);
         }
+        let prototype = owner.prototype_template(scope);
+        Properties::initialize_prototype_template(scope, prototype);
         let object = owner.instance_template(scope).new_instance(scope).unwrap();
         let global = context.global(scope);
         global
@@ -166,7 +184,7 @@ fn signed_and_checked_getters_validate_the_same_objects_before_conversion() {
             obj.other === 7 && obj[Symbol.iterator] === obj
         "#
         ));
-        let signed = registered && !dynamic;
+        let signed = enabled && !dynamic;
         assert_eq!(
             (SIGNED.take(), RESOLVED.take()),
             if signed { (5, 0) } else { (0, 5) }
@@ -177,7 +195,10 @@ fn signed_and_checked_getters_validate_the_same_objects_before_conversion() {
             raw.call(obj) === obj && obj.ordinary === undefined && desc('other').set.call(obj, 1) === 8
         "#
         ));
-        assert_eq!((SIGNED.take(), RESOLVED.take()), (0, 3));
+        assert_eq!(
+            (SIGNED.take(), RESOLVED.take()),
+            if signed { (1, 2) } else { (0, 3) }
+        );
         assert!(eval(
             scope,
             r#"
@@ -223,7 +244,7 @@ fn signed_and_checked_getters_validate_the_same_objects_before_conversion() {
 }
 
 #[test]
-fn a_signature_requires_a_unique_registered_leaf_in_the_installed_catalog() {
+fn a_signature_requires_a_unique_registered_template_in_the_installed_catalog() {
     ensure_v8();
     let mut isolate = v8::Isolate::new(Default::default());
     let scope = pin!(v8::HandleScope::new(&mut isolate));
@@ -232,22 +253,24 @@ fn a_signature_requires_a_unique_registered_leaf_in_the_installed_catalog() {
     let sample = interfaces::Sample::DESCRIPTOR;
     let owner = sample.illegal_constructor_template(scope);
     let other = base.illegal_constructor_template(scope);
-    assert!(super::receiver_signature(scope, sample, owner).is_none());
+    assert!(super::prototype_signature(scope, sample, owner.prototype_template(scope)).is_none());
     register_web_api_constructor(scope, base, other).unwrap();
     register_web_api_constructor(scope, sample, owner).unwrap();
-    assert!(super::receiver_signature(scope, base, other).is_none());
-    assert!(super::receiver_signature(scope, sample, other).is_none());
-    assert!(super::receiver_signature(scope, sample, owner).is_some());
+    assert!(super::prototype_signature(scope, base, other.prototype_template(scope)).is_none());
+    crate::enable_web_api_signatures(scope);
+    assert!(super::prototype_signature(scope, base, other.prototype_template(scope)).is_some());
+    assert!(super::prototype_signature(scope, sample, other.prototype_template(scope)).is_none());
+    assert!(super::prototype_signature(scope, sample, owner.prototype_template(scope)).is_some());
 
     let second = sample.illegal_constructor_template(scope);
     register_web_api_constructor(scope, sample, second).unwrap();
-    assert!(super::receiver_signature(scope, sample, owner).is_none());
+    assert!(super::prototype_signature(scope, sample, owner.prototype_template(scope)).is_none());
 
     let sibling = interfaces::Sibling::DESCRIPTOR;
     let third = sibling.illegal_constructor_template(scope);
     register_web_api_constructor(scope, sibling, third).unwrap();
     crate::register_web_api_interfaces(scope, [("Extension", Some("Sibling"))]).unwrap();
-    assert!(super::receiver_signature(scope, sibling, third).is_none());
+    assert!(super::prototype_signature(scope, sibling, third.prototype_template(scope)).is_none());
 }
 
 fn concrete_type<'s>(
@@ -276,9 +299,9 @@ struct Batch {
     guarded: (),
     #[webapi(method, callback = echo, signature = false)]
     excluded: (),
-    #[webapi(accessor_property, signature_getter = read)]
+    #[webapi(accessor_property, resolved_getter = read)]
     target: (),
-    #[webapi(accessor_property, signature_getter = read, signature = false)]
+    #[webapi(accessor_property, resolved_getter = read, signature = false)]
     checked_target: (),
     #[webapi(accessor_property, getter = echo, setter = echo, returns_promise)]
     ready: (),
@@ -472,5 +495,157 @@ fn managed_members_preserve_concrete_types_and_check_each_callback_independently
             scope,
             "calls.every(fn => rejects(fn, late)) && conversions === 3"
         ));
+    }
+}
+
+#[test]
+fn plain_receivers_follow_the_installed_base_callbacks() {
+    #[derive(crate::WebApiObject)]
+    #[webapi(interface = interfaces::Base, prototype = "Object")]
+    struct PlainBase {}
+
+    ensure_v8();
+    for (enabled, dynamic_ids) in [(true, true), (false, false), (true, false)] {
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        if dynamic_ids {
+            crate::register_web_api_interfaces(scope, [("Earlier", None)]).unwrap();
+        }
+        let base = interfaces::Base::DESCRIPTOR;
+        base.register(scope).unwrap();
+        if enabled {
+            crate::enable_web_api_signatures(scope);
+        }
+        crate::register_plain_receiver(scope, base, None);
+        let owner = Batch::build(scope);
+        // A new dynamic child prevents signing new members, but cannot
+        // undo a signature already installed on the base prototype.
+        let child =
+            crate::WebApiInterfaceDescriptor::new("Extension", Some(&interfaces::Base::DESCRIPTOR));
+        child.register(scope).unwrap();
+        let plain = PlainBase {}.bind(scope).unwrap();
+        let extension = super::plain_instance(scope, child).unwrap();
+        child.initialize(scope, extension).unwrap();
+        let obj = owner.instance_template(scope).new_instance(scope).unwrap();
+        let global = context.global(scope);
+        for (name, value) in [("plain", plain), ("extension", extension), ("obj", obj)] {
+            assert_eq!(
+                global.set(scope, v8str(scope, name).into(), value.into()),
+                Some(true)
+            );
+        }
+        SIGNED.set(0);
+        assert!(eval(
+            scope,
+            r#"
+            const {identify} = Object.getPrototypeOf(obj);
+            Object.getPrototypeOf(plain) === Object.prototype &&
+            identify.call(plain) === 'Base' && identify.call(extension) === 'Extension'
+        "#
+        ));
+        assert_eq!(SIGNED.take(), if enabled && !dynamic_ids { 2 } else { 0 });
+    }
+}
+
+#[test]
+fn dynamic_subtypes_preserve_their_identity_regardless_of_install_order() {
+    let extension =
+        crate::WebApiInterfaceDescriptor::new("Extension", Some(&interfaces::Base::DESCRIPTOR));
+    ensure_v8();
+    for late in [false, true] {
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let base = interfaces::Base::DESCRIPTOR;
+        base.register(scope).unwrap();
+        crate::enable_web_api_signatures(scope);
+        if !late {
+            extension.register(scope).unwrap();
+        }
+        let owner = Batch::build(scope);
+        let child = extension.illegal_constructor_template(scope);
+        child.inherit(owner);
+        register_web_api_constructor(scope, extension, child).unwrap();
+        let obj = child.instance_template(scope).new_instance(scope).unwrap();
+        let global = context.global(scope);
+        assert_eq!(
+            global.set(scope, v8str(scope, "obj").into(), obj.into()),
+            Some(true)
+        );
+        assert!(eval(
+            scope,
+            r#"
+            function rejects() {
+                try { obj.identify(); return false; }
+                catch (e) { return e instanceof TypeError; }
+            }
+            rejects()
+        "#
+        ));
+        extension.initialize(scope, obj).unwrap();
+        assert!(base.is_instance(scope, obj));
+        SIGNED.set(0);
+        assert!(eval(
+            scope,
+            "obj.identify() === 'Extension' && obj.kind === 'Extension'"
+        ));
+        assert_eq!(SIGNED.take(), if late { 2 } else { 0 });
+
+        let sibling =
+            crate::WebApiInterfaceDescriptor::new("Other", Some(&interfaces::Base::DESCRIPTOR));
+        let wrong = crate::web_api_object(scope);
+        sibling.initialize(scope, wrong).unwrap();
+        assert!(obj.set_internal_field(0, wrong.get_internal_field(scope, 0).unwrap()));
+        assert!(!base.is_instance(scope, obj));
+        assert!(eval(scope, "rejects()"));
+    }
+}
+
+#[test]
+fn late_shared_subtypes_must_inherit_the_declared_branch() {
+    mod pair {
+        crate::declare_web_api_catalog! {
+            First;
+            Second;
+        }
+    }
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let scope = pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let pair = [pair::First::DESCRIPTOR, pair::Second::DESCRIPTOR];
+    pair[0].register(scope).unwrap();
+    crate::enable_web_api_signatures(scope);
+    let [first, second] = pair.map(|interface| {
+        let template = interface.illegal_constructor_template(scope);
+        register_web_api_constructor(scope, interface, template).unwrap();
+        super::register_shared_receiver(scope, template, pair);
+        template
+    });
+    assert!(
+        super::shared_prototype_signature(scope, pair, first.prototype_template(scope)).is_some()
+    );
+    let child = crate::WebApiInterfaceDescriptor::new("Child", Some(&pair::First::DESCRIPTOR));
+    for parent in [first, second] {
+        let template = child.illegal_constructor_template(scope);
+        template.inherit(parent);
+        register_web_api_constructor(scope, child, template).unwrap();
+        let obj = template
+            .instance_template(scope)
+            .new_instance(scope)
+            .unwrap();
+        child.initialize(scope, obj).unwrap();
+        let instance = super::signed_shared_instance(scope, obj, pair);
+        assert_eq!(
+            instance.map(|x| x.ty().name()),
+            (parent == first).then_some("Child")
+        );
     }
 }

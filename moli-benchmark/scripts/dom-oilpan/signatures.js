@@ -13,13 +13,58 @@
     };
   }
 
-  function webglCall(kind) {
-    return workload(() => new OffscreenCanvas(4, 4).getContext(kind), gl => {
-      let live = 0;
-      for (let i = 0; i < count; ++i) live += gl.isContextLost() === false;
-      if (live !== count) throw Error(kind + '.isContextLost()');
-      return live;
+  function webglCases(kind) {
+    const make = () => {
+      const gl = new OffscreenCanvas(4, 4).getContext(kind);
+      if (!gl) throw Error(kind + ' unavailable');
+      return gl;
+    };
+    const calls = (name, measure, setup = make) => workload(setup, values => {
+      const hits = measure(values);
+      if (hits !== count) throw Error(kind + '.' + name);
+      return hits;
     }, 'calls');
+    return {
+      [kind + 'Call']: calls('isContextLost', gl => {
+        let hits = 0;
+        for (let i = 0; i < count; ++i) hits += gl.isContextLost() === false;
+        return hits;
+      }),
+      [kind + 'Bind']: calls('bindBuffer', gl => {
+        let hits = 0;
+        for (let i = 0; i < count; ++i) hits += gl.bindBuffer(0x8892, null) === undefined;
+        return hits;
+      }),
+      [kind + 'Error']: calls('getError', gl => {
+        let hits = 0;
+        for (let i = 0; i < count; ++i) hits += gl.getError() === 0;
+        return hits;
+      }),
+      [kind + 'Borrow']: calls('borrowed isContextLost', gl => {
+        const other = kind === 'webgl' ? WebGL2RenderingContext : WebGLRenderingContext;
+        const get = other.prototype.isContextLost;
+        let hits = 0;
+        for (let i = 0; i < count; ++i) hits += get.call(gl) === false;
+        return hits;
+      }),
+      [kind + 'Param']: calls('getParameter', ({gl, expected}) => {
+        // Exercise the shared WebGL 1 method on both versions.
+        const get = WebGLRenderingContext.prototype.getParameter;
+        let hits = 0;
+        for (let i = 0; i < count; ++i) hits += get.call(gl, 0x0D33) === expected;
+        return hits;
+      }, () => {
+        const gl = make();
+        const expected = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+        if (!Number.isInteger(expected) || expected <= 0) throw Error(kind + '.MAX_TEXTURE_SIZE');
+        return {gl, expected};
+      }),
+      [kind + 'Blend']: calls('blendColor', gl => {
+        let hits = 0;
+        for (let i = 0; i < count; ++i) hits += gl.blendColor(0.1, 0.5, 0, 1) === undefined;
+        return hits;
+      }),
+    };
   }
 
   const cases = {
@@ -43,8 +88,8 @@
       if (sent !== count) throw Error('EventTarget.dispatchEvent');
       return sent;
     }, 'calls'),
-    webglCall: webglCall('webgl'),
-    webgl2Call: webglCall('webgl2'),
+    ...webglCases('webgl'),
+    ...webglCases('webgl2'),
     unitRead: workload(
       () => Array.from({length: 128}, (_, i) => CSS.px(i)),
       values => {

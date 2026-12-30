@@ -180,41 +180,24 @@ fn read_id<'s>(scope: &v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) 
     Some(v8::Local::<v8::Uint32>::try_from(value).ok()?.value() as usize)
 }
 
-// The caller also guarantees that all legitimate receivers are allocated
-// from this template, including in other realms. Never infer that from a
-// prototype or a public constructor.
-pub fn receiver_signature<'s>(
-    scope: &v8::PinScope<'s, '_, ()>,
-    interface: WebApiInterfaceDescriptor,
-    owner: v8::Local<'s, v8::FunctionTemplate>,
-) -> Option<v8::Local<'s, v8::Signature>> {
-    let registered = signature_owner(scope, interface, false)?;
-    (registered == owner).then(|| v8::Signature::new(scope, owner))
-}
-
 pub(super) fn signature_owner<'s>(
     scope: &v8::PinScope<'s, '_, ()>,
     interface: WebApiInterfaceDescriptor,
-    managed: bool,
 ) -> Option<v8::Local<'s, v8::FunctionTemplate>> {
     let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
-    if managed && !registry.signatures {
-        return None;
-    }
-    let catalog = registry.types.catalog?;
+    let catalog = registry.signature_catalog()?;
     let id = interface.index_in(catalog)?;
     let [registered] = registry.constructors.get(id)?.exact.as_slice() else {
         return None;
     };
-    // Only a managed installer guarantees the complete V8 inheritance
-    // chain. Dynamic extensions are outside that guarantee.
+    // A dynamic descendant may lack native template inheritance. New
+    // installations use full checks once such a descendant is registered.
     let end = catalog.entries[id].end;
-    if (!managed && end != id + 1)
-        || registry
-            .types
-            .entries
-            .iter()
-            .any(|ty| ty.parent.is_some_and(|p| (id..end).contains(&p)))
+    if registry
+        .types
+        .entries
+        .iter()
+        .any(|ty| ty.parent.is_some_and(|p| (id..end).contains(&p)))
     {
         return None;
     }
@@ -238,8 +221,25 @@ pub fn prototype_signature<'s>(
     interface: WebApiInterfaceDescriptor,
     prototype: v8::Local<'s, v8::ObjectTemplate>,
 ) -> Option<v8::Local<'s, v8::Signature>> {
-    let owner = signature_owner(scope, interface, true)?;
+    let owner = signature_owner(scope, interface)?;
     (owner.prototype_template(scope) == prototype).then(|| v8::Signature::new(scope, owner))
+}
+
+/// True only for a constructor linked to a private parent by
+/// [`register_shared_receiver`]. The parent must stay out of the JS prototype chain.
+pub fn has_shared_receiver_parent(
+    scope: &v8::PinScope<'_, '_>,
+    owner: v8::Local<'_, v8::FunctionTemplate>,
+) -> bool {
+    let Some(registry) = scope.get_slot::<Rc<RefCell<TypeRegistry>>>() else {
+        return false;
+    };
+    let registry = registry.borrow();
+    registry.shared_parents.keys().any(|&[id, _]| {
+        registry
+            .signature_base(id)
+            .is_some_and(|registered| *registered == owner)
+    })
 }
 
 /// Link two otherwise unrelated root templates to a private V8 parent for
@@ -274,7 +274,9 @@ fn shared_ids<'s>(
     [a, b]: [WebApiInterfaceDescriptor; 2],
     prototype: v8::Local<'s, v8::ObjectTemplate>,
 ) -> Option<[usize; 2]> {
-    let (catalog, first) = a.static_identity()?;
+    let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
+    let catalog = registry.signature_catalog()?;
+    let first = a.index_in(catalog)?;
     let second = b.index_in(catalog)?;
     if first == second
         || [first, second].iter().any(|&id| {
@@ -284,14 +286,17 @@ fn shared_ids<'s>(
     {
         return None;
     }
-    let matches = |interface| {
-        signature_owner(scope, interface, true)
-            .is_some_and(|owner| owner.prototype_template(scope) == prototype)
+    // Keep the two templates linked even when a dynamic extension now
+    // prevents new signatures. The other prototype may already have one.
+    let matches = |id: usize| {
+        registry.constructors.get(id).is_some_and(|set| {
+            matches!(set.exact.as_slice(), [owner] if v8::Local::new(scope, owner).prototype_template(scope) == prototype)
+        })
     };
-    if matches(a) {
+    if matches(first) {
         Some([first, second])
     } else {
-        matches(b).then_some([second, first])
+        matches(second).then_some([second, first])
     }
 }
 
@@ -303,6 +308,18 @@ pub fn shared_prototype_signature<'s>(
     let ids = shared_ids(scope, interfaces, prototype)?;
     let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
     let root = registry.shared_parents.get(&ids)?;
+    if registry
+        .types
+        .entries
+        .iter()
+        .any(|ty| ty.parent.is_some_and(|p| ids.contains(&p)))
+        || registry
+            .constructors
+            .get(ids[1])
+            .is_some_and(|set| set.exact.len() > 1)
+    {
+        return None;
+    }
     Some(v8::Signature::new(scope, v8::Local::new(scope, root)))
 }
 
@@ -317,20 +334,17 @@ pub fn signed_shared_instance<'s>(
     let (catalog, first) = a.static_identity()?;
     let second = b.index_in(catalog)?;
     let id = read_id(scope, target)?;
-    if id != first && id != second {
-        return None;
-    }
-    let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
-    let [owner] = registry.constructors.get(id)?.exact.as_slice() else {
-        return None;
+    let ty = if id == first || id == second {
+        let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
+        let owner = registry.signature_base(id)?;
+        if !v8::Local::new(scope, owner).has_instance(target.into()) {
+            return None;
+        }
+        InstanceType::Catalog(catalog)
+    } else {
+        InstanceType::Dynamic(signed_extension_type(scope, target, id, &[first, second])?)
     };
-    v8::Local::new(scope, owner)
-        .has_instance(target.into())
-        .then_some(WebApiInstance {
-            target,
-            ty: InstanceType::Catalog(catalog),
-            id,
-        })
+    Some(WebApiInstance { target, ty, id })
 }
 
 // Only valid in the paired signed adapter. V8 already checked the template,
@@ -346,16 +360,39 @@ pub fn signed_instance<'s>(
     signature_tests::SIGNED.update(|n| n + 1);
     let (catalog, expected) = interface.static_identity()?;
     let id = read_id(scope, target)?;
-    if id != expected
-        && (!catalog.implements(id, expected) || !owns_signed_subtype(scope, target, expected, id))
-    {
-        return None;
-    }
-    Some(WebApiInstance {
-        target,
-        ty: InstanceType::Catalog(catalog),
-        id,
-    })
+    let ty = if id == expected {
+        InstanceType::Catalog(catalog)
+    } else if catalog.implements(id, expected) {
+        if !owns_signed_subtype(scope, target, expected, id) {
+            return None;
+        }
+        InstanceType::Catalog(catalog)
+    } else {
+        InstanceType::Dynamic(signed_extension_type(scope, target, id, &[expected])?)
+    };
+    Some(WebApiInstance { target, ty, id })
+}
+
+// Dynamic descendants may be registered after the signature is installed.
+// Resolve only the missing type. The adapter already has the target and ID,
+// and can construct its instance once on every path. A shared signature only
+// proves the private parent, so verify the public branch too.
+#[cold]
+fn signed_extension_type<'s>(
+    scope: &v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    id: usize,
+    bases: &[usize],
+) -> Option<WebApiType> {
+    let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
+    let name = registry.types.entry(id)?.name;
+    let valid_base = bases.iter().any(|&base| {
+        registry.types.implements_index(id, base)
+            && registry
+                .signature_base(base)
+                .is_some_and(|owner| v8::Local::new(scope, owner).has_instance(target.into()))
+    });
+    (valid_base && registry.owns_field(scope, target, id)).then_some(WebApiType { name })
 }
 
 // Keep the registry lookup out of exact-type callbacks. V8 already proved
@@ -803,26 +840,39 @@ pub fn plain_instance<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     interface: WebApiInterfaceDescriptor,
 ) -> Result<v8::Local<'s, v8::Object>, BindError> {
-    if let Some(receivers) = scope.get_current_context().get_slot::<PlainReceivers>()
-        && let Some((catalog, id)) = interface.static_identity()
-        && let Some(receiver) = receivers.0.borrow().iter().rev().find(|r| {
-            r.interface
-                .index_in(catalog)
-                .is_some_and(|base| catalog.implements(id, base))
-        })
-    {
+    let Some(receivers) = scope.get_current_context().get_slot::<PlainReceivers>() else {
+        return Ok(web_api_object(scope));
+    };
+    let registry = registry(scope);
+    let Some(catalog) = registry.borrow().signature_catalog() else {
+        return Ok(web_api_object(scope));
+    };
+    let id = if let Some(id) = interface.index_in(catalog) {
+        id
+    } else {
+        interface.register(scope)?;
+        registry.borrow_mut().types.interface_id(interface)
+    };
+    for receiver in receivers.0.borrow().iter().rev() {
+        let Some(base) = receiver.interface.index_in(catalog) else {
+            continue;
+        };
+        if !registry.borrow().types.implements_index(id, base) {
+            continue;
+        }
         let template = if let Some(template) = receiver.template.get() {
             v8::Local::new(scope, template)
         } else {
             if let Some(prepare) = receiver.prepare {
                 prepare(scope)?;
             }
-            let parent = signature_owner(scope, receiver.interface, true).ok_or_else(|| {
-                BindError::new(format!(
-                    "missing native template for {}",
-                    receiver.interface.name()
-                ))
-            })?;
+            let Some(parent) = registry
+                .borrow()
+                .signature_base(base)
+                .map(|owner| v8::Local::new(scope, owner))
+            else {
+                continue;
+            };
             let constructor = v8::FunctionTemplate::new(scope, crate::illegal_constructor_callback);
             constructor.inherit(parent);
             let template = plain_template(scope, constructor);
@@ -849,6 +899,17 @@ pub fn web_api_object_with_prototype<'s>(
 }
 
 impl TypeRegistry {
+    fn signature_catalog(&self) -> Option<&'static StaticInterfaceCatalog> {
+        self.types.catalog.filter(|_| self.signatures)
+    }
+
+    // New descendants or constructors can prevent further signatures, but
+    // already installed callbacks keep their original owner. Only the first
+    // template could have been the unique owner at installation.
+    fn signature_base(&self, id: usize) -> Option<&v8::Global<v8::FunctionTemplate>> {
+        self.constructors.get(id)?.exact.first()
+    }
+
     fn owns_field(
         &self,
         scope: &v8::PinScope<'_, '_>,

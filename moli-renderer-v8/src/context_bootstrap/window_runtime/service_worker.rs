@@ -18,7 +18,7 @@ use crate::types::ServiceWorkerRegistrationResult;
 use crate::util::{get_private_object, get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use crate::webidl;
-use moli_webapi::events::fallback::PlainEventDeclaration;
+use moli_webapi::events::fallback::new_plain_event;
 use moli_webapi::worker_options::service_worker::ServiceWorkerRegistrationOptions;
 use moli_webapi_declare::{WebApiObject, WebApiObjectDeclaration};
 use objects::{Binding, Registration, RegistrationAttributes, Worker};
@@ -2781,6 +2781,10 @@ fn dispatch_service_worker_simple_event<'s>(
     target: v8::Local<'s, v8::Object>,
     event_type: &'static str,
 ) -> ServiceWorkerInternalEventCallbackDispatchEffect {
+    let event_name = v8str(scope, event_type);
+    let Ok(event) = new_plain_event(scope, event_name) else {
+        return ServiceWorkerInternalEventCallbackDispatchEffect::NoCallbackBodyDispatched;
+    };
     let callback_effect = if crate::context_bootstrap::simple_object_event_listeners_snapshot(
         scope, target, event_type,
     )
@@ -2790,8 +2794,6 @@ fn dispatch_service_worker_simple_event<'s>(
     } else {
         ServiceWorkerInternalEventCallbackDispatchEffect::CallbackBodyDispatched
     };
-    let event = moli_webapi_declare::web_api_object(scope);
-    let _ = PlainEventDeclaration::new(v8str(scope, event_type)).initialize(scope, event);
     dispatch_simple_event_target_event(scope, target, event_type, event);
     callback_effect
 }

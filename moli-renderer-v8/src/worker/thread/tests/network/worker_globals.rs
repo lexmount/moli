@@ -95,10 +95,19 @@ async fn worker_controllerchange_can_precede_navigator_access() {
     ensure_v8();
     let mut handle = spawn_worker(
         r#"
-        onmessage = () => {
-            navigator.serviceWorker.addEventListener("controllerchange", event => {
-                postMessage(event.type);
+        const calls = [];
+        onmessage = ({data}) => {
+            if (data === "report") {
+                postMessage(calls);
+                return;
+            }
+            const container = navigator.serviceWorker;
+            container.addEventListener("controllerchange", event => {
+                Event.prototype.stopImmediatePropagation.call(event);
+                const path = Event.prototype.composedPath.call(event);
+                calls.push([event.type, path.length, path[0] === container]);
             });
+            container.addEventListener("controllerchange", () => calls.push("unexpected"));
             postMessage("listening");
         };
         "#
@@ -117,7 +126,12 @@ async fn worker_controllerchange_can_precede_navigator_access() {
         .tx
         .send(WorkerMessage::ServiceWorkerControllerChange)
         .expect("queue controller change after listener registration");
-    assert_eq!(recv_post_json(&mut handle).await, r#""controllerchange""#);
+    // Read the complete listener log on the next turn, after dispatch has finished.
+    handle.post_message(serialize_test_string("report"));
+    assert_eq!(
+        recv_post_json(&mut handle).await,
+        r#"[["controllerchange",1,true]]"#
+    );
     handle.terminate_and_join();
 }
 
