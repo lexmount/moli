@@ -736,6 +736,111 @@ fn button_auto_type_state_tracks_commands_form_owner_and_select_parent() {
 }
 
 #[test]
+fn dom_activate_dispatches_after_click_with_the_original_shadow_target() {
+    let mut vm = new_parsed_test_vm("https://dom-activate.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const seen = [];
+  for (const mode of ["open", "closed"]) {
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = host.attachShadow({ mode });
+    const inner = root.appendChild(document.createElement("div"));
+    document.addEventListener("click", click => {
+      seen.push("click");
+      document.addEventListener("DOMActivate", event => {
+        if (click.target === host && click.srcElement === host && event.target === host &&
+            event.constructor === UIEvent && event.view === window && event.isTrusted &&
+            event.bubbles && event.cancelable && event.composed && event.detail === 0)
+          seen.push(mode);
+      }, { once: true });
+    }, { once: true });
+    root.addEventListener("DOMActivate", event => {
+      if (event.target === inner) seen.push("inner:" + event.detail);
+    });
+    inner.click();
+    const escaped = () => seen.push("escaped");
+    document.addEventListener("DOMActivate", escaped);
+    inner.dispatchEvent(new MouseEvent("click", { detail: 3 }));
+    document.removeEventListener("DOMActivate", escaped);
+    host.remove();
+  }
+  return seen.join(" ");
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "click inner:0 open inner:3 click inner:0 closed inner:3"
+    );
+}
+
+#[test]
+fn dom_activate_uses_the_clicked_nodes_window_for_listeners_and_event_identity() {
+    let mut vm = new_parsed_test_vm(
+        "https://dom-activate-window.test/",
+        "<!doctype html><iframe></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.querySelector("iframe").contentWindow;
+  const node = child.document.body.appendChild(child.document.createElement("div"));
+  const events = [];
+  child.addEventListener("DOMActivate", event => {
+    events.push(event.constructor === child.UIEvent, event.view === child, event.target === node);
+  });
+  HTMLElement.prototype.click.call(node);
+  return events.join(" ");
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true true true");
+}
+
+#[test]
+fn dom_activate_cancellation_blocks_form_actions_without_canceling_click() {
+    let mut vm = new_parsed_test_vm(
+        "https://dom-activate-cancel.test/",
+        "<!doctype html><form><button>Go</button><label><input type=checkbox></label></form>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const button = document.querySelector("button");
+  const events = [];
+  document.addEventListener("DOMActivate", event => {
+    events.push(event.target.localName + ":" + event.detail);
+    if (event.detail === 4) event.preventDefault();
+  });
+  document.addEventListener("submit", event => {
+    events.push("submit");
+    event.preventDefault();
+  });
+  const click = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 4 });
+  Object.defineProperty(click, "detail", { get() { throw Error("author getter"); } });
+  events.push(button.dispatchEvent(click), click.defaultPrevented);
+  button.click();
+  button.addEventListener("click", event => event.preventDefault(), { once: true });
+  button.click();
+  button.dispatchEvent(new Event("click", { bubbles: true }));
+  const box = document.querySelector("input");
+  box.onchange = () => events.push("change");
+  document.querySelector("label").click();
+  return events.join(" ");
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "button:4 true false button:0 submit change label:0");
+}
+
+#[test]
 fn dispatched_bubbling_child_click_uses_ancestor_button_activation_behavior() {
     let mut vm = new_storage_test_vm("https://button-child-dispatched-click.test/");
 

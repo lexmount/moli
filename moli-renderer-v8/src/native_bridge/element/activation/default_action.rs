@@ -743,7 +743,7 @@ fn click_handle_internal(
             user_initiated,
         );
     }
-    if !allowed {
+    if !allowed || !activation.allows_default_action(scope, runtime_ptr, click_detail) {
         return input_dispatch_outcome_after_click(
             runtime_ptr,
             false,
@@ -756,7 +756,6 @@ fn click_handle_internal(
         scope,
         runtime_ptr,
         activation,
-        handle,
         preactivated,
         coordinates,
         button,
@@ -803,8 +802,9 @@ fn input_dispatch_outcome_after_click(
 // Freeze the identities on the click path. A control has one activation
 // target, but a link on the same path can still handle an unconsumed click.
 // Its href, like a label's control, is resolved after event listeners run.
-#[derive(Default)]
 pub(crate) struct ClickActivation {
+    target: DomHandle,
+    composed: bool,
     actions: smallvec::SmallVec<[ClickAction; 2]>,
 }
 
@@ -823,10 +823,15 @@ impl ClickActivation {
     fn capture(
         runtime: &PageScriptHost,
         target: DomHandle,
+        composed: bool,
         path: impl Iterator<Item = DomHandle>,
         extra_element: impl Fn(DomHandle, &Element) -> bool,
     ) -> Self {
-        let mut activation = Self::default();
+        let mut activation = Self {
+            target,
+            composed,
+            actions: smallvec::SmallVec::new(),
+        };
         let mut control = None;
         let mut label_blocked = false;
         for handle in path {
@@ -882,6 +887,8 @@ impl ClickActivation {
             && runtime.dom_host().default_summary_is_focused(target)
         {
             return Self {
+                target,
+                composed: true,
                 actions: smallvec::smallvec![ClickAction::DetailsSummary(target)],
             };
         }
@@ -889,7 +896,34 @@ impl ClickActivation {
         let path =
             std::iter::successors(Some(target), |node| runtime.dom_host().parent_node(*node))
                 .take_while(|&node| !is_disabled_form_control(runtime, node));
-        Self::capture(runtime, target, path, |_, element| element.is_html_option())
+        Self::capture(runtime, target, true, path, |_, element| {
+            element.is_html_option()
+        })
+    }
+
+    fn allows_default_action(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        runtime_ptr: *mut PageScriptHost,
+        detail: i32,
+    ) -> bool {
+        let runtime = unsafe { &*runtime_ptr };
+        // These targets consume the click directly. A label with a control
+        // forwards its click before running the label's own DOMActivate.
+        if element_is_anchor_with_href(runtime, self.target)
+            || is_checkbox_input(runtime, self.target)
+            || is_radio_input(runtime, self.target)
+            || runtime
+                .dom_host()
+                .is_html_element_named(self.target, "select")
+            || (runtime
+                .dom_host()
+                .is_html_element_named(self.target, "label")
+                && label_control_handle(runtime, self.target).is_some())
+        {
+            return true;
+        }
+        dispatch_dom_activate(scope, runtime_ptr, self.target, self.composed, detail)
     }
 
     fn legacy_target(&self, runtime: &PageScriptHost) -> Option<DomHandle> {
@@ -904,6 +938,37 @@ impl ClickActivation {
         }
         None
     }
+}
+
+fn dispatch_dom_activate(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    target: DomHandle,
+    composed: bool,
+    detail: i32,
+) -> bool {
+    // Check after click dispatch: a listener may have moved the node or
+    // registered a DOMActivate listener. Avoid allocating an unobserved UIEvent.
+    if !unsafe { &*runtime_ptr }.has_listener_on_event_path(
+        runtime_ptr,
+        target,
+        "DOMActivate",
+        composed,
+    ) {
+        return true;
+    }
+    let Some(context) =
+        crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, target)
+    else {
+        return true;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let Some(event) = moli_webapi::events::subclasses::construct_native_dom_activate_event(
+        scope, detail, composed,
+    ) else {
+        return false;
+    };
+    dispatch_public_event(scope, runtime_ptr, target, event).allows_default()
 }
 
 // Choose the activation target before listeners can change the target's ancestry
@@ -928,7 +993,7 @@ pub(crate) fn dispatched_click_activation_target(
     target: DomHandle,
     bubbles: bool,
     composed: bool,
-) -> Option<ClickActivation> {
+) -> ClickActivation {
     let path = runtime
         .build_propagation_path(EventTargetHandle::Node(target), composed)
         .into_iter()
@@ -938,10 +1003,9 @@ pub(crate) fn dispatched_click_activation_target(
             EventTargetHandle::Node(handle) => Some(handle),
             _ => None,
         });
-    let activation = ClickActivation::capture(runtime, target, path, |handle, element| {
+    ClickActivation::capture(runtime, target, composed, path, |handle, element| {
         element.is_html_element("link") && has_reflected_attribute(runtime, handle, "href")
-    });
-    (!activation.actions.is_empty()).then_some(activation)
+    })
 }
 
 fn synthetic_click_focuses_element(runtime: &PageScriptHost, handle: DomHandle) -> bool {
@@ -1093,10 +1157,17 @@ pub(crate) fn perform_click_default_action_for_dispatched_event(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     activation: ClickActivation,
-    event_target: DomHandle,
     preactivated: bool,
     event: v8::Local<'_, v8::Object>,
 ) {
+    let detail = crate::context_bootstrap::event_attribute(scope, event, "detail")
+        .and_then(|value| value.int32_value(scope))
+        .unwrap_or_default();
+    if !activation.allows_default_action(scope, runtime_ptr, detail)
+        || activation.actions.is_empty()
+    {
+        return;
+    }
     let x = crate::context_bootstrap::event_attribute(scope, event, "clientX")
         .and_then(|value| value.number_value(scope))
         .unwrap_or(0.0);
@@ -1111,12 +1182,11 @@ pub(crate) fn perform_click_default_action_for_dispatched_event(
         scope,
         runtime_ptr,
         activation,
-        event_target,
         preactivated,
         InputEventCoordinates::from_root(x, y),
         button,
         0,
-        0,
+        detail,
         modifiers,
         ClickEventSource::Script,
         &[],
@@ -1278,7 +1348,6 @@ fn perform_click_default_action(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     activation: ClickActivation,
-    event_target: DomHandle,
     preactivated: bool,
     coordinates: InputEventCoordinates,
     button: i32,
@@ -1291,6 +1360,7 @@ fn perform_click_default_action(
     Option<RendererPendingDownloadActivation>,
     Option<RendererPendingFileChooserActivation>,
 ) {
+    let event_target = activation.target;
     for action in activation.actions {
         let runtime = unsafe { &*runtime_ptr };
         match action {
@@ -1339,6 +1409,15 @@ fn perform_click_default_action(
                     source,
                     ClickFocusBehavior::Apply,
                 );
+                if handle == event_target {
+                    dispatch_dom_activate(
+                        scope,
+                        runtime_ptr,
+                        handle,
+                        activation.composed,
+                        click_detail,
+                    );
+                }
                 // A label forwards a click without a press on the control.
                 // Its listeners may cancel activation or move focus away.
                 if source.is_trusted()

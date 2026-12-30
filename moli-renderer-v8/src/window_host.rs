@@ -535,17 +535,16 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         && event_is_mouse_event(scope, event)
         && let EventTargetHandle::Node(handle) = target
     {
-        dispatched_click_activation_target(
+        Some(dispatched_click_activation_target(
             host,
             handle,
             state.boolean(scope, "bubbles"),
             state.boolean(scope, "composed"),
-        )
-        .map(|activation| (activation, handle))
+        ))
     } else {
         None
     };
-    let legacy_click_activation = click_activation.as_ref().and_then(|(activation, _)| {
+    let legacy_click_activation = click_activation.as_ref().and_then(|activation| {
         prepare_legacy_activation_for_dispatched_click(scope, host_ptr, activation)
     });
     let mut dispatch = |scope: &mut v8::PinScope<'s, '_>| {
@@ -573,12 +572,11 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
                     false,
                 );
             }
-            if return_value && let Some((activation, event_target)) = click_activation {
+            if return_value && let Some(activation) = click_activation {
                 perform_click_default_action_for_dispatched_event(
                     scope,
                     host_ptr,
                     activation,
-                    event_target,
                     preactivated,
                     event,
                 );
