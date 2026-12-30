@@ -569,7 +569,11 @@ async fn set_blocked_urls_worker_fetch_emits_loading_failed() {
   globalThis.__lm_blocked_worker_fetch_result = "pending";
   globalThis.__lm_blocked_worker_fetch_done = null;
   const source = `
-    fetch("http://example.test/blocked/worker")
+    fetch("http://example.test/blocked/worker", {
+      method: "POST",
+      mode: "no-cors",
+      body: new Uint8Array([0, 255, 195, 40, 128, 65]),
+    })
       .then(response => response.text())
       .then(text => postMessage("loaded:" + text))
       .catch(error => postMessage(String(error)));
@@ -624,6 +628,10 @@ async fn set_blocked_urls_worker_fetch_emits_loading_failed() {
     assert_eq!(
         request["params"]["request"]["headers"]["x-cdp-test"],
         "works-worker-fetch"
+    );
+    assert_eq!(
+        request["params"]["request"]["postDataEntries"],
+        json!([{ "bytes": "AP/DKIBB" }])
     );
     ctx.process_async(json!({
         "id": 2816,
@@ -719,7 +727,14 @@ async fn set_blocked_urls_worker_xhr_emits_loading_failed() {
   const source = `
     const xhr = new XMLHttpRequest();
     xhr.onload = () => postMessage("loaded:" + xhr.status);
-    xhr.onerror = () => postMessage("failed:" + xhr.status);
+    xhr.onerror = () => {
+      const synchronous = new XMLHttpRequest();
+      synchronous.open("POST", "http://example.test/blocked/worker-sync-xhr", false);
+      try {
+        synchronous.send(new Uint8Array([0, 255, 195, 40, 128, 65]));
+      } catch {}
+      postMessage("failed:" + xhr.status);
+    };
     xhr.open("GET", "http://example.test/blocked/worker-xhr");
     xhr.send();
   `;
@@ -798,6 +813,27 @@ async fn set_blocked_urls_worker_xhr_emits_loading_failed() {
         .cloned()
         .expect("runtime evaluate result");
     assert_eq!(result["result"]["result"]["value"], "failed:0");
+
+    let is_synchronous_request = |message: &serde_json::Value| {
+        message["method"] == "Network.requestWillBeSent"
+            && message["params"]["request"]["url"] == "http://example.test/blocked/worker-sync-xhr"
+    };
+    wait_until_messages(
+        &mut ctx,
+        Some("SID-1"),
+        "synchronous worker xhr",
+        |messages| messages.iter().any(is_synchronous_request),
+    )
+    .await;
+    let request = ctx
+        .sent
+        .iter()
+        .find(|message| is_synchronous_request(message))
+        .expect("synchronous worker xhr requestWillBeSent");
+    assert_eq!(
+        request["params"]["request"]["postDataEntries"],
+        json!([{ "bytes": "AP/DKIBB" }])
+    );
 }
 #[tokio::test(flavor = "multi_thread")]
 async fn set_blocked_urls_worker_websocket_emits_failure_on_worker_target() {
