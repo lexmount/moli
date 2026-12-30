@@ -748,7 +748,13 @@ impl ServiceWorkerRuntimeService {
     ) {
         let message = failure.to_diagnostic_message();
         let register_error = registration_error_for_start_failure(&failure, message.clone());
-        let (queue_progress, failed_pending_events, force_update_page_load_waiters) = {
+        let owner = ServiceWorkerRunOwner::new(version_id, run.clone());
+
+        // While the version still counts as starting, no event can replace the run
+        // that has to settle its activate event.
+        self.fail_lifecycle_event(&owner, ServiceWorkerLifecycleEventKind::Activate, &message);
+
+        let (queue_progress, open_events, force_update_page_load_waiters) = {
             let mut state = self.inner.state.lock();
             let Some(version) = state.versions.get_mut(&version_id) else {
                 return;
@@ -775,19 +781,19 @@ impl ServiceWorkerRuntimeService {
                 host.terminate_without_join();
                 run
             });
-            let failed_pending_events = version.pending_start_events.drain(..).collect::<Vec<_>>();
-            version.last_start_error = Some(message.clone());
-            if version.pending_commit.is_some() {
+            let has_pending_commit = version.pending_commit.is_some();
+            let registration_id = version.registration_id;
+            let failed_installing_version =
+                version.lifecycle_state == ServiceWorkerVersionLifecycleState::Installing;
+            let open_events = take_open_events_locked(&mut state, &owner, &message);
+            if has_pending_commit && failed_installing_version {
                 if let Some(run) = target_run {
                     state.record_target_stopped(version_id, run, "start_failed");
                 }
                 drop(state);
-                self.fail_pending_start_events(failed_pending_events, &message);
+                self.fail_open_events(open_events, &message);
                 return;
             }
-            let registration_id = version.registration_id;
-            let failed_installing_version =
-                version.lifecycle_state == ServiceWorkerVersionLifecycleState::Installing;
             let (completion, force_update_page_load_waiters) =
                 state.commit_registration_lifecycle(registration_id, |state, change| {
                     let completion =
@@ -823,21 +829,19 @@ impl ServiceWorkerRuntimeService {
             if let Some(callbacks) = completion {
                 ServiceWorkerRegisterJob::send_all(callbacks, Err(register_error));
             }
-            let queue_progress =
+            let mut queue_progress =
                 self.advance_registration_job_queue_locked(&mut state, registration_id);
             if failed_installing_version {
                 prune_empty_registration_after_start_failure_locked(&mut state, registration_id);
+            } else if state.versions.contains_key(&version_id) {
+                queue_progress.extend(self.progress_after_event_locked(&mut state, version_id));
             }
-            (
-                queue_progress,
-                failed_pending_events,
-                force_update_page_load_waiters,
-            )
+            (queue_progress, open_events, force_update_page_load_waiters)
         };
         for waiter in force_update_page_load_waiters {
             let _ = waiter.send(());
         }
-        self.fail_pending_start_events(failed_pending_events, &message);
+        self.fail_open_events(open_events, &message);
         for progress in queue_progress {
             self.run_lifecycle_progress(progress);
         }
@@ -853,7 +857,7 @@ impl ServiceWorkerRuntimeService {
         // that has to settle its install or activate event.
         self.fail_open_lifecycle_event(&owner, MESSAGE);
 
-        let (host, fetch_jobs, progress, sync_follow_ups, periodic_sync_refires) = {
+        let (host, open_events, progress) = {
             let mut state = self.inner.state.lock();
             let Some(version) = state.versions.get_mut(&version_id) else {
                 return;
@@ -866,52 +870,40 @@ impl ServiceWorkerRuntimeService {
             };
 
             let host = host.clone();
-            let registration_id = version.registration_id;
             version.running_state = ServiceWorkerVersionRunningState::Stopped;
             version.idle_timeout_token = None;
-            version.in_flight_event_count = usize::from(version.pending_commit.is_some());
-            version.last_start_error = Some(MESSAGE.to_owned());
             state.record_target_stopped(version_id, owner.cloned_run_identity(), "out_of_memory");
 
-            let fetch_jobs = state
-                .pending_fetch_jobs
-                .extract_if(|_, job| job.is_bound_to_owner(&owner))
-                .map(|(_, job)| job)
-                .collect::<Vec<_>>();
-            let is_active = state
-                .registrations
-                .get(&registration_id)
-                .is_some_and(|registration| registration.active_version_id == Some(version_id));
-            let (sync_follow_ups, periodic_sync_refires) = if is_active {
-                fail_open_sync_events_locked(&mut state, registration_id)
-            } else {
-                Default::default()
-            };
+            let open_events = take_open_events_locked(&mut state, &owner, MESSAGE);
             let progress = self.progress_after_event_locked(&mut state, version_id);
-            (
-                host,
-                fetch_jobs,
-                progress,
-                sync_follow_ups,
-                periodic_sync_refires,
-            )
+            (host, open_events, progress)
         };
 
         host.terminate_without_join();
-        for job in fetch_jobs {
+        self.fail_open_events(open_events, MESSAGE);
+        for progress in progress {
+            self.run_lifecycle_progress(progress);
+        }
+    }
+
+    fn fail_open_events(&self, open_events: OpenServiceWorkerEvents, message: &str) {
+        for job in open_events.fetch_jobs {
+            if open_events.observe_network {
+                self.enqueue_target_fetch_diagnostic(
+                    &job,
+                    &ServiceWorkerFetchResult::Failure(message.to_owned()),
+                );
+            }
             if job.body_transfer.is_some() {
                 // A keepalive fetch can go on sending the body without its worker.
                 job.cancel_handle.cancel();
             }
-            self.complete_fetch_with_failure(job, MESSAGE.to_owned());
+            self.complete_fetch_with_failure(job, message.to_owned());
         }
-        for progress in progress {
-            self.run_lifecycle_progress(progress);
-        }
-        for follow_up in sync_follow_ups {
+        for follow_up in open_events.sync_follow_ups {
             self.run_sync_follow_up(follow_up);
         }
-        for (scope_url, tag) in periodic_sync_refires {
+        for (scope_url, tag) in open_events.periodic_sync_refires {
             let _ = self.dispatch_periodic_sync_for_scope(&scope_url, &tag);
         }
     }
@@ -942,6 +934,16 @@ impl ServiceWorkerRuntimeService {
             }
         };
 
+        self.fail_lifecycle_event(owner, kind, message);
+    }
+
+    /// Does nothing if the version is not in the phase of this event.
+    fn fail_lifecycle_event(
+        &self,
+        owner: &ServiceWorkerRunOwner,
+        kind: ServiceWorkerLifecycleEventKind,
+        message: &str,
+    ) {
         self.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
             event_id: ServiceWorkerEventId(
                 self.inner.next_event_id.fetch_add(1, Ordering::Relaxed),
@@ -1002,41 +1004,80 @@ impl ServiceWorkerRuntimeService {
     }
 }
 
-fn fail_open_sync_events_locked(
+/// Work that a stopped run leaves behind, detached from the runtime state.
+#[derive(Default)]
+struct OpenServiceWorkerEvents {
+    fetch_jobs: Vec<ServiceWorkerFetchJob>,
+    observe_network: bool,
+    sync_follow_ups: Vec<SyncFollowUp>,
+    periodic_sync_refires: Vec<(Url, String)>,
+}
+
+/// Call this under the same lock that stops the version. The next event can give
+/// it a new run, and then no completion for the old run is accepted any more.
+fn take_open_events_locked(
     state: &mut ServiceWorkerRuntimeState,
-    registration_id: ServiceWorkerRegistrationId,
-) -> (Vec<SyncFollowUp>, Vec<(Url, String)>) {
-    let open_syncs = state
+    owner: &ServiceWorkerRunOwner,
+    message: &str,
+) -> OpenServiceWorkerEvents {
+    let version_id = owner.version_id();
+    let Some(version) = state.versions.get_mut(&version_id) else {
+        return Default::default();
+    };
+    let registration_id = version.registration_id;
+    version.pending_start_events.clear();
+    version.in_flight_event_count = usize::from(version.pending_commit.is_some());
+    version.last_start_error = Some(message.to_owned());
+
+    let mut open_events = OpenServiceWorkerEvents {
+        fetch_jobs: state
+            .pending_fetch_jobs
+            .extract_if(|_, job| job.is_bound_to_owner(owner))
+            .map(|(_, job)| job)
+            .collect(),
+        observe_network: state.target_network_enabled(version_id),
+        ..Default::default()
+    };
+    let Some(scope_url) = state
+        .registrations
+        .get(&registration_id)
+        .filter(|registration| registration.active_version_id == Some(version_id))
+        .map(|registration| registration.scope_url.clone())
+    else {
+        return open_events;
+    };
+
+    let mut open_syncs = state
         .sync_registrations
         .iter()
         .filter(|((id, _), _)| *id == registration_id)
-        .filter_map(|(key, record)| Some((key.clone(), record.dispatch_state.active_event_id()?)))
+        .filter_map(|(key, record)| Some((record.dispatch_state.active_event_id()?, key.clone())))
         .collect::<Vec<_>>();
-    let sync_follow_ups = open_syncs
+    open_syncs.sort_unstable_by_key(|(event_id, _)| event_id.0);
+    open_events.sync_follow_ups = open_syncs
         .into_iter()
-        .filter_map(|(key, event_id)| fail_sync_dispatch_locked(state, &key, event_id))
+        .filter_map(|(event_id, key)| fail_sync_dispatch_locked(state, &key, event_id))
         .collect();
 
-    let scope_url = state
-        .registrations
-        .get(&registration_id)
-        .map(|registration| registration.scope_url.clone());
-    let periodic_sync_refires = state
-        .periodic_sync_registrations
-        .iter_mut()
-        .filter(|((id, _), _)| *id == registration_id)
-        .filter_map(|((_, tag), record)| {
-            let event_id = record.dispatch_state.active_event_id()?;
-            let has_refire = record.finish_active_dispatch(event_id)?;
-            if !has_refire {
-                return None;
-            }
+    for ((id, tag), record) in &mut state.periodic_sync_registrations {
+        if *id != registration_id {
+            continue;
+        }
+        let Some(event_id) = record.dispatch_state.active_event_id() else {
+            continue;
+        };
 
-            Some((scope_url.clone()?, tag.clone()))
-        })
-        .collect();
+        if let Some(version) = state.versions.get_mut(&version_id) {
+            version.last_start_error = Some(format!("periodicsync `{tag}` failed: {message}"));
+        }
+        if record.finish_active_dispatch(event_id) == Some(true) {
+            open_events
+                .periodic_sync_refires
+                .push((scope_url.clone(), tag.clone()));
+        }
+    }
 
-    (sync_follow_ups, periodic_sync_refires)
+    open_events
 }
 
 fn registration_error_for_update_check_failure(
