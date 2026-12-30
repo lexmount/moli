@@ -1861,3 +1861,35 @@ fn detached_nodes_inherit_their_interface_tag() {
     })()"#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn detached_doctypes_and_shadow_roots_use_their_own_interface_prototypes() {
+    let mut vm = new_storage_html_test_vm("https://detached-prototypes.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+        const doc = document.implementation.createHTMLDocument('');
+        const type = doc.implementation.createDocumentType('html', '', '');
+        for (const node of [type, type.cloneNode(), doc.doctype.cloneNode()]) {
+            if (Object.getPrototypeOf(node) !== DocumentType.prototype ||
+                node.remove !== DocumentType.prototype.remove ||
+                node.cloneNode !== Node.prototype.cloneNode ||
+                'append' in node || 'replaceChildren' in node) return 'doctype';
+        }
+        doc.doctype.remove();
+        if (doc.doctype !== null) return 'remove';
+        const host = doc.body.appendChild(doc.createElement('div'));
+        const root = host.attachShadow({mode: 'open'});
+        if (Object.getPrototypeOf(root) !== ShadowRoot.prototype ||
+            root.getRootNode !== Node.prototype.getRootNode ||
+            root.append !== DocumentFragment.prototype.append ||
+            'remove' in root || 'before' in root || 'replaceWith' in root) return 'shadow';
+        root.append('hello', doc.createElement('i'));
+        if (root.getRootNode() !== root || root.getRootNode({composed: true}) !== doc ||
+            root.lastChild.getRootNode() !== root || root.textContent !== 'hello') return 'root';
+        return 'ok';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
