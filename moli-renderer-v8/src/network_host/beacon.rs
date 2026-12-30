@@ -436,14 +436,17 @@ fn record_beacon_failure(
     info: PendingSubresourceFetchInfo,
     message: String,
 ) {
-    host.record_subresource_network(SubresourceNetworkRecord::failure(
-        info.frame_id,
-        info.document_url,
-        info.url,
-        info.method,
-        info.request_headers,
-        info.request_body,
-        info.resource_type,
-        message,
-    ));
+    host.record_subresource_network(
+        SubresourceNetworkRecord::failure(
+            info.frame_id,
+            info.document_url,
+            info.url,
+            info.method,
+            info.request_headers,
+            info.request_body,
+            info.resource_type,
+            message,
+        )
+        .with_request_body_bytes(info.request_body_bytes),
+    );
 }

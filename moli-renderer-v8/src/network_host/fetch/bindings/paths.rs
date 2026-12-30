@@ -61,16 +61,19 @@ pub(super) fn reject_offline_fetch(
     prepared: PreparedWindowFetchRequest,
 ) -> String {
     let message = "Network emulation offline".to_owned();
-    host.record_subresource_network(SubresourceNetworkRecord::failure(
-        prepared.frame_id,
-        prepared.document_url,
-        prepared.resolved_url,
-        prepared.method,
-        prepared.request_headers,
-        request_body_text(&prepared.body),
-        SubresourceResourceType::Fetch,
-        message.clone(),
-    ));
+    host.record_subresource_network(
+        SubresourceNetworkRecord::failure(
+            prepared.frame_id,
+            prepared.document_url,
+            prepared.resolved_url,
+            prepared.method,
+            prepared.request_headers,
+            request_body_text(&prepared.body),
+            SubresourceResourceType::Fetch,
+            message.clone(),
+        )
+        .with_request_body_bytes(prepared.body),
+    );
     message
 }
 
@@ -79,16 +82,19 @@ pub(super) fn reject_blocked_fetch(
     prepared: PreparedWindowFetchRequest,
 ) -> String {
     let message = BLOCKED_BY_CLIENT_ERROR_TEXT.to_owned();
-    host.record_subresource_network(SubresourceNetworkRecord::failure(
-        prepared.frame_id,
-        prepared.document_url,
-        prepared.resolved_url,
-        prepared.method,
-        prepared.request_headers,
-        request_body_text(&prepared.body),
-        SubresourceResourceType::Fetch,
-        message.clone(),
-    ));
+    host.record_subresource_network(
+        SubresourceNetworkRecord::failure(
+            prepared.frame_id,
+            prepared.document_url,
+            prepared.resolved_url,
+            prepared.method,
+            prepared.request_headers,
+            request_body_text(&prepared.body),
+            SubresourceResourceType::Fetch,
+            message.clone(),
+        )
+        .with_request_body_bytes(prepared.body),
+    );
     message
 }
 
@@ -97,16 +103,19 @@ pub(super) fn reject_policy_blocked_fetch(
     prepared: PreparedWindowFetchRequest,
     message: String,
 ) -> String {
-    host.record_subresource_network(SubresourceNetworkRecord::failure(
-        prepared.frame_id,
-        prepared.document_url,
-        prepared.resolved_url,
-        prepared.method,
-        prepared.request_headers,
-        request_body_text(&prepared.body),
-        SubresourceResourceType::Fetch,
-        message.clone(),
-    ));
+    host.record_subresource_network(
+        SubresourceNetworkRecord::failure(
+            prepared.frame_id,
+            prepared.document_url,
+            prepared.resolved_url,
+            prepared.method,
+            prepared.request_headers,
+            request_body_text(&prepared.body),
+            SubresourceResourceType::Fetch,
+            message.clone(),
+        )
+        .with_request_body_bytes(prepared.body),
+    );
     message
 }
 
@@ -122,16 +131,19 @@ pub(super) fn reject_bad_port_fetch(
         &prepared.resolved_url
     ));
     let message = format!("fetch: blocked bad port for `{}`", prepared.resolved_url);
-    host.record_subresource_network(SubresourceNetworkRecord::failure(
-        prepared.frame_id,
-        prepared.document_url,
-        prepared.resolved_url,
-        prepared.method,
-        prepared.request_headers,
-        request_body_text(&prepared.body),
-        SubresourceResourceType::Fetch,
-        message.clone(),
-    ));
+    host.record_subresource_network(
+        SubresourceNetworkRecord::failure(
+            prepared.frame_id,
+            prepared.document_url,
+            prepared.resolved_url,
+            prepared.method,
+            prepared.request_headers,
+            request_body_text(&prepared.body),
+            SubresourceResourceType::Fetch,
+            message.clone(),
+        )
+        .with_request_body_bytes(prepared.body),
+    );
     message
 }
 
@@ -154,16 +166,19 @@ pub(super) fn resolve_local_fetch(
         return Ok(None);
     };
     let response = result.inspect_err(|error| {
-        host.record_subresource_network(SubresourceNetworkRecord::failure(
-            prepared.frame_id.clone(),
-            prepared.document_url.clone(),
-            prepared.resolved_url.clone(),
-            prepared.method.clone(),
-            prepared.request_headers.clone(),
-            request_body_text(&prepared.body),
-            SubresourceResourceType::Fetch,
-            local_fetch_error_text(error),
-        ));
+        host.record_subresource_network(
+            SubresourceNetworkRecord::failure(
+                prepared.frame_id.clone(),
+                prepared.document_url.clone(),
+                prepared.resolved_url.clone(),
+                prepared.method.clone(),
+                prepared.request_headers.clone(),
+                request_body_text(&prepared.body),
+                SubresourceResourceType::Fetch,
+                local_fetch_error_text(error),
+            )
+            .with_request_body_bytes(prepared.body.clone()),
+        );
     })?;
     host.record_subresource_network(
         SubresourceNetworkRecord::success_with_body(
@@ -182,6 +197,7 @@ pub(super) fn resolve_local_fetch(
             crate::protocol_types::SubresourceResponseBody::from_fetch_response(&response),
             response.cookie_set_reports.clone(),
         )
+        .with_request_body_bytes(prepared.body.clone())
         .with_from_cache(response.from_cache)
         .with_network_metadata(response.network_metadata.clone()),
     );
