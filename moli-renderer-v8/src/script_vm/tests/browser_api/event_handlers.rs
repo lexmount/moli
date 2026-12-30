@@ -470,52 +470,6 @@ fn window_event_handler_accessors_keep_realm_local_identity_and_descriptors() {
     const keys = Object.getOwnPropertyNames(win);
     if (!(keys.indexOf("onabort") < keys.indexOf("onclick") &&
           keys.indexOf("onclick") < keys.indexOf("onwheel"))) return "handler order";
-  }
-  for (const name of ["onclick", "ondevicemotion", "ondeviceorientation",
-                      "ondeviceorientationabsolute", "onpointerrawupdate"]) {
-    const descriptor = win => Object.getOwnPropertyDescriptor(win, name);
-    const parentDesc = descriptor(window);
-    const childDesc = descriptor(child);
-    for (const win of [window, child]) {
-      const {get, set, enumerable, configurable} = descriptor(win);
-      if (!enumerable || !configurable || get.name !== "get " + name ||
-          set.name !== "set " + name || get.length !== 0 || set.length !== 1 ||
-          "prototype" in get || "prototype" in set) return name + ": descriptor";
-      if (get !== descriptor(win).get || set !== descriptor(win).set ||
-          Object.getPrototypeOf(get) !== win.Function.prototype ||
-          Object.getPrototypeOf(set) !== win.Function.prototype) return name + ": realm";
-    }
-    if (parentDesc.get === childDesc.get || parentDesc.set === childDesc.set)
-      return name + ": shared function";
-    const handler = () => {};
-    childDesc.set.call(child, handler);
-    if (childDesc.get.call(child) !== handler || window[name] !== null) return name + ": target";
-    try { parentDesc.get.call({}); return name + ": receiver"; }
-    catch (error) { if (!(error instanceof TypeError)) return name + ": exception"; }
-  }
-  return "ok";
-})()
-"#,
-        )
-        .unwrap();
-    assert_eq!(result, "ok");
-}
-
-#[test]
-fn window_event_handler_accessors_keep_realm_local_identity_and_descriptors() {
-    let mut vm = new_parsed_test_vm(
-        "https://window-handlers.test/",
-        "<body><iframe id=child></iframe></body>",
-    );
-    let result = vm
-        .eval(
-            r#"
-(() => {
-  const child = document.getElementById("child").contentWindow;
-  for (const win of [window, child]) {
-    const keys = Object.getOwnPropertyNames(win);
-    if (!(keys.indexOf("onabort") < keys.indexOf("onclick") &&
-          keys.indexOf("onclick") < keys.indexOf("onwheel"))) return "handler order";
     for (const [owner, name] of [
       [win.Document, "onvisibilitychange"],
       [win.HTMLElement, "oncontentvisibilityautostatechange"],
