@@ -4,6 +4,29 @@ mod compilation;
 mod popup;
 
 #[test]
+fn listener_names_preserve_latin1_and_unpaired_utf16_code_units() {
+    let mut vm = new_storage_test_vm("https://listener-names.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const target = new EventTarget();
+          const names = ['tick', 'caf\xe9', 'x\0y', '\ud800', '\udc00', '\ufffd', '字'];
+          const seen = [];
+          const handler = e => seen.push(names.indexOf(e.type));
+          for (const name of names) target.addEventListener(name, handler);
+          for (const name of names) target.dispatchEvent(new Event(name));
+          for (const i of [1, 3]) target.removeEventListener({toString: () => names[i]}, handler);
+          for (const name of names) target.dispatchEvent(new Event(name));
+          return seen.join();
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "0,1,2,3,4,5,6,0,2,4,5,6");
+}
+
+#[test]
 fn native_mouse_event_coordinate_accessors() {
     let mut vm = new_storage_test_vm("https://event-accessors.test/");
     let result = vm
