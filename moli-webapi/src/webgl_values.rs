@@ -24,31 +24,39 @@ impl CachedPrivateSlot for UnpackColorSpace {
 
 // Both backends expose these mixin attributes on each concrete interface.
 macro_rules! color_space_attributes {
-    ($declaration:ident, $interface:ident) => {
+    ($declaration:ident, $interface:ident, $store:literal) => {
         #[derive(WebApiFunctionTemplate)]
         #[webapi(interface = web_api_interfaces::$interface, enumerable, signature)]
         struct $declaration {
-            #[webapi(accessor_property, resolved_getter = color_space_getter::<DrawingBufferColorSpace>, resolved_setter = color_space_setter::<DrawingBufferColorSpace>)]
+            #[webapi(accessor_property, resolved_getter = color_space_getter::<DrawingBufferColorSpace, $store>, resolved_setter = color_space_setter::<DrawingBufferColorSpace, $store>)]
             drawing_buffer_color_space: (),
-            #[webapi(accessor_property, resolved_getter = color_space_getter::<UnpackColorSpace>, resolved_setter = color_space_setter::<UnpackColorSpace>)]
+            #[webapi(accessor_property, resolved_getter = color_space_getter::<UnpackColorSpace, $store>, resolved_setter = color_space_setter::<UnpackColorSpace, $store>)]
             unpack_color_space: (),
         }
     };
 }
 
-color_space_attributes!(WebGlColorSpaces, WebGLRenderingContext);
-color_space_attributes!(WebGl2ColorSpaces, WebGL2RenderingContext);
+// The compatibility backend models property state. Native WebGL currently
+// uploads and presents sRGB pixels only, so it cannot accept a P3 selection.
+color_space_attributes!(WebGlColorSpaces, WebGLRenderingContext, true);
+color_space_attributes!(WebGl2ColorSpaces, WebGL2RenderingContext, true);
+color_space_attributes!(SrgbWebGl, WebGLRenderingContext, false);
+color_space_attributes!(SrgbWebGl2, WebGL2RenderingContext, false);
 
-fn color_space_getter<'s, S: CachedPrivateSlot>(
+fn color_space_getter<'s, S: CachedPrivateSlot, const STORE: bool>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set(S::get(scope, instance.target()).unwrap_or_else(|| v8str(scope, "srgb").into()));
+    if STORE && let Some(value) = S::get(scope, instance.target()) {
+        rv.set(value);
+    } else {
+        rv.set(v8str(scope, "srgb").into());
+    }
 }
 
-fn color_space_setter<'s, S: CachedPrivateSlot>(
+fn color_space_setter<'s, S: CachedPrivateSlot, const STORE: bool>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -64,7 +72,7 @@ fn color_space_setter<'s, S: CachedPrivateSlot>(
     let mut buffer = [std::mem::MaybeUninit::uninit(); MAX_LENGTH];
     let name = value.to_rust_cow_lossy(scope, &mut buffer);
     match name.as_ref() {
-        "srgb" | "display-p3" => S::set(scope, instance.target(), value.into()),
+        "srgb" | "display-p3" if STORE => S::set(scope, instance.target(), value.into()),
         // Chromium recognizes these PredefinedColorSpace values but gates them
         // on linear color space and HDR support.
         "srgb-linear" | "display-p3-linear" | "rec2020" | "rec2100-hlg" | "rec2100-pq"
@@ -97,6 +105,19 @@ struct ActiveInfoAttributes {
     type_: (),
     #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, ACTIVE_NAME))]
     name: (),
+}
+
+pub fn install_srgb_template_bindings<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    template: v8::Local<'s, v8::FunctionTemplate>,
+    name: &str,
+) {
+    let prototype = template.prototype_template(scope);
+    match name {
+        "WebGLRenderingContext" => SrgbWebGl::initialize_prototype_template(scope, prototype),
+        "WebGL2RenderingContext" => SrgbWebGl2::initialize_prototype_template(scope, prototype),
+        _ => install_value_template_bindings(scope, template, name),
+    }
 }
 
 pub fn install_value_template_bindings<'s>(

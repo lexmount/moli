@@ -23,9 +23,12 @@
                 rejects(() => color.set.call(other, argument), "borrowed " + name);
                 rejects(() => color.get.call(other), "borrowed " + name);
                 if (own[name] !== "srgb") throw Error("default " + name);
-                own[name] = "display-p3";
+                let reads = 0;
+                own[name] = { toString() { ++reads; return "display-p3"; } };
+                if (reads !== 1 || own[name] !== "srgb") throw Error("unsupported " + name);
+                rejects(() => { own[name] = Symbol(); }, "invalid " + name);
                 own[name] = "unknown";
-                if (color.get.call(own, argument) !== "display-p3" || other[name] !== "srgb")
+                if (color.get.call(own, argument) !== "srgb" || other[name] !== "srgb")
                     throw Error("state " + name);
                 own[name] = "srgb";
             }
@@ -35,7 +38,7 @@
             const color = Object.getOwnPropertyDescriptor(proto, "unpackColorSpace");
             color.set.call(own, "display-p3");
             if (proto.isContextLost.call(own) || width.call(own) !== expectedWidth ||
-                color.get.call(own) !== "display-p3")
+                color.get.call(own) !== "srgb")
                 throw Error("detached WebGL prototype");
             color.set.call(own, "srgb");
             Object.setPrototypeOf(own, proto);
