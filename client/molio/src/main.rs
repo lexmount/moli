@@ -1,10 +1,12 @@
 mod address;
 mod address_target;
 mod browser;
+mod chrome;
 mod cli;
 mod devtools;
 mod download_page;
 mod downloads;
+mod edit_command;
 mod favicon;
 mod host;
 mod icons;

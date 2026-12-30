@@ -23,6 +23,7 @@ pub struct SavedTab {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Session {
+    pub ua_mode: UaMode,
     pub selected: usize,
     pub tabs: Vec<SavedTab>,
     pub history: Vec<Visit>,
@@ -52,6 +53,7 @@ impl Session {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TabState {
+    pub favicon: Option<(u32, u32, Vec<u8>)>,
     pub id: u64,
     pub url: String,
     pub title: String,
@@ -68,6 +70,7 @@ impl TabState {
     pub fn new(id: u64, zoom: f64) -> Self {
         Self {
             id,
+            favicon: None,
             url: HOME.to_owned(),
             title: String::new(),
             pending_url: None,
@@ -119,6 +122,9 @@ pub struct Prompt {
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserState {
+    pub ua_mode: UaMode,
+    pub desktop: bool,
+    pub user_agent: String,
     pub revision: u64,
     pub ready: bool,
     pub error: Option<String>,
@@ -184,6 +190,13 @@ pub struct PickedFile {
     rename_all_fields = "camelCase"
 )]
 pub enum Command {
+    SetUa {
+        mode: UaMode,
+    },
+    MoveTab {
+        id: u64,
+        target: u64,
+    },
     NewTab {
         url: Option<String>,
     },
@@ -298,12 +311,26 @@ pub fn address_target(input: &str) -> Option<String> {
             return Some(url.to_string());
         }
     }
-    let mut search = Url::parse("https://www.baidu.com/s").expect("search URL");
-    search.query_pairs_mut().append_pair("wd", input);
+    let mut search = Url::parse("https://duckduckgo.com/").expect("search URL");
+    search.query_pairs_mut().append_pair("q", input);
     Some(search.to_string())
 }
 
 pub fn web_url(url: &str) -> bool {
     Url::parse(url)
         .is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https") && parsed.has_host())
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UaMode {
+    #[default]
+    Auto,
+    Desktop,
+    Mobile,
+}
+impl UaMode {
+    pub fn mobile(self, desktop: bool) -> bool {
+        self == Self::Mobile || (self == Self::Auto && !desktop)
+    }
 }

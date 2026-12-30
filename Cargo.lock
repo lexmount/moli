@@ -6668,9 +6668,15 @@ name = "molio-ohos"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "image",
  "libloading",
+ "moli-browser-profile",
  "moli-core",
  "moli-fetch",
+ "moli-image",
+ "moli-layout",
+ "moli-paint",
+ "moli-svg-dom",
  "moli-web-mime",
  "parking_lot 0.13.0",
  "serde",

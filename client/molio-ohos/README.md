@@ -26,3 +26,29 @@ the repository root into the host app's native library. The host can send
 commands defined in [`src/model.rs`](src/model.rs) and poll state and frames
 with the most recent revision or generation it has seen. Pass an app-private
 writable directory for cookies, storage, sessions and downloaded files.
+
+See the [GPUI-CE build instructions](gpui/README.md) for the optional XComponent host.
+
+## Device build and browser identity
+
+Run `bash client/molio-ohos/app/build-device.sh` on the configured Mac. The script uses
+a temporary copy of the signed DevEco project at `~/DevEcoStudioProjects/MyApplication2`
+(override with `MOLIO_TEMPLATE`). It expects the default entry module layout, installed
+OHPM dependencies, and a debug profile for `com.lexmount.molio.ohos`. It packages the
+native libraries with Hvigor and substitutes the compiled ArkUI modules before packaging.
+The template itself remains unchanged. Running the unmodified template in DevEco
+would install the sample UI with the same bundle ID.
+
+The output is `~/Library/OpenHarmony/7.0/moli/browser/Molio-lexmount-debug.hap`.
+To install and launch as well, set `HDC_TARGET` to the authorized USB device ID.
+The script verifies the signature and compares the packaged bytecode to the compiled input.
+
+The menu under **Settings → User agent** offers Automatic, Desktop and Mobile.
+Automatic reads `OH_GetDeviceType` before opening a tab. PC and 2-in-1 devices
+use the desktop browser profile. Phones and tablets use the Android mobile profile.
+Changing the effective identity recreates the browser and restores URLs, tab order,
+selection and zoom. Unsaved page state and back/forward stacks are lost. The choice
+is stored in the existing session file. Existing sessions without a choice use Automatic.
+The toolbar, tab strip and new-tab layout follow the desktop client in both modes.
+
+Run `node --test client/molio-ohos/app/desktop.test.mjs` for host-side interaction checks.
