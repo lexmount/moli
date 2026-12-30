@@ -1253,6 +1253,10 @@ where
     let original_body = world.viewport_scroll_policy.defining_body();
     let mut had_floats = false;
     let mut split_inline_sources = HashSet::new();
+    if moli_trace::cpu_profile_enabled() {
+        tracing::info!(target: "moli_cpu_profile", stage = "layout_retained_scan",
+            boxes_visited = world.len());
+    }
     for layout_box in world.boxes.values() {
         world.changed_paint_order |= !layout_box.has_stable_inline_order();
         had_floats = had_floats || layout_box.style.is_floated();
