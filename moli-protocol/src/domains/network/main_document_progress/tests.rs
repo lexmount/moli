@@ -1039,13 +1039,16 @@ fn completed_multipart_redirect_keeps_protocol_text_separate_from_upload_bytes()
             .collect::<Vec<_>>();
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[0]["params"]["request"]["postData"], json!(text));
-        assert!(
-            requests[0]["params"]["request"]
-                .get("postDataEntries")
-                .is_none(),
-            "entries must not show the file contents that postData omits"
+        assert_eq!(
+            requests[0]["params"]["request"]["postDataEntries"],
+            json!([{ "bytes": moli_base64::encode(&upload) }])
         );
         for event in &requests[1..] {
+            assert_eq!(
+                event["params"]["request"]["postDataEntries"],
+                json!([{ "bytes": moli_base64::encode(&expected_bytes) }]),
+                "{status}"
+            );
             assert_eq!(
                 event["params"]["request"]["postData"],
                 json!(expected_text),

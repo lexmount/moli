@@ -34,7 +34,7 @@ async fn websocket_network_and_fetch_events_of_a_large_upload_fit_in_the_writer(
         json!({ "expression": expression }),
     )
     .await;
-    // Nothing is read meanwhile, so that both events wait in the writer.
+    // Nothing is read meanwhile, so that both events can pile up in the writer.
     sleep(Duration::from_secs(1)).await;
 
     let mut announced = None;
