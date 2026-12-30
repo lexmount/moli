@@ -477,6 +477,17 @@ where
         self.embedded_svg_css_layout(source).is_some()
     }
 
+    pub(super) fn may_have_object_geometry(&self, source: N) -> bool {
+        // SvgLayoutResult::project emits only non-root elements. They are
+        // already indexed for SVG DOM queries. Standalone trees can also
+        // supply object geometry directly, without published SVG layouts.
+        !self.object_geometry.is_empty()
+            && self
+                .published_svg_layouts
+                .as_ref()
+                .is_none_or(|svg| svg.owners.contains_key(&source))
+    }
+
     pub(super) fn embedded_svg_css_layout(
         &self,
         source: N,

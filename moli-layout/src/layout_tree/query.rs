@@ -330,7 +330,7 @@ where
         };
         if local_sources().take(4).count() == 4 {
             outputs.extend(local_sources().map(|source| (source, None)));
-            self.source_outputs(&mut outputs);
+            self.geometry_outputs(&mut outputs);
         }
         let answers = batch
             .queries
