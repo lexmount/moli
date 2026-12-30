@@ -1623,7 +1623,7 @@ fn perform_option_click_default_action(
             let _ = dispatch_public_event(scope, runtime_ptr, select_handle, event);
         }
     }
-    if base_picker {
+    if base_picker && !is_multiple {
         PageScriptHost::close_base_select_picker(scope, runtime_ptr, select_handle);
     }
     true

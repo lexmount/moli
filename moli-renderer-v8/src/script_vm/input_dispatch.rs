@@ -773,7 +773,9 @@ fn select_keydown(
             return false;
         }
         if is_space_key(key) || key == "enter" {
-            if open == Some(select) {
+            // Multiple pickers toggle one option at a time, like listboxes.
+            // Only a single-choice picker commits and closes on activation.
+            if open == Some(select) && !host.has_attribute(select, "multiple") {
                 // The input and change events run while the popup is still open.
                 pick_select_option_from_keyboard(scope, runtime_ptr, select, handle);
                 PageScriptHost::close_base_select_picker(scope, runtime_ptr, select);

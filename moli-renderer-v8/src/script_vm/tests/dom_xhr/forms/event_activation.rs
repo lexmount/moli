@@ -1315,6 +1315,65 @@ fn base_select_picker_navigates_without_committing_and_restores_focus() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn base_select_multiple_picker_toggles_options_without_closing() {
+    let mut vm = new_rendered_test_vm(
+        "https://select-picker.test/",
+        r#"<!doctype html><style>select, select::picker(select) { appearance: base-select }</style>
+        <select id="menu" multiple size="1" required>
+          <option id="a">A</option><option disabled>skip</option><option id="b">B</option>
+        </select>"#,
+    );
+    vm.eval(
+        r#"
+        const menu = document.querySelector("select");
+        const choices = () => Array.from(menu.selectedOptions, o => o.value).join("");
+        const events = [];
+        for (const type of ["input", "change"]) {
+            menu.addEventListener(type, () => events.push(type + ":" + choices()));
+        }
+        menu.focus();
+    "#,
+    )
+    .unwrap();
+    for (key, target, selected) in [
+        (" ", "a", ""),
+        (" ", "a", "A"),
+        ("ArrowRight", "a", "A"),
+        ("ArrowDown", "b", "A"),
+        ("ArrowLeft", "b", "A"),
+        (" ", "b", "AB"),
+        (" ", "b", "A"),
+        ("ArrowUp", "a", "A"),
+        ("Enter", "a", ""),
+        ("Escape", "menu", ""),
+    ] {
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("document.activeElement.id").unwrap(),
+            target,
+            "{key}"
+        );
+        assert_eq!(vm.eval("choices()").unwrap(), selected, "{key}");
+        assert_eq!(
+            vm.eval("menu.matches(':open')").unwrap(),
+            (key != "Escape").to_string(),
+            "{key}"
+        );
+        assert_eq!(
+            vm.eval("menu.validity.valueMissing").unwrap(),
+            selected.is_empty().to_string(),
+            "{key}"
+        );
+    }
+    assert_eq!(
+        vm.eval("events.join(',')").unwrap(),
+        "input:A,change:A,input:AB,change:AB,input:A,change:A,input:,change:"
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn base_select_picker_closes_only_for_unrelated_auto_popovers() {
     let mut vm = new_rendered_test_vm(
         "https://select-picker.test/",
