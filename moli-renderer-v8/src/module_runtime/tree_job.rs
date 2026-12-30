@@ -1,10 +1,14 @@
 use moli_module_script_tree as module_tree;
+use std::collections::HashMap;
 
 use super::{ModuleEntryId, ModuleImportPhase, ModuleLoadError, ModuleLoadStage, ModuleMapKey};
 
 pub(super) struct NativeModuleTreeJob {
     tree: module_tree::ModuleScriptTreeJob,
     pending_joined_clients: Vec<module_tree::SingleModuleClientToken>,
+    // A new request can replace the module map entry before a joined
+    // client's queued notification reaches this tree.
+    joined_entries: HashMap<module_tree::SingleModuleClientToken, ModuleEntryId>,
 }
 
 pub(super) enum NativeModuleTreeJobAdvance {
@@ -102,6 +106,7 @@ impl NativeModuleTreeJob {
         Self {
             tree,
             pending_joined_clients: Vec::new(),
+            joined_entries: HashMap::new(),
         }
     }
 
@@ -137,13 +142,23 @@ impl NativeModuleTreeJob {
         self.pending_joined_clients.len()
     }
 
+    pub(super) fn take_joined_entry(
+        &mut self,
+        client: module_tree::SingleModuleClientToken,
+    ) -> Option<ModuleEntryId> {
+        self.joined_entries.remove(&client)
+    }
+
     pub(super) fn absorb_joined_fetches(
         &mut self,
         joined_fetches: Vec<module_tree::ModuleFetchRequest>,
-        mut validate_key: impl FnMut(&module_tree::ModuleMapKey) -> Result<(), ModuleLoadError>,
+        mut joined_entry: impl FnMut(
+            &module_tree::ModuleMapKey,
+        ) -> Result<ModuleEntryId, ModuleLoadError>,
     ) -> Result<(), ModuleLoadError> {
         for request in joined_fetches {
-            validate_key(&request.key)?;
+            let entry = joined_entry(&request.key)?;
+            self.joined_entries.insert(request.client, entry);
             self.pending_joined_clients.push(request.client);
         }
         Ok(())
@@ -152,7 +167,7 @@ impl NativeModuleTreeJob {
     pub(super) fn advance_from_drive(
         &mut self,
         drive: module_tree::ModuleScriptTreeDrive,
-        validate_key: impl FnMut(&module_tree::ModuleMapKey) -> Result<(), ModuleLoadError>,
+        joined_entry: impl FnMut(&module_tree::ModuleMapKey) -> Result<ModuleEntryId, ModuleLoadError>,
         mut convert_fetch: impl FnMut(
             module_tree::ModuleFetchRequest,
         ) -> Result<NativeModuleTreeFetchRequest, ModuleLoadError>,
@@ -160,7 +175,7 @@ impl NativeModuleTreeJob {
         match drive {
             module_tree::ModuleScriptTreeDrive::NeedFetches(fetches) => {
                 let (fetches, joined_fetches) = fetches.into_parts();
-                self.absorb_joined_fetches(joined_fetches, validate_key)?;
+                self.absorb_joined_fetches(joined_fetches, joined_entry)?;
                 if fetches.is_empty() {
                     return Err(ModuleLoadError::new(
                         ModuleLoadStage::Fetch,
@@ -178,7 +193,7 @@ impl NativeModuleTreeJob {
                     wait.has_clients(),
                     "waiting module tree poll should include at least one pending client"
                 );
-                self.absorb_joined_fetches(wait.joined_fetches, validate_key)?;
+                self.absorb_joined_fetches(wait.joined_fetches, joined_entry)?;
                 Ok(NativeModuleTreeJobAdvance::WaitingForFetches {
                     client_count: wait.client_count,
                 })
@@ -194,7 +209,7 @@ impl NativeModuleTreeJob {
             }
             module_tree::ModuleScriptTreeDrive::Pending(idle) => {
                 if !idle.joined_fetches.is_empty() {
-                    self.absorb_joined_fetches(idle.joined_fetches, validate_key)?;
+                    self.absorb_joined_fetches(idle.joined_fetches, joined_entry)?;
                     return Ok(NativeModuleTreeJobAdvance::WaitingForFetches { client_count: 0 });
                 }
                 Ok(NativeModuleTreeJobAdvance::PendingWithoutWork)

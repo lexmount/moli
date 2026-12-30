@@ -856,8 +856,11 @@ async fn modulepreload_csp_redirects_block_before_dispatch_and_report_intermedia
             const link = document.querySelector('link[as="' + as + '"]');
             imports.push(await import(link.href, {with:{type}}).then(() => 'loaded', e => e.name));
           }
-          if (moduleViolations.length < 3) await new Promise(resolve => {
-            const observe = () => { if (moduleViolations.length >= 3) {
+          // Each failed preload is fetched again by import(). Successful
+          // preloads satisfy the imports without a second request.
+          const expected = preloads.text === 'error' ? 6 : 3;
+          if (moduleViolations.length < expected) await new Promise(resolve => {
+            const observe = () => { if (moduleViolations.length >= expected) {
               document.removeEventListener('module-violation-observed', observe); resolve();
             } };
             document.addEventListener('module-violation-observed', observe);
@@ -891,7 +894,7 @@ async fn modulepreload_csp_redirects_block_before_dispatch_and_report_intermedia
         );
         assert_eq!(
             result["events"].as_array().unwrap().len(),
-            3,
+            if report_only { 3 } else { 6 },
             "{case}: {result}"
         );
         let requests = servers.requests.lock();
@@ -902,7 +905,7 @@ async fn modulepreload_csp_redirects_block_before_dispatch_and_report_intermedia
                     .iter()
                     .filter(|r| r.path.starts_with(&prefix))
                     .count(),
-                if report_only { 3 } else { 1 },
+                if report_only { 3 } else { 2 },
                 "{case}: {requests:?}"
             );
         }

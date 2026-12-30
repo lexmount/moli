@@ -202,10 +202,28 @@ fn native_document_modulator_start_or_join_module_fetch_does_not_reset_existing_
         failed_key.clone(),
         ModuleLoadError::new(ModuleLoadStage::Fetch, "network error"),
     );
+    let ModuleMapFetchDisposition::StartedFetch(retry) =
+        store.start_or_join_module_fetch(failed_key.clone())
+    else {
+        panic!("the next fetch should retry a network failure");
+    };
+    assert_ne!(retry, failed_entry);
+    assert_eq!(
+        store.module_entry_state(failed_entry),
+        ModuleMapEntryState::Failed
+    );
+    assert_eq!(
+        store.start_or_join_module_fetch(failed_key.clone()),
+        ModuleMapFetchDisposition::JoinedFetching(retry)
+    );
+    store.mark_failed(
+        failed_key.clone(),
+        ModuleLoadError::new(ModuleLoadStage::Compile, "syntax error"),
+    );
     assert_eq!(
         store.start_or_join_module_fetch(failed_key),
-        ModuleMapFetchDisposition::AlreadyFailed(failed_entry),
-        "sticky failures should be reported to later clients without refetching"
+        ModuleMapFetchDisposition::AlreadyFailed(retry),
+        "a module that failed to compile still has a reusable error"
     );
 }
 

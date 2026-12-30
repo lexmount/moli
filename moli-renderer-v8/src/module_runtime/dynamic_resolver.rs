@@ -31,6 +31,7 @@ pub(crate) struct PendingDynamicModuleImport {
     specifier: String,
     base_url: Url,
     resolved_url: Option<Url>,
+    pub(super) failed_root_fetch: Option<ModuleEntryId>,
     attributes: ModuleAttributesKey,
     phase: ModuleImportPhase,
     fetch_metadata: ScriptFetchMetadata,
@@ -193,6 +194,7 @@ impl PendingDynamicModuleImport {
             specifier: specifier.into(),
             base_url,
             resolved_url: None,
+            failed_root_fetch: None,
             attributes,
             phase,
             fetch_metadata: ScriptFetchMetadata::default(),
@@ -772,6 +774,12 @@ impl DynamicModuleResolver {
     pub(crate) fn queue_import(&mut self, request: PendingDynamicModuleImport) {
         self.pending_imports
             .push_back(NativeModuleGraphJob::dynamic_import(request));
+    }
+
+    pub(super) fn note_failed_root_fetch(&mut self, key: &ModuleMapKey, entry: ModuleEntryId) {
+        for job in &mut self.pending_imports {
+            job.note_failed_root_fetch(key, entry);
+        }
     }
 
     pub(crate) fn take_next_import(&mut self) -> Option<NativeModuleGraphJob> {

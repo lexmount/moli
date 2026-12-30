@@ -491,10 +491,33 @@ impl DocumentRuntime {
         ModuleLoadError,
     > {
         let key = request.module_key().clone();
-        match self.start_or_join_native_module_fetch(key.clone()) {
-            ModuleMapFetchDisposition::StartedFetch(_) => {
+        // The scanner, parser and connected-link callback may all discover
+        // one link. Its first callback must observe its own preload failure,
+        // even if the network finished before the link client was installed.
+        let existing = self.native_module_entry_id(&key);
+        let preload = self.parser_discovered_modulepreloads.get_mut(&key);
+        let same_preload = if link_client.is_some() {
+            preload
+                .and_then(Option::take)
+                .is_some_and(|id| Some(id) == existing)
+        } else {
+            preload.is_some()
+        };
+        let disposition = if same_preload
+            && let Some(id) = existing
+            && self.native_module_entry_state(id)
+                == crate::module_runtime::ModuleMapEntryState::Failed
+        {
+            ModuleMapFetchDisposition::AlreadyFailed(id)
+        } else {
+            self.start_or_join_native_module_fetch(key.clone())
+        };
+        match disposition {
+            ModuleMapFetchDisposition::StartedFetch(id) => {
                 if let Some(client) = link_client {
                     self.suspend_native_modulepreload_link_clients(key, vec![client]);
+                } else {
+                    self.parser_discovered_modulepreloads.insert(key, Some(id));
                 }
                 Ok((
                     NativeModulepreloadFetchStart::Started(Box::new(request)),

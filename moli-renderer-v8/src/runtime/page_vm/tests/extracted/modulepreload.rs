@@ -1075,7 +1075,7 @@ export const root = 1;
     .await;
 }
 #[tokio::test(flavor = "current_thread")]
-async fn parser_module_script_observes_prior_modulepreload_failure() {
+async fn parser_module_script_retries_after_a_failed_modulepreload() {
     run_page_vm_async_test(async move {
         let loader =
             crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
@@ -1123,29 +1123,34 @@ async fn parser_module_script_observes_prior_modulepreload_failure() {
         page_vm
             .execute_post_parse_page_owned_task_on_named_owner_lane(&loader, parser_module_work)
             .await
-            .expect("module defer page task should watch failed tree");
-        assert!(
-            !page_vm.has_pending_parser_owned_module_script(),
-            "the parser-deferred owner turn should consume the already-terminal failure"
-        );
-        assert!(
-            !page_vm.has_ready_parser_owned_document_script_action(),
-            "sticky failure must not materialize broad ready work"
-        );
+            .expect("module defer page task should watch a new fetch");
+        assert!(page_vm.has_pending_parser_owned_module_fetch());
+        assert!(!page_vm.has_ready_parser_owned_document_script_action());
 
-        let root_failure = page_vm
-            .report
-            .runs
-            .iter()
-            .find(|run| run.url() == &module_url)
-            .and_then(|run| match run.outcome() {
-                ScriptRunOutcome::Failed(message) => Some(message),
-                _ => None,
-            })
-            .expect("parser module script should fail from sticky modulepreload failure");
+        enqueue_parser_owned_module_script_fetch_completion_for_test(
+            &mut page_vm,
+            1,
+            &module_url,
+            "globalThis.retriedModule = true;",
+        );
         assert!(
-            root_failure.contains("modulepreload integrity failed"),
-            "module script should report sticky modulepreload failure: {root_failure}"
+            run_next_main_module_fetch_terminal_for_test(&mut page_vm)
+                .expect("retried module fetch should complete")
+                .is_some()
+        );
+        run_ready_parser_deferred_body_for_test(
+            &mut page_vm,
+            &loader,
+            "parser retry after failed preload",
+        )
+        .await;
+        assert!(!page_vm.has_pending_parser_owned_module_script());
+        assert_eq!(
+            page_vm
+                .vm_mut()
+                .eval("String(globalThis.retriedModule)")
+                .unwrap(),
+            "true"
         );
     })
     .await;
