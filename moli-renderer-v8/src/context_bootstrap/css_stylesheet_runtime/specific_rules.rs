@@ -701,25 +701,25 @@ pub(crate) fn css_import_rule_href_getter_callback<'s>(
     rv.set(v8_dynamic_string_value(scope, &href));
 }
 
+pub(super) fn css_import_rule_media_list<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    rule: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::Object> {
+    if let Some(list) = get_private_object(scope, rule, CSS_IMPORT_RULE_MEDIA_LIST_SLOT) {
+        return list;
+    }
+    let list = build_media_list_object(scope, rule);
+    set_private_value(scope, rule, CSS_IMPORT_RULE_MEDIA_LIST_SLOT, list.into());
+    list
+}
+
 pub(crate) fn css_import_rule_media_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: moli_webapi_declare::WebApiInstance<'s>,
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(list) = get_private_value(scope, instance.target(), CSS_IMPORT_RULE_MEDIA_LIST_SLOT)
-    {
-        rv.set(list);
-        return;
-    }
-    let list = build_media_list_object(scope, instance.target());
-    set_private_value(
-        scope,
-        instance.target(),
-        CSS_IMPORT_RULE_MEDIA_LIST_SLOT,
-        list.into(),
-    );
-    rv.set(list.into());
+    rv.set(css_import_rule_media_list(scope, instance.target()).into());
 }
 
 pub(crate) fn css_import_rule_media_setter_callback<'s>(

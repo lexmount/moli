@@ -1985,6 +1985,7 @@ fn css_import_rule_media_mutation_retains_loaded_child_stylesheet() {
   const media = rule.media;
   const child = rule.styleSheet;
   const childRule = child.cssRules[0];
+  if (child.media !== media || media.mediaText !== 'screen') return 'initial import media';
   media.mediaText = 'print';
   const attached = [
     style.sheet.cssRules[0] === rule,
@@ -1996,7 +1997,8 @@ fn css_import_rule_media_mutation_retains_loaded_child_stylesheet() {
     childRule.cssText,
   ];
   style.sheet.deleteRule(0);
-  media.mediaText = 'speech';
+  if (child.media !== media) return 'detached media identity';
+  child.media.mediaText = 'speech';
   return [...attached,
     rule.parentStyleSheet === null,
     rule.styleSheet === child,
@@ -2012,11 +2014,11 @@ fn css_import_rule_media_mutation_retains_loaded_child_stylesheet() {
 
     assert_eq!(
         result,
-        "true|true|true|true|print||.child { color: green; }|true|true|true|true|speech|true"
+        "true|true|true|true|print|print|.child { color: green; }|true|true|true|true|speech|true"
     );
 }
 #[test]
-fn imported_stylesheet_runtime_state_is_independent_from_import_cascade_state() {
+fn imported_stylesheet_shares_media_but_keeps_its_own_disabled_flag() {
     let mut vm = new_storage_test_vm("https://css-import-runtime-state.test/");
 
     let result = vm
@@ -2036,34 +2038,27 @@ fn imported_stylesheet_runtime_state_is_independent_from_import_cascade_state() 
 
   const importRule = style.sheet.cssRules[0];
   const child = importRule.styleSheet;
+  const media = child.media;
+  if (media !== importRule.media || media.mediaText !== 'screen') return 'sheet-first media';
   const initialColor = getComputedStyle(probe).color;
 
-  child.media.mediaText = 'print';
   child.disabled = true;
-  const childStateIsIndependent =
-    child.media.mediaText === 'print' &&
-    child.disabled === true &&
-    getComputedStyle(probe).color === initialColor;
+  if (!child.disabled || getComputedStyle(probe).color !== initialColor) return 'disabled';
 
-  importRule.media.mediaText = 'print';
-  const importMediaControlsCascade = getComputedStyle(probe).color !== initialColor;
+  child.media = 'print';
+  if (importRule.media.mediaText !== 'print' || getComputedStyle(probe).color === initialColor)
+    return 'sheet media did not update the rule';
 
-  importRule.media.mediaText = 'screen';
-  const childDisabledDoesNotControlCascade =
-    child.disabled === true && getComputedStyle(probe).color === initialColor;
-
-  return [
-    childStateIsIndependent,
-    importMediaControlsCascade,
-    childDisabledDoesNotControlCascade,
-    importRule.styleSheet === child,
-  ].join('|');
+  importRule.media = 'screen';
+  if (child.media !== media || media.mediaText !== 'screen' || getComputedStyle(probe).color !== initialColor)
+    return 'rule media did not update the sheet';
+  return importRule.styleSheet === child && child.disabled ? 'ok' : 'child state lost';
 })()
 "#,
         )
-        .expect("imported stylesheet runtime state should remain CSSOM-local");
+        .expect("imported stylesheet media should reflect the import rule");
 
-    assert_eq!(result, "true|true|true|true");
+    assert_eq!(result, "ok");
 }
 #[test]
 fn css_stylesheet_and_import_rule_expose_media_lists() {
