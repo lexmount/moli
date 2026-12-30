@@ -404,26 +404,10 @@ impl NativeModuleGraphFetchRequest {
         })
     }
 
-    pub(crate) fn fetch_source_callback_with_load<F>(
-        &self,
-        loader: &ResourceRequestClient,
-        load: crate::network::loads::ResourceLoadLease,
-        request_origin: moli_url::WebOrigin,
-        callback: F,
-    ) -> anyhow::Result<()>
-    where
-        F: FnOnce(
-                std::result::Result<ModuleGraphFetchedSource, String>,
-                Option<SharedNavigationResponseResult>,
-            ) + Send
-            + 'static,
-    {
-        self.fetch_source_callback_inner(loader, load, request_origin, callback)
-    }
-
     pub(crate) fn fetch_source_for_document<F>(
         &self,
         loader: &crate::network::context::DocumentResourceLoader,
+        service_worker: Option<crate::network::ResourceServiceWorkerContext>,
         callback: F,
     ) -> anyhow::Result<()>
     where
@@ -445,15 +429,17 @@ impl NativeModuleGraphFetchRequest {
             &request_client,
             load,
             loader.fetch_context().request_origin(),
+            service_worker,
             callback,
         )
     }
 
-    fn fetch_source_callback_inner<F>(
+    fn fetch_source_callback_with_load<F>(
         &self,
         loader: &ResourceRequestClient,
         load: crate::network::loads::ResourceLoadLease,
         request_origin: moli_url::WebOrigin,
+        service_worker: Option<crate::network::ResourceServiceWorkerContext>,
         callback: F,
     ) -> anyhow::Result<()>
     where
@@ -471,9 +457,9 @@ impl NativeModuleGraphFetchRequest {
         let credentials_mode = request.credentials_mode;
         let csp_context = self.csp_context.clone();
         let web_security_disabled = loader.web_security_disabled();
-        let completion = move |response: anyhow::Result<moli_fetch::Response>| {
+        let completion = move |outcome: crate::network::ResourceLoadOutcome| {
             let mut network_result: Option<SharedNavigationResponseResult> = None;
-            let result = response
+            let result = outcome.response
                 .map_err(|error| {
                     ModuleLoadError::new(
                         ModuleLoadStage::Fetch,
@@ -529,17 +515,25 @@ impl NativeModuleGraphFetchRequest {
                             &response.headers,
                         );
                     let (head, body_bytes) = response.into_byte_parts();
-                    crate::network_host::validate_cors_response_chain(
-                        &request_origin,
-                        &head,
-                        credentials_mode,
-                        web_security_disabled,
-                    ).map_err(|error| ModuleLoadError::new(ModuleLoadStage::Fetch, error).message().to_owned())?;
-                    let response_is_eligible = crate::network_host::network_response_filter(
-                        &request_origin,
-                        &head,
-                        request_mode,
-                    web_security_disabled,).is_none();
+                    let response_is_eligible = match outcome.source {
+                        crate::network::ResourceResponseSource::Network => {
+                            crate::network_host::validate_cors_response_chain(
+                                &request_origin,
+                                &head,
+                                credentials_mode,
+                                web_security_disabled,
+                            ).map_err(|error| error.to_string())?;
+                            crate::network_host::network_response_filter(
+                                &request_origin,
+                                &head,
+                                request_mode,
+                                web_security_disabled,
+                            ).is_none()
+                        }
+                        crate::network::ResourceResponseSource::ServiceWorker(filter) => {
+                            filter.is_none_or(|filter| filter.is_readable())
+                        }
+                    };
                     if !crate::subresource_integrity::response_matches_subresource_integrity_metadata(
                         &body_bytes,
                         integrity.as_deref(),
@@ -582,6 +576,7 @@ impl NativeModuleGraphFetchRequest {
             crate::types::SubresourceResourceType::Script,
             self.request_initiator_type,
             load,
+            service_worker,
             completion,
         )
     }
@@ -2376,6 +2371,11 @@ fn module_script_inline_tree_job_for_owner(
     source_is_external: bool,
     completion_owner: ModuleScriptCompletionOwner,
 ) -> std::result::Result<NativeModuleGraphJob, ModuleLoadError> {
+    let trace_label = match completion_owner {
+        ModuleScriptCompletionOwner::Parser => "parser_owned_inline",
+        ModuleScriptCompletionOwner::Runtime => "runtime_module_script_inline",
+    };
+    trace_module_graph_job_created(trace_label, &root);
     let key = module_key_for_root(&root)?;
     // This adapter also accepts externally sourced roots whose bytes are already
     // loaded. Only those roots have a fetch URL to check. Actual inline roots
@@ -2397,30 +2397,7 @@ fn module_script_inline_tree_job_for_owner(
             return Err(error);
         }
     }
-    let existing = vm.document_runtime.native_module_entry_id(&key);
-    if source_is_external
-        && completion_owner == ModuleScriptCompletionOwner::Runtime
-        && let Some(entry) = existing
-        && vm.document_runtime.native_module_entry_state(entry) == ModuleMapEntryState::Fetching
-    {
-        // The script element can receive its bytes before the modulepreload
-        // completion runs. Join the pending fetch through the external tree.
-        // Compiling here would let that completion clear the record before evaluation.
-        return Ok(NativeModuleGraphJob::runtime_module_script(
-            ModuleRootInput {
-                source_override: None,
-                ..root
-            },
-        ));
-    }
-    let trace_label = match completion_owner {
-        ModuleScriptCompletionOwner::Parser => "parser_owned_inline",
-        ModuleScriptCompletionOwner::Runtime => "runtime_module_script_inline",
-    };
-    trace_module_graph_job_created(trace_label, &root);
-    if let Some(entry) = existing
-        && can_reuse_inline_module_entry(vm, &key, entry)?
-    {
+    if let Some(entry) = reusable_inline_module_entry(vm, &key)? {
         return Ok(native_module_graph_job_for_inline_entry(
             &root,
             &key,
@@ -2469,16 +2446,18 @@ fn module_script_inline_tree_job_for_owner(
     ))
 }
 
-fn can_reuse_inline_module_entry(
+fn reusable_inline_module_entry(
     vm: &ScriptVm,
     key: &ModuleMapKey,
-    entry: ModuleEntryId,
-) -> std::result::Result<bool, ModuleLoadError> {
+) -> std::result::Result<Option<ModuleEntryId>, ModuleLoadError> {
+    let Some(entry) = vm.document_runtime.native_module_entry_id(key) else {
+        return Ok(None);
+    };
     match vm.document_runtime.native_module_entry_state(entry) {
         ModuleMapEntryState::Compiled
         | ModuleMapEntryState::Instantiated
         | ModuleMapEntryState::Evaluating
-        | ModuleMapEntryState::Evaluated => Ok(true),
+        | ModuleMapEntryState::Evaluated => Ok(Some(entry)),
         ModuleMapEntryState::Failed => Err(vm
             .document_runtime
             .native_module_failure(entry)
@@ -2488,7 +2467,7 @@ fn can_reuse_inline_module_entry(
                     format!("module `{}` previously failed to load", key.url()),
                 )
             })),
-        ModuleMapEntryState::Fetching | ModuleMapEntryState::Fetched => Ok(false),
+        ModuleMapEntryState::Fetching | ModuleMapEntryState::Fetched => Ok(None),
     }
 }
 
@@ -4389,6 +4368,7 @@ import "./c.mjs";
             loader,
             load,
             moli_url::WebOrigin::from_url(request.initiator_url_for_test()),
+            None,
             move |result, network_result| {
                 let _ = tx.send((result, network_result));
             },

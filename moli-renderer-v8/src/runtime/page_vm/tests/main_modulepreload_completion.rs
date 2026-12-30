@@ -84,6 +84,119 @@ fn enqueue_modulepreload_completion(
     ));
 }
 
+async fn check_runtime_modulepreload(preload_finished: bool) -> anyhow::Result<()> {
+    let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+    let document_url = Url::parse("https://example.test/page.html")?;
+    let request_url = document_url.join("/m.js")?;
+    let final_url = document_url.join("/pkg/target.js")?;
+    let (mut page_vm, mut queue, _wake) =
+        page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url.clone());
+    let runtime = &mut page_vm.vm_mut().document_runtime;
+    runtime.note_dom_content_loaded_dispatched();
+    // Only the URL relative to the redirected response is available.
+    let dependency = ModuleMapKey::java_script(final_url.join("./dep.js")?);
+    runtime.insert_native_module_source_for_request(
+        dependency.clone(),
+        dependency,
+        ModuleSource::text("events.push('dep')".to_owned()),
+        ModuleFetchMetadata::default(),
+    );
+    let (_, target) =
+        reserve_modulepreload_without_network(&mut page_vm, &document_url, &request_url);
+    queue.enqueue_local_for_test(RendererPageResourceCompletion::main_modulepreload_fetch(
+        page_vm.document_lifecycle.identity().document,
+        MainModulepreloadFetchCompletion::new(
+            target,
+            Ok(ModuleGraphFetchedSource::new(
+                final_url,
+                ModuleSource::text(
+                    "import './dep.js'; events.push(new URL(import.meta.url).pathname)".to_owned(),
+                ),
+            )),
+            None,
+            MainModuleFetchNetworkAttribution::new(document_url, request_url),
+        ),
+    ));
+    if preload_finished {
+        page_vm
+            .apply_one_page_resource_terminal_owner_admission_for_test(&mut queue)?
+            .expect("preload completion");
+    }
+    page_vm.vm_mut().eval(
+        r#"
+        globalThis.events = [];
+        const script = document.createElement('script');
+        script.type = 'module';
+        script.src = '/m.js';
+        script.onload = () => events.push('load');
+        script.onerror = () => events.push('error');
+        document.body.append(script);
+        "#,
+    )?;
+    let task = PageSelectedTaskTestSelector::MainDocumentRuntime;
+    assert!(
+        page_vm
+            .run_exact_selected_page_task_for_test(
+                task(PageMainDocumentRuntimeActionKind::RuntimeScriptAdmission),
+                &loader,
+            )
+            .await?
+    );
+    let runtime = &page_vm.vm().document_runtime;
+    assert_eq!(
+        runtime
+            .runtime_script_work()
+            .dynamic_scripts
+            .pending_source_load_count_for_test(),
+        0,
+        "an external module must not start a second element source load"
+    );
+    assert_eq!(
+        runtime.has_native_module_script_fetch_waiters(),
+        !preload_finished
+    );
+    assert_eq!(page_vm.vm_mut().eval("events.length")?, "0");
+    if preload_finished {
+        assert!(
+            page_vm
+                .run_exact_selected_page_task_for_test(
+                    task(PageMainDocumentRuntimeActionKind::RuntimeScriptContinuation),
+                    &loader,
+                )
+                .await?
+        );
+    } else {
+        page_vm
+            .apply_one_page_resource_terminal_owner_admission_for_test(&mut queue)?
+            .expect("preload completion");
+        run_next_native_module_owner_event_for_test(&mut page_vm, &loader, "runtime modulepreload")
+            .await;
+    }
+    assert!(
+        page_vm
+            .run_exact_selected_page_task_for_test(
+                task(PageMainDocumentRuntimeActionKind::RuntimeOwnedModuleContinuation),
+                &loader,
+            )
+            .await?
+    );
+    assert_eq!(
+        page_vm.vm_mut().eval("events.join(' > ')")?,
+        "dep > /pkg/target.js > load"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn runtime_module_joins_pending_modulepreload_before_firing_load() -> anyhow::Result<()> {
+    run_page_vm_async_test(check_runtime_modulepreload(false)).await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn runtime_module_reuses_completed_modulepreload_without_refetching() -> anyhow::Result<()> {
+    run_page_vm_async_test(check_runtime_modulepreload(true)).await
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn native_module_owner_event_tail_rearms_one_exact_turn_at_a_time() {
     run_page_vm_async_test(async move {
