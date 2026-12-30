@@ -74,12 +74,17 @@
     return gl;
   }
 
-  function colorRead(expected) {
-    return workload(() => {
-      const gl = colorContext();
-      if (expected !== 'srgb') gl.drawingBufferColorSpace = expected;
-      return gl;
-    }, gl => {
+  // A native sRGB-only buffer can decline Display P3. Probe once outside the timer.
+  function requestedColorSpace(requested) {
+    const gl = colorContext();
+    if (requested !== 'srgb') gl.drawingBufferColorSpace = requested;
+    const expected = gl.drawingBufferColorSpace;
+    if (expected !== 'srgb' && expected !== requested) throw Error('WebGL2 color space');
+    return {gl, expected};
+  }
+
+  function colorRead(requested) {
+    return workload(() => requestedColorSpace(requested), ({gl, expected}) => {
       let hits = 0;
       for (let i = 0; i < count; ++i) hits += gl.drawingBufferColorSpace === expected;
       if (hits !== count) throw Error('WebGL2 color space read');
@@ -112,9 +117,9 @@
     ...webglCases('webgl2'),
     webgl2ColorDefault: colorRead('srgb'),
     webgl2ColorRead: colorRead('display-p3'),
-    webgl2ColorWrite: workload(colorContext, gl => {
+    webgl2ColorWrite: workload(() => requestedColorSpace('display-p3'), ({gl, expected}) => {
       for (let i = 0; i < count; ++i) gl.drawingBufferColorSpace = i & 1 ? 'display-p3' : 'srgb';
-      if (gl.drawingBufferColorSpace !== 'display-p3') throw Error('WebGL2 color space write');
+      if (gl.drawingBufferColorSpace !== expected) throw Error('WebGL2 color space write');
       return count;
     }, 'writes'),
     unitRead: workload(
