@@ -441,8 +441,9 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
     } else {
         None
     };
-    let legacy_click_activation = click_activation_target
-        .and_then(|handle| prepare_legacy_activation_for_dispatched_click(scope, host_ptr, handle));
+    let legacy_click_activation = click_activation_target.and_then(|activation| {
+        prepare_legacy_activation_for_dispatched_click(scope, host_ptr, activation.target)
+    });
     match host.dispatch_public_event_with_state(
         scope,
         host_ptr,
@@ -463,8 +464,10 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
                     return_value,
                 );
             }
-            if return_value && let Some(handle) = click_activation_target {
-                perform_click_default_action_for_dispatched_event(scope, host_ptr, handle, event);
+            if return_value && let Some(activation) = click_activation_target {
+                perform_click_default_action_for_dispatched_event(
+                    scope, host_ptr, activation, event,
+                );
             }
             rv.set_bool(return_value);
         }
