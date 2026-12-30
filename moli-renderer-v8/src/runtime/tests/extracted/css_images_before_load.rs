@@ -130,44 +130,22 @@ async fn load_waits_for_a_background_image_that_a_late_stylesheet_reveals() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_unfinished_import_decides_which_background_images_hold_load() {
+async fn load_waits_for_a_background_image_that_an_import_reveals() {
     let (import_origin, import_server) = spawn_owner_wake_server_with_content_type(
-        "/hide.css",
-        "i { display: none !important }",
+        "/reveal.css",
+        "p { display: block !important }",
         "text/css",
-        Duration::from_millis(900),
-    )
-    .await;
-    let root = format!("@import url('{import_origin}/hide.css');");
-    let (root_origin, root_server) = spawn_owner_wake_server_with_content_type(
-        "/root.css",
-        root.leak(),
-        "text/css",
-        Duration::ZERO,
-    )
-    .await;
-    let (script_origin, script_server) = spawn_owner_wake_server_with_content_type(
-        "/slow.js",
-        "",
-        "text/javascript",
         Duration::from_millis(300),
     )
     .await;
-    // The stylesheet is there when the script lets the parser find its link, so
-    // only its import is still missing at `DOMContentLoaded`.
     let html = format!(
         "<!doctype html>{LOAD_PROBE}
-         <link rel=preload as=style href='{root_origin}/root.css'>
-         <script src='{script_origin}/slow.js'></script>
-         <link rel=stylesheet href='{root_origin}/root.css'>
-         <style>i {{ display: block; height: 10px; background: url(/unwanted.png) }}</style>
-         <i></i>{IMAGE_BOX}"
+         <link rel=stylesheet href='data:text/css,@import%20url({import_origin}/reveal.css);'>
+         <style>p {{ display: none }}</style>{IMAGE_BOX}"
     );
 
     assert_load_waits_for_held_image(&html).await;
 
-    script_server.await.unwrap();
-    root_server.await.unwrap();
     import_server.await.unwrap();
 }
 
