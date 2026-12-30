@@ -8,6 +8,7 @@ use moli_layout::{LayoutPoint, LayoutTransform2D};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
+use style::selector_parser::PseudoElement;
 
 #[cfg(feature = "ace-protocol")]
 mod ace_page_tasks;
@@ -734,9 +735,10 @@ fn select_keydown(
     // A button or link inside an option keeps its own activation keys. Arrow
     // navigation starts at the containing option, even when it isn't selected.
     let host = runtime.dom_host();
+    let horizontal_arrow = matches!(key, "arrowleft" | "left" | "arrowright" | "right");
     let option_target = if open.is_some()
         && native_picker.is_none()
-        && matches!(key, "arrowup" | "arrowdown")
+        && (horizontal_arrow || matches!(key, "arrowup" | "up" | "arrowdown" | "down"))
         && host.element(handle).is_some_and(|element| {
             element.is_html_element("button") || element.is_html_element("a")
         }) {
@@ -812,17 +814,30 @@ fn select_keydown(
         handle
     };
 
+    let option_focused = native_picker.is_none() && select != handle;
+    let in_picker = option_focused && open == Some(select);
     let navigation = match key {
         "home" => SelectNavigation::First,
         "end" => SelectNavigation::Last,
         "arrowdown" | "down" => SelectNavigation::Next,
         "arrowup" | "up" => SelectNavigation::Previous,
-        "arrowleft" | "left" | "arrowright" | "right" if runtime.can_open_select_picker(select) => {
-            // In vertical text the block axis runs along the horizontal arrows.
-            let right_to_left = StyleObservation::new(runtime)
-                .read(select)
-                .computed_values()
-                .is_some_and(|style| style.writing_mode.is_vertical_rl());
+        _ if horizontal_arrow && (in_picker || runtime.can_open_select_picker(select)) => {
+            let style = StyleObservation::new(runtime).read(select);
+            // The picker can have a different block direction from its button.
+            // Left and Right only move option focus when the picker is vertical.
+            let right_to_left = if in_picker {
+                let Some(picker) = style
+                    .pseudo_computed_values(&PseudoElement::Picker)
+                    .filter(|style| style.writing_mode.is_vertical())
+                else {
+                    return false;
+                };
+                picker.writing_mode.is_vertical_rl()
+            } else {
+                style
+                    .computed_values()
+                    .is_some_and(|style| style.writing_mode.is_vertical_rl())
+            };
             if matches!(key, "arrowleft" | "left") == right_to_left {
                 SelectNavigation::Next
             } else {
@@ -837,7 +852,6 @@ fn select_keydown(
         }
         _ => return false,
     };
-    let option_focused = native_picker.is_none() && select != handle;
     let highlighted = if option_focused {
         Some(option_target)
     } else {

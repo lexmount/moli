@@ -1315,6 +1315,50 @@ fn base_select_picker_navigates_without_committing_and_restores_focus() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn base_select_picker_navigates_along_its_own_block_axis() {
+    let mut vm = new_rendered_test_vm(
+        "https://select-picker.test/",
+        r#"<!doctype html><style>
+          select, select::picker(select) { appearance: base-select }
+          select::picker(select) { writing-mode: var(--axis) }
+        </style>
+        <select id="menu">
+          <option id="a" selected>A</option><option disabled>skip</option>
+          <option id="b">B</option><option hidden>skip</option><option id="c">C</option>
+        </select>"#,
+    );
+    vm.eval(r#"
+        const events = [];
+        for (const name of ['input', 'change']) menu.addEventListener(name, () => events.push(name));
+        const state = () => [menu.matches(':open'), document.activeElement.id, menu.value].join(',');
+        menu.focus();
+    "#).unwrap();
+    for (mode, next, previous) in [
+        ("vertical-lr", "ArrowRight", "ArrowLeft"),
+        ("vertical-rl", "ArrowLeft", "ArrowRight"),
+        ("sideways-lr", "ArrowRight", "ArrowLeft"),
+        ("sideways-rl", "ArrowLeft", "ArrowRight"),
+    ] {
+        vm.eval(&format!("menu.style.setProperty('--axis', '{mode}')"))
+            .unwrap();
+        for (key, expected) in [
+            (" ", "true,a,A"),
+            (next, "true,b,A"),
+            ("ArrowDown", "true,c,A"),
+            (previous, "true,b,A"),
+            ("ArrowUp", "true,a,A"),
+            ("Escape", "false,menu,A"),
+        ] {
+            vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+                .unwrap();
+            assert_eq!(vm.eval("state()").unwrap(), expected, "{mode} {key}");
+        }
+    }
+    assert_eq!(vm.eval("events.length").unwrap(), "0");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn base_select_multiple_picker_toggles_options_without_closing() {
     let mut vm = new_rendered_test_vm(
         "https://select-picker.test/",
