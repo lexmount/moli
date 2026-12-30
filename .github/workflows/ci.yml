@@ -214,8 +214,8 @@ jobs:
           --features ace-protocol
           -E 'test(ace_page_task) | test(browser_runtime)'
 
+  # Let Actions append the runner and target only when the matrix expands.
   desktop-link:
-    name: Desktop link / ${{ matrix.target }}
     needs: resolve-refs
     if: needs.resolve-refs.outputs.desktop_link_changed == 'true'
     strategy:
