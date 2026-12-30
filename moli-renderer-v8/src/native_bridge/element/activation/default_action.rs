@@ -2061,7 +2061,7 @@ pub(crate) fn scroll_to_url_fragment_or_top(
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
     target_url: &url::Url,
-) -> Result<(), moli_layout::LayoutError> {
+) -> Result<bool, moli_layout::LayoutError> {
     let fragment = target_url.fragment().unwrap_or_default();
     let runtime = unsafe { &*runtime_ptr };
     match runtime
@@ -2073,9 +2073,9 @@ pub(crate) fn scroll_to_url_fragment_or_top(
             scroll_node_into_view_at_start(scope, runtime_ptr, target)?;
         }
         Some(FragmentTarget::Top) => scroll_document_to_start(scope, runtime_ptr, document)?,
-        None => {}
+        None => return Ok(false),
     }
-    Ok(())
+    Ok(true)
 }
 
 fn reveal_details_ancestors_for_fragment_target(

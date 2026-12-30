@@ -655,7 +655,7 @@ fn navigate_location_object_with_options<'s>(
         // Commit the URL and fire popstate before the synchronous fragment scroll.
         // A second scroll at navigatesuccess would overwrite subsequent script scrolls.
         // Opaque origins take this same path without Navigation API events.
-        if let Err(error) = scroll_navigated_document(scope, owner, &resolved) {
+        if let Err(error) = scroll_navigated_document(scope, owner, &resolved, false) {
             crate::native_bridge::element::throw_scroll_layout_error(
                 scope,
                 "fragment navigation",

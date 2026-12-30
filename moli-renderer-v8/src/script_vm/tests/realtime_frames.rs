@@ -148,6 +148,12 @@ async fn fragment_navigations_scroll_the_document_of_a_frame() {
     )
     .unwrap();
     assert_eq!(vm.eval("place()").unwrap(), "500,200,0");
+    // Unlike an ordinary hash change, intercepted scroll processing falls
+    // back to the start of the navigated document for a missing target.
+    assert_eq!(
+        vm.eval("child.location.hash = 'missing'; place()").unwrap(),
+        "0,200,0"
+    );
     assert_eq!(
         vm.eval("[frame.contentDocument === original, loads].join()")
             .unwrap(),
