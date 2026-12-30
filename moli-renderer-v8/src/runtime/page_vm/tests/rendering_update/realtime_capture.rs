@@ -326,6 +326,70 @@ fn realtime_css_images_load_during_rendering_and_repaint_with_retained_layout() 
 }
 
 #[test]
+fn inherited_cursor_and_list_images_report_one_css_timing_per_resource() {
+    use crate::runtime::tests::spawn_owner_wake_gated_binary_server_with_content_type;
+
+    run_page_vm_large_stack_async_test("inherited-css-images", || async move {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="3" height="3"><circle cx="1" cy="1" r="1"/></svg>"#;
+        for declaration in [
+            "cursor: url(/image.svg) 1 1, pointer",
+            "list-style-image: url(/image.svg)",
+        ] {
+            let (base, request_seen, release_image, server) =
+                spawn_owner_wake_gated_binary_server_with_content_type(
+                    "/image.svg",
+                    svg.to_vec(),
+                    "image/svg+xml",
+                )
+                .await;
+            let loader =
+                crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+            loader.set_image_fetch_enabled(true);
+            let (mut page, _, mut wake) = page_vm_with_bound_task_sources_and_owner_wake(
+                &loader,
+                Url::parse(&format!("{base}/document")).unwrap(),
+            );
+            page.layout_configuration.policy = LayoutPolicy::Realtime;
+            page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+            page.vm_mut()
+                .eval(&format!(
+                    r#"
+                document.head.innerHTML = `<style>
+                    ul {{ {declaration} }}
+                    .hidden {{ display: none; cursor: url(/hidden.svg), auto;
+                               list-style-image: url(/hidden.svg) }}
+                </style>`;
+                document.body.innerHTML =
+                    '<ul><li>one<li>two</ul><ul class="hidden"><li>hidden</ul>';
+                requestAnimationFrame(() => {{}});
+            "#
+                ))
+                .unwrap();
+            run_opportunity(&mut page, &loader).await.unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(3), request_seen)
+                .await
+                .unwrap()
+                .unwrap();
+            let url = format!("{base}/image.svg");
+            assert_eq!(
+                page.vm()
+                    .css_image_resource_observability_for_test()
+                    .4
+                    .as_slice(),
+                std::slice::from_ref(&url)
+            );
+            release_image.send(()).unwrap();
+            server.await.unwrap();
+            wait_for_css_image(&mut page, &loader, &mut wake, &url).await;
+            let timing = page.vm_mut().eval(&format!(
+                "JSON.stringify(performance.getEntriesByName({url:?}).map(e => [e.initiatorType, e.responseStatus]))"
+            )).unwrap();
+            assert_eq!(timing, r#"[["css",200]]"#, "{declaration}");
+        }
+    });
+}
+
+#[test]
 fn realtime_capture_keeps_clean_tokens_across_frames_and_paints_current_style() {
     run_page_vm_large_stack_async_test("realtime-capture", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
