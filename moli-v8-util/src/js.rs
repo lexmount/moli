@@ -87,6 +87,17 @@ impl JsFailure<Local<'_, Value>> {
             scope.throw_exception(error);
         }
     }
+
+    /// For callbacks where V8 requires a pending exception on an empty return.
+    /// An owner can stop before V8 installs its termination exception. In that
+    /// gap, supply an existing value without entering JS or allocating an error.
+    pub fn propagate_required_exception(self, scope: &mut PinScope<'_, '_>) {
+        if matches!(self, Self::Terminated) && !scope.is_execution_terminating() {
+            scope.throw_exception(v8::undefined(scope).into());
+        } else {
+            self.propagate(scope);
+        }
+    }
 }
 
 type IsolateStopCallback = fn(&PinScope<'_, '_>) -> bool;
@@ -563,6 +574,30 @@ mod tests {
         scope.cancel_terminate_execution();
         assert!(eval(scope, "continued").is_false());
         assert!(matches!(result, Err(JsFailure::Terminated)));
+    }
+
+    #[test]
+    fn required_exception_preserves_v8_termination() {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let stop = Function::new(scope, stop_owner).unwrap();
+        let caller = Local::<Function>::try_from(eval(
+            scope,
+            "(stop => { stop(); for (let i = 0; i < 100000; i++) {} })",
+        ))
+        .unwrap();
+        let receiver = v8::undefined(scope).into();
+        let handler = pin!(v8::TryCatch::new(scope));
+        let scope = &mut handler.init();
+        let failure = call(scope, caller, receiver, &[stop.into()]).unwrap_err();
+        assert!(matches!(failure, JsFailure::Terminated));
+        failure.propagate_required_exception(scope);
+        assert!(scope.has_terminated());
+        scope.cancel_terminate_execution();
     }
 
     #[test]

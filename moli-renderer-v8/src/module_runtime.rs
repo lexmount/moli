@@ -94,6 +94,23 @@ pub(crate) use wasm_synthetic::{
     wasm_dependency_export_value,
 };
 
+/// V8 reads the pending exception unconditionally when evaluation returns an
+/// empty handle. A host stop can interrupt a nested call before V8 delivers
+/// its termination exception, so an empty Rust result alone is insufficient.
+pub(crate) fn run_synthetic_module_steps<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    steps: impl FnOnce(&mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Promise>>,
+) -> Option<v8::Local<'s, v8::Promise>> {
+    match moli_v8_util::js::capture(scope, steps) {
+        Ok(Some(promise)) => Some(promise),
+        Ok(None) => throw_synthetic_module_error(scope, "synthetic module evaluation failed"),
+        Err(failure) => {
+            failure.propagate_required_exception(scope);
+            None
+        }
+    }
+}
+
 pub(crate) fn throw_synthetic_module_error<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     message: &str,

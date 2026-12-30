@@ -267,6 +267,62 @@ fn module_map_client_from_request(
     }
 }
 
+fn with_synthetic_module_context(f: impl FnOnce(&mut v8::PinScope<'_, '_>)) {
+    crate::ensure_v8_for_test();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    f(scope);
+}
+
+#[test]
+fn synthetic_module_steps_rethrow_the_original_exception() {
+    with_synthetic_module_context(|scope| {
+        let original = v8::Object::new(scope);
+        let handler = std::pin::pin!(v8::TryCatch::new(scope));
+        let scope = &mut handler.init();
+        let result = super::run_synthetic_module_steps(scope, |scope| {
+            scope.throw_exception(original.into());
+            None
+        });
+        assert!(result.is_none());
+        assert_eq!(scope.exception(), Some(original.into()));
+    });
+}
+
+#[test]
+fn synthetic_module_steps_report_an_unexplained_missing_result() {
+    with_synthetic_module_context(|scope| {
+        let handler = std::pin::pin!(v8::TryCatch::new(scope));
+        let scope = &mut handler.init();
+        let result = super::run_synthetic_module_steps(scope, |_| None);
+        assert!(result.is_none());
+        assert!(
+            scope
+                .exception()
+                .is_some_and(|error| error.is_native_error())
+        );
+    });
+}
+
+#[test]
+fn synthetic_module_steps_provide_an_exception_when_a_host_stop_precedes_v8_termination() {
+    with_synthetic_module_context(|scope| {
+        let context = scope.get_current_context();
+        let handler = std::pin::pin!(v8::TryCatch::new(scope));
+        let scope = &mut handler.init();
+        let result = super::run_synthetic_module_steps(scope, |scope| {
+            moli_v8_util::js::install_termination_check(context, |_| true);
+            super::completed_synthetic_module_evaluation(scope)
+        });
+        assert!(result.is_none());
+        assert!(scope.has_caught());
+        assert!(!scope.has_terminated());
+    });
+}
+
 fn pending_dynamic_module_import() -> PendingDynamicModuleImport {
     let _js_runtime = crate::JsRuntime::initialize();
     let mut isolate = v8::Isolate::new(Default::default());
