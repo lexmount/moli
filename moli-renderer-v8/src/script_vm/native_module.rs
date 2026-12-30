@@ -877,40 +877,47 @@ fn synthetic_text_module_evaluation_steps<'s>(
     module: v8::Local<'s, v8::Module>,
 ) -> Option<v8::Local<'s, v8::Promise>> {
     v8::callback_scope!(unsafe scope, context);
-    let Some(record) =
-        crate::module_runtime::SyntheticTextModuleSource::for_module(context, module)
-    else {
-        return throw_synthetic_module_error(scope, "synthetic module source is not available");
-    };
-    let source = record.source();
-    match record.key().kind() {
-        ModuleKind::Json => evaluate_json_synthetic_module(scope, module, source),
-        ModuleKind::Text => {
-            let value = v8_string(scope, source)?;
-            set_synthetic_default_export(scope, module, value.into())
+    crate::module_runtime::run_synthetic_module_steps(scope, |scope| {
+        let Some(record) =
+            crate::module_runtime::SyntheticTextModuleSource::for_module(context, module)
+        else {
+            return throw_synthetic_module_error(scope, "synthetic module source is not available");
+        };
+        let source = record.source();
+        match record.key().kind() {
+            ModuleKind::Json => evaluate_json_synthetic_module(scope, module, source),
+            ModuleKind::Text => {
+                let value = v8_string(scope, source)?;
+                set_synthetic_default_export(scope, module, value.into())
+            }
+            ModuleKind::Css => {
+                evaluate_css_synthetic_module(scope, module, record.key().url().as_str(), source)
+            }
+            _ => throw_synthetic_module_error(scope, "unexpected synthetic text module kind"),
         }
-        ModuleKind::Css => {
-            evaluate_css_synthetic_module(scope, module, record.key().url().as_str(), source)
-        }
-        _ => throw_synthetic_module_error(scope, "unexpected synthetic text module kind"),
-    }
+    })
 }
 fn wasm_synthetic_module_evaluation_steps<'s>(
     context: v8::Local<'s, v8::Context>,
     module: v8::Local<'s, v8::Module>,
 ) -> Option<v8::Local<'s, v8::Promise>> {
     v8::callback_scope!(unsafe scope, context);
-    let Some(record) = ModuleEvaluationRecord::for_module(context, module) else {
-        return throw_synthetic_module_error(
-            scope,
-            "WebAssembly synthetic module record is not available",
-        );
-    };
-    let Some(wasm_record) = record.wasm() else {
-        return throw_synthetic_module_error(scope, "synthetic module has no WebAssembly record");
-    };
-    evaluate_wasm_synthetic_module(scope, module, wasm_record, |scope, import| {
-        wasm_import_value(scope, module, import)
+    crate::module_runtime::run_synthetic_module_steps(scope, |scope| {
+        let Some(record) = ModuleEvaluationRecord::for_module(context, module) else {
+            return throw_synthetic_module_error(
+                scope,
+                "WebAssembly synthetic module record is not available",
+            );
+        };
+        let Some(wasm_record) = record.wasm() else {
+            return throw_synthetic_module_error(
+                scope,
+                "synthetic module has no WebAssembly record",
+            );
+        };
+        evaluate_wasm_synthetic_module(scope, module, wasm_record, |scope, import| {
+            wasm_import_value(scope, module, import)
+        })
     })
 }
 
