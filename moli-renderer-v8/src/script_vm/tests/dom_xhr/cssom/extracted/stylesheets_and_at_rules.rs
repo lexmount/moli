@@ -3951,3 +3951,27 @@ fn registered_stylesheet_header_rules_keep_import_media_and_namespace_values() {
     })()"###).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn counter_style_prefix_and_suffix_ignore_extra_symbols() {
+    let mut vm = new_parsed_test_vm(
+        "https://counter-style-prefix-and.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const sheet = new CSSStyleSheet();
+          sheet.replaceSync('@counter-style foo { system: cyclic; symbols: "x"; prefix: "("; suffix: ")"; }');
+          const rule = sheet.cssRules[0];
+          const before = [rule.prefix, rule.suffix];
+          rule.prefix = '"a" "b"';
+          rule.suffix = '"a" "b"';
+          return [...before, rule.prefix, rule.suffix];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["\"(\"","\")\"","\"(\"","\")\""]"#);
+}
