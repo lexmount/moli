@@ -5,7 +5,7 @@ mod dialogs;
 mod navigator;
 mod obsolete;
 mod performance;
-mod service_worker;
+pub(super) mod service_worker;
 pub(in crate::context_bootstrap) use self::service_worker::refresh_lightweight_popup_service_worker_container;
 mod structured_clone;
 

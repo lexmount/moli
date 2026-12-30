@@ -60,6 +60,7 @@ fn build_service_worker_global_registration<'s>(
         sync: sync_manager,
         periodic_sync: periodic_sync_manager,
         push_manager,
+        payment_manager: (),
         navigation_preload,
     }
     .bind(scope)
@@ -2099,6 +2100,9 @@ struct ServiceWorkerGlobalRegistrationDeclaration<'scope> {
 
     #[webapi(data_property = "pushManager", readonly)]
     push_manager: v8::Local<'scope, v8::Object>,
+
+    #[webapi(accessor_property = "paymentManager", getter = crate::context_bootstrap::payment_manager::payment_manager)]
+    payment_manager: (),
 
     #[webapi(data_property = "navigationPreload", readonly)]
     navigation_preload: v8::Local<'scope, v8::Object>,
