@@ -42,13 +42,14 @@ struct ViewTransitionTemplateDeclaration {
     #[webapi(method = "waitUntil", length = 1, resolved_callback = view_transition_wait_until_callback)]
     wait_until: (),
 
-    #[webapi(accessor_property, resolved_getter = view_transition_ready_getter)]
+    #[webapi(returns_promise, accessor_property, resolved_getter = view_transition_ready_getter)]
     ready: (),
 
-    #[webapi(accessor_property, resolved_getter = view_transition_finished_getter)]
+    #[webapi(returns_promise, accessor_property, resolved_getter = view_transition_finished_getter)]
     finished: (),
 
     #[webapi(
+        returns_promise,
         accessor_property = "updateCallbackDone",
         resolved_getter = view_transition_update_callback_done_getter
     )]

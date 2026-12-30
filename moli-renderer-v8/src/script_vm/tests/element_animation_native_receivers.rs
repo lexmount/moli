@@ -101,3 +101,35 @@ fn registered_animation_and_transition_wrappers_share_state_and_keep_set_identit
         "true"
     );
 }
+
+#[test]
+fn view_transition_promise_getters_reject_invalid_receivers() {
+    let mut vm = new_storage_page_task_executor_test_vm(
+        "https://view-transition-promise-getters-reject-invalid-receivers.test/",
+    );
+    let result = vm
+        .evaluate_expression_payload_with_await(
+            r#"
+(async () => {
+    const value = document.startViewTransition(() => {});
+    for (const name of ["ready", "finished", "updateCallbackDone"]) {
+        const get = Object.getOwnPropertyDescriptor(ViewTransition.prototype, name).get;
+        const promise = get.call(value);
+        if (!(promise instanceof Promise) || promise !== value[name]) return name + " identity";
+        for (const receiver of [{}, Object.create(value)]) {
+            const invalid = get.call(receiver);
+            if (!(invalid instanceof Promise) ||
+                !await invalid.then(() => false, error => error instanceof TypeError)) {
+                return name + " receiver";
+            }
+        }
+    }
+    return "ok";
+})()
+"#,
+            true,
+            false,
+        )
+        .unwrap();
+    assert_eq!(result["value"], "ok");
+}
