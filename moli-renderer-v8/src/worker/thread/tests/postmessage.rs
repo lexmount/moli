@@ -277,6 +277,13 @@ async fn worker_crypto_subtle_hmac_surface_matches_webcrypto_any_tests() {
             if (typeErrorName(() => workerCryptoDescriptor.get.call(WorkerGlobalScope.prototype)) !== "TypeError") {
                 failures.push("worker-crypto-prototype-brand");
             }
+            const invalid = SubtleCrypto.prototype.digest.call({}, {
+                get name() { failures.push("digest-conversion"); return "SHA-256"; }
+            }, new Uint8Array());
+            if (!(invalid instanceof Promise) ||
+                !await invalid.then(() => false, error => error instanceof TypeError)) {
+                failures.push("digest-receiver");
+            }
             if (typeErrorName(() => Crypto.prototype.randomUUID.call({})) !== "TypeError") {
                 failures.push("randomUUID-brand");
             }
