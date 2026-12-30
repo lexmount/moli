@@ -1507,6 +1507,43 @@ fn detached_select_indices_track_option_nodes_across_adoption() {
 }
 
 #[test]
+fn detached_select_remove_uses_the_interface_method_and_respects_overrides() {
+    let mut vm = new_storage_html_test_vm("https://detached-select-remove.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = document.implementation.createHTMLDocument("");
+  const fresh = doc.createElement("select");
+  fresh.appendChild(doc.createElement("option"));
+  const parsed = n => new DOMParser().parseFromString(
+    "<section></section><select><option>x</option></select>" + "<br>".repeat(n),
+    "text/html"
+  ).querySelector("select");
+  for (const s of [fresh, fresh.cloneNode(true), parsed(992), parsed(993)]) {
+    const method = HTMLSelectElement.prototype.remove;
+    if (s.remove !== method || s.remove !== s.remove) throw Error("method identity");
+    const own = () => 42;
+    s.remove = own;
+    if (s.remove !== own) throw Error("method override");
+    document.body.appendChild(document.adoptNode(s));
+    if (s.remove !== own) throw Error("lost override during adoption");
+    delete s.remove;
+    if (s.remove !== method) throw Error("prototype lookup");
+    s.remove(0);
+    if (s.length || !s.parentNode) throw Error("option removal");
+    s.remove();
+    if (s.parentNode) throw Error("element removal");
+  }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn detached_select_element_members_reject_incompatible_receivers() {
     let mut vm = new_storage_test_vm("https://detached-select-receiver-brand.test/");
 

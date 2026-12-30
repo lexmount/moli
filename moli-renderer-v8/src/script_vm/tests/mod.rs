@@ -815,6 +815,14 @@ fn new_storage_page_task_executor_test_vm_with_loader(
     page
 }
 
+fn install_test_element_proxy(vm: &mut ScriptVm, name: &str) {
+    vm.eval(&format!(
+        "globalThis.{name} = new Proxy(document.implementation.createHTMLDocument('').createElement('select'), {{}}); 'ok';"
+    ))
+    .unwrap();
+    register_test_web_api_proxies(vm, &[name]);
+}
+
 fn register_test_web_api_proxies(vm: &mut ScriptVm, names: &[&str]) {
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
         let global = scope.get_current_context().global(scope);

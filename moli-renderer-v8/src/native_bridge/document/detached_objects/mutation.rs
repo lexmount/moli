@@ -576,14 +576,6 @@ fn adopt_live_node_as_detached_with_parent<'s>(
                 }
                 if document_kind == "html" && local_name == "select" {
                     install_detached_select_instance_properties(scope, node);
-                    if projection == DetachedNodeProjection::ImportSubtree
-                        && let Some(proxy) = select_html_element_proxy(scope, node)
-                    {
-                        if let Some((_, handle)) = native_handle {
-                            define_detached_native_handle(scope, proxy, handle);
-                        }
-                        node = proxy;
-                    }
                 }
             }
         }
