@@ -65,7 +65,7 @@ moli-web-storage = { path = "../moli-web-storage", features = ["test-support"] }
 moli-indexeddb = { path = "../moli-indexeddb" }
 moli-paint = { path = "../moli-paint" }
 moli-layout = { path = "../moli-layout" }
-lopdf.workspace = true
+lopdf = { version = "0.45.0", default-features = false }
 
 tokio-tungstenite = { version = "0.28.0", default-features = false, features = ["handshake"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

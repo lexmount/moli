@@ -56,7 +56,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_UI_WindowsAndMessaging"] 
 
 [dev-dependencies]
 futures-util = "0.3.31"
-lopdf.workspace = true
+lopdf = { version = "0.45.0", default-features = false }
 tokio-tungstenite = "0.28.0"
 gpui = { package = "gpui-ce", git = "https://github.com/lexmount/gpui-ce", rev = "1a5060c37fc24556ef2f0dac9fb85fa8aa82c362", features = ["test-support"] }
 rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs"] }

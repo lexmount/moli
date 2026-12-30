@@ -132,9 +132,7 @@ async fn run_cli_with_transport<W: Write>(
                 RawDocumentFetchPolicy::RequirePage if args.fail || args.fail_with_body => {
                     RawDocumentFetchPolicy::MetadataOnly
                 }
-                RawDocumentFetchPolicy::Materialize if args.fail => {
-                    RawDocumentFetchPolicy::MaterializeBelowStatus(400)
-                }
+                _ if args.fail => RawDocumentFetchPolicy::MaterializeBelowStatus(400),
                 policy => policy,
             };
             let request = build_fetch_request(&args.url, &config)?;
