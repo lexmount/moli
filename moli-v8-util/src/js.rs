@@ -100,9 +100,16 @@ impl JsFailure<Local<'_, Value>> {
     }
 }
 
-type IsolateStopCallback = fn(&PinScope<'_, '_>) -> bool;
 type ContextStopCallback = dyn Fn(&PinScope<'_, '_>, Local<'_, Context>) -> bool;
 struct ContextTerminationCheck(Box<ContextStopCallback>);
+type StopCheck = dyn Fn(&PinScope<'_, '_>) -> bool;
+struct TerminationCheck(Box<StopCheck>);
+
+#[derive(Default)]
+struct IsolateState {
+    entry: Rc<EntryState>,
+    check: Option<TerminationCheck>,
+}
 
 /// The embedder knows the current owner's state even if a nested handler
 /// cleared V8's exception. Never carry a stop over to another Realm.
@@ -131,9 +138,17 @@ pub fn install_termination_check_with_context(
 /// As with [`install_termination_check`], the check must only read state.
 pub fn install_isolate_termination_check(
     scope: &mut PinScope<'_, '_>,
-    check: fn(&PinScope<'_, '_>) -> bool,
+    check: impl Fn(&PinScope<'_, '_>) -> bool + 'static,
 ) {
-    entry_state(scope).check.set(Some(check));
+    let check = Some(TerminationCheck(Box::new(check)));
+    if let Some(state) = scope.get_slot_mut::<IsolateState>() {
+        state.check = check;
+    } else {
+        scope.set_slot(IsolateState {
+            check,
+            ..Default::default()
+        });
+    }
 }
 
 /// V8 can also terminate without a page close or an expired deadline.
@@ -143,20 +158,6 @@ pub fn install_isolate_termination_check(
 struct EntryState {
     depth: Cell<usize>,
     interrupted: Cell<bool>,
-    // Keep isolate-wide state in one slot. The stop predicate outlives each
-    // entry. Consult it whenever the result affects a native completion.
-    check: Cell<Option<IsolateStopCallback>>,
-}
-
-fn entry_state(isolate: &mut v8::Isolate) -> Rc<EntryState> {
-    isolate
-        .get_slot::<Rc<EntryState>>()
-        .cloned()
-        .unwrap_or_else(|| {
-            let state = Rc::new(EntryState::default());
-            isolate.set_slot(state.clone());
-            state
-        })
 }
 
 #[must_use]
@@ -164,7 +165,15 @@ pub struct ExecutionScope(Rc<EntryState>);
 
 impl ExecutionScope {
     pub fn enter(isolate: &mut v8::Isolate) -> Self {
-        let state = entry_state(isolate);
+        let state = isolate
+            .get_slot::<IsolateState>()
+            .map(|state| state.entry.clone())
+            .unwrap_or_else(|| {
+                let state = IsolateState::default();
+                let entry = state.entry.clone();
+                isolate.set_slot(state);
+                entry
+            });
         state.depth.set(state.depth.get() + 1);
         Self(state)
     }
@@ -181,10 +190,10 @@ impl Drop for ExecutionScope {
 }
 
 #[inline]
-fn owner_stopping(scope: &PinScope<'_, '_>, state: Option<&EntryState>) -> bool {
+fn owner_stopping(scope: &PinScope<'_, '_>, state: Option<&IsolateState>) -> bool {
     if state
-        .and_then(|state| state.check.get())
-        .is_some_and(|check| check(scope))
+        .and_then(|state| state.check.as_ref())
+        .is_some_and(|check| (check.0)(scope))
     {
         return true;
     }
@@ -203,8 +212,8 @@ pub fn is_stopping(scope: &PinScope<'_, '_>) -> bool {
 // probe into each one increases code size and first-call instruction faults.
 #[inline(never)]
 fn host_stopping(scope: &PinScope<'_, '_>) -> bool {
-    let state = scope.get_slot::<Rc<EntryState>>().map(Rc::as_ref);
-    state.is_some_and(|state| state.interrupted.get()) || owner_stopping(scope, state)
+    let state = scope.get_slot::<IsolateState>();
+    state.is_some_and(|state| state.entry.interrupted.get()) || owner_stopping(scope, state)
 }
 
 /// Forward an actual V8 termination through this native handler. Merely
@@ -227,11 +236,11 @@ fn propagate_v8_termination(
     if terminated || !scope.can_continue() || scope.is_execution_terminating() {
         // A budget or Page already owns the stop until its own boundary.
         // Do not extend a recoverable timeout into the owner's next task.
-        if let Some(state) = scope.get_slot::<Rc<EntryState>>()
-            && state.depth.get() > 0
+        if let Some(state) = scope.get_slot::<IsolateState>()
+            && state.entry.depth.get() > 0
             && !owner_stopping(scope, Some(state))
         {
-            state.interrupted.set(true);
+            state.entry.interrupted.set(true);
         }
         if terminated {
             let _ = scope.rethrow();
@@ -732,6 +741,38 @@ mod tests {
             true
         });
         assert!(is_stopping(scope));
+    }
+
+    #[test]
+    fn native_exception_observes_a_stop_requested_during_dispatch() {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let _entry = ExecutionScope::enter(&mut isolate);
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let stopped = Rc::new(Cell::new(false));
+        let signal = Rc::clone(&stopped);
+        install_isolate_termination_check(scope, move |_| signal.get());
+
+        let outer = pin!(v8::TryCatch::new(scope));
+        let scope = &mut outer.init();
+        invoke_native(scope, |scope| {
+            stopped.set(true);
+            let error = v8::undefined(scope);
+            scope.throw_exception(error.into());
+        });
+        assert!(!scope.has_caught());
+        invoke_native(scope, |_| panic!("unexpected reentry"));
+
+        stopped.set(false);
+        invoke_native(scope, |scope| {
+            let error = v8::undefined(scope);
+            scope.throw_exception(error.into());
+        });
+        assert!(scope.has_caught());
+        assert!(scope.exception().unwrap().is_undefined());
     }
 
     #[test]

@@ -17,6 +17,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -92,15 +93,19 @@ enum V8ExecutionWatchdogRegistrationState {
 struct V8ExecutionWatchdogRegistration {
     kind: V8ExecutionWatchdogKind,
     isolate: v8::IsolateHandle,
+    expiry_started: AtomicBool,
     state: Mutex<V8ExecutionWatchdogRegistrationState>,
 }
 
 impl V8ExecutionWatchdogRegistration {
     fn has_timed_out(&self) -> bool {
-        matches!(
-            *self.state.lock(),
-            V8ExecutionWatchdogRegistrationState::TimedOut { .. }
-        )
+        // Ordinary native calls only need a cheap negative check. Once expiry
+        // starts, keep serializing with termination and cancellation as before.
+        self.expiry_started.load(Ordering::Acquire)
+            && matches!(
+                *self.state.lock(),
+                V8ExecutionWatchdogRegistrationState::TimedOut { .. }
+            )
     }
 
     fn expire_if_armed(self: &Arc<Self>, key: V8ExecutionWatchdogRegistrationKey) {
@@ -121,6 +126,7 @@ impl V8ExecutionWatchdogRegistration {
         // concurrent disarm therefore either wins before this call and makes
         // it unreachable, or observes TimedOut only after termination has
         // already been delivered and can safely cancel it.
+        self.expiry_started.store(true, Ordering::Release);
         let target_was_live = self.isolate.terminate_execution();
         if matches!(*state, V8ExecutionWatchdogRegistrationState::Armed(_)) {
             tracing::warn!(
@@ -425,6 +431,7 @@ impl V8ExecutionWatchdog {
         let registration = Arc::new(V8ExecutionWatchdogRegistration {
             kind,
             isolate,
+            expiry_started: AtomicBool::new(false),
             state: Mutex::new(V8ExecutionWatchdogRegistrationState::Completed),
         });
         {
@@ -478,11 +485,14 @@ impl V8ExecutionWatchdog {
             .get_slot::<CallbackDispatchWatchdogs>()
             .cloned()
             .unwrap_or_else(|| {
-                moli_v8_util::js::install_isolate_termination_check(
-                    scope,
-                    Self::callback_dispatch_has_timed_out,
-                );
                 let slot = CallbackDispatchWatchdogs::default();
+                let budgets = Rc::clone(&slot);
+                moli_v8_util::js::install_isolate_termination_check(scope, move |_| {
+                    budgets
+                        .borrow()
+                        .iter()
+                        .any(|budget| budget.registration.has_timed_out())
+                });
                 scope.set_slot(slot.clone());
                 slot
             });
@@ -549,16 +559,6 @@ impl V8ExecutionWatchdog {
         {
             budget.cleanup.push(Box::new(finish));
         }
-    }
-
-    fn callback_dispatch_has_timed_out(scope: &v8::PinScope<'_, '_>) -> bool {
-        scope
-            .get_slot::<CallbackDispatchWatchdogs>()
-            .is_some_and(|slot| {
-                slot.borrow()
-                    .iter()
-                    .any(|budget| budget.registration.has_timed_out())
-            })
     }
 
     fn disarm(mut self) -> V8ExecutionWatchdogOutcome {
@@ -691,7 +691,7 @@ mod tests {
                 // Native cleanup may clear V8's flag before unwinding the
                 // outer dispatch. The inner scope must still see its expiry.
                 scope.cancel_terminate_execution();
-                assert!(V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope));
+                assert!(moli_v8_util::js::is_stopping(scope));
                 assert!(matches!(
                     crate::script_execution::call_function(scope, callback, receiver, &[]),
                     Err(moli_v8_util::js::JsFailure::Terminated)
@@ -699,10 +699,10 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-            assert!(V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope));
+            assert!(moli_v8_util::js::is_stopping(scope));
         }
         assert!(outer.finish(scope).is_err());
-        assert!(!V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope));
+        assert!(!moli_v8_util::js::is_stopping(scope));
         assert_eq!(
             crate::script_execution::call_function(scope, callback, receiver, &[])
                 .unwrap()

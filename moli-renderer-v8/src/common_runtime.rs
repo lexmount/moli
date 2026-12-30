@@ -389,6 +389,7 @@ mod tests {
         drop(common);
         assert!(CommonRuntimeBinding::from_scope(scope).is_none());
         assert!(first_binding.runtime().is_none());
+        assert!(moli_v8_util::js::is_stopping(scope));
         assert!(first_binding.callback_execution_context(scope).is_none());
         assert!(moli_v8_util::js::is_stopping(scope));
     }

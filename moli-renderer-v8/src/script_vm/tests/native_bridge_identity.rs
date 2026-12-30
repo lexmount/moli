@@ -66,6 +66,7 @@ fn native_node_identity_requires_a_live_wrapper_or_explicit_owner_context() {
         install_context_host_pointer_slot(producer, host_ptr, lifecycle.clone());
         let token = {
             let scope = &mut v8::ContextScope::new(scope, producer);
+            assert!(!moli_v8_util::js::is_stopping(scope));
             v8::Global::new(scope, v8::Object::new(scope))
         };
         let token = v8::Local::new(scope, token);
@@ -90,6 +91,8 @@ fn native_node_identity_requires_a_live_wrapper_or_explicit_owner_context() {
         ] {
             lifecycle.set(state);
             assert!(NativeNodeReference::from_object(scope, unowned).is_none());
+            let scope = &mut v8::ContextScope::new(scope, producer);
+            assert!(moli_v8_util::js::is_stopping(scope));
         }
         assert_eq!(
             node_runtime_and_handle_from_object(scope, native).unwrap(),
