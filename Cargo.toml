@@ -47,6 +47,7 @@ members = [
     "moli-module-syntax",
     "moli-owner-queue",
     "moli-opfs",
+    "moli-document",
     "moli-dom",
     "moli-parser",
     "moli-paint",
@@ -125,6 +126,8 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 v8 = "=158.1.0"
+# Share the Brotli decoder used by PDF streams and the embedded CID maps (J-F-Liu/lopdf#756).
+lopdf = { git = "https://github.com/lexmount/lopdf", rev = "6a46b09b41c25cff40cc7ef1c82f188b7738e8e4", default-features = false, features = ["brotlic"] }
 anyrender = { git = "https://github.com/lexmount/anyrender", rev = "633f2bdeca018ad672ca0c5c5dc4ff18e0fa13fd" }
 anyrender_vello_cpu = { git = "https://github.com/lexmount/anyrender", rev = "633f2bdeca018ad672ca0c5c5dc4ff18e0fa13fd", default-features = false, features = ["filters"] }
 
