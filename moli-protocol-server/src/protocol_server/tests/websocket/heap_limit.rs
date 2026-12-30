@@ -391,3 +391,93 @@ async fn websocket_paused_worker_with_a_full_heap_reports_an_error() {
     clients.assert_peer_answers(10).await;
     abort_test_cdp_server(clients.server).await;
 }
+
+/// Its open fetch fails, its open install event too, and later fetches start it
+/// again.
+#[tokio::test]
+async fn websocket_service_worker_with_a_full_heap_starts_again_for_the_next_fetch() {
+    let Some(mut clients) = TwoClients::start_with_small_heaps(
+        "websocket_service_worker_with_a_full_heap_starts_again_for_the_next_fetch",
+    )
+    .await
+    else {
+        return;
+    };
+
+    let active_worker = format!(
+        "oninstall = () => skipWaiting(); \
+         onactivate = event => event.waitUntil(clients.claim()); \
+         onfetch = event => event.respondWith(event.request.url.endsWith('/held') \
+             ? new Promise(() => {{}}) : new Response('from the worker')); \
+         onmessage = () => {{ {FILL_THE_HEAP} }};"
+    );
+    let installing_worker = format!(
+        "oninstall = event => {{ \
+             event.waitUntil(new Promise(() => {{}})); \
+             setTimeout(() => {{ {FILL_THE_HEAP} }}); \
+         }};"
+    );
+    let script = |source: String| {
+        get(move || async move { ([(header::CONTENT_TYPE, "text/javascript")], source) })
+    };
+    let fixture = Router::new()
+        .route("/active.js", script(active_worker))
+        .route("/installing.js", script(installing_worker))
+        .fallback(get(|| async { axum::response::Html("<p>page</p>") }));
+    let (fixture_addr, _fixture) =
+        spawn_dedicated_fixture_server(fixture, "service-worker-heap-limit");
+    clients
+        .start_on_faulty_page(10, "Page.enable", json!({}))
+        .await;
+    clients
+        .start_on_faulty_page(
+            11,
+            "Page.navigate",
+            json!({"url": format!("http://{fixture_addr}/")}),
+        )
+        .await;
+    recv_until_match(&mut clients.faulty, |message| {
+        message["method"] == "Page.loadEventFired"
+    })
+    .await;
+
+    clients
+        .start_on_faulty_page(
+            12,
+            "Runtime.evaluate",
+            json!({
+                "expression": "(async () => { \
+                    const read = path => \
+                        fetch(path).then(response => response.text(), () => 'failed'); \
+                    const container = navigator.serviceWorker; \
+                    const controlled = new Promise(resolve => \
+                        container.addEventListener('controllerchange', resolve)); \
+                    await container.register('/active.js'); \
+                    await controlled; \
+                    const held = read('/held'); \
+                    const results = [await read('/data')]; \
+                    container.controller.postMessage('fill'); \
+                    results.push(await held); \
+                    results.push(await read('/data')); \
+                    const { installing } = \
+                        await container.register('/installing.js', { scope: '/other/' }); \
+                    while (installing.state === 'installing') \
+                        await new Promise(resolve => \
+                            installing.addEventListener('statechange', resolve)); \
+                    return [...results, installing.state]; \
+                })()",
+                "awaitPromise": true,
+                "returnByValue": true,
+            }),
+        )
+        .await;
+    let messages = recv_until_id(&mut clients.faulty, 12).await;
+    assert_eq!(
+        messages.last().unwrap()["result"]["result"]["value"],
+        json!(["from the worker", "failed", "from the worker", "redundant"]),
+        "{messages:?}"
+    );
+
+    clients.assert_peer_answers(10).await;
+    abort_test_cdp_server(clients.server).await;
+}

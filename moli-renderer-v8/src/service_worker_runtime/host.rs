@@ -143,6 +143,15 @@ impl RendererServiceWorkerHost {
         self.run_owner.clone()
     }
 
+    /// The host gives up its handle before it terminates a worker itself.
+    fn has_worker_run_out_of_memory(&self) -> bool {
+        matches!(
+            &*self.state.lock(),
+            RendererServiceWorkerHostState::Running { handle: Some(handle) }
+                if handle.is_termination_requested()
+        )
+    }
+
     pub(super) fn has_running_worker(&self) -> bool {
         matches!(
             *self.state.lock(),
@@ -736,8 +745,14 @@ impl RendererServiceWorkerHost {
             handle: Some(handle),
         };
         drop(state);
+        let (_start_reported_tx, start_reported_rx) = std::sync::mpsc::channel();
         if let Some(receiver) = receiver {
-            spawn_parent_message_pump(service.clone(), Arc::clone(self), receiver);
+            spawn_parent_message_pump(
+                service.clone(),
+                Arc::clone(self),
+                receiver,
+                start_reported_rx,
+            );
         }
         #[cfg(feature = "devtools")]
         if service.take_devtools_evaluation_release_for_version(params.run_owner.version_id()) {
@@ -753,10 +768,12 @@ impl RendererServiceWorkerHost {
     }
 }
 
+/// `start_reported` closes once the service knows whether the worker has started.
 fn spawn_parent_message_pump(
     service: ServiceWorkerRuntimeService,
     source_host: SharedRendererServiceWorkerHost,
     mut receiver: mpsc::UnboundedReceiver<WorkerToParentMessage>,
+    start_reported: std::sync::mpsc::Receiver<()>,
 ) {
     let version_id = source_host.version_id();
     let source_run = source_host.run_identity();
@@ -910,6 +927,11 @@ fn spawn_parent_message_pump(
                             error.phase,
                             error.source,
                         );
+
+                        if source_host.has_worker_run_out_of_memory() {
+                            let _ = start_reported.recv();
+                            service.enqueue_worker_out_of_memory(source_host.run_owner());
+                        }
                     }
                     WorkerToParentMessage::Console(message) => {
                         service.enqueue_target_console_message(

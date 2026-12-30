@@ -794,6 +794,11 @@ impl WorkerHandle {
             .terminate_with_error(WorkerInspectorError::Terminated);
     }
 
+    /// Also true when a full heap has ended the worker without a request.
+    pub(crate) fn is_termination_requested(&self) -> bool {
+        self.termination_requested.load(Ordering::Acquire)
+    }
+
     pub(crate) fn start_evaluation(&self) -> bool {
         self.control.start()
     }

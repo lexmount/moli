@@ -33,6 +33,15 @@ impl ServiceWorkerRuntimeService {
         });
     }
 
+    pub(in crate::service_worker_runtime) fn enqueue_worker_out_of_memory(
+        &self,
+        owner: ServiceWorkerRunOwner,
+    ) {
+        self.enqueue_service_lane_completion(move |service| {
+            service.finish_worker_out_of_memory(owner);
+        });
+    }
+
     pub(in crate::service_worker_runtime) fn enqueue_imported_script_loaded(
         &self,
         registration_id: ServiceWorkerRegistrationId,

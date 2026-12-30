@@ -1,3 +1,4 @@
+use super::event_completion::{SyncFollowUp, fail_sync_dispatch_locked};
 use super::*;
 
 impl ServiceWorkerRuntimeService {
@@ -842,6 +843,111 @@ impl ServiceWorkerRuntimeService {
         }
     }
 
+    /// The worker has closed on its own, so its open events get no completion.
+    /// The next event starts it again.
+    pub(super) fn finish_worker_out_of_memory(&self, owner: ServiceWorkerRunOwner) {
+        const MESSAGE: &str = "service worker ran out of memory";
+        let version_id = owner.version_id();
+
+        // While the version still counts as running, no event can replace the run
+        // that has to settle its install or activate event.
+        self.fail_open_lifecycle_event(&owner, MESSAGE);
+
+        let (host, fetch_jobs, progress, sync_follow_ups, periodic_sync_refires) = {
+            let mut state = self.inner.state.lock();
+            let Some(version) = state.versions.get_mut(&version_id) else {
+                return;
+            };
+            if &version.run != owner.run_identity() {
+                return;
+            }
+            let ServiceWorkerVersionRunningState::Running { host } = &version.running_state else {
+                return;
+            };
+
+            let host = host.clone();
+            let registration_id = version.registration_id;
+            version.running_state = ServiceWorkerVersionRunningState::Stopped;
+            version.idle_timeout_token = None;
+            version.in_flight_event_count = usize::from(version.pending_commit.is_some());
+            version.last_start_error = Some(MESSAGE.to_owned());
+            state.record_target_stopped(version_id, owner.cloned_run_identity(), "out_of_memory");
+
+            let fetch_jobs = state
+                .pending_fetch_jobs
+                .extract_if(|_, job| job.is_bound_to_owner(&owner))
+                .map(|(_, job)| job)
+                .collect::<Vec<_>>();
+            let is_active = state
+                .registrations
+                .get(&registration_id)
+                .is_some_and(|registration| registration.active_version_id == Some(version_id));
+            let (sync_follow_ups, periodic_sync_refires) = if is_active {
+                fail_open_sync_events_locked(&mut state, registration_id)
+            } else {
+                Default::default()
+            };
+            let progress = self.progress_after_event_locked(&mut state, version_id);
+            (
+                host,
+                fetch_jobs,
+                progress,
+                sync_follow_ups,
+                periodic_sync_refires,
+            )
+        };
+
+        host.terminate_without_join();
+        for job in fetch_jobs {
+            self.complete_fetch_with_failure(job, MESSAGE.to_owned());
+        }
+        for progress in progress {
+            self.run_lifecycle_progress(progress);
+        }
+        for follow_up in sync_follow_ups {
+            self.run_sync_follow_up(follow_up);
+        }
+        for (scope_url, tag) in periodic_sync_refires {
+            let _ = self.dispatch_periodic_sync_for_scope(&scope_url, &tag);
+        }
+    }
+
+    fn fail_open_lifecycle_event(&self, owner: &ServiceWorkerRunOwner, message: &str) {
+        let kind = {
+            let state = self.inner.state.lock();
+            let Some(version) = state.versions.get(&owner.version_id()) else {
+                return;
+            };
+            if !matches!(
+                version.running_state,
+                ServiceWorkerVersionRunningState::Running { .. }
+            ) {
+                return;
+            }
+
+            match version.lifecycle_state {
+                ServiceWorkerVersionLifecycleState::Installing => {
+                    ServiceWorkerLifecycleEventKind::Install
+                }
+                ServiceWorkerVersionLifecycleState::Activating => {
+                    ServiceWorkerLifecycleEventKind::Activate
+                }
+                ServiceWorkerVersionLifecycleState::Installed
+                | ServiceWorkerVersionLifecycleState::Activated
+                | ServiceWorkerVersionLifecycleState::Redundant => return,
+            }
+        };
+
+        self.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
+            event_id: ServiceWorkerEventId(
+                self.inner.next_event_id.fetch_add(1, Ordering::Relaxed),
+            ),
+            owner: owner.clone(),
+            kind,
+            result: Err(message.to_owned()),
+        });
+    }
+
     pub(super) fn finish_worker_idle_timeout(&self, timeout: ServiceWorkerIdleTimeout) {
         let version_id = timeout.owner.version_id();
         let host = {
@@ -890,6 +996,43 @@ impl ServiceWorkerRuntimeService {
             host.terminate_without_join();
         }
     }
+}
+
+fn fail_open_sync_events_locked(
+    state: &mut ServiceWorkerRuntimeState,
+    registration_id: ServiceWorkerRegistrationId,
+) -> (Vec<SyncFollowUp>, Vec<(Url, String)>) {
+    let open_syncs = state
+        .sync_registrations
+        .iter()
+        .filter(|((id, _), _)| *id == registration_id)
+        .filter_map(|(key, record)| Some((key.clone(), record.dispatch_state.active_event_id()?)))
+        .collect::<Vec<_>>();
+    let sync_follow_ups = open_syncs
+        .into_iter()
+        .filter_map(|(key, event_id)| fail_sync_dispatch_locked(state, &key, event_id))
+        .collect();
+
+    let scope_url = state
+        .registrations
+        .get(&registration_id)
+        .map(|registration| registration.scope_url.clone());
+    let periodic_sync_refires = state
+        .periodic_sync_registrations
+        .iter_mut()
+        .filter(|((id, _), _)| *id == registration_id)
+        .filter_map(|((_, tag), record)| {
+            let event_id = record.dispatch_state.active_event_id()?;
+            let has_refire = record.finish_active_dispatch(event_id)?;
+            if !has_refire {
+                return None;
+            }
+
+            Some((scope_url.clone()?, tag.clone()))
+        })
+        .collect();
+
+    (sync_follow_ups, periodic_sync_refires)
 }
 
 fn registration_error_for_update_check_failure(
