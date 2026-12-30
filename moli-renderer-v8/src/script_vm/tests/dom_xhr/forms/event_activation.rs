@@ -1315,6 +1315,84 @@ fn base_select_picker_navigates_without_committing_and_restores_focus() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn base_select_picker_closes_only_for_unrelated_auto_popovers() {
+    let mut vm = new_rendered_test_vm(
+        "https://select-picker.test/",
+        r#"<!doctype html><style>
+          select, select::picker(select) { appearance: base-select }
+          section { color: black }
+          section:has(> select:open) { color: green }
+        </style>
+        <section><select id="menu"><button>Pick</button>
+          <option id="one">one</option><option id="two">two</option>
+        </select></section>
+        <div id="popup" popover></div>"#,
+    );
+    vm.eval(
+        r#"
+        const menu = document.querySelector("select");
+        const popup = document.getElementById("popup");
+        const state = () => [
+            menu.matches(":open"), document.activeElement.id, menu.value,
+            getComputedStyle(menu.parentNode).color === "rgb(0, 128, 0)"
+        ].join(",");
+        menu.focus();
+    "#,
+    )
+    .unwrap();
+    for key in [" ", "ArrowDown"] {
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+    }
+    vm.eval(
+        r#"
+        popup.addEventListener("beforetoggle", e => e.preventDefault(), {once:true});
+        popup.showPopover();
+    "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("state()").unwrap(), "true,two,one,true");
+    for show in [
+        "popup.popover = 'manual'; popup.showPopover()",
+        "popup.popover = 'hint'; popup.showPopover()",
+        "popup.popover = 'auto'; popup.showPopover({source: menu.options[1]})",
+        "menu.append(popup); popup.showPopover()",
+    ] {
+        vm.eval(show).unwrap();
+        assert_eq!(
+            vm.eval("popup.matches(':popover-open')").unwrap(),
+            "true",
+            "{show}"
+        );
+        assert_eq!(vm.eval("state()").unwrap(), "true,two,one,true", "{show}");
+        vm.eval("popup.hidePopover()").unwrap();
+    }
+    vm.eval(
+        r#"
+        document.body.append(popup);
+        let before;
+        popup.addEventListener("beforetoggle", () => before = state(), {once:true});
+        let restored = false;
+        menu.addEventListener("focus", () => restored = true, {once:true});
+        popup.showPopover();
+        const after = state();
+    "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("before").unwrap(), "true,two,one,true");
+    assert_eq!(vm.eval("after").unwrap(), "false,two,one,false");
+    assert_eq!(vm.eval("String(restored)").unwrap(), "false");
+    vm.eval("popup.hidePopover(); menu.focus()").unwrap();
+    vm.dispatch_key_event("keydown", " ", " ", "", 0, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("state()").unwrap(), "true,one,one,true");
+    vm.eval("popup.showPopover({source: menu.firstElementChild})")
+        .unwrap();
+    assert_eq!(vm.eval("String(menu.matches(':open'))").unwrap(), "false");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn base_select_picker_tabs_through_controls_and_navigates_from_nested_buttons() {
     let mut vm = new_rendered_test_vm(
         "https://select-picker.test/",

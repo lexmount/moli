@@ -380,6 +380,7 @@ fn show_popover_steps(
             HidePopover::DISMISS,
         );
         if stack_kind == Some(PopoverStack::Auto) {
+            dismiss_unrelated_select_picker(unsafe { &mut *runtime_ptr }, document, handle, source);
             hide_popover_stack_until(
                 scope,
                 runtime_ptr,
@@ -786,6 +787,38 @@ fn popover_flat_tree_contains(
         runtime.dom_host().flat_tree_parent(node)
     })
     .any(|node| node == ancestor)
+}
+
+// A base-select picker acts as an auto popover but has no author DOM node
+// in the stack. Its slot contains the select's children except the button.
+fn dismiss_unrelated_select_picker(
+    runtime: &mut PageScriptHost,
+    document: DomHandle,
+    handle: DomHandle,
+    source: Option<DomHandle>,
+) {
+    let dom = runtime.dom_host();
+    let Some(select) = dom.open_select_picker() else {
+        return;
+    };
+    if dom.owner_document_handle(select) != Some(document)
+        || !runtime.uses_base_select_picker(select)
+    {
+        return;
+    }
+    let button = dom
+        .node(select)
+        .and_then(|node| node.first_element_child(dom.dom()))
+        .filter(|&child| dom.is_html_element_named(child, "button"));
+    let in_picker = |node| {
+        node != select
+            && popover_flat_tree_contains(runtime, select, node)
+            && !button.is_some_and(|button| popover_flat_tree_contains(runtime, button, node))
+    };
+    if !in_picker(handle) && !source.is_some_and(in_picker) {
+        // Stack dismissal leaves focus to the incoming popover's focusing steps.
+        runtime.hide_select_picker();
+    }
 }
 
 fn topmost_popover_ancestor(
