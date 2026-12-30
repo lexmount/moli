@@ -6,7 +6,7 @@ use moli_core::{
     runtime::{Browser, BrowserConfig},
 };
 use moli_test_support::FixtureServer;
-use url::form_urlencoded;
+use url::{Url, form_urlencoded};
 
 const CHILD: &str = "<!doctype html><style>*{margin:0}body{height:6000px}</style>
     <a id=go href='#c'>go</a>
@@ -301,5 +301,61 @@ async fn same_url_link_replaces_the_entry_and_loads_a_document() -> Result<()> {
         frame_scroll_trace("", actions).await?,
         "replace,false,false,0"
     );
+    Ok(())
+}
+
+/// Chrome 156 adds an entry here. It replaces the entry only for a repeat of the same origin.
+#[tokio::test]
+async fn a_repeated_address_from_another_origin_adds_a_history_entry() -> Result<()> {
+    let server = FixtureServer::spawn().await?;
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let frame = "<!doctype html><p id=c>c</p><script>
+          const report = type => parent.postMessage([type, history.length], '*');
+          navigation.onnavigate = event => report(event.navigationType);
+          addEventListener('load', () => setTimeout(() => report('load')));
+        </script>";
+
+    let cases = [
+        ("link.click()", None, "load"),
+        ("link.click()", Some("c"), "push"),
+        ("window.open(link.href, 'dest')", None, "load"),
+        ("window.open(link.href, 'dest')", Some("c"), "push"),
+    ];
+    for (action, fragment, second_event) in cases {
+        let mut frame_url = Url::parse(&server.url(&markup_path(frame)))?;
+        frame_url.set_host(Some("localhost"))?;
+        frame_url.set_fragment(fragment);
+        let source = frame_url.as_str().replace('&', "&amp;");
+        let markup = format!(
+            "<!doctype html><iframe name=dest src=\"{source}\"></iframe>
+             <a id=link target=dest href=\"{source}\">link</a>
+             <script>
+               const events = [];
+               onmessage = event => {{
+                 events.push(event.data);
+                 if (events.length === 1) {action};
+               }};
+             </script>"
+        );
+
+        let mut page = browser.fetch(&server.url(&markup_path(&markup))).await?;
+        browser
+            .wait_for_script_truthy(&mut page, "events.length === 2", Duration::from_secs(5))
+            .await?;
+        // The `navigate` event comes before the commit, so the page reads the length later.
+        let result = page
+            .evaluate_runtime_expression_async(
+                "[events[1][0], history.length - events[0][1]].join()",
+            )
+            .await?;
+        assert_eq!(
+            result["value"],
+            format!("{second_event},1"),
+            "{action} {fragment:?}"
+        );
+    }
+
+    server.shutdown().await;
     Ok(())
 }
