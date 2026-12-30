@@ -136,6 +136,26 @@ pub fn install_isolate_termination_check(
     entry_state(scope).check.set(Some(check));
 }
 
+/// Check a dispatch budget only for the duration of its owner. Outside a
+/// dispatch, ordinary native calls need not consult an empty watchdog stack.
+pub fn with_isolate_termination_check<'s, 'i, T>(
+    scope: &mut PinScope<'s, 'i>,
+    check: IsolateStopCallback,
+    dispatch: impl FnOnce(&mut PinScope<'s, 'i>) -> T,
+) -> T {
+    struct Restore(Rc<EntryState>, Option<IsolateStopCallback>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            self.0.check.set(self.1);
+        }
+    }
+
+    let state = entry_state(scope);
+    let previous = state.check.replace(Some(check));
+    let _restore = Restore(state, previous);
+    dispatch(scope)
+}
+
 /// V8 can also terminate without a page close or an expired deadline.
 /// Retain that fact across nested handlers and native cleanup until the
 /// outer entry returns. The next independent entry starts clean.
@@ -820,6 +840,60 @@ mod tests {
         let _entry = ExecutionScope::enter(scope);
         assert!(is_stopping(scope));
         install_isolate_termination_check(scope, |_| false);
+        assert!(!is_stopping(scope));
+    }
+
+    #[test]
+    fn native_callback_only_rethrows_an_ordinary_exception_for_a_running_owner() {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let handler = pin!(v8::TryCatch::new(scope));
+        let scope = &mut handler.init();
+        invoke_native(scope, |scope| {
+            let error = v8::undefined(scope);
+            scope.throw_exception(error.into());
+        });
+        assert!(scope.exception().unwrap().is_undefined());
+        scope.reset();
+        invoke_native(scope, |scope| {
+            install_termination_check(context, |_| true);
+            let error = v8::undefined(scope);
+            scope.throw_exception(error.into());
+        });
+        assert!(!scope.has_caught());
+        invoke_native(scope, |_| {
+            panic!("stopped owner must reject the next callback")
+        });
+    }
+
+    #[test]
+    fn scoped_budget_restores_the_outer_check_after_dispatch() {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+
+        with_isolate_termination_check(
+            scope,
+            |_| false,
+            |scope| {
+                assert!(!is_stopping(scope));
+                with_isolate_termination_check(
+                    scope,
+                    |_| true,
+                    |scope| {
+                        assert!(is_stopping(scope));
+                    },
+                );
+                assert!(!is_stopping(scope));
+            },
+        );
         assert!(!is_stopping(scope));
     }
 }

@@ -510,7 +510,7 @@ impl PageScriptHost {
             storage_bucket_store,
             stored_document_start_scripts: Vec::new(),
             stored_runtime_bindings: Vec::new(),
-            app_manifest_link_change_epoch: 0,
+            app_manifest_link_change_epoch: Default::default(),
             extra_http_headers: Default::default(),
             permission_overrides: Vec::new(),
             idle_override: None,

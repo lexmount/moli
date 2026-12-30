@@ -14,6 +14,7 @@ mod page_targets;
 
 use page_targets::RendererInspectorPageTargets;
 
+use crate::common_runtime::PageExecutionStop;
 #[cfg(feature = "devtools")]
 use crate::devtools::ingress::io::RendererInspectorIoCommand;
 use crate::devtools::ingress::io::RendererInspectorIoIngress;
@@ -88,13 +89,8 @@ pub(super) struct RendererInspectorSessionExecutorRegistration {
     session: Weak<v8::inspector::V8InspectorSession>,
 }
 
-/// Shared only by the contexts of one Page. Retaining a retired context
-/// keeps its stop bit, without retaining an executor, target or Document.
-#[derive(Default)]
-struct PageExecutionStop(Cell<bool>);
-
 struct RendererInspectorSessionExecutorLocal {
-    execution_stop: Rc<PageExecutionStop>,
+    execution_stop: Rc<Cell<bool>>,
     isolate: UnsafeCell<v8::UnsafeRawIsolatePtr>,
     #[cfg(feature = "devtools")]
     native_inspector: Weak<OnceCell<v8::inspector::V8Inspector>>,
@@ -835,7 +831,7 @@ fn create_inspector_context<'s>(
     if let Some(route_id) = route_id {
         let previous = context.set_slot(Rc::new(route_id));
         if let Some(executor) = interrupt::session_executor(route_id) {
-            context.set_slot(Rc::clone(&executor.execution_stop));
+            PageExecutionStop::install(context, &executor.execution_stop);
         }
         assert!(
             previous.is_none_or(|previous| *previous == route_id),

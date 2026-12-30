@@ -169,9 +169,9 @@ impl PageScriptHost {
         dom_host: &DomHost,
         effects: &DomMutationEffects,
     ) {
-        if app_manifest_link_changed(dom_host, effects) {
-            self.advance_app_manifest_link_change_epoch();
-        }
+        self.advance_app_manifest_link_change_epoch_if(|| {
+            app_manifest_link_changed(dom_host, effects)
+        });
     }
 }
 

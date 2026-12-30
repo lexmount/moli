@@ -114,11 +114,14 @@ pub(crate) fn note_style_mutations(
     let host = runtime.dom_host();
     for effect in effects {
         if let StyleMutationEffect::DisconnectedSubtrees { roots } = effect {
-            for &root in roots.iter() {
-                runtime
-                    .animation_service()
-                    .note_disconnected_subtree(host.shadow_including_subtree(root));
-            }
+            // Resolve the roots lazily, after checking all documents for CSS
+            // state. A node without an issued handle cannot be in any index.
+            runtime.animation_service().note_disconnected_subtrees(
+                roots
+                    .iter()
+                    .flat_map(|&root| host.shadow_including_subtree_refs(root))
+                    .filter_map(|node| node.existing_id()),
+            );
         }
     }
     // The index is built from the current document on first use. Before

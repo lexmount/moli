@@ -453,11 +453,16 @@ impl AnimationService {
         }
     }
 
-    pub(super) fn note_disconnected_subtree(&self, handles: impl Iterator<Item = DomHandle>) {
+    pub(super) fn note_disconnected_subtrees(&self, handles: impl Iterator<Item = DomHandle>) {
         // A move may already have changed the owner Document. Only visit
         // the detached branch and recheck connectivity at reconciliation.
         let mut documents = self.documents.borrow_mut();
-        if documents.is_empty() {
+        if documents.values().all(|document| {
+            let css = &document.css;
+            css.inline_sources.as_ref().is_none_or(HashSet::is_empty)
+                && css.before_styles.is_empty()
+                && css.elements.is_empty()
+        }) {
             return;
         }
         for handle in handles {
@@ -722,6 +727,37 @@ pub(crate) struct RunningTransition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removal_walk_is_lazy_and_checks_every_css_owner() {
+        use crate::window_document_identity::{
+            LightweightPopupDocumentId, LightweightPopupDocumentOwner,
+        };
+        let owner = |id| {
+            WindowDocumentOwner::LightweightPopup(LightweightPopupDocumentOwner::new(
+                id,
+                LightweightPopupDocumentId::new(id),
+            ))
+        };
+        let service = AnimationService::default();
+        let first = owner(1);
+        let second = owner(2);
+        service.css_mut(first).inline_sources = Some(HashSet::new());
+        service.note_disconnected_subtrees(std::iter::from_fn(|| {
+            panic!("empty CSS state must not walk the removed tree")
+        }));
+
+        let removed = DomHandle::new(1);
+        let retained = DomHandle::new(2);
+        service.css_mut(first).inline_sources = Some(HashSet::from([removed, retained]));
+        service.css_mut(second).elements.entry(removed).or_default();
+        service.note_disconnected_subtrees(std::iter::once(removed));
+        assert_eq!(
+            service.css(first).unwrap().inline_sources.as_ref().unwrap(),
+            &HashSet::from([retained])
+        );
+        assert!(service.css(second).unwrap().detached.contains(&removed));
+    }
 
     #[test]
     fn callback_pause_uses_its_batch_time_even_when_the_next_scan_is_late() {
