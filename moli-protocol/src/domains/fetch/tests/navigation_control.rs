@@ -1152,6 +1152,80 @@ async fn continue_request_with_post_data_marks_network_request_as_having_post_da
     server.abort();
 }
 
+/// Chrome also shows the contents of the files in `Fetch.requestPaused`.
+#[tokio::test(flavor = "multi_thread")]
+async fn intercepted_multipart_form_navigation_carries_its_file_in_post_data_entries() {
+    async fn page() -> impl IntoResponse {
+        (
+            [(CONTENT_TYPE.as_str(), "text/html")],
+            r#"<!doctype html><form id="f" method="POST" enctype="multipart/form-data" action="/post"><input id="file" name="file" type="file"></form>"#,
+        )
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, Router::new().route("/page", get(page)))
+            .await
+            .unwrap();
+    });
+
+    let mut ctx = TestContext::new();
+    ctx.with_fixture(|conn| {
+        conn.install_browser_context_fixture_for_test(attached_browser_context())
+    });
+    ctx.install_navigation_fixture_for_session_owner(&format!("http://{addr}/page"), Some("SID-1"))
+        .await;
+    ctx.process_async(json!({
+        "id": 430,
+        "method": "Fetch.enable",
+        "sessionId": "SID-1",
+        "params": {
+            "patterns": [{ "urlPattern": "*/post", "requestStage": "Request", "resourceType": "Document" }]
+        }
+    }))
+    .await;
+    ctx.expect_result(430, json!({}), Some("SID-1"));
+
+    ctx.process_async(json!({
+        "id": 431,
+        "method": "Runtime.evaluate",
+        "sessionId": "SID-1",
+        "params": {
+            "expression": r#"(() => {
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([new Uint8Array([0, 255, 65])], 'a.bin'));
+  document.getElementById('file').files = transfer.files;
+  document.getElementById('f').submit();
+})()"#
+        }
+    }))
+    .await;
+    let is_paused = |message: &serde_json::Value| message["method"] == "Fetch.requestPaused";
+    wait_until_scheduler_message(&mut ctx, "multipart form Fetch.requestPaused", is_paused).await;
+    let paused = ctx
+        .sent
+        .iter()
+        .find(|message| is_paused(message))
+        .expect("multipart form pause");
+
+    let entries = paused["params"]["request"]["postDataEntries"]
+        .as_array()
+        .expect("multipart form entries");
+    assert_eq!(entries.len(), 1);
+    let upload = BASE64_STANDARD
+        .decode(entries[0]["bytes"].as_str().expect("entry bytes"))
+        .expect("base64 entry");
+    let file = b"filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n\0\xffA\r\n";
+    assert!(
+        upload.windows(file.len()).any(|part| part == file),
+        "{}",
+        String::from_utf8_lossy(&upload)
+    );
+
+    server.abort();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn intercepted_form_post_navigation_body_is_available_by_network_request_id() {
     async fn page() -> impl IntoResponse {

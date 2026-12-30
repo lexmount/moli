@@ -348,7 +348,7 @@ pub(crate) fn try_worker_xhr_send_callback<'s>(
                     prepared.resolved_url,
                     prepared.method,
                     prepared.request_headers,
-                    request_body_text(&prepared.send_body),
+                    prepared.send_body,
                     SubresourceResourceType::Xhr,
                     error,
                 );

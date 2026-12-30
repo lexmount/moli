@@ -1193,12 +1193,6 @@ fn insert_post_data_entries(request: &mut Value, body: &NetworkRequestBody) {
         return;
     };
 
-    // The text of a submitted form leaves out the contents of its files. Entries
-    // made from the upload would show them.
-    if String::from_utf8_lossy(bytes) != body.text {
-        return;
-    }
-
     let entry = [(
         "bytes".to_owned(),
         Value::String(moli_base64::encode(bytes)),
@@ -1664,13 +1658,6 @@ mod tests {
                 Some(one_entry("AP/DKIBB")),
             ),
             ("empty", Some(""), Some(&b""[..]), Some(one_entry("")), None),
-            (
-                "text without the file contents",
-                Some("file=[]"),
-                Some(&b"file=[secret]"[..]),
-                None,
-                None,
-            ),
         ] {
             let url = Url::parse("https://example.test/submit").unwrap();
             let bytes = bytes.map(bytes::Bytes::from_static);

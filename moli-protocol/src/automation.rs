@@ -2665,7 +2665,6 @@ pub(crate) const MAX_POST_DATA_ENTRY_BYTES: usize = 4 * 1024 * 1024;
 /// A request body as protocol events show it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkRequestBody {
-    /// Text projection. It leaves out the files of a multipart form.
     pub text: String,
     /// Original upload bytes, unless they are unknown or too large for events.
     pub bytes: Option<bytes::Bytes>,

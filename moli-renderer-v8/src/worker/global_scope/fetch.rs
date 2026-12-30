@@ -50,7 +50,7 @@ pub(in crate::worker) fn record_worker_subresource_failure(
     url: Url,
     method: String,
     request_headers: moli_fetch::RequestHeaders,
-    request_body: Option<String>,
+    request_body: Option<bytes::Bytes>,
     resource_type: SubresourceResourceType,
     error_text: String,
 ) {
@@ -61,7 +61,7 @@ pub(in crate::worker) fn record_worker_subresource_failure(
         url,
         method,
         request_headers,
-        request_body.map(bytes::Bytes::from),
+        request_body,
         resource_type,
         error_text,
     );
@@ -756,7 +756,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
             resolved_url,
             method,
             headers,
-            request_body_text(&body),
+            body,
             kind.resource_type(),
             message.clone(),
         );
@@ -771,7 +771,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
             resolved_url,
             method,
             headers,
-            request_body_text(&body),
+            body,
             kind.resource_type(),
             message.clone(),
         );
@@ -786,7 +786,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
             resolved_url,
             method,
             headers,
-            request_body_text(&body),
+            body,
             kind.resource_type(),
             message.clone(),
         );
@@ -808,7 +808,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
             resolved_url,
             method,
             headers,
-            request_body_text(&body),
+            body,
             kind.resource_type(),
             message.clone(),
         );
@@ -828,7 +828,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
             resolved_url,
             method,
             headers,
-            request_body_text(&body),
+            body,
             kind.resource_type(),
             message.clone(),
         );
