@@ -8594,6 +8594,43 @@ fn exec_command_insert_paragraph_splits_before_void_elements_without_cloning_the
 }
 
 #[test]
+fn exec_command_insert_paragraph_distinguishes_a_caret_inside_the_list_break() {
+    let mut vm = new_parsed_test_vm(
+        "https://list-break.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = getSelection();
+  editor.focus();
+  for (const tag of ["ol", "ul"]) {
+    const original = `<${tag}><li><br></li></${tag}>`;
+    const split = `<${tag}><li><br></li><li><br></li></${tag}>`;
+    editor.innerHTML = original;
+    const br = editor.querySelector("br");
+    selection.collapse(br, 0);
+    if (!document.execCommand("insertParagraph") || editor.innerHTML !== split ||
+        br !== editor.firstChild.lastChild.firstChild || !selection.isCollapsed ||
+        selection.anchorNode !== br.parentNode || selection.anchorOffset !== 0)
+      throw new Error("split before break: " + editor.innerHTML);
+    if (!document.execCommand("undo") || editor.innerHTML !== original ||
+        !document.execCommand("redo") || editor.innerHTML !== split)
+      throw new Error("history: " + editor.innerHTML);
+
+    editor.innerHTML = original;
+    selection.collapse(editor.querySelector("li"), 0);
+    if (!document.execCommand("insertParagraph") || editor.innerHTML !== "<div><br></div>")
+      throw new Error("exit empty item: " + editor.innerHTML);
+  }
+})()
+"#,
+    )
+    .expect("only a caret in the empty item should exit the list");
+}
+
+#[test]
 fn exec_command_insert_line_break_uses_the_boundary_before_a_void_element() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-insert-line-break.test/",

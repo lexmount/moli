@@ -191,7 +191,9 @@ pub(crate) fn replace_editable_selection_paragraph(
         }
     };
     let runtime = unsafe { &*runtime_ptr };
-    let caret = if let Some(list) = empty_list_item_parent(runtime, block, &is_editable) {
+    let caret_container = (bounds[0] == bounds[1]).then_some(bounds[0].container);
+    let list_parent = empty_list_item_parent(runtime, block, caret_container, &is_editable);
+    let caret = if let Some(list) = list_parent {
         if runtime
             .dom_host()
             .node(list)
@@ -881,6 +883,7 @@ fn pad_empty_paragraph<'s>(
 fn empty_list_item_parent(
     runtime: &PageScriptHost,
     item: DomHandle,
+    caret_container: Option<DomHandle>,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<DomHandle> {
     let dom = runtime.dom_host();
@@ -890,7 +893,9 @@ fn empty_list_item_parent(
         && (dom
             .child_handles(item)
             .all(|child| is_empty_node(dom, child))
-            || lone_editor_break(dom, item).is_some()))
+            // A DOM caret inside the break targets the break itself. Split
+            // before it even though prepare_break moved the point to its parent.
+            || lone_editor_break(dom, item).is_some_and(|br| Some(br) != caret_container)))
     .then_some(parent)
 }
 
