@@ -3,7 +3,7 @@ use std::{borrow::Cow, cell::OnceCell, hash::RandomState};
 use hashbrown::hash_map::EntryRef;
 
 use super::*;
-use crate::native::oilpan::ElementInspection;
+use crate::native::oilpan::{ElementInspection, ElementNameFilter};
 
 const HTML_NAMESPACE_URI: &str = "http://www.w3.org/1999/xhtml";
 
@@ -31,7 +31,7 @@ pub(super) struct ElementQueryIndex {
     observed: ObservedNames,
     // A lossy filter over the at most MAX_SPARSE_NAMES observed local
     // names. A set bit still requires exact namespace and name checks.
-    sparse_name_bits: u64,
+    sparse_names: ElementNameFilter,
     sparse_queries: usize,
     complete: bool,
 }
@@ -43,17 +43,8 @@ impl ElementQueryIndex {
         self.observed.issued_at_scan = None;
     }
 
-    fn name_bit(name: &html5ever::LocalName) -> u64 {
-        // Static atoms already have a precomputed hash. Inline atoms pack
-        // the bytes directly, so fold in the first character as well.
-        let hash = name.get_hash();
-        1u64.rotate_left((hash ^ (hash >> 8)) as u32)
-    }
-
     fn may_record_name(&self, element: &Element) -> bool {
-        self.complete
-            || (self.sparse_name_bits != 0
-                && self.sparse_name_bits & Self::name_bit(element.local_name_atom()) != 0)
+        self.complete || self.sparse_names.may_contain(element)
     }
 
     pub(super) fn has_materialized_index(&self) -> bool {
@@ -164,7 +155,7 @@ impl ElementQueryIndex {
                 // Include detached nodes, shadow trees and inert documents.
                 // Keep even empty buckets up to the limit so a later
                 // allocation can update an observed query directly.
-                self.sparse_name_bits |= Self::name_bit(&html5ever::LocalName::from(local_name));
+                self.sparse_names.insert_name(local_name);
                 let handles = self
                     .namespace_local_names
                     .entry_ref(namespace)

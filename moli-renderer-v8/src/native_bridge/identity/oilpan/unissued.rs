@@ -197,7 +197,7 @@ impl Arena {
     pub(super) fn publish_index_entries(&mut self, selection: ElementInspection<'_>) {
         if matches!(
             selection,
-            ElementInspection::Registered | ElementInspection::Count
+            ElementInspection::Registered(_) | ElementInspection::Count
         ) {
             return;
         }
@@ -374,6 +374,9 @@ impl Arena {
         let block = self.ensure_page(id, unsafe { &*self.heap });
         let (slot_word, slot_bit) = bit(id);
         assert_eq!(block.live[slot_word] & slot_bit, 0);
+        if let Some(element) = record.data().as_element() {
+            block.registered_names.insert(element);
+        }
         block.page().0.lock()[id.index() % PAGE].weak.set(&child);
         block.live[slot_word] |= slot_bit;
         block.detached[slot_word] |= slot_bit;

@@ -487,7 +487,7 @@ pub(super) fn splice(
     key: u64,
     parent: DomHandle,
     child: DomHandle,
-    change: Splice,
+    change: Splice<'_>,
 ) -> SpliceChanges {
     current(key, |state| {
         let owner;
@@ -505,6 +505,13 @@ pub(super) fn splice(
             arena.protect(child, true);
             match change {
                 Splice::Remove => arena.prepare_removal(parent, child),
+                Splice::RemoveAll { remaining } => {
+                    // Validation already issued every direct child. Protect
+                    // them all before dropping the first strong sibling edge.
+                    for &root in remaining {
+                        arena.protect(root, true);
+                    }
+                }
                 Splice::MoveBefore { from, anchor } => {
                     arena.prepare_removal(from, child);
                     arena.prepare_gap(parent, anchor);

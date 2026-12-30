@@ -301,6 +301,56 @@ fn oilpan_child_lists_invalidate_single_hits_misses_and_full_snapshots() {
 }
 
 #[test]
+fn oilpan_replace_all_keeps_unread_removed_siblings_independent_across_gc() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+            globalThis.root = document.body.appendChild(document.createElement('section'));
+            root.innerHTML = Array.from({length: 513}, (_, i) => '<p><b>' + i + '</b></p>').join('');
+            globalThis.live = root.children;
+            globalThis.kept = live[256];
+            kept.firstChild.marker = 'middle';
+            const observer = new MutationObserver(() => {});
+            observer.observe(root, {childList: true});
+            root.replaceChildren(kept);
+            const records = observer.takeRecords();
+            observer.disconnect();
+            if (records.length !== 1 || records[0].previousSibling || records[0].nextSibling ||
+                records[0].addedNodes.length !== 1 || records[0].addedNodes[0] !== kept)
+                throw new Error('expected one replace-all record');
+            globalThis.removed = records[0].removedNodes;
+        })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                if (removed.length !== 513 || live.length !== 1 || live[0] !== kept ||
+                    kept !== removed[256] || kept.firstChild.marker !== 'middle') return 'identity';
+                for (let i = 0; i < removed.length; ++i) {
+                    const node = removed[i];
+                    if (node.previousSibling || node.nextSibling || node.isConnected !== (node === kept) ||
+                        node.parentNode !== (node === kept ? root : null) ||
+                        node.firstChild.parentNode !== node || node.textContent !== String(i))
+                        return 'broken links at ' + i;
+                }
+                root.replaceChildren(removed[512], removed[0]);
+                return 'ok';
+            })()"#
+        )
+        .unwrap(),
+        "ok"
+    );
+    collect_at_boundary(&mut vm);
+    assert_eq!(
+        vm.eval("live.length === 2 && live[0] === removed[512] && live[1] === removed[0] && !kept.parentNode")
+            .unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn oilpan_static_lists_retain_unread_nodes_and_release_expando_cycles() {
     for (size, isolated) in [(1, false), (2, false), (65, false), (1, true), (65, true)] {
         let mut vm = detached_vm();

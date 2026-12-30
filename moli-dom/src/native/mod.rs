@@ -518,9 +518,12 @@ impl NativeDom {
     // for the whole heap. Keep this private: the visitor may only read the
     // supplied element and write ordinary values, never reenter the DOM.
     fn inspect_elements(&self, mut visit: impl FnMut(NativeNodeId, &Element)) {
-        self.inspect_element_entries(oilpan::ElementInspection::Registered, |id, element| {
-            visit(id.expect("registered element"), element);
-        });
+        self.inspect_element_entries(
+            oilpan::ElementInspection::Registered(None),
+            |id, element| {
+                visit(id.expect("registered element"), element);
+            },
+        );
     }
 
     fn inspect_element_entries(
@@ -550,7 +553,11 @@ impl NativeDom {
         {
             oilpan::ElementInspection::Count
         } else {
-            oilpan::ElementInspection::Registered
+            let mut filter = oilpan::ElementNameFilter::default();
+            for name in names {
+                filter.insert_name(name);
+            }
+            oilpan::ElementInspection::Registered(Some(filter))
         };
         self.inspect_element_entries(selection, |_, e| {
             if names.iter().any(|name| e.is_html_element(name)) {

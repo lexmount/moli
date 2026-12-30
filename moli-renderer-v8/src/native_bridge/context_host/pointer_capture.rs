@@ -87,6 +87,10 @@ impl PageScriptHost {
             && dom.owner_document_handle(capture.element) == Some(document)
     }
 
+    pub(crate) fn has_pending_pointer_capture_targets(&self) -> bool {
+        self.pointers.values().any(|state| state.pending.is_some())
+    }
+
     pub(crate) fn clear_pending_pointer_capture_targets_in_disconnected_subtree(
         &mut self,
         root: DomHandle,

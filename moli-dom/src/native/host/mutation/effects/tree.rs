@@ -116,7 +116,94 @@ impl DomMutationEffects {
 
 #[cfg(test)]
 mod tests {
-    use crate::native::{DomHost, NativeDom};
+    use crate::native::{DomHost, DomMutationRecordKind, NativeDom};
+
+    #[test]
+    fn removing_all_children_publishes_one_ordered_change_and_preserves_each_subtree() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(
+            "https://example.test/".parse().unwrap(),
+        ));
+        let document = host.document_handle();
+        let parent = host.create_element("section");
+        assert!(host.append_child(document, parent));
+        let children = ["div", "p", "link"].map(|tag| host.create_element(tag));
+        let style = host.create_element("style");
+        assert!(host.append_child(children[0], style));
+        for child in children {
+            assert!(host.append_child(parent, child));
+        }
+        host.set_mutation_observer_records_enabled(true);
+        let before = host.dom().clone();
+        let version = host.query_version();
+        let effects = host
+            .try_remove_all_children_effects(parent, &children)
+            .unwrap();
+        assert_ne!(host.query_version(), version);
+        assert_eq!(effects.tree().disconnected_roots(), children);
+        let [change] = effects.style().child_list_mutations() else {
+            panic!("expected one child-list change");
+        };
+        assert_eq!(change.target(), parent);
+        assert_eq!(change.removed_nodes(), children);
+        assert!(change.added_nodes().is_empty());
+        assert_eq!(change.previous_sibling(), None);
+        assert_eq!(change.next_sibling(), None);
+        let [record] = effects.observer_records().records() else {
+            panic!("expected one observer record");
+        };
+        let DomMutationRecordKind::ChildList(observed) = record.kind() else {
+            panic!("expected a child-list record");
+        };
+        assert_eq!(observed, change);
+        assert_eq!(before.child_ids(parent).collect::<Vec<_>>(), children);
+        assert!(host.child_handles(parent).next().is_none());
+        assert!(host.child_handles_reversed(parent).next().is_none());
+        for child in children {
+            assert_eq!(host.parent_node(child), None);
+            assert_eq!(host.dom().previous_sibling(child), None);
+            assert_eq!(host.next_sibling(child), None);
+            assert!(!host.is_connected(child));
+        }
+        assert_eq!(host.parent_node(style), Some(children[0]));
+        assert!(!host.is_connected(style));
+        assert!(
+            host.stylesheet_candidate_handles_for_tree_scope(document)
+                .is_empty()
+        );
+        assert!(host.append_child(parent, children[0]));
+        assert_eq!(
+            host.stylesheet_candidate_handles_for_tree_scope(document)
+                .as_slice(),
+            &[style]
+        );
+    }
+
+    #[test]
+    fn incomplete_or_stale_child_lists_and_shadow_hosts_fall_back_without_writes() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(
+            "https://example.test/".parse().unwrap(),
+        ));
+        let parent = host.create_element("div");
+        let children = ["i", "b", "em"].map(|tag| host.create_element(tag));
+        for child in children {
+            assert!(host.append_child(parent, child));
+        }
+        let [a, b, c] = children;
+        let version = host.dom_version();
+        for invalid in [&[a, b][..], &[b, c], &[b, a, c], &[a, b, b], &[a, b, c, c]] {
+            assert!(
+                host.try_remove_all_children_effects(parent, invalid)
+                    .is_none()
+            );
+        }
+        assert_eq!(host.dom_version(), version);
+        host.attach_shadow_root(parent, "open").unwrap();
+        assert!(
+            host.try_remove_all_children_effects(parent, &children)
+                .is_none()
+        );
+        assert_eq!(host.child_handles(parent).collect::<Vec<_>>(), children);
+    }
 
     #[test]
     fn inserted_meta_is_reported_without_named_indexes_or_shadow_roots() {

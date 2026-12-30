@@ -121,23 +121,46 @@ impl DomHost {
         is_atomic_move: bool,
     ) -> DomMutationEffects {
         crate::native::oilpan::edit(self.dom.edit_owner(), || {
-            self.apply_remove_effects(parent, child, is_atomic_move)
+            if self.parent_node(child) != Some(parent) {
+                return DomMutationEffects::default();
+            }
+            self.apply_remove_effects(parent, &[child], is_atomic_move)
+        })
+    }
+
+    /// Remove one complete light-tree child list as a single mutation. A
+    /// stale capture or a tree needing per-child slot or tool-form updates
+    /// leaves the DOM untouched so the caller can use ordinary removal.
+    pub fn try_remove_all_children_effects(
+        &mut self,
+        parent: DomHandle,
+        children: &[DomHandle],
+    ) -> Option<DomMutationEffects> {
+        if children.len() < 2 || self.has_shadow_roots() || !self.declarative_tool_forms.is_empty()
+        {
+            return None;
+        }
+        crate::native::oilpan::edit(self.dom.edit_owner(), || {
+            self.child_handles(parent)
+                .eq(children.iter().copied())
+                .then(|| self.apply_remove_effects(parent, children, false))
         })
     }
 
     fn apply_remove_effects(
         &mut self,
         parent: DomHandle,
-        child: DomHandle,
+        children: &[DomHandle],
         is_atomic_move: bool,
     ) -> DomMutationEffects {
+        let child = children[0];
         let owner_document = self.owner_document_handle(parent);
         let records_enabled = self.mutation_records_enabled();
         let removed_tree_was_connected = self.is_connected(child);
         let mut tool_forms = Default::default();
-        self.tool_form_tree_change(parent, &[child], true, &mut tool_forms);
+        self.tool_form_tree_change(parent, children, true, &mut tool_forms);
         let mut removal_context = document::SubtreeRemovalContext::default();
-        let snapshot = self.tree_mutation_snapshot(&[child], false, Some(&mut removal_context));
+        let snapshot = self.tree_mutation_snapshot(children, false, Some(&mut removal_context));
         let removed_shadow_slot_assignment_snapshots = self
             .slot_assignment_snapshots_for_removed_shadow_tree_slots(&removal_context.shadow_slots);
         // Only compute the prior slot name when the parent actually has a
@@ -155,81 +178,70 @@ impl DomHost {
             })
             .unwrap_or_default();
         let previous_sibling = self.previous_sibling(child);
-        let next_sibling = self.next_sibling(child);
-        let focus_before_remove =
-            self.focus_before_tree_change(parent, std::slice::from_ref(&child));
-        let candidate_changes = if is_atomic_move {
-            self.dom
-                .remove_child_preserving_state_with_stylesheet_candidate_changes(parent, child)
-        } else {
-            self.dom
-                .remove_child_with_stylesheet_candidate_changes(parent, child)
-        };
-        if let Some(candidate_changes) = candidate_changes {
-            self.invalidate_shadow_slot_name_index_for_tree_parent(parent);
-            self.prune_disconnected_hovered_elements();
-            self.reset_parser_form_owners_after_subtree_removal(&snapshot);
-            self.forget_removed_tool_forms(&tool_forms);
-            let mut effects = DomMutationEffects::changed();
-            effects.tool_forms = tool_forms;
-            effects.extend_stylesheet_candidate_changes(candidate_changes);
-            self.clear_popover_open_states(
-                owner_document,
-                &removal_context.open_popovers,
-                &mut effects,
+        let next_sibling = self.next_sibling(*children.last().unwrap());
+        let focus_before_remove = self.focus_before_tree_change(parent, children);
+        let candidate_changes = self
+            .dom
+            .remove_linked_children_with_stylesheet_candidate_changes(
+                parent,
+                children,
+                is_atomic_move,
             );
-            if !is_atomic_move {
-                effects.extend_stylesheet_owner_changes(
-                    self.sync_shadow_tree_scopes_for_removed_subtree(
-                        &removal_context.shadow_hosts,
-                        removed_tree_was_connected,
-                    ),
-                );
-            }
-            if snapshot.may_have_id_bindings {
-                self.record_svg_id_subtree_change(parent, &[child]);
-            }
-            self.record_mutation(MutationScope::QueryState, [parent]);
-            if let Some(document) = owner_document
-                && (removed_tree_was_connected || document != self.document_handle())
-            {
-                self.update_document_target_from_url(document);
-            }
-            effects.mark_disconnected_root(child);
-            if records_enabled {
-                effects.mark_child_list_mutation(
-                    parent,
-                    &[],
-                    &[child],
-                    previous_sibling,
-                    next_sibling,
-                );
-            } else {
-                effects.mark_style_child_list_mutation(
-                    parent,
-                    &[],
-                    &[child],
-                    previous_sibling,
-                    next_sibling,
-                );
-            }
-            self.mark_stylesheet_owner_contents_change_for_parent(&mut effects, parent);
-            self.record_host_child_slot_changes_from_snapshots(
-                &mut effects,
-                slot_assignment_snapshots,
+        self.invalidate_shadow_slot_name_index_for_tree_parent(parent);
+        self.prune_disconnected_hovered_elements();
+        self.reset_parser_form_owners_after_subtree_removal(&snapshot);
+        self.forget_removed_tool_forms(&tool_forms);
+        let mut effects = DomMutationEffects::changed();
+        effects.tool_forms = tool_forms;
+        effects.extend_stylesheet_candidate_changes(candidate_changes);
+        self.clear_popover_open_states(
+            owner_document,
+            &removal_context.open_popovers,
+            &mut effects,
+        );
+        if !is_atomic_move {
+            effects.extend_stylesheet_owner_changes(
+                self.sync_shadow_tree_scopes_for_removed_subtree(
+                    &removal_context.shadow_hosts,
+                    removed_tree_was_connected,
+                ),
             );
-            self.record_slot_assignment_changes_from_snapshots(
-                &mut effects,
-                removed_shadow_slot_assignment_snapshots,
-            );
-            self.record_slot_changes_for_removed_shadow_tree_slots(
-                &mut effects,
-                &removal_context.shadow_slots,
-            );
-            self.finish_focus_tree_change(focus_before_remove, is_atomic_move, &mut effects);
-            return effects;
         }
-        DomMutationEffects::default()
+        if snapshot.may_have_id_bindings {
+            self.record_svg_id_subtree_change(parent, children);
+        }
+        self.record_mutation(MutationScope::QueryState, [parent]);
+        if let Some(document) = owner_document
+            && (removed_tree_was_connected || document != self.document_handle())
+        {
+            self.update_document_target_from_url(document);
+        }
+        for &root in children {
+            effects.mark_disconnected_root(root);
+        }
+        if records_enabled {
+            effects.mark_child_list_mutation(parent, &[], children, previous_sibling, next_sibling);
+        } else {
+            effects.mark_style_child_list_mutation(
+                parent,
+                &[],
+                children,
+                previous_sibling,
+                next_sibling,
+            );
+        }
+        self.mark_stylesheet_owner_contents_change_for_parent(&mut effects, parent);
+        self.record_host_child_slot_changes_from_snapshots(&mut effects, slot_assignment_snapshots);
+        self.record_slot_assignment_changes_from_snapshots(
+            &mut effects,
+            removed_shadow_slot_assignment_snapshots,
+        );
+        self.record_slot_changes_for_removed_shadow_tree_slots(
+            &mut effects,
+            &removal_context.shadow_slots,
+        );
+        self.finish_focus_tree_change(focus_before_remove, is_atomic_move, &mut effects);
+        effects
     }
 
     pub fn replace_child_with_self_effects(

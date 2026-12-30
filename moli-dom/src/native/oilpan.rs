@@ -61,13 +61,44 @@ pub struct PendingCursor {
 
 pub type FragmentBuild<'a> = dyn FnMut(&mut dyn FragmentCursor) + 'a;
 
+/// A negative check for a set of local names. Collisions and names of
+/// retired elements only cause extra exact checks, never a positive match.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ElementNameFilter(u64);
+
+impl ElementNameFilter {
+    fn bit(name: &html5ever::LocalName) -> u64 {
+        // Static atoms already have a precomputed hash. Inline atoms pack
+        // the bytes directly, so fold in the first character as well.
+        let hash = name.get_hash();
+        1u64.rotate_left((hash ^ (hash >> 8)) as u32)
+    }
+
+    pub(super) fn insert_name(&mut self, name: &str) {
+        self.0 |= Self::bit(&html5ever::LocalName::from(name));
+    }
+
+    pub fn insert(&mut self, element: &Element) {
+        self.0 |= Self::bit(element.local_name_atom());
+    }
+
+    pub(super) fn may_contain(self, element: &Element) -> bool {
+        self.0 != 0 && self.0 & Self::bit(element.local_name_atom()) != 0
+    }
+
+    pub fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+}
+
 /// Element inspections read live entries without acquiring temporary roots.
 /// Only an index being built can require new handles. Named queries also
 /// observe unindexed names in order to cache misses without a second scan.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
 pub enum ElementInspection<'a> {
-    Registered,
+    Registered(Option<ElementNameFilter>),
     Count,
     Named(&'a str, &'a str),
     All,
@@ -100,7 +131,7 @@ pub struct NodeHeap {
     pub changed_scope: fn(u64, Id),
     pub discard: fn(u64, Id),
     pub resolve: fn(u64, Id) -> Option<*const dyn TracedNode>,
-    pub splice: fn(u64, Id, Id, Splice) -> SpliceChanges,
+    pub splice: fn(u64, Id, Id, Splice<'_>) -> SpliceChanges,
     pub try_append: fn(u64, Id, Id, &AppendCheck<'_>) -> Option<SpliceChanges>,
     pub edit: fn(u64, &mut dyn FnMut()),
 }
@@ -147,7 +178,7 @@ impl Owner {
         Some(unsafe { &*ptr })
     }
 
-    pub(super) fn splice(self, parent: Id, child: Id, change: Splice) -> SpliceChanges {
+    pub(super) fn splice(self, parent: Id, child: Id, change: Splice<'_>) -> SpliceChanges {
         (self.api.splice)(self.key, parent, child, change)
     }
 

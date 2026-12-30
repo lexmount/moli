@@ -390,6 +390,18 @@ impl NativeDom {
     ) {
         debug_assert!(!roots.is_empty());
         self.splice(parent, fragment, Splice::FragmentBefore(anchor));
+        self.record_changed_roots(roots);
+    }
+
+    /// The caller validated the entire chain in order. The first child is
+    /// the splice endpoint. Every other child also loses its three links.
+    pub(super) fn unlink_all_children(&mut self, parent: Id, roots: &[Id]) {
+        let (&first, remaining) = roots.split_first().expect("nonempty child chain");
+        self.splice(parent, first, Splice::RemoveAll { remaining });
+        self.record_changed_roots(remaining);
+    }
+
+    fn record_changed_roots(&mut self, roots: &[Id]) {
         if let Some(live) = &mut self.nodes.live {
             self.nodes.write_revision = self.nodes.write_revision.wrapping_add(roots.len() as u64);
             for id in roots {
@@ -398,7 +410,7 @@ impl NativeDom {
         }
     }
 
-    pub(super) fn splice(&mut self, parent: Id, child: Id, change: Splice) {
+    pub(super) fn splice(&mut self, parent: Id, child: Id, change: Splice<'_>) {
         if let Some(owner) = self.edit_owner() {
             self.record_live_splice(child, owner.splice(parent, child, change));
         } else {
@@ -427,11 +439,12 @@ impl NativeDom {
 /// allocation on the traced heap or observer delivery while editing links.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
-pub enum Splice {
+pub enum Splice<'a> {
     InsertBefore(Option<Id>),
     FragmentBefore(Option<Id>),
     MoveBefore { from: Id, anchor: Option<Id> },
     Remove,
+    RemoveAll { remaining: &'a [Id] },
 }
 
 #[doc(hidden)]
@@ -457,7 +470,7 @@ pub trait TreeWriter {
     );
 }
 
-impl Splice {
+impl Splice<'_> {
     pub fn apply<W: TreeWriter>(self, tree: &mut W, parent: Id, child: Id) -> SpliceChanges {
         let parent = tree.resolve(parent);
         let child = tree.resolve(child);
@@ -474,6 +487,16 @@ impl Splice {
             Self::Remove => {
                 let ends = Self::unlink(tree, &parent, &child);
                 tree.reparent(&child, None, None, None);
+                return SpliceChanges { ends, old: None };
+            }
+            Self::RemoveAll { .. } => {
+                // No sibling survives, so there are no gaps to reconnect.
+                let mut cursor = Some(child);
+                while let Some(root) = cursor {
+                    cursor = tree.follow(&root, Link::Next);
+                    tree.reparent(&root, None, None, None);
+                }
+                let ends = Self::connect(tree, &parent, None, None, None);
                 return SpliceChanges { ends, old: None };
             }
             Self::MoveBefore { from, anchor } => {

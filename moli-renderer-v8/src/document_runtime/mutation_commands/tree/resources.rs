@@ -103,7 +103,7 @@ impl DocumentRuntime {
     // A fragment normally contributes a contiguous run of siblings. Treat
     // the supplied roots as authoritative, including for individual nodes
     // moved from different parents. Descendants stay inside each light tree.
-    fn insertion_nodes<'a>(
+    fn subtree_nodes<'a>(
         &'a self,
         roots: &'a [DomHandle],
     ) -> impl Iterator<Item = NodeRef<'a>> + 'a {
@@ -144,7 +144,7 @@ impl DocumentRuntime {
         }
         // Queueing can run script. Finish the borrow before the first callback.
         let images: Vec<_> = self
-            .insertion_nodes(roots)
+            .subtree_nodes(roots)
             .filter(|node| {
                 node.data()
                     .as_element()
@@ -165,7 +165,7 @@ impl DocumentRuntime {
     pub(super) fn insertion_subtree_plan(&self, roots: &[DomHandle]) -> InsertionSubtreePlan {
         let mut plan = InsertionSubtreePlan::default();
         let inspect_shadow_uses = self.dom_host.has_svg_use_candidates();
-        for node in self.insertion_nodes(roots) {
+        for node in self.subtree_nodes(roots) {
             plan.node_count += 1;
             let Some(element) = node.data().as_element() else {
                 continue;
@@ -349,7 +349,7 @@ impl DocumentRuntime {
         mutation_plan: &MediaRelevantMutationPlan,
     ) {
         let mut media = Vec::new();
-        for node in self.insertion_nodes(roots) {
+        for node in self.subtree_nodes(roots) {
             let Some(element) = node.data().as_element() else {
                 continue;
             };
@@ -378,6 +378,19 @@ impl DocumentRuntime {
                 crate::native_bridge::element::queue_media_load_if_needed(scope, host_ptr, handle);
             }
         }
+    }
+
+    // Images and tracks need per-node work. A direct source can also
+    // affect later picture siblings or the parent media element. This
+    // light-tree check is only conclusive for a removal without shadow DOM.
+    pub(super) fn removal_needs_resource_followups(&self, roots: &[DomHandle]) -> bool {
+        self.subtree_nodes(roots).any(|node| {
+            node.data().as_element().is_some_and(|element| {
+                element.is_image_resource_element()
+                    || element.is_html_element("track")
+                    || element.is_html_element("source")
+            })
+        })
     }
 
     pub(super) fn queue_tree_removal_resource_followups(
@@ -450,7 +463,7 @@ impl DocumentRuntime {
             return;
         }
         let tracks: Vec<_> = self
-            .insertion_nodes(roots)
+            .subtree_nodes(roots)
             .filter(|node| {
                 node.data()
                     .as_element()

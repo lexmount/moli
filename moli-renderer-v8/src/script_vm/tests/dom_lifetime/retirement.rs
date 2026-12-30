@@ -1013,6 +1013,45 @@ fn oilpan_first_chain_moves_preserve_observer_records_and_adoption() {
 }
 
 #[test]
+fn oilpan_registered_counts_match_each_page_after_allocation_and_gc() {
+    let mut vm = detached_vm();
+    let check = |vm: &ScriptVm, frames, custom| {
+        let host = vm._context_host.borrow();
+        let before = host.oilpan_number_counts_for_test();
+        let dom = host.dom_host().dom();
+        assert_eq!(dom.count_html_elements(&["iframe", "frame"]), frames);
+        assert_eq!(dom.count_html_elements(&["very-long-element-name"]), custom);
+        assert_eq!(
+            dom.count_html_elements(&["iframe", "very-long-element-name", "frame"]),
+            frames + custom
+        );
+        assert_eq!(host.oilpan_number_counts_for_test(), before);
+    };
+    vm.eval(
+        r#"(() => {
+        globalThis.items = Array.from({length: 800}, () => document.createElement('div'));
+        items.push(document.createElementNS('http://www.w3.org/2000/svg', 'iframe'));
+    })()"#,
+    )
+    .unwrap();
+    check(&vm, 0, 0);
+    vm.eval(
+        r#"(() => {
+        globalThis.heldFrames = [document.createElement('iframe'), document.createElement('frame')];
+        globalThis.extra = document.createElement('very-long-element-name');
+        const other = document.implementation.createHTMLDocument('');
+        other.adoptNode(heldFrames[1]);
+    })()"#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    check(&vm, 2, 1);
+    vm.eval("heldFrames = null; extra = null").unwrap();
+    collect_at_boundary(&mut vm);
+    check(&vm, 0, 0);
+}
+
+#[test]
 fn oilpan_unpublished_chains_are_absent_after_weak_clearing_before_reap() {
     use moli_dom::native::ParserFragment;
     let mut vm = detached_vm();

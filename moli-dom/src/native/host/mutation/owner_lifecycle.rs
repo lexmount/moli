@@ -376,9 +376,9 @@ impl NativeDom {
                 );
                 return OwnerLifecycleChanges::default();
             }
-            self.detach_linked_child(
+            self.detach_linked_children(
                 from,
-                child,
+                &[child],
                 is_atomic_move,
                 owner_document.filter(|_| parent_connected),
             )
@@ -463,10 +463,6 @@ impl NativeDom {
         }
     }
 
-    fn unlink_child(&mut self, parent: NativeNodeId, child: NativeNodeId) {
-        self.splice(parent, child, Splice::Remove);
-    }
-
     pub(crate) fn remove_child_with_stylesheet_candidate_changes(
         &mut self,
         parent: NativeNodeId,
@@ -475,24 +471,17 @@ impl NativeDom {
         if self.parent_node(child) != Some(parent) {
             return None;
         }
-        Some(
-            self.detach_linked_child(parent, child, false, None)
-                .stylesheet_candidates,
-        )
+        Some(self.remove_linked_children_with_stylesheet_candidate_changes(parent, &[child], false))
     }
 
-    pub(crate) fn remove_child_preserving_state_with_stylesheet_candidate_changes(
+    pub(super) fn remove_linked_children_with_stylesheet_candidate_changes(
         &mut self,
         parent: NativeNodeId,
-        child: NativeNodeId,
-    ) -> Option<StylesheetCandidateChanges> {
-        if self.parent_node(child) != Some(parent) {
-            return None;
-        }
-        Some(
-            self.detach_linked_child(parent, child, true, None)
-                .stylesheet_candidates,
-        )
+        children: &[NativeNodeId],
+        is_atomic_move: bool,
+    ) -> StylesheetCandidateChanges {
+        self.detach_linked_children(parent, children, is_atomic_move, None)
+            .stylesheet_candidates
     }
 
     pub(crate) fn detach_from_parent_with_stylesheet_candidate_changes(
@@ -502,19 +491,25 @@ impl NativeDom {
         let Some(parent) = self.parent_node(child) else {
             return StylesheetCandidateChanges::default();
         };
-        self.detach_linked_child(parent, child, false, None)
+        self.detach_linked_children(parent, &[child], false, None)
             .stylesheet_candidates
     }
 
-    fn detach_linked_child(
+    // Either one linked child or the complete, validated sibling chain.
+    // Siblings share the same node document and original tree scope.
+    fn detach_linked_children(
         &mut self,
         parent: NativeNodeId,
-        child: NativeNodeId,
+        children: &[NativeNodeId],
         is_atomic_move: bool,
         reconnect_document: Option<NativeNodeId>,
     ) -> OwnerLifecycleChanges {
-        let owner_document = self.node(child).and_then(Node::owner_document);
-        self.unlink_child(parent, child);
+        let owner_document = self.node(children[0]).and_then(Node::owner_document);
+        if let &[child] = children {
+            self.splice(parent, child, Splice::Remove);
+        } else {
+            self.unlink_all_children(parent, children);
+        }
         let mut traversal = OwnerLifecycleTraversal::new(
             StylesheetCandidateRegistryMutation::Unregister,
             Some(parent),
@@ -525,7 +520,7 @@ impl NativeDom {
         traversal.reconnecting =
             reconnect_document.is_some() && reconnect_document == owner_document;
         self.retarget_owner_lifecycle_subtrees(
-            &[child],
+            children,
             owner_document,
             false,
             false,

@@ -27,8 +27,8 @@ use crate::util::private_key;
 use eligibility::ordinary;
 pub(super) use inline::InlineWrappers;
 use moli_dom::native::oilpan::{
-    ElementInspection, LINKS, Link, LiveNumbers, NodeHeap, Owner, PageMask as Mask, PendingCursor,
-    RetiredNodes, page_members as members,
+    ElementInspection, ElementNameFilter, LINKS, Link, LiveNumbers, NodeHeap, Owner,
+    PageMask as Mask, PendingCursor, RetiredNodes, page_members as members,
 };
 use moli_dom::native::{Node, NodeRef};
 use parking_lot::Mutex;
@@ -151,6 +151,9 @@ unsafe impl GarbageCollected for IndexPage {
 
 struct Block {
     root: Persistent<IndexPage>,
+    // Local names never change with reparenting, adoption or prefix changes.
+    // Keep bits on retirement because other records may share them.
+    registered_names: ElementNameFilter,
     live: Mask,
     detached: Mask,
     temporary: Mask,
@@ -171,6 +174,7 @@ impl Block {
         let root = Persistent::new(&unsafe { cppgc::make_garbage_collected(heap, page) });
         Self {
             root,
+            registered_names: ElementNameFilter::default(),
             live: [0; 4],
             detached: [0; 4],
             temporary: [0; 4],
@@ -420,6 +424,9 @@ impl Arena {
         let block = self.ensure_page(id, heap);
         let (word, mask) = bit(id);
         assert_eq!(block.live[word] & mask, 0);
+        if let Some(element) = node.as_element() {
+            block.registered_names.insert(element);
+        }
         let record = HeapNode::new(Some(id), node, fragment);
         // SAFETY: Held on the stack until registered in the strong index
         // or linked into the rooted fragment. In the latter case append_new
@@ -887,10 +894,15 @@ static API: NodeHeap = NodeHeap {
             arena.publish_index_entries(selection);
             let include_pending = !matches!(
                 selection,
-                ElementInspection::Registered | ElementInspection::All
+                ElementInspection::Registered(_) | ElementInspection::All
             );
             for &page in &arena.active_pages {
                 let block = arena.blocks[page].as_ref().expect("active index page");
+                if let ElementInspection::Registered(Some(filter)) = selection
+                    && !block.registered_names.intersects(filter)
+                {
+                    continue;
+                }
                 block.inspect_records(include_pending, |record, node| {
                     if let Some(element) = node.as_element() {
                         visit(record.id.get(), element);
