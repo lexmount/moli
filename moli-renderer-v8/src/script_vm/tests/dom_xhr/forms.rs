@@ -8084,3 +8084,30 @@ fn arrow_down_dirties_only_the_newly_selected_option() {
         "three"
     );
 }
+
+#[test]
+fn invalid_controls_stop_affecting_forms_when_disabled() {
+    let mut vm = new_parsed_test_vm(
+        "https://invalid-controls-stop-affecting.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const form = document.body.appendChild(document.createElement('form'));
+          form.innerHTML = '<fieldset><input required></fieldset>';
+          const fieldset = form.firstChild;
+          const control = fieldset.firstChild;
+          const initial = form.matches(':invalid');
+          fieldset.disabled = true;
+          const barred = control.matches(':valid, :invalid');
+          const skipped = form.matches(':valid');
+          fieldset.disabled = false;
+          return [initial, barred, skipped, form.matches(':invalid')];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[true,false,true,true]");
+}
