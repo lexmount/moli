@@ -36,6 +36,7 @@ use crate::{
     },
     stream::prepare_xml_script_handoff,
     xml::{without_xml_signature, xml_parse_opts},
+    xml_preprocess::XmlProlog,
     xml_tree_viewer::transform_parser_target_to_xml_tree_view,
 };
 
@@ -62,6 +63,7 @@ struct XmlParserSession {
     tokenizer: XmlTokenizer<EmbedderPausingXmlTreeBuilder>,
     input_buffer: BufferQueue,
     at_start: bool,
+    prolog: XmlProlog,
 }
 
 struct EmbedderPausingXmlTreeBuilder {
@@ -384,6 +386,7 @@ impl XmlParserSession {
             tokenizer,
             input_buffer: BufferQueue::default(),
             at_start: true,
+            prolog: XmlProlog::default(),
         }
     }
 
@@ -433,9 +436,11 @@ impl XmlParserSession {
         } else {
             chunk
         };
-        if !chunk.is_empty() {
-            self.input_buffer.push_back(StrTendril::from(chunk));
-        }
+        self.prolog.feed(chunk, |part| {
+            if !part.is_empty() {
+                self.input_buffer.push_back(StrTendril::from(part));
+            }
+        });
 
         let raw_step = loop {
             match self.tokenizer.feed(&self.input_buffer) {
@@ -933,6 +938,115 @@ mod tests {
 
     fn test_url() -> Url {
         Url::parse("https://example.test/page.xhtml").expect("test URL")
+    }
+
+    #[test]
+    fn xml_doctype_internal_metadata_stays_out_of_the_document_at_every_split() {
+        let xml = concat!(
+            "\u{feff}<?xml version='1.0'?><!--before-->",
+            "<!DOCTYPE root PUBLIC 'pub' 'sys' [",
+            "<!-- ]> α --><?inner ]> ?><!ELEMENT root (#PCDATA)>]  >",
+            "<root>ok</root>"
+        );
+        for (split, _) in xml.char_indices() {
+            let mut stream = XmlDocumentStream::new(test_url());
+            stream.append_to_end(xml[..split].to_owned());
+            while stream.has_pending_input() {
+                let _ = stream.pump_next_parser_step(0);
+            }
+            stream.append_to_end(xml[split..].to_owned());
+            let document = stream.finish();
+            assert!(
+                document.parse_errors().is_empty(),
+                "split {split}: {:?}",
+                document.parse_errors()
+            );
+            let doctype = document.nodes().find_map(Node::as_document_type).unwrap();
+            assert_eq!(
+                (doctype.name(), doctype.public_id(), doctype.system_id()),
+                ("root", "pub", "sys")
+            );
+            assert_eq!(document.nodes().filter_map(Node::as_comment).count(), 1);
+            assert!(!document.nodes().any(|node| {
+                node.as_processing_instruction()
+                    .is_some_and(|pi| pi.target() == "inner")
+            }));
+            assert!(document.document_element_node_id().is_some());
+        }
+    }
+
+    #[test]
+    fn xhtml_doctype_with_internal_subset_preserves_script_pauses() {
+        let mut stream = XmlDocumentStream::new_top_level_document(test_url());
+        stream.append_to_end(
+            concat!(
+                "<!DOCTYPE html[<?pi test?><!ELEMENT html ANY><!--note-->]>",
+                "<html xmlns='http://www.w3.org/1999/xhtml'>",
+                "<script>first()</script><div id='after'/></html>"
+            )
+            .to_owned(),
+        );
+        let mut scripts = 0;
+        while stream.has_pending_input() {
+            if let ParserPumpStep::Yield(ParserYield::Script(_)) =
+                stream.pump_next_parser_step(1).result
+            {
+                scripts += 1;
+                let snapshot = stream.snapshot_parser_stream_document();
+                assert!(
+                    snapshot
+                        .nodes()
+                        .any(|node| node.as_document_type().is_some())
+                );
+                assert!(element_by_id(&snapshot, "after").is_none());
+            }
+        }
+        let document = stream.finish();
+        assert!(document.parse_errors().is_empty());
+        assert_eq!(scripts, 1);
+        assert!(element_by_id(&document, "after").is_some());
+    }
+
+    #[test]
+    fn xml_stream_rejects_truncated_or_unsupported_subsets() {
+        for source in [
+            "<!DOCTYPE root [",
+            "<!DOCTYPE root [<!-- unfinished ]><root/>",
+            "<!DOCTYPE root [<?unfinished ]><root/>",
+            "<!DOCTYPE root [<!ELEMENT root EMPTY>]",
+            "<!DOCTYPE root [<!ELEMENT root BAD>]><root/>",
+            "<!DOCTYPE root [<!ATTLIST root id ID #IMPLIED>]><root/>",
+            "<!DOCTYPE root [<!ENTITY name 'text'>]><root>&name;</root>",
+        ] {
+            let mut stream = XmlDocumentStream::new(test_url());
+            stream.append_to_end(source.to_owned());
+            let document = stream.finish();
+            assert!(!document.parse_errors().is_empty(), "{source}");
+        }
+    }
+
+    #[test]
+    fn xml_stream_recognizes_only_the_doctype_in_the_prolog() {
+        let mut stream = XmlDocumentStream::new(test_url());
+        let source = concat!(
+            "<?before <!DOCTYPE other [ ]>?>",
+            "<!--<!DOCTYPE other [ ]>-->",
+            "<!DOCTYPE root SYSTEM 'a[b]' [<!ELEMENT root EMPTY>]>",
+            "<root><!--<!DOCTYPE after [ ]>--></root>",
+        );
+        for part in source.split_inclusive('>') {
+            stream.append_to_end(part.into());
+        }
+        let doc = stream.finish();
+        assert!(doc.parse_errors().is_empty(), "{:?}", doc.parse_errors());
+        let doctype = doc.nodes().find_map(Node::as_document_type).unwrap();
+        assert_eq!((doctype.name(), doctype.system_id()), ("root", "a[b]"));
+        let comments: Vec<_> = doc
+            .nodes()
+            .filter_map(Node::as_comment)
+            .map(|comment| comment.data())
+            .collect();
+        assert_eq!(comments, ["<!DOCTYPE other [ ]>", "<!DOCTYPE after [ ]>"]);
     }
 
     fn element_by_id(

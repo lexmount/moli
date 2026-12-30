@@ -6,8 +6,11 @@ use std::{
 };
 
 use xmlparser::{
-    ElementEnd, EntityDefinition, Token as XmlTokenizerToken, Tokenizer as XmlTokenizer,
+    ElementEnd, EntityDefinition, Stream, Token as XmlTokenizerToken, Tokenizer as XmlTokenizer,
 };
+
+mod prolog;
+pub(super) use prolog::XmlProlog;
 
 const MAX_ENTITY_NESTING_DEPTH: usize = 32;
 const MAX_ENTITY_EXPANSION_BYTES: usize = 1024 * 1024;
@@ -31,59 +34,29 @@ pub(super) fn prepare_xml_for_xml5ever(source: &str) -> Cow<'_, str> {
 }
 
 fn try_prepare_xml_for_xml5ever(source: &str) -> Option<String> {
-    let mut subset_content_start = None;
-    let mut subset_content_end = None;
-    let mut subset_token_ranges = Vec::new();
+    let mut tokens = XmlTokenizer::from(source);
+    let start = loop {
+        match tokens.next()?.ok()? {
+            XmlTokenizerToken::Declaration { .. }
+            | XmlTokenizerToken::Comment { .. }
+            | XmlTokenizerToken::ProcessingInstruction { .. } => continue,
+            XmlTokenizerToken::DtdStart { span, .. } => break span.end(),
+            _ => return None,
+        }
+    };
     let mut declarations = HashMap::new();
-    let mut candidates = Vec::new();
-    let mut inside_subset = false;
-    let mut element_depth = 0usize;
+    let subset = read_subset(source, start, &mut tokens, Some(&mut declarations))?;
+    if declarations.is_empty() {
+        let mut prepared = source.to_owned();
+        prepared.replace_range(subset, "");
+        return Some(prepared);
+    }
 
-    for token in XmlTokenizer::from(source) {
-        let token = token.ok()?;
-        match token {
-            XmlTokenizerToken::DtdStart { span, .. } => {
-                if inside_subset || subset_content_start.is_some() {
-                    return None;
-                }
-                inside_subset = true;
-                subset_content_start = Some(span.end());
-            }
-            XmlTokenizerToken::EntityDeclaration {
-                name,
-                definition,
-                span,
-            } if inside_subset => {
-                subset_token_ranges.push(span.range());
-                if is_parameter_entity_declaration(span.as_str())
-                    || is_predefined_entity(name.as_str())
-                {
-                    return None;
-                }
-                let EntityDefinition::EntityValue(value) = definition else {
-                    return None;
-                };
-                if value.as_str().contains('%') {
-                    return None;
-                }
-                declarations
-                    .entry(name.as_str().to_owned())
-                    .or_insert_with(|| value.as_str().to_owned());
-            }
-            XmlTokenizerToken::Comment { span, .. }
-            | XmlTokenizerToken::ProcessingInstruction { span, .. }
-                if inside_subset =>
-            {
-                subset_token_ranges.push(span.range());
-            }
-            XmlTokenizerToken::DtdEnd { span } => {
-                if !inside_subset || subset_content_end.is_some() {
-                    return None;
-                }
-                inside_subset = false;
-                subset_content_end = Some(span.start());
-            }
-            XmlTokenizerToken::Attribute { value, .. } if !inside_subset => {
+    let mut candidates = Vec::new();
+    let mut element_depth = 0usize;
+    for token in tokens {
+        match token.ok()? {
+            XmlTokenizerToken::Attribute { value, .. } => {
                 let quote = value
                     .start()
                     .checked_sub(1)
@@ -97,13 +70,13 @@ fn try_prepare_xml_for_xml5ever(source: &str) -> Option<String> {
                     attribute_quote: Some(quote),
                 });
             }
-            XmlTokenizerToken::Text { text } if !inside_subset && element_depth > 0 => {
+            XmlTokenizerToken::Text { text } if element_depth > 0 => {
                 candidates.push(ExpansionCandidate {
                     range: text.range(),
                     attribute_quote: None,
                 });
             }
-            XmlTokenizerToken::ElementEnd { end, .. } if !inside_subset => match end {
+            XmlTokenizerToken::ElementEnd { end, .. } => match end {
                 ElementEnd::Open => element_depth = element_depth.checked_add(1)?,
                 ElementEnd::Close(..) => element_depth = element_depth.saturating_sub(1),
                 ElementEnd::Empty => {}
@@ -112,34 +85,10 @@ fn try_prepare_xml_for_xml5ever(source: &str) -> Option<String> {
         }
     }
 
-    if inside_subset {
-        return None;
-    }
-    let content_start = subset_content_start?;
-    let content_end = subset_content_end?;
-    if content_start > content_end {
-        return None;
-    }
-
-    subset_token_ranges.sort_unstable_by_key(|range| range.start);
-    let mut cursor = content_start;
-    for range in &subset_token_ranges {
-        if range.start < cursor
-            || range.end > content_end
-            || !source[cursor..range.start].bytes().all(is_xml_space)
-        {
-            return None;
-        }
-        cursor = range.end;
-    }
-    if !source[cursor..content_end].bytes().all(is_xml_space) {
-        return None;
-    }
-
     let mut resolver = EntityResolver::new(declarations);
     let mut inserted_expansion_bytes = 0usize;
     let mut edits = vec![Edit {
-        range: content_start.checked_sub(1)?..content_end.checked_add(1)?,
+        range: subset,
         replacement: String::new(),
     }];
 
@@ -170,6 +119,122 @@ fn try_prepare_xml_for_xml5ever(source: &str) -> Option<String> {
         prepared.replace_range(edit.range, &edit.replacement);
     }
     Some(prepared)
+}
+
+// The subset has no DOM representation. Only the complete-document path can
+// resolve entities in subsequent text and attributes.
+fn read_subset(
+    source: &str,
+    start: usize,
+    tokens: &mut XmlTokenizer<'_>,
+    mut declarations: Option<&mut HashMap<String, String>>,
+) -> Option<Range<usize>> {
+    let mut cursor = start;
+    for token in tokens {
+        let token = token.ok()?;
+        let span = token.span();
+        // xmlparser silently skips ELEMENT, ATTLIST and NOTATION declarations.
+        // Only accept element models, which do not supply attributes or values.
+        element_declarations(source.get(cursor..span.start())?)?;
+        cursor = span.end();
+        match token {
+            XmlTokenizerToken::DtdEnd { .. } => return Some(start - 1..span.start() + 1),
+            XmlTokenizerToken::Comment { .. } | XmlTokenizerToken::ProcessingInstruction { .. } => {
+                continue;
+            }
+            XmlTokenizerToken::EntityDeclaration {
+                name, definition, ..
+            } => {
+                if is_parameter_entity_declaration(span.as_str())
+                    || is_predefined_entity(name.as_str())
+                {
+                    return None;
+                }
+                let EntityDefinition::EntityValue(value) = definition else {
+                    return None;
+                };
+                if value.as_str().contains('%') {
+                    return None;
+                }
+                declarations
+                    .as_deref_mut()?
+                    .entry(name.as_str().to_owned())
+                    .or_insert_with(|| value.as_str().to_owned());
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn element_declarations(source: &str) -> Option<()> {
+    let mut input = Stream::from(source);
+    input.skip_spaces();
+    while !input.at_end() {
+        input.skip_string(b"<!ELEMENT").ok()?;
+        input.consume_spaces().ok()?;
+        input.skip_name().ok()?;
+        input.consume_spaces().ok()?;
+        if input.starts_with(b"EMPTY") {
+            input.advance(5);
+        } else if input.starts_with(b"ANY") {
+            input.advance(3);
+        } else {
+            element_content_model(&mut input)?;
+        }
+        input.skip_spaces();
+        input.consume_byte(b'>').ok()?;
+        input.skip_spaces();
+    }
+    Some(())
+}
+
+fn element_content_model(input: &mut Stream<'_>) -> Option<()> {
+    input.consume_byte(b'(').ok()?;
+    input.skip_spaces();
+    if input.starts_with(b"#PCDATA") {
+        input.advance(7);
+        input.skip_spaces();
+        let mut has_names = false;
+        while input.try_consume_byte(b'|') {
+            input.skip_spaces();
+            input.skip_name().ok()?;
+            input.skip_spaces();
+            has_names = true;
+        }
+        input.consume_byte(b')').ok()?;
+        return (input.try_consume_byte(b'*') || !has_names).then_some(());
+    }
+
+    // Each nested group is either a choice or a sequence. Track its separator
+    // iteratively so parsing depth does not consume the call stack.
+    let mut groups = vec![None];
+    loop {
+        input.skip_spaces();
+        if input.try_consume_byte(b'(') {
+            groups.push(None);
+            continue;
+        }
+        input.skip_name().ok()?;
+        loop {
+            if matches!(input.curr_byte().ok(), Some(b'?' | b'*' | b'+')) {
+                input.advance(1);
+            }
+            if groups.is_empty() {
+                return Some(());
+            }
+            input.skip_spaces();
+            let next = input.curr_byte().ok()?;
+            input.advance(1);
+            match next {
+                b')' => {
+                    groups.pop();
+                }
+                b'|' | b',' if *groups.last_mut()?.get_or_insert(next) == next => break,
+                _ => return None,
+            }
+        }
+    }
 }
 
 fn is_parameter_entity_declaration(span: &str) -> bool {
@@ -354,9 +419,31 @@ mod tests {
     }
 
     #[test]
+    fn element_models_do_not_change_the_doctype_or_the_element_tree() {
+        for model in [
+            "EMPTY",
+            "ANY",
+            "(#PCDATA)",
+            "(#PCDATA|one|two)*",
+            "(one?, (two|three)+)*",
+        ] {
+            let source = format!(
+                "<!DOCTYPE foo [<!ELEMENT foo {model}><!--note--><?pi info?><!ELEMENT one EMPTY><!ENTITY text 'body'>]><foo>&text;</foo>"
+            );
+            assert_eq!(
+                prepare_xml_for_xml5ever(&source),
+                "<!DOCTYPE foo ><foo>body</foo>"
+            );
+        }
+    }
+
+    #[test]
     fn leaves_unsupported_or_recursive_subsets_for_the_xml_parser() {
         for source in [
-            "<!DOCTYPE foo [<!ELEMENT foo (#PCDATA)>]><foo/>",
+            "<!DOCTYPE foo [<!ATTLIST foo id ID #IMPLIED>]><foo/>",
+            "<!DOCTYPE foo [<!ELEMENT foo>]><foo/>",
+            "<!DOCTYPE foo [<!ELEMENT foo (a, b|c)>]><foo/>",
+            "<!DOCTYPE foo [<!ELEMENT foo (#PCDATA|x)>]><foo/>",
             "<!DOCTYPE foo [<!ENTITY % pe \"value\">]><foo/>",
             "<!DOCTYPE foo [<!ENTITY external SYSTEM \"entity.xml\">]><foo/>",
             "<!DOCTYPE foo [<!ENTITY loop \"&loop;\">]><foo>&loop;</foo>",
