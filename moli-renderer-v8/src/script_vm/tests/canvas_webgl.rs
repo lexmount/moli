@@ -6062,6 +6062,45 @@ fn create_image_data_resolves_the_source_overload_only_for_one_argument() {
 #[cfg(feature = "webgl")]
 #[test]
 #[ignore = "requires a working graphics driver"]
+fn native_webgl_color_spaces_match_the_srgb_pixel_pipeline() {
+    let mut vm = new_storage_html_test_vm("https://webgl-srgb.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+    const source = new OffscreenCanvas(1, 1).getContext("2d");
+    source.fillStyle = "red";
+    source.fillRect(0, 0, 1, 1);
+    for (const kind of ["webgl", "webgl2"]) {
+        const gl = new OffscreenCanvas(1, 1).getContext(kind);
+        gl.clearColor(0, 1, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.drawingBufferColorSpace = "display-p3";
+        const pixels = new Uint8Array(4);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        if (gl.drawingBufferColorSpace !== "srgb" || pixels.join() !== "0,255,0,255")
+            return kind + " drawing buffer";
+        gl.unpackColorSpace = "display-p3";
+        const texture = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source.canvas);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        if (gl.unpackColorSpace !== "srgb" || pixels.join() !== "255,0,0,255" || gl.getError())
+            return kind + " texture upload";
+    }
+    return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[cfg(feature = "webgl")]
+#[test]
+#[ignore = "requires a working graphics driver"]
 fn webgl_image_bitmap_upload_ignores_flip_and_premultiply_without_changing_unpack_state() {
     let mut vm = new_storage_page_task_executor_test_vm("https://webgl-bitmap.test/");
     vm.eval(

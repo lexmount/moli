@@ -237,7 +237,7 @@ pub(super) fn install_template_bindings<'s>(
     if !super::native_webgl_enabled() {
         return moli_webapi::webgl::install_template_bindings(scope, template, interface);
     }
-    moli_webapi::webgl_values::install_value_template_bindings(scope, template, interface);
+    moli_webapi::webgl_values::install_srgb_template_bindings(scope, template, interface);
     match interface {
         "WebGLRenderingContext" => {
             install_context::<1>(scope, template, WebGLRenderingContext::DESCRIPTOR)
