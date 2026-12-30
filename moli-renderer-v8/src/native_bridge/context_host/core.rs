@@ -343,6 +343,23 @@ impl PageScriptHost {
         self.focus_change_epoch
     }
 
+    pub(in crate::native_bridge) fn record_focus_interest(
+        &mut self,
+        source: DomHandle,
+        target: DomHandle,
+    ) {
+        self.focus_interest = Some((source, target));
+    }
+
+    pub(in crate::native_bridge) fn take_focus_interest(
+        &mut self,
+        source: DomHandle,
+    ) -> Option<DomHandle> {
+        self.focus_interest
+            .take()
+            .and_then(|(invoker, target)| (invoker == source).then_some(target))
+    }
+
     pub(crate) fn mark_focus_changed(&mut self) {
         self.focus_change_epoch = self.focus_change_epoch.wrapping_add(1);
     }
@@ -674,6 +691,7 @@ impl PageScriptHost {
             focused_window: PendingWindowMessageEndpoint::TopWindow,
             focused_window_notified: true,
             focus_change_epoch: 0,
+            focus_interest: None,
             page_network_policy,
             active_subresource_requests: 0,
             pending_subresource_fetches: HashMap::new(),
